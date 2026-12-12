@@ -1,4 +1,6 @@
 import { WebGlPspDrawDriver } from '../core/gpu/webgl/webgl_driver';
+import { CpuBackend } from '../core/cpu/cpu_core';
+import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
 import { OptimizedDrawBufferTransfer } from '../core/gpu/gpu_vertex';
 import { ArrayBufferUtils, Microtask } from '../global/utils';
 import { Config } from '../hle/config';
@@ -49,8 +51,10 @@ export class EmulatorController {
         Microtask.execute();
     }
 
-    async load(source: string | File) {
+    async load(source: string | File, backend: CpuBackend) {
         this.stop();
+        this.emulator.cpuConfig.backend = backend;
+        this.emulator.cpuConfig.compilation = new CpuCompilationStats();
         if (typeof source === 'string') {
             await this.emulator.downloadAndExecuteAsync(source);
         } else {

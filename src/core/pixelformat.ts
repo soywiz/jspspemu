@@ -143,7 +143,7 @@ export class PixelConverter {
 
 	private static decode8888(from8: Uint8Array, to: Uint32Array, useAlpha: boolean = true) {
 		const from = ArrayBufferUtils.uint8ToUint32(from8);
-		for (let n = 0; n < to.length; n++) to[n] = this._decode8888(from[n])
+		for (let n = 0; n < to.length; n++) to[n] = this._decode8888(from[n], useAlpha)
 		return to;
 	}
 

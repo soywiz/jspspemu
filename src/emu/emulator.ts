@@ -140,6 +140,7 @@ export class Emulator {
 
     start() {
         this.stop()
+        if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
         this.memory.reset()
         this.controller = new PspController()
         this.controller.addContributor(new Html5Gamepad())

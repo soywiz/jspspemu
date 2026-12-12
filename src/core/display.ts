@@ -85,42 +85,28 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 	static VERTICAL_SYNC_HZ = PspDisplay.HORIZONTAL_SYNC_HZ / PspDisplay.HCOUNT_PER_VBLANK; // 59.998800024
 	static VERTICAL_SECONDS = 1 / PspDisplay.VERTICAL_SYNC_HZ; // 0.016667
 
-	private currentMs:number = 0;
-	private elapsedSeconds:number = 0
-	hcountTotal = 0;
-	hcountCurrent = 0;
-	vblankCount = 0;
-	private isInVblank = false;
+    hcountTotal = 0;
+    hcountCurrent = 0;
+    vblankCount = 0;
+    secondsLeftForVblank = 0;
+    secondsLeftForVblankStart = 0;
+    private dispatchedVblank = 0;
+    private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
 
-	private rowsLeftForVblank = 0;
-	secondsLeftForVblank = 0;
+    private getCurrentMs() { return performance.now() }
 
-	private rowsLeftForVblankStart = 0;
-	secondsLeftForVblankStart = 0;
-
-	private getCurrentMs() {
-		return performance.now();
-	}
-
-	updateTime() {
-		this.currentMs = this.getCurrentMs();
-		this.elapsedSeconds = (this.currentMs - this.startTime) / 1000;
-		this.hcountTotal = (this.elapsedSeconds * PspDisplay.HORIZONTAL_SYNC_HZ) | 0;
-		this.hcountCurrent = (((this.elapsedSeconds % 1.00002) * PspDisplay.HORIZONTAL_SYNC_HZ) | 0) % PspDisplay.NUMBER_OF_ROWS;
-		this.vblankCount = (this.elapsedSeconds * PspDisplay.VERTICAL_SYNC_HZ) | 0;
-		//console.log(this.elapsedSeconds);
-		if (this.hcountCurrent >= PspDisplay.VSYNC_ROW) {
-			this.isInVblank = true;
-			this.rowsLeftForVblank = 0;
-			this.rowsLeftForVblankStart = (PspDisplay.NUMBER_OF_ROWS - this.hcountCurrent) + PspDisplay.VSYNC_ROW;
-		} else {
-			this.isInVblank = false;
-			this.rowsLeftForVblank = PspDisplay.VSYNC_ROW - this.hcountCurrent;
-			this.rowsLeftForVblankStart = this.rowsLeftForVblank;
-		}
-		this.secondsLeftForVblank = this.rowsLeftForVblank * PspDisplay.HORIZONTAL_SECONDS;
-		this.secondsLeftForVblankStart = this.rowsLeftForVblankStart * PspDisplay.HORIZONTAL_SECONDS;
-	}
+    updateTime() {
+        const elapsed = (this.getCurrentMs() - this.startTime) / 1000;
+        const period = PspDisplay.VERTICAL_SECONDS;
+        const blankStart = PspDisplay.VSYNC_ROW * PspDisplay.HORIZONTAL_SECONDS;
+        const phase = elapsed % period;
+        const untilBlank = blankStart - phase;
+        this.hcountTotal = Math.floor(elapsed * PspDisplay.HORIZONTAL_SYNC_HZ);
+        this.hcountCurrent = Math.floor(phase * PspDisplay.HORIZONTAL_SYNC_HZ);
+        this.vblankCount = Math.floor((elapsed - blankStart) / period) + 1;
+        this.secondsLeftForVblank = Math.max(0, untilBlank);
+        this.secondsLeftForVblankStart = untilBlank > 0 ? untilBlank : untilBlank + period;
+    }
 
 	constructor(public memory: Memory, private interruptManager: InterruptManager, public canvas: HTMLCanvasElement, private webglcanvas: HTMLCanvasElement) {
 		super();
@@ -160,62 +146,45 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		//this.webglcanvas.style.display = 'block';
 	}
 
-	register() {
+    register() {
         this.startTime = this.getCurrentMs();
+        this.dispatchedVblank = 0;
         this.updateTime();
     }
 
     unregister() {
+        this.vblankWaiters = [];
     }
 
-    frameLastMs = 0
-    frameCccumulatedMs = 0
-
     frame() {
-	    const MAX_SIMULATE_FRAMES = 2
-	    const VBLANK_MS = 1000 / PspDisplay.VERTICAL_SYNC_HZ
-        const currentMs = this.getCurrentMs()
-        if (this.frameLastMs == 0) this.frameLastMs = currentMs
-        const elapsedMs = currentMs - this.frameLastMs
-        this.frameLastMs = currentMs
-        this.frameCccumulatedMs += elapsedMs
+        this.updateTime();
+        if (this.vblankCount <= this.dispatchedVblank) return;
 
-        this.frameCccumulatedMs = Math.min(this.frameCccumulatedMs, VBLANK_MS * MAX_SIMULATE_FRAMES)
-
-        while (this.frameCccumulatedMs >= VBLANK_MS) {
-            this.frameCccumulatedMs -= VBLANK_MS
-            this.updateTime();
-            this.vblankCount++;
-            this.update();
-            this.vblank.dispatch(this.vblankCount);
-            this.interruptManager.interrupt(PspInterrupts.PSP_VBLANK_INT);
+        // The host refresh only services events. The PSP clock determines their cadence.
+        this.dispatchedVblank = this.vblankCount;
+        const waiters = this.vblankWaiters;
+        this.vblankWaiters = [];
+        this.update();
+        this.vblank.dispatch(this.vblankCount);
+        this.interruptManager.interrupt(PspInterrupts.PSP_VBLANK_INT);
+        for (const waiter of waiters) {
+            if (waiter.target <= this.dispatchedVblank) waiter.resolve(0);
+            else this.vblankWaiters.push(waiter);
         }
     }
 
-	mustWaitVBlank = true;
-	lastTimeVblank = 0;
-	//mustWaitVBlank = false;
+    mustWaitVBlank = true;
 
-	private checkVblankThrottle() {
-        const currentTime = performance.now();
-        if ((currentTime - this.lastTimeVblank) >= (PspDisplay.VERTICAL_SECONDS * 1000)) {
-			this.lastTimeVblank = currentTime;
-			return true;
-		}
-		return false;
-	}
+    async waitVblankAsync(waiter: ThreadWaiter) {
+        this.updateTime();
+        if (this.secondsLeftForVblank === 0) return 0;
+        return this.waitVblankStartAsync(waiter);
+    }
 
-	async waitVblankAsync(waiter: ThreadWaiter) {
-		this.updateTime();
-		if (!this.mustWaitVBlank) return 0;
-		if (this.checkVblankThrottle()) return 0;
-		return waiter.delayMicrosecondsAsync(this.secondsLeftForVblank * 1000000, true);
-	}
-
-    async waitVblankStartAsync(waiter: ThreadWaiter) {
-		this.updateTime();
-		if (!this.mustWaitVBlank) return 0
-		if (this.checkVblankThrottle()) return 0
-		return waiter.delayMicrosecondsAsync(this.secondsLeftForVblankStart * 1000000, true);
-	}
+    async waitVblankStartAsync(_waiter: ThreadWaiter) {
+        if (!this.mustWaitVBlank) return 0;
+        this.updateTime();
+        const target = this.vblankCount + 1;
+        return new Promise<number>(resolve => this.vblankWaiters.push({target, resolve}));
+    }
 }

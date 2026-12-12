@@ -17,6 +17,7 @@ import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize} from "./cpu_vfpu";
+import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
 import {Float32, Int32, Int64, IType, Ptr, StringzVariable, UInt32} from "../../global/struct";
@@ -226,10 +227,15 @@ export const enum VCondition {
 	EZ, EN, EI, ES, NZ, NN, NI, NS
 }
 
+export type CpuBackend = 'interpreter' | 'javascript' | 'wasm';
+
 export class CpuConfig {
-    public constructor(public interpreted: boolean = false) {
-    //public constructor(public interpreted: boolean = true) {
-    }
+    backend: CpuBackend;
+    compilation = new CpuCompilationStats();
+
+    constructor(interpreted = false) { this.backend = interpreted ? 'interpreter' : 'javascript' }
+    get interpreted() { return this.backend === 'interpreter' }
+    set interpreted(value: boolean) { this.backend = value ? 'interpreter' : 'javascript' }
 }
 
 // noinspection JSUnusedGlobalSymbols
@@ -241,7 +247,14 @@ export class CpuState extends Instruction {
 
     constructor(public memory: Memory, public syscallManager: SyscallManager, public config: CpuConfig) {
         super(0, 0)
-		this.icache = new InstructionCache(memory, syscallManager);
+        if (config?.backend === 'wasm' && typeof WebAssembly !== 'undefined') {
+            memory.enableWasmMemory();
+            if (!memory.wasmLayout) this.wasmRegisters = new WebAssembly.Memory({initial: 1, maximum: 1});
+        }
+        const registerBuffer = this.wasmRegisters?.buffer ?? new ArrayBuffer(32 * 4);
+        this.gpr_f = new Float32Array(registerBuffer, 0, 32);
+        this.gpr = new Int32Array(registerBuffer, 0, 32);
+		this.icache = new InstructionCache(memory, syscallManager, config);
 		this.fcr0 = 0x00003351;
 		this.fcr31 = 0x00000e00;
         this.vfpr.fill(NaN)
@@ -270,8 +283,8 @@ export class CpuState extends Instruction {
     icache: InstructionCache;
 
 	insideInterrupt: boolean = false;
-	gpr_Buffer = new ArrayBuffer(32 * 4);
-	gpr_f = new Float32Array(this.gpr_Buffer);
+    readonly wasmRegisters?: WebAssembly.Memory;
+    readonly gpr_f: Float32Array;
 
     jumpCall: InvalidatableCpuFunction | null = null
 
@@ -639,7 +652,16 @@ export class CpuState extends Instruction {
 		//for (let n = 0; n < 8; n++) this.vfprc[n] = other.vfprc[n];
 	}
 
-	private gpr = new Int32Array(this.gpr_Buffer);
+	private gpr: Int32Array;
+
+    withWasmRegisters(scratch: Int32Array, run: () => number) {
+        scratch.set(this.gpr);
+        try {
+            return run();
+        } finally {
+            this.gpr.set(scratch);
+        }
+    }
 
 	setGPR(n: number, value: number) {
 		if (n != 0) this.gpr[n] = value;
@@ -1324,7 +1346,7 @@ export class CpuState extends Instruction {
     }
 
     int__jr(link: boolean) {
-	    const newAddress = (this.PC & 0xf0000000) | (this.RS & ~0b11)
+        const newAddress = this.RS & ~3;
         if (link) {
             this.RD = this.PC + 8
         }
@@ -1477,13 +1499,15 @@ export class InstructionCache {
 	private functions: NumberDictionary<FunctionGeneratorResult | undefined> = {};
 	private examinedAddress: NumberDictionary<boolean> = {};
 	private createBind: IFunctionGenerator;
+    private wasmLoops = new Map<number, WasmLoop>();
 
-	constructor(public memory: Memory, public syscallManager: SyscallManager) {
+	constructor(public memory: Memory, public syscallManager: SyscallManager, private config?: CpuConfig) {
 		this.functionGenerator = new FunctionGenerator(memory, syscallManager, this);
 		this.createBind = this.create.bind(this);
 	}
 
 	invalidateAll() {
+		this.wasmLoops.clear();
 		for (let pc in this.examinedAddress) {
 			delete this.examinedAddress[pc];
 		}
@@ -1494,6 +1518,17 @@ export class InstructionCache {
 	}
 
 	invalidateRange(from: number, to: number) {
+        for (const [start, loop] of this.wasmLoops) {
+            if (loop.start < to && loop.end > from) this.wasmLoops.delete(start);
+        }
+        for (const start in this.functions) {
+            const func = this.functions[start];
+            if (func && func.info.min < to && func.info.max + 4 > from) {
+                this.cache[start]?.invalidate();
+                delete this.functions[start];
+                delete this.examinedAddress[start];
+            }
+        }
 		for (let pc = from; pc < to; pc += 4) {
 			if (this.cache[pc]) this.cache[pc].invalidate();
 			delete this.examinedAddress[pc];
@@ -1501,7 +1536,23 @@ export class InstructionCache {
 		}
 	}
 
+    getWasmLoop(address: number, info: FunctionInfo) {
+        if (this.config?.backend !== 'wasm' || typeof WebAssembly === 'undefined') return undefined;
+        const cached = this.wasmLoops.get(address);
+        if (cached) {
+            if (cached.end - 4 > info.max) return undefined;
+            for (let pc = address + 4; pc < cached.end; pc += 4) {
+                if (info.labels[pc]) return undefined;
+            }
+            return cached;
+        }
+        const loop = compileWasmLoop(this.memory, address, info.max, info.labels, this.config.compilation);
+        if (loop) this.wasmLoops.set(address, loop);
+        return loop;
+    }
+
 	private create(address: number, level:number): CpuFunctionWithArgs {
+        const start = performance.now();
 		this.examinedAddress[address] = true;
 		// @TODO: check if we have a function in this range already range already!
         const info = this.functionGenerator.getFunctionInfo(address, level);
@@ -1520,6 +1571,7 @@ export class InstructionCache {
 				console.log(func.code.code);
 			}
 		}
+        this.config?.compilation.javascript.record(performance.now() - start);
 		return func!.fargs;
 	}
 
@@ -1734,6 +1786,18 @@ export class FunctionGenerator {
 		}
 			
 		for (let PC = info.min; PC <= info.max; PC += 4) {
+            if (labels[PC]) {
+                func.add(labels[PC]);
+                const loop = this.instructionCache.getWasmLoop(PC, info);
+                if (loop) {
+                    const argument = `wasmLoop_${PC.toString(16)}`;
+                    args[argument] = loop;
+                    func.add(ast.raw(`args.${argument}.execute(state);`));
+                    cycles += (loop.end - PC) / 4;
+                    PC = loop.end - 4;
+                    continue;
+                }
+            }
             const di = this.decodeInstruction(PC);
             const type = di.type;
             const ins = this.generatePspInstruction(di);
@@ -1742,7 +1806,6 @@ export class FunctionGenerator {
             // @TODO: we should check the cycles per instruction
 			cycles++;
 			
-			if (labels[PC]) func.add(labels[PC]);
 			if (type.name == 'syscall') {
 				func.add(ast.raw(`${state_PC} = ${PC + 4};`));
 			}
@@ -1796,10 +1859,10 @@ export class FunctionGenerator {
 					//func.add(createCycles(PC));
 					//func.add(ast.raw('state.jumpCall = state.getFunction(state.PC = BRANCHPC);'));
 					if (type.name == 'jr') {
-						func.add(delayedCode);
-						
-						func.add(ast.raw(`${state_PC} = ${CpuState.GPR_access('state', di.instruction.rs)};`));
+						func.add(ins);
+						func.add(ast.raw(`${state_PC} = BRANCHPC;`));
 						func.add(ast.raw(`${state_jumpCall} = null;`));
+						func.add(delayedCode);
 						func.add(ast.raw(`return;`));
 					} else if (type.name == 'j') {
 						func.add(ins);

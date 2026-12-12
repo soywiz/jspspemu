@@ -33,6 +33,9 @@ declare const process: any
                 case "-d": case "-dynarec": case "--dynarec":
                     emu.cpuConfig.interpreted = false
                     break;
+                case "--wasm":
+                    emu.cpuConfig.backend = 'wasm'
+                    break;
                 default:
                     throw new Error(`Unknown switch ${param}`)
             }

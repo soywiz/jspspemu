@@ -1,6 +1,7 @@
 import './emu/global';
 import './ui/player.css';
 import { EmulatorController } from './emu/emulator_controller';
+import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
 globalReferenced();
@@ -26,6 +27,7 @@ const choose = element<HTMLButtonElement>('choose-file');
 const fileInput = element<HTMLInputElement>('load_file');
 const urlInput = element<HTMLInputElement>('game-url');
 const openUrl = element<HTMLButtonElement>('open-url');
+const backend = element<HTMLSelectElement>('cpu-backend');
 const demos = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-demo]'));
 const share = element<HTMLButtonElement>('show-share');
 const shareDialog = element<HTMLDialogElement>('share-dialog');
@@ -36,6 +38,14 @@ let touchEnabled = matchMedia('(pointer: coarse)').matches;
 let loading = false;
 let playing = false;
 let controller: EmulatorController | undefined;
+let currentLaunch: { source: string | File, demo?: HTMLButtonElement } | undefined;
+
+const wasmOption = backend.querySelector<HTMLOptionElement>('[value="wasm"]')!;
+wasmOption.disabled = typeof WebAssembly === 'undefined';
+const configuredBackend = localStorage.getItem('jspspemu.cpuBackend');
+if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !wasmOption.disabled)) {
+    backend.value = configuredBackend;
+}
 
 function initializeController() {
     return controller ??= new EmulatorController(
@@ -87,7 +97,7 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
     loading = true;
     playing = false;
     share.disabled = true;
-    choose.disabled = openUrl.disabled = true;
+    choose.disabled = openUrl.disabled = backend.disabled = true;
     for (const button of demos) {
         button.disabled = true;
         button.removeAttribute('aria-current');
@@ -101,11 +111,12 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
         const url = typeof source === 'string' ? webUrl(source) : undefined;
         const emulator = initializeController();
         emulator.showDeveloperTools(!developerPanel.hidden);
-        const title = await emulator.load(url?.href ?? source);
+        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend);
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
         game.title = game.textContent;
         playing = true;
+        currentLaunch = {source, demo};
         const permalink = new URL(location.href);
         permalink.hash = typeof source === 'string' ? source : '';
         history.replaceState(null, '', permalink.href);
@@ -116,12 +127,13 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
     } catch (error) {
         controller?.stop();
         playing = false;
+        currentLaunch = undefined;
         console.error(error);
         const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Check the file or use a server that allows cross-origin requests.';
         setStatus('error', 'Load failed', 'Could not load the game', detail);
     } finally {
         loading = false;
-        choose.disabled = openUrl.disabled = false;
+        choose.disabled = openUrl.disabled = backend.disabled = false;
         for (const button of demos) button.disabled = false;
         updateTouchControls();
     }
@@ -138,6 +150,10 @@ element<HTMLFormElement>('url-form').addEventListener('submit', event => {
     void load(urlInput.value.trim());
 });
 for (const demo of demos) demo.addEventListener('click', () => void load(demo.dataset.demo!, demo));
+backend.addEventListener('change', () => {
+    localStorage.setItem('jspspemu.cpuBackend', backend.value);
+    if (currentLaunch) void load(currentLaunch.source, currentLaunch.demo);
+});
 
 screen.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;

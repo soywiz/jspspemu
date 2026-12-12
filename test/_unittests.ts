@@ -24,3 +24,5 @@ import './memorytest';
 import './hle/elfTest';
 import './promisetest';
 import './cpu/cpu_interpreterTest';
+import './cpu/cpu_wasmTest';
+import './displayTest';

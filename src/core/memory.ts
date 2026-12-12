@@ -30,7 +30,17 @@ const SWL_SHIFT = new Uint32Array([24, 16, 8, 0]);
 const SWR_MASK = new Uint32Array([0x00000000, 0x000000FF, 0x0000FFFF, 0x00FFFFFF]);
 const SWR_SHIFT = new Uint32Array([0, 8, 16, 24]);
 
+export interface WasmMemoryLayout {
+    memory: WebAssembly.Memory;
+    guestBase: number;
+    guestSize: number;
+    registerScratch: Int32Array;
+}
+
 export abstract class Memory {
+    wasmLayout?: WasmMemoryLayout;
+    enableWasmMemory(_preserve = true) { }
+
     read8(addr: number): number {
         return this.lb(addr)
     }
@@ -359,26 +369,55 @@ export abstract class Memory {
 export const MemoryFields = fields<Memory>()
 
 class FastMemory extends Memory {
-	private buffer: ArrayBuffer;
-	private s8: Int8Array;
-	private u8: Uint8Array;
-	private s16: Int16Array;
-	private u16: Uint16Array;
-	private s32: Int32Array;
-	private u32: Uint32Array;
-	private f32: Float32Array;
+	private buffer!: ArrayBuffer;
+	private s8!: Int8Array;
+	private u8!: Uint8Array;
+	private s16!: Int16Array;
+	private u16!: Uint16Array;
+	private s32!: Int32Array;
+	private u32!: Uint32Array;
+	private f32!: Float32Array;
+    private guestBase = 0;
+    private triedWasmMemory = false;
 
-	constructor(size: number = 0x0a000000 + 4) {
+	constructor(private size: number = 0x0a000000 + 4) {
 		super();
-		this.buffer = new ArrayBuffer(size);
-		this.s8 = new Int8Array(this.buffer);
-		this.u8 = new Uint8Array(this.buffer);
-		this.u16 = new Uint16Array(this.buffer);
-		this.s16 = new Int16Array(this.buffer);
-		this.s32 = new Int32Array(this.buffer);
-		this.u32 = new Uint32Array(this.buffer);
-		this.f32 = new Float32Array(this.buffer);
+		this.setBuffer(new ArrayBuffer(size), 0);
 	}
+
+    private setBuffer(buffer: ArrayBuffer, base: number) {
+        this.buffer = buffer;
+        this.guestBase = base;
+        this.s8 = new Int8Array(buffer, base, this.size);
+        this.u8 = new Uint8Array(buffer, base, this.size);
+        this.u16 = new Uint16Array(buffer, base, this.size / 2);
+        this.s16 = new Int16Array(buffer, base, this.size / 2);
+        this.s32 = new Int32Array(buffer, base, this.size / 4);
+        this.u32 = new Uint32Array(buffer, base, this.size / 4);
+        this.f32 = new Float32Array(buffer, base, this.size / 4);
+    }
+
+    enableWasmMemory(preserve = true) {
+        if (this.triedWasmMemory || typeof WebAssembly === 'undefined') return;
+        this.triedWasmMemory = true;
+        // The first Wasm page holds registers for the active compiled loop.
+        const pageSize = 65536;
+        const pages = Math.ceil(this.size / pageSize) + 1;
+        let memory: WebAssembly.Memory;
+        try {
+            memory = new WebAssembly.Memory({initial: pages, maximum: pages});
+        } catch {
+            return;
+        }
+        if (preserve) new Uint8Array(memory.buffer, pageSize, this.size).set(this.u8);
+        this.setBuffer(memory.buffer, pageSize);
+        this.wasmLayout = {
+            memory,
+            guestBase: pageSize,
+            guestSize: this.size,
+            registerScratch: new Int32Array(memory.buffer, 0, 32),
+        };
+    }
 
 	reset() {
 	    this.s8.fill(0)
@@ -399,10 +438,10 @@ class FastMemory extends Memory {
 	lw_2(address: number) { return this.u32[address]; }
 
 	protected getBuffer(address: number):ArrayBuffer { return this.buffer; }
-	protected getOffsetInBuffer(address: number):number { return address & MASK; }
+	protected getOffsetInBuffer(address: number):number { return this.guestBase + (address & MASK); }
 
 	availableAfterAddress(address: number): number {
-		return this.buffer.byteLength - (address & MASK);
+		return this.size - (address & MASK);
 	}
 }
 

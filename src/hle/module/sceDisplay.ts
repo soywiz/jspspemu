@@ -36,12 +36,10 @@ export class sceDisplay {
 	}
 
 	_waitVblankAsync(thread: Thread, acceptCallbacks: AcceptCallbacks) {
-		this.context.display.updateTime();
 		return new WaitingThreadInfo('_waitVblankAsync', this.context.display, this.context.display.waitVblankAsync(thread), acceptCallbacks);
 	}
 
 	_waitVblankStartAsync(thread: Thread, acceptCallbacks: AcceptCallbacks) {
-		this.context.display.updateTime();
 		return new WaitingThreadInfo('_waitVblankStartAsync', this.context.display, this.context.display.waitVblankStartAsync(thread), acceptCallbacks);
 	}
 
@@ -57,14 +55,12 @@ export class sceDisplay {
 
 	@nativeFunction(0x984C27E7, 150, {disableInsideInterrupt: true})
     @U32 sceDisplayWaitVblankStart(@THREAD thread: Thread) {
-		return this._waitVblankAsync(thread, AcceptCallbacks.NO);
-		//return this._waitVblankStartAsync(thread, AcceptCallbacks.NO);
+		return this._waitVblankStartAsync(thread, AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0x46F186C3, 150, {disableInsideInterrupt: true})
     @U32 sceDisplayWaitVblankStartCB(@THREAD thread: Thread) {
-		return this._waitVblankAsync(thread, AcceptCallbacks.YES);
-		//return this._waitVblankStartAsync(thread, AcceptCallbacks.YES)
+		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES);
 	}
 
 	@nativeFunction(0x9C6EAAD7, 150)
@@ -75,11 +71,12 @@ export class sceDisplay {
 
 	@nativeFunction(0xDBA6C4C4, 150)
     @F32 sceDisplayGetFramePerSec() {
-		return PspDisplay.PROCESSED_PIXELS_PER_SECOND * PspDisplay.CYCLES_PER_PIXEL / (PspDisplay.PIXELS_IN_A_ROW * PspDisplay.NUMBER_OF_ROWS);
+		return PspDisplay.VERTICAL_SYNC_HZ;
 	}
 
 	@nativeFunction(0x4D4E10EC, 150)
 	@I32 sceDisplayIsVblank() {
+		this.context.display.updateTime();
 		return (this.context.display.secondsLeftForVblank == 0);
 	}
 

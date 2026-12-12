@@ -247,7 +247,8 @@ describe('pspautotests', function () {
                         //this.timeout(15000);
 
                         const emulator = new Emulator();
-                        emulator.interpreted = (process.argv[process.argv.length - 1] == '--interpreted')
+                        if (process.argv.includes('--wasm')) emulator.cpuConfig.backend = 'wasm';
+                        else emulator.interpreted = process.argv.includes('--interpreted');
                         const file_base = `./data/pspautotests/tests/${testGroupName}/${testName}`;
                         const file_prx = file_base + '.prx';
                         //const file_prx = file_base + '.iso';

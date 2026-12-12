@@ -1,0 +1,258 @@
+import type {CpuState} from './cpu_core';
+import {Instruction} from './cpu_instruction';
+import {Instructions} from './cpu_instructions';
+import {Memory, WasmMemoryLayout} from '../memory';
+
+export class CompilationTiming {
+    count = 0;
+    totalMs = 0;
+    maxMs = 0;
+
+    record(ms: number) {
+        this.count++;
+        this.totalMs += ms;
+        this.maxMs = Math.max(this.maxMs, ms);
+    }
+}
+
+export class CpuCompilationStats {
+    javascript = new CompilationTiming();
+    wasmEmission = new CompilationTiming();
+    wasmCompile = new CompilationTiming();
+    wasmLink = new CompilationTiming();
+    wasmRuns = 0;
+    wasmDirectRuns = 0;
+    interpreterRuns = 0;
+    wasmFailures = 0;
+}
+
+// The imported memory starts with 128 bytes of GPR scratch space. On FastMemory,
+// PSP RAM follows that reserved page in the same buffer used by JavaScript.
+const enum Op {
+    Loop = 0x03, If = 0x04, Else = 0x05, End = 0x0b, BranchIf = 0x0d, Return = 0x0f, Call = 0x10, Drop = 0x1a,
+    LocalGet = 0x20, LocalSet = 0x21, LocalTee = 0x22, Load = 0x28, Load8S = 0x2c, Load8U = 0x2d,
+    Load16S = 0x2e, Load16U = 0x2f, Store = 0x36, Store8 = 0x3a, Store16 = 0x3b,
+    Const = 0x41, Eqz = 0x45, Eq = 0x46, Ne = 0x47, LtS = 0x48, LtU = 0x49,
+    GtS = 0x4a, LeS = 0x4c, GeS = 0x4e, Add = 0x6a, Sub = 0x6b, And = 0x71,
+    Or = 0x72, Xor = 0x73, Shl = 0x74, ShrS = 0x75, ShrU = 0x76,
+}
+
+function unsignedLeb(value: number) {
+    const bytes: number[] = [];
+    do {
+        const byte = value & 0x7f;
+        value >>>= 7;
+        bytes.push(byte | (value ? 0x80 : 0));
+    } while (value);
+    return bytes;
+}
+
+function constant(value: number) {
+    const bytes = [Op.Const];
+    while (true) {
+        const byte = value & 0x7f;
+        value >>= 7;
+        if ((value === 0 && !(byte & 0x40)) || (value === -1 && (byte & 0x40))) {
+            bytes.push(byte);
+            return bytes;
+        }
+        bytes.push(byte | 0x80);
+    }
+}
+
+const register = (index: number) => index ? [...constant(0), Op.Load, 2, index * 4] : constant(0);
+const assign = (index: number, value: number[]) => index ? [...constant(0), ...value, Op.Store, 2, index * 4] : [];
+
+const registerBinary: Record<string, Op> = {
+    add: Op.Add, addu: Op.Add, sub: Op.Sub, subu: Op.Sub, and: Op.And, or: Op.Or, xor: Op.Xor,
+    slt: Op.LtS, sltu: Op.LtU,
+};
+const immediateBinary: Record<string, Op> = {
+    addi: Op.Add, addiu: Op.Add, andi: Op.And, ori: Op.Or, xori: Op.Xor, slti: Op.LtS, sltiu: Op.LtU,
+};
+const immediateShift: Record<string, Op> = {sll: Op.Shl, sra: Op.ShrS, srl: Op.ShrU};
+const loads = ['lb', 'lbu', 'lh', 'lhu', 'lw'] as const;
+const stores = ['sb', 'sh', 'sw'] as const;
+const directLoads = [[Op.Load8S, 1], [Op.Load8U, 1], [Op.Load16S, 2], [Op.Load16U, 2], [Op.Load, 4]];
+const directStores = [[Op.Store8, 1], [Op.Store16, 2], [Op.Store, 4]];
+
+function checkGuestAddress(address: number[], width: number, layout: WasmMemoryLayout) {
+    const mask = Memory.MASK & ~(width - 1);
+    return [...address, ...constant(mask), Op.And, Op.LocalTee, 2, ...constant(layout.guestSize), Op.LtU];
+}
+
+function guestAddress(layout: WasmMemoryLayout) {
+    return [Op.LocalGet, 2, ...constant(layout.guestBase), Op.Add];
+}
+
+function encodeInstruction(name: string, instruction: Instruction, layout?: WasmMemoryLayout) {
+    const {rs, rt, rd, imm16, u_imm16, pos} = instruction;
+    if (name === 'nop') return [];
+    if (name === 'lui') return assign(rt, constant(imm16 << 16));
+    if (registerBinary[name]) return assign(rd, [...register(rs), ...register(rt), registerBinary[name]]);
+    if (immediateBinary[name]) {
+        const immediate = name === 'andi' || name === 'ori' || name === 'xori' ? u_imm16 : imm16;
+        return assign(rt, [...register(rs), ...constant(immediate), immediateBinary[name]]);
+    }
+    if (immediateShift[name]) return assign(rd, [...register(rt), ...constant(pos), immediateShift[name]]);
+    const address = [...register(rs), ...constant(imm16), Op.Add];
+    const load = loads.findIndex(operation => operation === name);
+    if (load !== -1) {
+        const [opcode, width] = directLoads[load];
+        const value = layout ? [
+            ...checkGuestAddress(address, width, layout), Op.If, 0x7f,
+            ...guestAddress(layout), opcode, 0, 0,
+            Op.Else, ...constant(0), Op.End,
+        ] : [...address, ...constant(load), Op.Call, 0];
+        return rt ? assign(rt, value) : [...value, Op.Drop];
+    }
+    const store = stores.findIndex(operation => operation === name);
+    if (store !== -1) {
+        const [opcode, width] = directStores[store];
+        return layout ? [
+            ...checkGuestAddress(address, width, layout), Op.If, 0x40,
+            ...guestAddress(layout), ...register(rt), opcode, 0, 0, Op.End,
+        ] : [...address, ...register(rt), ...constant(store), Op.Call, 1];
+    }
+    return undefined;
+}
+
+const branchComparisons: Record<string, Op> = {
+    beq: Op.Eq, bne: Op.Ne, bgez: Op.GeS, bgtz: Op.GtS, blez: Op.LeS, bltz: Op.LtS,
+};
+
+function name(instruction: Instruction) {
+    return Instructions.instance.findByData(instruction.IDATA, instruction.PC).name;
+}
+
+function section(id: number, bytes: number[]) { return [id, ...unsignedLeb(bytes.length), ...bytes] }
+function field(value: string) { return [value.length, ...Array.from(value, char => char.charCodeAt(0))] }
+
+function moduleBytes(body: number[], condition: number[], delay: number[]) {
+    const i32 = 0x7f;
+    const code = [
+        1, 3, i32, // Branch condition, remaining iterations and aligned guest address.
+        ...constant(262144), Op.LocalSet, 1,
+        Op.Loop, 0x40,
+        ...body,
+        ...condition, Op.LocalSet, 0,
+        ...delay,
+        Op.LocalGet, 0, Op.Eqz, Op.If, 0x40, ...constant(1), Op.Return, Op.End,
+        Op.LocalGet, 1, ...constant(1), Op.Sub, Op.LocalTee, 1, Op.BranchIf, 0,
+        Op.End,
+        ...constant(0), Op.End,
+    ];
+    return new Uint8Array([
+        0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...section(1, [3, 0x60, 2, i32, i32, 1, i32, 0x60, 3, i32, i32, i32, 0, 0x60, 0, 1, i32]),
+        ...section(2, [3,
+            ...field('env'), ...field('load'), 0, 0,
+            ...field('env'), ...field('store'), 0, 1,
+            ...field('env'), ...field('registers'), 2, 0, 1,
+        ]),
+        ...section(3, [1, 2]),
+        ...section(7, [1, ...field('run'), 0, 2]),
+        ...section(10, [1, ...unsignedLeb(code.length), ...code]),
+    ]);
+}
+
+export class WasmLoop {
+    private module?: WebAssembly.Module;
+    private runners = new WeakMap<CpuState, (() => number) | null>();
+
+    constructor(readonly start: number, readonly end: number, bytes: Uint8Array,
+                private instructions: [number, string][], private stats: CpuCompilationStats) {
+        const submitted = performance.now();
+        void WebAssembly.compile(bytes).then(module => {
+            this.module = module;
+            stats.wasmCompile.record(performance.now() - submitted);
+        }, () => { stats.wasmFailures++ });
+    }
+
+    execute(state: CpuState) {
+        const runner = this.getRunner(state);
+        if (runner) {
+            this.stats.wasmRuns++;
+            if (state.memory.wasmLayout) this.stats.wasmDirectRuns++;
+            let finished = runner();
+            while (!finished && state.insideInterrupt) finished = runner();
+            if (!finished) this.yieldLoop(state);
+            state.setPC(this.end);
+            return;
+        }
+
+        this.stats.interpreterRuns++;
+        state.setPC(this.start);
+        const iterations = Math.ceil(16384 / this.instructions.length);
+        for (let iteration = 0; iteration < iterations || state.insideInterrupt; iteration++) {
+            for (const [word, method] of this.instructions) {
+                state.IDATA = word;
+                const execute = (state as unknown as Record<string, (this: CpuState) => void>)[method];
+                execute.call(state);
+            }
+            if (state.PC === this.end) return;
+        }
+        this.yieldLoop(state);
+    }
+
+    private yieldLoop(state: CpuState): never {
+        state.setPC(this.start);
+        state.jumpCall = null;
+        return state.throwEndCycles();
+    }
+
+    private getRunner(state: CpuState) {
+        const {memory} = state;
+        const layout = memory.wasmLayout;
+        const registers = layout?.memory ?? state.wasmRegisters;
+        if (!this.module || !registers) return null;
+        const existing = this.runners.get(state);
+        if (existing !== undefined) return existing;
+        const start = performance.now();
+        let runner: (() => number) | null = null;
+        try {
+            const instance = new WebAssembly.Instance(this.module, {env: {
+                registers,
+                load: (address: number, operation: number) => memory[loads[operation]](address),
+                store: (address: number, value: number, operation: number) => memory[stores[operation]](address, value),
+            }});
+            const run = instance.exports.run as () => number;
+            runner = layout ? () => state.withWasmRegisters(layout.registerScratch, run) : run;
+        } catch {
+            this.stats.wasmFailures++;
+        }
+        this.stats.wasmLink.record(performance.now() - start);
+        this.runners.set(state, runner);
+        return runner;
+    }
+}
+
+export function compileWasmLoop(memory: Memory, start: number, max: number, labels: Record<number, boolean>, stats: CpuCompilationStats) {
+    const emissionStart = performance.now();
+    const body: number[] = [];
+    const instructions: [number, string][] = [];
+    const limit = Math.min(max, start + 64 * 4);
+    for (let pc = start; pc < limit; pc += 4) {
+        if (pc !== start && labels[pc]) return undefined;
+        const instruction = Instruction.fromMemoryAndPC(memory, pc);
+        const operation = name(instruction);
+        instructions.push([instruction.IDATA, `int_${operation}`]);
+        const comparison = branchComparisons[operation];
+        if (comparison) {
+            if (pc + 4 > max || labels[pc + 4] || pc + 4 + instruction.imm16 * 4 !== start) return undefined;
+            const delay = Instruction.fromMemoryAndPC(memory, pc + 4);
+            const delayName = name(delay);
+            const delayCode = encodeInstruction(delayName, delay, memory.wasmLayout);
+            if (!delayCode || !body.length) return undefined;
+            const right = operation === 'beq' || operation === 'bne' ? register(instruction.rt) : constant(0);
+            const bytes = moduleBytes(body, [...register(instruction.rs), ...right, comparison], delayCode);
+            stats.wasmEmission.record(performance.now() - emissionStart);
+            instructions.push([delay.IDATA, `int_${delayName}`]);
+            return new WasmLoop(start, pc + 8, bytes, instructions, stats);
+        }
+        const code = encodeInstruction(operation, instruction, memory.wasmLayout);
+        if (!code) return undefined;
+        body.push(...code);
+    }
+    return undefined;
+}

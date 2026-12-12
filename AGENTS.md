@@ -1,0 +1,26 @@
+# jspspemu
+
+jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and has a headless Node.js entry point.
+
+## Repository map
+
+- `src/app.ts`, `src/ui/player.css`, and `dist/index.html` define the browser interface. `src/emu/emulator_controller.ts` connects it to WebGL, audio, input, and the optional GPU developer panel.
+- `src/emu/emulator.ts` owns the shared emulator lifecycle. `src/headless.ts` is the Node.js entry point.
+- `src/core/` implements the CPU, GPU, memory, and other emulated hardware. `src/hle/` implements PSP system modules and virtual filesystems. `src/format/` parses file formats.
+- `test/` contains the test suites. `data/pspautotests` is the integration-test submodule. `data/samples` contains browser demo assets.
+
+## Development and verification
+
+- Use Node.js 14 or newer and install the locked dependencies with `npm ci`.
+- Initialize the test fixtures with `git submodule update --init --recursive` before running integration tests.
+- Run `npm run build` to type-check, bundle the app, and prepare its static assets. Run `npm run serve` for local browser testing and use the URL it prints.
+- Run `npm test` for both test suites. Use `npm run unit_test` or `npm run integration_test` to run a suite separately.
+- For CPU changes, run `npm run test_interpreted`. For changes to the experimental Wasm backend, run `npm test -- --wasm`.
+- For player changes, check the affected flows in a WebGL-enabled browser. Use a bundled demo to verify rendering and exercise any affected loading, input, or developer-panel controls.
+
+## Working in the codebase
+
+- Match the surrounding TypeScript style and reuse existing emulator abstractions. Keep browser-specific DOM code out of the shared emulator so headless execution still works.
+- When changing PSP behavior, preserve syscall NIDs and argument types, register and memory semantics, and existing file-format compatibility unless the change addresses them directly.
+- Keep the GPU developer panel closed by default. When changing the player, preserve local file loading, existing `#` links to games, and keyboard, gamepad, and touch controls.
+- Edit `dist/index.html` directly for markup. The app bundle, stylesheet, source maps, and copied demo assets are generated. Update the source files or `utils/prepare_web.js` for those changes.

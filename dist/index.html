@@ -89,6 +89,14 @@
               <button type="submit" class="button secondary" id="open-url">Open</button>
             </form>
           </details>
+          <label class="backend-field" for="cpu-backend">
+            <span>CPU backend</span>
+            <select id="cpu-backend">
+              <option value="javascript">JavaScript dynarec</option>
+              <option value="interpreter">Interpreter</option>
+              <option value="wasm">WebAssembly (experimental)</option>
+            </select>
+          </label>
         </section>
 
         <section class="card sidebar-card demos" aria-labelledby="demos-title">
@@ -97,6 +105,8 @@
             <button type="button" class="demo" data-demo="samples/cube.elf"><span class="demo-icon cube" aria-hidden="true">◇</span><span class="demo-name">3D Cube<small>Graphics · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
             <button type="button" class="demo" data-demo="samples/clut.pbp"><span class="demo-icon palette" aria-hidden="true"></span><span class="demo-name">Color Palette<small>Graphics · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
             <button type="button" class="demo" data-demo="samples/controller.elf"><span class="demo-icon pad" aria-hidden="true">✚</span><span class="demo-name">Controller Test<small>Input · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
+            <button type="button" class="demo" data-demo="samples/minifire.elf"><span class="demo-icon palette" aria-hidden="true">▲</span><span class="demo-name">Minifire<small>Graphics · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
+            <button type="button" class="demo" data-demo="samples/compilerPerf.pbp"><span class="demo-icon cube" aria-hidden="true">◇</span><span class="demo-name">Compiler Performance<small>Benchmark · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
           </div>
         </section>
       </aside>
