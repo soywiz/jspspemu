@@ -404,11 +404,7 @@ export class BitUtils {
     }
 
 	static extractSigned(data: number, offset: number, length: number) {
-        const mask = this.mask(length);
-        const signBit = (1 << (offset + (length - 1)));
-        let value = this.extract(data, offset, length);
-        if ((value & signBit) != 0) value |= ~mask;
-		return value;
+		return this.signExtend(this.extract(data, offset, length), length);
 	}
 
 	static extractScale1f(data: number, offset: number, length: number) {
