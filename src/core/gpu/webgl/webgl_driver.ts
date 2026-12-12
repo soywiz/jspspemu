@@ -16,6 +16,7 @@ import {ClearBufferSet, GL} from "./webgl_enums";
 import {mat4} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer} from "../gpu_vertex";
+import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {EmulatorUI} from "../../../ui/emulator_ui";
 import {Memory} from "../../memory";
 
@@ -69,6 +70,7 @@ export class WebGlPspDrawDriver {
 
 		if (this.cache) this.cache.invalidateWithGl(this.gl);
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
+		this.projectedSpriteDataBuffer = null;
 		this.gl.clear(this.gl.COLOR_BUFFER_BIT);
 	}
 
@@ -295,6 +297,8 @@ export class WebGlPspDrawDriver {
 	
 	private optimizedDataBuffer:WebGLBuffer|null = null;
 	private optimizedIndexBuffer:WebGLBuffer|null = null;
+	private projectedSpriteDataBuffer:WebGLBuffer|null = null;
+	private projectedSprites = new ProjectedSpriteBuffer();
 	
 	get rehashSignal() { return this.textureHandler.rehashSignal }
 	enableColors: boolean = true;
@@ -339,13 +343,13 @@ export class WebGlPspDrawDriver {
 		
 		this.textureHandler.startFrame();
 		for (let batch of transfer.batches.slice(0, this.drawRatio * transfer.batches.length)) {
-			this.drawOptimized(buffer, batch);
+			this.drawOptimized(buffer, batch, verticesData);
 		}
 		this.textureHandler.endFrame();
 	}
 
 	private vs = new VertexInfo();	
-	drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer): void {
+	private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array): void {
 		this.state.writeData(new Uint32Array(data, batch.stateOffset, 512));
 		this.beforeDraw(this.state);
         const state = this.state;
@@ -360,37 +364,58 @@ export class WebGlPspDrawDriver {
 		vs.setState(this.state);
 		let primType = batch.primType;
 
-        const globalVertexOffset = batch.dataLow;
+		const projectedSprite = primType === PrimitiveType.Sprites && !vs.transform2D;
+		let baseOffset = batch.dataLow;
+		let stride = vs.size;
+		let positionOffset = vs.positionOffset;
+		let textureOffset = vs.textureOffset;
+		let colorOffset = vs.colorOffset;
+		if (projectedSprite) {
+			const endpoints = verticesData.subarray(batch.dataLow, batch.dataHigh);
+			const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
+			const sprites = this.projectedSprites.expand(endpoints, vs, this.transformMatrix, state.viewport, bones);
+			if (!this.projectedSpriteDataBuffer) this.projectedSpriteDataBuffer = gl.createBuffer();
+			databuffer = this.projectedSpriteDataBuffer!;
+			gl.bindBuffer(gl.ARRAY_BUFFER, databuffer);
+			gl.bufferData(gl.ARRAY_BUFFER, sprites, gl.DYNAMIC_DRAW);
+			baseOffset = 0;
+			stride = ProjectedSpriteBuffer.stride;
+			positionOffset = ProjectedSpriteBuffer.positionOffset;
+			textureOffset = ProjectedSpriteBuffer.textureOffset;
+			colorOffset = ProjectedSpriteBuffer.colorOffset;
+		}
         let indexStart = batch.indexLow * 2;
 		
-		gl.bindBuffer(gl.ARRAY_BUFFER, databuffer);
-        const program = this.cache.getProgram(vs, state, true);
+        const program = this.cache.getProgram(vs, state, true, projectedSprite);
         program.use();
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
 		if (vs.hasPosition) {
-			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, convertVertexNumericEnum[vs.position], vs.size, vs.positionOffset + globalVertexOffset);	
+			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
+			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, type, stride, positionOffset + baseOffset);
 		}
 		if (vs.hasTexture) {
-			this.setAttribute(databuffer, program.vTexcoord, vs.textureComponents, convertVertexNumericUnsignedEnum[vs.texture], vs.size, vs.textureOffset + globalVertexOffset);
+			const type = projectedSprite ? GL.FLOAT : convertVertexNumericUnsignedEnum[vs.texture];
+			const components = projectedSprite ? 2 : vs.textureComponents;
+			this.setAttribute(databuffer, program.vTexcoord, components, type, stride, textureOffset + baseOffset);
 		}
 
 		if (vs.hasColor) {
 			if (vs.color == ColorEnum.Color8888) {
-				this.setAttribute(databuffer, program.vColor, 4, GL.UNSIGNED_BYTE, vs.size, vs.colorOffset + globalVertexOffset);
+				this.setAttribute(databuffer, program.vColor, 4, GL.UNSIGNED_BYTE, stride, colorOffset + baseOffset);
 			} else {
-				this.setAttribute(databuffer, program.vColor, 1, GL.UNSIGNED_SHORT, vs.size, vs.colorOffset + globalVertexOffset);
+				this.setAttribute(databuffer, program.vColor, 1, GL.UNSIGNED_SHORT, stride, colorOffset + baseOffset);
 			}
 		}
 
-		if (vs.hasNormal) {
-			this.setAttribute(databuffer, program.vNormal, vs.normalComponents, convertVertexNumericEnum[vs.normal], vs.size, vs.normalOffset + globalVertexOffset);
+		if (!projectedSprite && vs.hasNormal) {
+			this.setAttribute(databuffer, program.vNormal, vs.normalComponents, convertVertexNumericEnum[vs.normal], vs.size, vs.normalOffset + baseOffset);
 		}
 		
-		if (vs.realWeightCount > 0) {
-			this.setAttribute(databuffer, program.vertexWeight1, Math.min(4, vs.realWeightCount), convertVertexNumericEnum[vs.weight], vs.size, vs.oneWeightOffset(0) + globalVertexOffset);
+		if (!projectedSprite && vs.realWeightCount > 0) {
+			this.setAttribute(databuffer, program.vertexWeight1, Math.min(4, vs.realWeightCount), convertVertexNumericEnum[vs.weight], vs.size, vs.oneWeightOffset(0) + baseOffset);
 			if (vs.realWeightCount > 4) {
-				this.setAttribute(databuffer, program.vertexWeight2, Math.min(4, vs.realWeightCount - 4), convertVertexNumericEnum[vs.weight], vs.size, vs.oneWeightOffset(4) + globalVertexOffset);
+				this.setAttribute(databuffer, program.vertexWeight2, Math.min(4, vs.realWeightCount - 4), convertVertexNumericEnum[vs.weight], vs.size, vs.oneWeightOffset(4) + baseOffset);
 			}
 			for (let n = 0; n < vs.realWeightCount; n++) {
 				program.getUniform("matrixBone" + n).setMat4x3(this.state.skinning.boneMatrices[n]);
@@ -431,9 +456,9 @@ export class WebGlPspDrawDriver {
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();
 		if (vs.hasTexture) program.vTexcoord.disable();
-		if (vs.hasNormal) program.vNormal.disable();
+		if (!projectedSprite && vs.hasNormal) program.vNormal.disable();
 		
-		if (vs.realWeightCount > 0) {
+		if (!projectedSprite && vs.realWeightCount > 0) {
 			program.vertexWeight1.disable();
 			if (vs.realWeightCount > 4) {
 				program.vertexWeight2.disable();

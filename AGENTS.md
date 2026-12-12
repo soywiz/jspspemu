@@ -9,6 +9,11 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 - `src/core/` implements the CPU, GPU, memory, and other emulated hardware. `src/hle/` implements PSP system modules and virtual filesystems. `src/format/` parses file formats.
 - `test/` contains the test suites. `data/pspautotests` is the integration-test submodule. `data/samples` contains browser demo assets.
 
+## PSP emulator references
+
+- Compare PSP hardware behavior against mature implementations in [PPSSPP](https://github.com/hrydgard/ppsspp) and [Jpcsp](https://github.com/jpcsp/jpcsp).
+- Follow the [PSP emulator reference skill](.agents/skills/psp-emulator-references/SKILL.md) to find relevant code and reproduce differences with PSP samples or autotests.
+
 ## Development and verification
 
 - Use Node.js 14 or newer and install the locked dependencies with `npm ci`.

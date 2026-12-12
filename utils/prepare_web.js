@@ -17,7 +17,7 @@ function copyAsset(source, destination) {
     }
 }
 
-for (const sample of ['cube.elf', 'clut.pbp', 'controller.elf', 'minifire.elf', 'compilerPerf.pbp']) {
+for (const sample of ['cube.elf', 'clut.pbp', 'controller.elf', 'minifire.elf', 'sprite.pbp', 'compilerPerf.pbp']) {
     const file = path.join('samples', sample);
     copyAsset(path.join(root, 'data', file), path.join(root, 'dist', file));
 }

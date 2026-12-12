@@ -1,10 +1,69 @@
 ﻿
 
 import {assert, before, after, it, describe} from "./@microtest";
+import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
+import {ColorEnum, NumericEnum, VertexInfo} from "../src/core/gpu/gpu_state";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    describe('projected sprites', () => {
+        const format = new VertexInfo();
+        format.texture = NumericEnum.Float;
+        format.textureComponentsCount = 2;
+        format.color = ColorEnum.Color8888;
+        format.position = NumericEnum.Float;
+        format.updateSizeAndPositions();
+
+        const projection = new Float32Array([
+            1, 1, 0, 0,
+            -1, 1, 0, 0,
+            0, 0, 0.5, 1,
+            0, 0, 0, 1,
+        ]);
+        const viewport = {width: 240, height: -136};
+
+        it('builds screen-aligned corners with the depth and color of the second endpoint', () => {
+            const input = new Float32Array([
+                0, 0, 0, -0.5, -0.5, 0,
+                1, 1, 0, 0.75, 0.25, 1,
+            ]);
+            const color = 0xff336699;
+            new Uint32Array(input.buffer)[8] = color;
+            const sprites = new ProjectedSpriteBuffer();
+            const vertices = sprites.expand(new Uint8Array(input.buffer), format, projection, viewport);
+            const colors = new Uint32Array(vertices.buffer);
+            const expected = [
+                [0, -1, 0.25, 0, 0],
+                [0.25, 0.5, 0.25, 1, 1],
+                [0.25, -1, 0.25, 0, 1],
+                [0, 0.5, 0.25, 1, 0],
+            ];
+            assert.equal(vertices.length, 24);
+            for (let n = 0; n < expected.length; n++) {
+                assert.equal(vertices.subarray(n * 6, n * 6 + 5).join(','), expected[n].join(','));
+                assert.equal(colors[n * 6 + 5], color);
+            }
+
+            sprites.expand(new Uint8Array(input.buffer), format, projection, {width: 240, height: 136});
+            assert.equal(vertices.subarray(15, 17).join(','), '1,0');
+            assert.equal(vertices.subarray(21, 23).join(','), '0,1');
+        });
+
+        it('discards the whole rectangle when either endpoint is behind the camera', () => {
+            const input = new Float32Array([
+                0, 0, 0, -0.5, -0.5, 0,
+                1, 1, 0, 0.75, 0.25, 1,
+            ]);
+            const sprites = new ProjectedSpriteBuffer();
+            const bytes = new Uint8Array(input.buffer);
+            sprites.expand(bytes, format, projection, viewport);
+            input[5] = -2;
+            const vertices = sprites.expand(bytes, format, projection, viewport);
+            assert.ok(vertices.every(value => value === 0));
+        });
+    });
+
     describe('vertex reading', () => {
 		it('should work', () => {
 		    /*

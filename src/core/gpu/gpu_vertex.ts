@@ -34,8 +34,9 @@ class SpriteExpander {
         let code = `"use strict";`;
 
         code += `const i8  = new Uint8Array(input.buffer, input.byteOffset);\n`;
-		code += `const i16 = new Uint16Array(input.buffer, input.byteOffset);\n`;
-		code += `const i32 = new Uint32Array(input.buffer, input.byteOffset);\n`;
+		if (vi.size % 4 === 0) {
+			code += `const i32 = new Uint32Array(input.buffer, input.byteOffset);\n`;
+		}
 		code += `const o8  = new Uint8Array(output.buffer, output.byteOffset);\n`;
 		if (vi.align >= 2) {
 			code += `const o16 = new Uint16Array(output.buffer, output.byteOffset);\n`;

@@ -304,22 +304,31 @@ class PspGpuList {
 			p2 = memory.lw_2(current4) | 0;
 			if ((((p2 >> 24) & 0xFF) != Op.PRIM) || (param3(p2, 16) != primitiveType)) break;
 			vertex2Count = param16(p2, 0) | 0;
-			totalVertexCount += vertex2Count;
 			if (isSprite) {
-				_optimizedDrawBuffer.addVerticesIndicesSprite(vertex2Count);
+				const pairedCount = vertex2Count & ~1;
+				if (pairedCount > 0) {
+					const offset = totalVertexCount * vertexSize;
+					const size = pairedCount * vertexSize;
+					const endpoints = vertexInput.subarray(offset, offset + size);
+					_optimizedDrawBuffer.addVerticesIndicesSprite(pairedCount);
+					if (vertexInfo.transform2D) {
+						_optimizedDrawBuffer.addVerticesDataSprite(endpoints, size, pairedCount, vertexInfo);
+					} else {
+						_optimizedDrawBuffer.addVerticesData(endpoints, size);
+					}
+				}
 			} else {
 				if (drawTypeDegenerated && (batchPrimCount > 0)) _optimizedDrawBuffer.join(vertexSize);
 				_optimizedDrawBuffer.addVerticesIndices(vertex2Count);
 			}
+			totalVertexCount += vertex2Count;
 			current4++;
 			batchPrimCount++;
 		}
 
 		this.stats.vertexCount += totalVertexCount;
 		let totalVerticesSize = totalVertexCount * vertexSize;
-		if (isSprite) {
-			_optimizedDrawBuffer.addVerticesDataSprite(vertexInput, totalVerticesSize, totalVertexCount, vertexInfo);
-		} else {
+		if (!isSprite) {
 			_optimizedDrawBuffer.addVerticesData(vertexInput, totalVerticesSize);
 		}
 		vertexInfo.address += totalVerticesSize;

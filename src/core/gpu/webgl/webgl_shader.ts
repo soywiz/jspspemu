@@ -16,18 +16,20 @@ export class ShaderCache {
 		this.gl = gl;
 	}
 
-	getProgram(vertex: VertexInfo, state: GpuState, optimized:boolean) {
+	getProgram(vertex: VertexInfo, state: GpuState, optimized:boolean, projectedSprite = false) {
         let hash = vertex.hash;
         hash += Math.pow(2, 32) * (state.alphaTest.enabled ? 1 : 0);
 		hash += Math.pow(2, 33) * (state.clearing ? 1 : 0);
 		hash += Math.pow(2, 34) * (optimized ? 1 : 0);
+		hash += Math.pow(2, 35) * (projectedSprite ? 1 : 0);
 		if (this.programs[hash]) return this.programs[hash];
-		return this.programs[hash] = this.createProgram(vertex, state, optimized);
+		return this.programs[hash] = this.createProgram(vertex, state, optimized, projectedSprite);
 	}
 
-	createProgram(vertex: VertexInfo, state: GpuState, optimized:boolean) {
+	createProgram(vertex: VertexInfo, state: GpuState, optimized:boolean, projectedSprite = false) {
         const defines: string[] = [];
         if (optimized) defines.push('OPTIMIZED 1');
+		if (projectedSprite) defines.push('PROJECTED_SPRITE 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
 		if (vertex.hasPosition) defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);
@@ -44,7 +46,7 @@ export class ShaderCache {
 			if (state.alphaTest.enabled) defines.push('ALPHATEST 1');
 		}
 
-		defines.push(`VERTEX_SKINNING ${vertex.realWeightCount}`);
+		defines.push(`VERTEX_SKINNING ${projectedSprite ? 0 : vertex.realWeightCount}`);
 
         const preppend = defines.map(item => `#define ${item}`).join("\n");
 

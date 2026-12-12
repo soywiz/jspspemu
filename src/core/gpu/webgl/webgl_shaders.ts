@@ -112,7 +112,11 @@ precision mediump float;
 
 uniform mat4 u_modelViewProjMatrix;
 
-attribute vec4 vPosition;
+#ifdef PROJECTED_SPRITE
+  attribute highp vec4 vPosition;
+#else
+  attribute vec4 vPosition;
+#endif
 
 uniform int u_enableSkinning;
 
@@ -281,21 +285,25 @@ void main() {
     v_Texcoord = u_texMatrix * tcoord;
   #endif
 
-  vec4 pos = vPosition;
-  #ifndef TRANSFORM_2D
-    #if VERTEX_POSITION == TYPE_BYTE
-    pos.xyz /= vec3(127.0);
-    #elif VERTEX_POSITION == TYPE_SHORT
-    pos.xyz /= vec3(32767.0);
+  #ifdef PROJECTED_SPRITE
+    gl_Position = vPosition;
+  #else
+    vec4 pos = vPosition;
+    #ifndef TRANSFORM_2D
+      #if VERTEX_POSITION == TYPE_BYTE
+      pos.xyz /= vec3(127.0);
+      #elif VERTEX_POSITION == TYPE_SHORT
+      pos.xyz /= vec3(32767.0);
+      #endif
     #endif
-  #endif
-  
-  #if (VERTEX_SKINNING >= 1)
-    if (u_enableSkinning != 0) {
-      pos = performSkinning(pos);
-    }
-  #endif
 
-  gl_Position = u_modelViewProjMatrix * pos;
+    #if (VERTEX_SKINNING >= 1)
+      if (u_enableSkinning != 0) {
+        pos = performSkinning(pos);
+      }
+    #endif
+
+    gl_Position = u_modelViewProjMatrix * pos;
+  #endif
 }
 `
