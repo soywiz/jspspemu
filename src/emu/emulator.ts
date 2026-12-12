@@ -117,8 +117,9 @@ export class Emulator {
 	}
 
     stop() {
-        this.doFrameRunning = false
-		if (!this.display) return
+        if (this.frameRequest === undefined) return
+        cancelAnimationFrame(this.frameRequest)
+        this.frameRequest = undefined
         this.controller?.unregister()
         this.display.unregister()
         this.gpu.unregister()
@@ -126,9 +127,9 @@ export class Emulator {
         this.threadManager.unregister()
 	}
 
-	private doFrameRunning = false
+    private frameRequest: number | undefined
     private doFrame = () => {
-        if (this.doFrameRunning) requestAnimationFrame(this.doFrame)
+        this.frameRequest = requestAnimationFrame(this.doFrame)
         Microtask.queueExecuteNow(() => {
             this.display.frame()
             this.controller.frame()
@@ -190,7 +191,6 @@ export class Emulator {
         this.audio.register()
         this.threadManager.register()
 
-        this.doFrameRunning = true
         this.doFrame()
 	}
 

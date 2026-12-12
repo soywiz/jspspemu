@@ -94,14 +94,14 @@ export async function statFileAsync(url: string): Promise<{size: number, date: D
             });
         })
     } else {
+        // Some static servers, including esbuild's development server, only serve GET.
         const request = await _downloadFileAsync('HEAD', url)
-        //console.error('content-type', request.getResponseHeader('content-type'));
-        //console.log(request.getAllResponseHeaders());
-
-        const size = parseInt(request.getResponseHeader('content-length') ?? '0');
+            .catch(() => _downloadFileAsync('GET', url, { Range: 'bytes=0-0' }));
+        const total = request.getResponseHeader('content-range')?.match(/\/(\d+)$/)?.[1];
+        const size = Number(total ?? request.getResponseHeader('content-length') ?? request.response?.byteLength ?? 0);
         const date = new Date(Date.parse(request.getResponseHeader('last-modified') ?? ''));
 
-        return {size: size, date: date};
+        return { size, date };
     }
 }
 

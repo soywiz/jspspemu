@@ -1,262 +1,143 @@
-///<reference path="./global.ts" />
-
 import { WebGlPspDrawDriver } from '../core/gpu/webgl/webgl_driver';
 import { GpuStats } from '../core/gpu/gpu_stats';
-import { Emulator } from './emulator';
-import {numberToFileSize, numberToSeparator, Signal0, Signal1, WatchValue} from "../global/utils";
-import {dropboxClient} from "../hle/vfs/vfs_dropbox";
+import { numberToFileSize, numberToSeparator } from '../global/utils';
+import { dropboxClient } from '../hle/vfs/vfs_dropbox';
+import { EmulatorUI } from '../ui/emulator_ui';
 
-interface OverlaySection {
-    element: HTMLElement;
-    update(): void;
-    reset(): void;
-}
+type CounterKey = Exclude<keyof GpuStats, 'onStats' | 'updateAndReset'>;
 
-let canDOMCreateElements = (typeof document != 'undefined');
-
-class OverlayCounter<T> implements OverlaySection {
-    // @ts-ignore
-    public value: T;
-    // @ts-ignore
-    public element: HTMLElement;
-
-    constructor(public name: string, private resetValue: T, private representer?: (v: T) => any) {
-        this.reset();
-        if (canDOMCreateElements) {
-            this.element = document.createElement('div');
-        }
-    }
-    update() {
-        if (this.element) this.element.innerText = `${this.name}: ${this.representedValue}`;
-    }
-    get representedValue() {
-        return this.representer ? this.representer(this.value) : this.value;
-    }
-    reset() {
-        this.value = this.resetValue;
-    }
-}
-
-class OverlayIntent implements OverlaySection {
-    // @ts-ignore
-    public element: HTMLButtonElement;
-    constructor(text: string, action: () => void) {
-        if (canDOMCreateElements) {
-            this.element = document.createElement('button');
-            this.element.innerHTML = text;
-            this.element.onclick = e => action();
-        }
-    }
-    update() {
-    }
-    reset() {
-    }
-}
-
-class OverlaySlider implements OverlaySection {
-    // @ts-ignore
-    public element: HTMLInputElement;
-    constructor(text: string, initialRatio: number, action: (value: number) => void) {
-        if (canDOMCreateElements) {
-            this.element = document.createElement('input');
-            this.element.type = 'range';
-            this.element.min = `0`;
-            this.element.max = `1000`;
-            this.element.value = `${initialRatio * 1000}`;
-            //this.element.innerHTML = text;
-            let lastReportedValue = NaN;
-            const report = (e: any) => {
-                if (this.ratio == lastReportedValue) return;
-                lastReportedValue = this.ratio;
-                action(this.ratio);
-            };
-            this.element.onmousemove = report;
-            this.element.onchange = report;
-        }
-    }
-    set ratio(value: number) {
-        this.value = value * 1000;
-    }
-    get ratio() {
-        return (this.value / 1000);
-    }
-    set value(v: number) {
-        this.element.value = `${v}`;
-    }
-    get value() {
-        return +this.element.value;
-    }
-    update() {
-    }
-    reset() {
-    }
-}
-
-class Overlay {
-    private element: HTMLDivElement | null;
-    private sections: OverlaySection[] = [];
-
-    constructor() {
-        const element = this.element = canDOMCreateElements ? document.createElement('div') : null;
-        if (element) {
-            element.style.position = 'absolute';
-            element.style.zIndex = '10000';
-            element.style.top = '0';
-            element.style.right = '0';
-            element.style.background = 'rgba(0, 0, 0, 0.3)';
-            element.style.font = '12px Arial';
-            element.style.width = '200px';
-            element.style.height = 'auto';
-            element.style.padding = '4px';
-            element.style.color = 'white';
-            document.body.appendChild(element);
-        }
-    }
-
-    private addElement<T extends OverlaySection>(element: T): T {
-        this.sections.push(element);
-        if (this.element) {
-            this.element.appendChild(element.element);
-        }
-        return element;
-    }
-
-    createCounter<T>(name: string, resetValue: T, representer?: (v: T) => any): OverlayCounter<T> {
-        return this.addElement(new OverlayCounter(name, resetValue, representer));
-    }
-
-    createIntent(text: string, action: () => void) {
-        return this.addElement(new OverlayIntent(text, action));
-    }
-
-    createSlider(text: string, initialRatio: number, action: (value: number) => void) {
-        return this.addElement(new OverlaySlider(text, initialRatio, action));
-    }
-
-    update() {
-        for (let section of this.sections) section.update();
-    }
-
-    private reset() {
-        for (let s of this.sections) s.reset();
-    }
-
-    updateAndReset() {
-        this.update();
-        this.reset();
-    }
-}
+const counters: [CounterKey, string][] = [
+    ['timePerFrame', 'Frame time'],
+    ['batchCount', 'Batches'],
+    ['totalCommands', 'GPU commands'],
+    ['totalStalls', 'GPU stalls'],
+    ['vertexCount', 'Vertices'],
+    ['indexCount', 'Indexed draws'],
+    ['nonIndexCount', 'Non-indexed draws'],
+    ['primCount', 'Primitives'],
+    ['trianglePrimCount', 'Triangles'],
+    ['triangleStripPrimCountalue', 'Triangle strips'],
+    ['spritePrimCount', 'Sprites'],
+    ['otherPrimCount', 'Other primitives'],
+    ['hashMemoryCount', 'Memory hashes'],
+    ['hashMemorySize', 'Hashed memory'],
+];
 
 export class DebugOverlay {
-    overlay = new Overlay()
-    freezing = new WatchValue(false)
-    overlayBatchSlider = this.overlay.createSlider('batch', 1.0, (ratio) => {
-        this.webglDriver.drawRatio = ratio;
-        this.webglDriver.redrawLastTransfer();
-    });
-    overlayIndexCount = this.overlay.createCounter<number>('indexCount', 0, numberToSeparator);
-    overlayNonIndexCount = this.overlay.createCounter<number>('nonIndexCount', 0, numberToSeparator);
-    overlayVertexCount = this.overlay.createCounter<number>('vertexCount', 0, numberToSeparator);
-    trianglePrimCount = this.overlay.createCounter<number>('trianglePrimCount', 0, numberToSeparator);
-    triangleStripPrimCount = this.overlay.createCounter<number>('triangleStripPrimCount', 0, numberToSeparator);
-    spritePrimCount = this.overlay.createCounter<number>('spritePrimCount', 0, numberToSeparator);
-    otherPrimCount = this.overlay.createCounter<number>('otherPrimCount', 0, numberToSeparator);
-    hashMemoryCount = this.overlay.createCounter<number>('hashMemoryCount', 0, numberToSeparator);
-    hashMemorySize = this.overlay.createCounter<number>('hashMemorySize', 0, numberToFileSize);
-    totalCommands = this.overlay.createCounter<number>('totalCommands', 0, numberToSeparator);
-    totalStalls = this.overlay.createCounter<number>('totalStalls', 0, numberToSeparator);
-    primCount = this.overlay.createCounter<number>('primCount', 0, numberToSeparator);
-    batchCount = this.overlay.createCounter<number>('batchCount', 0, numberToSeparator);
-    timePerFrame = this.overlay.createCounter<number>('time', 0, (v) => `${v.toFixed(0)} ms`);
+    private metrics = document.createElement('dl');
+    private actions = document.createElement('div');
+    private values = new Map<CounterKey, HTMLElement>();
+    private freezeButton: HTMLButtonElement;
+    private dumpButton: HTMLButtonElement;
+    private visible = false;
 
-    gpuFreezing = new Signal1<boolean>();
-    gpuDumpCommands = new Signal0();
+    constructor(
+        root: HTMLElement,
+        private driver: WebGlPspDrawDriver,
+        private freezeGpu: (freeze: boolean) => void,
+        dumpCommands: () => void,
+    ) {
+        this.metrics.className = 'debug-metrics';
+        this.actions.className = 'debug-actions';
+        root.append(this.metrics, this.actions);
 
-    constructor(public webglDriver: WebGlPspDrawDriver) {
+        for (const [key, name] of counters) {
+            const item = document.createElement('div');
+            const label = document.createElement('dt');
+            const value = document.createElement('dd');
+            label.textContent = name;
+            item.append(label, value);
+            this.metrics.append(item);
+            this.values.set(key, value);
+        }
+        this.renderStats(driver.stats);
+        driver.stats.onStats.add(stats => {
+            if (this.visible) this.renderStats(stats);
+        });
+
+        const batchSlider = document.createElement('input');
+        batchSlider.type = 'range';
+        batchSlider.max = '1000';
+        batchSlider.value = '1000';
+        batchSlider.addEventListener('input', () => {
+            driver.drawRatio = batchSlider.valueAsNumber / 1000;
+            driver.redrawLastTransfer();
+        });
+        this.addField('Draw batches', batchSlider);
+
+        const resolution = document.createElement('select');
+        for (const scale of [1, 2, 3, 4]) resolution.add(new Option(`${scale}×`, String(scale)));
+        resolution.value = String(driver.getFramebufferSize().width / 480);
+        resolution.addEventListener('change', () => {
+            const scale = Number(resolution.value);
+            driver.setFramebufferSize(480 * scale, 272 * scale);
+            driver.redrawLastTransfer();
+        });
+        this.addField('Render scale', resolution);
+
+        this.addRenderToggle('Colors', 'enableColors');
+        this.addRenderToggle('Antialiasing', 'antialiasing');
+        this.addRenderToggle('Textures', 'enableTextures');
+        this.addRenderToggle('Skinning', 'enableSkinning');
+        this.addRenderToggle('Bilinear filtering', 'enableBilinear');
+        this.freezeButton = this.addButton('Freeze frame', () => this.setFrozen(this.freezeButton.getAttribute('aria-pressed') !== 'true'));
+        this.dumpButton = this.addButton('Dump frame commands', dumpCommands);
+        this.addButton('Dropbox login', () => {
+            void dropboxClient.initOnceAsync().catch(error => EmulatorUI.openMessageAsync(String(error)));
+        });
+        this.setGameActive(false);
     }
 
-    register() {
-        let webglDriver = this.webglDriver;
-        let overlay = this.overlay;
-        overlay.createIntent('toggle colors', () => {
-            webglDriver.enableColors = !webglDriver.enableColors;
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('toggle antialiasing', () => {
-            webglDriver.antialiasing = !webglDriver.antialiasing;
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('toggle textures', () => {
-            webglDriver.enableTextures = !webglDriver.enableTextures;
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('skinning', () => {
-            webglDriver.enableSkinning = !webglDriver.enableSkinning;
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('bilinear', () => {
-            webglDriver.enableBilinear = !webglDriver.enableBilinear;
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('freeze', () => {
-            this.freezing.value = !this.freezing.value;
-            this.gpuFreezing.dispatch(this.freezing.value);
-        });
-
-        const dumpFrameCommandsList: string[] = [];
-        overlay.createIntent('dump frame commands', () => {
-            this.gpuDumpCommands.dispatch();
-        });
-
-        overlay.createIntent('dropbox login', () => {
-            dropboxClient.initOnceAsync()
-        });
-
-        overlay.createIntent('x1', () => {
-            webglDriver.setFramebufferSize(480 * 1, 272 * 1);
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('x2', () => {
-            webglDriver.setFramebufferSize(480 * 2, 272 * 2);
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('x3', () => {
-            webglDriver.setFramebufferSize(480 * 3, 272 * 3);
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.createIntent('x4', () => {
-            webglDriver.setFramebufferSize(480 * 4, 272 * 4);
-            webglDriver.redrawLastTransfer();
-        });
-
-        overlay.updateAndReset();
+    setVisible(visible: boolean) {
+        this.visible = visible;
+        if (!visible) this.setFrozen(false);
     }
 
-    linkTo(emulator: Emulator) {
-        let stats = emulator.gpuStats;
-        stats.onStats.add((stats) => {
-            this.totalStalls.value = stats.totalStalls;
-            this.primCount.value = stats.primCount;
-            this.totalCommands.value = stats.totalCommands;
-            this.timePerFrame.value = stats.timePerFrame;
-            this.overlayVertexCount.value = stats.vertexCount;
-            this.batchCount.value = stats.batchCount;
-            this.overlayIndexCount.value = stats.indexCount;
-            this.overlayNonIndexCount.value = stats.nonIndexCount;
-            this.trianglePrimCount.value = stats.trianglePrimCount;
-            this.triangleStripPrimCount.value = stats.triangleStripPrimCountalue;
-            this.spritePrimCount.value = stats.spritePrimCount;
-            this.otherPrimCount.value = stats.otherPrimCount;
-            this.hashMemoryCount.value = stats.hashMemoryCount;
-            this.hashMemorySize.value = stats.hashMemorySize;
+    setGameActive(active: boolean) {
+        this.freezeButton.disabled = this.dumpButton.disabled = !active;
+        if (!active) {
+            this.setFrozen(false);
+            this.renderStats(new GpuStats());
+        }
+    }
+
+    private renderStats(stats: GpuStats) {
+        for (const [key, element] of this.values) {
+            const value = stats[key];
+            let formatted = numberToSeparator(value);
+            if (key === 'timePerFrame') formatted = `${value.toFixed(0)} ms`;
+            if (key === 'hashMemorySize') formatted = numberToFileSize(value);
+            if (element.textContent !== formatted) element.textContent = formatted;
+        }
+    }
+
+    private setFrozen(frozen: boolean) {
+        this.freezeButton.setAttribute('aria-pressed', String(frozen));
+        this.freezeGpu(frozen);
+    }
+
+    private addField(name: string, field: HTMLInputElement | HTMLSelectElement) {
+        const label = document.createElement('label');
+        label.append(name, field);
+        this.actions.append(label);
+    }
+
+    private addButton(name: string, action: () => void) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button secondary';
+        button.textContent = name;
+        button.addEventListener('click', action);
+        this.actions.append(button);
+        return button;
+    }
+
+    private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear') {
+        const button = this.addButton(name, () => {
+            this.driver[key] = !this.driver[key];
+            button.setAttribute('aria-pressed', String(this.driver[key]));
+            this.driver.redrawLastTransfer();
         });
+        button.setAttribute('aria-pressed', String(this.driver[key]));
     }
 }

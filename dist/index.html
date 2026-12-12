@@ -1,5 +1,143 @@
-<html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101114">
+  <title>jspspemu — PSP Emulator</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
 <body>
-<script src="app.js"></script>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>jspspemu</a>
+      <nav class="header-actions" aria-label="Emulator tools">
+        <button class="button quiet" type="button" id="show-controls">Controls</button>
+        <button class="button quiet" type="button" id="show-developer-tools" aria-controls="developer-tools" aria-expanded="false"><span class="code-icon" aria-hidden="true">&lt;/&gt;</span> Developer tools</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="intro">
+      <h1>PSP Emulator</h1>
+      <p>Play PSP games and homebrew in your browser.</p>
+    </div>
+
+    <div class="workspace">
+      <section id="canvas_container" class="player card" aria-labelledby="display-title">
+        <div class="player-toolbar">
+          <h2 id="display-title">Display</h2>
+          <div class="player-actions">
+            <span class="status" id="player-status" role="status" data-state="idle">Ready</span>
+            <button type="button" class="button icon-button" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span></button>
+          </div>
+        </div>
+        <div class="screen" id="player-screen" tabindex="0" aria-label="PSP game screen">
+          <canvas id="canvas" width="480" height="272"></canvas>
+          <canvas id="webgl_canvas" width="960" height="544"></canvas>
+          <div class="screen-message" id="screen-message">
+            <div class="screen-emblem" aria-hidden="true"><span></span></div>
+            <p class="screen-title" id="screen-title">No game loaded</p>
+            <p class="screen-description" id="screen-description">Drop a PSP file here or choose one to get started.</p>
+          </div>
+          <p class="drop-message" id="drop-message" hidden>Drop to open this file</p>
+          <div id="touch-buttons" class="touch-controls" aria-label="On-screen PSP controls" hidden>
+            <div class="touch-side">
+              <button type="button" class="shoulder" data-psp-button="leftTrigger" aria-label="Left trigger">L</button>
+              <div class="touch-grid">
+                <button type="button" class="north" data-psp-button="up" aria-label="Up">↑</button>
+                <button type="button" class="west" data-psp-button="left" aria-label="Left">←</button>
+                <button type="button" class="east" data-psp-button="right" aria-label="Right">→</button>
+                <button type="button" class="south" data-psp-button="down" aria-label="Down">↓</button>
+              </div>
+              <button type="button" class="touch-small" data-psp-button="select">Select</button>
+            </div>
+            <div class="touch-side">
+              <button type="button" class="shoulder" data-psp-button="rightTrigger" aria-label="Right trigger">R</button>
+              <div class="touch-grid">
+                <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle">△</button>
+                <button type="button" class="west" data-psp-button="square" aria-label="Square">□</button>
+                <button type="button" class="east" data-psp-button="circle" aria-label="Circle">○</button>
+                <button type="button" class="south" data-psp-button="cross" aria-label="Cross">×</button>
+              </div>
+              <button type="button" class="touch-small" data-psp-button="start">Start</button>
+            </div>
+          </div>
+        </div>
+        <div class="player-footer">
+          <span id="player-game" class="player-game">480 × 272</span>
+          <div class="player-actions">
+            <button type="button" id="toggle-touch" class="button quiet small" aria-controls="touch-buttons" aria-pressed="false" disabled>Touch controls</button>
+            <button type="button" id="show-share" class="button quiet small" title="Load a game from a URL or select a demo to share it" disabled>Share</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="sidebar" aria-label="Game library">
+        <section class="card sidebar-card" aria-labelledby="load-title">
+          <h2 id="load-title">Load a game</h2>
+          <button type="button" id="choose-file" class="button primary"><span class="folder-icon" aria-hidden="true"></span> Choose file</button>
+          <input type="file" id="load_file" accept=".iso,.cso,.pbp,.elf,.prx,.zip" hidden>
+          <p class="formats">ISO, CSO, PBP, ELF, PRX or ZIP</p>
+          <details class="url-details">
+            <summary><span class="link-icon" aria-hidden="true"></span> Open from URL</summary>
+            <form id="url-form" class="url-form">
+              <label for="game-url" class="sr-only">Game URL</label>
+              <input id="game-url" type="url" inputmode="url" placeholder="https://…/game.iso" spellcheck="false" required>
+              <button type="submit" class="button secondary" id="open-url">Open</button>
+            </form>
+          </details>
+        </section>
+
+        <section class="card sidebar-card demos" aria-labelledby="demos-title">
+          <h2 id="demos-title">Try a demo</h2>
+          <div class="demo-list">
+            <button type="button" class="demo" data-demo="samples/cube.elf"><span class="demo-icon cube" aria-hidden="true">◇</span><span class="demo-name">3D Cube<small>Graphics · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
+            <button type="button" class="demo" data-demo="samples/clut.pbp"><span class="demo-icon palette" aria-hidden="true"></span><span class="demo-name">Color Palette<small>Graphics · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
+            <button type="button" class="demo" data-demo="samples/controller.elf"><span class="demo-icon pad" aria-hidden="true">✚</span><span class="demo-name">Controller Test<small>Input · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <section class="developer-panel card" id="developer-tools" aria-labelledby="developer-title" hidden>
+      <div class="developer-heading">
+        <h2 id="developer-title">Developer tools</h2>
+        <p>GPU statistics and frame inspection</p>
+      </div>
+      <div id="debug-overlay"></div>
+    </section>
+
+    <footer class="site-footer">
+      <span>jspspemu</span>
+      <a href="https://github.com/soywiz/jspspemu">Source on GitHub</a>
+    </footer>
+  </main>
+
+  <dialog id="controls-dialog" aria-labelledby="controls-title">
+    <h2 id="controls-title">Controls</h2>
+    <dl class="key-list">
+      <dt>Directional pad</dt><dd><kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd></dd>
+      <dt>Analog stick</dt><dd><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></dd>
+      <dt>Triangle / Square / Cross / Circle</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
+      <dt>Left / Right trigger</dt><dd><kbd>Q</kbd> <kbd>E</kbd></dd>
+      <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
+    </dl>
+    <p>You can also connect a gamepad or enable Touch controls below the display.</p>
+    <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+  </dialog>
+
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <h2 id="share-title">Share this game</h2>
+    <label for="share-link">Game link</label>
+    <div class="share-field">
+      <input id="share-link" type="text" spellcheck="false" readonly>
+      <button type="button" id="copy-link" class="button primary">Copy link</button>
+    </div>
+    <p id="share-status" role="status"></p>
+    <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+  </dialog>
 </body>
 </html>
