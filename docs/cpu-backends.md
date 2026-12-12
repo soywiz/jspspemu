@@ -25,6 +25,23 @@ Each translated loop stays within its own module across guest iterations. Groupi
 
 Minifire rendered and alternated framebuffers in all three modes, including at a simulated host refresh of 120 Hz. The deterministic display regression dispatches exactly 120 guest vblanks in two seconds at both 60 and 120 Hz.
 
+## JavaScript control flow
+
+The dynarec builds a control-flow graph from basic blocks, preserving the code that runs only on a taken branch. The relooper orders strongly connected components, emits single-entry cycles as native loops, and repeats that analysis inside loop bodies. Branch arms with private block sequences become `if`/`else` sections. Other forward edges use labeled blocks. A loop and `switch` dispatch only the remaining multi-entry components and exceptionally deep cyclic regions.
+
+The table compares the JavaScript dynarec at `8903c41` with the new relooper. Each column is the median of five alternating fresh-page runs of `compilerPerf.pbp` at its default 222 MHz setting, using the same headless Chromium and SwiftShader setup. Generated function counts and source size include the full page session. Wall time and long tasks cover the benchmark from the Cross press to the final score on the canvas.
+
+| Metric | Previous relooper | Structured relooper |
+| --- | ---: | ---: |
+| Sample's overall score | 3,337 ms | 2,973 ms |
+| Wall time | 4.08 s | 3.49 s |
+| Total JS compilation | 191.2 ms | 188.5 ms |
+| Generated functions with `switch` | 294 | 8 |
+| Generated function source | 3.68 million characters | 1.93 million characters |
+| Long tasks of at least 50 ms | 25 | 25 |
+
+Wall time fell by 14.5% and the sample's score by 10.9%. Total compilation time and the number of long tasks stayed close to the baseline.
+
 ## Comparison with PPSSPP and Jpcsp
 
 - **Branch delay slots.** PPSSPP saves a register jump's destination before executing a delay instruction that can overwrite the source register. jspspemu's JS dynarec now does the same for `jr`, and both modes clear the target's low two bits. Branches inside delay slots and `jalr` with a link register other than `ra` still need separate coverage. [PPSSPP interpreter](https://github.com/hrydgard/ppsspp/blob/ad1b50cf6af7881dfd97d56212a1c3df37534ad7/Core/MIPS/Interpreter.cpp#L340-L382) · [PPSSPP IR dynarec](https://github.com/hrydgard/ppsspp/blob/ad1b50cf6af7881dfd97d56212a1c3df37534ad7/Core/MIPS/IR/IRCompBranch.cpp#L398-L454)

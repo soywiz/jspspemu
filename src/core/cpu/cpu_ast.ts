@@ -68,15 +68,13 @@ export class ANodeStmList extends ANodeStm {
 }
 
 class ABlock {
-	public code:string = '';
-	public rblock:any = null;
-	
-	constructor(public index:number, public label:ANodeStmLabel|null = null, public jump:ANodeStmStaticJump|null = null) {
-	}
-	
-	public add(node:ANodeStm) {
-		this.code += node.toJs() + '\n';
-	}
+    code = '';
+    jump?: ANodeStmStaticJump;
+    returns = false;
+
+    constructor(readonly index: number) { }
+
+    add(node: ANodeStm) { this.code += `${node.toJs()}\n`; }
 }
 
 
@@ -84,36 +82,44 @@ export class ANodeFunction extends ANodeStmList {
 	constructor(public address:number, private prefix:ANodeStm, private sufix:ANodeStm, childs: ANodeStm[]) { super(childs); }
 	
 	toJs() {
-		let block:ABlock = new ABlock(0, null);
-		const blocksByLabel:NumberDictionary<ABlock> = {};
-		const blocks = [block];
-		for (let child of this.childs) {
-			if (child instanceof ANodeStmLabel) {
-				blocks.push(block = new ABlock(blocks.length, child, null));
-				blocksByLabel[child.address] = block;
-			} else if (child instanceof ANodeStmStaticJump) {
-				blocks.push(block = new ABlock(blocks.length, null, child));
-			} else {
-				block.add(child);
-			}
-		}
-		
-        const text = relooperProcess(relooper => {
-            //Relooper.setDebug(true);
-            for (let block of blocks) block.rblock = relooper.addBlock(block.code);
+        let block = new ABlock(0);
+        const blocksByLabel: NumberDictionary<ABlock> = {};
+        const blocks = [block];
+        const split = () => { blocks.push(block = new ABlock(blocks.length)); };
+        for (const child of this.childs) {
+            if (child instanceof ANodeStmLabel) {
+                if (block.code) split();
+                blocksByLabel[child.address] = block;
+            } else if (child instanceof ANodeStmStaticJump) {
+                block.jump = child;
+                split();
+            } else {
+                block.add(child);
+                if (child instanceof ANodeStmReturn) {
+                    block.returns = true;
+                    split();
+                }
+            }
+        }
 
-            for (let n = 0; n < blocks.length; n++) {
-                let block = blocks[n];
-                let nblock = (n < blocks.length - 1) ? blocks[n + 1] : null;
-                let jblock = block.jump ? blocksByLabel[block.jump.address] : null;
-                if (nblock) relooper.addBranch(block.rblock, nblock.rblock);
-                if (jblock) relooper.addBranch(block.rblock, jblock.rblock, block.jump!.cond.toJs(), block.jump!.branchCodeJs);
+        const text = relooperProcess(relooper => {
+            const graph = blocks.map(block => relooper.addBlock(block.code, block.returns));
+            for (const block of blocks) {
+                const source = graph[block.index];
+                const jump = block.jump;
+                const condition = jump?.cond.toJs();
+                if (jump) {
+                    const target = blocksByLabel[jump.address];
+                    if (!target) throw new Error(`Unknown branch target ${addressToHex(jump.address)}`);
+                    relooper.addBranch(source, graph[target.index], condition === 'true' ? undefined : condition, jump.branchCodeJs);
+                }
+                const next = graph[block.index + 1];
+                if (next && !block.returns && condition !== 'true') relooper.addBranch(source, next);
             }
         });
 
-		//console.log(text);		
-
-		return `${this.prefix.toJs()}\n${text}${this.sufix.toJs()}\n`;
+        // Generated call sequences can leave the body early if the guest PC changes.
+        return `${this.prefix.toJs()}\nloop_label: {\n${text}}\n${this.sufix.toJs()}\n`;
 	}
 }
 

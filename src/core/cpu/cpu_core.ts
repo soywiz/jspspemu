@@ -1750,7 +1750,7 @@ export class FunctionGenerator {
 
         const func = ast.func(
             info.start,
-            ast.raw_stm(`let label = 0, BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0, doJumps = false; const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;`),
+            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0, doJumps = false; const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;`),
             ast.raw_stm(`${state_jumpCall} = null; return;`),
             []
         );
@@ -1833,7 +1833,7 @@ export class FunctionGenerator {
                             func.add(ast.sjump(ast.raw('true'), targetAddress));
                         } else {
                             func.add(ast.raw(`${state_jumpCall} = args.${cachefuncName};`));
-                            func.add(ast.raw(`return;`));
+                            func.add(ast._return());
                         }
                     } else {
                         func.add(ast.raw(`expectedRA = ${state_RA} = ${nextAddressHex};`));
@@ -1863,12 +1863,12 @@ export class FunctionGenerator {
 						func.add(ast.raw(`${state_PC} = BRANCHPC;`));
 						func.add(ast.raw(`${state_jumpCall} = null;`));
 						func.add(delayedCode);
-						func.add(ast.raw(`return;`));
+						func.add(ast._return());
 					} else if (type.name == 'j') {
 						func.add(ins);
 						func.add(delayedCode);
 						func.add(ast.raw(`${state_jumpCall} = state.${CpuStateFields.getFunction}(${state_PC} = BRANCHPC);`));
-						func.add(ast.raw(`return;`));
+						func.add(ast._return());
 					} else {
 						debugger;
 						throw new Error("Unexpected!");

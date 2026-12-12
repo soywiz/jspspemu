@@ -26,3 +26,4 @@ import './promisetest';
 import './cpu/cpu_interpreterTest';
 import './cpu/cpu_wasmTest';
 import './displayTest';
+import './codegen/reloopertest';
