@@ -1,7 +1,7 @@
 {
   "scripts": {
-    "build": "npx tsc && node utils/prepare_web.js && npx esbuild src/app.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outfile=dist/app.js",
-    "serve": "node utils/prepare_web.js && npx esbuild src/app.ts --bundle --platform=browser --sourcemap=external --outfile=dist/app.js --servedir=dist --serve",
+    "build": "tsc && node utils/prepare_web.js && esbuild src/app.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outfile=dist/app.js",
+    "serve": "node utils/prepare_web.js && esbuild src/app.ts --bundle --platform=browser --sourcemap=external --outfile=dist/app.js --servedir=dist --serve",
     "check_typescript": "npx tsc",
     "unit_test": "npx tsc && npx esbuild test/_unittests.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/tests.js && node --enable-source-maps dist/tests.js",
     "integration_test": "npx tsc && npx esbuild test/_integrationtests.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/tests.js && node --enable-source-maps dist/tests.js",

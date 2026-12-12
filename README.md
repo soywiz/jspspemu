@@ -58,6 +58,7 @@ You can view the lastest version here (updated from git every push):
 * <https://jspspemu.soywiz.com/>
 
 You can reference some samples like this:
+* <https://jspspemu.soywiz.com/#samples/sprite.pbp>
 * <https://jspspemu.soywiz.com/#samples/reflection.pbp>
 * <https://jspspemu.soywiz.com/#samples/TrigWars.zip>
 * <https://jspspemu.soywiz.com/#samples/Doom.zip>
@@ -114,4 +115,4 @@ Maybe in the future javascript implementations will be able to convert typed arr
 and store them when exiting functions, analyzing the origin ArrayBuffer of all the typed arrays used.
 
 You can test real psp performance with your favourite browser/platform with this demo:
-* <https://jspspemu.soywiz.com/#samples/compilerPerf.elf>
+* <https://jspspemu.soywiz.com/#samples/compilerPerf.pbp>
