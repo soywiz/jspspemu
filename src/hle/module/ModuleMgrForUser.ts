@@ -5,7 +5,7 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 
 export class ModuleMgrForUser {
-	constructor(private context: EmulatorContext) { }
+	constructor(_context: EmulatorContext) { }
 
 	@nativeFunction(0xD1FF982A, 150)
     @U32 sceKernelStopModule() {
@@ -18,12 +18,10 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0xD675EBB8, 150)
-    @U32 sceKernelSelfStopUnloadModule(@I32 unknown: number, @I32 argsize: number, @I32 argp: number, @THREAD thread: Thread) {
-		console.info("Call stack:");
-		thread.state.printCallstack(this.context.symbolLookup);
-		//this.context.instructionCache.functionGenerator.getInstructionUsageCount().forEach((item) => { console.log(item.name, ':', item.count); });
-		console.warn(sprintf('Not implemented ModuleMgrForUser.sceKernelSelfStopUnloadModule(%d, %d, %d)', unknown, argsize, argp));
-		throw new Error("sceKernelSelfStopUnloadModule");
+    @U32 sceKernelSelfStopUnloadModule(@I32 status: number, @I32 argsize: number, @I32 argp: number, @THREAD thread: Thread) {
+		thread.exitStatus = status;
+		thread.stop('sceKernelSelfStopUnloadModule');
+		thread.state.throwEndCycles();
 	}
 
 	@nativeFunction(0xCC1D3699, 150)

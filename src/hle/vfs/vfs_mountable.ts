@@ -24,7 +24,7 @@ export class MountableVfs extends Vfs {
 		for (let n = 0; n < this.mounts.length; n++) {
             const mount = this.mounts[n];
             //console.log(`${mount.path} -- ${path}`);
-			if (path.startsWith(mount.path)) {
+			if (!mount.path || path === mount.path || path.startsWith(mount.path + '/')) {
                 const part = path.substr(mount.path.length);
 				return { mount: mount, part: part };
 			}
@@ -49,11 +49,15 @@ export class MountableVfs extends Vfs {
         if (info.mount.file) {
 			return PromiseFast.resolve(info.mount.file);
 		} else {
+			const directory = this.mountDirectory(path);
+			if (directory && !info.mount.path) return PromiseFast.resolve(directory);
 			return info.mount.vfs.openDirectoryAsync(info.part);
 		}
 	}
 
 	async getStatPromiseAsync(path: string): Promise<VfsStat> {
+		const directory = this.mountDirectory(path);
+		if (directory) return directory.stat();
         const info = this.transformPath(path);
 
         if (info.mount.file) {
@@ -62,11 +66,41 @@ export class MountableVfs extends Vfs {
 			return await info.mount.vfs.getStatPromiseAsync(info.part);
 		}
 	}
+
+	private mountDirectory(path: string) {
+		const name = this.normalizePath(path);
+		const prefix = name ? name + '/' : '';
+		const children = new Map<string, VfsStat>();
+		let isDirectory = false;
+		for (const mount of this.mounts) {
+			if (mount.path === name) isDirectory = isDirectory || !!mount.vfs;
+			if (!mount.path.startsWith(prefix) || mount.path === name) continue;
+			isDirectory = true;
+			const relative = mount.path.slice(prefix.length);
+			const child = relative.split('/')[0];
+			if (children.has(child)) continue;
+			children.set(child, relative === child && mount.file ?
+				{ ...mount.file.stat(), name: child } : MountedDirectory.stat(child));
+		}
+		if (isDirectory) return new MountedDirectory(name, Array.from(children.values()));
+	}
 	
 	deleteAsync(path: string): PromiseFast<void> {
         const info = this.transformPath(path);
         return info.mount.vfs.deleteAsync(info.part);
 	}
+}
+
+class MountedDirectory extends VfsEntry {
+	constructor(private name: string, private children: VfsStat[]) { super(); }
+
+	static stat(name: string): VfsStat {
+		const epoch = new Date(0);
+		return { name, size: 0, isDirectory: true, timeCreation: epoch, timeLastAccess: epoch, timeLastModification: epoch };
+	}
+
+	stat() { return MountedDirectory.stat(this.name); }
+	enumerateAsync() { return PromiseFast.resolve(this.children); }
 }
 
 class MountableEntry {

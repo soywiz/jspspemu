@@ -15,11 +15,12 @@ export interface IPspDisplay {
 	pixelFormat: PixelFormat;
 	sync: number;
 	waitVblankAsync(waiter: ThreadWaiter): Promise<number>;
-	waitVblankStartAsync(waiter: ThreadWaiter): Promise<number>;
+	waitVblankStartAsync(waiter: ThreadWaiter, count?: number): Promise<number>;
 	setEnabledDisplay(enable: boolean): void;
 	updateTime(): void;
 	vblankCount: number;
 	hcountTotal: number;
+	hcountCurrent: number;
 	secondsLeftForVblank: number;
 	secondsLeftForVblankStart: number;
 	vblank: Signal1<number>;
@@ -35,6 +36,7 @@ export class BasePspDisplay {
 export class DummyPspDisplay extends BasePspDisplay implements IPspDisplay {
 	vblankCount: number = 0;
 	hcountTotal = 0;
+	hcountCurrent = 0;
 	secondsLeftForVblank = 0.1;
 	secondsLeftForVblankStart = 0.1;
 	vblank = new Signal1<number>();
@@ -50,8 +52,8 @@ export class DummyPspDisplay extends BasePspDisplay implements IPspDisplay {
 		return waiter.delayMicrosecondsAsync(20000, true);
 	}
 
-	waitVblankStartAsync(waiter: ThreadWaiter) {
-		return waiter.delayMicrosecondsAsync(20000, true);
+	waitVblankStartAsync(waiter: ThreadWaiter, count = 1) {
+		return waiter.delayMicrosecondsAsync(20000 * count, true);
 	}
 
 	setEnabledDisplay(enable: boolean) {
@@ -181,10 +183,10 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         return this.waitVblankStartAsync(waiter);
     }
 
-    async waitVblankStartAsync(_waiter: ThreadWaiter) {
+    async waitVblankStartAsync(_waiter: ThreadWaiter, count = 1) {
         if (!this.mustWaitVBlank) return 0;
         this.updateTime();
-        const target = this.vblankCount + 1;
+        const target = this.vblankCount + count;
         return new Promise<number>(resolve => this.vblankWaiters.push({target, resolve}));
     }
 }

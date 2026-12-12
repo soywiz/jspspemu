@@ -11,6 +11,8 @@ import {FileOpenFlags} from "../../src/hle/vfs/vfs";
 import {StorageVfs} from "../../src/hle/vfs/vfs_storage";
 import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {MemoryVfs} from "../../src/hle/vfs/vfs_memory";
+import {MountableVfs} from "../../src/hle/vfs/vfs_mountable";
+import {FileManager} from "../../src/hle/manager/file";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -21,6 +23,20 @@ describe('vfs', async () => {
         const data = await downloadFileAsync('data/samples/cube.iso')
         isoData = new Uint8Array(data);
 	});
+
+    it('resolves the parent directories of the mounted sample on its current device', async () => {
+        const samples = new MountableVfs()
+            .mountVfs('/', new MemoryVfs())
+            .mountVfs('/PSP/GAME/virtual', new MemoryVfs());
+        const files = new FileManager().mount('ms0', samples);
+        files.chdir('ms0:/PSP/GAME/virtual');
+        const parent = await files.openDirectoryAsync('..');
+        assert.equal(parent.read().name, 'virtual');
+        assert.ok((await files.getStatAsync('/PSP')).isDirectory);
+        files.chdir('../..');
+        assert.equal(files.cwd.path, 'ms0:/PSP');
+        assert.equal(await samples.existsAsync('/PSP/GAME/virtual2'), false);
+    });
 
 	it('iso', async () => {
         const asyncStream = new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData))
@@ -104,4 +120,4 @@ describe('vfs', async () => {
             assert.equal(5, stat.size);
         }
 	});
-}); 
+});

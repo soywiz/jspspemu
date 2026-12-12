@@ -33,6 +33,7 @@ export class Device {
 
 export class HleFile {
 	cursor = 0;
+	onAsyncComplete?: () => void;
 
 	private _asyncResult: Integer64|null = null;
 	private _asyncPromise: PromiseFast<Integer64>|null = null;
@@ -54,6 +55,7 @@ export class HleFile {
 		this._asyncResult = null;
 		this._asyncPromise = PromiseFast.ensure(operation).thenFast((value) => {
 			this._asyncResult = value;
+			this.onAsyncComplete?.();
 			return value;
 		});
 	}
@@ -61,6 +63,7 @@ export class HleFile {
 	setAsyncOperationNow(value: Integer64) {
 		this._asyncResult = value;
 		this._asyncPromise = PromiseFast.resolve(value);
+		this.onAsyncComplete?.();
 	}
 
 	close() {
@@ -103,8 +106,15 @@ export class Uri {
 	}
 
 	append(that: Uri) {
-		if (that.isAbsolute) return that;
-		return new Uri(`${this.path}/${that.path}`);
+		const device = that.isAbsolute ? that.device : this.device;
+		const suffix = that.isAbsolute ? that.pathWithoutDevice : that.path;
+		const path = that.isAbsolute || suffix.startsWith('/') ? suffix : `${this.pathWithoutDevice}/${suffix}`;
+		const parts: string[] = [];
+		for (const part of path.split('/')) {
+			if (part === '..') parts.pop();
+			else if (part && part !== '.') parts.push(part);
+		}
+		return new Uri(`${device}:${path.startsWith('/') ? '/' : ''}${parts.join('/')}`);
 	}
 }
 
@@ -113,7 +123,7 @@ export class FileManager {
 	cwd: Uri = new Uri('ms0:/');
 
 	chdir(cwd:string) {
-		this.cwd = new Uri(cwd);
+		this.cwd = this.cwd.append(new Uri(cwd));
 	}
 
 	getDevice(name: string) {

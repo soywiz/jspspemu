@@ -243,12 +243,13 @@ export class Thread {
 	runStep() {
 		this.manager.current = this;
 		this.preemptionCount++;
-        CpuExecutor.executeAtPC(this.state)
+        CpuExecutor.executeAtPC(this.state, performance.now() + 4)
     }
 }
 
 export class ThreadManager implements Component {
     threads: DSet<Thread> = new DSet<Thread>();
+	dispatchEnabled = true;
 	enqueued: boolean = false;
 	enqueuedTime = 0;
 	running: boolean = false;
@@ -336,8 +337,9 @@ export class ThreadManager implements Component {
             let callbackPriority = Number.MAX_VALUE;
             let runningThreadCount = 0;
             let runningPriority = Number.MAX_VALUE;
+			const schedulable = this.dispatchEnabled && this.interruptManager.enabled ? this.threads : [this.current];
 
-            this.threads.forEach((thread) => {
+            schedulable.forEach((thread) => {
 				if (this.callbackManager.hasPendingCallbacks) {
 					if (thread.acceptingCallbacks) {
 						callbackThreadCount++;
@@ -353,7 +355,7 @@ export class ThreadManager implements Component {
 			if ((runningThreadCount == 0) && (callbackThreadCount == 0)) break;
 
 			if (callbackThreadCount != 0) {
-				this.threads.forEach((thread) => {
+				schedulable.forEach((thread) => {
 					if (thread.acceptingCallbacks && (thread.priority == callbackPriority)) {
 						this.callbackManager.executePendingWithinThread(thread);
 					}
@@ -362,7 +364,7 @@ export class ThreadManager implements Component {
 
 			if (runningThreadCount != 0) {
                 try {
-                    this.threads.forEach((thread) => {
+                    schedulable.forEach((thread) => {
                         if (thread.running && (thread.priority == runningPriority)) {
                             // No callbacks?
                             this.callbackManager.executeLaterPendingWithinThread(thread);
@@ -382,7 +384,7 @@ export class ThreadManager implements Component {
 			//Microtask.execute(); // causes game to freeze
 
             const current = window.performance.now();
-            if (current - start >= 100) {
+            if (current - start >= 8) {
 				setTimeout(() => this.eventOcurred(), 0);
                 return;
 			}

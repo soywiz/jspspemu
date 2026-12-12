@@ -7,11 +7,12 @@ import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import {Stream} from "../../global/stream";
-import {addressToHex, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
+import {addressToHex, Cancelable, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathFloat, MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {Component} from "../component";
+import {SceKernelErrors} from "../../hle/SceKernelErrors";
 
 export interface CpuExecutor {
 	execute(state: CpuState, address: number, gprArray: number[]): void;
@@ -58,6 +59,8 @@ class PspGpuList {
 	// @ts-ignore
     argsPtr: Stream;
     completed: boolean = false;
+    started = false;
+    private generation = 0;
 	status = DisplayListStatus.Paused;
     // @ts-ignore
 	private promise: PromiseFast<any>;
@@ -72,6 +75,7 @@ class PspGpuList {
 
     complete() {
         this.completed = true;
+        this.status = DisplayListStatus.Completed;
 		this.runner.deallocate(this);
 		this.promiseResolve(0);
     }
@@ -100,7 +104,7 @@ class PspGpuList {
 	}
 
 	private get isStalled() {
-		return ((this.stall4 != 0) && (this.current4 >= this.stall4));
+		return this.stall4 !== 0 && this.current4 === this.stall4;
 	}
 
 
@@ -124,9 +128,7 @@ class PspGpuList {
 		let localPrimCount = 0;
 		let stats = this.stats;
 		//let startTime = 0;
-		if (stall4 == 0) stall4 = 0x7FFFFFFF;
-
-		loop: while (current4 < stall4) {
+		loop: while (stall4 === 0 || current4 !== stall4) {
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
 			let instruction = memory.lw_2(instructionPC4);
@@ -217,11 +219,13 @@ class PspGpuList {
 		}
 
 		this.current4 = current4;
+		this.finishPrimBatch();
 
 		this.stats.totalStalls++;
 		this.stats.primCount = localPrimCount;
 		this.stats.totalCommands += totalCommandsLocal;
-		this.status = (this.isStalled) ? DisplayListStatus.Stalling : DisplayListStatus.Completed;
+		this.status = this.completed ? DisplayListStatus.Completed :
+			this.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 	}
 
 	vertexInfo = new VertexInfo();
@@ -235,7 +239,7 @@ class PspGpuList {
         const state = this.state;
         const stats = this.stats;
         const vertexInfo = this.vertexInfo.setState(this.state);
-        const vertexSize = vertexInfo.size;
+        const vertexSize = vertexInfo.size * vertexInfo.realMorphingVertexCount;
         const vertexAddress = state.getAddressRelativeToBaseOffset(vertexInfo.address);
         const indicesAddress = state.getAddressRelativeToBaseOffset(state.indexAddress);
         const hasIndices = (vertexInfo.index != IndexEnum.Void);
@@ -259,12 +263,6 @@ class PspGpuList {
 
         const vertexInput: Uint8Array = this.memory.getPointerU8Array(vertexAddress);
         const drawType = DRAW_TYPE_CONV[primitiveType];
-        const optimized = (vertexInfo.realMorphingVertexCount == 1);
-        //const optimized = (vertexInfo.index == IndexEnum.Void) && (primitiveType != PrimitiveType.Sprites) && (vertexInfo.realMorphingVertexCount == 1);
-		
-		if (vertexInfo.realMorphingVertexCount != 1) {
-			throw new Error('@TODO: Morphing not implemented!');
-		}
 
 		switch (vertexInfo.index) {
 			case IndexEnum.Void:
@@ -300,7 +298,7 @@ class PspGpuList {
         const isSprite = (primitiveType == PrimitiveType.Sprites);
         primitiveType |= 0;
 		vertexSize |= 0;
-		while (true) {
+		while (this.stall4 === 0 || current4 !== this.stall4) {
 			p2 = memory.lw_2(current4) | 0;
 			if ((((p2 >> 24) & 0xFF) != Op.PRIM) || (param3(p2, 16) != primitiveType)) break;
 			vertex2Count = param16(p2, 0) | 0;
@@ -311,7 +309,7 @@ class PspGpuList {
 					const size = pairedCount * vertexSize;
 					const endpoints = vertexInput.subarray(offset, offset + size);
 					_optimizedDrawBuffer.addVerticesIndicesSprite(pairedCount);
-					if (vertexInfo.transform2D) {
+					if (vertexInfo.transform2D && vertexInfo.realMorphingVertexCount === 1) {
 						_optimizedDrawBuffer.addVerticesDataSprite(endpoints, size, pairedCount, vertexInfo);
 					} else {
 						_optimizedDrawBuffer.addVerticesData(endpoints, size);
@@ -385,7 +383,12 @@ class PspGpuList {
 	}
 
 	private runUntilStall() {
+		if (!this.hasMoreInstructions) {
+			if (this.isStalled && !this.completed) this.status = DisplayListStatus.Stalling;
+			return;
+		}
 		this.status = DisplayListStatus.Drawing;
+		this.started = true;
 		while (this.hasMoreInstructions) {
 			//try {
 			this.runUntilStallInner();
@@ -399,8 +402,9 @@ class PspGpuList {
     }
 
     private enqueueRunUntilStall() {
+        const generation = this.generation;
         Microtask.queue(() => {
-            this.runUntilStall();
+            if (generation === this.generation && !this.completed) this.runUntilStall();
         });
     }
 
@@ -410,6 +414,8 @@ class PspGpuList {
     }
 
 	start() {
+		this.generation++;
+		this.started = false;
 		this.status = DisplayListStatus.Queued;
 
 		this.promise = new PromiseFast((resolve, reject) => {
@@ -430,7 +436,7 @@ class PspGpuListRunner {
     private lists: PspGpuList[] = [];
     private freeLists: PspGpuList[] = [];
 	private runningLists: PspGpuList[] = [];
-	private state = new GpuState();
+	readonly state = new GpuState();
 
 	constructor(private memory: Memory, private stats: GpuStats, private gpu: PspGpu, private callbackManager: CpuExecutor) {
         for (let n = 0; n < 32; n++) {
@@ -451,23 +457,22 @@ class PspGpuListRunner {
         return this.lists[id];
     }
 
+    dequeue(id: number) {
+        const list = this.getById(id);
+        if (!list) return SceKernelErrors.ERROR_INVALID_ID;
+        if (list.started) return SceKernelErrors.ERROR_BUSY;
+        if (!this.runningLists.includes(list)) return SceKernelErrors.ERROR_INVALID_ID;
+        list.complete();
+        return 0;
+    }
+
     deallocate(list: PspGpuList) {
         this.freeLists.push(list);
         this.runningLists.remove(list);
 	}
 
 	peek() {
-        const _peek = (() => {
-            for (let n = 0; n < this.runningLists.length; n++) {
-                const list = this.runningLists[n];
-                if (list.status != DisplayListStatus.Completed) return list.status;
-            }
-            return DisplayListStatus.Completed;
-        });
-        const result = _peek();
-        //result = Math.floor(Math.random() * 4);
-		console.warn(`not implemented gpu list peeking -> ${result}`);
-		return result;
+		return this.runningLists[0]?.status ?? DisplayListStatus.Completed;
 	}
 
 	waitAsync() {
@@ -484,6 +489,7 @@ export class PspGpu implements Component {
     //private gl: WebGLRenderingContext;
 	private listRunner: PspGpuListRunner;
 	callbacks = new UidCollection<PspGpuCallback>(1);
+	private vblankSubscription?: Cancelable;
 
 	constructor(private memory: Memory, private display: IPspDisplay, private cpuExecutor: CpuExecutor, public stats: GpuStats) {
 		/*
@@ -503,17 +509,27 @@ export class PspGpu implements Component {
 		dumpFrameCommands = true;
 	}
 
+	get state() { return this.listRunner.state; }
+
+	dequeueList(id: number) { return this.listRunner.dequeue(id); }
+
 	register() {
+        this.vblankSubscription = this.display.vblank.add(() => {
+            if (this.freezing.value) this.clearBatches();
+            else this.presentBatches();
+        });
     }
 
     unregister() {
+		this.vblankSubscription?.cancel();
+		this.clearBatches();
 		this.onDrawBatches.clear();
     }
 
 	listEnqueue(start: number, stall: number, callbackId: number, argsPtr: Stream) {
         const list = this.listRunner.allocate();
         list.current4 = ((start >>> 2) & Memory.MASK);
-        list.stall4 = stall;
+        list.stall4 = ((stall >>> 2) & Memory.MASK);
 		list.callbackId = callbackId;
 		list.argsPtr = argsPtr;
         list.start();
@@ -523,7 +539,8 @@ export class PspGpu implements Component {
     listSync(displayListId: number, syncType: SyncType) {
         //console.log('listSync');
 		//overlay.update();
-        return this.listRunner.getById(displayListId).waitAsync();
+        const list = this.listRunner.getById(displayListId);
+        return syncType === SyncType.Peek ? list.status : list.waitAsync();
 		//return 0;
     }
 
@@ -580,40 +597,41 @@ export class PspGpu implements Component {
 	public freezing = new WatchValue(false);
 
 	private lastTime = 0;
+	private clearBatches() {
+		optimizedDrawBuffer.reset();
+		this.batches = [];
+	}
+
+	private presentBatches() {
+		if (!this.batches.length) return false;
+		this.flushCommands();
+		const now = performance.now();
+		this.stats.timePerFrame = MathUtils.interpolate(this.stats.timePerFrame, now - this.lastTime, 0.5);
+		this.lastTime = now;
+		this.stats.updateAndReset();
+		this.wv.value = false;
+		try {
+			this.onDrawBatches.dispatch(optimizedDrawBuffer, this.batches);
+		} finally {
+			this.clearBatches();
+		}
+		return true;
+	}
+
 	drawSync(syncType: SyncType): any {
-		//console.log('drawSync');
-		//console.warn('Not implemented sceGe_user.sceGeDrawSync');
+		if (syncType === SyncType.Peek) return this.listRunner.peek();
 		return this.listRunner.waitAsync().thenFast(() => {
-			this.flushCommands()
 			try {
-                const end = performance.now();
-                this.stats.timePerFrame = MathUtils.interpolate(this.stats.timePerFrame, end - this.lastTime, 0.5);
-				this.lastTime = end;
-				//this.stats.batchCount = this.batches.length;
-				this.stats.updateAndReset();
-				//this.onDrawBatches.dispatch(optimizedDrawBuffer, this.batches.slice(0, overlayBatchSlider.ratio));
-				//console.info('onDrawBatches:', this.batches.length);
-				this.wv.value = false;
-				this.onDrawBatches.dispatch(optimizedDrawBuffer, this.batches);
-				//this.driver.drawBatches(optimizedDrawBuffer, );
-				optimizedDrawBuffer.reset();
-				this.batches = [];
-				//return freezing.waitUntilValueAsync(false);
-				return this.wv.waitUntilValueAsync(true).thenFast(() => {
-					return this.freezing.waitUntilValueAsync(false);
-				});
-				//return this.freezing.waitUntilValueAsync(false);
+				if (this.presentBatches()) {
+					return this.wv.waitUntilValueAsync(true).thenFast(() => this.freezing.waitUntilValueAsync(false));
+				}
+				return this.freezing.waitUntilValueAsync(false);
 			} catch (e) {
                 EmulatorUI.openMessageAsync(e.stack || e)
 				throw e;
 			}
 		});
 
-		//switch (syncType) {
-		//	case _state.SyncType.Peek: return this.listRunner.peek();
-		//	case _state.SyncType.WaitForCompletion: return this.listRunner.waitAsync();
-		//	default: throw (new Error("Not implemented SyncType." + syncType));
-		//}
     }
 }
 

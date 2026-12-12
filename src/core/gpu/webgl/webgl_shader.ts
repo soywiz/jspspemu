@@ -5,6 +5,13 @@ import {WrappedWebGLProgram} from "./webgl_utils";
 import {GpuState, VertexInfo} from "../gpu_state";
 import {PixelFormatUtils} from "../../pixelformat";
 
+export const enum VertexEffects {
+	None = 0,
+	Lighting = 1,
+	Fog = 2,
+	EnvironmentMap = 4,
+}
+
 export class ShaderCache {
 	private programs: NumberDictionary<WrappedWebGLProgram> = {};
 
@@ -16,24 +23,28 @@ export class ShaderCache {
 		this.gl = gl;
 	}
 
-	getProgram(vertex: VertexInfo, state: GpuState, optimized:boolean, projectedSprite = false) {
+	getProgram(vertex: VertexInfo, state: GpuState, optimized:boolean, projectedSprite = false, effects = VertexEffects.None) {
         let hash = vertex.hash;
         hash += Math.pow(2, 32) * (state.alphaTest.enabled ? 1 : 0);
 		hash += Math.pow(2, 33) * (state.clearing ? 1 : 0);
 		hash += Math.pow(2, 34) * (optimized ? 1 : 0);
 		hash += Math.pow(2, 35) * (projectedSprite ? 1 : 0);
+		hash += Math.pow(2, 36) * effects;
 		if (this.programs[hash]) return this.programs[hash];
-		return this.programs[hash] = this.createProgram(vertex, state, optimized, projectedSprite);
+		return this.programs[hash] = this.createProgram(vertex, state, optimized, projectedSprite, effects);
 	}
 
-	createProgram(vertex: VertexInfo, state: GpuState, optimized:boolean, projectedSprite = false) {
+	createProgram(vertex: VertexInfo, state: GpuState, optimized:boolean, projectedSprite: boolean, effects: VertexEffects) {
         const defines: string[] = [];
         if (optimized) defines.push('OPTIMIZED 1');
 		if (projectedSprite) defines.push('PROJECTED_SPRITE 1');
+		if (effects & VertexEffects.Lighting) defines.push('LIGHTING 1');
+		if (effects & VertexEffects.Fog) defines.push('FOG 1');
+		if (effects & VertexEffects.EnvironmentMap) defines.push('ENVIRONMENT_MAP 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
 		if (vertex.hasPosition) defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);
-		if (vertex.hasTexture) {
+		if (vertex.hasTexture || (effects & VertexEffects.EnvironmentMap)) {
 			defines.push(`VERTEX_TEXTURE ${vertex.texture}`);
 			if (PixelFormatUtils.hasClut(state.texture.pixelFormat)) {
 				defines.push('TEXTURE_CLUT 1');

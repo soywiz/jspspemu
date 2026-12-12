@@ -29,6 +29,23 @@ export class ThreadManForUser {
 
 	private threadUids = new UidCollection<Thread>(1);
 
+	@nativeFunction(0x3AD58B8C, 150)
+	@I32 sceKernelSuspendDispatchThread() {
+		if (!this.context.interruptManager.enabled) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
+		const manager = this.context.threadManager;
+		const previous = manager.dispatchEnabled;
+		manager.dispatchEnabled = false;
+		return previous ? 1 : 0;
+	}
+
+	@nativeFunction(0x27E22EC2, 150)
+	@I32 sceKernelResumeDispatchThread(@U32 previous: number, @CPUSTATE state: CpuState) {
+		if (!this.context.interruptManager.enabled) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
+		this.context.threadManager.dispatchEnabled = previous !== 0;
+		state.V0 = 0;
+		state.throwEndCycles();
+	}
+
 	@nativeFunction(0x446D8DE6, 150)
     @I32 sceKernelCreateThread(
         @STRING name: string,

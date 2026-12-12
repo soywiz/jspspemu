@@ -6,7 +6,7 @@ CullingDirection, GuBlendingEquation, TextureMapMode,
 GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
-import { ShaderCache } from './webgl_shader';
+import { ShaderCache, VertexEffects } from './webgl_shader';
 import { Texture, TextureHandler } from './webgl_texture';
 import { FastFloat32Buffer, WrappedWebGLProgram, WrappedWebGLAttrib } from './webgl_utils';
 import {downloadFileAsync} from "../../../global/async";
@@ -15,7 +15,8 @@ import {PromiseFast, Signal1} from "../../../global/utils";
 import {ClearBufferSet, GL} from "./webgl_enums";
 import {mat4} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
-import {BatchesTransfer, OptimizedBatchTransfer} from "../gpu_vertex";
+import {BatchesTransfer, OptimizedBatchTransfer, SpriteExpander} from "../gpu_vertex";
+import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {Memory} from "../../memory";
 
@@ -62,7 +63,7 @@ export class WebGlPspDrawDriver {
 
 		if (this.cache) this.cache.invalidateWithGl(this.gl);
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
-		this.projectedSpriteDataBuffer = null;
+		this.convertedDataBuffer = null;
 		this.gl.clear(this.gl.COLOR_BUFFER_BIT);
 	}
 
@@ -289,8 +290,9 @@ export class WebGlPspDrawDriver {
 	
 	private optimizedDataBuffer:WebGLBuffer|null = null;
 	private optimizedIndexBuffer:WebGLBuffer|null = null;
-	private projectedSpriteDataBuffer:WebGLBuffer|null = null;
+	private convertedDataBuffer:WebGLBuffer|null = null;
 	private projectedSprites = new ProjectedSpriteBuffer();
+	private morphVertices = new MorphVertexBuffer();
 	
 	get rehashSignal() { return this.textureHandler.rehashSignal }
 	enableColors: boolean = true;
@@ -352,36 +354,53 @@ export class WebGlPspDrawDriver {
 		if (!this.optimizedIndexBuffer) this.optimizedIndexBuffer = gl.createBuffer();
 		let databuffer = this.optimizedDataBuffer!
 		let indexbuffer = this.optimizedIndexBuffer;
-		let vs = this.vs; // required after serializing
-		vs.setState(this.state);
-		let primType = batch.primType;
+		let vs = this.vs.setState(state);
+		const primType = batch.primType;
+		const isSprite = primType === PrimitiveType.Sprites;
+		const projectedSprite = isSprite && !vs.transform2D;
+		const morph = vs.realMorphingVertexCount > 1;
+		if (projectedSprite || morph) {
+			let input = verticesData.subarray(batch.dataLow, batch.dataHigh);
+			if (morph) {
+				input = this.morphVertices.blend(input, vs, state);
+				vs = this.morphVertices.format;
+			}
 
-		const projectedSprite = primType === PrimitiveType.Sprites && !vs.transform2D;
-		let baseOffset = batch.dataLow;
-		let stride = vs.size;
-		let positionOffset = vs.positionOffset;
-		let textureOffset = vs.textureOffset;
-		let colorOffset = vs.colorOffset;
-		if (projectedSprite) {
-			const endpoints = verticesData.subarray(batch.dataLow, batch.dataHigh);
-			const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
-			const sprites = this.projectedSprites.expand(endpoints, vs, this.transformMatrix, state.viewport, bones);
-			if (!this.projectedSpriteDataBuffer) this.projectedSpriteDataBuffer = gl.createBuffer();
-			databuffer = this.projectedSpriteDataBuffer!;
+			let vertices: ArrayBufferView = input;
+			if (projectedSprite) {
+				const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
+				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, state.viewport, bones);
+			} else if (isSprite) {
+				const sprites = new Uint8Array(input.byteLength * 2);
+				SpriteExpander.forVertexInfo(vs)(input, sprites, input.byteLength / (2 * vs.size));
+				vertices = sprites;
+			}
+			if (!this.convertedDataBuffer) this.convertedDataBuffer = gl.createBuffer();
+			databuffer = this.convertedDataBuffer!;
 			gl.bindBuffer(gl.ARRAY_BUFFER, databuffer);
-			gl.bufferData(gl.ARRAY_BUFFER, sprites, gl.DYNAMIC_DRAW);
-			baseOffset = 0;
-			stride = ProjectedSpriteBuffer.stride;
-			positionOffset = ProjectedSpriteBuffer.positionOffset;
-			textureOffset = ProjectedSpriteBuffer.textureOffset;
-			colorOffset = ProjectedSpriteBuffer.colorOffset;
+			gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 		}
+		const baseOffset = projectedSprite || morph ? 0 : batch.dataLow;
+		const stride = projectedSprite ? ProjectedSpriteBuffer.stride : vs.size;
+		const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
+		const textureOffset = projectedSprite ? ProjectedSpriteBuffer.textureOffset : vs.textureOffset;
+		const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
         const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
-        const program = this.cache.getProgram(vs, state, true, projectedSprite);
+		let effects = VertexEffects.None;
+		if (!projectedSprite && !vs.transform2D && !state.clearing) {
+			if (state.lightning.enabled) effects |= VertexEffects.Lighting;
+			if (state.fog.enabled) effects |= VertexEffects.Fog;
+			if (state.texture.enabled && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
+				effects |= VertexEffects.EnvironmentMap;
+			}
+		}
+		const textured = vs.hasTexture || !!(effects & VertexEffects.EnvironmentMap);
+        const program = this.cache.getProgram(vs, state, true, projectedSprite, effects);
         program.use();
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
+		if (effects) this.updateVertexEffects(program, vs, effects);
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
 			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, type, stride, positionOffset + baseOffset);
@@ -421,7 +440,7 @@ export class WebGlPspDrawDriver {
 		}
 		//console.log(vs.hasPosition, vs.hasColor, vs.hasTexture, vs.hasNormal, vs.hasWeight, vs.position, vs.color, vs.texture);
 		
-		if (vs.hasTexture) {
+		if (textured) {
 			program.getUniform('tfx').set1i(state.texture.effect);
 			program.getUniform('tcc').set1i(state.texture.colorComponent);
 		}
@@ -434,7 +453,7 @@ export class WebGlPspDrawDriver {
 		if (this.clearing) {
 			this.textureHandler.unbindTexture(program, state);
 		} else {
-			this.prepareTexture(gl, program, vs, data, batch);
+			this.prepareTexture(program, textured, data, batch);
 		}
 		
 		if (vs.hasTexture) {
@@ -471,8 +490,46 @@ export class WebGlPspDrawDriver {
 	tempVec = new Float32Array([0, 0, 0])
 	texMat = mat4.create();
 
-	private prepareTexture(gl: WebGL2RenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo, buffer:ArrayBuffer, batch: OptimizedBatchTransfer) {
-		if (vertexInfo.hasTexture && this.enableTextures) {
+	private updateVertexEffects(program: WrappedWebGLProgram, vertex: VertexInfo, effects: VertexEffects) {
+		const state = this.state;
+		const color = (name: string, value: Color, alpha = value.a) =>
+			program.getUniform(name).set4f(value.r, value.g, value.b, alpha);
+		program.getUniform('u_worldMatrix').setMat4(this.worldMatrix);
+		program.getUniform('u_viewMatrix').setMat4(this.viewMatrix);
+		if (effects & VertexEffects.Fog) {
+			color('u_fogColor', state.fog.color);
+			program.getUniform('u_fog').set2f(state.fog.far, state.fog.dist);
+		}
+		if (effects & VertexEffects.Lighting) {
+			color('u_globalAmbient', state.lightning.ambientLightColor);
+			color('u_materialAmbient', state.ambientModelColor);
+			color('u_materialDiffuse', state.diffuseModelColor);
+			color('u_materialSpecular', state.specularModelColor);
+			color('u_materialEmissive', state.emissiveModelColor);
+			program.getUniform('u_specularPower').set1f(state.lightning.specularPower);
+			program.getUniform('u_materialUpdate').set1i(vertex.hasColor ? state.materialUpdate : 0);
+			program.getUniform('u_separateSpecular').set1i(state.lightning.lightModel);
+		}
+		if (effects & VertexEffects.EnvironmentMap) {
+			program.getUniform('u_shadeU').set1i(state.texture.shadeU);
+			program.getUniform('u_shadeV').set1i(state.texture.shadeV);
+		}
+		if (effects & (VertexEffects.Lighting | VertexEffects.EnvironmentMap)) {
+			program.getUniform('u_reverseNormal').set1i(vertex.reversedNormal ? 1 : 0);
+			for (const light of state.lightning.lights) {
+				const name = `u_lights[${light.index}]`;
+				program.getUniform(name + '.position').set4f(light.px, light.py, light.pz, light.type);
+				program.getUniform(name + '.spotDirection').set4f(light.dx, light.dy, light.dz, light.spotCutoff);
+				program.getUniform(name + '.attenuation').set4f(light.constantAttenuation, light.linearAttenuation, light.quadraticAttenuation, light.spotExponent);
+				color(name + '.ambient', light.ambientColor, light.enabled ? 1 : 0);
+				color(name + '.diffuse', light.diffuseColor, light.kind);
+				color(name + '.specular', light.specularColor);
+			}
+		}
+	}
+
+	private prepareTexture(program: WrappedWebGLProgram, textured: boolean, buffer:ArrayBuffer, batch: OptimizedBatchTransfer) {
+		if (textured && this.enableTextures) {
 			this.textureHandler.bindTexture(program, this.state, this.enableBilinear, buffer, batch);
 		} else {
 			this.textureHandler.unbindTexture(program, this.state);

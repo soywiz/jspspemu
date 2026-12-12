@@ -5,6 +5,7 @@ import {I32, U32, PTR, THREAD, F32, nativeFunction} from "../utils";
 import {Thread} from "../manager/thread";
 import {PspDisplay} from "../../core/display";
 import {PixelFormat} from "../../core/pixelformat";
+import {SceKernelErrors} from "../SceKernelErrors";
 
 type uint = number;
 type int = number;
@@ -39,8 +40,9 @@ export class sceDisplay {
 		return new WaitingThreadInfo('_waitVblankAsync', this.context.display, this.context.display.waitVblankAsync(thread), acceptCallbacks);
 	}
 
-	_waitVblankStartAsync(thread: Thread, acceptCallbacks: AcceptCallbacks) {
-		return new WaitingThreadInfo('_waitVblankStartAsync', this.context.display, this.context.display.waitVblankStartAsync(thread), acceptCallbacks);
+	_waitVblankStartAsync(thread: Thread, acceptCallbacks: AcceptCallbacks, count = 1) {
+		if (count <= 0) return SceKernelErrors.ERROR_INVALID_VALUE;
+		return new WaitingThreadInfo('_waitVblankStartAsync', this.context.display, this.context.display.waitVblankStartAsync(thread, count), acceptCallbacks);
 	}
 
 	@nativeFunction(0x36CDFADE, 150, {disableInsideInterrupt: true})
@@ -61,6 +63,18 @@ export class sceDisplay {
 	@nativeFunction(0x46F186C3, 150, {disableInsideInterrupt: true})
     @U32 sceDisplayWaitVblankStartCB(@THREAD thread: Thread) {
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES);
+	}
+
+	@nativeFunction(0x40F1469C, 500, {disableInsideInterrupt: true})
+	@I32 sceDisplayWaitVblankStartMulti(@I32 count: number, @THREAD thread: Thread) {
+		if (!thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		return this._waitVblankStartAsync(thread, AcceptCallbacks.NO, count);
+	}
+
+	@nativeFunction(0x77ED8B3A, 500, {disableInsideInterrupt: true})
+	@I32 sceDisplayWaitVblankStartMultiCB(@I32 count: number, @THREAD thread: Thread) {
+		if (!thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES, count);
 	}
 
 	@nativeFunction(0x9C6EAAD7, 150)
@@ -102,7 +116,13 @@ export class sceDisplay {
 	@nativeFunction(0x773DD3A3, 150)
     @U32 sceDisplayGetCurrentHcount() {
 		this.context.display.updateTime();
-		return this.context.display.hcountTotal;
+		return this.context.display.hcountCurrent;
+	}
+
+	@nativeFunction(0x210EAB3A, 150)
+	@I32 sceDisplayGetAccumulatedHcount() {
+		this.context.display.updateTime();
+		return this.context.display.hcountTotal & 0x7fffffff;
 	}
 }
 

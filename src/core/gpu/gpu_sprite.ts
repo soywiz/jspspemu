@@ -1,13 +1,5 @@
 import {NumericEnum, VertexInfo, ViewPort} from './gpu_state';
-
-function readComponent(data: DataView, offset: number, type: NumericEnum, unsigned = false) {
-    switch (type) {
-        case NumericEnum.Byte: return unsigned ? data.getUint8(offset) : data.getInt8(offset);
-        case NumericEnum.Short: return unsigned ? data.getUint16(offset, true) : data.getInt16(offset, true);
-        case NumericEnum.Float: return data.getFloat32(offset, true);
-        default: return 0;
-    }
-}
+import {readVertexComponent as readComponent} from './gpu_vertex';
 
 // Interleaved XYZ, UV, and packed color for WebGL. Each rectangle has the
 // same corner order as OptimizedDrawBuffer.addVerticesIndicesSprite.

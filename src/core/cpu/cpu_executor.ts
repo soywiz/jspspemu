@@ -3,7 +3,9 @@ import {interpretCpuInstruction} from "./cpu_interpreter";
 import {CpuBreakException, InterruptBreakException} from "../../global/utils";
 
 export class CpuExecutor {
-    static executeAtPC(state: CpuState) {
+    static executeAtPC(state: CpuState, deadline = Infinity) {
+        const previousDeadline = state.executionDeadline;
+        state.executionDeadline = deadline;
         state.startThreadStep();
         //const expectedRA = this.RA;
         //while (this.PC != this.RA) {
@@ -14,6 +16,7 @@ export class CpuExecutor {
                     if (state.PC == CpuSpecialAddresses.EXIT_INTERRUPT) state.throwInterruptBreakException();
                     if (state.PC == CpuSpecialAddresses.EXIT_THREAD) state.throwCpuBreakException();
                     interpretCpuInstruction(state)
+                    state.checkCycles(1);
                 }
             } else {
                 // noinspection InfiniteLoopJS
@@ -24,6 +27,8 @@ export class CpuExecutor {
         } catch (e) {
             if (InterruptBreakException.is(e)) return;
             throw e;
+        } finally {
+            state.executionDeadline = previousDeadline;
         }
     }
 

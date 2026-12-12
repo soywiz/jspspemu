@@ -2,7 +2,7 @@
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance} from "../memory";
-import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from "./gpu_state";
+import {GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "./gpu_state";
 
 const memory = getMemoryInstance();
 
@@ -19,7 +19,7 @@ const enum SpriteVID {
 
 type SpriteExpanderFunc = (input:Uint8Array, output:Uint8Array, count:number) => void;
 
-class SpriteExpander {
+export class SpriteExpander {
 	static cache = new Map<number, SpriteExpanderFunc>();
 	
 	static forVertexInfo(vi: VertexInfo):SpriteExpanderFunc {
@@ -129,6 +129,15 @@ class SpriteExpander {
 		code += `o += ${vsize * 4};\n`;
 		return code;
 		//vertexInfo.size
+	}
+}
+
+export function readVertexComponent(data: DataView, offset: number, type: NumericEnum, unsigned = false) {
+	switch (type) {
+		case NumericEnum.Byte: return unsigned ? data.getUint8(offset) : data.getInt8(offset);
+		case NumericEnum.Short: return unsigned ? data.getUint16(offset, true) : data.getInt16(offset, true);
+		case NumericEnum.Float: return data.getFloat32(offset, true);
+		default: return 0;
 	}
 }
 
@@ -327,7 +336,7 @@ export class OptimizedBatch {
 	) {
 		this.stateData = state.readData();
 		this.indexCount = this.indexHigh - this.indexLow;
-		if (vertexInfo.hasTexture) {
+		if (vertexInfo.hasTexture || (state.texture.enabled && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP)) {
             const mipmap = state.texture.mipmaps[0];
             this.textureData = memory.getPointerU8Array(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.hasClut) {

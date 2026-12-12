@@ -15,10 +15,19 @@ uniform int u_enableColors;
 uniform int u_enableTextures;
 uniform int u_enableBilinear;
 
-#ifdef VERTEX_COLOR
+#if defined(VERTEX_COLOR) || defined(LIGHTING)
   in vec4 v_Color;
 #else
   uniform vec4 uniformColor;
+#endif
+
+#ifdef LIGHTING
+  in vec3 v_Specular;
+#endif
+
+#ifdef FOG
+  in highp float v_Fog;
+  uniform vec4 u_fogColor;
 #endif
 
 #ifdef VERTEX_TEXTURE
@@ -47,7 +56,7 @@ void main() {
     #endif
     return;
   #else
-    #ifdef VERTEX_COLOR
+    #if defined(VERTEX_COLOR) || defined(LIGHTING)
       fragColor = v_Color;
     #else
       fragColor = uniformColor;
@@ -100,6 +109,12 @@ void main() {
         fragColor = texColor;
       }
     #endif
+    #ifdef LIGHTING
+      fragColor.rgb += v_Specular;
+    #endif
+    #ifdef FOG
+      fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(v_Fog, 0.0, 1.0));
+    #endif
   #endif
 }
 `
@@ -135,7 +150,105 @@ uniform int u_enableSkinning;
 
 #ifdef VERTEX_COLOR
   in highp vec4 vColor;
+#endif
+
+#if defined(VERTEX_COLOR) || defined(LIGHTING)
   out vec4 v_Color;
+#endif
+
+#ifdef FOG
+  uniform highp vec2 u_fog;
+  out highp float v_Fog;
+#endif
+
+#if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(FOG)
+  uniform highp mat4 u_worldMatrix;
+  uniform highp mat4 u_viewMatrix;
+#endif
+
+#if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
+  struct Light {
+    highp vec4 position;
+    highp vec4 spotDirection;
+    highp vec4 attenuation;
+    vec4 ambient;
+    vec4 diffuse;
+    vec4 specular;
+  };
+  uniform Light u_lights[4];
+  uniform int u_reverseNormal;
+
+  highp vec3 unitVector(highp vec3 direction) {
+    highp float squared = dot(direction, direction);
+    return squared > 0.0 ? direction * inversesqrt(squared) : vec3(0.0);
+  }
+#endif
+
+#ifdef LIGHTING
+  uniform vec4 u_globalAmbient;
+  uniform vec4 u_materialAmbient;
+  uniform vec4 u_materialDiffuse;
+  uniform vec4 u_materialSpecular;
+  uniform vec4 u_materialEmissive;
+  uniform float u_specularPower;
+  uniform int u_materialUpdate;
+  uniform int u_separateSpecular;
+  out vec3 v_Specular;
+
+  float lightPower(float base, float exponent) {
+    return exponent <= 0.0 ? 1.0 : pow(max(base, 0.0), exponent);
+  }
+
+  void applyLighting(highp vec3 position, vec3 normal, vec3 viewDirection) {
+    vec4 vertexColor = u_materialAmbient;
+    #ifdef VERTEX_COLOR
+      vertexColor = v_Color;
+    #endif
+    vec4 ambient = (u_materialUpdate & 1) != 0 ? vertexColor : u_materialAmbient;
+    vec3 diffuse = ((u_materialUpdate & 2) != 0 ? vertexColor : u_materialDiffuse).rgb;
+    vec3 specular = ((u_materialUpdate & 4) != 0 ? vertexColor : u_materialSpecular).rgb;
+    vec3 primary = u_globalAmbient.rgb * ambient.rgb + u_materialEmissive.rgb;
+    vec3 secondary = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+      Light light = u_lights[i];
+      if (light.ambient.w == 0.0) continue;
+      float type = light.position.w;
+      highp vec3 delta = type == 0.0 ? light.position.xyz : light.position.xyz - position;
+      vec3 direction = unitVector(delta);
+      highp float distanceToLight = length(delta);
+      float scale = 1.0;
+      if (type != 0.0) {
+        highp float factor = dot(light.attenuation.xyz, vec3(1.0, distanceToLight, distanceToLight * distanceToLight));
+        scale = factor == 0.0 ? 1.0 : clamp(1.0 / factor, 0.0, 1.0);
+      }
+      if (type >= 2.0) {
+        float cosine = dot(direction, unitVector(light.spotDirection.xyz));
+        scale *= cosine < light.spotDirection.w ? 0.0 : lightPower(cosine, light.attenuation.w);
+      }
+      float facing = dot(normal, direction);
+      float lambert = max(0.0, facing);
+      if (light.diffuse.w == 2.0) lambert = lightPower(lambert, u_specularPower);
+      primary += scale * (light.ambient.rgb * ambient.rgb + lambert * light.diffuse.rgb * diffuse);
+      if (light.diffuse.w == 1.0 && facing >= 0.0) {
+        float highlight = dot(normal, unitVector(direction + viewDirection));
+        if (highlight > 0.0) secondary += scale * lightPower(highlight, u_specularPower) * light.specular.rgb * specular;
+      }
+    }
+    if (u_separateSpecular == 0) primary += secondary;
+    v_Color = clamp(vec4(primary, u_globalAmbient.a * ambient.a), 0.0, 1.0);
+    v_Specular = u_separateSpecular == 0 ? vec3(0.0) : clamp(secondary, 0.0, 1.0);
+  }
+#endif
+
+#ifdef ENVIRONMENT_MAP
+  uniform int u_shadeU;
+  uniform int u_shadeV;
+  float shadeCoordinate(int index, highp vec3 position, vec3 normal, vec3 viewDirection) {
+    Light light = u_lights[index];
+    vec3 direction = unitVector(light.position.xyz - (light.position.w == 0.0 ? vec3(0.0) : position));
+    if (light.diffuse.w == 1.0) direction = unitVector(direction + viewDirection);
+    return 0.5 * (dot(direction, normal) + 1.0);
+  }
 #endif
 
 #ifdef VERTEX_TEXTURE
@@ -145,7 +258,7 @@ uniform int u_enableSkinning;
 #endif
 
 #ifdef VERTEX_NORMAL
-  in vec4 vNormal;
+  in highp vec4 vNormal;
 #endif
 
 #if (VERTEX_SKINNING >= 1)
@@ -301,6 +414,38 @@ void main() {
     #endif
 
     gl_Position = u_modelViewProjMatrix * pos;
+
+    #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(FOG)
+      highp vec4 worldPosition = u_worldMatrix * pos;
+    #endif
+    #ifdef FOG
+      highp float viewZ = (u_viewMatrix * worldPosition).z;
+      v_Fog = (viewZ + u_fog.x) * u_fog.y;
+    #endif
+    #if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
+      vec3 normal = vec3(0.0, 0.0, 1.0);
+      #ifdef VERTEX_NORMAL
+        normal = u_reverseNormal == 0 ? vNormal.xyz : -vNormal.xyz;
+        #if VERTEX_NORMAL == TYPE_BYTE
+          normal /= 128.0;
+        #elif VERTEX_NORMAL == TYPE_SHORT
+          normal /= 32768.0;
+        #endif
+        #if VERTEX_SKINNING >= 1
+          if (u_enableSkinning != 0) normal = performSkinning(vec4(normal, 0.0)).xyz;
+        #endif
+        normal = unitVector(mat3(u_worldMatrix) * normal);
+      #endif
+      vec3 viewDirection = unitVector(vec3(u_viewMatrix[0].z, u_viewMatrix[1].z, u_viewMatrix[2].z));
+
+      #ifdef LIGHTING
+        applyLighting(worldPosition.xyz, normal, viewDirection);
+      #endif
+      #ifdef ENVIRONMENT_MAP
+        v_Texcoord = vec4(shadeCoordinate(u_shadeU, worldPosition.xyz, normal, viewDirection),
+                         shadeCoordinate(u_shadeV, worldPosition.xyz, normal, viewDirection), 0.0, 1.0);
+      #endif
+    #endif
   #endif
 }
 `

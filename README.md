@@ -50,6 +50,8 @@ The browser player requires WebGL 2.
 You can view the lastest version here (updated from git every push):
 * <https://jspspemu.soywiz.com/>
 
+Open **Browse all samples** in the player to launch a sample. The web build copies the complete `data/samples` directory to `dist/samples`.
+
 You can reference some samples like this:
 * <https://jspspemu.soywiz.com/#samples/sprite.pbp>
 * <https://jspspemu.soywiz.com/#samples/reflection.pbp>

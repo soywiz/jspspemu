@@ -6,6 +6,9 @@ import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {PspGpuCallback} from "../../core/gpu/gpu_core";
 import {SyncType} from "../../core/gpu/gpu_state";
+import {GpuOpCodes as Op} from "../../core/gpu/gpu_opcodes";
+import {MathFloat} from "../../global/math";
+import {SceKernelErrors} from "../SceKernelErrors";
 
 export class sceGe_user {
     constructor(private context: EmulatorContext) {
@@ -35,6 +38,42 @@ export class sceGe_user {
     @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream) {
 		return this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr);
     }
+
+	@nativeFunction(0x5FB86AB0, 150)
+	@I32 sceGeListDeQueue(@I32 id: number) {
+		return this.context.gpu.dequeueList(id);
+	}
+
+	@nativeFunction(0xDC93CFEF, 150)
+	@U32 sceGeGetCmd(@I32 command: number) {
+		if (command < 0 || command >= 256) return SceKernelErrors.ERROR_INVALID_INDEX;
+		let mask = 0xffffff;
+		switch (command) {
+			case Op.BONEMATRIXDATA:
+			case Op.WORLDMATRIXDATA:
+			case Op.VIEWMATRIXDATA:
+			case Op.PROJMATRIXDATA:
+			case Op.TGENMATRIXDATA: mask = 0; break;
+			case Op.BONEMATRIXNUMBER: mask = 0x7f; break;
+			case Op.WORLDMATRIXNUMBER:
+			case Op.VIEWMATRIXNUMBER:
+			case Op.PROJMATRIXNUMBER:
+			case Op.TGENMATRIXNUMBER: mask = 0xf; break;
+		}
+		return (command << 24) | (this.context.gpu.state.data[command] & mask);
+	}
+
+	@nativeFunction(0x57C8945B, 150)
+	@I32 sceGeGetMtx(@I32 type: number, @PTR destination: Stream) {
+		const state = this.context.gpu.state;
+		const matrix = state.skinning.boneMatrices.concat([
+			state.worldMatrix, state.viewMatrix, state.projectionMatrix, state.texture.matrix.subarray(0, 12),
+		])[type];
+		if (!matrix) return SceKernelErrors.ERROR_INVALID_INDEX;
+		if (!destination || destination.available < matrix.length * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+		for (const value of matrix) destination.writeUInt32(MathFloat.reinterpretFloatAsInt(value) >>> 8);
+		return 0;
+	}
 
 	@nativeFunction(0x03444EB4, 150)
     @U32 sceGeListSync(@I32 displayListId: number, @I32 syncType: SyncType) {

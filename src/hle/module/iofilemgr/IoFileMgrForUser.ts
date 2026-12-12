@@ -1,4 +1,4 @@
-﻿import {DebugOnce, delay, logger, PromiseFast, setToString, sprintf, UidCollection} from "../../../global/utils";
+﻿import {AcceptCallbacks, DebugOnce, delay, logger, PromiseFast, setToString, sprintf, UidCollection, WaitingThreadInfo} from "../../../global/utils";
 import {Stream} from "../../../global/stream";
 import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
@@ -202,7 +202,21 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0x35DBD746, 150)
 	@I32 sceIoWaitAsyncCB(@THREAD thread: Thread, @I32 fileId: number, @PTR resultPointer: Stream) {
-		return this._sceIoWaitAsyncCB(thread, fileId, resultPointer);
+		const result = this._sceIoWaitAsyncCB(thread, fileId, resultPointer);
+		if (typeof result === 'number') return result;
+		return new WaitingThreadInfo('sceIoWaitAsyncCB', this.context.fileManager, result, AcceptCallbacks.YES);
+	}
+
+	@nativeFunction(0xA12A0514, 150)
+	@I32 sceIoSetAsyncCallback(@I32 fileId: number, @I32 callbackId: number, @U32 argument: number) {
+		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+		const callbacks = this.context.callbackManager;
+		const callback = callbacks.get(callbackId);
+		if (!callback) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
+		this.getFileById(fileId).onAsyncComplete = () => {
+			if (callbacks.get(callbackId) === callback) callbacks.notify(callbackId, argument);
+		};
+		return 0;
 	}
 
 	@nativeFunction(0x3251EA56, 150)

@@ -109,6 +109,17 @@
             <button type="button" class="demo" data-demo="samples/sprite.pbp"><span class="demo-icon cube" aria-hidden="true">▦</span><span class="demo-name">Sprites<small>Graphics · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
             <button type="button" class="demo" data-demo="samples/compilerPerf.pbp"><span class="demo-icon cube" aria-hidden="true">◇</span><span class="demo-name">Compiler Performance<small>Benchmark · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
           </div>
+          <details class="url-details sample-library">
+            <summary>Browse all samples</summary>
+            <form id="sample-form" class="url-form">
+              <label for="sample-select" class="sr-only">Sample</label>
+              <select id="sample-select" required disabled>
+                <option value="">Choose a sample</option>
+              </select>
+              <button type="submit" class="button secondary" id="run-sample" disabled>Run</button>
+            </form>
+            <p id="sample-error" role="status" hidden></p>
+          </details>
         </section>
       </aside>
     </div>

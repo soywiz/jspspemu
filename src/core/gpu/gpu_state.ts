@@ -269,7 +269,7 @@ export class VertexState {
 	get weight() { return <NumericEnum>param2(this.data[Op.VERTEXTYPE], 9); }
 	get index() { return <IndexEnum>param2(this.data[Op.VERTEXTYPE], 11); }
 	get weightCount() { return param3(this.data[Op.VERTEXTYPE], 14); }
-	get morphingVertexCount() { return param2(this.data[Op.VERTEXTYPE], 18); }
+	get morphingVertexCount() { return param3(this.data[Op.VERTEXTYPE], 18); }
 	get transform2D() { return parambool(this.data[Op.VERTEXTYPE], 23); }
 }
 
@@ -327,7 +327,7 @@ export class Light {
 	
 	get enabled() { return bool1(this.data[Op.LIGHTENABLE0 + this.index]); }
 	
-	get kind() { return <LightModelEnum>param8(this.data[Light.REG_TYPES[this.index]], 0); }
+	get kind() { return param2(this.data[Light.REG_TYPES[this.index]], 0); }
 	get type() { return <LightTypeEnum>param8(this.data[Light.REG_TYPES[this.index]], 8); }
 	
 	get pw() { return (this.type == LightTypeEnum.SpotLight) ? 1 : 0; }
@@ -346,9 +346,9 @@ export class Light {
 	get linearAttenuation() { return float1(this.data[Light.REG_LLA[this.index]]); }
 	get quadraticAttenuation() { return float1(this.data[Light.REG_LQA[this.index]]); }
 	
-	get ambientColor() { return new Color().setRGB(Light.ALC[this.index]); } 
-	get diffuseColor() { return new Color().setRGB(Light.DLC[this.index]); }
-	get specularColor() { return new Color().setRGB(Light.SLC[this.index]); }
+	get ambientColor() { return new Color().setRGB(this.data[Light.ALC[this.index]]); }
+	get diffuseColor() { return new Color().setRGB(this.data[Light.DLC[this.index]]); }
+	get specularColor() { return new Color().setRGB(this.data[Light.SLC[this.index]]); }
 }
 
 export const enum LightTypeEnum { Directional = 0, PointLight = 1, SpotLight = 2 }
@@ -806,6 +806,8 @@ export class GpuState {
 	get ambientModelColor() { return new Color().setRGB_A(this.data[Op.MATERIALAMBIENT], this.data[Op.MATERIALALPHA]); }
 	get diffuseModelColor() { return new Color().setRGB(this.data[Op.MATERIALDIFFUSE]); }
 	get specularModelColor() { return new Color().setRGB(this.data[Op.MATERIALSPECULAR]); }
+	get emissiveModelColor() { return new Color().setRGB(this.data[Op.MATERIALEMISSIVE]); }
+	get materialUpdate() { return param3(this.data[Op.MATERIALUPDATE], 0); }
 	get drawPixelFormat() { return <PixelFormat>param4(this.data[Op.PSM], 0); } 
 
 	writeFloat(index:number, offset:number, data:number) {

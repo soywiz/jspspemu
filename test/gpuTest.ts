@@ -2,8 +2,11 @@
 
 import {assert, before, after, it, describe} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
-import {ColorEnum, NumericEnum, VertexInfo} from "../src/core/gpu/gpu_state";
+import {ColorEnum, GpuState, NumericEnum, VertexInfo} from "../src/core/gpu/gpu_state";
 import {OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
+import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
+import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
+import {MathFloat} from "../src/global/math";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -15,6 +18,33 @@ describe('gpu', () => {
         const indices = new Uint32Array(buffer, data.indices, data.indicesCount);
         assert.equal(indices.length, 98304);
         assert.equal(indices.subarray(-6).join(','), '65535,65532,65534,65535,65534,65533');
+    });
+
+    it('blends morph positions and colors before skinning with the first target’s bone weights', () => {
+        const source = new VertexInfo();
+        source.weight = NumericEnum.Byte;
+        source.position = NumericEnum.Short;
+        source.color = ColorEnum.Color5650;
+        source.morphingVertexCount = 1;
+        source.updateSizeAndPositions();
+
+        const input = new DataView(new ArrayBuffer(source.size * 2));
+        input.setUint8(source.weightOffset, 128);
+        input.setUint8(source.size + source.weightOffset, 1);
+        input.setUint16(source.colorOffset, 31, true);
+        input.setUint16(source.size + source.colorOffset, 31 << 11, true);
+        input.setInt16(source.positionOffset, -16384, true);
+        input.setInt16(source.size + source.positionOffset, 16384, true);
+
+        const state = new GpuState();
+        state.data[GpuOpCodes.MORPHWEIGHT0] = MathFloat.reinterpretFloatAsInt(0.25) >>> 8;
+        state.data[GpuOpCodes.MORPHWEIGHT0 + 1] = MathFloat.reinterpretFloatAsInt(0.75) >>> 8;
+        const vertices = new MorphVertexBuffer();
+        const blended = vertices.blend(new Uint8Array(input.buffer), source, state);
+        const output = new DataView(blended.buffer, blended.byteOffset, blended.byteLength);
+        assert.equal(output.getUint8(vertices.format.weightOffset), 128);
+        assert.equal(output.getFloat32(vertices.format.positionOffset, true), 0.25);
+        assert.equal(output.getUint32(vertices.format.colorOffset, true), 0xffbf003f);
     });
 
     describe('projected sprites', () => {

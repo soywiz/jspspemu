@@ -1014,6 +1014,7 @@ export class CpuState extends Instruction {
 	}
 	
 	private cycles: number = 0;
+	executionDeadline = Infinity;
 	private cycles2: number = 0;
 	private syscallCount: number = 0;
 	private lastSyscallCalled: string = '';
@@ -1026,16 +1027,13 @@ export class CpuState extends Instruction {
 	}
 	
 	checkCycles(cycles: number) {
-		/*
-		this.cycles += cycles;
-		if (this.cycles >= 1000000) {
-			console.info('syscallCount:', this.syscallCount);
-			console.info('last syscall called:', this.lastSyscallCalled);
-			this.startThreadStep();
-			debugger;
-			//if (!this.insideInterrupt) state.throwEndCycles();
-		}
-		*/
+		if (this.insideInterrupt || this.executionDeadline === Infinity) return;
+		this.cycles += Math.max(cycles, 1);
+		if (this.cycles < 2048) return;
+		this.cycles = 0;
+		if (performance.now() < this.executionDeadline) return;
+		this.jumpCall = null;
+		this.throwEndCycles();
 	}
 	
 	checkCyclesSyscall(id: number) {
@@ -1788,6 +1786,7 @@ export class FunctionGenerator {
 		for (let PC = info.min; PC <= info.max; PC += 4) {
             if (labels[PC]) {
                 func.add(labels[PC]);
+                func.add(createCycles(PC));
                 const loop = this.instructionCache.getWasmLoop(PC, info);
                 if (loop) {
                     const argument = `wasmLoop_${PC.toString(16)}`;

@@ -29,6 +29,8 @@ const urlInput = element<HTMLInputElement>('game-url');
 const openUrl = element<HTMLButtonElement>('open-url');
 const backend = element<HTMLSelectElement>('cpu-backend');
 const demos = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-demo]'));
+const sampleSelect = element<HTMLSelectElement>('sample-select');
+const runSample = element<HTMLButtonElement>('run-sample');
 const share = element<HTMLButtonElement>('show-share');
 const shareDialog = element<HTMLDialogElement>('share-dialog');
 const shareLink = element<HTMLInputElement>('share-link');
@@ -39,6 +41,31 @@ let loading = false;
 let playing = false;
 let controller: EmulatorController | undefined;
 let currentLaunch: { source: string | File, demo?: HTMLButtonElement } | undefined;
+
+function updateSampleControls() {
+    sampleSelect.disabled = loading || sampleSelect.options.length === 1;
+    runSample.disabled = sampleSelect.disabled || !sampleSelect.value;
+}
+
+async function loadSampleCatalog() {
+    try {
+        const response = await fetch('samples/index.json');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const samples: string[] = await response.json();
+        for (const sample of samples) {
+            const path = sample.split('/').map(encodeURIComponent).join('/');
+            sampleSelect.add(new Option(sample, `samples/${path}`));
+        }
+        const selected = location.hash.slice(1);
+        if (Array.from(sampleSelect.options).some(option => option.value === selected)) sampleSelect.value = selected;
+        updateSampleControls();
+    } catch (error) {
+        const status = element('sample-error');
+        status.textContent = 'Could not load the sample list.';
+        status.hidden = false;
+        console.error(error);
+    }
+}
 
 const wasmOption = backend.querySelector<HTMLOptionElement>('[value="wasm"]')!;
 wasmOption.disabled = typeof WebAssembly === 'undefined';
@@ -95,6 +122,7 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
     if (loading) return;
 
     loading = true;
+    updateSampleControls();
     playing = false;
     share.disabled = true;
     choose.disabled = openUrl.disabled = backend.disabled = true;
@@ -133,6 +161,7 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
         setStatus('error', 'Load failed', 'Could not load the game', detail);
     } finally {
         loading = false;
+        updateSampleControls();
         choose.disabled = openUrl.disabled = backend.disabled = false;
         for (const button of demos) button.disabled = false;
         updateTouchControls();
@@ -150,6 +179,13 @@ element<HTMLFormElement>('url-form').addEventListener('submit', event => {
     void load(urlInput.value.trim());
 });
 for (const demo of demos) demo.addEventListener('click', () => void load(demo.dataset.demo!, demo));
+sampleSelect.addEventListener('change', updateSampleControls);
+element<HTMLFormElement>('sample-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const sample = sampleSelect.value;
+    if (sample) void load(sample, demos.find(demo => demo.dataset.demo === sample));
+});
+void loadSampleCatalog();
 backend.addEventListener('change', () => {
     localStorage.setItem('jspspemu.cpuBackend', backend.value);
     if (currentLaunch) void load(currentLaunch.source, currentLaunch.demo);
