@@ -4,6 +4,8 @@
 export const shader_frag = `
 precision mediump float;
 
+out vec4 fragColor;
+
 //#define DEBUG 1
 
 #define GU_TCC_RGB       0
@@ -14,7 +16,7 @@ uniform int u_enableTextures;
 uniform int u_enableBilinear;
 
 #ifdef VERTEX_COLOR
-  varying vec4 v_Color;
+  in vec4 v_Color;
 #else
   uniform vec4 uniformColor;
 #endif
@@ -25,7 +27,7 @@ uniform int u_enableBilinear;
   uniform vec2 pixelSize;
   uniform int tfx;
   uniform int tcc;
-  varying vec4 v_Texcoord;
+  in vec4 v_Texcoord;
 #endif
 
 #ifdef ALPHATEST
@@ -39,21 +41,21 @@ uniform float time;
 void main() {
   #ifdef DEBUG
     #ifdef VERTEX_TEXTURE
-      gl_FragColor = vec4(v_Texcoord.s, v_Texcoord.t, 0.0, 1.0);
+      fragColor = vec4(v_Texcoord.s, v_Texcoord.t, 0.0, 1.0);
     #else
-      gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+      fragColor = vec4(1.0, 0.0, 0.0, 1.0);
     #endif
     return;
   #else
     #ifdef VERTEX_COLOR
-      gl_FragColor = v_Color;
+      fragColor = v_Color;
     #else
-      gl_FragColor = uniformColor;
+      fragColor = uniformColor;
     #endif
 
     #ifdef VERTEX_TEXTURE
       vec4 texColor;
-      texColor = texture2D(uSampler, vec2(v_Texcoord.s, v_Texcoord.t));
+      texColor = texture(uSampler, vec2(v_Texcoord.s, v_Texcoord.t));
       if (u_enableTextures == 0) {
         texColor.rgb = vec3(1.0, 1.0, 1.0);
       }
@@ -74,28 +76,28 @@ void main() {
 
       if (u_enableColors != 0) {
         if (tfx == 0) { // GU_TFX_MODULATE
-          gl_FragColor.rgb = texColor.rgb * gl_FragColor.rgb;
-          gl_FragColor.a = (tcc == GU_TCC_RGBA) ? (gl_FragColor.a * texColor.a) : texColor.a;
+          fragColor.rgb = texColor.rgb * fragColor.rgb;
+          fragColor.a = (tcc == GU_TCC_RGBA) ? (fragColor.a * texColor.a) : texColor.a;
         } else if (tfx == 1) { // GU_TFX_DECAL
           if (tcc == GU_TCC_RGB) {
-            gl_FragColor.rgba = texColor.rgba;
+            fragColor.rgba = texColor.rgba;
           } else {
-            gl_FragColor.rgb = texColor.rgb * gl_FragColor.rgb;
-            gl_FragColor.a = texColor.a;
+            fragColor.rgb = texColor.rgb * fragColor.rgb;
+            fragColor.a = texColor.a;
           }
         } else if (tfx == 2) { // GU_TFX_BLEND
-          gl_FragColor.rgba = mix(texColor, gl_FragColor, 0.5);
+          fragColor.rgba = mix(texColor, fragColor, 0.5);
         } else if (tfx == 3) { // GU_TFX_REPLACE
-          gl_FragColor.rgb = texColor.rgb;
-          gl_FragColor.a = (tcc == GU_TCC_RGB) ? gl_FragColor.a : texColor.a;
+          fragColor.rgb = texColor.rgb;
+          fragColor.a = (tcc == GU_TCC_RGB) ? fragColor.a : texColor.a;
         } else if (tfx == 4) { // GU_TFX_ADD
-          gl_FragColor.rgb += texColor.rgb;
-          gl_FragColor.a = (tcc == GU_TCC_RGB) ? gl_FragColor.a : (texColor.a * gl_FragColor.a);
+          fragColor.rgb += texColor.rgb;
+          fragColor.a = (tcc == GU_TCC_RGB) ? fragColor.a : (texColor.a * fragColor.a);
         } else {
-          gl_FragColor = vec4(1, 0, 1, 1);
+          fragColor = vec4(1, 0, 1, 1);
         }
       } else {
-        gl_FragColor = texColor;
+        fragColor = texColor;
       }
     #endif
   #endif
@@ -113,9 +115,9 @@ precision mediump float;
 uniform mat4 u_modelViewProjMatrix;
 
 #ifdef PROJECTED_SPRITE
-  attribute highp vec4 vPosition;
+  in highp vec4 vPosition;
 #else
-  attribute vec4 vPosition;
+  in vec4 vPosition;
 #endif
 
 uniform int u_enableSkinning;
@@ -132,18 +134,18 @@ uniform int u_enableSkinning;
 #define COLOR_8888 7
 
 #ifdef VERTEX_COLOR
-  attribute highp vec4 vColor;
-  varying vec4 v_Color;
+  in highp vec4 vColor;
+  out vec4 v_Color;
 #endif
 
 #ifdef VERTEX_TEXTURE
   uniform mat4 u_texMatrix;
-  attribute highp vec4 vTexcoord;
-  varying vec4 v_Texcoord;
+  in highp vec4 vTexcoord;
+  out vec4 v_Texcoord;
 #endif
 
 #ifdef VERTEX_NORMAL
-  attribute vec4 vNormal;
+  in vec4 vNormal;
 #endif
 
 #if (VERTEX_SKINNING >= 1)
@@ -156,8 +158,8 @@ uniform int u_enableSkinning;
   uniform mat4 matrixBone6;
   uniform mat4 matrixBone7;
 
-  attribute vec4 vertexWeight1;
-  attribute vec4 vertexWeight2;
+  in vec4 vertexWeight1;
+  in vec4 vertexWeight2;
 
   mat4 getMatrixBone(int index) {
     if (index == 0) return matrixBone0;
@@ -211,11 +213,6 @@ uniform int u_enableSkinning;
 #endif
 
 #ifdef VERTEX_COLOR
-
-// We will be able to use >> and && when webgl2 is released.
-// Since the emulator requires quite power, probably mobiles/desktops
-// that we will be able to run it at decent speeds will support opengl es 3.0,
-// and thus webgl2
 
 void DecodeColor5650(inout highp vec4 C)
 {

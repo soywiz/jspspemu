@@ -24,7 +24,7 @@ export class Texture {
 	
 	private state: GpuState;
 
-	constructor(private gl: WebGLRenderingContext) {
+	constructor(private gl: WebGL2RenderingContext) {
 		this.texture = gl.createTexture()!
 		this.state = new GpuState();
 	}
@@ -89,7 +89,7 @@ export class Texture {
         this._width = width;
 		this._height = height;
 		this._create(() => {
-			(<any>gl).texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, ArrayBufferUtils.uint32ToUint8(data));
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, ArrayBufferUtils.uint32ToUint8(data));
 		});
 	}
 
@@ -99,7 +99,7 @@ export class Texture {
         this._width = canvas.width;
 		this._height = canvas.height;
 		this._create(() => {
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, <any>canvas);
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
 			//gl.generateMipmap(gl.TEXTURE_2D);
 		});
 	}
@@ -149,7 +149,7 @@ export class Texture {
 }
 
 export class TextureHandler {
-	constructor(private gl: WebGLRenderingContext, public stats: GpuStats, public mem: Memory) {
+	constructor(private gl: WebGL2RenderingContext, public stats: GpuStats, public mem: Memory) {
 		this.invalidateWithGl(gl);
 	}
 
@@ -159,7 +159,7 @@ export class TextureHandler {
 	
 	rehashSignal = new Signal1<number>();
 	
-	invalidateWithGl(gl: WebGLRenderingContext) {
+	invalidateWithGl(gl: WebGL2RenderingContext) {
 		this.gl = gl;
 		
 		this.texturesByHash = new Map<string, Texture>();

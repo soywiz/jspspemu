@@ -43,14 +43,7 @@ yarn test
 
 ### Compatibility:
 
-Lastest version have been tested on:
-* Google Chrome 36 (fastest)
-* Opera 23
-* Firefox 31
-* Internet Explorer 11 (no sound)
-* Safari 8 (it won't work with prior versions because of the lack of webgl support)
-
-Opera and Chrome performs the best because they use V8 that is lightning fast.
+The browser player requires WebGL 2.
 
 ### More information:
 
@@ -63,7 +56,7 @@ You can reference some samples like this:
 * <https://jspspemu.soywiz.com/#samples/TrigWars.zip>
 * <https://jspspemu.soywiz.com/#samples/Doom.zip>
 
-It uses promises, Typed Arrays, Audio API, Canvas, WebGL, FullScreen API, File API, Web Workers, WebSockets and the Gamepad API.
+It uses promises, Typed Arrays, Audio API, Canvas, WebGL 2, FullScreen API, File API, Web Workers, WebSockets and the Gamepad API.
 It will use FileSystem API / IndexedDB too.
 
 At this point it can run some demos and homebrew games.

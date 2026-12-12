@@ -7,7 +7,7 @@ const mat4x3 = mat4.create();
 export class WrappedWebGLUniform {
 	private location: WebGLUniformLocation;
 
-	constructor(private gl: WebGLRenderingContext, private program: WebGLProgram, private name: string) {
+	constructor(private gl: WebGL2RenderingContext, private program: WebGLProgram, private name: string) {
 		this.location = gl.getUniformLocation(program, name)!
 	}
 
@@ -31,7 +31,7 @@ export class WrappedWebGLAttrib {
 	// @ts-ignore
     private buffer: WebGLBuffer;
 
-	constructor(private gl: WebGLRenderingContext, private program: WebGLProgram, private name: string) {
+	constructor(private gl: WebGL2RenderingContext, private program: WebGLProgram, private name: string) {
 		this.location = gl.getAttribLocation(program, name);
 	}
 
@@ -68,7 +68,7 @@ export class WrappedWebGLProgram {
 	public vertexWeight1:WrappedWebGLAttrib;
 	public vertexWeight2:WrappedWebGLAttrib;
 
-	constructor(private gl: WebGLRenderingContext, private program: WebGLProgram, public vs: string, public fs: string) {
+	constructor(private gl: WebGL2RenderingContext, private program: WebGLProgram, public vs: string, public fs: string) {
 		this.vPosition = this.getAttrib('vPosition');
 		this.vColor = this.getAttrib('vColor');
 		this.vTexcoord = this.getAttrib('vTexcoord');

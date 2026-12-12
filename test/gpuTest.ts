@@ -3,10 +3,20 @@
 import {assert, before, after, it, describe} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, NumericEnum, VertexInfo} from "../src/core/gpu/gpu_state";
+import {OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('transfers vertex 65535 of a full sprite batch as a 32-bit index', () => {
+        const drawBuffer = new OptimizedDrawBuffer();
+        drawBuffer.addVerticesIndicesSprite(32768);
+        const {buffer, data} = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, []);
+        const indices = new Uint32Array(buffer, data.indices, data.indicesCount);
+        assert.equal(indices.length, 98304);
+        assert.equal(indices.subarray(-6).join(','), '65535,65532,65534,65535,65534,65533');
+    });
+
     describe('projected sprites', () => {
         const format = new VertexInfo();
         format.texture = NumericEnum.Float;

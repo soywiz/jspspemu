@@ -17,13 +17,11 @@ import {mat4} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer} from "../gpu_vertex";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
-import {EmulatorUI} from "../../../ui/emulator_ui";
 import {Memory} from "../../memory";
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
-	// @ts-ignore
-    private gl: WebGLRenderingContext
+    private gl!: WebGL2RenderingContext;
     // @ts-ignore
 	private cache: ShaderCache
     // @ts-ignore
@@ -60,13 +58,7 @@ export class WebGlPspDrawDriver {
             //failIfMajorPerformanceCaveat: false,
         };
 
-        this.gl = <WebGLRenderingContext>this.canvas.getContext('webgl', webglOptions);
-		if (!this.gl) this.gl = <WebGLRenderingContext>this.canvas.getContext('experimental-webgl', webglOptions);
-
-		if (!this.gl) {
-            EmulatorUI.openMessageAsync('Can\'t initialize WebGL!');
-			throw (new Error("Can't initialize WebGL!"));
-		}
+        this.gl = this.canvas.getContext('webgl2', webglOptions) as WebGL2RenderingContext;
 
 		if (this.cache) this.cache.invalidateWithGl(this.gl);
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
@@ -330,7 +322,7 @@ export class WebGlPspDrawDriver {
 		this.lastTransfer = transfer;
         const buffer = transfer.buffer;
         const verticesData = new Uint8Array(buffer, transfer.data.data, transfer.data.datasize);
-        const indicesData = new Uint16Array(buffer, transfer.data.indices, transfer.data.indicesCount);
+        const indicesData = new Uint32Array(buffer, transfer.data.indices, transfer.data.indicesCount);
         let gl = this.gl;
 		if (!this.optimizedDataBuffer) this.optimizedDataBuffer = gl.createBuffer();
 		if (!this.optimizedIndexBuffer) this.optimizedIndexBuffer = gl.createBuffer();
@@ -384,7 +376,7 @@ export class WebGlPspDrawDriver {
 			textureOffset = ProjectedSpriteBuffer.textureOffset;
 			colorOffset = ProjectedSpriteBuffer.colorOffset;
 		}
-        let indexStart = batch.indexLow * 2;
+        const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
         const program = this.cache.getProgram(vs, state, true, projectedSprite);
         program.use();
@@ -451,7 +443,7 @@ export class WebGlPspDrawDriver {
 		}
 
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-		gl.drawElements(convertPrimitiveType[primType], batch.indexCount, gl.UNSIGNED_SHORT, indexStart);
+		gl.drawElements(convertPrimitiveType[primType], batch.indexCount, gl.UNSIGNED_INT, indexStart);
 		
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();
@@ -479,7 +471,7 @@ export class WebGlPspDrawDriver {
 	tempVec = new Float32Array([0, 0, 0])
 	texMat = mat4.create();
 
-	private prepareTexture(gl: WebGLRenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo, buffer:ArrayBuffer, batch: OptimizedBatchTransfer) {
+	private prepareTexture(gl: WebGL2RenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo, buffer:ArrayBuffer, batch: OptimizedBatchTransfer) {
 		if (vertexInfo.hasTexture && this.enableTextures) {
 			this.textureHandler.bindTexture(program, this.state, this.enableBilinear, buffer, batch);
 		} else {
@@ -511,7 +503,7 @@ export class WebGlPspDrawDriver {
 		}
 	}
 
-	private setProgramParameters(gl: WebGLRenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo) {
+	private setProgramParameters(gl: WebGL2RenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo) {
 		program.getUniform('u_modelViewProjMatrix').setMat4(vertexInfo.transform2D ? this.transformMatrix2d : this.transformMatrix);
 
 		program.getAttrib("vPosition").setFloats(3, this.positionData.slice());
@@ -551,7 +543,7 @@ export class WebGlPspDrawDriver {
 		}
 	}
 
-	private unsetProgramParameters(gl: WebGLRenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo) {
+	private unsetProgramParameters(gl: WebGL2RenderingContext, program: WrappedWebGLProgram, vertexInfo: VertexInfo) {
 		program.getAttrib("vPosition").disable();
 		if (vertexInfo.hasTexture) program.getAttrib("vTexcoord").disable();
 		if (vertexInfo.hasNormal) program.getAttrib("vNormal").disable();

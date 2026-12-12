@@ -8,10 +8,10 @@ import {PixelFormatUtils} from "../../pixelformat";
 export class ShaderCache {
 	private programs: NumberDictionary<WrappedWebGLProgram> = {};
 
-	constructor(private gl: WebGLRenderingContext, private shaderVertString: string, private shaderFragString: string) {
+	constructor(private gl: WebGL2RenderingContext, private shaderVertString: string, private shaderFragString: string) {
 	}
 	
-	invalidateWithGl(gl: WebGLRenderingContext) {
+	invalidateWithGl(gl: WebGL2RenderingContext) {
 		this.programs = {};
 		this.gl = gl;
 	}
@@ -48,16 +48,16 @@ export class ShaderCache {
 
 		defines.push(`VERTEX_SKINNING ${projectedSprite ? 0 : vertex.realWeightCount}`);
 
-        const preppend = defines.map(item => `#define ${item}`).join("\n");
+        const prefix = '#version 300 es\n' + defines.map(item => `#define ${item}\n`).join('');
 
         return ShaderCache.shaderProgram(
 			this.gl,
-			preppend + "\n" + this.shaderVertString,
-			preppend + "\n" + this.shaderFragString
+			prefix + this.shaderVertString,
+			prefix + this.shaderFragString
 			);
 	}
 
-	static shaderProgram(gl: WebGLRenderingContext, vs: string, fs: string) {
+	static shaderProgram(gl: WebGL2RenderingContext, vs: string, fs: string) {
 		const prog = gl.createProgram()!
         const addshader = (type:string, source:string) => {
             const s = gl.createShader((type == 'vertex') ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER)!;

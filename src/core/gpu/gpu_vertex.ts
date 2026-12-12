@@ -225,7 +225,9 @@ export class OptimizedDrawBufferTransfer {
 export class OptimizedDrawBuffer {
 	data = new Uint8Array(2 * 1024 * 1024);
 	private dataOffset = 0;
-	indices = new Uint16Array(512 * 1024);
+	// In WebGL 2, the maximum value of an element type restarts the primitive.
+	// Use 32-bit elements so vertex 65535 of a full sprite batch remains drawable.
+	indices = new Uint32Array(512 * 1024);
 	private indexOffset = 0;
 	private vertexIndex = 0;
 	private batchDataOffset: number = 0;
