@@ -9,7 +9,6 @@ import {GpuState, TextureFilter} from "../gpu_state";
 import {PixelConverter} from "../../pixelformat";
 import {WrappedWebGLProgram} from "./webgl_utils";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
-import {Memory} from "../../memory";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
 
 export class Texture {
@@ -17,6 +16,7 @@ export class Texture {
 	valid = false;
 	hash: string = '';
     decodeKey = '';
+    paletteOffset = -1;
 
 	recheckCount = 0;
 	framesEqual = 0;
@@ -41,7 +41,7 @@ export class Texture {
 	get addressEnd() { return this.mipmap.addressEnd; }
 	get pixelFormat() { return this.textureState.pixelFormat; }
 
-	updateFromState(state: GpuState, textureData:Uint8Array, clutData:Uint8Array, mem: Memory) {
+	updateFromState(state: GpuState, textureData:Uint8Array, clutData:Uint8Array) {
 		this.state.copyFrom(state);
 		
 		//this.updatedTextures.add(texture);
@@ -64,14 +64,14 @@ export class Texture {
 
         let clut: Uint32Array | null = null;
         if (textureState.hasClut) {
-            clut = new Uint32Array(clutState.numberOfColors);
-            for (let n = 0; n < clut.length; n++) {
-                clut[n] = clutState.getColor(mem, n)
-            }
+            const paletteFormat = clutState.pixelFormat;
+            const colorBytes = PixelConverter.getSizeInBytes(paletteFormat, 1);
+            clut = PixelConverter.decode(paletteFormat, clutData, new Uint32Array(clutData.length / colorBytes));
 		}
 		
 		const rgba = compressed ? decodeDxt(format, data, bufferWidth, height, textureState.hasAlpha) :
-			PixelConverter.decode(format, data, new Uint32Array(bufferWidth * height), textureState.hasAlpha, clut, 0, 0, 0xFF);
+			PixelConverter.decode(format, data, new Uint32Array(bufferWidth * height), textureState.hasAlpha, clut,
+				clutState.indexOffset, clutState.shift, clutState.mask);
 		if (width < bufferWidth) {
 			// GE buffer width is the row stride in VRAM. It does not extend the sampled image.
 			for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * bufferWidth, row * bufferWidth + width);
@@ -156,7 +156,7 @@ export class Texture {
 }
 
 export class TextureHandler {
-	constructor(private gl: WebGL2RenderingContext, public stats: GpuStats, public mem: Memory) {
+	constructor(private gl: WebGL2RenderingContext, public stats: GpuStats) {
 		this.invalidateWithGl(gl);
 	}
 
@@ -207,7 +207,8 @@ export class TextureHandler {
         }
 
         const decodeKey = textureState.getDecodeKey();
-        if (!texture.valid || texture.decodeKey !== decodeKey) {
+        const paletteOffset = hasClut ? batch.clutLow : -1;
+        if (!texture.valid || texture.decodeKey !== decodeKey || texture.paletteOffset !== paletteOffset) {
             const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
             const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
             const hash = `${ArrayBufferUtils.hashFast(textureData)}:${hasClut ? ArrayBufferUtils.hashFast(clutData) : 0}`;
@@ -216,11 +217,12 @@ export class TextureHandler {
             this.rehashSignal.dispatch(mipmap.sizeInBytes);
 
             if (texture.hash !== hash || texture.decodeKey !== decodeKey) {
-                texture.updateFromState(state, textureData, clutData, this.mem);
+                texture.updateFromState(state, textureData, clutData);
                 texture.hash = hash;
                 texture.decodeKey = decodeKey;
             }
             // A cache hit validates the texture for the rest of this submission too.
+            texture.paletteOffset = paletteOffset;
             texture.valid = true;
         }
 

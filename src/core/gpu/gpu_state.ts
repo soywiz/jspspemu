@@ -395,36 +395,36 @@ export class MipmapState {
 }
 
 export class ClutState {
+	private palette = new Uint8Array(2048);
 	constructor(private data:Uint32Array) { }
 	
 	get cmode() { return this.data[Op.CMODE]; }
-	get cload() { return this.data[Op.CLOAD]; }
 
-	get address() { return param24(this.data[Op.CLUTADDR]) | ((this.data[Op.CLUTADDRUPPER] << 8) & 0xFF000000); }
-	get addressEnd() { return this.address + this.sizeInBytes; }
-    get numberOfBlocks() { return param6(this.cload, 0); }
-	get numberOfColors() { return this.numberOfBlocks << 4; }
+	get address() { return (this.data[Op.CLUTADDR] & 0xFFFFF0) | ((this.data[Op.CLUTADDRUPPER] << 8) & 0x0F000000); }
 	get pixelFormat() { return <PixelFormat>param2(this.data[Op.CMODE], 0); }
-    get colorBits() { return PixelConverter.getSizeInBits(this.pixelFormat) }
 
     get shift() { return param5(this.data[Op.CMODE], 2); }
 	get mask() { return param8(this.data[Op.CMODE], 8); }
-	get start() { return param5(this.data[Op.CMODE], 16); }
-	get sizeInBytes() { return PixelConverter.getSizeInBytes(this.pixelFormat, this.numberOfColors); }
+	get indexOffset() {
+		const mask = this.pixelFormat === PixelFormat.RGBA_8888 ? 0xFF : 0x1FF;
+		return (param5(this.cmode, 16) << 4) & mask;
+	}
+	get snapshot() { return this.palette; }
 
-    //getIndex(n: number) { return ((this.start + n) >> this.shift) & this.mask }
-    getIndex(n: number) { return ((n >> this.shift) & this.mask) + (this.start << 4) }
-
-    getRawColor(mem: Memory, n: number): number {
-        switch (this.colorBits) {
-            case 16: return mem.lhu(this.address + this.getIndex(n) * 2)
-            case 32: return mem.lw(this.address + this.getIndex(n) * 4)
-            default: throw new Error("Invalid palette")
+    load(memory: Memory, command: number) {
+        const blocks = (command & 0x7F) === 0x40 ? 64 : command & 0x3F;
+        if (blocks === 0) return;
+        const size = blocks * 32;
+        const address = this.address;
+        // Keep earlier draws' palettes intact and preserve entries beyond the loaded prefix.
+        const palette = this.palette.slice();
+        palette.fill(0, 0, size);
+        if (memory.isValidAddress(address)) {
+            let bytes = Math.min(size, memory.availableAfterAddress(address));
+            while (bytes > 0 && !memory.isValidAddress(address + bytes - 1)) bytes = Math.max(0, bytes - 16);
+            if (bytes > 0) palette.set(memory.getPointerU8Array(address, bytes));
         }
-    }
-
-    getColor(mem: Memory, n: number): number {
-        return PixelConverter.unpackToRGBA(this.pixelFormat, this.getRawColor(mem, n))
+        this.palette = palette;
     }
 }
 
@@ -459,7 +459,7 @@ export class TextureState {
     getDecodeKey() {
         const mipmap = this.mipmap;
         const format = `${mipmap.bufferWidth}:${mipmap.textureWidth}:${mipmap.textureHeight}:${this.pixelFormat}:${+this.swizzled}:${this.colorComponent}`;
-        return this.hasClut ? `${format}:${this.clut.cmode}:${this.clut.cload}` : format;
+        return this.hasClut ? `${format}:${this.clut.cmode}` : format;
     }
 	
 	get mipmap() { return this.mipmaps[0]; }

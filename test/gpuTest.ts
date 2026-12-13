@@ -16,6 +16,7 @@ import {DummyPspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
+import {PixelFormat} from "../src/core/pixelformat";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -65,7 +66,7 @@ describe('gpu', () => {
         const batch = {textureLow: 16, textureHigh: 80, clutLow: 0, clutHigh: 0} as OptimizedBatchTransfer;
         const buffer = new ArrayBuffer(80);
         const stats = new GpuStats();
-        const textures = new TextureHandler(gl, stats, new TestMemory(1024));
+        const textures = new TextureHandler(gl, stats);
         const bind = () => textures.bindTexture(program, state, true, buffer, batch);
 
         bind();
@@ -101,6 +102,46 @@ describe('gpu', () => {
         assert.equal(batch().textureData?.byteLength, 64);
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 0;
         assert.equal(batch().textureData, null);
+    });
+
+    it('uses the palette loaded for each draw in the same submission', () => {
+        const address = 0x10000;
+        const memory = new TestMemory(address + 64);
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x080001;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        state.data[GpuOpCodes.CLUTADDR] = address;
+        state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (0xFF << 8);
+
+        const drawBuffer = new OptimizedDrawBuffer();
+        memory.sw(address, 0xFF112233);
+        state.texture.clut.load(memory, 1);
+        const first = drawBuffer.createBatch(state, PrimitiveType.Points);
+        memory.sw(address, 0xFF445566);
+        state.texture.clut.load(memory, 1);
+        const second = drawBuffer.createBatch(state, PrimitiveType.Points);
+        memory.sw(address, 0xFF778899);
+        state.texture.clut.load(memory, 0);
+        const third = drawBuffer.createBatch(state, PrimitiveType.Points);
+
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, [first, second, third]);
+        new Uint8Array(transfer.buffer)[transfer.batches[0].textureLow] = 0;
+        const uploaded: number[] = [];
+        const gl = {
+            createTexture: () => ({}),
+            bindTexture() {},
+            activeTexture() {},
+            texParameteri() {},
+            texImage2D(...args: unknown[]) {
+                const pixels = args[8] as Uint8Array;
+                uploaded.push(new DataView(pixels.buffer, pixels.byteOffset).getUint32(0, true));
+            },
+        } as unknown as WebGL2RenderingContext;
+        const program = {getUniform: () => ({set1i() {}, set2f() {}})} as unknown as WrappedWebGLProgram;
+        const textures = new TextureHandler(gl, new GpuStats());
+        for (const batch of transfer.batches) textures.bindTexture(program, state, true, transfer.buffer, batch);
+        assert.equal(uploaded.join(','), [0xFF112233, 0xFF445566].join(','));
     });
 
     it('transfers vertex 65535 of a full sprite batch as a 32-bit index', () => {

@@ -397,6 +397,10 @@ class PspGpuList {
 				}
 				case Op.TFLUSH: this.gpu.textureFlush(state); this.finishPrimBatch(); break;
 				case Op.TSYNC: this.gpu.textureSync(state); break;
+				case Op.CLOAD:
+					this.finishPrimBatch();
+					state.texture.clut.load(memory, p);
+					break;
 				case Op.TRXKICK:
 					this.finishPrimBatch();
 					copyGeTransfer(memory, state.data, p);

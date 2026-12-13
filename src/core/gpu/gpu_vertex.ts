@@ -196,6 +196,7 @@ export class OptimizedDrawBufferTransfer {
 		}
 
         const memorySegments = new Map<number, number>();
+        const paletteSegments = new Map<Uint8Array, number>();
 
         function allocMemoryData(data: Uint8Array|null) {
 			if (data == null) return 0;
@@ -205,7 +206,9 @@ export class OptimizedDrawBufferTransfer {
 		
 		for (let batch of batches2) {
 			let btl = allocMemoryData(batch.textureData)!
-			let bcl = allocMemoryData(batch.clutData)!
+			const palette = batch.clutData;
+			if (palette && !paletteSegments.has(palette)) paletteSegments.set(palette, allocData(palette));
+			const bcl = palette ? paletteSegments.get(palette)! : 0;
 			batches.push({
 				stateOffset: allocData(batch.stateData),
 				primType: batch.primType,
@@ -375,8 +378,7 @@ export class OptimizedBatch {
             const mipmap = state.texture.mipmaps[0];
             this.textureData = memory.getPointerU8Array(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.hasClut) {
-                const clut = state.texture.clut;
-                this.clutData = memory.getPointerU8Array(clut.address, clut.sizeInBytes);
+                this.clutData = state.texture.clut.snapshot;
 			}
 		}
 	}

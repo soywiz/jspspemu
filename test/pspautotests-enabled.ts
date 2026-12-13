@@ -475,6 +475,10 @@ export const enabledPspAutotests: readonly string[] = [
 ];
 
 export const browserPspAutotests: readonly string[] = [
+    'gpu/clut/address',
+    'gpu/clut/masks',
+    'gpu/clut/offset',
+    'gpu/clut/shifts',
     'gpu/commands/basic',
     'gpu/commands/cull',
     'gpu/primitives/continue',

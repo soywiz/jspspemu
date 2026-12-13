@@ -82,7 +82,7 @@ export class WebGlPspDrawDriver {
 		this.carriedNormal.set([0, 0, 1]);
 		this.carriedTexcoord.fill(0);
         this.cache = new ShaderCache(this.gl, shader_vert, shader_frag);
-        this.textureHandler = new TextureHandler(this.gl, this.stats, memory);
+        this.textureHandler = new TextureHandler(this.gl, this.stats);
 	}
 
 	unregister() {

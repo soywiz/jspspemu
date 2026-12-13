@@ -101,45 +101,35 @@ export class PixelConverter {
 			case PixelFormat.RGBA_5551: return PixelConverter.update5551(ArrayBufferUtils.uint8ToUint16(from), to, useAlpha);
 			case PixelFormat.RGBA_5650: return PixelConverter.update5650(ArrayBufferUtils.uint8ToUint16(from), to);
 			case PixelFormat.RGBA_4444: return PixelConverter.update4444(ArrayBufferUtils.uint8ToUint16(from), to, useAlpha);
-            case PixelFormat.PALETTE_T4: return PixelConverter.updateT4(from, to, useAlpha, palette!, clutStart, clutShift, clutMask);
-			case PixelFormat.PALETTE_T8: return PixelConverter.updateT8(from, to, useAlpha, palette!, clutStart, clutShift, clutMask);
+            case PixelFormat.PALETTE_T4:
+            case PixelFormat.PALETTE_T8:
+            case PixelFormat.PALETTE_T16:
+            case PixelFormat.PALETTE_T32:
+                return PixelConverter.decodeIndexed(format, from, to, palette!, clutStart, clutShift, clutMask, useAlpha);
 			default: throw new Error(`Unsupported pixel format ${format} [${PixelFormat[format]}]`);
 		}
 	}
 
-	private static updateTranslate = new Uint32Array(256);
-	private static updateT4(from: Uint8Array, to: Uint32Array, useAlpha: boolean, palette: Uint32Array, clutStart: number, clutShift: number, clutMask: number) {
-        const orValue = useAlpha ? 0 : 0xFF000000;
-        const count = to.length;
-        clutStart |= 0;
-		clutShift |= 0;
-		clutMask &= 0xF;
-
-		const updateT4Translate = PixelConverter.updateTranslate;
-		for (let m = 0; m < 16; m++) updateT4Translate[m] = palette[((clutStart + m) >>> clutShift) & clutMask];
-
-		for (let n = 0, m = 0; n < count; n++) {
-			const char = from[n];
-			to[m++] = updateT4Translate[(char >>> 0) & 0xF] | orValue;
-			to[m++] = updateT4Translate[(char >>> 4) & 0xF] | orValue;
-		}
-		return to;
-	}
-
-	private static updateT8(from: Uint8Array, to: Uint32Array, useAlpha: boolean, palette: Uint32Array, clutStart: number, clutShift: number, clutMask: number) {
-        const orValue = useAlpha ? 0 : 0xFF000000;
-        const count = to.length;
-        clutMask &= 0xFF;
-		// Big enough to be worth the translate construction
-		if (count > 1024) {
-            const updateT8Translate = PixelConverter.updateTranslate;
-            for (let m = 0; m < 256; m++) updateT8Translate[m] = palette[((clutStart + m) >>> clutShift) & clutMask];
-			for (let m = 0; m < count; m++) to[m] = updateT8Translate[from[m]] | orValue;
-		} else {
-			for (let m = 0; m < count; m++) to[m] = palette[clutStart + ((from[m] & clutMask) << clutShift)] | orValue;
-		}
-		return to;
-	}
+    private static decodeIndexed(format: PixelFormat, from: Uint8Array, to: Uint32Array, palette: Uint32Array,
+                                 start: number, shift: number, mask: number, useAlpha: boolean) {
+        const opaque = useAlpha ? 0 : 0xFF000000;
+        const color = (index: number) => palette[((index >>> shift) & mask) | start] | opaque;
+        if (format === PixelFormat.PALETTE_T4) {
+            for (let pixel = 0; pixel < to.length; pixel++) {
+                to[pixel] = color((from[pixel >> 1] >> ((pixel & 1) * 4)) & 15);
+            }
+        } else if (format === PixelFormat.PALETTE_T8) {
+            for (let pixel = 0; pixel < to.length; pixel++) to[pixel] = color(from[pixel]);
+        } else {
+            const source = new DataView(from.buffer, from.byteOffset, from.byteLength);
+            if (format === PixelFormat.PALETTE_T16) {
+                for (let pixel = 0; pixel < to.length; pixel++) to[pixel] = color(source.getUint16(pixel * 2, true));
+            } else {
+                for (let pixel = 0; pixel < to.length; pixel++) to[pixel] = color(source.getUint32(pixel * 4, true));
+            }
+        }
+        return to;
+    }
 
 	private static decode8888(from8: Uint8Array, to: Uint32Array, useAlpha: boolean = true) {
 		const from = ArrayBufferUtils.uint8ToUint32(from8);
