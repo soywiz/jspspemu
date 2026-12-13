@@ -4,6 +4,7 @@ import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {Sample} from "../../core/audio";
+import {SasReverb} from "../../core/sas_reverb";
 import {VagSoundSource} from "../../format/vag";
 import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
@@ -117,7 +118,7 @@ export class sceSasCore {
 	@nativeFunction(0x33D4AB37, 150)
     @U32 __sceSasRevType(@I32 sasCorePointer: number, @I32 waveformEffectType: WaveformEffectType) {
 		if (waveformEffectType < WaveformEffectType.OFF || waveformEffectType > WaveformEffectType.PIPE) return SceKernelErrors.ERROR_SAS_INVALID_FX_TYPE;
-		this.core.waveformEffectType = waveformEffectType;
+		this.core.reverb.setPreset(waveformEffectType);
 		return 0;
 	}
 
@@ -133,8 +134,8 @@ export class sceSasCore {
 		if (leftVolume < 0 || leftVolume > PSP_SAS_VOL_MAX || rightVolume < 0 || rightVolume > PSP_SAS_VOL_MAX) {
 			return SceKernelErrors.ERROR_SAS_INVALID_FX_VOLUME_VAL;
 		}
-		this.core.leftVolume = leftVolume;
-		this.core.rightVolume = rightVolume;
+		this.core.wetVolumeLeft = leftVolume;
+		this.core.wetVolumeRight = rightVolume;
 		return 0;
 	}
 
@@ -275,8 +276,7 @@ export class sceSasCore {
     @U32 __sceSasRevParam(@I32 sasCorePointer: number, @I32 delay: number, @I32 feedback: number) {
 		if (delay < 0 || delay >= 128) return SceKernelErrors.ERROR_SAS_INVALID_FX_DELAY;
 		if (feedback < 0 || feedback >= 128) return SceKernelErrors.ERROR_SAS_INVALID_FX_FEEDBACK;
-		this.core.delay = delay;
-		this.core.feedback = feedback;
+		this.core.reverb.setParameters(delay, feedback);
 		return 0;
 	}
 
@@ -305,13 +305,11 @@ export class sceSasCore {
 class SasCore {
 	grainSamples = 0;
 	outputMode = OutputMode.STEREO;
-	delay = 0;
-	feedback = 0;
-	waveformEffectType = WaveformEffectType.OFF;
+	readonly reverb = new SasReverb();
 	waveformEffectIsDry = true;
 	waveformEffectIsWet = false;
-	leftVolume = 0;
-	rightVolume = 0;
+	wetVolumeLeft = 0;
+	wetVolumeRight = 0;
 	readonly voices = Array.from({length: PSP_SAS_VOICES_MAX}, (_, index) => new Voice(index));
 	private mixBuffer = new Int32Array(0);
 
@@ -326,7 +324,7 @@ class SasCore {
 			if (!voice.playing || voice.paused) continue;
 			perSample += (voice.source instanceof PcmSoundSource ? 0.405 : 0.445) + 0.0675 * voice.pitch / PSP_SAS_PITCH_BASE;
 		}
-		if (this.waveformEffectType >= 0 && this.waveformEffectIsWet) perSample += 0.64;
+		if (this.reverb.active && this.waveformEffectIsWet) perSample += 0.64;
 		return Math.floor(110 + perSample * this.grainSamples);
 	}
 
@@ -349,14 +347,16 @@ class SasCore {
 			for (let i = 0; i < grain * 4; i++) output.writeInt16(MathUtils.clamp(buffer[i], -32768, 32767));
 			return;
 		}
+		if (this.waveformEffectIsWet) {
+			this.reverb.process(buffer.subarray(grain * 2, grain * 3), buffer.subarray(grain * 3, grain * 4), this.wetVolumeLeft, this.wetVolumeRight);
+		}
 		const input = withMix ? output.clone() : undefined;
-		const wetBypass = this.waveformEffectIsWet && this.waveformEffectType === WaveformEffectType.OFF;
 		for (let i = 0; i < grain; i++) {
 			let left = this.waveformEffectIsDry ? buffer[i] : 0;
 			let right = this.waveformEffectIsDry ? buffer[i + grain] : 0;
-			if (wetBypass) {
-				left += (MathUtils.clamp(buffer[i + grain * 2], -32768, 32767) * this.leftVolume) >> 12;
-				right += (MathUtils.clamp(buffer[i + grain * 3], -32768, 32767) * this.rightVolume) >> 12;
+			if (this.waveformEffectIsWet) {
+				left += buffer[i + grain * 2];
+				right += buffer[i + grain * 3];
 			}
 			if (input) {
 				left += Math.floor(input.readInt16() * leftVolume / PSP_SAS_VOL_MAX);
