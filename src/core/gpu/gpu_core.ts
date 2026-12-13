@@ -7,6 +7,7 @@ import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import { copyGeTransfer } from './gpu_transfer';
+import {GpuBoundingBox} from './gpu_bounds';
 import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
@@ -154,6 +155,8 @@ class PspGpuList {
     private suspendedSignal: InterruptHandler | null = null;
     private pendingFinish: InterruptHandler | null = null;
     private readonly continuation = new PrimitiveContinuation();
+    private boundingBox?: GpuBoundingBox;
+    private boundsVisible = false;
     stackAddress = 0;
     valid = false;
     completed = false;
@@ -367,6 +370,10 @@ class PspGpuList {
 					this.finishPrimBatch();
 					this.bezier(param24(p));
 					break;
+				case Op.BOUNDINGBOX:
+					this.finishPrimBatch();
+					this.boundsVisible = this.testBoundingBox(param16(p, 0));
+					break;
 				case Op.END: {
 					this.finishPrimBatch();
 					const previous = memory.lw_2(instructionPC4 - 1);
@@ -396,6 +403,9 @@ class PspGpuList {
 					break;
 				case Op.NOP: break;
 				case Op.DUMMY: break;
+				case Op.BJUMP:
+					if (this.boundsVisible) break;
+					// An invisible bounding box takes the same relative jump as JUMP.
 				case Op.JUMP:
 					current4 = state.getAddressRelativeToBaseOffset(p & ~3) >>> 2;
 					break;
@@ -442,6 +452,19 @@ class PspGpuList {
 	}
 
 	vertexInfo = new VertexInfo();
+
+    private testBoundingBox(count: number) {
+        if (count === 0) return false;
+        this.gpu.queueBoundingWork(count);
+        const state = this.state;
+        const address = state.vertexAddress;
+        if (!this.memory.isValidAddress(address)) return true;
+        const format = this.vertexInfo.setState(state);
+        const indices = format.hasIndex ? this.readPrimitiveIndices(format.index, count) : undefined;
+        if (!indices) state.vertexAddress += format.size * format.realMorphingVertexCount * count;
+        this.boundingBox ??= new GpuBoundingBox();
+        return this.boundingBox.isVisible(state, format, this.memory.getPointerDataView(address), count, indices);
+    }
 
     private readPrimitiveIndices(type: IndexEnum, count: number): Uint8Array | Uint16Array {
         const address = this.state.indexAddress;
@@ -675,6 +698,7 @@ class PspGpuList {
 
 	start(context: Stream | null, paused: boolean) {
 		this.continuation.reset();
+		this.boundsVisible = false;
 		this.context = context;
 		this.contextSaved = false;
 		this.offset = 0;
@@ -833,6 +857,7 @@ export class PspGpu implements Component {
     // Minimum guest time for a draw submission to finish when the host already rendered it.
     private static readonly DRAW_SYNC_US = 6;
     private drawCompletion?: PromiseFast<number>;
+    private boundingDeadline = 0;
     //private gl: WebGLRenderingContext;
 	private listRunner: PspGpuListRunner;
 	callbacks = new UidCollection<PspGpuCallback>(1);
@@ -1043,6 +1068,16 @@ export class PspGpu implements Component {
 	
 	public freezing = new WatchValue(false);
 
+    queueBoundingWork(vertices: number) {
+        if (!this.clock) return;
+        // Bounding commands process the full submitted stream even when the bounds use a smaller window.
+        this.boundingDeadline = Math.max(this.boundingDeadline, this.clock.microseconds) + vertices * (22 / 222);
+    }
+
+    private get remainingBoundingWork() {
+        return this.clock ? this.boundingDeadline - this.clock.microseconds : 0;
+    }
+
 	private lastTime = 0;
 	private clearBatches() {
 		optimizedDrawBuffer.reset();
@@ -1067,11 +1102,14 @@ export class PspGpu implements Component {
 
 	finishDrawSync(): number | PromiseFast<number> {
 		try {
-			if (this.presentBatches()) {
+			const presented = this.presentBatches();
+			if (presented || this.remainingBoundingWork > 0) {
 				const clock = this.clock;
 				if (!clock && this.wv.value && !this.freezing.value) return 0;
-				const completion = this.wv.waitUntilValueAsync(true).thenFast(() => {
-					return clock ? new PromiseFast<void>(resolve => clock.schedule(PspGpu.DRAW_SYNC_US, resolve)) : PromiseFast.resolve();
+				const ready = presented ? this.wv.waitUntilValueAsync(true) : PromiseFast.resolve();
+				const completion = ready.thenFast(() => {
+					const delay = Math.max(presented ? PspGpu.DRAW_SYNC_US : 0, this.remainingBoundingWork);
+					return clock && delay > 0 ? new PromiseFast<void>(resolve => clock.schedule(delay, resolve)) : PromiseFast.resolve();
 				}).thenFast(() => this.freezing.waitUntilValueAsync(false)).thenFast(() => 0);
 				this.drawCompletion = completion;
 				completion.thenFast(() => {
@@ -1093,7 +1131,7 @@ export class PspGpu implements Component {
 		if (syncType === SyncType.Peek) {
 			this.listRunner.runPending();
 			const list = this.listRunner.current;
-			if (!list) return DisplayListStatus.Completed;
+			if (!list) return this.remainingBoundingWork > 0 ? DisplayListStatus.Drawing : DisplayListStatus.Completed;
             if (list.status === DisplayListStatus.Completed && !this.listRunner.hasQueuedLists) return DisplayListStatus.Completed;
 			return list.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 		}
