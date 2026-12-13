@@ -262,6 +262,13 @@ export class CpuConfig {
     set interpreted(value: boolean) { this.backend = value ? 'interpreter' : 'javascript' }
 }
 
+const uninitializedThreadRegister = 0xdeadbeef | 0;
+const uninitializedFloatRegister = 0x7f800001;
+const initialVfpuControl = [
+    0xe4, 0xe4, 0, 0x3f, 0, 0, 0, 0x7772ceab,
+    0x3f800001, 0x3f800002, 0x3f800004, 0x3f800008, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
+];
+
 // noinspection JSUnusedGlobalSymbols
 export class CpuState extends Instruction {
 	static lastId:number = 0;
@@ -326,10 +333,19 @@ export class CpuState extends Instruction {
 	vfpr_Buffer = new ArrayBuffer(128 * 4);
 	vfpr: Float32Array = new Float32Array(this.vfpr_Buffer);
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
-	vfprc = new Int32Array([
-        0xe4, 0xe4, 0, 0x3f, 0, 0, 0, 0x7772ceab,
-        0x3f800001, 0x3f800002, 0x3f800004, 0x3f800008, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
-    ]);
+	vfprc = new Int32Array(initialVfpuControl);
+
+    resetThreadRegisters() {
+        // The kernel supplies GP, SP, FP, and RA separately when it starts the thread.
+        this.gpr.fill(uninitializedThreadRegister, 1, 28);
+        this.fpr_i.fill(uninitializedFloatRegister);
+        this.vfpr_i.fill(uninitializedFloatRegister);
+        this.vfprc.set(initialVfpuControl);
+        this.vpfxs.enabled = this.vpfxt.enabled = this.vpfxd.enabled = false;
+        this.HI = this.LO = uninitializedThreadRegister;
+        this.fcr31 = 0x00000e00;
+        this.clearLoadLink();
+    }
 	setVfrCc(index: number, value: boolean) {
 		if (value) {
 			this.vfprc[VFPU_CTRL.CC] |= (1 << index);
@@ -1127,7 +1143,15 @@ export class CpuState extends Instruction {
 	syscall(id: number) {
         this.clearLoadLink();
 		this.kernelClock?.advance(1);
-		this.syscallManager.call(this, id);
+        try {
+            this.syscallManager.call(this, id);
+        } finally {
+            // PSP syscall return clobbers AT, A0-A3, T0-T9 and the multiply/divide registers.
+            this.gpr[1] = uninitializedThreadRegister;
+            this.gpr.fill(uninitializedThreadRegister, 4, 16);
+            this.gpr[24] = this.gpr[25] = uninitializedThreadRegister;
+            this.HI = this.LO = uninitializedThreadRegister;
+        }
 		this.checkCyclesSyscall(id);
 	}
 

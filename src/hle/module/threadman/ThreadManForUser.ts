@@ -227,6 +227,7 @@ export class ThreadManForUser {
         if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
         newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
+        newState.resetThreadRegisters();
         newState.setPC(newThread.entryPoint);
         newState.setRA(CpuSpecialAddresses.EXIT_THREAD);
 

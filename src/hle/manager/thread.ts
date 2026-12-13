@@ -461,6 +461,7 @@ export class ThreadManager implements Component {
 		this.messagePipes = new MessagePipeManager(memory, memoryManager);
 		this.tlsPools = new TlsPoolManager(memory, memoryManager);
 		this.rootCpuState = new CpuState(this.memory, this.syscallManager, this.cpuConfig);
+		this.rootCpuState.resetThreadRegisters();
 		this.exitPromise = new PromiseFast((resolve, reject) => {
 			this.exitResolve = resolve;
 		});
