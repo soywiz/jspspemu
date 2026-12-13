@@ -45,6 +45,7 @@ export const enabledPspAutotests: readonly string[] = [
     'display/isstate',
     'display/setframebuf',
     'display/setmode',
+    'display/vblankmulti',
     'dmac/dmactest',
     'gpu/ge/edram',
     'hash/hash',
@@ -168,6 +169,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/mutex/refer',
     'threads/mutex/try',
     'threads/mutex/unlock',
+    'threads/mutex/unlock2',
     'threads/returnstatus/returnstatus',
     'threads/scheduling/mutexhandoff',
     'threads/scheduling/readyqueue',
@@ -189,6 +191,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/threads/suspend',
     'threads/threads/termsuspended',
     'threads/threads/threadend',
+    'threads/threads/threads',
     'threads/tls/allocate',
     'threads/tls/create',
     'threads/tls/free',
@@ -210,6 +213,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/vpl/try',
     'threads/vpl/vpl',
     'threads/wakeup/wakeup',
+    'umd/callbacks/umd',
 ];
 
 export const browserPspAutotests: readonly string[] = [
