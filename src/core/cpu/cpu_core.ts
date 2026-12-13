@@ -1269,7 +1269,7 @@ export class CpuState extends Instruction {
 		this.cycles = 0;
 		if (performance.now() < this.executionDeadline) return;
 		this.jumpCall = null;
-		this.throwEndCycles();
+		throw new CpuBreakException(true);
 	}
 	
 	checkCyclesSyscall(id: number) {

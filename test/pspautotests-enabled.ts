@@ -364,6 +364,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/threads/stackfree',
     'threads/threads/start',
     'threads/threads/suspend',
+    'threads/threads/terminate',
     'threads/threads/termsuspended',
     'threads/threads/threadend',
     'threads/threads/threadmanidlist',

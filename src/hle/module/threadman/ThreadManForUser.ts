@@ -261,49 +261,61 @@ export class ThreadManForUser {
         return thread ? thread.exitStatus : SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
 	}
 
-	_sceKernelTerminateThread(threadId: number) {
-        const newThread = this.threadUids.get(threadId);
-        if (!newThread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-		newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_TERMINATED;
-		newThread.stop('_sceKernelTerminateThread');
-		newThread.priority = newThread.initialPriority;
-		return 0;
-	}
+    private deleteThread(thread: Thread) {
+        // A module worker's exit handler can already have released it.
+        if (!this.threadUids.has(thread.id)) return;
+        thread.delete();
+        this.threadUids.remove(thread.id);
+    }
 
-	_sceKernelDeleteThread(threadId: number) {
-        const newThread = this.threadUids.get(threadId);
-        if (!newThread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-        newThread.delete();
-		this.threadUids.remove(threadId);
-		return 0;
-	}
+    private terminateThread(current: Thread, threadId: number, remove: boolean) {
+        const modernSdk = this.context.compiledSdkVersion >= 0x03080000;
+        if (current.state.insideInterrupt && (remove || modernSdk)) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (modernSdk && !current.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        if (threadId === 0 || threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+        const thread = this.threadUids.get(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (thread.active) {
+            thread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_TERMINATED;
+            thread.stop(remove ? 'sceKernelTerminateDeleteThread' : 'sceKernelTerminateThread');
+            thread.priority = thread.initialPriority;
+        } else if (!remove) {
+            return SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
+        }
+        if (remove) this.deleteThread(thread);
+        return 0;
+    }
 
 	@nativeFunction(0x9FA03CD3, 150)
-    @I32 sceKernelDeleteThread(@I32 threadId: number) {
-		return this._sceKernelDeleteThread(threadId);
-	}
+    @I32 sceKernelDeleteThread(@THREAD current: Thread, @I32 threadId: number) {
+        if (current.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (thread.active) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
+        this.deleteThread(thread);
+        return 0;
+    }
 
 	@nativeFunction(0x616403BA, 150)
-    @I32 sceKernelTerminateThread(@I32 threadId: number) {
-		console.info(sprintf('sceKernelTerminateThread: %d', threadId));
-
-		return this._sceKernelTerminateThread(threadId);
-	}
+    @I32 sceKernelTerminateThread(@THREAD current: Thread, @I32 threadId: number) {
+        return this.terminateThread(current, threadId, false);
+    }
 
 	@nativeFunction(0x809CE29B, 150)
     @U32 sceKernelExitDeleteThread(@I32 exitStatus: number, @THREAD currentThread: Thread, @CPUSTATE state: CpuState) {
+		if (!currentThread.manager.dispatchEnabled && this.context.compiledSdkVersion >= 0x03080000) {
+			return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		}
 		currentThread.exitStatus = exitStatus;
 		currentThread.stop('sceKernelExitDeleteThread');
-		this._sceKernelDeleteThread(currentThread.id);
+		this.deleteThread(currentThread);
 		state.throwEndCycles();
 	}
 
 	@nativeFunction(0x383F7BCC, 150)
-    @I32 sceKernelTerminateDeleteThread(@I32 threadId: number) {
-		this._sceKernelTerminateThread(threadId);
-		this._sceKernelDeleteThread(threadId);
-		return 0;
-	}
+    @I32 sceKernelTerminateDeleteThread(@THREAD current: Thread, @I32 threadId: number) {
+        return this.terminateThread(current, threadId, true);
+    }
 
 	@nativeFunction(0x82826F70, 150)
     @U32 sceKernelSleepThreadCB(@THREAD currentThread: Thread) {

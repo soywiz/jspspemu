@@ -1457,11 +1457,11 @@ export class DomHelp {
 }
 
 export class CpuBreakException extends Error {
-    constructor() {
+    constructor(readonly hostTimeSlice = false) {
         super('CpuBreakException');
     }
 
-    static is(v: any): boolean {
+    static is(v: any): v is CpuBreakException {
         return v instanceof CpuBreakException
     }
 }

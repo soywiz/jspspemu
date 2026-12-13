@@ -520,6 +520,7 @@ export class ThreadManager implements Component {
 	private rootCpuState: CpuState;
     private readyOrder = 0;
     private startHandoff?: Thread;
+    private resumeAfterHostYield?: {thread: Thread; readyOrder: number; interruptSequence: number};
     readonly alarms: AlarmManager;
     readonly vtimers: VTimerManager;
     private interruptIdleThread?: Thread;
@@ -622,6 +623,7 @@ export class ThreadManager implements Component {
             const canDispatch = this.dispatchEnabled && this.interruptManager.enabled;
             if (this.interruptManager.enabled && this.clock.runDue()) {
                 // Deliver the wake's promise before choosing the next runnable thread.
+                this.resumeAfterHostYield = undefined;
                 this.eventOcurred();
                 return;
             }
@@ -631,6 +633,13 @@ export class ThreadManager implements Component {
                 const started = this.startHandoff;
                 this.startHandoff = undefined;
                 if (started.running && !started.suspended) next = started;
+            }
+            const resume = this.resumeAfterHostYield;
+            this.resumeAfterHostYield = undefined;
+            // Resume the same PSP thread after a host yield unless a guest event changed the schedule.
+            if (!next && resume && resume.readyOrder === this.readyOrder && resume.interruptSequence === this.interruptManager.interruptSequence &&
+                resume.thread.active && resume.thread.running && !resume.thread.suspended) {
+                next = resume.thread;
             }
             if (!next) {
                 for (const thread of schedulable) {
@@ -644,7 +653,9 @@ export class ThreadManager implements Component {
             try {
                 if (!next.running || next.pendingWaitCallback) this.callbackManager.beginPending(next, next.running);
                 this.callbackManager.executeLaterPendingWithinThread(next);
-                this.runThreadStep(next);
+                if (this.runThreadStep(next)) {
+                    this.resumeAfterHostYield = {thread: next, readyOrder: this.readyOrder, interruptSequence: this.interruptManager.interruptSequence};
+                }
             } catch (e) {
                 if (ProgramExitException.is(e)) {
                     console.error("Stopping game due to error", e);
@@ -677,7 +688,7 @@ export class ThreadManager implements Component {
 			//console.log(e);
 			//console.log(e['stack']);
 			//debugger;
-			if (CpuBreakException.is(e)) return
+			if (CpuBreakException.is(e)) return e.hostTimeSlice;
             if (ProgramExitException.is(e)) throw e
             const estack = e['stack'] || e;
             EmulatorUI.openMessageAsync(estack)
