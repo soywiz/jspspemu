@@ -92,19 +92,31 @@ export class SysMemUserForUser {
 		return this.context.memoryManager.userPartition.nonAllocatedPartitions.max(partition => partition.size).size;
 	}
 
+    private compiledSdkVersion = 0;
+
 	@nativeFunction(0x7591C7DB, 150)
+	@nativeFunction(0x342061E5, 370)
+	@nativeFunction(0x315AD3A0, 380)
+	@nativeFunction(0xEBD5C3E6, 395)
+	@nativeFunction(0x057E7380, 401)
+	@nativeFunction(0x91DE343C, 500)
+	@nativeFunction(0x7893F79A, 507)
+	@nativeFunction(0x35669D4C, 600)
+	@nativeFunction(0x1B4217BC, 603)
+	@nativeFunction(0x358CA1BB, 606)
     @U32 sceKernelSetCompiledSdkVersion(@U32 sdkVersion: number) {
-		console.info(sprintf('sceKernelSetCompiledSdkVersion: %08X', sdkVersion));
+        this.compiledSdkVersion = sdkVersion;
+        return 0;
+	}
+
+	@nativeFunction(0xFC114573, 150)
+    @U32 sceKernelGetCompiledSdkVersion() {
+        return this.compiledSdkVersion;
 	}
 
 	@nativeFunction(0xF77D77CB, 150)
-    @U32 sceKernelSetCompilerVersion(@U32 version: number) {
-		console.info(sprintf('sceKernelSetCompilerVersion: %08X', version));
-	}
-
-	@nativeFunction(0xEBD5C3E6, 150)
-    @U32 sceKernelSetCompiledSdkVersion395(@U32 param: number) {
-		console.info(sprintf('sceKernelSetCompiledSdkVersion395: %08X', param));
+    @U32 sceKernelSetCompilerVersion(@U32 _version: number) {
+        return 0;
 	}
 
 	@nativeFunction(0x3FC9AE6A, 150)
