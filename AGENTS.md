@@ -7,7 +7,7 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 - `src/app.ts`, `src/ui/player.css`, and `dist/index.html` define the browser interface. `src/emu/emulator_controller.ts` connects it to WebGL, audio, input, and the optional GPU developer panel.
 - `src/emu/emulator.ts` owns the shared emulator lifecycle. `src/headless.ts` is the Node.js entry point.
 - `src/core/` implements the CPU, GPU, memory, and other emulated hardware. `src/hle/` implements PSP system modules and virtual filesystems. `src/format/` parses file formats.
-- `test/` contains the test suites. `data/pspautotests` is the integration-test submodule. `data/samples` contains browser demo assets.
+- `test/` contains the test suites. `data/pspautotests` contains the legacy integration fixtures. `data/pspautotests-disabled` contains the upstream PSP autotest catalog used by PPSSPP. `data/samples` contains browser demo assets.
 
 ## PSP emulator references
 

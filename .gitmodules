@@ -1,3 +1,6 @@
 [submodule "data/pspautotests"]
 	path = data/pspautotests
 	url = https://github.com/jspspemu/jspspemu-autotests.git
+[submodule "data/pspautotests-disabled"]
+	path = data/pspautotests-disabled
+	url = https://github.com/hrydgard/pspautotests.git
