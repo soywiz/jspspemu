@@ -5,12 +5,18 @@ import type {Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 
 const AF_INET = 2;
+const EBADF = 9;
+const EMFILE = 24;
 const ENOSPC = 28;
 const EAFNOSUPPORT = 106;
+const EPROTONOSUPPORT = 123;
+const SOCKET_LIMIT = 255;
+const SOCKET_PROTOCOLS = new Map<number, number>([[1, 6], [2, 17], [3, 0], [6, 17], [10, 6]]);
 
 export class sceNetInet {
     private initialized = false;
     private errno = new WeakMap<Thread, number>();
+    private readonly sockets = new Set<number>();
 
     constructor(private context: EmulatorContext) { }
 
@@ -26,16 +32,52 @@ export class sceNetInet {
     @I32 sceNetInetTerm() {
         this.initialized = false;
         this.errno = new WeakMap();
+        this.sockets.clear();
+        return 0;
+    }
+
+    private hasNetworkStackSpace(thread: Thread) {
+        return (thread.state.SP >>> 0) - thread.stackPartition.low >= 0xff0;
+    }
+
+    private fail(thread: Thread, errno: number) {
+        this.errno.set(thread, errno);
+        return -1;
+    }
+
+    @nativeFunction(0x8B7B220F, 150)
+    @I32 sceNetInetSocket(@I32 family: number, @I32 type: number, @I32 protocol: number, @THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        if (!this.initialized) return this.fail(thread, SceKernelErrors.ERROR_NET_NO_SPACE);
+        const supported = SOCKET_PROTOCOLS.get(type);
+        if (family !== AF_INET || supported === undefined || (protocol !== 0 && protocol !== supported)) {
+            return this.fail(thread, EPROTONOSUPPORT);
+        }
+        if (this.sockets.size >= SOCKET_LIMIT) return this.fail(thread, EMFILE);
+        let socket = 1;
+        while (this.sockets.has(socket)) socket++;
+        this.sockets.add(socket);
+        this.errno.set(thread, 0);
+        return socket;
+    }
+
+    @nativeFunction(0x8D7284EA, 150)
+    @I32 sceNetInetClose(@I32 socket: number, @THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        if (!this.sockets.delete(socket)) return this.fail(thread, EBADF);
+        this.errno.set(thread, 0);
         return 0;
     }
 
     @nativeFunction(0xFBABE411, 150)
     @I32 sceNetInetGetErrno(@THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         return this.errno.get(thread) ?? SceKernelErrors.ERROR_NET_NO_SPACE;
     }
 
     @nativeFunction(0x8CA3A97E, 150)
     @U32 sceNetInetGetPspError(@THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         const errno = this.sceNetInetGetErrno(thread);
         return errno === 0 ? 0 : 0x80010000 | (errno & 0xffff);
     }

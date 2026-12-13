@@ -203,6 +203,7 @@ export const enabledPspAutotests: readonly string[] = [
     'modules/unresolved/unresolved',
     'mstick/mstick',
     'net/inet/addr',
+    'net/inet/errnothread',
     'net/parseuri/edge',
     'net/parseuri/escape',
     'net/parseuri/parse',
