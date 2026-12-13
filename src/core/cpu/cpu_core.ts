@@ -174,6 +174,7 @@ class VfpuPrefixRead extends VfpuPrefixBase {
 		if (!this.enabled && !clear && !force) {
 			for (let n = 0; n < input.length; n++) output[n] = input[n];
 		} else {
+			const source = input === output && input.length > 1 ? input.slice() : input;
 			for (let n = 0; n < input.length; n++) {
 				//const sourceIndex = this.getSourceIndex(n);
 				//const sourceAbsolute = this.getSourceAbsolute(n);
@@ -197,7 +198,7 @@ class VfpuPrefixRead extends VfpuPrefixBase {
                     if (floatBits) value = MathFloat.reinterpretFloatAsInt(value);
 				} else {
 					//debugger;
-					value = input[sourceIndex] ?? 0;
+					value = source[sourceIndex] ?? 0;
 					if (sourceAbsolute) value = floatBits ? value & 0x7fffffff : Math.abs(value);
 				}
 
@@ -415,30 +416,19 @@ export class CpuState extends Instruction {
 		return ((this.vfprc[VFPU_CTRL.CC] & (1 << index)) != 0);
 	}
 
-	vcmovtf(register: number, _true: boolean, vdRegs: number[], vsRegs: number[]) {
-        const vectorSize = vdRegs.length;
-        this.loadVs_prefixed(vsRegs.map(reg => this.vfpr[reg]));
-		this.loadVdRegs(vdRegs);
-
-        const compare = _true ? 1 : 0;
+    vcmovtf(register: number, whenTrue: boolean, destination: number, source: number, size: VectorSize) {
+        const values = this.readVfpuBits(source, size);
+        const previous = this.readVfpuBits(destination, size, size, this.vpfxt);
+        const compare = Number(whenTrue);
         const cc = this.vfprc[VFPU_CTRL.CC];
+        const result = values.map((value, lane) => ((cc >> (register === 6 ? lane : register)) & 1) === compare
+            ? value : previous[lane]);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), result, true);
+        this.eatPrefixes();
+    }
 
-        if (register < 6) {
-			if (((cc >> register) & 1) == compare) {
-				for (let n = 0; n < vectorSize; n++) {
-					this.vector_vd[n] = this.vector_vs[n];
-				}
-			}
-		} if (register == 6) {
-			for (let n = 0; n < vectorSize; n++) {
-				if (((cc >> n) & 1) == compare) {
-					this.vector_vd[n] = this.vector_vs[n];
-				}
-			}
-		} else {
-		}
-		this.storeVdRegsWithPrefix(vdRegs);
-	}
+    int_vcmovt() { this.vcmovtf(this.IMM3, true, this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
+    int_vcmovf() { this.vcmovtf(this.IMM3, false, this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
 
     storeFloats(address: number, values: number[]) {
         for (let n = 0; n < values.length; n++) {
@@ -1544,72 +1534,105 @@ export class CpuState extends Instruction {
         this.advance_pc();
     }
 
-    private fillVfpuMatrix(diagonal: number, offDiagonal: number) {
-        const size = this.ONE_TWO;
-        const registers = getMatrixRegs(this.VD, size);
-        for (let index = 0; index < registers.length; index++) {
-            this.vfpr[registers[index]] = index % (size + 1) === 0 ? diagonal : offDiagonal;
+    private readVfpuMatrix(register: number, size: VectorSize) {
+        const registers = getMatrixRegs(register, size);
+        return Array.from({length: size}, (_, row) =>
+            Array.from({length: 4}, (_, lane) => lane < size ? this.vfpr_i[registers[row * size + lane]] : 0));
+    }
+
+    private writeVfpuMatrix(destination: number, size: VectorSize, rows: number[][], lastElementOnly = false, applySaturation = true) {
+        const registers = getMatrixRegs(destination, size);
+        const last = size - 1;
+        for (let row = 0; row < last; row++) {
+            for (let lane = 0; lane < size; lane++) this.vfpr_i[registers[row * size + lane]] = rows[row][lane];
         }
-        this.advance_pc();
-    }
-
-    int_vmzero() { this.fillVfpuMatrix(0, 0) }
-    int_vmone() { this.fillVfpuMatrix(1, 1) }
-    int_vmidt() { this.fillVfpuMatrix(1, 0) }
-
-    int_vmmov() {
-        const size = this.ONE_TWO;
-        const values = getMatrixRegs(this.VS, size).map(register => this.vfpr_i[register]);
-        this.vfpuStore_i(getMatrixRegs(this.VD, size), values);
-        this.advance_pc();
-    }
-
-    int_vmscl() {
-        const size = this.ONE_TWO;
-        const scale = this.vfpr[this.VT];
-        const values = getMatrixRegs(this.VS, size).map(register => this.vfpr[register] * scale);
-        this.vfpuStore(getMatrixRegs(this.VD, size), values);
-        this.advance_pc();
-    }
-
-    int_vmmul() {
-        const size = this.ONE_TWO;
-        const left = getMatrixRegs(this.VS, size).map(register => this.vfpr[register]);
-        const right = getMatrixRegs(this.VT, size).map(register => this.vfpr[register]);
-        const destination = getMatrixRegs(this.VD, size);
-        for (let row = 0; row < size; row++) {
-            for (let column = 0; column < size; column++) {
-                let sum = 0;
-                for (let lane = 0; lane < size; lane++) {
-                    sum += left[column * size + lane] * right[row * size + lane];
-                }
-                this.vfpr[destination[row * size + column]] = sum;
-            }
+        const finalRegisters = registers.slice(last * size);
+        if (lastElementOnly) this.writeVfpuLastLanePrefix(finalRegisters, rows[last]);
+        else {
+            this.vpfxd.storeTransformedValues(this.vfpr_i, finalRegisters, rows[last], true, applySaturation);
+            this.eatPrefixes();
         }
-        this.eatPrefixes();
+    }
+
+    initVfpuMatrix(destination: number, size: VectorSize, diagonal: number, offDiagonal: number) {
+        const rows = Array.from({length: size}, (_, row) =>
+            Array.from({length: 4}, (_, lane) => row === lane ? diagonal : offDiagonal));
+        const last = size - 1;
+        const constants = offDiagonal ? 0x55 : diagonal ? 1 << (last * 2) : 0;
+        this.vpfxs.transformValues(rows[last], rows[last], true, 0xff, 0xf000 | constants);
+        this.writeVfpuMatrix(destination, size, rows, false, false);
+    }
+
+    int_vmzero() { this.initVfpuMatrix(this.VD, this.ONE_TWO, 0, 0); this.advance_pc(); }
+    int_vmone() { this.initVfpuMatrix(this.VD, this.ONE_TWO, 0x3f800000, 0x3f800000); this.advance_pc(); }
+    int_vmidt() { this.initVfpuMatrix(this.VD, this.ONE_TWO, 0x3f800000, 0); this.advance_pc(); }
+
+    vfpuMatrixMove(destination: number, source: number, size: VectorSize) {
+        const rows = this.readVfpuMatrix(source, size);
+        const last = size - 1;
+        this.vpfxs.transformValues(rows[last], rows[last], true);
+        this.writeVfpuMatrix(destination, size, rows);
+    }
+
+    vfpuMatrixScale(destination: number, source: number, target: number, size: VectorSize) {
+        const rows = this.readVfpuMatrix(source, size);
+        const last = size - 1;
+        this.vpfxs.transformValues(rows[last], rows[last], true);
+        const scalar = this.vfpr[getVectorRegs(target, VectorSize.Single)[0]];
+        const factors = this.readVfpuScalarFactors(target).map(bits => MathFloat.reinterpretIntAsFloat(bits));
+        const scaled = rows.map((row, index) => row.map((bits, lane) =>
+            vfpuArithmeticBits(MathFloat.reinterpretIntAsFloat(bits) * (index === last ? factors[lane] : scalar))));
+        this.writeVfpuMatrix(destination, size, scaled);
+    }
+
+    vfpuMatrixMultiply(destination: number, source: number, target: number, size: VectorSize) {
+        const left = this.readVfpuMatrix(source, size);
+        const right = this.readVfpuMatrix(target, size);
+        const last = size - 1;
+        const prefixedLeft = left[last].slice();
+        const prefixedRight = right[last].slice();
+        this.vpfxs.transformValues(prefixedLeft, prefixedLeft, true);
+        this.vpfxt.transformValues(prefixedRight, prefixedRight, true);
+        const rows = right.map(row => left.map(column => vfpuDotBits(column, row)));
+        rows[last][last] = vfpuDotBits(prefixedLeft, prefixedRight);
+        this.writeVfpuMatrix(destination, size, rows, true);
+    }
+
+    int_vmmov() { this.vfpuMatrixMove(this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
+    int_vmscl() { this.vfpuMatrixScale(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }
+    int_vmmul() { this.vfpuMatrixMultiply(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }
+
+    vfpuTransformVector(destination: number, source: number, target: number, size: VectorSize, homogeneous: boolean) {
+        const matrix = this.readVfpuMatrix(source, size);
+        const registers = getVectorRegs(target, size);
+        const input = Array.from({length: 4}, (_, lane) => lane < size ? this.vfpr_i[registers[lane]] : 0);
+        const last = size - 1;
+        const unprefixed = input.slice();
+        if (homogeneous) unprefixed[last] = 0x3f800000;
+        const values = matrix.map(row => vfpuDotBits(row, unprefixed));
+
+        // Only the final dot uses prefixes. T supplies the implicit homogeneous coordinate and padding.
+        this.vpfxs.transformValues(matrix[last], matrix[last], true);
+        const explicit = homogeneous ? last : size;
+        const clear = 0xff & ~((1 << (2 * explicit)) - 1);
+        const constants = (15 & ~((1 << explicit) - 1)) << 12;
+        const force = homogeneous ? constants | (1 << (2 * last)) : constants;
+        this.vpfxt.transformValues(input, input, true, clear, force);
+        values[last] = vfpuDotBits(matrix[last], input);
+        this.writeVfpuLastLanePrefix(getVectorRegs(destination, size), values);
+    }
+
+    private interpretVfpuTransform(size: VectorSize, homogeneous: boolean) {
+        this.vfpuTransformVector(this.VD, this.VS, this.VT, size, homogeneous);
         this.advance_pc();
     }
 
-    private transformVfpuVector(size: number, homogeneous: boolean) {
-        const matrix = getMatrixRegs(this.VS, size);
-        this.loadVt_prefixed(getVectorRegs(this.VT, size).map(register => this.vfpr[register]));
-        const values = getVectorRegs(this.VD, size).map((_, row) => {
-            let sum = 0;
-            for (let lane = 0; lane < size; lane++) {
-                const component = homogeneous && lane === size - 1 ? 1 : this.vector_vt[lane];
-                sum += this.vfpr[matrix[row * size + lane]] * component;
-            }
-            return sum;
-        });
-        this.finishVfpuVector(values, size);
-    }
-
-    int_vtfm2() { this.transformVfpuVector(VectorSize.Pair, false) }
-    int_vtfm3() { this.transformVfpuVector(VectorSize.Triple, false) }
-    int_vtfm4() { this.transformVfpuVector(VectorSize.Quad, false) }
-    int_vhtfm2() { this.transformVfpuVector(VectorSize.Pair, true) }
-    int_vhtfm3() { this.transformVfpuVector(VectorSize.Triple, true) }
-    int_vhtfm4() { this.transformVfpuVector(VectorSize.Quad, true) }
+    int_vtfm2() { this.interpretVfpuTransform(VectorSize.Pair, false); }
+    int_vtfm3() { this.interpretVfpuTransform(VectorSize.Triple, false); }
+    int_vtfm4() { this.interpretVfpuTransform(VectorSize.Quad, false); }
+    int_vhtfm2() { this.interpretVfpuTransform(VectorSize.Pair, true); }
+    int_vhtfm3() { this.interpretVfpuTransform(VectorSize.Triple, true); }
+    int_vhtfm4() { this.interpretVfpuTransform(VectorSize.Quad, true); }
 
     private finishVfpuVector(values: number[], size: VectorSize) {
         this.storeVd_prefixed(getVectorRegs(this.VD, size), values);
@@ -1666,13 +1689,24 @@ export class CpuState extends Instruction {
 
     int_vneg() { this.vfpuSign(this.VD, this.VS, this.ONE_TWO, true); this.advance_pc(); }
     int_vabs() { this.vfpuSign(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
-    int_vocp() { this.unaryVfpu(MathFloat.ocp) }
+    vfpuComplement(destination: number, source: number, size: VectorSize) {
+        const left = this.readVfpuBits(source, size, size, this.vpfxs, 0, 0xf0000);
+        const right = this.readVfpuBits(source, size, size, this.vpfxt, 0xff, 0xf055);
+        const values = left.map((bits, lane) => {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size)) return 0;
+            const value = MathFloat.reinterpretIntAsFloat(bits);
+            return Number.isNaN(value) ? bits & 0x7fffffff : vfpuArithmeticBits(value + MathFloat.reinterpretIntAsFloat(right[lane]));
+        });
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
+        this.eatPrefixes();
+    }
+
+    int_vocp() { this.vfpuComplement(this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
     int_vsat0() { this.vfpuSaturate(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
     int_vsat1() { this.vfpuSaturate(this.VD, this.VS, this.ONE_TWO, true); this.advance_pc(); }
     int_vsgn() { this.unaryVfpu(value => value === 0 ? 0 : Math.sign(value)) }
-    private writeVfpuLastLanePrefix(destination: number, size: VectorSize, values: number[]) {
-        const registers = getVectorRegs(destination, size);
-        const last = size - 1;
+    private writeVfpuLastLanePrefix(registers: number[], values: number[]) {
+        const last = registers.length - 1;
         for (let lane = 0; lane < last; lane++) this.vfpr_i[registers[lane]] = values[lane];
         this.vpfxd.storeTransformedValues(this.vfpr_i, [registers[last]], [values[last]], true);
         this.eatPrefixes();
@@ -1689,7 +1723,7 @@ export class CpuState extends Instruction {
         input[last] = lastInput[0];
         const values = input.map(bits => vfpuMathBits(bits, operation));
         if (this.vpfxs.hasInvalidSwizzle(0, 1)) values[last] = 0;
-        this.writeVfpuLastLanePrefix(destination, size, values);
+        this.writeVfpuLastLanePrefix(getVectorRegs(destination, size), values);
     }
 
     private interpretVfpuMath(operation: VfpuMathOperation) {
@@ -1726,21 +1760,20 @@ export class CpuState extends Instruction {
             return vfpuArithmeticBits(result, (bits ^ other) & 0x80000000);
         });
         if (this.vpfxs.hasInvalidSwizzle(0, 1) || this.vpfxt.hasInvalidSwizzle(0, 1)) values[last] = 0;
-        this.writeVfpuLastLanePrefix(destination, size, values);
+        this.writeVfpuLastLanePrefix(getVectorRegs(destination, size), values);
+    }
+
+    private readVfpuScalarFactors(target: number) {
+        const lane = (target >>> 5) & 3;
+        const input = [0, 0, 0, 0];
+        input[lane] = this.vfpr_i[getVectorRegs(target, VectorSize.Single)[0]];
+        this.vpfxt.transformValues(input, input, true, 0xff, lane * 0x55);
+        return input;
     }
 
     vfpuMultiply(destination: number, source: number, target: number, size: VectorSize, scalar: boolean) {
         const left = this.readVfpuBits(source, size);
-        let right: number[];
-        if (scalar) {
-            const lane = (target >>> 5) & 3;
-            const input = [0, 0, 0, 0];
-            input[lane] = this.vfpr_i[getVectorRegs(target, VectorSize.Single)[0]];
-            right = new Array(4);
-            this.vpfxt.transformValues(input, right, true, 0xff, lane * 0x55);
-        } else {
-            right = this.readVfpuBits(target, size, size, this.vpfxt);
-        }
+        const right = scalar ? this.readVfpuScalarFactors(target) : this.readVfpuBits(target, size, size, this.vpfxt);
         const values = left.map((bits, lane) => {
             if (!scalar && (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size))) return 0;
             const other = right[lane];
@@ -1772,6 +1805,22 @@ export class CpuState extends Instruction {
     int_vmin() { this.vfpuMinMax(this.VD, this.VS, this.VT, this.ONE_TWO, false); this.advance_pc(); }
     int_vmax() { this.vfpuMinMax(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
     int_vscl() { this.vfpuMultiply(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
+
+    vfpuSetCompare(destination: number, source: number, target: number, size: VectorSize, greaterOrEqual: boolean) {
+        const left = this.readVfpuBits(source, size);
+        const right = this.readVfpuBits(target, size, size, this.vpfxt);
+        const values = left.map((bits, lane) => {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) return 0;
+            const s = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits));
+            const t = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(right[lane]));
+            return (greaterOrEqual ? s >= t : s < t) ? 0x3f800000 : 0;
+        });
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true, false);
+        this.eatPrefixes();
+    }
+
+    int_vsge() { this.vfpuSetCompare(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
+    int_vslt() { this.vfpuSetCompare(this.VD, this.VS, this.VT, this.ONE_TWO, false); this.advance_pc(); }
 
     vfpuCross(destination: number, source: number, target: number, size: VectorSize) {
         const out = getVectorRegs(destination, size);
@@ -1884,8 +1933,9 @@ export class CpuState extends Instruction {
         const size = VectorSize.Triple;
         const left = this.readVfpuBits(source, size, size, this.vpfxs, 0x3f, 0x09);
         const right = this.readVfpuBits(target, size, size, this.vpfxt, 0x3f, 0x12);
-        const result = left.map((bits, lane) => MathFloat.reinterpretIntAsFloat(bits) * MathFloat.reinterpretIntAsFloat(right[lane]));
-        this.storeVd_prefixed(getVectorRegs(destination, size), result);
+        const result = left.map((bits, lane) =>
+            vfpuArithmeticBits(MathFloat.reinterpretIntAsFloat(bits) * MathFloat.reinterpretIntAsFloat(right[lane])));
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), result, true);
         this.eatPrefixes();
     }
 

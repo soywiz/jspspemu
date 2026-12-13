@@ -2,7 +2,7 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
+import {getVectorRegs, VectorSize, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -124,10 +124,6 @@ function readVector_type(vectorReg: number, N: VectorSize, type: string) {
 	return (type == 'float') ? readVector_f(vectorReg, N) : readVector_i(vectorReg, N);
 }
 
-function readMatrix(vectorReg: number, N: MatrixSize) {
-	return getMatrixRegs(vectorReg, N).map(index => vfpr(index));
-}
-
 function setMemoryVector(offset: ANodeExpr, items: ANodeExpr[]) {
     return stms(items.map((item, index) => call_stm(`memory.${MemoryFields.sw}`, [binop_i(offset, '+', index * 4), item])));
 }
@@ -142,14 +138,6 @@ function setItems(leftList: ANodeExprLValue[], values: ANodeExpr[]) {
 
 function address_RS_IMM14(i: Instruction, offset: number = 0) {
 	return binop(gpr(i.rs), '+', imm32(i.IMM14 * 4 + offset));
-}
-
-function setMatrix(leftList: number[], generator: (column: number, row: number, index?:number) => ANodeExpr) {
-    const side = Math.sqrt(leftList.length);
-    return call_stm(`state.${CpuStateFields.vfpuStore}`, [
-		ast.array(leftList.map(item => imm32(item))),
-		ast.array(ArrayUtils.range(0, leftList.length).map(index => generator(Math.floor(index % side), Math.floor(index / side), index)))
-	]);
 }
 
 function setVector(leftList: number[], generator: (index: number) => ANodeExpr) {
@@ -172,10 +160,6 @@ private AstNodeExpr Address_RS_IMM14(int Offset = 0)
 return ast.Cast<uint>(ast.Binary(ast.GPR_s(RS), "+", Instruction.IMM14 * 4 + Offset), false);
 }
 */
-
-function getMatrixRegsVD(i: Instruction) {
-	return getMatrixRegs(i.VD, i.ONE_TWO);
-}
 
 class VfpuPrefixes {
 	static transformRead(n: number, info: number, values: ANodeExpr[]) {
@@ -404,52 +388,29 @@ export class InstructionAst {
 	vcst(i: Instruction) { return this._vset1(i, () => imm_f(VfpuConstants[i.IMM5]?.value ?? 0)); }
 	vhdp(i: Instruction) { return this.vfpuDot(i, true); }
 
-	vmidt(i: Instruction) { return setMatrix(getMatrixRegsVD(i), (c, r) => imm32((c == r) ? 1 : 0)); }
-	vmzero(i: Instruction) { return setMatrix(getMatrixRegsVD(i), (c, r) => imm32(0)); }
-	vmone(i: Instruction) { return setMatrix(getMatrixRegsVD(i), (c, r) => imm32(1)); }
-
-	_vtfm_x(i: Instruction, vectorSize: number) {
-        const srcMat = readMatrix(i.VS, vectorSize);
-        const st: ANodeStm[] = [];
-        st.push(call_stm(`state.${CpuStateFields.loadVt_prefixed}`, [ast.array(readVector_f(i.VT, vectorSize))]));
-		st.push(call_stm(`state.${CpuStateFields.storeVd_prefixed}`, [
-			ast.arrayNumbers(getVectorRegs(i.VD, vectorSize)),
-			ast.array(xrange(0, vectorSize).map(n => {
-				return this._aggregateV(imm_f(0), vectorSize, (aggregated, m) => binop(aggregated, '+', binop(srcMat[n * vectorSize + m], '*', <ANodeExpr>ast.vector_vt(m))));
-			})),
-		]));
-		//if (vectorSize == 3) st.push(ast.debugger());
+	private initVfpuMatrix(i: Instruction, diagonal: number, offDiagonal: number) {
 		this.eatPrefixes();
-		return stms(st);
+		return call_stm(`state.${CpuStateFields.initVfpuMatrix}`, [imm32(i.VD), imm32(i.ONE_TWO), imm32(diagonal), imm32(offDiagonal)]);
 	}
+	vmidt(i: Instruction) { return this.initVfpuMatrix(i, 0x3f800000, 0); }
+	vmzero(i: Instruction) { return this.initVfpuMatrix(i, 0, 0); }
+	vmone(i: Instruction) { return this.initVfpuMatrix(i, 0x3f800000, 0x3f800000); }
 
-	_vhtfm_x(i: Instruction, vectorSize: number) {
-        const srcMat = readMatrix(i.VS, vectorSize);
-        const st: ANodeStm[] = [];
-        st.push(call_stm(`state.${CpuStateFields.loadVt_prefixed}`, [ast.array(readVector_f(i.VT, vectorSize))]));
-		st.push(call_stm(`state.${CpuStateFields.storeVd_prefixed}`, [
-			ast.arrayNumbers(getVectorRegs(i.VD, vectorSize)),
-			ast.array(xrange(0, vectorSize).map(n => {
-				return this._aggregateV(imm_f(0), vectorSize, (aggregated, m) => binop(aggregated, '+', binop(srcMat[n * vectorSize + m], '*', ((m == vectorSize - 1) ? <ANodeExpr>imm_f(1) : <ANodeExpr>ast.vector_vt(m)))));
-			})),
-		]));
+	private vfpuTransformVector(i: Instruction, size: VectorSize, homogeneous: boolean) {
 		this.eatPrefixes();
-		return stms(st);
+		return call_stm(`state.${CpuStateFields.vfpuTransformVector}`,
+			[imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(size), immBool(homogeneous)]);
 	}
-
-	vtfm2(i: Instruction) { return this._vtfm_x(i, 2); }
-	vtfm3(i: Instruction) { return this._vtfm_x(i, 3); }
-	vtfm4(i: Instruction) { return this._vtfm_x(i, 4); }
-
-	vhtfm2(i: Instruction) { return this._vhtfm_x(i, 2); }
-	vhtfm3(i: Instruction) { return this._vhtfm_x(i, 3); }
-	vhtfm4(i: Instruction) { return this._vhtfm_x(i, 4); }
+	vtfm2(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Pair, false); }
+	vtfm3(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Triple, false); }
+	vtfm4(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Quad, false); }
+	vhtfm2(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Pair, true); }
+	vhtfm3(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Triple, true); }
+	vhtfm4(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Quad, true); }
 
 	vmscl(i: Instruction) {
-        const vectorSize = i.ONE_TWO
-        //return ast.stm(ast.debugger('not implemented'))
-        const src = readMatrix(i.VS, vectorSize)
-        return setMatrix(getMatrixRegsVD(i), (c, r, index) => binop(src[index!], '*', vfpr(i.VT)))
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuMatrixScale}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
 	}
 
     private initVfpuVector(i: Instruction, constants: number) {
@@ -503,11 +464,6 @@ export class InstructionAst {
     vrndi(i: Instruction) { return this.generateVfpuRandom(i, 0); }
     vrndf1(i: Instruction) { return this.generateVfpuRandom(i, 0x3f800000); }
     vrndf2(i: Instruction) { return this.generateVfpuRandom(i, 0x40000000); }
-
-	_aggregateV(val: ANodeExpr, size: number, generator: (value: ANodeExpr, index: number) => ANodeExpr) {
-		for (let n = 0; n < size; n++) val = generator(val, n);
-		return val;
-	}
 
 	vnop(i: Instruction) { return ast.stm(); }
 	vsync(i: Instruction) { return ast.stm(); }
@@ -574,9 +530,13 @@ export class InstructionAst {
         return call_stm(`state.${CpuStateFields.vfpuQuaternionMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT)]);
 	}
 
-	vslt(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vslt`, [s[i], t[i]])); }
+	private vfpuSetCompare(i: Instruction, greaterOrEqual: boolean) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuSetCompare}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(greaterOrEqual)]);
+	}
+	vslt(i: Instruction) { return this.vfpuSetCompare(i, false); }
 	vsle(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vsle`, [s[i], t[i]])); }
-	vsge(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vsge`, [s[i], t[i]])); }
+	vsge(i: Instruction) { return this.vfpuSetCompare(i, true); }
 	vsgt(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vsgt`, [s[i], t[i]])); }
 	vscmp(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.sign2`, [s[i], t[i]])); }
 
@@ -621,8 +581,7 @@ export class InstructionAst {
         const result = call_stm(`state.${CpuStateFields.vcmovtf}`, [
             imm32(i.IMM3),
             immBool(True),
-            ast.arrayNumbers(getVectorRegs(i.VD, i.ONE_TWO)),
-            ast.arrayNumbers(getVectorRegs(i.VS, i.ONE_TWO))
+            imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO),
         ]);
         this.eatPrefixes();
 		return result;
@@ -651,7 +610,10 @@ export class InstructionAst {
 	}
 
 	vabs(i: Instruction) { return this.vfpuSign(i, false); }
-	vocp(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.ocp', [src[i]])); }
+	vocp(i: Instruction) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuComplement}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
+	}
 	vneg(i: Instruction) { return this.vfpuSign(i, true); }
 	vsgn(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sign', [src[i]])); }
 	vsat0(i: Instruction) { return this.vfpuSaturate(i, false); }
@@ -717,33 +679,13 @@ export class InstructionAst {
 		return call_stm(`state.${CpuStateFields.vfpuRotate}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(i.IMM5)]);
 	}
 	vmmov(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        const dest = getMatrixRegs(i.VD, vectorSize);
-        const src = readMatrix(i.VS, vectorSize);
-        //const target = readMatrix(i.VT, i.ONE_TWO);
-        const result = setMatrix(dest, (column, row, index) => src[index!]);
-        this.eatPrefixes();
-		return result;
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuMatrixMove}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
 	}
 
 	vmmul(i: Instruction) {
-        const VectorSize = i.ONE_TWO;
-        const dest = getMatrixRegs(i.VD, VectorSize);
-        const src = readMatrix(i.VS, VectorSize);
-        const target = readMatrix(i.VT, VectorSize);
-        const st: ANodeStm[] = [];
-        //st.push(ast.debugger());
-		st.push(setMatrix(dest, (Column, Row, Index) =>
-		{
-            let sum = <ANodeExpr>imm_f(0);
-            for (let n = 0; n < VectorSize; n++) {
-				sum = binop(sum, '+', binop(src[Column * VectorSize + n], '*', target[Row * VectorSize + n]));
-			}
-			return sum;
-		}));
-		st.push(call_stm(`state.${CpuStateFields.eatPrefixes}`, []));
 		this.eatPrefixes();
-		return stms(st);
+		return call_stm(`state.${CpuStateFields.vfpuMatrixMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
 	}
 
 	'vt4444.q'(i: Instruction) { return this._vtXXX_q(i, `${CpuStateFields._vt4444_step}`); }
