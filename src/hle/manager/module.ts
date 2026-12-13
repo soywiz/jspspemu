@@ -45,7 +45,7 @@ export class ModuleWrapper {
 
 export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
-    private moduleWrappers: StringDictionary<any> = {};
+    private moduleWrappers: StringDictionary<ModuleWrapper> = {};
     private aliases: StringDictionary<string> = {};
     private readonly guestModules = new Map<number, PspElfLoader>();
     private nextGuestModuleId = 0x100000;
@@ -73,16 +73,16 @@ export class ModuleManager {
 	*/
 
     getByName(name: string): ModuleWrapper {
+        const module = this.findByName(name);
+        if (!module) throw new Error("Can't find module '" + name + "'");
+        return module;
+    }
+
+    findByName(name: string): ModuleWrapper | undefined {
         name = this.aliases[name] ?? name;
-        const _moduleWrapper = this.moduleWrappers[name];
-        if (_moduleWrapper) return _moduleWrapper;
-
         const _classes = this.names[name];
-        if (!_classes) throw (new Error("Can't find module '" + name + "'"));
-
-        const _modules = _classes.map((_class) => new _class(this.context));
-
-        return this.moduleWrappers[name] = new ModuleWrapper(name, _modules);
+        if (!Array.isArray(_classes)) return undefined;
+        return this.moduleWrappers[name] ??= new ModuleWrapper(name, _classes.map(moduleClass => new moduleClass(this.context)));
     }
 
     registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }

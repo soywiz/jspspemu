@@ -1,4 +1,4 @@
-﻿import {logger, ProgramExitException, sprintf} from "../global/utils";
+﻿import {logger, sprintf} from "../global/utils";
 import {
     Struct,
     StructArray,
@@ -24,6 +24,7 @@ import {NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
 import {Instruction} from "../core/cpu/cpu_instruction";
 import {ModuleKnownFunctionNamesDatabase} from "./pspmodules_database";
 import {ISymbol, ISymbolLookup} from "../emu/context";
+import {SceKernelErrors} from "./SceKernelErrors";
 
 const console = logger.named('elf.psp');
 
@@ -413,66 +414,36 @@ export class PspElfLoader implements ISymbolLookup {
     }
 
     private updateModuleFunctions(moduleImport: ElfPspModuleImport) {
-        const _module = this.moduleManager.getByName(moduleImport.name);
+        const library = this.moduleManager.findByName(moduleImport.name);
+        const libraryName = library?.moduleName ?? moduleImport.name;
         const nidsStream = this.memory.sliceWithSize(moduleImport.nidAddress, moduleImport.functionCount * 4);
         const callStream = this.memory.sliceWithSize(moduleImport.callAddress, moduleImport.functionCount * 8);
-        const registeredNativeFunctions = <NativeFunction[]>[];
-        const unknownFunctions:string[] = []
+        const registeredNativeFunctions: NativeFunction[] = [];
+        const unresolved: string[] = [];
+        const returnInstruction = this.assembler.assemble(0, 'jr $31')[0].IDATA;
 
-        const registerN = (nid: number, n: number) => {
-            let nfunc: NativeFunction;
-            nfunc = _module.getByNid(nid);
-
-			if (!nfunc) {
-			    const nidHex = sprintf("0x%08X", nid)
-				unknownFunctions.push(sprintf("'%s':%s", _module.moduleName, nidHex));
-			    const knownModule = ModuleKnownFunctionNamesDatabase?.[_module.moduleName]
-                const knownFuncName = knownModule?.[nidHex]
-
-				nfunc = new NativeFunction();
-			    if (knownFuncName) {
-                    nfunc.name = sprintf("%s:%s:0x%08X", _module.moduleName, knownFuncName, nid)
-                } else {
-                    nfunc.name = sprintf("%s:0x%08X", moduleImport.name, nid);
-                }
-                nfunc.nid = nid;
-				nfunc.firmwareVersion = 150;
-                nfunc.nativeCall = () => {
-				    const errorString = `updateModuleFunctions: Not implemented '${nfunc.name}'`
-					console.info(_module);
-					console.error(errorString);
-					debugger;
-					throw new ProgramExitException(errorString);
-				};
-				nfunc.call = (context, state) => {
-					nfunc.nativeCall();
-				};
-            }
-
-			registeredNativeFunctions.push(nfunc);
-
-            //printf("%s:%08X -> %s", moduleImport.name, nid, syscallId);
-            const id = this.syscallManager.register(nfunc);
-            this.importSyscalls.push(id);
-            return id;
-        };
-
-        for (let n = 0; n < moduleImport.functionCount; n++) {
+        for (let index = 0; index < moduleImport.functionCount; index++) {
             const nid = nidsStream.readUInt32();
-            const syscall = registerN(nid, n);
-
-            callStream.writeInt32(this.assembler.assemble(0, sprintf('jr $31'))[0].IDATA);
+            let native = library?.getByNid(nid);
+            if (!native) {
+                const nidHex = sprintf('0x%08X', nid);
+                const name = ModuleKnownFunctionNamesDatabase?.[libraryName]?.[nidHex];
+                native = new NativeFunction();
+                native.name = name ? `${libraryName}:${name}:${nidHex}` : `${libraryName}:${nidHex}`;
+                native.nid = nid;
+                native.firmwareVersion = 150;
+                native.nativeCall = () => SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED;
+                native.call = (_context, state) => { state.V0 = SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED; };
+                unresolved.push(native.name);
+            }
+            registeredNativeFunctions.push(native);
+            const syscall = this.syscallManager.register(native);
+            this.importSyscalls.push(syscall);
+            callStream.writeInt32(returnInstruction);
             callStream.writeInt32(this.assembler.assemble(0, sprintf('syscall %d', syscall))[0].IDATA);
-		}
-
-		if (unknownFunctions.length > 0) {
-			console.warn("Can't find functions", unknownFunctions);
-		}
-
-		return {
-			name : moduleImport.name,
-			registeredNativeFunctions : registeredNativeFunctions,
-		};
+        }
+        if (unresolved.length) console.warn('Unresolved PSP imports:', unresolved);
+        return {name: moduleImport.name, registeredNativeFunctions};
     }
 
     private updateModuleVars(moduleImport: ElfPspModuleImport) {

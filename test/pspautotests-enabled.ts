@@ -181,6 +181,7 @@ export const enabledPspAutotests: readonly string[] = [
     'modules/startoptions/startoptions',
     'modules/startresult/startresult',
     'modules/unloadfill/unloadfill',
+    'modules/unresolved/unresolved',
     'mstick/mstick',
     'net/parseuri/edge',
     'net/parseuri/escape',
