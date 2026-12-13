@@ -30,6 +30,7 @@ import {LwMutexManager} from "./lwmutex";
 import {SemaphoreManager} from "./semaphore";
 import {MailboxManager} from "./mailbox";
 import {MutexManager} from "./mutex";
+import {MessagePipeManager} from "./messagepipe";
 import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
 import {KernelWaitQueue} from "./waitqueue";
@@ -315,13 +316,13 @@ export class Thread {
         this.manager.eventOcurred();
     }
 
-    rescheduleAfterWake(result: number | boolean) {
+    rescheduleAfterWake(result: number | boolean, returnValue = 0) {
         if (typeof result === 'number') return result;
         if (result && this.state.IC && this.manager.dispatchEnabled && !this.state.insideInterrupt) {
-            this.state.V0 = 0;
+            this.state.V0 = returnValue;
             this.state.throwEndCycles();
         }
-        return 0;
+        return returnValue;
     }
 
     start() {
@@ -373,6 +374,7 @@ export class ThreadManager implements Component {
     readonly lwMutexes: LwMutexManager;
     readonly mutexes = new MutexManager();
     readonly mailboxes: MailboxManager;
+    readonly messagePipes: MessagePipeManager;
     readonly semaphores = new SemaphoreManager();
     readonly eventFlags = new EventFlagManager();
     threads: DSet<Thread> = new DSet<Thread>();
@@ -413,6 +415,7 @@ export class ThreadManager implements Component {
     ) {
 		this.lwMutexes = new LwMutexManager(memory);
 		this.mailboxes = new MailboxManager(memory);
+		this.messagePipes = new MessagePipeManager(memory, memoryManager);
 		this.rootCpuState = new CpuState(this.memory, this.syscallManager, this.cpuConfig);
 		this.exitPromise = new PromiseFast((resolve, reject) => {
 			this.exitResolve = resolve;
@@ -567,6 +570,7 @@ export class ThreadManager implements Component {
 		this.lwMutexes.stop();
 		this.mutexes.stop();
 		this.mailboxes.stop();
+		this.messagePipes.stop();
 		this.semaphores.stop();
 		this.eventFlags.stop();
 		this.callbackManager.onAdded.remove(this.callbackAdded)
