@@ -390,4 +390,5 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/primitives/triangles',
     'gpu/vertices/colors',
     'gpu/vertices/morph',
+    'gpu/vertices/texcoords',
 ];

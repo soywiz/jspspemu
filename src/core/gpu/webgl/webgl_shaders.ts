@@ -34,9 +34,43 @@ uniform int u_enableBilinear;
   uniform sampler2D uSampler;
   uniform vec2 textureSize;
   uniform vec2 pixelSize;
+  uniform vec2 u_geFilter;
+  uniform vec2 u_geWrap;
   uniform int tfx;
   uniform int tcc;
-  in vec4 v_Texcoord;
+  in highp vec4 v_Texcoord;
+
+  highp int wrapTexel(highp int coordinate, int size, float wrapMode) {
+    if (wrapMode > 0.0) return clamp(coordinate, 0, size - 1);
+    return coordinate >= 0 ? coordinate % size : size - 1 - ((-1 - coordinate) % size);
+  }
+
+  ivec4 readTexel(highp ivec2 coordinate, ivec2 size) {
+    coordinate = ivec2(wrapTexel(coordinate.x, size.x, u_geWrap.x), wrapTexel(coordinate.y, size.y, u_geWrap.y));
+    return ivec4(round(texelFetch(uSampler, coordinate, 0) * 255.0));
+  }
+
+  vec4 sampleTexture(highp vec2 uv) {
+    highp vec2 texel = uv * textureSize;
+    bool linear = u_geFilter.x != 0.0 && u_geFilter.y != 0.0;
+    if (u_geFilter.x != u_geFilter.y) {
+      bool minifying = max(length(dFdx(texel)), length(dFdy(texel))) > 1.0;
+      linear = (minifying ? u_geFilter.x : u_geFilter.y) != 0.0;
+    }
+    if (!linear) return texture(uSampler, uv);
+
+    // The GE takes four bits of the texel fraction and truncates each interpolation pass to bytes.
+    highp vec2 scaled = texel * 16.0;
+    bvec2 inRange = bvec2(scaled.x > -2147483648.0 && scaled.x < 2147483648.0,
+                         scaled.y > -2147483648.0 && scaled.y < 2147483648.0);
+    highp ivec2 fixedPoint = ivec2(mix(vec2(0.0), scaled, inRange)) - 8;
+    highp ivec2 whole = fixedPoint >> 4;
+    ivec2 fraction = fixedPoint & 15;
+    ivec2 size = ivec2(textureSize);
+    ivec4 top = (readTexel(whole, size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 0), size) * fraction.x) >> 4;
+    ivec4 bottom = (readTexel(whole + ivec2(0, 1), size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 1), size) * fraction.x) >> 4;
+    return vec4((top * (16 - fraction.y) + bottom * fraction.y) >> 4) / 255.0;
+  }
 #endif
 
 #ifdef ALPHATEST
@@ -64,7 +98,7 @@ void main() {
 
     #ifdef VERTEX_TEXTURE
       vec4 texColor;
-      texColor = texture(uSampler, vec2(v_Texcoord.s, v_Texcoord.t));
+      texColor = sampleTexture(v_Texcoord.st);
       if (u_enableTextures == 0) {
         texColor.rgb = vec3(1.0, 1.0, 1.0);
       }
@@ -263,7 +297,7 @@ uniform int u_enableSkinning;
 #ifdef VERTEX_TEXTURE
   uniform mat4 u_texMatrix;
   in highp vec4 vTexcoord;
-  out vec4 v_Texcoord;
+  out highp vec4 v_Texcoord;
 #endif
 
 #if defined(VERTEX_NORMAL) || (defined(PROJECTED_SPRITE) && defined(LIGHTING))
@@ -394,13 +428,12 @@ void main() {
   #endif
   
   #ifdef VERTEX_TEXTURE
-    vec4 tcoord = vTexcoord;
-    #ifndef TRANSFORM_2D
-      #if VERTEX_TEXTURE == TYPE_BYTE
-      tcoord.xy /= vec2(128.0);
-      #elif VERTEX_TEXTURE == TYPE_SHORT
+    highp vec4 tcoord = vTexcoord;
+    tcoord.xy = mix(tcoord.xy, vec2(0.0), bvec2(isnan(tcoord.x) || isinf(tcoord.x), isnan(tcoord.y) || isinf(tcoord.y)));
+    #if VERTEX_TEXTURE == TYPE_BYTE
+      tcoord.xy /= 128.0;
+    #elif VERTEX_TEXTURE == TYPE_SHORT && !defined(TRANSFORM_2D)
       tcoord.xy /= vec2(32768.0);
-      #endif
     #endif
     v_Texcoord = u_texMatrix * tcoord;
   #endif

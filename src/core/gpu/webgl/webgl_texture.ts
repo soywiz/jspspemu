@@ -219,8 +219,8 @@ export class TextureHandler {
 
 		texture.bind(
 			0,
-			(enableBilinear && state.texture.filterMinification == TextureFilter.Linear) ? gl.LINEAR : gl.NEAREST,
-			(enableBilinear && state.texture.filterMagnification == TextureFilter.Linear) ? gl.LINEAR : gl.NEAREST,
+			gl.NEAREST,
+			gl.NEAREST,
 			convertWrapMode[state.texture.wrapU],
 			convertWrapMode[state.texture.wrapV]
 		);
@@ -228,6 +228,9 @@ export class TextureHandler {
 
 		prog.getUniform('textureSize').set2f(texture.width, texture.height);
 		prog.getUniform('pixelSize').set2f(1.0 / texture.width, 1.0 / texture.height);
+		prog.getUniform('u_geFilter').set2f(Number(enableBilinear && textureState.filterMinification === TextureFilter.Linear),
+			Number(enableBilinear && textureState.filterMagnification === TextureFilter.Linear));
+		prog.getUniform('u_geWrap').set2f(textureState.wrapU, textureState.wrapV);
 		prog.getUniform('uSampler').set1i(0);
 	}
 	
