@@ -113,6 +113,20 @@ describe('gpu', () => {
         assert.equal(indices.subarray(-6).join(','), '65535,65532,65534,65535,65534,65533');
     });
 
+    it('expands four-byte sprite vertices aligned to two bytes', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = 0x800000 | NumericEnum.Short;
+        const format = new VertexInfo().setState(state);
+        const endpoints = new Uint16Array(new ArrayBuffer(10), 2);
+        endpoints.set([2, 4, 10, 12]);
+
+        const drawBuffer = new OptimizedDrawBuffer();
+        drawBuffer.addVerticesDataSprite(new Uint8Array(endpoints.buffer, 2), 8, 2, format);
+        const output = drawBuffer.getData();
+        const corners = new Uint16Array(output.buffer, output.byteOffset, output.byteLength / 2);
+        assert.equal(corners.join(','), '2,4,10,12,10,4,2,12');
+    });
+
     it('blends morph positions and colors before skinning with the first target’s bone weights', () => {
         const source = new VertexInfo();
         source.weight = NumericEnum.Byte;

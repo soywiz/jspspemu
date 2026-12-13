@@ -34,7 +34,7 @@ export class SpriteExpander {
         let code = `"use strict";`;
 
         code += `const i8  = new Uint8Array(input.buffer, input.byteOffset);\n`;
-		if (vi.size % 4 === 0) {
+		if (vi.align >= 4) {
 			code += `const i32 = new Uint32Array(input.buffer, input.byteOffset);\n`;
 		}
 		code += `const o8  = new Uint8Array(output.buffer, output.byteOffset);\n`;
@@ -82,26 +82,9 @@ export class SpriteExpander {
 		function copyY(vidTo:SpriteVID, vidFrom:SpriteVID) { return copy_(vidTo, vidFrom, 1); }
 		function copyColor(vidTo:SpriteVID, vidFrom:SpriteVID) { return vi.hasColor ? `${getColor(vidTo)} = ${getColor(vidFrom)};\n` : ''; }
 		
-		/*
-		if ((vsize % 4) == 0) {
-			for (let n = 0; n < (vsize / 4) * 2; n++) {
-				code += `o32[(o >> 2) + ${n + vsize * 0}] = i32[(i >> 2) + ${n + (vsize * 0)}];\n`;
-				code += `o32[(o >> 2) + ${n + vsize * 2}] = i32[(i >> 2) + ${n + (vsize * 1)}];\n`;
-			}
-		} else if ((vsize % 2) == 0) {
-			for (let n = 0; n < (vsize / 2) * 2; n++) {
-				code += `o16[(o >> 1) + ${n + vsize * 0}] = i16[(i >> 1) + ${n + (vsize * 0)}];\n`;
-				code += `o16[(o >> 1) + ${n + vsize * 2}] = i16[(i >> 1) + ${n + (vsize * 1)}];\n`;
-			}
-		} else {
-			for (let n = 0; n < vsize * 2; n++) {
-				code += `o8[(o >> 0) + ${n + vsize * 0}] = i8[(i >> 0) + ${n + (vsize * 0)}];\n`;
-				code += `o8[(o >> 0) + ${n + vsize * 2}] = i8[(i >> 0) + ${n + (vsize * 1)}];\n`;
-			}
-		}
-		*/
+        // A four-byte stride can still describe vertices aligned to only two bytes.
         const vsizex2 = vsize * 2
-        if ((vsize % 4) == 0) {
+        if (vi.align >= 4) {
             for (let n = 0; n < vsizex2 / 4; n++) {
                 const n4 = n * 4
                 code += `o32[(o + ${n4}) >> 2] = i32[(i + ${n4}) >> 2]; o32[(o + ${n4 + vsizex2}) >> 2] = i32[(i + ${n4}) >> 2];\n`
@@ -111,9 +94,6 @@ export class SpriteExpander {
                 code += `o8[o + ${n}] = i8[i + ${n}]; o8[o + ${n + vsizex2}] = i8[i + ${n}];\n`
             }
         }
-		//code += `o8.subarray(o + ${vsize * 0}, o + ${vsize * 2}).set(i8.subarray(i, i + ${vsize * 2}));\n`;
-		//code += `o8.subarray(o + ${vsize * 2}, o + ${vsize * 4}).set(i8.subarray(i, i + ${vsize * 2}));\n`;
-
         const TL = SpriteVID.TL;
         const BR = SpriteVID.BR;
 
