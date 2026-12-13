@@ -116,12 +116,13 @@ export class sceSasCore {
 
 	@nativeFunction(0x33D4AB37, 150)
     @U32 __sceSasRevType(@I32 sasCorePointer: number, @I32 waveformEffectType: WaveformEffectType) {
+		if (waveformEffectType < WaveformEffectType.OFF || waveformEffectType > WaveformEffectType.PIPE) return SceKernelErrors.ERROR_SAS_INVALID_FX_TYPE;
 		this.core.waveformEffectType = waveformEffectType;
 		return 0;
 	}
 
 	@nativeFunction(0xF983B186, 150)
-    @U32 __sceSasRevVON(@I32 sasCorePointer: number, @I32 waveformEffectIsDry: boolean, @I32 waveformEffectIsWet: boolean) {
+    @U32 __sceSasRevVON(@I32 sasCorePointer: number, @BOOL waveformEffectIsDry: boolean, @BOOL waveformEffectIsWet: boolean) {
 		this.core.waveformEffectIsDry = waveformEffectIsDry;
 		this.core.waveformEffectIsWet = waveformEffectIsWet;
 		return 0;
@@ -129,6 +130,9 @@ export class sceSasCore {
 
 	@nativeFunction(0xD5A229C9, 150)
     @U32 __sceSasRevEVOL(@I32 sasCorePointer: number, @I32 leftVolume: number, @I32 rightVolume: number) {
+		if (leftVolume < 0 || leftVolume > PSP_SAS_VOL_MAX || rightVolume < 0 || rightVolume > PSP_SAS_VOL_MAX) {
+			return SceKernelErrors.ERROR_SAS_INVALID_FX_VOLUME_VAL;
+		}
 		this.core.leftVolume = leftVolume;
 		this.core.rightVolume = rightVolume;
 		return 0;
@@ -269,9 +273,10 @@ export class sceSasCore {
 
 	@nativeFunction(0x267A6DD2, 150)
     @U32 __sceSasRevParam(@I32 sasCorePointer: number, @I32 delay: number, @I32 feedback: number) {
+		if (delay < 0 || delay >= 128) return SceKernelErrors.ERROR_SAS_INVALID_FX_DELAY;
+		if (feedback < 0 || feedback >= 128) return SceKernelErrors.ERROR_SAS_INVALID_FX_FEEDBACK;
 		this.core.delay = delay;
 		this.core.feedback = feedback;
-		// Not implemented
 		return 0;
 	}
 
@@ -305,8 +310,8 @@ class SasCore {
 	waveformEffectType = WaveformEffectType.OFF;
 	waveformEffectIsDry = true;
 	waveformEffectIsWet = false;
-	leftVolume = PSP_SAS_VOL_MAX;
-	rightVolume = PSP_SAS_VOL_MAX;
+	leftVolume = 0;
+	rightVolume = 0;
 	readonly voices = Array.from({length: PSP_SAS_VOICES_MAX}, (_, index) => new Voice(index));
 	private mixBuffer = new Int32Array(0);
 
@@ -345,9 +350,14 @@ class SasCore {
 			return;
 		}
 		const input = withMix ? output.clone() : undefined;
+		const wetBypass = this.waveformEffectIsWet && this.waveformEffectType === WaveformEffectType.OFF;
 		for (let i = 0; i < grain; i++) {
 			let left = this.waveformEffectIsDry ? buffer[i] : 0;
 			let right = this.waveformEffectIsDry ? buffer[i + grain] : 0;
+			if (wetBypass) {
+				left += (MathUtils.clamp(buffer[i + grain * 2], -32768, 32767) * this.leftVolume) >> 12;
+				right += (MathUtils.clamp(buffer[i + grain * 3], -32768, 32767) * this.rightVolume) >> 12;
+			}
 			if (input) {
 				left += Math.floor(input.readInt16() * leftVolume / PSP_SAS_VOL_MAX);
 				right += Math.floor(input.readInt16() * rightVolume / PSP_SAS_VOL_MAX);
