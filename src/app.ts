@@ -28,9 +28,10 @@ const fileInput = element<HTMLInputElement>('load_file');
 const urlInput = element<HTMLInputElement>('game-url');
 const openUrl = element<HTMLButtonElement>('open-url');
 const backend = element<HTMLSelectElement>('cpu-backend');
-const demos = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-demo]'));
-const sampleSelect = element<HTMLSelectElement>('sample-select');
-const runSample = element<HTMLButtonElement>('run-sample');
+const demoSearch = element<HTMLInputElement>('demo-search');
+const demoList = element<HTMLUListElement>('demo-list');
+const demoStatus = element('demo-status');
+const demoSelection = element('demo-selection');
 const share = element<HTMLButtonElement>('show-share');
 const shareDialog = element<HTMLDialogElement>('share-dialog');
 const shareLink = element<HTMLInputElement>('share-link');
@@ -40,11 +41,39 @@ let touchEnabled = matchMedia('(pointer: coarse)').matches;
 let loading = false;
 let playing = false;
 let controller: EmulatorController | undefined;
-let currentLaunch: { source: string | File, demo?: HTMLButtonElement } | undefined;
+let currentLaunch: string | File | undefined;
 
-function updateSampleControls() {
-    sampleSelect.disabled = loading || sampleSelect.options.length === 1;
-    runSample.disabled = sampleSelect.disabled || !sampleSelect.value;
+type Demo = { name: string, url: string, row: HTMLLIElement, button: HTMLButtonElement };
+let demos: Demo[] = [];
+let visibleDemos: Demo[] = [];
+let highlightedDemo: Demo | undefined;
+
+function updateDemoButtons() {
+    for (const demo of demos) {
+        demo.button.disabled = loading;
+        demo.button.setAttribute('aria-current', String(playing && demo.url === currentLaunch));
+    }
+}
+
+function highlightDemo(demo?: Demo) {
+    highlightedDemo?.button.removeAttribute('data-highlighted');
+    highlightedDemo = demo;
+    demo?.button.setAttribute('data-highlighted', '');
+    demoSelection.textContent = demo?.name ?? '';
+}
+
+function filterDemos() {
+    const query = demoSearch.value.trim().toLowerCase();
+    visibleDemos = demos.filter(demo => {
+        const matches = demo.name.toLowerCase().includes(query);
+        demo.row.hidden = !matches;
+        return matches;
+    });
+    demoList.hidden = visibleDemos.length === 0;
+    demoStatus.hidden = !demoList.hidden;
+    demoStatus.textContent = demos.length ? 'No demos match your search.' : 'No demos available.';
+    demoList.scrollTop = 0;
+    highlightDemo(visibleDemos[0]);
 }
 
 async function loadSampleCatalog() {
@@ -52,17 +81,21 @@ async function loadSampleCatalog() {
         const response = await fetch('samples/index.json');
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const samples: string[] = await response.json();
-        for (const sample of samples) {
-            const path = sample.split('/').map(encodeURIComponent).join('/');
-            sampleSelect.add(new Option(sample, `samples/${path}`));
-        }
-        const selected = location.hash.slice(1);
-        if (Array.from(sampleSelect.options).some(option => option.value === selected)) sampleSelect.value = selected;
-        updateSampleControls();
+        const template = element<HTMLTemplateElement>('demo-row');
+        demos = samples.map(name => {
+            const url = `samples/${name.split('/').map(encodeURIComponent).join('/')}`;
+            const row = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
+            const button = row.querySelector('button')!;
+            row.querySelector('.demo-name')!.textContent = name;
+            button.addEventListener('click', () => void load(url));
+            return { name, url, row, button };
+        });
+        demoList.append(...demos.map(demo => demo.row));
+        demoSearch.disabled = demos.length === 0;
+        updateDemoButtons();
+        filterDemos();
     } catch (error) {
-        const status = element('sample-error');
-        status.textContent = 'Could not load the sample list.';
-        status.hidden = false;
+        demoStatus.textContent = 'Could not load the demo list.';
         console.error(error);
     }
 }
@@ -118,18 +151,14 @@ function webUrl(value: string) {
     return url;
 }
 
-async function load(source: string | File, demo?: HTMLButtonElement) {
+async function load(source: string | File) {
     if (loading) return;
 
     loading = true;
-    updateSampleControls();
     playing = false;
     share.disabled = true;
     choose.disabled = openUrl.disabled = backend.disabled = true;
-    for (const button of demos) {
-        button.disabled = true;
-        button.removeAttribute('aria-current');
-    }
+    updateDemoButtons();
     updateTouchControls();
     game.textContent = '480 × 272';
     game.removeAttribute('title');
@@ -144,12 +173,11 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
         game.textContent = title || name;
         game.title = game.textContent;
         playing = true;
-        currentLaunch = {source, demo};
+        currentLaunch = source;
         const permalink = new URL(location.href);
         permalink.hash = typeof source === 'string' ? source : '';
         history.replaceState(null, '', permalink.href);
         share.disabled = !url;
-        demo?.setAttribute('aria-current', 'true');
         setStatus('playing', 'Running', '', '');
         screen.focus({ preventScroll: true });
     } catch (error) {
@@ -161,9 +189,8 @@ async function load(source: string | File, demo?: HTMLButtonElement) {
         setStatus('error', 'Load failed', 'Could not load the game', detail);
     } finally {
         loading = false;
-        updateSampleControls();
+        updateDemoButtons();
         choose.disabled = openUrl.disabled = backend.disabled = false;
-        for (const button of demos) button.disabled = false;
         updateTouchControls();
     }
 }
@@ -178,17 +205,29 @@ element<HTMLFormElement>('url-form').addEventListener('submit', event => {
     event.preventDefault();
     void load(urlInput.value.trim());
 });
-for (const demo of demos) demo.addEventListener('click', () => void load(demo.dataset.demo!, demo));
-sampleSelect.addEventListener('change', updateSampleControls);
-element<HTMLFormElement>('sample-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const sample = sampleSelect.value;
-    if (sample) void load(sample, demos.find(demo => demo.dataset.demo === sample));
+demoSearch.addEventListener('input', filterDemos);
+demoSearch.addEventListener('keydown', event => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !highlightedDemo) return;
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!event.repeat) highlightedDemo.button.click();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const index = visibleDemos.indexOf(highlightedDemo);
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        const next = visibleDemos[(index + step + visibleDemos.length) % visibleDemos.length];
+        highlightDemo(next);
+
+        const top = next.row.offsetTop;
+        const bottom = top + next.row.offsetHeight;
+        if (top < demoList.scrollTop) demoList.scrollTop = top;
+        else if (bottom > demoList.scrollTop + demoList.clientHeight) demoList.scrollTop = bottom - demoList.clientHeight;
+    }
 });
 void loadSampleCatalog();
 backend.addEventListener('change', () => {
     localStorage.setItem('jspspemu.cpuBackend', backend.value);
-    if (currentLaunch) void load(currentLaunch.source, currentLaunch.demo);
+    if (currentLaunch) void load(currentLaunch);
 });
 
 screen.addEventListener('dragover', event => {
@@ -267,5 +306,5 @@ element('copy-link').addEventListener('click', async () => {
 
 const fragment = location.hash.slice(1);
 if (fragment && !new URLSearchParams(fragment).has('access_token')) {
-    void load(fragment, demos.find(demo => demo.dataset.demo === fragment));
+    void load(fragment);
 }

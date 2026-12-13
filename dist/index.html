@@ -101,25 +101,15 @@
 
         <section class="card sidebar-card demos" aria-labelledby="demos-title">
           <h2 id="demos-title">Try a demo</h2>
-          <div class="demo-list">
-            <button type="button" class="demo" data-demo="samples/cube.elf"><span class="demo-icon cube" aria-hidden="true">◇</span><span class="demo-name">3D Cube<small>Graphics · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
-            <button type="button" class="demo" data-demo="samples/clut.pbp"><span class="demo-icon palette" aria-hidden="true"></span><span class="demo-name">Color Palette<small>Graphics · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
-            <button type="button" class="demo" data-demo="samples/controller.elf"><span class="demo-icon pad" aria-hidden="true">✚</span><span class="demo-name">Controller Test<small>Input · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
-            <button type="button" class="demo" data-demo="samples/minifire.elf"><span class="demo-icon palette" aria-hidden="true">▲</span><span class="demo-name">Minifire<small>Graphics · ELF</small></span><span class="demo-play" aria-hidden="true"></span></button>
-            <button type="button" class="demo" data-demo="samples/sprite.pbp"><span class="demo-icon cube" aria-hidden="true">▦</span><span class="demo-name">Sprites<small>Graphics · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
-            <button type="button" class="demo" data-demo="samples/compilerPerf.pbp"><span class="demo-icon cube" aria-hidden="true">◇</span><span class="demo-name">Compiler Performance<small>Benchmark · PBP</small></span><span class="demo-play" aria-hidden="true"></span></button>
-          </div>
-          <details class="url-details sample-library">
-            <summary>Browse all samples</summary>
-            <form id="sample-form" class="url-form">
-              <label for="sample-select" class="sr-only">Sample</label>
-              <select id="sample-select" required disabled>
-                <option value="">Choose a sample</option>
-              </select>
-              <button type="submit" class="button secondary" id="run-sample" disabled>Run</button>
-            </form>
-            <p id="sample-error" role="status" hidden></p>
-          </details>
+          <label for="demo-search" class="sr-only">Search demos</label>
+          <input id="demo-search" type="search" placeholder="Search demos…" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-controls="demo-list" aria-describedby="demo-help" disabled>
+          <p id="demo-help" class="demo-hint">Use ↑ and ↓ to select, Enter to play.</p>
+          <p id="demo-status" class="demo-message" role="status">Loading demos…</p>
+          <p id="demo-selection" class="sr-only" role="status"></p>
+          <ul id="demo-list" class="demo-list" aria-labelledby="demos-title" role="list" hidden></ul>
+          <template id="demo-row">
+            <li><button type="button" class="demo"><span class="demo-icon" aria-hidden="true"></span><span class="demo-name"></span><span class="demo-play" aria-hidden="true"></span></button></li>
+          </template>
         </section>
       </aside>
     </div>
