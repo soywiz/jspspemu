@@ -7,4 +7,12 @@ git submodule update --init --recursive
 npm run integration_test
 ```
 
-The legacy integration fixtures are in `data/pspautotests`. To enable an upstream case, compare its output with the matching `.expected` file and verify it on the interpreter, JavaScript dynarec and Wasm dynarec before adding it to the integration suite.
+The legacy integration fixtures are in `data/pspautotests`. To try an upstream case, pass its path relative to `data/pspautotests-disabled/tests` and omit the extension. The runner compares its output with the matching `.expected` file and times out stalled tests.
+
+```sh
+npm run integration_test -- --psp-test=cpu/cpu_alu/cpu_branch
+npm run integration_test -- --psp-test=cpu/cpu_alu/cpu_branch --interpreted
+npm run integration_test -- --psp-test=cpu/cpu_alu/cpu_branch --wasm
+```
+
+Add the path to `test/pspautotests-enabled.ts` once it passes on all three backends. The default integration run includes the legacy cases and the enabled upstream cases.
