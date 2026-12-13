@@ -360,7 +360,7 @@ export class UidCollection<T>
     private items: NumberDictionary<T> = {};
     private freeItems: number[] = []
 
-    constructor(private lastId: number = 1) {
+    constructor(private lastId: number = 1, private reuseIds = true) {
     }
 
     allocate(item: T): number {
@@ -386,7 +386,7 @@ export class UidCollection<T>
     remove(id: number): void {
         if (this.items[id] !== undefined) {
             delete this.items[id];
-            this.freeItems.push(id)
+            if (this.reuseIds) this.freeItems.push(id)
         }
     }
 }

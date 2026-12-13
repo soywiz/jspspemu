@@ -27,7 +27,7 @@ const console = logger.named('module.ThreadManForUser');
 export class ThreadManForUser {
 	constructor(private context: EmulatorContext) { }
 
-	private threadUids = new UidCollection<Thread>(1);
+	private threadUids = new UidCollection<Thread>(1, false);
 
 	@nativeFunction(0x3AD58B8C, 150)
 	@I32 sceKernelSuspendDispatchThread() {
@@ -110,10 +110,8 @@ export class ThreadManForUser {
 	}
 
 	private _sceKernelWaitThreadEndCB(thread: Thread, acceptCallbacks:AcceptCallbacks) {
-		return new WaitingThreadInfo('_sceKernelWaitThreadEndCB', thread, (async () => {
-            await thread.waitEndAsync()
-            return thread.exitStatus
-        })(), acceptCallbacks);
+        const promise = thread.waitEndAsync();
+        return promise ? new WaitingThreadInfo('sceKernelWaitThreadEnd', thread, promise, acceptCallbacks) : thread.exitStatus;
 	}
 
 	@nativeFunction(0x840E8133, 150)
@@ -196,12 +194,10 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0xAA73C935, 150)
-    @I32 sceKernelExitThread(@I32 exitStatus: number, @THREAD currentThread: Thread, @CPUSTATE state: CpuState) {
+    @I32 sceKernelExitThread(@I32 exitStatus: number, @THREAD currentThread: Thread) {
 		console.info(sprintf('sceKernelExitThread: %d', exitStatus));
 
-		currentThread.exitStatus = (exitStatus < 0) ? SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT : exitStatus;
-		currentThread.stop('sceKernelExitThread');
-		state.throwEndCycles();
+		return currentThread.exit(exitStatus, 'sceKernelExitThread');
 	}
 
 	@nativeFunction(0x3B183E26, 150)
@@ -214,8 +210,8 @@ export class ThreadManForUser {
 	_sceKernelTerminateThread(threadId: number) {
 		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const newThread = this.getThreadById(threadId);
-        newThread.stop('_sceKernelTerminateThread');
-		newThread.exitStatus = 0x800201ac;
+		newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_TERMINATED;
+		newThread.stop('_sceKernelTerminateThread');
 		return 0;
 	}
 
@@ -243,6 +239,7 @@ export class ThreadManForUser {
     @U32 sceKernelExitDeleteThread(@I32 exitStatus: number, @THREAD currentThread: Thread, @CPUSTATE state: CpuState) {
 		currentThread.exitStatus = exitStatus;
 		currentThread.stop('sceKernelExitDeleteThread');
+		this._sceKernelDeleteThread(currentThread.id);
 		state.throwEndCycles();
 	}
 

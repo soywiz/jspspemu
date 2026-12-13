@@ -81,6 +81,7 @@ export class Thread {
 	initialPriority: number = 10;
 	entryPoint: number = 0;
 	priority: number = 10;
+    readyOrder = 0;
 	attributes: number = 0;
 	//exitStatus: number = 0x800201a2;
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
@@ -91,9 +92,8 @@ export class Thread {
 	waitingName: string|null = null;
 	waitingObject: any = null;
 	waitingPromise: PromiseFast<any>|null = null;
-	runningPromise: PromiseFast<number>;
-	// @ts-ignore
-    runningStop: () => void;
+    private runningPromise?: PromiseFast<number>;
+    private runningStop?: (exitStatus: number) => void;
 	acceptingCallbacks = false;
 
     private callbackFrames: CallbackFrame[] = [];
@@ -101,7 +101,6 @@ export class Thread {
 
 	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number) {
         this.state.thread = this;
-		this.runningPromise = new PromiseFast<any>((resolve, reject) => { this.runningStop = resolve; });
 		this.stackPartition = memoryManager.stackPartition.allocateHigh(stackSize, name + '-stack', 0x100);
 	}
 
@@ -301,6 +300,7 @@ export class Thread {
     }
 
     resume() {
+        if (!this.running) this.readyOrder = this.manager.nextReadyOrder();
         this.running = true;
         this.manager.eventOcurred();
     }
@@ -314,10 +314,18 @@ export class Thread {
     }
 
     start() {
+		this.runningPromise = new PromiseFast<number>(resolve => { this.runningStop = resolve; });
+		this.readyOrder = this.manager.nextReadyOrder();
 		this.running = true;
 		console.info('starting thread ', this.name);
 		this.manager.threads.add(this);
 		this.manager.eventOcurred();
+    }
+
+    exit(status: number, reason: string): never {
+        this.exitStatus = status < 0 ? SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT : status;
+        this.stop(reason);
+        return this.state.throwEndCycles();
     }
 
     stop(reason: string) {
@@ -333,7 +341,8 @@ export class Thread {
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
-		this.runningStop();
+		this.runningStop?.(this.exitStatus);
+		this.runningPromise = this.runningStop = undefined;
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
 		this.manager.threads.delete(this);
@@ -363,6 +372,9 @@ export class ThreadManager implements Component {
     // @ts-ignore
 	current: Thread;
 	private rootCpuState: CpuState;
+    private readyOrder = 0;
+
+    nextReadyOrder() { return this.readyOrder++; }
 
 	constructor(
 	    private memory: Memory,
@@ -442,7 +454,8 @@ export class ThreadManager implements Component {
             let next: Thread | undefined;
             for (const thread of schedulable) {
                 if (!thread || (!thread.running && !(canDispatch && thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread)))) continue;
-                if (!next || thread.priority < next.priority || (thread.priority === next.priority && thread === this.current)) next = thread;
+                if (!next || thread.priority < next.priority ||
+                    (thread.priority === next.priority && thread.readyOrder < next.readyOrder)) next = thread;
             }
             if (!next) break;
 

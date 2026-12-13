@@ -294,8 +294,7 @@ export class CpuState extends Instruction {
     }
 
     throwCpuBreakException(): never {
-        this.thread!.stop('CpuSpecialAddresses.EXIT_THREAD');
-        this.throwEndCycles()
+        return this.thread!.exit(this.V0, 'thread returned');
     }
 
     throwEndCycles(): never {
