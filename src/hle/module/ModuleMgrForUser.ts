@@ -158,6 +158,8 @@ export class ModuleMgrForUser {
 
 	private runModuleEntry(starting: boolean, id: number, size: number, args: number, status: number, optionAddress: number, caller: Thread,
 	                       selfExitCode?: number) {
+		if (caller.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!caller.manager.dispatchEnabled || !caller.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		const options = this.readThreadOptions(optionAddress);
 		if (typeof options === 'number') return options;
 		const {memory, memoryManager, moduleManager} = this.context;
@@ -190,8 +192,6 @@ export class ModuleMgrForUser {
 			return starting ? id : 0;
 		}
 		if ((entry & 3) !== 0 || !memory.isValidAddress(entry)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (caller.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
-		if (!caller.manager.dispatchEnabled || !caller.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 
 		const kernel = (module.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
 		const partition = options?.partition || 0;

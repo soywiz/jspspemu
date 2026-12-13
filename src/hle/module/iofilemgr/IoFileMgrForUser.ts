@@ -138,11 +138,15 @@ export class IoFileMgrForUser {
 	}
 
 	@nativeFunction(0x42EC03AC, 150)
-	@I32 sceIoWrite(@I32 fileId: number, @U32 address: number, @I32 length: number) {
+	@I32 sceIoWrite(@I32 fileId: number, @U32 address: number, @I32 length: number, @THREAD thread: Thread) {
         const standardOutput = fileId === IoFileMgrForUser.STDOUT_ID || fileId === IoFileMgrForUser.STDERR_ID;
         const file = this.fileUids.has(fileId) ? this.fileUids.get(fileId) : undefined;
         if (!standardOutput && !(file && (file.flags & FileOpenFlags.Write))) {
             return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        }
+        if (!standardOutput) {
+            const waitError = this.waitError(thread);
+            if (waitError) return waitError;
         }
         const error = this.bufferError(address, length);
         if (error) return error;
@@ -174,16 +178,23 @@ export class IoFileMgrForUser {
         const file = this.getFileById(fileId);
 
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        const waitError = this.waitError(thread);
+        if (waitError) return waitError;
         const error = this.bufferError(outputPointer, outputLength);
         // The driver rejects a null buffer after rescheduling the caller, even for an empty read.
-        if (error === SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT && thread.manager.dispatchEnabled &&
-            thread.state.IC && !thread.state.insideInterrupt) {
+        if (error === SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT) {
             return thread.delay(100, AcceptCallbacks.NO, error);
         }
         if (error) return error;
         if (outputLength === 0) return 0;
         return this.read(file, outputPointer, outputLength);
 	}
+
+    private waitError(thread: Thread) {
+        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        return 0;
+    }
 
     private bufferError(address: number, length: number) {
         if (length < 0 || (address & 0x80000000)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
@@ -227,11 +238,19 @@ export class IoFileMgrForUser {
 
 		if (!this.fileUids.has(fileId)) {
 			if (DebugOnce('_sceIoWaitAsyncCB', 100)) log.info('_sceIoWaitAsyncCB', fileId, 'file not found');
-			return PromiseFast.resolve(SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND);
+			return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
 		}
 
-		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
         const file = this.getFileById(fileId);
+        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (file.asyncOperation && !file.asyncResult) {
+            const waitError = this.waitError(thread);
+            if (waitError) return waitError;
+        }
+        if (file.asyncResult && this.waitError(thread)) {
+            if (resultPointer && resultPointer.available >= 8) resultPointer.writeInt64(file.asyncResult);
+            return 0;
+        }
 
         if (file.asyncOperation) {
 			if (DebugOnce('_sceIoWaitAsyncCB', 100)) log.info(thread.name, ':_sceIoWaitAsyncCB', fileId, 'completed');
@@ -244,7 +263,7 @@ export class IoFileMgrForUser {
 		} else {
 			if (DebugOnce('_sceIoWaitAsyncCB', 100)) log.info(thread.name, ':_sceIoWaitAsyncCB', fileId, 'incompleted');
 			resultPointer.writeInt64(Integer64.fromNumber(0));
-			return PromiseFast.resolve(1);
+			return 1;
 		}
 	}
 

@@ -63,6 +63,8 @@ export class ThreadManForUser {
 	@I32 sceKernelResumeDispatchThread(@U32 previous: number, @CPUSTATE state: CpuState) {
 		if (!this.context.interruptManager.enabled) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
 		this.context.threadManager.dispatchEnabled = previous !== 0;
+		// Scheduling resumes after the active interrupt handler returns.
+		if (state.insideInterrupt) return 0;
 		state.V0 = 0;
 		state.throwEndCycles();
 	}
