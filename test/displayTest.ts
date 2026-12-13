@@ -11,8 +11,10 @@ describe('PSP vblank', () => {
         const waiter = {delayMicrosecondsAsync: () => Promise.resolve(0)};
         display.register();
         try {
+            assert.equal(await display.waitVblankStartAsync(waiter), 0);
+            const first = display.vblankCount;
             assert.equal(await display.waitVblankStartAsync(waiter, 2), 0);
-            assert.ok(display.vblankCount >= 2);
+            assert.ok(display.vblankCount >= first + 2);
         } finally {
             display.unregister();
         }

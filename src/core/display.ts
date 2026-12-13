@@ -26,7 +26,7 @@ export interface IPspDisplay {
 	vblankRest: number;
 	getFrameBuffer(latched: boolean): DisplayFrameBuffer;
 	setFrameBuffer(frame: DisplayFrameBuffer, latched: boolean): void;
-	waitVblankAsync(waiter: ThreadWaiter): Promise<number> | PromiseFast<number>;
+	syncToCurrentVblank(waiter: ThreadWaiter): boolean;
 	waitVblankStartAsync(waiter: ThreadWaiter, count?: number): Promise<number> | PromiseFast<number>;
 	setEnabledDisplay(enable: boolean): void;
 	updateTime(): void;
@@ -84,9 +84,7 @@ export class DummyPspDisplay extends BasePspDisplay implements IPspDisplay {
 	updateTime() {
 	}
 
-	waitVblankAsync(waiter: ThreadWaiter) {
-		return waiter.delayMicrosecondsAsync(20000, true);
-	}
+	syncToCurrentVblank(_waiter: ThreadWaiter) { return false; }
 
 	waitVblankStartAsync(waiter: ThreadWaiter, count = 1) {
 		return waiter.delayMicrosecondsAsync(20000 * count, true);
@@ -134,6 +132,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     private clockRunning = false;
     private cancelVblank?: () => void;
     private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
+    private lastVblankByThread = new WeakMap<ThreadWaiter, number>();
 
     private getCurrentMs() { return this.clock ? this.clock.microseconds / 1000 : performance.now(); }
 
@@ -198,6 +197,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.startTime = this.getCurrentMs();
         this.dispatchedVblank = 0;
         this.bufferSwapVblank = -1;
+        this.lastVblankByThread = new WeakMap();
         this.lastHostFrameMs = this.startTime;
         this.lastSlowHostFrameMs = -Infinity;
         this.clockRunning = true;
@@ -287,21 +287,31 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         return this.waitForVblank(this.bufferSwapVblank);
     }
 
-    waitVblankAsync(waiter: ThreadWaiter) {
+    syncToCurrentVblank(waiter: ThreadWaiter) {
         this.updateTime();
-        if (this.secondsLeftForVblank === 0) return PromiseFast.resolve(1);
-        return this.waitVblankStartAsync(waiter);
+        if (this.secondsLeftForVblank !== 0) return false;
+        this.lastVblankByThread.set(waiter, this.vblankCount);
+        return true;
     }
 
-    waitVblankStartAsync(_waiter: ThreadWaiter, count = 1) {
+    waitVblankStartAsync(waiter: ThreadWaiter, count = 1) {
         if (!this.mustWaitVBlank) return PromiseFast.resolve(0);
         this.updateTime();
-        if (this.clock && this.secondsLeftForVblankStart <= 115 / 1000000) count++;
-        return this.waitForVblank(this.vblankCount + count);
+        const tooLateForNext = this.clock && this.secondsLeftForVblankStart <= 115 / 1000000;
+        const earliest = this.vblankCount + (tooLateForNext ? 2 : 1);
+        const previous = this.lastVblankByThread.get(waiter);
+        // Multi waits measure their interval from the same thread's last completed wait.
+        const target = previous === undefined ? earliest : Math.max(earliest, previous + count);
+        return this.waitForVblank(target, waiter);
     }
 
-    private waitForVblank(target: number) {
-        const addWaiter = (resolve: (result: number) => void) => this.vblankWaiters.push({target, resolve});
+    private waitForVblank(target: number, thread?: ThreadWaiter) {
+        const addWaiter = (resolve: (result: number) => void) => {
+            this.vblankWaiters.push({target, resolve: result => {
+                if (thread) this.lastVblankByThread.set(thread, this.dispatchedVblank);
+                resolve(result);
+            }});
+        };
         return this.clock ? new PromiseFast<number>(addWaiter) : new Promise<number>(addWaiter);
     }
 }

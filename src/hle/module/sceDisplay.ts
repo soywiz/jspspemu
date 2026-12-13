@@ -35,10 +35,10 @@ export class sceDisplay {
 	}
 
 	_waitVblankAsync(thread: Thread, acceptCallbacks: AcceptCallbacks) {
-		if (this.sceDisplayIsVblank()) return 1;
+		if (this.context.display.syncToCurrentVblank(thread)) return 1;
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
-		return new WaitingThreadInfo('_waitVblankAsync', this.context.display, this.context.display.waitVblankAsync(thread), acceptCallbacks);
+		return new WaitingThreadInfo('_waitVblankAsync', this.context.display, this.context.display.waitVblankStartAsync(thread), acceptCallbacks);
 	}
 
 	_waitVblankStartAsync(thread: Thread, acceptCallbacks: AcceptCallbacks, count = 1) {
