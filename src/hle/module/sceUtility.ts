@@ -17,7 +17,7 @@ import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags} from "../vfs/vfs";
-import {VfsError} from "../vfs/errors";
+import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {PspLanguages, ScePspDateTime} from "../structs";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
@@ -293,8 +293,6 @@ export class sceUtility {
         if (entries === undefined) return SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA;
         if (entries === null) return SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
 
-        const counts = info.sliceFrom(countOffset);
-        for (let index = 0; index < 3; index++) counts.writeUInt32(0);
         let psf: Psf;
         try { psf = Psf.fromStream(Stream.fromArrayBuffer(await this.readSaveFile(directory + '/PARAM.SFO'))); }
         catch { return SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN; }
@@ -317,7 +315,7 @@ export class sceUtility {
             SavedataFileListEntry.struct.write(output, entry);
             countsByType[type]++;
         }
-        counts.position = 0;
+        const counts = info.sliceFrom(countOffset);
         for (const count of countsByType) counts.writeUInt32(count);
         return 0;
     }
@@ -372,26 +370,23 @@ export class sceUtility {
         const broken = read ? SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN : SceKernelErrors.ERROR_SAVEDATA_LOAD_DATA_BROKEN;
         const accessError = read ? SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR : SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
         try {
-            if (!params.fileName && !(await files.getStatAsync(directory)).isDirectory) return noData;
-            let data = params.fileName ? new Uint8Array(await this.readSaveFile(directory + '/' + fileName)) : new Uint8Array();
-            const sfoBytes = await this.readSaveFile(directory + '/PARAM.SFO').catch(error => {
-                if (error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) return undefined;
-                throw error;
-            });
-            if (sfoBytes) {
-                let psf: Psf;
-                try { psf = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes)); }
-                catch { return broken; }
-                const hash = this.savedataFileHash(psf, fileName);
-                if (hash) {
-                    const crypto = this.savedataCryptSettings(params);
-                    if (!crypto) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
-                    const plaintext = decryptSavedata(data, crypto.mode, hash, crypto.key);
-                    if (!plaintext) return broken;
-                    data = plaintext;
-                }
-            } else if (read) {
-                return broken;
+            if (!(await files.getStatAsync(directory)).isDirectory) return noData;
+        } catch (error) {
+            return error instanceof FileNotFoundError ? noData : accessError;
+        }
+
+        let psf: Psf;
+        try { psf = Psf.fromStream(Stream.fromArrayBuffer(await this.readSaveFile(directory + '/PARAM.SFO'))); }
+        catch { return broken; }
+        try {
+            let data = fileName ? new Uint8Array(await this.readSaveFile(directory + '/' + fileName)) : new Uint8Array();
+            const hash = this.savedataFileHash(psf, fileName);
+            if (hash) {
+                const crypto = this.savedataCryptSettings(params);
+                if (!crypto) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                const plaintext = decryptSavedata(data, crypto.mode, hash, crypto.key);
+                if (!plaintext) return broken;
+                data = plaintext;
             }
             const size = Math.min(data.length, params.dataBufSize);
             if (size > 0) {
@@ -403,7 +398,8 @@ export class sceUtility {
             params.dataSize = size;
             return 0;
         } catch (error) {
-            return error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND ? noData : accessError;
+            if (!(error instanceof FileNotFoundError)) return accessError;
+            return read ? SceKernelErrors.ERROR_SAVEDATA_RW_FILE_NOT_FOUND : SceKernelErrors.ERROR_SAVEDATA_LOAD_FILE_NOT_FOUND;
         }
     }
 
@@ -478,18 +474,18 @@ export class sceUtility {
         }
 
         let sfoBytes: ArrayBuffer;
+        let secureFile: boolean;
         try {
             sfoBytes = await this.readSaveFile(sfoPath);
             const sfo = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes));
-            if (this.savedataFileHash(sfo, params.fileName)) {
-                return write ? SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS : SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
-            }
+            secureFile = this.savedataFileHash(sfo, params.fileName) !== undefined;
         } catch {
             return SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
         }
 
         try {
             const data = write || !params.fileName ? undefined : await this.readSaveFile(filePath);
+            if (secureFile) return write ? SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS : SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
             const size = write ? params.dataSize : Math.min(data?.byteLength ?? 0, params.dataBufSize);
             if (size > params.dataBufSize || (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
                 memory.availableAfterAddress(params.dataBufPointer) < size))) {
