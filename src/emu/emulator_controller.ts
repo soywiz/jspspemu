@@ -39,7 +39,10 @@ export class EmulatorController {
             emulator.gpu.sync();
         });
         emulator.audio.onPlayDataAsync.add((id: number, channels: number, data: Int16Array, left: number, right: number) => {
-            return audio.playDataAsync(id, channels, ArrayBufferUtils.cloneInt16Array(data), left, right);
+            const reserved = emulator.audio.srcChannel;
+            const src = reserved?.channel.id === id ? reserved : null;
+            return audio.playDataAsync(id, channels, ArrayBufferUtils.cloneInt16Array(data), left, right,
+                src?.frequency ?? 44100, src !== null);
         });
         emulator.audio.onStart.add(id => audio.startChannel(id));
         emulator.audio.onStop.add(id => audio.stopChannel(id));

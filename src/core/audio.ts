@@ -49,10 +49,14 @@ export function isValidSrcFrequency(frequency: number) {
     return srcFrequencies.has(frequency);
 }
 
-interface SrcChannel {
+export interface SrcChannel {
     channel: PspAudioChannel;
     sampleCount: number;
     frequency: number;
+    queuedUntil: number[];
+    playbackEnd: number;
+    completion: boolean;
+    waiting: boolean;
 }
 
 export class PspAudio implements Component {
@@ -70,8 +74,22 @@ export class PspAudio implements Component {
 
     reserveSrcChannel(sampleCount: number, frequency: number) {
         const channel = this.createChannel();
-        this.srcChannel = {channel, sampleCount, frequency: frequency || 44100};
+        this.srcChannel = {
+            channel, sampleCount, frequency: frequency || 44100,
+            queuedUntil: [], playbackEnd: 0, completion: false, waiting: false,
+        };
         channel.start();
+    }
+
+    getSrcChannel(now: number) {
+        const channel = this.srcChannel;
+        if (channel) {
+            while (channel.queuedUntil.length && channel.queuedUntil[0] <= now) {
+                channel.queuedUntil.shift();
+                channel.completion = true;
+            }
+        }
+        return channel;
     }
 
     releaseSrcChannel() {

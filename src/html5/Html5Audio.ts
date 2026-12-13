@@ -33,6 +33,8 @@ export class PspAudioBuffer {
 class Audio2Channel {
     private buffers: PspAudioBuffer[] = [];
     private node?: ScriptProcessorNode;
+    private sourceRate = 0;
+    private sourcePosition = 0;
     currentBuffer: PspAudioBuffer | undefined | null;
 
     constructor(public id: number, public context: AudioContext | null) {
@@ -85,12 +87,13 @@ class Audio2Channel {
         }
     }
 
-    async playAsync(data: Float32Array): Promise<any> {
+    async playAsync(data: Float32Array, realtime = false): Promise<any> {
         if (!this.node) {
             await waitAsync(10)
             return 0
         }
 
+        if (realtime && this.buffers.length >= 8) this.buffers.shift()?.resolve();
         if (this.buffers.length < 8) {
             //if (this.buffers.length < 16) {
             //(data.length / 2)
@@ -105,9 +108,30 @@ class Audio2Channel {
         }
     }
 
-    playDataAsync(channels: number, data: Int16Array, leftVolume: number, rightVolume: number): Promise<any> {
-        //console.log(channels, data);
-        return this.playAsync(convertS16ToF32(channels, data, leftVolume, rightVolume));
+    playDataAsync(channels: number, data: Int16Array, leftVolume: number, rightVolume: number, sourceRate: number, realtime: boolean): Promise<any> {
+        const samples = convertS16ToF32(channels, data, leftVolume, rightVolume);
+        const outputRate = this.context?.sampleRate;
+        if (!outputRate || samples.length === 0) return this.playAsync(samples, realtime);
+        if (this.sourceRate !== sourceRate) {
+            this.sourceRate = sourceRate;
+            this.sourcePosition = 0;
+        }
+        if (sourceRate === outputRate) return this.playAsync(samples, realtime);
+
+        const frames = samples.length / 2;
+        const step = sourceRate / outputRate;
+        const resampledFrames = Math.max(0, Math.ceil((frames - this.sourcePosition) / step));
+        const output = new Float32Array(resampledFrames * 2);
+        for (let frame = 0; frame < resampledFrames; frame++) {
+            const position = this.sourcePosition + frame * step;
+            const first = Math.min(Math.floor(position), frames - 1);
+            const next = Math.min(first + 1, frames - 1);
+            const fraction = position - first;
+            output[frame * 2] = samples[first * 2] + fraction * (samples[next * 2] - samples[first * 2]);
+            output[frame * 2 + 1] = samples[first * 2 + 1] + fraction * (samples[next * 2 + 1] - samples[first * 2 + 1]);
+        }
+        this.sourcePosition = Math.max(0, this.sourcePosition + resampledFrames * step - frames);
+        return this.playAsync(output, realtime);
     }
 }
 
@@ -165,7 +189,7 @@ export class Html5Audio2 {
         return this.getChannel(id).stop();
     }
 
-    playDataAsync(id: number, channels: number, data: Int16Array, leftVolume: number, rightVolume: number) {
-        return this.getChannel(id).playDataAsync(channels, data, leftVolume, rightVolume);
+    playDataAsync(id: number, channels: number, data: Int16Array, leftVolume: number, rightVolume: number, sourceRate = 44100, realtime = false) {
+        return this.getChannel(id).playDataAsync(channels, data, leftVolume, rightVolume, sourceRate, realtime);
     }
 }
