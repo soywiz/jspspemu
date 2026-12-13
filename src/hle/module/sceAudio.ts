@@ -5,7 +5,7 @@ import {AcceptCallbacks, PromiseFast, WaitingThreadInfo} from "../../global/util
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, U32} from "../utils";
-import {PspAudioChannel} from "../../core/audio";
+import {isValidSrcFrequency, PspAudioChannel} from "../../core/audio";
 
 export class sceAudio {
 	private channels: Channel[] = [];
@@ -18,10 +18,61 @@ export class sceAudio {
 		return (channelId >= 0 && channelId < this.channels.length);
 	}
 
+	private isPcmCountValid(sampleCount: number) {
+		return sampleCount > 0 && sampleCount <= 65472 && (sampleCount & 63) === 0;
+	}
+
+	private reserveChannel(channel: Channel, sampleCount: number, format: AudioFormat) {
+		channel.allocated = true;
+		channel.sampleCount = sampleCount;
+		channel.format = format;
+		channel.channel = this.context.audio.createChannel();
+		channel.channel.start();
+	}
+
+	private releaseChannel(channel: Channel) {
+		channel.allocated = false;
+		channel.channel?.stop();
+		channel.channel = null;
+	}
+
 	@nativeFunction(0x01562BA3, 150)
 	@U32 sceAudioOutput2Reserve(@I32 sampleCount: number) {
-		console.warn('sceAudioOutput2Reserve not implemented!');
-		debugger;
+		return this.sceAudioSRCChReserve(sampleCount, 0, 2);
+	}
+
+	@nativeFunction(0x38553111, 150)
+	@U32 sceAudioSRCChReserve(@I32 sampleCount: number, @I32 frequency: number, @I32 channels: number) {
+		if (channels === 4) return SceKernelErrors.ERROR_AUDIO_SRC_FORMAT_4;
+		if (channels !== 2) return SceKernelErrors.ERROR_INVALID_SIZE;
+		sampleCount &= 0x7FFFFFFF;
+		if (sampleCount < 17 || sampleCount > 4111) return SceKernelErrors.ERROR_INVALID_SIZE;
+		if (!isValidSrcFrequency(frequency)) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
+		const audio = this.context.audio;
+		if (audio.srcChannel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_ALREADY_RESERVED;
+		audio.reserveSrcChannel(sampleCount, frequency);
+		return 0;
+	}
+
+	@nativeFunction(0x43196845, 150)
+	@U32 sceAudioOutput2Release() {
+		const audio = this.context.audio;
+		if (!audio.srcChannel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+		audio.releaseSrcChannel();
+		return 0;
+	}
+
+	@nativeFunction(0x5C37C0AE, 150)
+	@U32 sceAudioSRCChRelease() {
+		return this.sceAudioOutput2Release();
+	}
+
+	@nativeFunction(0x63F2889C, 150)
+	@U32 sceAudioOutput2ChangeLength(@I32 sampleCount: number) {
+		if (sampleCount < 17 || sampleCount > 4111) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
+		const channel = this.context.audio.srcChannel;
+		if (!channel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+		channel.sampleCount = sampleCount;
 		return 0;
 	}
 
@@ -41,22 +92,21 @@ export class sceAudio {
 
     @nativeFunction(0x5EC81C55, 150)
     @U32 sceAudioChReserve(@I32 channelId: number, @I32 sampleCount: number, @I32 format: AudioFormat) {
-		if (channelId >= this.channels.length) return -1;
 		if (channelId < 0) {
-			channelId = this.channels.first(channel => !channel.allocated)!.id;
-			if (channelId === undefined) {
-				console.warn('Not implemented sceAudio.sceAudioChReserve');
-				return -2;
+			for (let index = this.channels.length - 1; index >= 0; index--) {
+				if (!this.channels[index].allocated) {
+					channelId = index;
+					break;
+				}
 			}
+			if (channelId < 0) return SceKernelErrors.ERROR_AUDIO_NO_CHANNELS_AVAILABLE;
 		}
-        const channel = this.channels[channelId];
-        channel.allocated = true;
-		channel.sampleCount = sampleCount;
-		channel.format = format;
-		//console.log(this.context);
-		channel.channel = this.context.audio.createChannel();
-		channel.channel.start();
-        return channelId;
+		const channel = this.channels[channelId];
+		if (!channel || channel.allocated) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
+		if (!this.isPcmCountValid(sampleCount)) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
+		if (format !== AudioFormat.Stereo && format !== AudioFormat.Mono) return SceKernelErrors.ERROR_AUDIO_INVALID_FORMAT;
+		this.reserveChannel(channel, sampleCount, format);
+		return channelId;
 	}
 	
 	private getChannelById(id: number) {
@@ -66,10 +116,9 @@ export class sceAudio {
 	@nativeFunction(0x6FC46853, 150)
     @U32 sceAudioChRelease(@I32 channelId: number) {
 		if (!this.isValidChannel(channelId)) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
-        const channel = this.getChannelById(channelId);
-        channel.allocated = false;
-		channel.channel?.stop();
-		channel.channel = null;
+		const channel = this.getChannelById(channelId);
+		if (!channel.allocated) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+		this.releaseChannel(channel);
 		return 0;
 	}
 
@@ -77,26 +126,29 @@ export class sceAudio {
     @U32 sceAudioChangeChannelConfig(@I32 channelId: number, @I32 format: AudioFormat) {
 		if (!this.isValidChannel(channelId)) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
         const channel = this.getChannelById(channelId);
+		if (!channel.allocated) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+		if (format !== AudioFormat.Stereo && format !== AudioFormat.Mono) return SceKernelErrors.ERROR_AUDIO_INVALID_FORMAT;
         channel.format = format;
 		return 0;
 	}
 
 	@nativeFunction(0xCB2E439E, 150)
     @U32 sceAudioSetChannelDataLen(@I32 channelId: number, @I32 sampleCount: number) {
-		//ERROR_AUDIO_CHANNEL_NOT_INIT
 		if (!this.isValidChannel(channelId)) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
-		if ((sampleCount % 64) != 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
+		if (!this.isPcmCountValid(sampleCount)) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
         const channel = this.getChannelById(channelId);
+		if (!channel.allocated) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
         channel.sampleCount = sampleCount;
 		return 0;
 	}
 	
 	_sceAudioOutput(channelId: number, leftVolume: number, rightVolume: number, buffer: Stream): any {
-		if (!buffer) return -1;
 		if (!this.isValidChannel(channelId)) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
-		//console.log(leftVolume, rightVolume);
-        const channel = this.getChannelById(channelId)!
-        return channel.channel!.playAsync(
+		const channel = this.getChannelById(channelId);
+		if (!channel.channel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+		if (!buffer) return -1;
+		if (buffer.available < channel.totalSampleCount * 2) return SceKernelErrors.ERROR_INVALID_POINTER;
+		return channel.channel.playAsync(
 			channel.numberOfChannels,
 			buffer.readInt16Array(channel.totalSampleCount),
 			MathUtils.clamp01(leftVolume / 32768),
@@ -136,10 +188,9 @@ export class sceAudio {
 		return 0;
 	}
 
-	@nativeFunction(0xB7E1D8E7, 150)
+	@nativeFunction(0xE9D97901, 150, {disableInsideInterrupt: true})
     @U32 sceAudioGetChannelRestLen(@I32 channelId: number) {
-		console.warn("Not implemented sceAudioGetChannelRestLen");
-		return 0;
+		return this.sceAudioGetChannelRestLength(channelId);
 	}
 }
 

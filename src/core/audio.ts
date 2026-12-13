@@ -43,16 +43,40 @@ export class PspAudioChannel {
 	}
 }
 
+const srcFrequencies = new Set([0, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000]);
+
+export function isValidSrcFrequency(frequency: number) {
+    return srcFrequencies.has(frequency);
+}
+
+interface SrcChannel {
+    channel: PspAudioChannel;
+    sampleCount: number;
+    frequency: number;
+}
+
 export class PspAudio implements Component {
     //private context: AudioContext = null;
     private lastId: number = 0;
     playingChannels = new SortedSet<PspAudioChannel>();
+    srcChannel: SrcChannel | null = null;
 
     constructor() {
     }
 
     createChannel() {
         return new PspAudioChannel(this.lastId++, this);
+    }
+
+    reserveSrcChannel(sampleCount: number, frequency: number) {
+        const channel = this.createChannel();
+        this.srcChannel = {channel, sampleCount, frequency: frequency || 44100};
+        channel.start();
+    }
+
+    releaseSrcChannel() {
+        this.srcChannel?.channel.stop();
+        this.srcChannel = null;
     }
 
     onPlayDataAsync = new SignalPromise<number, number, Int16Array, number, number>();
@@ -64,6 +88,7 @@ export class PspAudio implements Component {
     }
 
     unregister() {
+        this.releaseSrcChannel();
         this.playingChannels.forEach((channel:PspAudioChannel) => {
             channel.stop();
         });
