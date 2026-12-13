@@ -240,7 +240,11 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0xCFCD367C": "sceG729EncodeInit",
         "0xDB7259D5": "sceG729EncodeCore"
     },
-    "sceGe_driver": {},
+    "sceGe_driver": {
+        "0x1F6752AD": "sceGeEdramGetSize",
+        "0x547EC5F0": "sceGeEdramGetHwSize",
+        "0xD8633888": "sceGeEdramSetSize"
+    },
     "sceGe_user": {
         "0x03444EB4": "sceGeListSync",
         "0x05DB22CE": "sceGeUnsetCallback",

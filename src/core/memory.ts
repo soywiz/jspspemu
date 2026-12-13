@@ -103,6 +103,7 @@ export abstract class Memory {
 	availableAfterAddress(address: number): number { throw `Must override`; }
 
 	static DEFAULT_FRAME_ADDRESS: number = 0x04000000;
+	static readonly EDRAM_SIZE = 2 * 1024 * 1024;
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
 
@@ -119,7 +120,7 @@ export abstract class Memory {
 		if ((address & 0x3E000000) == 0x08000000) return true;
 		if ((address & 0x3F800000) == 0x04000000) return true;
 		if ((address & 0xBFFF0000) == 0x00010000) return true;
-		if (this.isAddressInRange(address, FastMemory.DEFAULT_FRAME_ADDRESS, FastMemory.DEFAULT_FRAME_ADDRESS + 0x200000)) return true;
+		if (this.isAddressInRange(address, FastMemory.DEFAULT_FRAME_ADDRESS, FastMemory.DEFAULT_FRAME_ADDRESS + FastMemory.EDRAM_SIZE)) return true;
 		if (this.isAddressInRange(address, 0x08000000, 0x08000000 + 0x04000000)) return true;
 		return false;
 	}
@@ -508,7 +509,7 @@ class LowMemory extends Memory {
 		//this.scratchpad = new LowMemorySegment('scatchpad', 0x00010000, new ArrayBuffer(16 * 1024));
 		this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(16 * 1024 + 0x00010000));
 		//this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(0x00010000 + 16 * 1024));
-		this.videomem = new LowMemorySegment('videomem', 0x04000000, new ArrayBuffer(2 * 1024 * 1024));
+		this.videomem = new LowMemorySegment('videomem', Memory.DEFAULT_FRAME_ADDRESS, new ArrayBuffer(Memory.EDRAM_SIZE));
 		this.mainmem = new LowMemorySegment('mainmem', 0x08000000, new ArrayBuffer(32 * 1024 * 1024));
 		//this.mainmem = new LowMemorySegment('mainmem', 0x08000000, new ArrayBuffer(64 * 1024 * 1024));
 	}

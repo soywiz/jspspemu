@@ -2,6 +2,7 @@
 import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {Struct, StructUInt32} from "../../global/struct";
 import {EmulatorContext} from "../../emu/context";
+import {Memory} from "../../core/memory";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {PspGpuCallback} from "../../core/gpu/gpu_core";
@@ -135,14 +136,29 @@ export class sceGe_user {
 
 	@nativeFunction(0xE47E40E4, 150)
 	@U32 sceGeEdramGetAddr() {
-		//console.warn('Not implemented sceGe_user.sceGeEdramGetAddr', 0x04000000);
-		return 0x04000000;
+		return Memory.DEFAULT_FRAME_ADDRESS;
 	}
 
 	@nativeFunction(0x1F6752AD, 150)
 	@U32 sceGeEdramGetSize() {
-		//console.warn('Not implemented sceGe_user.sceGeEdramGetSize', 0x00200000);
-		return 0x00200000; // 2MB
+		return Memory.EDRAM_SIZE;
+	}
+}
+
+export class sceGe_driver {
+	@nativeFunction(0x1F6752AD, 150)
+	@U32 sceGeEdramGetSize() {
+		return Memory.EDRAM_SIZE;
+	}
+
+	@nativeFunction(0x547EC5F0, 150)
+	@U32 sceGeEdramGetHwSize() {
+		return Memory.EDRAM_SIZE;
+	}
+
+	@nativeFunction(0xD8633888, 150)
+	@I32 sceGeEdramSetSize(@U32 size: number) {
+		return size === Memory.EDRAM_SIZE ? 0 : SceKernelErrors.ERROR_INVALID_SIZE;
 	}
 }
 
