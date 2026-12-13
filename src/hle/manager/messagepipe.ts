@@ -154,7 +154,17 @@ class MessagePipe {
             return thread.rescheduleAfterWake(preempt, Errors.ERROR_KERNEL_WAIT_TIMEOUT);
         }
         const queue = sending ? this.senders : this.receivers;
-        return queue.wait(thread, transfer, timeout, callbacks);
+        return queue.wait(thread, transfer, timeout, callbacks, {
+            resume: () => {
+                if (this.capacity) {
+                    this.drainBufferedWaiters(sending, thread);
+                    return undefined;
+                }
+                this.exchangeWithWaiters(transfer, sending, thread);
+                transfer.writeCount();
+                return transfer.complete ? 0 : undefined;
+            },
+        });
     }
 
     cancel(senders: Stream | null, receivers: Stream | null) {

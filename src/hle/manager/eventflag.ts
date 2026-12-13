@@ -117,8 +117,9 @@ export class EventFlagManager {
         if (flag.waitOccupied) return Errors.ERROR_KERNEL_EVENT_FLAG_NO_MULTI_PERM;
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
-        return flag.waiters.wait(thread, {bits, mode, output}, timeout, callbacks, result => {
-            if (result !== 0) writeOutput(output, flag.currentPattern);
+        return flag.waiters.wait(thread, {bits, mode, output}, timeout, callbacks, {
+            finish: result => { if (result !== 0) writeOutput(output, flag.currentPattern); },
+            resume: () => flag.match(bits, mode, output) ? 0 : undefined,
         });
     }
 

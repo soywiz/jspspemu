@@ -34,9 +34,16 @@ class Semaphore {
     }
 
     wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
-        return this.waiters.wait(thread, count, timeout, callbacks, undefined, () => {
-            this.waiters.cleanup();
-            if (!(this.attributes & PRIORITY_ORDER)) this.wakeAvailable(-Infinity, true);
+        return this.waiters.wait(thread, count, timeout, callbacks, {
+            timeout: () => {
+                this.waiters.cleanup();
+                if (!(this.attributes & PRIORITY_ORDER)) this.wakeAvailable(-Infinity, true);
+            },
+            resume: () => {
+                if (count > this.currentCount) return undefined;
+                this.currentCount -= count;
+                return 0;
+            },
         });
     }
 

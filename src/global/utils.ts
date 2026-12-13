@@ -703,7 +703,8 @@ export enum Compensate { NO = 0, YES = 1 }
 
 export class WaitingThreadInfo<T> {
 	public constructor(public name: string, public object: any, public promise: PromiseFast<T> | Promise<T>, public callbacks: AcceptCallbacks,
-                       public compensate: Compensate = Compensate.YES, public cancel?: () => void) {
+                       public compensate: Compensate = Compensate.YES, public cancel?: () => void,
+                       public pause?: () => void, public resume?: () => void) {
 	}
 }
 

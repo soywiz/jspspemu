@@ -9,36 +9,49 @@ interface Waiter<T> {
     finish: (result: number, resume?: boolean) => void;
 }
 
+interface WaitHooks {
+    finish?: (result: number) => void;
+    timeout?: () => void;
+    resume?: () => number | undefined;
+}
+
 export class KernelWaitQueue<T> {
     readonly entries: Waiter<T>[] = [];
+    private readonly paused = new Set<Waiter<T>>();
 
     constructor(private owner: object, private name: string, private onCountChanged?: (count: number) => void) { }
 
-    wait(thread: Thread, value: T, timeout: Stream | null, callbacks: AcceptCallbacks,
-         onFinish?: (result: number) => void, onTimeout?: () => void) {
+    wait(thread: Thread, value: T, timeout: Stream | null, callbacks: AcceptCallbacks, hooks?: WaitHooks) {
         const micros = timeout?.slice().readUInt32();
         const clock = thread.manager.clock;
         // On PSP the kernel's alarm has a minimum interval and delivery latency.
         const delay = micros === undefined ? undefined : Math.max(micros, 205) + 12;
         const deadline = delay === undefined ? undefined : clock.microseconds + delay;
         let cancelWait!: () => void;
+        let pauseWait!: () => void;
+        let resumeWait!: () => void;
         const promise = new PromiseFast<number>(resolve => {
             let cancelTimer: (() => void) | undefined;
             const waiter: Waiter<T> = {
                 thread, value,
                 finish: (result, resume = true) => {
                     const index = this.entries.indexOf(waiter);
-                    if (index < 0) return;
-                    this.entries.splice(index, 1);
+                    const wasPaused = this.paused.delete(waiter);
+                    if (index < 0 && !wasPaused) return;
+                    if (index >= 0) {
+                        this.entries.splice(index, 1);
+                        this.onCountChanged?.(this.entries.length);
+                    }
                     cancelTimer?.();
-                    this.onCountChanged?.(this.entries.length);
                     if (!resume || !thread.isWaitingOn(this.owner)) return;
                     if (timeout && deadline !== undefined) {
-                        const remaining = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ? 0 :
+                        const expired = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ||
+                            (wasPaused && result === Errors.ERROR_KERNEL_WAIT_DELETE);
+                        const remaining = expired ? 0 :
                             Math.max(0, Math.floor(deadline - clock.microseconds));
                         timeout.slice().writeUInt32(remaining);
                     }
-                    onFinish?.(result);
+                    hooks?.finish?.(result);
                     // This is a PSP kernel wake, so the thread is ready before the syscall returns.
                     thread.completeWait(promise, result);
                     resolve(result);
@@ -47,14 +60,36 @@ export class KernelWaitQueue<T> {
             this.entries.push(waiter);
             this.onCountChanged?.(this.entries.length);
             cancelWait = () => waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
+            const timeOut = () => {
+                waiter.finish(Errors.ERROR_KERNEL_WAIT_TIMEOUT);
+                hooks?.timeout?.();
+            };
             if (delay !== undefined) {
-                cancelTimer = clock.schedule(delay + 18, () => {
-                    waiter.finish(Errors.ERROR_KERNEL_WAIT_TIMEOUT);
-                    onTimeout?.();
-                });
+                cancelTimer = clock.schedule(delay + 18, timeOut);
             }
+            pauseWait = () => {
+                const index = this.entries.indexOf(waiter);
+                if (index < 0) return;
+                this.entries.splice(index, 1);
+                this.paused.add(waiter);
+                this.onCountChanged?.(this.entries.length);
+                cancelTimer?.();
+            };
+            resumeWait = () => {
+                if (!this.paused.delete(waiter)) return;
+                this.entries.push(waiter);
+                this.onCountChanged?.(this.entries.length);
+                // A resource released during the callback is available before the timeout is checked.
+                const result = hooks?.resume?.();
+                if (result !== undefined) waiter.finish(result);
+                else if (deadline !== undefined && this.entries.includes(waiter)) {
+                    const remaining = deadline + 18 - clock.microseconds;
+                    if (remaining <= 0) timeOut();
+                    else cancelTimer = clock.schedule(remaining, timeOut);
+                }
+            };
         });
-        return new WaitingThreadInfo(this.name, this.owner, promise, callbacks, Compensate.NO, cancelWait);
+        return new WaitingThreadInfo(this.name, this.owner, promise, callbacks, Compensate.NO, cancelWait, pauseWait, resumeWait);
     }
 
     cleanup() {
@@ -65,8 +100,10 @@ export class KernelWaitQueue<T> {
 
     finishAll(result: number, currentPriority: number, resume = true) {
         this.cleanup();
-        const preempt = this.entries.some(waiter => waiter.thread.priority < currentPriority);
-        for (const waiter of this.entries.slice()) waiter.finish(result, resume);
+        const waiting = this.entries.slice();
+        if (result !== Errors.ERROR_KERNEL_WAIT_CANCELLED) waiting.push(...this.paused);
+        const preempt = waiting.some(waiter => waiter.thread.priority < currentPriority);
+        for (const waiter of waiting) waiter.finish(result, resume);
         return preempt;
     }
 }

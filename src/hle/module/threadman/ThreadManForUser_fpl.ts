@@ -128,7 +128,9 @@ export class ThreadManForUser {
         if (pool.allocate(output)) return 0;
         if (callbacks === undefined) return Errors.ERROR_KERNEL_NO_MEMORY;
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-        return pool.waiters.wait(thread, output, timeout, callbacks);
+        return pool.waiters.wait(thread, output, timeout, callbacks, {
+            resume: () => pool.allocate(output) ? 0 : undefined,
+        });
     }
 
     @nativeFunction(0xD979E9BF, 150)

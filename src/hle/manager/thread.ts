@@ -287,6 +287,7 @@ export class Thread {
             name: this.waitingName, object: this.waitingObject, promise: this.waitingPromise,
             acceptsCallbacks: this.acceptingCallbacks, onReturn,
         });
+        this.info?.pause?.();
         this.state = this.state.clone();
         this.state.thread = this;
         this.state.setPC(address);
@@ -307,6 +308,7 @@ export class Thread {
         this.waitingObject = frame.object;
         this.waitingPromise = frame.promise;
         this.acceptingCallbacks = frame.acceptsCallbacks;
+        this.info?.resume?.();
         frame.onReturn(result);
     }
 

@@ -90,7 +90,12 @@ export class LwMutexManager {
         if (!mutex) return Errors.ERROR_KERNEL_LWMUTEX_NOT_FOUND;
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         if (timeout && timeout.available < 4) return Errors.ERROR_ACCESS_ERROR;
-        return mutex.waiters.wait(thread, count, timeout, callbacks);
+        return mutex.waiters.wait(thread, count, timeout, callbacks, {
+            resume: () => {
+                const result = this.acquire(thread, area, count);
+                return result === Errors.ERROR_KERNEL_LWMUTEX_LOCKED ? undefined : result;
+            },
+        });
     }
 
     unlock(thread: Thread, address: number, count: number) {

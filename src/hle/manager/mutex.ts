@@ -78,7 +78,12 @@ export class MutexManager {
         const result = mutex.acquire(thread, count);
         if (result !== Errors.ERROR_KERNEL_MUTEX_LOCKED) return result;
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-        return mutex.waiters.wait(thread, count, timeout, callbacks);
+        return mutex.waiters.wait(thread, count, timeout, callbacks, {
+            resume: () => {
+                const result = mutex.acquire(thread, count);
+                return result === Errors.ERROR_KERNEL_MUTEX_LOCKED ? undefined : result;
+            },
+        });
     }
 
     tryLock(thread: Thread, id: number, count: number) {

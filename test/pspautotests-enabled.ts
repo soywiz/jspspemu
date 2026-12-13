@@ -82,6 +82,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/callbacks/otherthread',
     'threads/callbacks/refer',
     'threads/callbacks/releasewait',
+    'threads/callbacks/waittypes',
     'threads/events/cancel/cancel',
     'threads/events/clear/clear',
     'threads/events/create/create',

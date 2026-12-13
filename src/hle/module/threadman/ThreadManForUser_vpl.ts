@@ -207,8 +207,10 @@ export class ThreadManForUser {
         if (callbacks === undefined) return Errors.ERROR_KERNEL_NO_MEMORY;
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
-        return pool.waiters.wait(thread, {size, output}, timeout, callbacks, undefined,
-            () => { if (pool.strictFifo) pool.handoff(Infinity); });
+        return pool.waiters.wait(thread, {size, output}, timeout, callbacks, {
+            timeout: () => { if (pool.strictFifo) pool.handoff(Infinity); },
+            resume: () => pool.allocate(size, output) ? 0 : undefined,
+        });
     }
 
     @nativeFunction(0xBED27435, 150)

@@ -176,7 +176,9 @@ export class MailboxManager {
         if (!mailbox) return Errors.ERROR_KERNEL_NOT_FOUND_MESSAGE_BOX;
         if ((output && output.available < 4) || (timeout && timeout.available < 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (mailbox.hasMessages) return mailbox.receive(output);
-        return mailbox.waiters.wait(thread, output, timeout, callbacks);
+        return mailbox.waiters.wait(thread, output, timeout, callbacks, {
+            resume: () => mailbox.hasMessages ? mailbox.receive(output) : undefined,
+        });
     }
 
     cancel(id: number, output: Stream | null, currentPriority: number) {

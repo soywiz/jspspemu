@@ -24,8 +24,8 @@ export class VolatileMemory {
         if (mode !== 0) return Errors.ERROR_INVALID_MODE;
         if (this.locked) {
             if (!wait) return Errors.ERROR_POWER_VMEM_IN_USE;
-            return this.waiters.wait(thread, undefined, null, AcceptCallbacks.NO, result => {
-                if (result === 0) this.writeRange(address, size);
+            return this.waiters.wait(thread, undefined, null, AcceptCallbacks.NO, {
+                finish: result => { if (result === 0) this.writeRange(address, size); },
             });
         }
         this.locked = true;
