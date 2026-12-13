@@ -43,7 +43,7 @@ export class ShaderCache {
 		if (effects & VertexEffects.Fog) defines.push('FOG 1');
 		if (effects & VertexEffects.EnvironmentMap) defines.push('ENVIRONMENT_MAP 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
-		if (vertex.hasPosition) defines.push(`VERTEX_POSITION ${vertex.position}`);
+        defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);
 		if (effects & VertexEffects.Texturing) {
 			defines.push(`VERTEX_TEXTURE ${vertex.texture}`);

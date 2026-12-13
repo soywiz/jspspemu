@@ -7,6 +7,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 export class EmulatorVfs extends Vfs {
 	output = '';
 	screenshot:Uint8Array|null = null;
+    screenshotRequested = false;
 
 	constructor(public context:EmulatorContext) {
 		super();
@@ -27,8 +28,8 @@ export class EmulatorVfs extends Vfs {
 			case EmulatorDevclEnum.IsEmulator:
 				return 0; // Running on emulator
 			case EmulatorDevclEnum.EmitScreenshot:
-                if (!input) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
-				this.screenshot = input.toUInt8Array();
+                this.screenshotRequested = true;
+                if (input) this.screenshot = input.toUInt8Array();
 				console.warn('emit screenshot!');
 				return 0;
 			default:

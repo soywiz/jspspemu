@@ -236,21 +236,19 @@ export class WebGlPspDrawDriver {
 		gl.colorMask(ccolorMask, ccolorMask, ccolorMask, calphaMask);
 	}
 
-	private updateCommonState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType) {
+    private updateViewport(vertexInfo: VertexInfo) {
+        if (vertexInfo.transform2D) {
+            this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+            return;
+        }
         const viewport = this.state.viewport;
-        //const region = this.state.region;
-
         const x = 2048 - viewport.x;
         const y = 2048 - viewport.y;
         const width = Math.abs(viewport.width * 2);
-        const height = Math.abs(-viewport.height * 2);
-
-        //debugger;
-
+        const height = Math.abs(viewport.height * 2);
         const ratio = this.getScaleRatio();
         this.gl.viewport(x * ratio, y * ratio, width * ratio, height * ratio);
-		//this.gl.viewport(0, 0, 1440, 816);
-	}
+    }
 
 	private updateState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType) {
 		program.getUniform('u_enableColors').set1i(this.enableColors ? 1 : 0);
@@ -263,7 +261,7 @@ export class WebGlPspDrawDriver {
 		} else {
 			this.updateNormalState(program, vertexInfo, primitiveType);
 		}
-		this.updateCommonState(program, vertexInfo, primitiveType);
+		this.updateViewport(vertexInfo);
 	}
 
 	getScaleRatio() {

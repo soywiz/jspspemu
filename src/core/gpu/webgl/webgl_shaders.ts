@@ -368,6 +368,7 @@ void DecodeColor4444(inout highp vec4 C)
 #endif
 
 void main() {
+  gl_PointSize = 1.0;
   #ifdef VERTEX_COLOR
     v_Color = vColor;
     #ifdef OPTIMIZED

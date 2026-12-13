@@ -1,5 +1,5 @@
 import {MemoryAsyncStream, Stream} from "../src/global/stream";
-import {downloadFileAsync} from "../src/global/async";
+import {downloadFileAsync, statFileAsync} from "../src/global/async";
 import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 import {difflib} from "../src/util/difflib";
 import {Emulator} from "../src/emu/emulator";
@@ -51,10 +51,12 @@ async function runPspAutotest(name: string) {
     }
 
     const basePath = `${upstreamRoot}/tests/${name}`;
-    const [executable, reference] = await Promise.all([
+    const [executable, reference, hasReferenceImage] = await Promise.all([
         downloadFileAsync(basePath + '.prx'),
         downloadFileAsync(basePath + '.expected'),
+        statFileAsync(basePath + '.expected.bmp').then(() => true, () => false),
     ]);
+    if (hasReferenceImage) throw new Error('Screenshot comparison is required');
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
     const emulator = new Emulator();
     if (process.argv.includes('--wasm')) emulator.cpuConfig.backend = 'wasm';
@@ -76,7 +78,9 @@ async function runPspAutotest(name: string) {
         const exitCode = await Promise.race([run(), timeout]);
         if (exitCode !== 0) throw new Error(`PSP autotest exited with code ${exitCode}`);
         compareOutput(emulator.emulatorVfs.output, expected);
-        if (emulator.emulatorVfs.screenshot !== null) throw new Error('Screenshot comparison is required');
+        if (emulator.emulatorVfs.screenshotRequested) {
+            throw new Error('Screenshot comparison is required');
+        }
     } finally {
         if (timer !== undefined) clearTimeout(timer);
         emulator.stop();
