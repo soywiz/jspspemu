@@ -11,6 +11,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/atrac/resetting',
     'audio/atrac/second/getinfo',
     'audio/atrac/second/needed',
+    'audio/atrac/second/resetting',
     'audio/atrac/second/setbuffer',
     'audio/atrac/setdata',
     'audio/blocking/channels',
