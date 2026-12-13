@@ -104,9 +104,8 @@ export class sceGe_user {
 	}
 
 	@nativeFunction(0x03444EB4, 150)
-    @U32 sceGeListSync(@I32 displayListId: number, @I32 syncType: SyncType) {
-        //console.warn('Not implemented sceGe_user.sceGeListSync');
-        return this.context.gpu.listSync(displayListId, syncType);
+    @U32 sceGeListSync(@I32 displayListId: number, @I32 syncType: SyncType, @THREAD thread: Thread) {
+        return this.context.gpu.listSync(displayListId, syncType, this.waitError(thread));
     }
 
     @nativeFunction(0xE0D68148, 150)
@@ -116,10 +115,20 @@ export class sceGe_user {
     }
 
 	@nativeFunction(0xB287BD61, 150)
-	@U32 sceGeDrawSync(@I32 syncType: SyncType): any {
+	@U32 sceGeDrawSync(@I32 syncType: SyncType, @THREAD thread: Thread) {
+        if (syncType === SyncType.WaitForCompletion) {
+            const error = this.waitError(thread);
+            if (error) return error;
+        }
         const result = this.context.gpu.drawSync(syncType);
 		return typeof result === 'number' ? result :
 			new WaitingThreadInfo('sceGeDrawSync', this.context.gpu, result, AcceptCallbacks.NO, Compensate.YES);
+	}
+
+	private waitError(thread: Thread) {
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		return 0;
 	}
 
 	@nativeFunction(0x4C06E472, 150)

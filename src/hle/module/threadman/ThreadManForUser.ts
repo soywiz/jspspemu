@@ -51,8 +51,8 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0x3AD58B8C, 150)
-	@I32 sceKernelSuspendDispatchThread() {
-		if (!this.context.interruptManager.enabled) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
+	@I32 sceKernelSuspendDispatchThread(@CPUSTATE state: CpuState) {
+		if (!this.context.interruptManager.enabled || state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
 		const manager = this.context.threadManager;
 		const previous = manager.dispatchEnabled;
 		manager.dispatchEnabled = false;
@@ -61,10 +61,8 @@ export class ThreadManForUser {
 
 	@nativeFunction(0x27E22EC2, 150)
 	@I32 sceKernelResumeDispatchThread(@U32 previous: number, @CPUSTATE state: CpuState) {
-		if (!this.context.interruptManager.enabled) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
+		if (!this.context.interruptManager.enabled || state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
 		this.context.threadManager.dispatchEnabled = previous !== 0;
-		// Scheduling resumes after the active interrupt handler returns.
-		if (state.insideInterrupt) return 0;
 		state.V0 = 0;
 		state.throwEndCycles();
 	}

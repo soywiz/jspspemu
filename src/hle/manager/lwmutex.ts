@@ -82,13 +82,14 @@ export class LwMutexManager {
     }
 
     lock(thread: Thread, address: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
+        if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const area = this.workArea(address);
         if (!area || area === Stream.INVALID) return Errors.ERROR_ACCESS_ERROR;
         const result = this.acquire(thread, area, count);
         if (result !== Errors.ERROR_KERNEL_LWMUTEX_LOCKED) return result;
         const mutex = this.mutexes.get(area.sliceWithLength(16, 4).readInt32());
         if (!mutex) return Errors.ERROR_KERNEL_LWMUTEX_NOT_FOUND;
-        if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         if (timeout && timeout.available < 4) return Errors.ERROR_ACCESS_ERROR;
         return mutex.waiters.wait(thread, count, timeout, callbacks, {
             resume: () => {

@@ -788,12 +788,13 @@ export class PspGpu implements Component {
         return list.id;
     }
 
-    listSync(displayListId: number, syncType: SyncType) {
+    listSync(displayListId: number, syncType: SyncType, waitError = 0) {
         //console.log('listSync');
 		//overlay.update();
         const list = this.listRunner.getById(displayListId);
         if (!list) return SceKernelErrors.ERROR_INVALID_ID;
         if (syncType !== SyncType.Peek && syncType !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
+        if (syncType === SyncType.WaitForCompletion && waitError) return waitError;
         this.listRunner.runPending();
         return syncType === SyncType.Peek ? list.status : list.waitAsync();
 		//return 0;

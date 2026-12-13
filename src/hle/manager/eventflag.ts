@@ -109,9 +109,9 @@ export class EventFlagManager {
 
     wait(thread: Thread, id: number, bits: number, mode: number, output: Stream | null, timeout: Stream | null,
          callbacks: AcceptCallbacks, pendingCallbacks = false) {
+        if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (mode & ~WAIT_MODE_MASK) return Errors.ERROR_KERNEL_ILLEGAL_MODE;
         if (!bits) return Errors.ERROR_KERNEL_EVENT_FLAG_ILLEGAL_WAIT_PATTERN;
-        if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 
         const flag = this.flags.get(id);
