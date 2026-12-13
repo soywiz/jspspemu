@@ -71,7 +71,7 @@ export class UtilsForUser {
 
 	@nativeFunction(0x91E4F6A7, 150)
 	@U32 sceKernelLibcClock() {
-		return this.context.rtc.getClockMicroseconds();
+		return Math.floor(this.context.threadManager.clock.microseconds);
 	}
 
     @nativeFunction(0x27CC57F0, 150)

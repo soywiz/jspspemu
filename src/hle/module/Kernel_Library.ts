@@ -4,6 +4,7 @@ import {EmulatorContext} from "../../emu/context";
 import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {CpuState} from "../../core/cpu/cpu_core";
+import {Memory} from "../../core/memory";
 
 export class Kernel_Library {
 	constructor(private context: EmulatorContext) { }
@@ -75,7 +76,18 @@ export class Kernel_Library {
 
 	@nativeFunction(0x1839852A, 150)
 	@U32 sceKernelMemcpy(@U32 dst: number, @U32 src: number, @I32 size: number) {
-		this.context.memory.copy(src, dst, size);
+		const memory = this.context.memory;
+		const delta = (dst & Memory.MASK) - (src & Memory.MASK);
+		if (delta > 0 && delta < size) {
+			// With overlapping buffers, PSP's forward copy can read previously copied bytes.
+			const source = memory.getPointerU8Array(src & Memory.MASK, size);
+			const target = memory.getPointerU8Array(dst & Memory.MASK, size);
+			const whole = size - size % 8;
+			for (let offset = 0; offset < whole; offset += 8) target.set(source.subarray(offset, offset + 8), offset);
+			for (let offset = whole; offset < size; offset++) target[offset] = source[offset];
+		} else {
+			memory.copy(src, dst, size);
+		}
 		return dst;
 	}
 }

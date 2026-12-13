@@ -55,6 +55,7 @@ export const enabledPspAutotests: readonly string[] = [
     'intr/vblank/vblank',
     'loader/bss/bss',
     'malloc/malloc',
+    'misc/libc',
     'misc/sdkver',
     'misc/testgp',
     'misc/timeconv',

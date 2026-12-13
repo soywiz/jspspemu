@@ -275,6 +275,7 @@ export abstract class Memory {
 	}
 
 	memset(address: number, value: number, length: number) {
+		if (length === 0) return;
 		let buffer = this.getPointerU8Array(address, length);
         let value8 = value & 0xFF;
 		if (typeof buffer.fill != 'undefined') {
