@@ -399,6 +399,7 @@ export const enabledPspAutotests: readonly string[] = [
     'video/mpeg/ringbuffer/destruct',
     'video/mpeg/ringbuffer/memsize',
     'video/mpeg/ringbuffer/packnum',
+    'video/psmfplayer/create',
 ];
 
 export const browserPspAutotests: readonly string[] = [

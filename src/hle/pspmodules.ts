@@ -33,6 +33,7 @@ import * as sceNpAuth from './module/sceNpAuth';
 import * as sceNpService from './module/sceNpService';
 import * as sceOpenPSID from './module/sceOpenPSID';
 import * as scePower from './module/scePower';
+import * as scePsmfPlayer from './module/scePsmfPlayer';
 import * as scePspNpDrm_user from './module/scePspNpDrm_user';
 import * as sceReg from './module/sceReg';
 import * as sceRtc from './module/sceRtc';
@@ -107,6 +108,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceNpService);
 	manager.registerModule(sceOpenPSID);
 	manager.registerModule(scePower);
+	manager.registerModule(scePsmfPlayer);
 	manager.registerModule(scePspNpDrm_user);
 	manager.registerModule(sceReg);
 	manager.registerModule(sceRtc);
