@@ -153,11 +153,12 @@ export class ThreadManForUser {
 			memory.memset(currentStack.low, 0xFF, currentStack.size);
 		}
 
-        const copiedDataAddress = ((newThread.stackPartition.high) - ((userDataLength + 0xF) & ~0xF));
+        const argumentLength = userDataPointer && userDataLength > 0 ? userDataLength : 0;
+        const copiedDataAddress = currentStack.high - ((argumentLength + 0xF) & ~0xF);
 
-        if (userDataPointer != null) {
-			memory.copy(userDataPointer, copiedDataAddress, userDataLength);
-			newState.setGPR(4, userDataLength);
+        if (argumentLength) {
+			memory.copy(userDataPointer, copiedDataAddress, argumentLength);
+			newState.setGPR(4, argumentLength);
 			newState.setGPR(5, copiedDataAddress);
 		} else {
 			newState.setGPR(4, 0);
@@ -178,8 +179,10 @@ export class ThreadManForUser {
 		console.info(sprintf('sceKernelStartThread: %d:"%s":priority=%d, currentPriority=%d, SP=%08X, GP=%08X, FP=%08X', threadId, newThread.name, newThread.priority, currentThread.priority, newState.SP, newState.GP, newState.FP));
 
 		newThread.start();
-		if (newThread.priority < currentThread.priority && currentThread.manager.dispatchEnabled && this.context.interruptManager.enabled) {
-			return PromiseFast.resolve(0);
+		if (newThread.priority < currentThread.priority && currentThread.manager.dispatchEnabled &&
+            this.context.interruptManager.enabled && !currentThread.state.insideInterrupt) {
+			currentThread.state.V0 = 0;
+			currentThread.state.throwEndCycles();
 		}
 		return 0;
 	}

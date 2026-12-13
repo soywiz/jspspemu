@@ -27,6 +27,7 @@ import {EmulatorUI} from "../../ui/emulator_ui";
 import {CpuExecutor} from "../../core/cpu/cpu_executor";
 import {Component} from "../../core/component";
 import {LwMutexManager} from "./lwmutex";
+import {SemaphoreManager} from "./semaphore";
 
 const console = logger.named('hle.thread');
 
@@ -254,6 +255,7 @@ export class Thread {
 
 export class ThreadManager implements Component {
     readonly lwMutexes: LwMutexManager;
+    readonly semaphores = new SemaphoreManager();
     threads: DSet<Thread> = new DSet<Thread>();
 	dispatchEnabled = true;
 	enqueued: boolean = false;
@@ -440,6 +442,7 @@ export class ThreadManager implements Component {
     unregister() {
 		this.running = false
 		this.lwMutexes.stop();
+		this.semaphores.stop();
 		this.callbackManager.onAdded.remove(this.callbackAdded)
 	}
 

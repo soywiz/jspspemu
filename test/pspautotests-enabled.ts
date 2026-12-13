@@ -45,4 +45,12 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/lwmutex/delete',
     'threads/lwmutex/priority',
     'threads/lwmutex/refer',
+    'threads/semaphores/cancel',
+    'threads/semaphores/create',
+    'threads/semaphores/delete',
+    'threads/semaphores/poll',
+    'threads/semaphores/priority',
+    'threads/semaphores/refer',
+    'threads/semaphores/semaphores',
+    'threads/semaphores/signal',
 ];
