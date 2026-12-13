@@ -134,7 +134,7 @@ export class AES {
 		}
 	}
 
-	encryptBlock(M: Uint8Array, offset: number) {
+	encryptBlock(M: Uint32Array, offset: number) {
 		this._doCryptBlock(M, offset, this._keySchedule, SUB_MIX_0, SUB_MIX_1, SUB_MIX_2, SUB_MIX_3, SBOX);
 	}
 
@@ -202,10 +202,10 @@ function swap32(v:number) {
 	return ((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >> 8) & 0xFF00) | ((v >> 24) & 0xFF);
 }
 
-function uint8array_to_words(key: Uint8Array):Uint32Array {
-    const temp = new Uint32Array(key.buffer, key.byteOffset, key.length / 4);
-    const words = new Uint32Array(key.length / 4);
-    for (let n = 0; n < words.length; n++) words[n] = swap32(temp[n]);
+function uint8array_to_words(bytes: Uint8Array): Uint32Array {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const words = new Uint32Array(bytes.length / 4);
+    for (let n = 0; n < words.length; n++) words[n] = view.getUint32(n * 4);
 	return words;
 }
 
@@ -214,6 +214,18 @@ function words_to_uint8array(words: Uint32Array) {
     const out2 = new Uint32Array(out.buffer);
     for (let n = 0; n < words.length; n++) out2[n] = swap32(words[n]);
 	return out;
+}
+
+export function encrypt_aes128_cbc(data: Uint8Array, key: Uint8Array) {
+    const aes = new AES(key);
+    const words = uint8array_to_words(data);
+    for (let offset = 0; offset < words.length; offset += 4) {
+        if (offset > 0) {
+            for (let word = 0; word < 4; word++) words[offset + word] ^= words[offset + word - 4];
+        }
+        aes.encryptBlock(words, offset);
+    }
+    return words_to_uint8array(words);
 }
 
 export function decrypt_aes128_cbc(data: Uint8Array, key: Uint8Array) {

@@ -12,6 +12,7 @@ import './format/csoTest';
 import './format/isoTest';
 import './format/pbpTest';
 import './format/psfTest';
+import './format/savedataCryptoTest';
 import './format/zipTest';
 import './format/vagTest';
 import './hle/memorymanagerTest';

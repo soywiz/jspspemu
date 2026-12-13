@@ -13,6 +13,7 @@ import {
 } from "../../global/struct";
 import {Stream} from "../../global/stream";
 import {aes_decrypt} from "./crypto";
+import {encrypt_aes128_cbc} from "./jsaes2";
 
 const kirk1_key = new Uint8Array([0x98, 0xC9, 0x40, 0x97, 0x5C, 0x1D, 0x10, 0xE8, 0x7F, 0xE6, 0x0E, 0xA3, 0xFD, 0x03, 0xA8, 0xBA]);
 const kirk16_key = new Uint8Array([0x47, 0x5E, 0x09, 0xF4, 0xA2, 0x37, 0xDA, 0x9B, 0xEF, 0xFF, 0x3B, 0xC0, 0x77, 0x14, 0x3D, 0x8A]);
@@ -576,6 +577,34 @@ function kirk_4_7_get_key(key_type: number) {
     const key = kirk7_keys[key_type];
 	if (!key) throw (new Error("Unsupported key '" + key_type + "'"));
 	return key; 
+}
+
+export function encryptKirkCbc(data: Uint8Array, seed: number) {
+    return encrypt_aes128_cbc(data, kirk_4_7_get_key(seed));
+}
+
+export function decryptKirkCbc(data: Uint8Array, seed: number) {
+    return aes_decrypt(data, kirk_4_7_get_key(seed));
+}
+
+export function savedataFuseKey() {
+    // Use fixed virtual fuse IDs so saves retain the same metadata across emulator sessions.
+    const fuse = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0xba, 0xbe, 0xf0, 0x0d]);
+    const repeated = new Uint8Array(16);
+    repeated.set(fuse);
+    repeated.set(fuse, 8);
+    let meshKey = repeated;
+    let block = repeated;
+    for (let round = 0; round < 3; round++) {
+        meshKey = encrypt_aes128_cbc(meshKey, kirk16_key);
+        block = aes_decrypt(block, kirk16_key);
+    }
+    let seedBlock = block;
+    for (let round = 1; round <= 9; round++) {
+        block = encrypt_aes128_cbc(block, meshKey);
+        if (round === 6) seedBlock = block;
+    }
+    return encrypt_aes128_cbc(seedBlock, block);
 }
 
 export const enum KirkMode {

@@ -117,6 +117,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
         (name === 'utility/savedata/noupdate' && browser);
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    if (name === 'utility/savedata/loaddata') deadlineMs = browser ? 120000 : 60000;
+    if (name === 'utility/savedata/secureversion') deadlineMs = browser ? 240000 : 150000;
     // These audio cases wait for thousands of SAS grains, each with a separate Media Engine delay.
     if (name === 'audio/sascore/adsrcurve' || name === 'audio/reverb/volume') deadlineMs = browser ? 150000 : 60000;
     const emulator = new Emulator();

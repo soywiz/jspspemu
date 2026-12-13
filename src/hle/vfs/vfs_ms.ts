@@ -20,6 +20,7 @@ export class MemoryStickVfs extends ProxyVfs {
 
     async openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode) {
         if (!this.isInserted()) throw this.removedError();
+        if (/[?*]/.test(path)) throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
         return flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)
             ? this.parentVfsList[0].openPromiseAsync(path, flags, mode)
             : super.openPromiseAsync(path, flags, mode);

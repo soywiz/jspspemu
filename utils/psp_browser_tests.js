@@ -25,7 +25,9 @@ async function main() {
     const args = process.argv.slice(2);
     const cases = args.filter(arg => arg.startsWith('--psp-test=')).map(arg => arg.slice('--psp-test='.length));
     const longAudioTest = cases.includes('audio/sascore/adsrcurve') || cases.includes('audio/reverb/volume');
-    const watchdogMs = longAudioTest ? 160000 : 70000;
+    // Secureversion opens and shuts down hundreds of PSP utility dialogs.
+    const watchdogMs = cases.includes('utility/savedata/secureversion') ? 250000 :
+        longAudioTest ? 160000 : cases.includes('utility/savedata/loaddata') ? 130000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
     const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');

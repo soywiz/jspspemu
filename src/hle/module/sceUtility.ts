@@ -10,6 +10,7 @@ import {
     UInt8
 } from "../../global/struct";
 import {MathUtils} from "../../global/math";
+import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {EmulatorContext} from "../../emu/context";
 import {Psf} from "../../format/psf";
 import {OutOfMemoryError} from "../manager/memory";
@@ -195,6 +196,10 @@ export class sceUtility {
         dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
         dialog.pointer.sliceFrom(dataSizeOffset).writeUInt32(dialog.params.dataSize);
+        if (result === 0 && dialog.params.mode === PspUtilitySavedataMode.ListLoad) {
+            const nameOffset = SceUtilitySavedataParam.struct.offsetOfField('saveName');
+            dialog.pointer.sliceFrom(nameOffset).writeStringz(dialog.params.saveName.slice(0, 19));
+        }
         dialog.status = DialogStepEnum.SUCCESS;
         return 0;
     }
@@ -207,51 +212,43 @@ export class sceUtility {
         const files = this.context.fileManager;
         const memory = this.context.memory;
         const directory = savedataPath + params.gameName + (params.saveName === '<>' ? '' : params.saveName);
-        const fileName = params.fileName || 'DATA.BIN';
+        const fileName = params.fileName;
         const filePath = directory + '/' + fileName;
         switch (params.mode) {
             case PspUtilitySavedataMode.Autoload:
             case PspUtilitySavedataMode.Load:
-            case PspUtilitySavedataMode.ListLoad: {
-                try {
-                    const file = await files.openAsync(filePath, FileOpenFlags.Read, 0o777);
-                    try {
-                        const data = await file.entry.readAllAsync();
-                        const size = Math.min(data.byteLength, params.dataBufSize);
-                        if (size > 0) {
-                            if (!memory.isValidAddress(params.dataBufPointer) || memory.availableAfterAddress(params.dataBufPointer) < size) {
-                                return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
-                            }
-                            memory.writeBytes(params.dataBufPointer, data.byteLength === size ? data : data.slice(0, size));
-                        }
-                        params.dataSize = size;
-                        return 0;
-                    } finally {
-                        file.close();
-                    }
-                } catch (error) {
-                    return error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND
-                        ? SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA : SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
-                }
-            }
+            case PspUtilitySavedataMode.ReadSecure:
+                return this.loadSavedata(params, directory, fileName);
+            case PspUtilitySavedataMode.ListLoad:
+                return this.loadListedSavedata(params, directory);
             case PspUtilitySavedataMode.Autosave:
             case PspUtilitySavedataMode.Save:
             case PspUtilitySavedataMode.MakeData:
+            case PspUtilitySavedataMode.MakeDataSecure:
             case PspUtilitySavedataMode.ListSave: {
                 const size = params.dataSize;
-                if (fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize || (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
+                const secure = params.mode !== PspUtilitySavedataMode.MakeData;
+                const crypto = secure ? this.savedataCryptSettings(params) : undefined;
+                if ((secure && !crypto) || fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize ||
+                    (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
                     memory.availableAfterAddress(params.dataBufPointer) < size))) {
                     return SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS;
                 }
-                const sfo = this.createSavedataSfo(params);
                 try {
+                    let data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
+                    const encrypted = crypto && params.fileName ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
+                    const sfo = this.createSavedataSfo(params, encrypted?.hash);
+                    if (encrypted && crypto) {
+                        data = encrypted.data.buffer as ArrayBuffer;
+                        const psf = Psf.fromStream(Stream.fromArrayBuffer(sfo));
+                        signSavedataSfo(new Uint8Array(sfo), psf.entriesByName.SAVEDATA_PARAMS, crypto.mode);
+                    }
                     try {
                         await files.mkdirAsync(directory);
                     } catch (error) {
                         if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
                     }
-                    const data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
-                    await this.writeSaveFile(filePath, data);
+                    if (params.fileName) await this.writeSaveFile(filePath, data);
                     await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
                     return 0;
                 } catch {
@@ -267,6 +264,102 @@ export class sceUtility {
                 return this.accessSavedataFile(params, directory);
             default:
                 return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        }
+    }
+
+    private async loadListedSavedata(params: SceUtilitySavedataParam, directory: string) {
+        const {fileManager: files, memory} = this.context;
+        if (!params.saveNameListPointer) return this.loadSavedata(params, directory, params.fileName);
+        if (!memory.isValidAddress(params.saveNameListPointer)) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        const names = memory.getPointerStream(params.saveNameListPointer)!;
+        const candidates: string[] = [];
+        let terminated = false;
+        while (names.available >= 20) {
+            const name = names.readString(20).split('\0', 1)[0];
+            if (!name) {
+                terminated = true;
+                break;
+            }
+            if (/[\\/:]/.test(name) || name === '.' || name === '..') return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+            candidates.push(name);
+        }
+        if (!terminated) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        if (candidates.length === 0) return this.loadSavedata(params, directory, params.fileName);
+        try {
+            const saves = (await files.openDirectoryAsync(savedataPath)).childs.filter(entry => entry.isDirectory && entry.name);
+            const prefix = params.gameName.toUpperCase();
+            for (const candidate of candidates) {
+                const match = saves.find(entry => candidate === '<>' ? entry.name!.toUpperCase().startsWith(prefix) :
+                    entry.name!.toUpperCase() === prefix + candidate.toUpperCase());
+                if (!match) continue;
+                const result = await this.loadSavedata(params, savedataPath + match.name, params.fileName);
+                if (result === 0) params.saveName = match.name!.slice(prefix.length);
+                if (result !== SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA) return result;
+            }
+            return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
+        } catch {
+            return SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
+        }
+    }
+
+    private savedataCryptSettings(params: SceUtilitySavedataParam): {mode: SavedataCryptMode, key?: Uint8Array} | undefined {
+        if (params.base.size < 1536 || params.secureVersion === 1) return {mode: 1};
+        if (params.secureVersion > 3 || !params.key.some(byte => byte !== 0)) return;
+        const modernHash = this.context.compiledSdkVersion >= 0x02070000;
+        const mode = params.secureVersion === 2 ? 3 : modernHash ? 5 : params.secureVersion === 3 ? 1 : 3;
+        return {mode, key: mode === 1 ? undefined : new Uint8Array(params.key)};
+    }
+
+    private async loadSavedata(params: SceUtilitySavedataParam, directory: string, fileName: string) {
+        const {fileManager: files, memory} = this.context;
+        const read = params.mode === PspUtilitySavedataMode.ReadSecure;
+        const noData = read ? SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA : SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
+        const broken = read ? SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN : SceKernelErrors.ERROR_SAVEDATA_LOAD_DATA_BROKEN;
+        const accessError = read ? SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR : SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
+        try {
+            if (!params.fileName && !(await files.getStatAsync(directory)).isDirectory) return noData;
+            let data = params.fileName ? new Uint8Array(await this.readSaveFile(directory + '/' + fileName)) : new Uint8Array();
+            const sfoBytes = await this.readSaveFile(directory + '/PARAM.SFO').catch(error => {
+                if (error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) return undefined;
+                throw error;
+            });
+            if (sfoBytes) {
+                let psf: Psf;
+                try { psf = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes)); }
+                catch { return broken; }
+                const hash = this.savedataFileHash(psf, fileName);
+                if (hash) {
+                    const crypto = this.savedataCryptSettings(params);
+                    if (!crypto) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                    const plaintext = decryptSavedata(data, crypto.mode, hash, crypto.key);
+                    if (!plaintext) return broken;
+                    data = plaintext;
+                }
+            } else if (read) {
+                return broken;
+            }
+            const size = Math.min(data.length, params.dataBufSize);
+            if (size > 0) {
+                if (!memory.isValidAddress(params.dataBufPointer) || memory.availableAfterAddress(params.dataBufPointer) < size) {
+                    return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                }
+                memory.writeBytes(params.dataBufPointer, data.slice(0, size).buffer as ArrayBuffer);
+            }
+            params.dataSize = size;
+            return 0;
+        } catch (error) {
+            return error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND ? noData : accessError;
+        }
+    }
+
+    private savedataFileHash(sfo: Psf, name: string) {
+        const list = sfo.entriesByName.SAVEDATA_FILE_LIST;
+        if (!(list instanceof Stream) || !name) return;
+        const fileName = name.toUpperCase();
+        for (let offset = 0; offset + 32 <= list.length; offset += 32) {
+            if (list.sliceWithLength(offset, 13).readStringz(13).toUpperCase() === fileName) {
+                return list.sliceWithLength(offset + 13, 16).toUInt8Array();
+            }
         }
     }
 
@@ -333,14 +426,8 @@ export class sceUtility {
         try {
             sfoBytes = await this.readSaveFile(sfoPath);
             const sfo = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes));
-            const fileList = sfo.entriesByName.SAVEDATA_FILE_LIST;
-            if (fileList instanceof Stream && params.fileName) {
-                const fileName = params.fileName.toUpperCase();
-                for (let offset = 0; offset + 32 <= fileList.length; offset += 32) {
-                    if (fileList.sliceWithLength(offset, 13).readStringz(13).toUpperCase() === fileName) {
-                        return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
-                    }
-                }
+            if (this.savedataFileHash(sfo, params.fileName)) {
+                return write ? SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS : SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
             }
         } catch {
             return SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
@@ -394,13 +481,18 @@ export class sceUtility {
         }
     }
 
-    private createSavedataSfo(params: SceUtilitySavedataParam) {
+    private createSavedataSfo(params: SceUtilitySavedataParam, hash?: Uint8Array) {
+        const fileList = new Uint8Array(99 * 32);
+        if (hash) {
+            Stream.fromArrayBuffer(fileList.buffer as ArrayBuffer).writeString(params.fileName.slice(0, 12));
+            fileList.set(hash, 13);
+        }
         return Psf.encode({
             CATEGORY: {value: 'MS', capacity: 4},
             PARENTAL_LEVEL: {value: params.sfoParam.parentalLevel},
             SAVEDATA_DETAIL: {value: params.sfoParam.detail, capacity: 1024},
             SAVEDATA_DIRECTORY: {value: params.gameName + params.saveName, capacity: 64},
-            SAVEDATA_FILE_LIST: {value: new Uint8Array(99 * 32)},
+            SAVEDATA_FILE_LIST: {value: fileList},
             SAVEDATA_PARAMS: {value: new Uint8Array(128)},
             SAVEDATA_TITLE: {value: params.sfoParam.savedataTitle, capacity: 128},
             TITLE: {value: params.sfoParam.title, capacity: 128},
