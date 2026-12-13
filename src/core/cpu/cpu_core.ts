@@ -593,6 +593,7 @@ export class CpuState extends Instruction {
 	LO: number = 0;
 	HI: number = 0;
     private loadLinkSequence = -1;
+    private readonly cop0 = new Uint32Array(32);
 
     private get interruptSequence() { return this.syscallManager?.context.interruptManager?.interruptSequence ?? 0; }
 
@@ -608,6 +609,18 @@ export class CpuState extends Instruction {
         const linked = this.loadLinkSequence === this.interruptSequence;
         if (linked) this.memory.sw(address, this.getGPR(register));
         this.setGPR(register, Number(linked));
+    }
+
+    readCop0(register: number) { return this.cop0[register]; }
+    writeCop0(register: number, value: number) { this.cop0[register] = value; }
+
+    returnFromException() {
+        const status = this.cop0[12];
+        const errorLevel = status & 4;
+        this.cop0[12] = status & ~(errorLevel ? 4 : 2);
+        this.clearLoadLink();
+        this.jumpCall = null;
+        this.setPC(this.cop0[errorLevel ? 30 : 14]);
     }
 
 	thread: Thread | null = null;
@@ -684,6 +697,7 @@ export class CpuState extends Instruction {
 		this.HI = other.HI;
 		this.insideInterrupt = other.insideInterrupt;
 		this.gpr.set(other.gpr)
+        this.cop0.set(other.cop0);
         this.fpr_i.set(other.fpr_i)
         this.fcr31 = other.fcr31
         this.vfpr.set(other.vfpr)
@@ -1223,6 +1237,9 @@ export class CpuState extends Instruction {
     int_mflo() { this.RD = this.LO; this.advance_pc() }
     int_mfhi() { this.RD = this.HI; this.advance_pc() }
     int_mfic() { this.RT = this.IC; this.advance_pc() }
+    int_mfc0() { this.RT = this.readCop0(this.rd); this.advance_pc() }
+    int_mtc0() { this.writeCop0(this.rd, this.RT); this.advance_pc() }
+    int_eret() { this.returnFromException(); }
     int_mtlo() { this.LO = this.RS; this.advance_pc() }
     int_mthi() { this.HI = this.RS; this.advance_pc() }
     int_mtic() { this.IC = this.RT; this.advance_pc() }
@@ -1251,6 +1268,8 @@ export class CpuState extends Instruction {
     int_msub() { this.msub(this.RS, this.RT); this.advance_pc() }
     int_msubu() { this.msubu(this.RS, this.RT); this.advance_pc() }
     int_cache() { this.cache(this.RS, this.RT, this.imm16); this.advance_pc() }
+    // Guest memory accesses finish synchronously before the next instruction runs.
+    int_sync() { this.advance_pc(); }
     int_syscall() { this.advance_pc(); this.syscall(this.vsyscall) }
     int_break() { this.advance_pc(); this.break() }
     int_dbreak() { debugger; this.advance_pc() }
@@ -2030,7 +2049,7 @@ export class FunctionGenerator {
             const exploreTarget = type.isBranch && !type.isRegister;
 
             //if (this.enableJumpBranch && type.isFixedAddressJump && !explored[di.targetAddress]) exploreTarget = true;
-			if (type.isBreak) exploreNext = false;
+			if (type.isBreak || type.name === 'eret') exploreNext = false;
 			if (type.isJumpNoLink) exploreNext = false;
 			if (di.isUnconditional) exploreNext = false;
 			
@@ -2135,7 +2154,11 @@ export class FunctionGenerator {
 				func.add(ast.raw(`${state_PC} = ${PC + 4};`));
 			}
 
-			if (!type.hasDelayedBranch) {
+            if (type.name === 'eret') {
+                func.add(createCycles(PC));
+                func.add(ast.raw('state.kernelClock?.advance(1);'));
+                func.add(ins);
+            } else if (!type.hasDelayedBranch) {
 				if (type.name !== 'syscall') cycles++;
 				func.add(ins);
 			} else {

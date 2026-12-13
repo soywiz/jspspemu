@@ -45,6 +45,7 @@ export class ModuleWrapper {
 export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<any> = {};
+    private aliases: StringDictionary<string> = {};
 
 	constructor(public context:any) {
 	}
@@ -69,6 +70,7 @@ export class ModuleManager {
 	*/
 
     getByName(name: string): ModuleWrapper {
+        name = this.aliases[name] ?? name;
         const _moduleWrapper = this.moduleWrappers[name];
         if (_moduleWrapper) return _moduleWrapper;
 
@@ -79,6 +81,8 @@ export class ModuleManager {
 
         return this.moduleWrappers[name] = new ModuleWrapper(name, _modules);
     }
+
+    registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
 
     private add(name: string, _class: any) {
 		if (!_class) throw (new Error("Can't find module '" + name + "'"));

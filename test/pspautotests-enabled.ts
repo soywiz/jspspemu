@@ -1,4 +1,5 @@
 export const enabledPspAutotests: readonly string[] = [
+    'cpu/cop0/eret',
     'cpu/cpu_alu/branch_link_ra',
     'cpu/cpu_alu/cpu_alu',
     'cpu/cpu_alu/cpu_branch',
@@ -48,6 +49,7 @@ export const enabledPspAutotests: readonly string[] = [
     'intr/disablepending/disablepending',
     'intr/enablesub',
     'intr/intr',
+    'intr/kernel/intrhandler',
     'intr/mfic',
     'intr/registersub',
     'intr/releaseself/releaseself',

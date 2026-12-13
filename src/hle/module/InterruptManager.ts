@@ -1,8 +1,10 @@
 import {EmulatorContext} from "../../emu/context";
-import {PspInterrupts} from "../../core/interrupt";
-import {I32, nativeFunction, THREAD, U32} from "../utils";
+import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
+import {CpuState} from "../../core/cpu/cpu_core";
+import {CPUSTATE, I32, nativeFunction, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
+import {Kernel_Library} from "./Kernel_Library";
 
 const SUB_INTERRUPT_COUNT = 32;
 const KERNEL_SUB_INTERRUPTS = new Set<number>([4, 6, 21]);
@@ -72,4 +74,62 @@ export class InterruptManager {
         handlers.remove(handlerIndex);
         return 0;
     }
+}
+
+export class InterruptManagerForKernel {
+    private cpuInterrupts: Kernel_Library;
+
+    constructor(private context: EmulatorContext) {
+        this.cpuInterrupts = new Kernel_Library(context);
+    }
+
+    @nativeFunction(0x092968F4, 150)
+    @U32 sceKernelCpuSuspendIntr() { return this.cpuInterrupts.sceKernelCpuSuspendIntr(); }
+
+    @nativeFunction(0x5F10D406, 150)
+    @nativeFunction(0x3B84732D, 150)
+    @U32 sceKernelCpuResumeIntr(@U32 flags: number, @CPUSTATE state: CpuState) {
+        return this.cpuInterrupts.sceKernelCpuResumeIntr(flags, state);
+    }
+
+    @nativeFunction(0x58DD8978, 150)
+    @I32 sceKernelRegisterIntrHandler(@THREAD thread: Thread, @U32 interrupt: PspInterrupts,
+        @U32 flags: number, @U32 address: number, @U32 argument: number, @U32 options: number) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS || !address) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const line = this.context.interruptManager.get(interrupt);
+        if (line.primary) return Errors.ERROR_KERNEL_FOUND_HANDLER;
+        const handler = new InterruptHandler(interrupt, interrupt, true);
+        handler.address = address;
+        handler.argument = argument;
+        handler.cpuState = thread.state;
+        line.primary = handler;
+        return 0;
+    }
+
+    @nativeFunction(0xF987B1F0, 150)
+    @I32 sceKernelReleaseIntrHandler(@U32 interrupt: PspInterrupts) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const line = this.context.interruptManager.get(interrupt);
+        if (!line.primary) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        line.primary.enabled = false;
+        line.primary = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0x4D6E7305, 150)
+    @I32 sceKernelEnableIntr(@U32 interrupt: PspInterrupts) { return this.setEnabled(interrupt, true); }
+
+    @nativeFunction(0xD774BA45, 150)
+    @I32 sceKernelDisableIntr(@U32 interrupt: PspInterrupts) { return this.setEnabled(interrupt, false); }
+
+    private setEnabled(interrupt: PspInterrupts, enabled: boolean) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const handler = this.context.interruptManager.get(interrupt).primary;
+        if (!handler) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        handler.enabled = enabled;
+        return 0;
+    }
+
+    @nativeFunction(0xFE28C6D9, 150)
+    @I32 sceKernelIsIntrContext(@CPUSTATE state: CpuState) { return Number(state.insideInterrupt); }
 }

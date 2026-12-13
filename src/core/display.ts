@@ -260,7 +260,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.update();
         this.vblank.dispatch(this.vblankCount);
         const interrupt = () => this.interruptManager.interrupt(PspInterrupts.PSP_VBLANK_INT);
-        const handler = this.clock && this.interruptManager.hasEnabledSubInterrupt(PspInterrupts.PSP_VBLANK_INT);
+        const handler = this.clock && this.interruptManager.hasEnabledHandler(PspInterrupts.PSP_VBLANK_INT);
         if (this.clock && handler) this.clock.schedule(29, interrupt);
         else interrupt();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);

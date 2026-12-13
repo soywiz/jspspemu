@@ -817,6 +817,10 @@ export class InstructionAst {
 	mflo(i: Instruction) { return assignGpr(i.rd, lo()); }
 	mfhi(i: Instruction) { return assignGpr(i.rd, hi()); }
 	mfic(i: Instruction) { return assignGpr(i.rt, ic()); }
+    mfc0(i: Instruction) { return assignGpr(i.rt, call(`state.${CpuStateFields.readCop0}`, [imm32(i.rd)])); }
+    mtc0(i: Instruction) { return stm(call(`state.${CpuStateFields.writeCop0}`, [imm32(i.rd), gpr(i.rt)])); }
+    eret() { return stms([stm(call(`state.${CpuStateFields.returnFromException}`, [])), ast.raw_stm('return;')]); }
+    sync() { return ast.stm(); }
 
 	mtlo(i: Instruction) { return assign(lo(), gpr(i.rs)); }
 	mthi(i: Instruction) { return assign(hi(), gpr(i.rs)); }

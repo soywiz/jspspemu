@@ -10,12 +10,13 @@ export class InterruptHandler {
 	argument = 0;
 	cpuState: CpuState|null = null;
 
-	constructor(public no:number, readonly interrupt: PspInterrupts) {
+	constructor(public no:number, readonly interrupt: PspInterrupts, readonly primary = false) {
 	}
 }
 
 export class InterruptHandlers {
 	handlers: NumberDictionary<InterruptHandler> = {};
+    primary?: InterruptHandler;
 
 	constructor(public pspInterrupt: PspInterrupts) {
 	}
@@ -72,17 +73,18 @@ export class InterruptManager {
         this.queue.splice(next < 0 ? this.queue.length : next, 0, handler);
     }
 
-    hasEnabledSubInterrupt(interrupt: PspInterrupts) {
-        const handlers = this.interruptHandlers[interrupt]?.handlers;
-        return !!handlers && Object.values(handlers).some(handler => handler.enabled && handler.address);
+    hasEnabledHandler(interrupt: PspInterrupts) {
+        const line = this.interruptHandlers[interrupt];
+        if (line?.primary) return line.primary.enabled;
+        return !!line && Object.values(line.handlers).some(handler => handler.enabled && handler.address);
     }
 
 	interrupt(pspInterrupt: PspInterrupts) {
+        const line = this.get(pspInterrupt);
+        if (line.primary && !line.primary.enabled) return;
         this.interruptPending = true;
-        const interrupt = this.get(pspInterrupt);
-        const handlers = interrupt.handlers;
-        for (let n in handlers) {
-            const handler = handlers[n];
+        const handlers = line.primary ? [line.primary] : Object.values(line.handlers);
+        for (const handler of handlers) {
 			if (handler.enabled && handler.address && !this.queue.includes(handler)) this.queue.push(handler);
 		}
         this.execute(null);
@@ -107,6 +109,7 @@ export class InterruptManager {
 					if (item.cpuState) state.GP = item.cpuState.GP;
 					state.setGPR(4, item.no);
 					state.setGPR(5, item.argument);
+                    if (item.primary) state.setGPR(6, state.PC);
 					state.insideInterrupt = true;
 					state.setPC(item.address);
 					CpuExecutor.executeAtPC(state);
