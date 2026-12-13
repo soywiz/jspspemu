@@ -201,6 +201,7 @@ export const enum FileMode {
 
 export interface VfsStat {
 	name?: string;
+    shortName?: string;
 	size: number;
 	isDirectory: boolean;
     readOnly?: boolean;

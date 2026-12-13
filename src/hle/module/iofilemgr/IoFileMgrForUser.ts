@@ -465,10 +465,32 @@ export class IoFileMgrForUser {
             return 0;
         }
         const stat = directory.read();
+        const longName = (stat.name ?? '').slice(0, 255);
         this.writeStat(hleIoDirentPtr, stat);
-        hleIoDirentPtr.sliceFrom(name).writeStringz((stat.name ?? '').slice(0, 255));
+        hleIoDirentPtr.sliceFrom(name).writeStringz(longName);
+        if (stat.shortName !== undefined) {
+            const privateData = HleIoDirent.struct.offsetOfField('privateData');
+            if (hleIoDirentPtr.length >= privateData + 4) {
+                this.writeFatDirentNames(hleIoDirentPtr.sliceFrom(privateData).readUInt32(), stat.shortName, longName);
+            }
+        }
         return remaining;
 	}
+
+    private writeFatDirentNames(pointer: number, shortName: string, longName: string) {
+        const output = this.context.memory.getPointerStream(pointer);
+        if (!output) return;
+        if (this.context.compiledSdkVersion < 0x03080000) {
+            if (output.available < 13 + 256) return;
+            output.writeStringz(shortName);
+            output.sliceFrom(13).writeStringz(longName);
+        } else {
+            const bufferSize = 1044;
+            if (output.available < bufferSize || output.readUInt32() < bufferSize) return;
+            output.writeStringz(shortName);
+            output.sliceFrom(20).writeStringz(longName);
+        }
+    }
 
 	@nativeFunction(0xB293727F, 150)
 	@I32 sceIoChangeAsyncPriority(@I32 fileId: number, @I32 priority: number) {

@@ -82,6 +82,18 @@ describe('vfs', async () => {
         }
 	});
 
+    it('keeps FAT aliases when a sibling is deleted', async () => {
+        const storage = new StorageVfs('short-names');
+        await storage.mkdirAsync('LongDirectoryName');
+        await storage.writeAllAsync('LongDirectoryName/LongFileOne.txt', Uint8Array.of(1).buffer);
+        await storage.writeAllAsync('longdi~1/LongFileTwo.txt', Uint8Array.of(2).buffer);
+
+        await storage.deleteAsync('longdi~1/longfi~1.txt');
+        assert.ok(!await storage.existsAsync('longdi~1/longfi~1.txt'));
+        const data = await storage.readAllAsync('LONGDI~1/LONGFI~2.TXT');
+        assert.equal(new Uint8Array(data)[0], 2);
+    });
+
 	it('memorystick', async () => {
         const storageVfs = new StorageVfs('test');
         const msVfs = new MemoryStickVfs([storageVfs], null as any, null as any);

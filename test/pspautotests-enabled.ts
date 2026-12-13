@@ -146,6 +146,7 @@ export const enabledPspAutotests: readonly string[] = [
     'io/file/rename',
     'io/msstor/msstor',
     'io/open/badparent',
+    'io/shortname/shortname',
     'io/stat/readonly',
     'io/stat/stat',
     'loader/bss/bss',

@@ -11,6 +11,7 @@ interface StorageRecord {
     exists: boolean;
     directory?: boolean;
     readOnly?: boolean;
+    shortName?: string;
 }
 
 interface StoragePath {
@@ -65,8 +66,65 @@ export class StorageVfs extends Vfs {
     }
 
     private async requireParent(db: MyStorage, paths: Map<string, StoragePath>, path: string) {
-        const parent = paths.get(parentPath(path).toLowerCase());
+        const parent = await this.resolvePath(db, paths, parentPath(path));
         if (!parent || !(await this.record(db, parent)).directory) throw missing(path);
+        return parent.name;
+    }
+
+    private async resolvePath(db: MyStorage, paths: Map<string, StoragePath>, path: string) {
+        const direct = paths.get(path.toLowerCase());
+        if (direct || !path.includes('~')) return direct;
+
+        let parent = '';
+        let node: StoragePath | undefined;
+        for (const component of path.split('/')) {
+            node = paths.get(joinPath(parent, component).toLowerCase());
+            if (!node && component.includes('~')) {
+                const entries = await this.directoryEntries(db, paths, parent);
+                const shortName = component.toUpperCase();
+                node = entries.find(entry => entry.record.shortName === shortName)?.node;
+            }
+            if (!node) return;
+            parent = node.name;
+        }
+        return node;
+    }
+
+    private async directoryEntries(db: MyStorage, paths: Map<string, StoragePath>, directory: string) {
+        const prefix = directory ? directory.toLowerCase() + '/' : '';
+        const members: StoragePath[] = [];
+        for (const [path, node] of paths) {
+            if (path.startsWith(prefix) && path.length > prefix.length && !path.includes('/', prefix.length)) members.push(node);
+        }
+        const entries = await Promise.all(members.map(async node => ({node, record: await this.record(db, node)})));
+        const taken = new Set(entries.map(({node, record}) => record.shortName ?? plainFatName(baseName(node.name))));
+        const updated: [string, StorageRecord][] = [];
+
+        for (const entry of entries) {
+            if (entry.record.shortName !== undefined) continue;
+            const name = baseName(entry.node.name);
+            const shortName = plainFatName(name) ?? nextFatAlias(name, taken);
+            taken.add(shortName);
+            entry.record = {...entry.record, shortName};
+            if (entry.node.key !== undefined) updated.push([entry.node.key, entry.record]);
+        }
+        if (updated.length > 0) {
+            await db.replaceAsync(updated, []);
+            for (const [key, record] of updated) {
+                const opened = this.files.get(key);
+                if (opened) opened.record = record;
+            }
+        }
+        return entries;
+    }
+
+    private async newShortName(db: MyStorage, paths: Map<string, StoragePath>, name: string, omit?: StoragePath) {
+        const fileName = baseName(name);
+        const plain = plainFatName(fileName);
+        if (plain !== undefined) return plain;
+        const entries = await this.directoryEntries(db, paths, parentPath(name));
+        const taken = new Set(entries.filter(entry => entry.node !== omit).map(entry => entry.record.shortName));
+        return nextFatAlias(fileName, taken);
     }
 
     async openPromiseAsync(path: string, flags: FileOpenFlags, _mode: FileMode) {
@@ -74,13 +132,14 @@ export class StorageVfs extends Vfs {
             const db = await this.database();
             const paths = await this.paths(db);
             const name = path.replace(/^\/+|\/+$/g, '');
-            let node = paths.get(name.toLowerCase());
+            let node = await this.resolvePath(db, paths, name);
             const directoryRequested = !!(flags & FileOpenFlags._InternalDirOpen);
             if (!node) {
                 if (!(flags & FileOpenFlags.Create) || directoryRequested) throw missing(path);
-                await this.requireParent(db, paths, name);
-                await db.replaceAsync([[name, makeRecord(name)]], []);
-                node = {name, key: name};
+                const canonical = joinPath(await this.requireParent(db, paths, name), baseName(name));
+                const shortName = await this.newShortName(db, paths, canonical);
+                await db.replaceAsync([[canonical, {...makeRecord(canonical), shortName}]], []);
+                node = {name: canonical, key: canonical};
             } else if ((flags & (FileOpenFlags.Create | FileOpenFlags.Excl)) === (FileOpenFlags.Create | FileOpenFlags.Excl)) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, path);
             }
@@ -93,7 +152,7 @@ export class StorageVfs extends Vfs {
                 if (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)) {
                     throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
                 }
-                return new StorageDirectory(record, () => this.enumerate(name));
+                return new StorageDirectory(record, () => this.enumerate(record.name));
             }
             if (directoryRequested) throw new VfsError(SceKernelErrors.ERROR_ERRNO_NOT_A_DIRECTORY, path);
             const key = node.key!;
@@ -135,14 +194,8 @@ export class StorageVfs extends Vfs {
     private async enumerate(name: string) {
         return this.enqueue(async () => {
             const db = await this.database();
-            const prefix = name ? name.toLowerCase() + '/' : '';
-            const entries: VfsStat[] = [];
-            for (const [path, node] of await this.paths(db)) {
-                if (path.startsWith(prefix) && path.length > prefix.length && !path.includes('/', prefix.length)) {
-                    entries.push({...toStat(await this.record(db, node)), name: baseName(node.name)});
-                }
-            }
-            return entries;
+            const entries = await this.directoryEntries(db, await this.paths(db), name);
+            return entries.map(({node, record}) => ({...toStat(record), name: baseName(node.name)}));
         });
     }
 
@@ -152,9 +205,10 @@ export class StorageVfs extends Vfs {
             const paths = await this.paths(db);
             const name = path.replace(/^\/+|\/+$/g, '');
             if (!name) throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
-            if (paths.has(name.toLowerCase())) throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, path);
-            await this.requireParent(db, paths, name);
-            await db.replaceAsync([[name, makeRecord(name, true)]], []);
+            if (await this.resolvePath(db, paths, name)) throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, path);
+            const canonical = joinPath(await this.requireParent(db, paths, name), baseName(name));
+            const shortName = await this.newShortName(db, paths, canonical);
+            await db.replaceAsync([[canonical, {...makeRecord(canonical, true), shortName}]], []);
         }));
     }
 
@@ -165,7 +219,7 @@ export class StorageVfs extends Vfs {
         return PromiseFast.fromPromise(this.enqueue(async () => {
             const db = await this.database();
             const name = path.replace(/^\/+|\/+$/g, '').toLowerCase();
-            const node = (await this.paths(db)).get(name);
+            const node = await this.resolvePath(db, await this.paths(db), name);
             if (!node) throw missing(path);
             const key = node.key ?? node.name;
             const record = {...await this.record(db, node), readOnly};
@@ -179,9 +233,9 @@ export class StorageVfs extends Vfs {
         return PromiseFast.fromPromise(this.enqueue(async () => {
             const db = await this.database();
             const paths = await this.paths(db);
-            const name = path.replace(/^\/+|\/+$/g, '').toLowerCase();
-            const node = paths.get(name);
+            const node = await this.resolvePath(db, paths, path.replace(/^\/+|\/+$/g, ''));
             if (!node) throw missing(path);
+            const name = node.name.toLowerCase();
             const record = await this.record(db, node);
             if (!!record.directory !== directory) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
@@ -203,17 +257,18 @@ export class StorageVfs extends Vfs {
             }
             const db = await this.database();
             const paths = await this.paths(db);
-            const source = from.replace(/^\/+|\/+$/g, '').toLowerCase();
-            const target = to.replace(/^\/+|\/+$/g, '');
-            const node = paths.get(source);
+            const node = await this.resolvePath(db, paths, from.replace(/^\/+|\/+$/g, ''));
             if (!node) throw missing(from);
-            if (paths.has(target.toLowerCase())) throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, to);
-            await this.requireParent(db, paths, target);
+            const source = node.name.toLowerCase();
+            const targetPath = to.replace(/^\/+|\/+$/g, '');
+            if (await this.resolvePath(db, paths, targetPath)) throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, to);
+            const target = joinPath(await this.requireParent(db, paths, targetPath), baseName(targetPath));
             if (!source || (node.key === undefined && this.directories.includes(node.name)) ||
                 target.toLowerCase().startsWith(source + '/')) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, from);
             }
 
+            const shortName = await this.newShortName(db, paths, target, node);
             const added: [string, StorageRecord][] = [];
             const removed: string[] = [];
             const openFiles: [string, string, StorageRecord][] = [];
@@ -222,6 +277,7 @@ export class StorageVfs extends Vfs {
                 if (child.key === undefined && path !== source) continue;
                 const name = target + child.name.slice(node.name.length);
                 const record = {...await this.record(db, child), name};
+                if (path === source) record.shortName = shortName;
                 added.push([name, record]);
                 if (child.key !== undefined) {
                     removed.push(child.key);
@@ -243,7 +299,38 @@ export class StorageVfs extends Vfs {
 
 function parentPath(name: string) { return name.substring(0, name.lastIndexOf('/')); }
 function baseName(name: string) { return name.substring(name.lastIndexOf('/') + 1); }
+function joinPath(parent: string, name: string) { return parent ? parent + '/' + name : name; }
 function missing(path: string) { return new FileNotFoundError(`File '${path}' doesn't exist`); }
+
+const fatShortPart = /^[A-Z0-9$%'_@~`!(){}^#&-]+$/;
+function splitFatName(name: string) {
+    const dot = name.lastIndexOf('.');
+    return dot > 0 ? [name.slice(0, dot), name.slice(dot + 1)] : [name, ''];
+}
+
+function plainFatName(name: string) {
+    const [base, extension] = splitFatName(name);
+    const upperBase = uppercaseFatPart(base);
+    if (name.endsWith('.') || base.length > 8 || extension.length > 3 || !fatShortPart.test(upperBase)) return;
+    if (extension && !fatShortPart.test(extension)) return;
+    // The PSP honors the FAT lowercase flag for the base name, but not for the extension.
+    if (/[A-Z]/.test(base) && /[a-z]/.test(base)) return;
+    return extension ? `${upperBase}.${extension}` : upperBase;
+}
+
+function uppercaseFatPart(part: string) { return part.replace(/[a-z]/g, character => character.toUpperCase()); }
+
+function nextFatAlias(name: string, occupied: ReadonlySet<string | undefined>) {
+    const [base, extension] = splitFatName(name);
+    const clean = (part: string) => uppercaseFatPart(part).replace(/[ .]/g, '').replace(/[^A-Z0-9$%'_@~`!(){}^#&-]/g, '_');
+    const stem = clean(base) || '_';
+    const ext = clean(extension).slice(0, 3);
+    for (let serial = 1; ; serial++) {
+        const suffix = `~${serial}`;
+        const candidate = stem.slice(0, 8 - suffix.length) + suffix + (ext ? `.${ext}` : '');
+        if (!occupied.has(candidate)) return candidate;
+    }
+}
 
 function makeRecord(name: string, directory = false): StorageRecord {
     return {name, directory, content: new Uint8Array(0), date: directory ? new Date(0) : new Date(), exists: true};
@@ -255,6 +342,7 @@ function toStat(record: StorageRecord): VfsStat {
         size: record.content.byteLength,
         isDirectory: !!record.directory,
         readOnly: record.readOnly,
+        shortName: record.shortName,
         timeCreation: record.date,
         timeLastAccess: record.date,
         timeLastModification: record.date,
