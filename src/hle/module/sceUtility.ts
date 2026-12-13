@@ -78,6 +78,75 @@ export class sceUtility {
 		return thread.delay(microseconds, AcceptCallbacks.NO, result);
 	}
 
+    private validateDialogRequest(pointer: Stream | null, validSizes: readonly number[], independent = false) {
+        if (!independent && (this.message || this.savedata)) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const size = pointer.clone().readUInt32();
+        if (!validSizes.includes(size)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
+        if (size > pointer.available) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        return 0;
+    }
+
+    // Validate the request headers for dialogs without a host implementation.
+    private startUnavailableDialog(pointer: Stream | null, validSizes: readonly number[]) {
+        return this.validateDialogRequest(pointer, validSizes) || SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+    }
+
+    @nativeFunction(0x4DB1E739, 150)
+    @U32 sceUtilityNetconfInitStart(@PTR pointer: Stream | null) {
+        return this.startUnavailableDialog(pointer, [0x38, 0x40, 0x44]);
+    }
+
+    @nativeFunction(0xF6269B82, 150)
+    @U32 sceUtilityOskInitStart(@PTR pointer: Stream | null) {
+        return this.startUnavailableDialog(pointer, [0x40, 0x44]);
+    }
+
+    @nativeFunction(0x16D02AF0, 150)
+    @U32 sceUtilityNpSigninInitStart(@PTR pointer: Stream | null) {
+        return this.startUnavailableDialog(pointer, [0x40]);
+    }
+
+    @nativeFunction(0x0251B134, 150)
+    @U32 sceUtilityScreenshotInitStart(@PTR pointer: Stream | null) {
+        return this.startUnavailableDialog(pointer, [0x1b4, 0x3a0, 0x3a4]);
+    }
+
+    @nativeFunction(0x24AC31EB, 150)
+    @U32 sceUtilityGamedataInstallInitStart(@PTR pointer: Stream | null) {
+        return this.startUnavailableDialog(pointer, [0x590, 0x598]);
+    }
+
+    @nativeFunction(0xC492F751, 150)
+    @U32 sceUtilityGameSharingInitStart(@PTR pointer: Stream | null) {
+        return this.startUnavailableDialog(pointer, [0x50, 0x54, 0x64]);
+    }
+
+    @nativeFunction(0xCDC3AA41, 150)
+    @U32 sceUtilityHtmlViewerInitStart(@PTR pointer: Stream | null) {
+        const error = this.validateDialogRequest(pointer, [0x70, 0x78, 0x80, 0x98, 0xa4, 0xa8], true);
+        if (error) return error;
+        if (this.context.memoryManager.userPartition.getMaxContiguousFreeMemory() < 0x380000) {
+            return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
+        }
+        return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+    }
+
+    @nativeFunction(0x6332AA39, 150) // sceUtilityNetconfGetStatus
+    @nativeFunction(0xF3F76017, 150) // sceUtilityOskGetStatus
+    @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
+    @nativeFunction(0xD81957B7, 150) // sceUtilityScreenshotGetStatus
+    @nativeFunction(0xB57E95D9, 150) // sceUtilityGamedataInstallGetStatus
+    @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
+    @nativeFunction(0xBDA7D894, 150) // sceUtilityHtmlViewerGetStatus
+    @nativeFunction(0xEFC6F80F, 150) // sceUtilityGameSharingShutdownStart
+    @nativeFunction(0xF5CE1134, 150) // sceUtilityHtmlViewerShutdownStart
+    @U32 getInactiveDialogStatus() { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
+
+    @nativeFunction(0x7853182D, 150) // sceUtilityGameSharingUpdate
+    @nativeFunction(0x05AFB9E4, 150) // sceUtilityHtmlViewerUpdate
+    @U32 updateInactiveDialog(@I32 _animationSpeed: number) { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
+
     @nativeFunction(0x50C4CD57, 150)
     @U32 sceUtilitySavedataInitStart(@PTR pointer: Stream | null) {
         if (this.savedata || this.message) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
