@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@enaium/openh264-kmp':
+        specifier: 1.0.1-fixed.2.7.0
+        version: 1.0.1-fixed.2.7.0
       '@swf2es/native':
         specifier: 0.1.55
         version: 0.1.55
@@ -22,6 +25,9 @@ importers:
         version: 4.2.3
 
 packages:
+
+  '@enaium/openh264-kmp@1.0.1-fixed.2.7.0':
+    resolution: {integrity: sha512-ozCjLcVFW0NRmPQOW+E/K6rMgmICEPo+YD6X87CtQ6udc3MvQpZwksXuxqz/6gW01eGa4SJg8parxRX3JE5AVQ==}
 
   '@swf2es/native@0.1.55':
     resolution: {integrity: sha512-Nnbf6ycW5YYnsnrb6cetXLYmw4EfFrFxA+KjEiy73yp+0zCYNaFCoySeC/gvxcSieqcUBhS+5+Oakigoo+zUiw==}
@@ -39,6 +45,8 @@ packages:
     hasBin: true
 
 snapshots:
+
+  '@enaium/openh264-kmp@1.0.1-fixed.2.7.0': {}
 
   '@swf2es/native@0.1.55': {}
 

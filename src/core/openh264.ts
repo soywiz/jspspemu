@@ -1,0 +1,132 @@
+import {downloadFileAsync} from '../global/async';
+
+interface DecoderExports {
+    memory: WebAssembly.Memory;
+    _initialize(): void;
+    ok_alloc(size: number): number;
+    ok_free(pointer: number): void;
+    ok_decoder_create(): number;
+    ok_decoder_destroy(decoder: number): void;
+    ok_decoder_decode(decoder: number, input: number, size: number, pts: bigint): number;
+    ok_decoder_flush(decoder: number): number;
+    ok_decoder_frame_width(decoder: number): number;
+    ok_decoder_frame_height(decoder: number): number;
+    ok_decoder_frame_plane(decoder: number, plane: number, stride: number): number;
+}
+
+export interface AvcFrame {
+    width: number;
+    height: number;
+    rgba: Uint8Array;
+}
+
+let compiledModule: Promise<WebAssembly.Module> | undefined;
+
+async function loadModule() {
+    const url = typeof XMLHttpRequest === 'undefined'
+        ? eval('require').resolve('@enaium/openh264-kmp/openh264_wasm.wasm', {paths: [__dirname, process.cwd()]})
+        : 'data/codecs/openh264.wasm';
+    return WebAssembly.compile(await downloadFileAsync(url));
+}
+
+export class OpenH264Decoder {
+    private input = 0;
+    private capacity = 0;
+
+    private constructor(private wasm: DecoderExports, private handle: number) { }
+
+    static async create() {
+        const module = await (compiledModule ??= loadModule().catch(error => {
+            compiledModule = undefined;
+            throw error;
+        }));
+        let wasm!: DecoderExports;
+        const view = () => new DataView(wasm.memory.buffer);
+        const decoder = new TextDecoder();
+        const instance = new WebAssembly.Instance(module, {
+            env: {emscripten_notify_memory_growth() {}},
+            wasi_snapshot_preview1: {
+                clock_time_get(clock: number, _precision: bigint, out: number) {
+                    const milliseconds = clock === 0 || typeof performance === 'undefined' ? Date.now() : performance.now();
+                    const nanos = BigInt(Math.floor(milliseconds)) * BigInt(1000000) + BigInt(Math.floor(milliseconds % 1 * 1e6));
+                    view().setBigUint64(out, nanos, true);
+                    return 0;
+                },
+                fd_write(_fd: number, iovs: number, count: number, written: number) {
+                    const data = view();
+                    let total = 0;
+                    for (let index = 0; index < count; index++) {
+                        const pointer = data.getUint32(iovs + index * 8, true);
+                        const size = data.getUint32(iovs + index * 8 + 4, true);
+                        const message = decoder.decode(new Uint8Array(data.buffer, pointer, size)).trim();
+                        if (message) console.warn(message);
+                        total += size;
+                    }
+                    data.setUint32(written, total, true);
+                    return 0;
+                },
+                fd_close() { return 8; }, // WASI EBADF
+                fd_seek() { return 8; },
+            },
+        });
+        wasm = instance.exports as unknown as DecoderExports;
+        wasm._initialize();
+        const handle = wasm.ok_decoder_create();
+        if (!handle) throw new Error('Could not create the OpenH264 decoder');
+        return new OpenH264Decoder(wasm, handle);
+    }
+
+    decode(unit: Uint8Array) {
+        const {wasm} = this;
+        if (unit.length + 4 > this.capacity) {
+            const capacity = Math.max((unit.length + 7) & ~3, this.capacity * 2);
+            const input = wasm.ok_alloc(capacity);
+            if (!input) throw new Error('Could not allocate the OpenH264 input buffer');
+            wasm.ok_free(this.input);
+            this.input = input;
+            this.capacity = capacity;
+        }
+        new Uint8Array(wasm.memory.buffer, this.input, unit.length).set(unit);
+        return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(0)) === 1 ? this.readFrame() : undefined;
+    }
+
+    flush() {
+        return this.wasm.ok_decoder_flush(this.handle) === 1 ? this.readFrame() : undefined;
+    }
+
+    close() {
+        if (!this.handle) return;
+        this.wasm.ok_free(this.input);
+        this.wasm.ok_decoder_destroy(this.handle);
+        this.handle = 0;
+    }
+
+    private readFrame(): AvcFrame {
+        const {wasm, handle} = this;
+        const width = wasm.ok_decoder_frame_width(handle);
+        const height = wasm.ok_decoder_frame_height(handle);
+        if (width <= 0 || width > 720 || height <= 0 || height > 480) throw new Error('Invalid PSP AVC dimensions');
+        const rgba = new Uint8ClampedArray(width * height * 4);
+        const heap = new Uint8Array(wasm.memory.buffer);
+        const scratch = this.input + this.capacity - 4;
+        const strides = new Uint32Array(heap.buffer, scratch, 1);
+        const y = wasm.ok_decoder_frame_plane(handle, 0, scratch), yStride = strides[0];
+        const u = wasm.ok_decoder_frame_plane(handle, 1, scratch), uStride = strides[0];
+        const v = wasm.ok_decoder_frame_plane(handle, 2, scratch), vStride = strides[0];
+        for (let row = 0, dst = 0; row < height; row++) {
+            const yRow = y + row * yStride;
+            const uRow = u + (row >> 1) * uStride;
+            const vRow = v + (row >> 1) * vStride;
+            for (let x = 0; x < width; x++) {
+                const luma = 298 * (heap[yRow + x] - 16) + 128;
+                const cb = heap[uRow + (x >> 1)] - 128;
+                const cr = heap[vRow + (x >> 1)] - 128;
+                rgba[dst++] = (luma + 409 * cr) >> 8;
+                rgba[dst++] = (luma - 100 * cb - 208 * cr) >> 8;
+                rgba[dst++] = (luma + 516 * cb) >> 8;
+                rgba[dst++] = 255;
+            }
+        }
+        return {width, height, rgba: new Uint8Array(rgba.buffer)};
+    }
+}

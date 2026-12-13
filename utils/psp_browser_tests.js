@@ -80,6 +80,11 @@ async function main() {
                 response.end(outputFiles[0].contents);
                 return;
             }
+            if (url.pathname === '/data/codecs/openh264.wasm') {
+                const bytes = await fs.readFile(require.resolve('@enaium/openh264-kmp/openh264_wasm.wasm'));
+                response.writeHead(200, {'Content-Type': 'application/wasm'}).end(bytes);
+                return;
+            }
             const file = path.resolve(root, '.' + decodeURIComponent(url.pathname));
             if (!file.startsWith(dataRoot + path.sep)) {
                 response.writeHead(404).end();
