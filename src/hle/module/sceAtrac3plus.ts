@@ -145,6 +145,7 @@ export class sceAtrac3plus {
         }
         id.dataMem = new Uint8ArrayMem(id.data);
         id.startAddr = id.readAddr = id.currentFrame = 0;
+        id.loopByteOffset = 0;
         id.endAddr = data.length;
         id.decoder.init(info.atracBytesPerFrame, info.atracChannels, 2, 0);
         id.skipSamples = id.firstValidSample % id.frameSamples;
@@ -195,7 +196,7 @@ export class sceAtrac3plus {
         output.writeInt32(firstValidSample).writeUInt8(id.pendingPreroll);
         output.skip(1);
         output.writeUInt8(0).writeUInt8(info.atracChannels).writeInt16(info.atracBytesPerFrame).writeInt16(id.codec);
-        output.writeInt32(info.inputFileDataOffset).writeInt32(info.inputFileDataOffset + id.readAddr);
+        output.writeInt32(info.inputFileDataOffset).writeInt32(info.inputFileDataOffset + id.fileReadOffset);
         output.writeInt32(info.inputFileDataOffset + info.inputDataSize).writeInt32(info.loopNum);
         output.writeInt32(id.streamed ? id.byteAvailable : id.endAddr);
         output.writeInt32(id.streamed ? id.guestReadOffset : info.inputFileDataOffset);
@@ -322,10 +323,8 @@ export class sceAtrac3plus {
         if (!direct && samplesAddr?.available >= samples * 4) {
             samplesAddr.writeBytes(pcm.sliceWithLength(id.skipSamples * 4, samples * 4).readBytes(samples * 4));
         }
-        id.moveNext();
+        id.finishFrame(samples);
         id.codecError = 0;
-        id.currentFrame += samples;
-        id.skipSamples = 0;
         this.writeDecodeResult(samplesNbrAddr, outEndAddr, remainFramesAddr, samples,
             id.getNumberOfSamplesInNextFrame() === 0, id.remainingFramesStatus);
         return thread.delay(2300, AcceptCallbacks.NO);
@@ -480,8 +479,9 @@ export class sceAtrac3plus {
 
         id.currentFrame = sample;
         id.info.loopNum = 0;
+        id.loopByteOffset = 0;
         id.readAddr = reset.readOffset;
-        id.skipSamples = (id.firstValidSample + sample) % id.frameSamples;
+        id.skipSamples = reset.skipSamples;
         id.pendingPreroll = reset.preroll;
         id.codecError = 0x20b;
         if (id.streamed) {
@@ -509,26 +509,25 @@ export class sceAtrac3plus {
         const absoluteSample = (sample + id.firstValidSample) >>> 0;
         if (absoluteSample > id.info.atracEndSample + id.firstValidSample) return SceKernelErrors.ATRAC_ERROR_BAD_SAMPLE;
         const frameSize = id.info.atracBytesPerFrame;
-        const frame = Math.floor(absoluteSample / id.frameSamples);
-        const preroll = absoluteSample % id.frameSamples < id.decoderDelay ? 2 : 1;
-        const readOffset = (frame - (frame === 1 ? 1 : preroll)) * frameSize;
+        const seek = id.getSeekPoint(absoluteSample);
         const dataOffset = id.info.inputFileDataOffset;
         if (id.streamed) {
             const capacity = Math.floor(id.guestCapacity / frameSize) * frameSize;
-            return {writeAddress: id.guestBuffer, writable: Math.min(capacity, id.info.inputDataSize - readOffset),
-                required: (preroll + 1) * frameSize, fileOffset: dataOffset + readOffset, readOffset, preroll};
+            return {writeAddress: id.guestBuffer, writable: Math.min(capacity, id.info.inputDataSize - seek.readOffset),
+                required: (seek.preroll + 1) * frameSize, fileOffset: dataOffset + seek.readOffset, ...seek};
         }
         if (state === AtracBufferState.Halfway) {
             const fileOffset = dataOffset + id.endAddr;
+            const frameEnd = absoluteSample - seek.skipSamples + id.frameSamples;
             return {writeAddress: id.guestBuffer + fileOffset, writable: id.info.inputDataSize - id.endAddr,
-                required: Math.max(0, (frame + 1) * frameSize - id.endAddr), fileOffset, readOffset, preroll};
+                required: Math.max(0, frameEnd / id.frameSamples * frameSize - id.endAddr), fileOffset, ...seek};
         }
-        return {writeAddress: id.guestBuffer, writable: 0, required: 0, fileOffset: 0, readOffset, preroll};
+        return {writeAddress: id.guestBuffer, writable: 0, required: 0, fileOffset: 0, ...seek};
     }
 
     private decodePreroll(id: AtracID) {
         if (!id.pendingPreroll || id.codec !== CodecType.PSP_MODE_AT_3_PLUS) return 0;
-        if (id.readAddr < 0) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
+        if (id.fileReadOffset < 0) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
         const output = Stream.fromSize(id.frameSamples * 4);
         while (id.pendingPreroll > 0 && id.remainFrames > 0) {
             output.position = 0;
@@ -590,6 +589,8 @@ class AtracID {
     skipSamples = 0;
     pendingPreroll = 0;
     codecError = 0;
+    // Streaming buffers keep increasing their cursors while the source file returns to the loop start.
+    loopByteOffset = 0;
     guestBuffer = 0;
     guestCapacity = 0;
     guestReadOffset = 0;
@@ -598,6 +599,7 @@ class AtracID {
     get frameSamples() { return this.getMaxSamples(this.codec); }
     get decoderDelay() { return this.codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69; }
     get firstValidSample() { return Math.max(0, this.info.atracSampleOffset + this.decoderDelay); }
+    get fileReadOffset() { return this.readAddr - this.loopByteOffset; }
 
     get bufferState() {
         if (!this.dataMem) return AtracBufferState.NoData;
@@ -615,19 +617,24 @@ class AtracID {
     }
 
     get remainingFramesStatus() {
-        if (this.endAddr < this.info.inputDataSize) return Math.max(0, this.remainFrames - this.pendingPreroll);
-        return this.streamed ? Atrac3plusConstants.PSP_ATRAC_NONLOOP_STREAM_DATA_IS_ON_MEMORY :
-            Atrac3plusConstants.PSP_ATRAC_ALLDATA_IS_ON_MEMORY;
+        const fullyBuffered = this.endAddr - this.loopByteOffset >= this.info.inputDataSize;
+        if (!fullyBuffered || (this.streamed && this.playbackLoop)) {
+            return Math.max(0, this.remainFrames - this.pendingPreroll);
+        }
+        if (!this.streamed) return Atrac3plusConstants.PSP_ATRAC_ALLDATA_IS_ON_MEMORY;
+        return this.bufferState === AtracBufferState.StreamingLoop ? Atrac3plusConstants.PSP_ATRAC_LOOP_STREAM_DATA_IS_ON_MEMORY :
+            Atrac3plusConstants.PSP_ATRAC_NONLOOP_STREAM_DATA_IS_ON_MEMORY;
     }
 
     get decodingReachedEnd() {
-        return this.info.inputDataSize - this.readAddr < this.info.atracBytesPerFrame;
+        return this.info.inputDataSize - this.fileReadOffset < this.info.atracBytesPerFrame;
     }
 
     getStreamDataInfo() {
-        const remaining = this.info.inputDataSize - this.endAddr;
+        const dataOffset = this.endAddr - this.loopByteOffset;
+        const remaining = this.info.inputDataSize - dataOffset;
         if (remaining <= 0) return {bufferOffset: 0, writable: 0, fileOffset: 0};
-        const fileOffset = this.info.inputFileDataOffset + this.endAddr;
+        const fileOffset = this.info.inputFileDataOffset + dataOffset;
         if (!this.streamed) return {bufferOffset: fileOffset, writable: remaining, fileOffset};
 
         // The circular buffer wraps at the last complete frame that fits after its read cursor.
@@ -642,9 +649,41 @@ class AtracID {
 
     getNumberOfSamplesInNextFrame() {
         if (this.decodingReachedEnd) return 0;
-        const size = this.getMaxSamples(this.codec) - this.skipSamples;
-        if (this.info.atracEndSample < 0) return size;
-        return Math.max(0, Math.min(size, this.info.atracEndSample - this.currentFrame + 1));
+        const size = this.frameSamples - this.skipSamples;
+        const endSample = this.playbackLoop?.endSample ?? this.info.atracEndSample;
+        if (endSample < 0) return size;
+        return Math.max(0, Math.min(size, endSample - this.currentFrame + 1));
+    }
+
+    private get playbackLoop() {
+        const loop = this.info.loops[0];
+        if (this.info.loopNum && loop && loop.startSample <= loop.endSample && this.currentFrame <= loop.endSample &&
+            (!this.streamed || this.bufferState === AtracBufferState.StreamingLoop)) return loop;
+        return undefined;
+    }
+
+    getSeekPoint(absoluteSample: number) {
+        const frame = Math.floor(absoluteSample / this.frameSamples);
+        const skipSamples = absoluteSample % this.frameSamples;
+        const preroll = skipSamples < this.decoderDelay ? 2 : 1;
+        const readOffset = (frame - (frame === 1 ? 1 : preroll)) * this.info.atracBytesPerFrame;
+        return {readOffset, preroll, skipSamples};
+    }
+
+    finishFrame(samples: number) {
+        const loop = this.playbackLoop;
+        this.moveNext();
+        this.currentFrame += samples;
+        this.skipSamples = 0;
+        if (!loop || this.currentFrame <= loop.endSample) return;
+
+        const seek = this.getSeekPoint(this.firstValidSample + loop.startSample);
+        if (this.streamed) this.loopByteOffset = this.readAddr - seek.readOffset;
+        else this.readAddr = seek.readOffset;
+        this.currentFrame = loop.startSample;
+        this.skipSamples = seek.skipSamples;
+        this.pendingPreroll = seek.preroll;
+        if (this.info.loopNum > 0) this.info.loopNum--;
     }
 
     getMaxSamples(codecType: CodecType) {

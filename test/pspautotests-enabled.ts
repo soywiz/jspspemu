@@ -2,6 +2,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/atrac/addstreamdata',
     'audio/atrac/atractest',
     'audio/atrac/decode',
+    'audio/atrac/getremainframe',
     'audio/atrac/getsoundsample',
     'audio/atrac/ids',
     'audio/atrac/replay',
