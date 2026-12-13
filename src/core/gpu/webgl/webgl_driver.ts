@@ -408,6 +408,7 @@ export class WebGlPspDrawDriver {
 		const textured = state.isTextured(vs, primType);
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
+        if (primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (state.fog.enabled) effects |= VertexEffects.Fog;
@@ -430,6 +431,13 @@ export class WebGlPspDrawDriver {
             const width = vs.transform2D ? 480 : Math.abs(state.viewport.width * 2);
             const height = vs.transform2D ? 272 : Math.abs(state.viewport.height * 2);
             program.getUniform('u_pointViewport').set3f(width, height, this.getScaleRatio());
+        }
+        if (effects & VertexEffects.Triangles) {
+            const viewportWidth = vs.transform2D ? this.canvas.width : Math.abs(state.viewport.width * 2) * this.getScaleRatio();
+            const viewportHeight = vs.transform2D ? this.canvas.height : Math.abs(state.viewport.height * 2) * this.getScaleRatio();
+            const step = 1 / 16;
+            program.getUniform('u_triangleEdgeBias').set4f(viewportWidth > 0 ? -2 * step / viewportWidth : 0,
+                viewportHeight > 0 ? 2 * step / viewportHeight : 0, -step, step);
         }
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];

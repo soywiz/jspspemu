@@ -80,6 +80,19 @@ uniform int u_enableBilinear;
 #endif
 
 uniform float time;
+#ifdef TRIANGLE_PRIMITIVE
+  uniform highp vec4 u_triangleEdgeBias;
+
+  highp vec4 originalTriangleSample(highp vec4 value) {
+    // Undo the viewport translation for interpolation using the affine value/w and 1/w planes.
+    highp float reciprocalW = gl_FragCoord.w;
+    highp vec4 plane = value * reciprocalW;
+    highp vec2 offset = u_triangleEdgeBias.zw;
+    plane += dFdx(plane) * offset.x + dFdy(plane) * offset.y;
+    reciprocalW += dFdx(reciprocalW) * offset.x + dFdy(reciprocalW) * offset.y;
+    return plane / reciprocalW;
+  }
+#endif
 
 void main() {
   #ifdef DEBUG
@@ -92,13 +105,20 @@ void main() {
   #else
     #if defined(VERTEX_COLOR) || defined(LIGHTING)
       fragColor = v_Color;
+      #ifdef TRIANGLE_PRIMITIVE
+        fragColor = originalTriangleSample(v_Color);
+      #endif
     #else
       fragColor = uniformColor;
     #endif
 
     #ifdef VERTEX_TEXTURE
       vec4 texColor;
-      texColor = sampleTexture(v_Texcoord.st);
+      highp vec2 uv = v_Texcoord.st;
+      #ifdef TRIANGLE_PRIMITIVE
+        uv = originalTriangleSample(v_Texcoord).st;
+      #endif
+      texColor = sampleTexture(uv);
       if (u_enableTextures == 0) {
         texColor.rgb = vec3(1.0, 1.0, 1.0);
       }
@@ -144,10 +164,18 @@ void main() {
       }
     #endif
     #ifdef LIGHTING
-      fragColor.rgb += v_Specular;
+      #ifdef TRIANGLE_PRIMITIVE
+        fragColor.rgb += originalTriangleSample(vec4(v_Specular, 0.0)).rgb;
+      #else
+        fragColor.rgb += v_Specular;
+      #endif
     #endif
     #ifdef FOG
-      fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(v_Fog, 0.0, 1.0));
+      float fog = v_Fog;
+      #ifdef TRIANGLE_PRIMITIVE
+        fog = originalTriangleSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
+      #endif
+      fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(fog, 0.0, 1.0));
     #endif
   #endif
 }
@@ -175,6 +203,9 @@ uniform mat4 u_modelViewProjMatrix;
 uniform int u_enableSkinning;
 #ifdef POINT_PRIMITIVE
   uniform highp vec3 u_pointViewport;
+#endif
+#ifdef TRIANGLE_PRIMITIVE
+  uniform highp vec4 u_triangleEdgeBias;
 #endif
 
 #define TYPE_VOID 0
@@ -467,6 +498,10 @@ void main() {
     #endif
 
     gl_Position = u_modelViewProjMatrix * pos;
+    #ifdef TRIANGLE_PRIMITIVE
+      // Move the coverage slightly toward the top left to match GE edge ties at pixel centers.
+      gl_Position.xy += gl_Position.w * u_triangleEdgeBias.xy;
+    #endif
     #ifdef POINT_PRIMITIVE
       gl_PointSize = u_pointViewport.z;
       #ifndef TRANSFORM_2D
