@@ -53,6 +53,7 @@ export const enum IndexEnum {
 	Void = 0,
 	Byte = 1,
 	Short = 2,
+	Word = 3,
 }
 
 export const enum NumericEnum {
