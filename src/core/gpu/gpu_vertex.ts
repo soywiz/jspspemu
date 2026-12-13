@@ -291,6 +291,10 @@ export class OptimizedDrawBuffer {
 		for (let n = 0; n < vertexCount; n++) this.indices[this.indexOffset++] = this.vertexIndex++;
 	}
 
+    repeatNextIndex() {
+        this.indices[this.indexOffset++] = this.vertexIndex;
+    }
+
 	addVerticesIndicesSprite(vertexCount:number) {
 		for (let n = 0; n < vertexCount / 2; n++) {
 			this.indices[this.indexOffset++] = this.vertexIndex + 3;

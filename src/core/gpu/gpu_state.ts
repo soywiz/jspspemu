@@ -918,5 +918,6 @@ export const enum PrimitiveType {
 	TriangleStrip = 4,
 	TriangleFan = 5,
 	Sprites = 6,
+	KeepPrevious = 7,
 }
 
