@@ -14,7 +14,8 @@ export class Callback {
 }
 
 export class CallbackManager {
-    private readonly uids = new UidCollection<Callback>();
+    // Keep callback UIDs distinct from the low IDs used by other kernel object collections.
+    private readonly uids = new UidCollection<Callback>(0x20000, false);
     private readonly callbacksByThread = new Map<Thread, Set<Callback>>();
     private readonly normalCallbacks: Array<{callback: number, args: number[]}> = [];
     readonly onAdded = new Signal1<number>();

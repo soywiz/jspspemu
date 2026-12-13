@@ -3,26 +3,27 @@ import {AcceptCallbacks} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {Thread} from "../manager/thread";
 import {KernelWaitQueue} from "../manager/waitqueue";
-import {I32, nativeFunction, STRING, THREAD, U32} from "../utils";
+import {I32, nativeFunction, THREAD, U32} from "../utils";
 
 export class sceUmdUser {
 	constructor(private context: EmulatorContext) { }
 
-	callbackIds = <number[]>[];
+    private callbackId = 0;
     private readonly waiters = new KernelWaitQueue<number>(this, 'sceUmdWaitDriveStat');
     private activated = true;
 
 	@nativeFunction(0xAEE7404D, 150)
 	@U32 sceUmdRegisterUMDCallBack(@I32 callbackId: number) {
-		this.callbackIds.push(callbackId);
+		if (!this.context.callbackManager.get(callbackId)) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+		this.callbackId = callbackId;
 		return 0;
 	}
 
 	@nativeFunction(0xBD2BDE07, 150)
     @U32 sceUmdUnRegisterUMDCallBack(@I32 callbackId: number) {
-		if (!this.callbackIds.contains(callbackId)) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
-		this.callbackIds.remove(callbackId);
-		return 0;
+		if (this.callbackId !== callbackId) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+		this.callbackId = 0;
+		return this.context.compiledSdkVersion > 0x03000000 ? 0 : callbackId;
 	}
 
 	@nativeFunction(0x46EBB729, 150)
@@ -64,21 +65,25 @@ export class sceUmdUser {
             if (waiter.value & this.sceUmdGetDriveStat()) waiter.finish(0);
         }
 
-		this.callbackIds.forEach(callbackId => {
-			//const state = this.context.threadManager.current.state;
-			this.context.callbackManager.notify(callbackId, data);
-		});
+		if (this.callbackId) this.context.callbackManager.notify(this.callbackId, data);
 	}
 
 	@nativeFunction(0xC6183D47, 150)
-    @U32 sceUmdActivate(@I32 mode: number, @STRING drive: string) {
+    @U32 sceUmdActivate(@U32 mode: number, @U32 drive: number) {
+		const memory = this.context.memory;
+		if ((mode !== 1 && mode !== 2) || !drive || (drive | 0) < 0 || !memory.isValidAddress(drive) ||
+			memory.availableAfterAddress(drive) < 7 || memory.getPointerStream(drive, 7)?.readString(7) !== 'disc0:\0') {
+			return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+		}
 		this.activated = true;
-		this._notify(PspUmdState.PSP_UMD_READABLE | PspUmdState.PSP_UMD_READY | PspUmdState.PSP_UMD_PRESENT);
+		const ready = this.context.compiledSdkVersion !== 0 ? PspUmdState.PSP_UMD_READY : 0;
+		this._notify(PspUmdState.PSP_UMD_READABLE | ready | PspUmdState.PSP_UMD_PRESENT);
 		return 0;
 	}
 
 	@nativeFunction(0xE83742BA, 150)
-    @U32 sceUmdDeactivate(@I32 mode: number, @STRING drive: string) {
+    @U32 sceUmdDeactivate(@U32 mode: number, @U32 drive: number) {
+		if (mode > 18 || (mode === 2 && !drive) || (drive | 0) < 0) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
 		this.activated = false;
 		this._notify(PspUmdState.PSP_UMD_READY | PspUmdState.PSP_UMD_PRESENT);
 		return 0;
@@ -87,6 +92,17 @@ export class sceUmdUser {
 	@nativeFunction(0x6B4A146C, 150)
     @U32 sceUmdGetDriveStat() {
         return PspUmdState.PSP_UMD_PRESENT | PspUmdState.PSP_UMD_READY | (this.activated ? PspUmdState.PSP_UMD_READABLE : 0);
+	}
+
+	@nativeFunction(0x340B7686, 150)
+    @U32 sceUmdGetDiscInfo(@U32 address: number) {
+		const memory = this.context.memory;
+		if (!address || (address | 0) < 0 || !memory.isValidAddress(address) ||
+			memory.availableAfterAddress(address) < 8 || memory.readUInt32(address) !== 8) {
+			return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+		}
+		memory.writeInt32(address + 4, UmdDiscType.Game);
+		return 0;
 	}
 
 	@nativeFunction(0x56202973, 150)
@@ -105,6 +121,10 @@ export class sceUmdUser {
 		//console.warn('called sceUmdGetErrorStat!');
         return 0;
 	}
+}
+
+enum UmdDiscType {
+	Game = 0x10,
 }
 
 enum UmdCheckMedium {
