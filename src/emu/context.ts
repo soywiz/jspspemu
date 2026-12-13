@@ -15,6 +15,7 @@ import {CallbackManager} from "../hle/manager/callback";
 import {ModuleManager} from "../hle/manager/module";
 import {FileManager} from "../hle/manager/file";
 import {Interop} from "../hle/manager/interop";
+import type {sceJpeg} from "../hle/module/sceJpeg";
 
 export interface ISymbol {
 	address: number;
@@ -68,6 +69,7 @@ export class EmulatorContext {
 	gameTitle = 'unknown';
 	gameId = 'unknown';
     compiledSdkVersion = 0;
+    jpeg?: sceJpeg;
     loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;
     showSystemMessage?: (message: string, yesNo: boolean) => boolean;
 

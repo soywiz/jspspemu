@@ -51,6 +51,7 @@ export class sceUtility {
 	private unloadModule(module: PspModule, av: boolean) {
 		if (PspModule[module] === undefined) return av ? SceKernelErrors.ERROR_AV_MODULE_BAD_ID : SceKernelErrors.ERROR_MODULE_BAD_ID;
 		if (!this.loadedModules.delete(module)) return av ? SceKernelErrors.ERROR_AV_MODULE_NOT_LOADED : SceKernelErrors.ERROR_MODULE_NOT_LOADED;
+		if (module === PspModule.PSP_MODULE_AV_AVCODEC) this.context.jpeg?.reset();
 		return 0;
 	}
 
