@@ -121,6 +121,7 @@ export const enabledPspAutotests: readonly string[] = [
     'malloc/malloc',
     'misc/dcache',
     'misc/libc',
+    'misc/reg',
     'misc/sdkver',
     'misc/testgp',
     'misc/timeconv',
