@@ -29,6 +29,7 @@ import {Component} from "../../core/component";
 import {LwMutexManager} from "./lwmutex";
 import {SemaphoreManager} from "./semaphore";
 import {EventFlagManager} from "./eventflag";
+import {KernelClock} from "./kernelclock";
 
 const console = logger.named('hle.thread');
 
@@ -149,6 +150,20 @@ export class Thread {
         const previous = this.wakeupCount;
         this.wakeupCount = 0;
         return previous;
+    }
+
+    private delays = new Set<() => void>();
+
+    delay(microseconds: number, callbacks: AcceptCallbacks) {
+        const delay = Math.max(microseconds, 200) + 10;
+        const promise = new PromiseFast<number>(resolve => {
+            const cancel = this.manager.clock.schedule(delay, () => {
+                this.delays.delete(cancel);
+                resolve(0);
+            });
+            this.delays.add(cancel);
+        });
+        return new WaitingThreadInfo('sceKernelDelayThread', this, promise, callbacks, Compensate.NO);
     }
 
 	accumulatedMicroseconds = 0;
@@ -306,6 +321,8 @@ export class Thread {
     }
 
     stop(reason: string) {
+        for (const cancel of this.delays) cancel();
+        this.delays.clear();
         if (this.callbackFrames.length) this.state = this.callbackFrames[0].state;
         this.callbackFrames.length = 0;
 		this.running = false;
@@ -331,6 +348,7 @@ export class Thread {
 }
 
 export class ThreadManager implements Component {
+    readonly clock = new KernelClock(() => this.eventOcurred());
     readonly lwMutexes: LwMutexManager;
     readonly semaphores = new SemaphoreManager();
     readonly eventFlags = new EventFlagManager();
@@ -406,6 +424,7 @@ export class ThreadManager implements Component {
 		if (!this.running) return;
 
         this.enqueued = false;
+        this.clock.leaveIdle();
         const start = window.performance.now();
 
         while (true) {
@@ -414,6 +433,11 @@ export class ThreadManager implements Component {
 			}
 
             const canDispatch = this.dispatchEnabled && this.interruptManager.enabled;
+            if (this.interruptManager.enabled && this.clock.runDue()) {
+                // Deliver the wake's promise before choosing the next runnable thread.
+                this.eventOcurred();
+                return;
+            }
             const schedulable = canDispatch ? this.threads.elements : [this.current];
             let next: Thread | undefined;
             for (const thread of schedulable) {
@@ -441,6 +465,7 @@ export class ThreadManager implements Component {
                 return;
 			}
         }
+        this.clock.idle();
     }
 
 	private runThreadStep(thread: Thread) {
@@ -484,6 +509,7 @@ export class ThreadManager implements Component {
 
     unregister() {
 		this.running = false
+		this.clock.stop();
 		this.lwMutexes.stop();
 		this.semaphores.stop();
 		this.eventFlags.stop();

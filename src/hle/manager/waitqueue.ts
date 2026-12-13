@@ -1,5 +1,5 @@
 import {Stream} from "../../global/stream";
-import {AcceptCallbacks, PromiseFast, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Thread} from "./thread";
 
@@ -17,20 +17,23 @@ export class KernelWaitQueue<T> {
     wait(thread: Thread, value: T, timeout: Stream | null, callbacks: AcceptCallbacks,
          onFinish?: (result: number) => void, onTimeout?: () => void) {
         const micros = timeout?.slice().readUInt32();
-        const deadline = micros === undefined ? undefined : performance.now() + micros / 1000;
+        const clock = thread.manager.clock;
+        // On PSP the kernel's alarm has a minimum interval and delivery latency.
+        const delay = micros === undefined ? undefined : Math.max(micros, 205) + 12;
+        const deadline = delay === undefined ? undefined : clock.microseconds + delay;
         const promise = new PromiseFast<number>(resolve => {
-            let timer: ReturnType<typeof setTimeout> | undefined;
+            let cancelTimer: (() => void) | undefined;
             const waiter: Waiter<T> = {
                 thread, value,
                 finish: (result, resume = true) => {
                     const index = this.entries.indexOf(waiter);
                     if (index < 0) return;
                     this.entries.splice(index, 1);
-                    if (timer !== undefined) clearTimeout(timer);
+                    cancelTimer?.();
                     if (!resume || !thread.isWaitingOn(this.owner)) return;
                     if (timeout && deadline !== undefined) {
                         const remaining = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ? 0 :
-                            Math.min(micros!, Math.max(0, Math.ceil((deadline - performance.now()) * 1000)));
+                            Math.max(0, Math.floor(deadline - clock.microseconds));
                         timeout.slice().writeUInt32(remaining);
                     }
                     onFinish?.(result);
@@ -38,14 +41,14 @@ export class KernelWaitQueue<T> {
                 },
             };
             this.entries.push(waiter);
-            if (micros !== undefined) {
-                timer = setTimeout(() => {
+            if (delay !== undefined) {
+                cancelTimer = clock.schedule(delay + 18, () => {
                     waiter.finish(Errors.ERROR_KERNEL_WAIT_TIMEOUT);
                     onTimeout?.();
-                }, micros / 1000);
+                });
             }
         });
-        return new WaitingThreadInfo(this.name, this.owner, promise, callbacks);
+        return new WaitingThreadInfo(this.name, this.owner, promise, callbacks, Compensate.NO);
     }
 
     cleanup() {

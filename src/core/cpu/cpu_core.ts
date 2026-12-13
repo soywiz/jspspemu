@@ -22,6 +22,7 @@ import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
 import {Float32, Int32, Int64, IType, Ptr, StringzVariable, UInt32} from "../../global/struct";
 import {Stream} from "../../global/stream";
+import type {Thread} from "../../hle/manager/thread";
 
 //const DEBUG_FUNCGEN = true;
 const DEBUG_FUNCGEN = false;
@@ -293,7 +294,7 @@ export class CpuState extends Instruction {
     }
 
     throwCpuBreakException(): never {
-        this.thread.stop('CpuSpecialAddresses.EXIT_THREAD');
+        this.thread!.stop('CpuSpecialAddresses.EXIT_THREAD');
         this.throwEndCycles()
     }
 
@@ -302,7 +303,7 @@ export class CpuState extends Instruction {
     }
 
     returnFromCallback(): never {
-        this.thread.returnFromCallback(this.V0);
+        this.thread!.returnFromCallback(this.V0);
         this.throwEndCycles();
     }
 
@@ -605,7 +606,8 @@ export class CpuState extends Instruction {
 	LO: number = 0;
 	HI: number = 0;
 
-	thread: any = null;
+	thread: Thread | null = null;
+	get kernelClock() { return this.thread?.manager.clock; }
 
 	setPC(pc: number) {
 	    this.PC = pc
@@ -1041,6 +1043,7 @@ export class CpuState extends Instruction {
 		//if (DebugOnce('state.cache', 100)) console.warn(sprintf('cache opcode! %08X+%d, type: %d', rs, offset, type));
 	}
 	syscall(id: number) {
+		this.kernelClock?.advance(1);
 		this.syscallManager.call(this, id);
 		this.checkCyclesSyscall(id);
 	}
@@ -1149,8 +1152,13 @@ export class CpuState extends Instruction {
 	}
 	
 	checkCycles(cycles: number) {
+		const timerDue = this.kernelClock?.advance(cycles);
 		if (this.insideInterrupt || this.executionDeadline === Infinity) return;
 		this.cycles += Math.max(cycles, 1);
+		if (timerDue && this.IC) {
+			this.jumpCall = null;
+			this.throwEndCycles();
+		}
 		if (this.cycles < 2048) return;
 		this.cycles = 0;
 		if (performance.now() < this.executionDeadline) return;
@@ -1950,6 +1958,7 @@ export class FunctionGenerator {
 			
 		for (let PC = info.min; PC <= info.max; PC += 4) {
             if (labels[PC]) {
+                if (cycles) func.add(createCycles(PC));
                 func.add(labels[PC]);
                 func.add(createCycles(PC));
                 const loop = this.instructionCache.getWasmLoop(PC, info);
@@ -1957,7 +1966,6 @@ export class FunctionGenerator {
                     const argument = `wasmLoop_${PC.toString(16)}`;
                     args[argument] = loop;
                     func.add(ast.raw(`args.${argument}.execute(state);`));
-                    cycles += (loop.end - PC) / 4;
                     PC = loop.end - 4;
                     continue;
                 }
@@ -1967,16 +1975,18 @@ export class FunctionGenerator {
             const ins = this.generatePspInstruction(di);
             let delayedSlotInstruction: PspInstructionStm;
 
-            // @TODO: we should check the cycles per instruction
-			cycles++;
-			
 			if (type.name == 'syscall') {
+				func.add(createCycles(PC));
 				func.add(ast.raw(`${state_PC} = ${PC + 4};`));
 			}
 
 			if (!type.hasDelayedBranch) {
+				if (type.name !== 'syscall') cycles++;
 				func.add(ins);
 			} else {
+                func.add(createCycles(PC));
+                // Charge the branch and its delay slot together without yielding between them.
+                func.add(ast.raw(`state.kernelClock?.advance(2);`));
                 const di2 = this.decodeInstruction(PC + 4);
                 delayedSlotInstruction = this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
@@ -2019,8 +2029,6 @@ export class FunctionGenerator {
 					func.add(ast.raw(`if (${state_PC} != expectedRA) { ${state_jumpCall} = null; return; }`));
 					func.add(ast.raw('}'));
 				} else if (type.isJumpNoLink) {
-					func.add(createCycles(PC));
-					//func.add(createCycles(PC));
 					//func.add(ast.raw('state.jumpCall = state.getFunction(state.PC = BRANCHPC);'));
 					if (type.name == 'jr') {
 						func.add(ins);
@@ -2052,7 +2060,6 @@ export class FunctionGenerator {
 						}
 						func.add(createCycles(nextAddress));
 					} else {
-						func.add(createCycles(PC));
 						func.add(ins);
 						func.add(delayedCode);
 						func.add(ast.raw(`if (BRANCHFLAG) {`));

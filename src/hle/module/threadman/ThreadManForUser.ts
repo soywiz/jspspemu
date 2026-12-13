@@ -96,7 +96,7 @@ export class ThreadManForUser {
 	}
 
 	private _sceKernelDelayThreadCB(thread: Thread, delayInMicroseconds: number, acceptCallbacks: AcceptCallbacks) {
-		return new WaitingThreadInfo('_sceKernelDelayThreadCB', `microseconds:${delayInMicroseconds}`, thread.delayMicrosecondsAsync(delayInMicroseconds, false), acceptCallbacks);
+        return thread.delay(delayInMicroseconds, acceptCallbacks);
 	}
 
 	@nativeFunction(0xCEADEB47, 150)
@@ -278,7 +278,7 @@ export class ThreadManForUser {
     }
 
 	_getCurrentMicroseconds() {
-		return this.context.rtc.getCurrentUnixMicroseconds();
+        return Math.floor(this.context.threadManager.clock.microseconds);
 	}
 
 	@nativeFunction(0x110DEC9A, 150)

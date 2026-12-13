@@ -131,20 +131,19 @@ function field(value: string) { return [value.length, ...Array.from(value, char 
 function moduleBytes(body: number[], condition: number[], delay: number[]) {
     const i32 = 0x7f;
     const code = [
-        1, 3, i32, // Branch condition, remaining iterations and aligned guest address.
-        ...constant(262144), Op.LocalSet, 1,
+        1, 2, i32, // Branch condition and aligned guest address, after the iteration budget.
         Op.Loop, 0x40,
         ...body,
-        ...condition, Op.LocalSet, 0,
+        ...condition, Op.LocalSet, 1,
         ...delay,
-        Op.LocalGet, 0, Op.Eqz, Op.If, 0x40, ...constant(1), Op.Return, Op.End,
-        Op.LocalGet, 1, ...constant(1), Op.Sub, Op.LocalTee, 1, Op.BranchIf, 0,
+        Op.LocalGet, 1, Op.Eqz, Op.If, 0x40, ...constant(0), Op.LocalGet, 0, Op.Sub, Op.Return, Op.End,
+        Op.LocalGet, 0, ...constant(1), Op.Sub, Op.LocalTee, 0, Op.BranchIf, 0,
         Op.End,
         ...constant(0), Op.End,
     ];
     return new Uint8Array([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
-        ...section(1, [3, 0x60, 2, i32, i32, 1, i32, 0x60, 3, i32, i32, i32, 0, 0x60, 0, 1, i32]),
+        ...section(1, [3, 0x60, 2, i32, i32, 1, i32, 0x60, 3, i32, i32, i32, 0, 0x60, 1, i32, 1, i32]),
         ...section(2, [3,
             ...field('env'), ...field('load'), 0, 0,
             ...field('env'), ...field('store'), 0, 1,
@@ -158,7 +157,7 @@ function moduleBytes(body: number[], condition: number[], delay: number[]) {
 
 export class WasmLoop {
     private module?: WebAssembly.Module;
-    private runners = new WeakMap<CpuState, (() => number) | null>();
+    private runners = new WeakMap<CpuState, ((budget: number) => number) | null>();
 
     constructor(readonly start: number, readonly end: number, bytes: Uint8Array,
                 private instructions: [number, string][], private stats: CpuCompilationStats) {
@@ -171,27 +170,39 @@ export class WasmLoop {
 
     execute(state: CpuState) {
         const runner = this.getRunner(state);
+        const instructionCount = this.instructions.length;
+        const deadline = state.insideInterrupt ? Infinity : state.kernelClock?.cyclesUntilDeadline ?? Infinity;
+        const budget = Math.max(1, Math.ceil(deadline / instructionCount));
         if (runner) {
             this.stats.wasmRuns++;
             if (state.memory.wasmLayout) this.stats.wasmDirectRuns++;
-            let finished = runner();
-            while (!finished && state.insideInterrupt) finished = runner();
-            if (!finished) this.yieldLoop(state);
-            state.setPC(this.end);
+            const iterations = Math.min(262144, budget);
+            while (true) {
+                const remaining = runner(iterations);
+                state.setPC(remaining ? this.end : this.start);
+                const executed = remaining ? iterations + remaining + 1 : iterations;
+                state.checkCycles(executed * instructionCount);
+                if (remaining) break;
+                if (!state.insideInterrupt) this.yieldLoop(state);
+            }
             return;
         }
 
         this.stats.interpreterRuns++;
         state.setPC(this.start);
-        const iterations = Math.ceil(16384 / this.instructions.length);
+        const iterations = Math.min(budget, Math.ceil(16384 / instructionCount));
         for (let iteration = 0; iteration < iterations || state.insideInterrupt; iteration++) {
             for (const [word, method] of this.instructions) {
                 state.IDATA = word;
                 const execute = (state as unknown as Record<string, (this: CpuState) => void>)[method];
                 execute.call(state);
             }
-            if (state.PC === this.end) return;
+            if (state.PC === this.end) {
+                state.checkCycles((iteration + 1) * instructionCount);
+                return;
+            }
         }
+        state.checkCycles(iterations * instructionCount);
         this.yieldLoop(state);
     }
 
@@ -209,15 +220,15 @@ export class WasmLoop {
         const existing = this.runners.get(state);
         if (existing !== undefined) return existing;
         const start = performance.now();
-        let runner: (() => number) | null = null;
+        let runner: ((budget: number) => number) | null = null;
         try {
             const instance = new WebAssembly.Instance(this.module, {env: {
                 registers,
                 load: (address: number, operation: number) => memory[loads[operation]](address),
                 store: (address: number, value: number, operation: number) => memory[stores[operation]](address, value),
             }});
-            const run = instance.exports.run as () => number;
-            runner = layout ? () => state.withWasmRegisters(layout.registerScratch, run) : run;
+            const run = instance.exports.run as (budget: number) => number;
+            runner = layout ? budget => state.withWasmRegisters(layout.registerScratch, () => run(budget)) : run;
         } catch {
             this.stats.wasmFailures++;
         }
