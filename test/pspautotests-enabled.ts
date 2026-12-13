@@ -46,6 +46,7 @@ export const enabledPspAutotests: readonly string[] = [
     'display/setframebuf',
     'display/setmode',
     'dmac/dmactest',
+    'gpu/ge/edram',
     'hash/hash',
     'hash/md5ctx',
     'hash/mt19937ctx',

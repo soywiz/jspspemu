@@ -157,7 +157,10 @@ export class Emulator {
         this.controller.register()
         this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgl_canvas, clock)
         this.gpu = new PspGpu(this.memory, this.display, this.interop, this.gpuStats)
-        this.gpu.onDrawBatches.pipeTo(this.onDrawBatches)
+        this.gpu.onDrawBatches.add((data, batches) => {
+            if (this.onDrawBatches.length) this.onDrawBatches.dispatch(data, batches);
+            else this.gpu.sync();
+        });
         this.moduleManager = new ModuleManager(this.context)
         this.netManager = new NetManager()
 
