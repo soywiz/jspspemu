@@ -105,8 +105,11 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
     // The message test repeats the complete dialog lifecycle. Nested browser timers also slow savedata polling.
-    const needsExtraTime = name === 'utility/msgdialog/dialog' || (name === 'utility/savedata/noupdate' && typeof document !== 'undefined');
-    const deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    const browser = typeof document !== 'undefined';
+    const needsExtraTime = name === 'utility/msgdialog/dialog' || (name === 'utility/savedata/noupdate' && browser);
+    let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    // The curve test waits for thousands of SAS grains, each with a separate Media Engine delay.
+    if (name === 'audio/sascore/adsrcurve') deadlineMs = browser ? 150000 : 60000;
     const emulator = new Emulator();
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.

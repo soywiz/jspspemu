@@ -24,6 +24,7 @@ async function main() {
     const dataRoot = path.join(root, 'data');
     const args = process.argv.slice(2);
     const cases = args.filter(arg => arg.startsWith('--psp-test=')).map(arg => arg.slice('--psp-test='.length));
+    const watchdogMs = cases.includes('audio/sascore/adsrcurve') ? 160000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
     const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');
@@ -41,7 +42,7 @@ async function main() {
     const finished = new Promise((resolve, reject) => { done = resolve; fail = reject; });
     const restartWatchdog = () => {
         clearTimeout(watchdog);
-        watchdog = setTimeout(() => fail(new Error(`The browser autotests stopped reporting results\n${browserLog}`)), 70000);
+        watchdog = setTimeout(() => fail(new Error(`The browser autotests stopped reporting results\n${browserLog}`)), watchdogMs);
     };
     const server = http.createServer(async (request, response) => {
         try {
