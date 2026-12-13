@@ -130,6 +130,8 @@ export class SyscallManager {
         return id;
     }
 
+    unregister(id: number) { delete this.calls[id]; }
+
 	getName(id: number) {
         const c = this.calls[id];
         if (c) return c.name;

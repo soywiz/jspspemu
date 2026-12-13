@@ -1,6 +1,6 @@
 ﻿import {NumberDictionary, StringDictionary} from "../../global/utils";
 import {NativeFunction} from "../../core/cpu/cpu_core";
-import type {MemoryPartition} from "./memory";
+import type {PspElfLoader} from "../elf_psp";
 
 export class ModuleWrapper {
     private names: StringDictionary<NativeFunction> = {};
@@ -47,7 +47,7 @@ export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<any> = {};
     private aliases: StringDictionary<string> = {};
-    private readonly guestModules = new Map<number, MemoryPartition>();
+    private readonly guestModules = new Map<number, PspElfLoader>();
     private nextGuestModuleId = 0x100000;
 
 	constructor(public context:any) {
@@ -87,18 +87,20 @@ export class ModuleManager {
 
     registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
 
-    registerGuestModule(memory: MemoryPartition) {
+    registerGuestModule(module: PspElfLoader) {
         const id = this.nextGuestModuleId++;
-        this.guestModules.set(id, memory);
+        this.guestModules.set(id, module);
         return id;
     }
 
     getGuestModuleIds() { return Array.from(this.guestModules.keys()); }
+    getGuestModule(id: number) { return this.guestModules.get(id); }
+    unregisterGuestModule(id: number) { this.guestModules.delete(id); }
 
     findGuestModuleId(address: number) {
         const physical = address & 0x1fffffff;
-        for (const [id, memory] of this.guestModules) {
-            if (physical >= memory.low && physical < memory.high) return id;
+        for (const [id, module] of this.guestModules) {
+            if (module.partition.contains(physical)) return id;
         }
     }
 

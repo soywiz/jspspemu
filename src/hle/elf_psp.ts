@@ -17,7 +17,7 @@ import {
 } from "../format/elf";
 import {MipsAssembler} from "../core/cpu/cpu_assembler";
 import {ElfDwarfLoader} from "../format/elf_dwarf";
-import {MemoryManager, MemoryPartition} from "./manager/memory";
+import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./manager/memory";
 import {ModuleManager} from "./manager/module";
 import {NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
 import {Instruction} from "../core/cpu/cpu_instruction";
@@ -94,32 +94,54 @@ export class PspElfLoader implements ISymbolLookup {
 	partition: MemoryPartition;
     // @ts-ignore
 	elfDwarfLoader: ElfDwarfLoader;
+    private readonly importSyscalls: number[] = [];
 
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
     }
 
 	load(stream: Stream) {
-		//console.warn('PspElfLoader.load');
 		this.elfLoader = ElfLoader.fromStream(stream);
-
-		//ElfSectionHeaderFlags.Allocate
-
 		this.allocateMemory();
-		this.writeToMemory();
-		this.relocateFromHeaders();
-		this.readModuleInfo();
-		this.updateModuleImports();
-
-		this.elfDwarfLoader = new ElfDwarfLoader();
-		this.elfDwarfLoader.parseElfLoader(this.elfLoader);
-		this.moduleManager.registerGuestModule(this.partition);
-
-		//this.memory.dump(); debugger;
-
-		//this.elfDwarfLoader.getSymbolAt();
-
-		//logger.log(this.moduleInfo);
+		try {
+			this.writeToMemory();
+			this.relocateFromHeaders();
+			this.readModuleInfo();
+			this.updateModuleImports();
+			this.elfDwarfLoader = new ElfDwarfLoader();
+			this.elfDwarfLoader.parseElfLoader(this.elfLoader);
+			return this.moduleManager.registerGuestModule(this);
+		} catch (error) {
+			this.release();
+			throw error;
+		}
 	}
+
+    release() {
+        for (const id of this.importSyscalls) this.syscallManager.unregister(id);
+        this.importSyscalls.length = 0;
+        this.partition.deallocate();
+    }
+
+    get segments() {
+        return this.elfLoader.programHeaders.filter(segment => segment.type === ElfProgramHeaderType.Load)
+            .map(segment => ({address: this.baseAddress + segment.virtualAddress, size: segment.memorySize}));
+    }
+
+    get textAddress() {
+        const text = this.elfLoader.sectionHeadersByName['.text'];
+        return text ? this.baseAddress + text.address : 0;
+    }
+
+    get textSize() { return this.elfLoader.sectionHeadersByName['.text']?.size ?? 0; }
+    get bssSize() { return this.allocatedSectionSize(section => section.type === ElfSectionHeaderType.NoBits); }
+    get dataSize() {
+        return this.allocatedSectionSize(section => section.type !== ElfSectionHeaderType.NoBits && !(section.flags & ElfSectionHeaderFlags.Execute));
+    }
+
+    private allocatedSectionSize(matches: (section: ElfSectionHeader) => boolean) {
+        return this.elfLoader.sectionHeaders.reduce((size, section) =>
+            size + ((section.flags & ElfSectionHeaderFlags.Allocate) && matches(section) ? section.size : 0), 0);
+    }
 
 	getSymbolAt(address: number): ISymbol | null {
 		return this.elfDwarfLoader.getSymbolAt(address);
@@ -131,17 +153,17 @@ export class PspElfLoader implements ISymbolLookup {
 
 	private readModuleInfo() {
 		this.moduleInfo = ElfPspModuleInfo.struct.read(this.getSectionHeaderMemoryStream(this.elfLoader.sectionHeadersByName['.rodata.sceModuleInfo']));
-		this.moduleInfo.pc = this.baseAddress + this.elfLoader.header.entryPoint;
+		const entry = this.elfLoader.header.entryPoint;
+		this.moduleInfo.pc = entry === 0xffffffff ? entry : this.baseAddress + entry;
 	}
 
 	private allocateMemory() {
 		this.baseAddress = 0;
 
 		if (this.elfLoader.needsRelocation) {
-			this.baseAddress = this.memoryManager.userPartition.childPartitions.sortBy(partition => partition.size).reverse().first()!.low;
-			this.baseAddress = MathUtils.nextAligned(this.baseAddress, 0x1000);
-			//this.baseAddress = 0x08800000 + 0x4000;
-			
+			const free = this.memoryManager.userPartition.nonAllocatedPartitions.sortBy(partition => -partition.size).first();
+			if (!free) throw new OutOfMemoryError('No space for the PSP module');
+			this.baseAddress = MathUtils.nextAligned(free.low, 0x1000);
 		}
 
         let lowest = 0xFFFFFFFF;
@@ -151,7 +173,7 @@ export class PspElfLoader implements ISymbolLookup {
 			highest = Math.max(highest, (this.baseAddress + section.address + section.size));
 		});
 
-		this.elfLoader.programHeaders.forEach(program => {
+		this.elfLoader.programHeaders.filter(program => program.type === ElfProgramHeaderType.Load).forEach(program => {
 			lowest = Math.min(lowest, (this.baseAddress + program.virtualAddress));
 			highest = Math.max(highest, (this.baseAddress + program.virtualAddress + program.memorySize));
 		});
@@ -351,7 +373,9 @@ export class PspElfLoader implements ISymbolLookup {
 			registeredNativeFunctions.push(nfunc);
 
             //printf("%s:%08X -> %s", moduleImport.name, nid, syscallId);
-            return this.syscallManager.register(nfunc)
+            const id = this.syscallManager.register(nfunc);
+            this.importSyscalls.push(id);
+            return id;
         };
 
         for (let n = 0; n < moduleImport.functionCount; n++) {
