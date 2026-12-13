@@ -4,6 +4,8 @@ import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 import {difflib} from "../src/util/difflib";
 import {Emulator} from "../src/emu/emulator";
 import {CpuBackend} from "../src/core/cpu/cpu_core";
+import {PspDateFormat} from "../src/hle/config";
+import {PspLanguages} from "../src/hle/structs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {UriVfs} from "../src/hle/vfs/vfs_uri";
 
@@ -99,6 +101,13 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
     const emulator = new Emulator();
     emulator.cpuConfig.backend = backend;
+    // Match the system settings on the PSP that recorded the reference output.
+    emulator.config.language = PspLanguages.ENGLISH;
+    emulator.config.nickname = 'shadow';
+    emulator.config.wlanPowerSave = false;
+    emulator.config.dateFormat = PspDateFormat.DDMMYYYY;
+    emulator.config.timezoneMinutes = 60;
+    emulator.config.parentalLevel = 9;
     const renderer = createRenderer?.(emulator);
 
     let timer: ReturnType<typeof setTimeout> | undefined;

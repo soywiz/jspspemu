@@ -237,34 +237,38 @@ export class sceUtility {
 		return 0;
 	}
 
-	private _getKey(id: PSP_SYSTEMPARAM_ID): any {
+	private getSystemParamInt(id: PSP_SYSTEMPARAM_ID) {
+		const config = this.context.config;
 		switch (id) {
-			case PSP_SYSTEMPARAM_ID.INT_ADHOC_CHANNEL: return PSP_SYSTEMPARAM_ADHOC_CHANNEL.AUTOMATIC;
-			case PSP_SYSTEMPARAM_ID.INT_WLAN_POWERSAVE: return PSP_SYSTEMPARAM_WLAN_POWERSAVE.ON;
-			case PSP_SYSTEMPARAM_ID.INT_DATE_FORMAT: return PSP_SYSTEMPARAM_DATE_FORMAT.YYYYMMDD;
-			case PSP_SYSTEMPARAM_ID.INT_TIME_FORMAT: return PSP_SYSTEMPARAM_TIME_FORMAT._24HR;
-			case PSP_SYSTEMPARAM_ID.INT_TIMEZONE: return -5 * 60;
-			case PSP_SYSTEMPARAM_ID.INT_DAYLIGHTSAVINGS: return PSP_SYSTEMPARAM_DAYLIGHTSAVINGS.STD;
-			case PSP_SYSTEMPARAM_ID.INT_LANGUAGE: return this.context.config.language;
-			case PSP_SYSTEMPARAM_ID.INT_BUTTON_PREFERENCE: return PSP_SYSTEMPARAM_BUTTON_PREFERENCE.NA;
-			case PSP_SYSTEMPARAM_ID.STRING_NICKNAME: return "USERNAME";
+			case PSP_SYSTEMPARAM_ID.INT_ADHOC_CHANNEL: return config.adhocChannel;
+			case PSP_SYSTEMPARAM_ID.INT_WLAN_POWERSAVE: return Number(config.wlanPowerSave);
+			case PSP_SYSTEMPARAM_ID.INT_DATE_FORMAT: return config.dateFormat;
+			case PSP_SYSTEMPARAM_ID.INT_TIME_FORMAT: return Number(config.use12HourClock);
+			case PSP_SYSTEMPARAM_ID.INT_TIMEZONE: return config.timezoneMinutes;
+			case PSP_SYSTEMPARAM_ID.INT_DAYLIGHTSAVINGS: return Number(config.daylightSavingTime);
+			case PSP_SYSTEMPARAM_ID.INT_LANGUAGE: return config.language;
+			case PSP_SYSTEMPARAM_ID.INT_BUTTON_PREFERENCE: return config.buttonPreference;
+			case PSP_SYSTEMPARAM_ID.INT_LOCK_PARENTAL_LEVEL: return config.parentalLevel;
 		}
-		throw (new Error("Invalid key " + id));
 	}
 
 	@nativeFunction(0xA5DA2406, 150)
-    @U32 sceUtilityGetSystemParamInt(@I32 id: PSP_SYSTEMPARAM_ID, @PTR valuePtr: Stream) {
-		//console.warn("Not implemented sceUtilityGetSystemParamInt", id, PSP_SYSTEMPARAM_ID[id]);
-        const value = parseInt(this._getKey(id));
-        if (valuePtr) valuePtr.writeInt32(value);
+	@U32 sceUtilityGetSystemParamInt(@I32 id: PSP_SYSTEMPARAM_ID, @PTR valuePtr: Stream | null) {
+		const value = this.getSystemParamInt(id);
+		if (value === undefined) return SceKernelErrors.ERROR_UTILITY_INVALID_SYSTEM_PARAM_ID;
+		if (!valuePtr || valuePtr.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+		valuePtr.writeInt32(value);
 		return 0;
 	}
 
 	@nativeFunction(0x34B78343, 150)
-    @U32 sceUtilityGetSystemParamString(@I32 id: PSP_SYSTEMPARAM_ID, @PTR strPtr: Stream, @I32 len: number) {
-        let value = String(this._getKey(id));
-        value = value.substr(0, Math.min(value.length, len - 1));
-		if (strPtr) strPtr.writeStringz(value);
+	@U32 sceUtilityGetSystemParamString(@I32 id: PSP_SYSTEMPARAM_ID, @PTR strPtr: Stream | null, @I32 length: number) {
+		if (id !== PSP_SYSTEMPARAM_ID.STRING_NICKNAME) return SceKernelErrors.ERROR_UTILITY_INVALID_SYSTEM_PARAM_ID;
+		const nickname = new TextEncoder().encode(this.context.config.nickname);
+		if (length <= nickname.length) return SceKernelErrors.ERROR_UTILITY_STRING_TOO_LONG;
+		if (!strPtr || strPtr.available < length) return SceKernelErrors.ERROR_INVALID_POINTER;
+		strPtr.writeBytes(nickname);
+		strPtr.writeUInt8(0);
 		return 0;
 	}
 
@@ -287,10 +291,11 @@ enum PSP_SYSTEMPARAM_ID {
 	INT_WLAN_POWERSAVE = 3,
 	INT_DATE_FORMAT = 4,
 	INT_TIME_FORMAT = 5,
-	INT_TIMEZONE = 6, // Timezone offset from UTC in minutes, (EST = -300 = -5 * 60)
+	INT_TIMEZONE = 6,
 	INT_DAYLIGHTSAVINGS = 7,
 	INT_LANGUAGE = 8,
 	INT_BUTTON_PREFERENCE = 9,
+	INT_LOCK_PARENTAL_LEVEL = 10,
 }
 
 enum DialogStepEnum {
@@ -299,81 +304,6 @@ enum DialogStepEnum {
 	PROCESSING = 2,
 	SUCCESS = 3,
 	SHUTDOWN = 4,
-}
-
-/// <summary>
-/// Valid values for PSP_SYSTEMPARAM_ID_INT_ADHOC_CHANNEL
-/// </summary>
-enum PSP_SYSTEMPARAM_ADHOC_CHANNEL {
-	AUTOMATIC = 0,
-	C1 = 1,
-	C6 = 6,
-	C11 = 11,
-}
-
-/// <summary>
-/// Valid values for PSP_SYSTEMPARAM_ID_INT_WLAN_POWERSAVE
-/// </summary>
-enum PSP_SYSTEMPARAM_WLAN_POWERSAVE {
-	OFF = 0,
-	ON = 1,
-}
-
-/// <summary>
-/// Valid values for PSP_SYSTEMPARAM_ID_INT_DATE_FORMAT
-/// </summary>
-enum PSP_SYSTEMPARAM_DATE_FORMAT {
-	YYYYMMDD = 0,
-	MMDDYYYY = 1,
-	DDMMYYYY = 2,
-}
-
-/// <summary>
-/// Valid values for PSP_SYSTEMPARAM_ID_INT_TIME_FORMAT
-/// </summary>
-enum PSP_SYSTEMPARAM_TIME_FORMAT {
-	_24HR = 0,
-	_12HR = 1,
-}
-
-/// <summary>
-/// Valid values for PSP_SYSTEMPARAM_ID_INT_DAYLIGHTSAVINGS
-/// </summary>
-enum PSP_SYSTEMPARAM_DAYLIGHTSAVINGS {
-	STD = 0,
-	SAVING = 1,
-}
-
-/// <summary>
-/// Valid values for PSP_SYSTEMPARAM_ID_INT_LANGUAGE
-/// </summary>
-enum PSP_SYSTEMPARAM_LANGUAGE {
-	JAPANESE = 0,
-	ENGLISH = 1,
-	FRENCH = 2,
-	SPANISH = 3,
-	GERMAN = 4,
-	ITALIAN = 5,
-	DUTCH = 6,
-	PORTUGUESE = 7,
-	RUSSIAN = 8,
-	KOREAN = 9,
-	CHINESE_TRADITIONAL = 10,
-	CHINESE_SIMPLIFIED = 11,
-}
-
-/// <summary>
-/// #9 seems to be Region or maybe X/O button swap.
-/// It doesn't exist on JAP v1.0
-/// is 1 on NA v1.5s
-/// is 0 on JAP v1.5s
-/// is read-only
-/// </summary>
-enum PSP_SYSTEMPARAM_BUTTON_PREFERENCE {
-	JAP = 0,
-	NA = 1,
-	//CIRCLE = 0,
-	//CROSS = 1,
 }
 
 enum PspModule {

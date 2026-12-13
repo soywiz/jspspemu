@@ -313,6 +313,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/vtimers/vtimer',
     'threads/wakeup/wakeup',
     'umd/callbacks/umd',
+    'utility/systemparam/systemparam',
 ];
 
 export const browserPspAutotests: readonly string[] = [

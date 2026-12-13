@@ -1,8 +1,22 @@
 ﻿import {ButtonPreference, PspLanguages} from "./structs";
 
+export const enum PspDateFormat {
+	YYYYMMDD = 0,
+	MMDDYYYY = 1,
+	DDMMYYYY = 2,
+}
+
 export class Config {
 	language = PspLanguages.ENGLISH;
 	buttonPreference = ButtonPreference.NA;
+	nickname = "USERNAME";
+	adhocChannel = 0;
+	wlanPowerSave = true;
+	dateFormat = PspDateFormat.YYYYMMDD;
+	use12HourClock = false;
+	timezoneMinutes = -5 * 60;
+	daylightSavingTime = false;
+	parentalLevel = 0;
 
 	constructor() {
 		this.language = Config.detectLanguage();
