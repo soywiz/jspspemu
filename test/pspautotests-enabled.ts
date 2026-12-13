@@ -143,6 +143,7 @@ export const enabledPspAutotests: readonly string[] = [
     'gpu/ge/context',
     'gpu/ge/edram',
     'gpu/ge/enqueueparam',
+    'gpu/ge/get',
     'gpu/ge/intrsuspend',
     'gpu/ge/kernel/edramsize',
     'gpu/ge/queue',

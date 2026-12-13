@@ -831,6 +831,8 @@ export class PspGpu implements Component {
         if (!list) return SceKernelErrors.ERROR_INVALID_ID;
         if (list.status === DisplayListStatus.Completed) return SceKernelErrors.ERROR_ALREADY;
         list.updateStall(stall);
+        // The GE can advance and raise its interrupt before the CPU schedules another thread.
+        this.listRunner.runPending();
         return 0;
     }
 	
