@@ -300,6 +300,7 @@ export function getVectorRegs(vectorReg: number, N: VectorSize) {
 }
 
 export function getMatrixRegs(matrixReg: number, N: VectorSize) {
+    if (N === VectorSize.Single) return getVectorRegs(matrixReg, N);
     const mtx = (matrixReg >> 2) & 7;
     const col = matrixReg & 3;
 

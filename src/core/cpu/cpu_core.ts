@@ -1601,37 +1601,32 @@ export class CpuState extends Instruction {
     int_vmscl() { this.vfpuMatrixScale(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }
     int_vmmul() { this.vfpuMatrixMultiply(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }
 
-    vfpuTransformVector(destination: number, source: number, target: number, size: VectorSize, homogeneous: boolean) {
+    vfpuTransformVector(destination: number, source: number, target: number, size: VectorSize, inputSize: VectorSize) {
         const matrix = this.readVfpuMatrix(source, size);
         const registers = getVectorRegs(target, size);
         const input = Array.from({length: 4}, (_, lane) => lane < size ? this.vfpr_i[registers[lane]] : 0);
         const last = size - 1;
-        const unprefixed = input.slice();
-        if (homogeneous) unprefixed[last] = 0x3f800000;
+        const unprefixed = input.map((value, lane) => lane < inputSize ? value : lane === last ? 0x3f800000 : 0);
         const values = matrix.map(row => vfpuDotBits(row, unprefixed));
 
         // Only the final dot uses prefixes. T supplies the implicit homogeneous coordinate and padding.
         this.vpfxs.transformValues(matrix[last], matrix[last], true);
-        const explicit = homogeneous ? last : size;
-        const clear = 0xff & ~((1 << (2 * explicit)) - 1);
-        const constants = (15 & ~((1 << explicit) - 1)) << 12;
-        const force = homogeneous ? constants | (1 << (2 * last)) : constants;
+        const clear = 0xff & ~((1 << (2 * inputSize)) - 1);
+        const constants = (15 & ~((1 << inputSize) - 1)) << 12;
+        const force = inputSize < size ? constants | (1 << (2 * last)) : constants;
         this.vpfxt.transformValues(input, input, true, clear, force);
         values[last] = vfpuDotBits(matrix[last], input);
         this.writeVfpuLastLanePrefix(getVectorRegs(destination, size), values);
     }
 
-    private interpretVfpuTransform(size: VectorSize, homogeneous: boolean) {
-        this.vfpuTransformVector(this.VD, this.VS, this.VT, size, homogeneous);
+    private interpretVfpuTransform(size: VectorSize) {
+        this.vfpuTransformVector(this.VD, this.VS, this.VT, size, this.ONE_TWO);
         this.advance_pc();
     }
 
-    int_vtfm2() { this.interpretVfpuTransform(VectorSize.Pair, false); }
-    int_vtfm3() { this.interpretVfpuTransform(VectorSize.Triple, false); }
-    int_vtfm4() { this.interpretVfpuTransform(VectorSize.Quad, false); }
-    int_vhtfm2() { this.interpretVfpuTransform(VectorSize.Pair, true); }
-    int_vhtfm3() { this.interpretVfpuTransform(VectorSize.Triple, true); }
-    int_vhtfm4() { this.interpretVfpuTransform(VectorSize.Quad, true); }
+    int_vtfm2() { this.interpretVfpuTransform(VectorSize.Pair); }
+    int_vtfm3() { this.interpretVfpuTransform(VectorSize.Triple); }
+    int_vtfm4() { this.interpretVfpuTransform(VectorSize.Quad); }
 
     private finishVfpuVector(values: number[], size: VectorSize) {
         this.storeVd_prefixed(getVectorRegs(this.VD, size), values);

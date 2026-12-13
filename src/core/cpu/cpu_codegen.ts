@@ -396,17 +396,14 @@ export class InstructionAst {
 	vmzero(i: Instruction) { return this.initVfpuMatrix(i, 0, 0); }
 	vmone(i: Instruction) { return this.initVfpuMatrix(i, 0x3f800000, 0x3f800000); }
 
-	private vfpuTransformVector(i: Instruction, size: VectorSize, homogeneous: boolean) {
+	private vfpuTransformVector(i: Instruction, size: VectorSize) {
 		this.eatPrefixes();
 		return call_stm(`state.${CpuStateFields.vfpuTransformVector}`,
-			[imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(size), immBool(homogeneous)]);
+			[imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(size), imm32(i.ONE_TWO)]);
 	}
-	vtfm2(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Pair, false); }
-	vtfm3(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Triple, false); }
-	vtfm4(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Quad, false); }
-	vhtfm2(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Pair, true); }
-	vhtfm3(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Triple, true); }
-	vhtfm4(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Quad, true); }
+	vtfm2(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Pair); }
+	vtfm3(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Triple); }
+	vtfm4(i: Instruction) { return this.vfpuTransformVector(i, VectorSize.Quad); }
 
 	vmscl(i: Instruction) {
 		this.eatPrefixes();
