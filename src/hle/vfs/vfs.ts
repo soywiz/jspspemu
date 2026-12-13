@@ -1,5 +1,7 @@
 ﻿import {PromiseFast} from "../../global/utils";
 import {AsyncStream, Stream} from "../../global/stream";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {VfsError} from "./errors";
 
 export class Vfs {
 	devctlAsync(command: number, input: Stream, output: Stream): any {
@@ -18,20 +20,34 @@ export class Vfs {
 
 	async readAllAsync(path: string) {
         let entry = await this.openAsync(path, FileOpenFlags.Read, parseInt('0777', 8));
-        return entry.readAllAsync()
+        try { return await entry.readAllAsync(); }
+        finally { entry.close(); }
 	}
 
 	async writeAllAsync(path: string, data: ArrayBuffer) {
         let entry = await this.openAsync(path, FileOpenFlags.Create | FileOpenFlags.Truncate | FileOpenFlags.Write, parseInt('0777', 8));
-        return await entry.writeAllAsync(data)
+        try { return await entry.writeAllAsync(data); }
+        finally { entry.close(); }
 	}
 	
 	deleteAsync(path: string): PromiseFast<void> {
-		throw new Error("Must override openAsync : " + this);
+		return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));
 	}
 
+    mkdirAsync(path: string): PromiseFast<void> {
+        return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));
+    }
+
+    rmdirAsync(path: string): PromiseFast<void> {
+        return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));
+    }
+
+    renameAsync(from: string, to: string): PromiseFast<void> {
+        return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, from));
+    }
+
 	openDirectoryAsync(path: string) {
-		return this.openAsync(path, FileOpenFlags.Read, parseInt('0777', 8));
+		return this.openAsync(path, FileOpenFlags.Read | FileOpenFlags._InternalDirOpen, parseInt('0777', 8));
 	}
 
 	getStatAsync(path: string): PromiseFast<VfsStat> {
@@ -40,7 +56,8 @@ export class Vfs {
 
 	async getStatPromiseAsync(path: string): Promise<VfsStat> {
         const entry = await this.openPromiseAsync(path, FileOpenFlags.Read, parseInt('0777', 8));
-        return entry.stat()
+        try { return entry.stat(); }
+        finally { entry.close(); }
     }
 
 	existsAsync(path: string): PromiseFast<boolean> {

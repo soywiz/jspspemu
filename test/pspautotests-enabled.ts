@@ -53,6 +53,8 @@ export const enabledPspAutotests: readonly string[] = [
     'intr/releasesub',
     'intr/suspended',
     'intr/vblank/vblank',
+    'io/file/rename',
+    'io/open/badparent',
     'loader/bss/bss',
     'malloc/malloc',
     'misc/dcache',

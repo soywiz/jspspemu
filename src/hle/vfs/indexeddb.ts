@@ -10,6 +10,8 @@ export interface MyStorage {
 	deleteAsync(key: string): Promise<void>;
 	hasAsync(key: string): Promise<boolean>;
 	getAsync(key: string): Promise<any>;
+    keysAsync(): Promise<string[]>;
+    replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[]): Promise<void>;
 }
 
 class MyStorageIndexedDb implements MyStorage {
@@ -42,6 +44,25 @@ class MyStorageIndexedDb implements MyStorage {
 	getItemsStore() {
 		return this.db.transaction(['items'], "readwrite").objectStore('items');
 	}
+
+    keysAsync(): Promise<string[]> {
+        const request = this.db.transaction('items', 'readonly').objectStore('items').getAllKeys();
+        return new Promise((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result as string[]);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[]): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const transaction = this.db.transaction('items', 'readwrite');
+            const store = transaction.objectStore('items');
+            transaction.oncomplete = () => resolve();
+            transaction.onabort = () => reject(transaction.error);
+            for (const key of removed) store.delete(key);
+            for (const [key, value] of entries) store.put({key, value});
+        });
+    }
 
     async putAsync(key: string, value: any): Promise<void> {
 		console.log('putAsync', key, value);
@@ -112,7 +133,7 @@ class MyStorageIndexedDb implements MyStorage {
 }
 
 class MyStorageFake implements MyStorage {
-	private items: StringDictionary<string> = {};
+	private items: StringDictionary<string> = Object.create(null);
 
 	constructor(private name: string) {
 		//console.log(`new MyStorageFake(${name})`);
@@ -141,6 +162,13 @@ class MyStorageFake implements MyStorage {
         console.log('getAsync', key, result);
 		return Promise.resolve(result);
 	}
+
+    keysAsync() { return Promise.resolve(Object.keys(this.items)); }
+
+    async replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[]) {
+        for (const key of removed) delete this.items[key];
+        for (const [key, value] of entries) this.items[key] = value;
+    }
 }
 
 export async function indexedDbOpenAsync(name: string, version: number, stores: string[]): Promise<MyStorage> {

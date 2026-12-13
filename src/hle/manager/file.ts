@@ -3,6 +3,8 @@ import {Stream} from "../../global/stream";
 import {PromiseFast, sprintf, StringDictionary} from "../../global/utils";
 import {Integer64} from "../../global/int64";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "../vfs/vfs";
+import {VfsError} from "../vfs/errors";
+import {SceKernelErrors} from "../SceKernelErrors";
 
 export class Device {
 	cwd: string = '';
@@ -129,7 +131,7 @@ export class FileManager {
 	getDevice(name: string) {
 		name = name.replace(/:$/, '');
         const device = this.devices[name];
-        if (!device) throw(new Error(sprintf("Can't find device '%s'", name)));
+        if (!device) throw new VfsError(SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE, sprintf("Can't find device '%s'", name));
 		return device;
 	}
 
@@ -156,6 +158,34 @@ export class FileManager {
         const uri = this.cwd.append(new Uri(name));
         return this.getDevice(uri.device).getStatAsync(uri);
 	}
+
+    async mkdirAsync(path: string) {
+        const uri = this.cwd.append(new Uri(path));
+        return await this.getDevice(uri.device).vfs.mkdirAsync(uri.pathWithoutDevice);
+    }
+
+    async rmdirAsync(path: string) {
+        const uri = this.cwd.append(new Uri(path));
+        return await this.getDevice(uri.device).vfs.rmdirAsync(uri.pathWithoutDevice);
+    }
+
+    async removeAsync(path: string) {
+        const uri = this.cwd.append(new Uri(path));
+        return await this.getDevice(uri.device).vfs.deleteAsync(uri.pathWithoutDevice);
+    }
+
+    renameAsync(from: string, to: string) {
+        if (!from || !to) {
+            throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, from);
+        }
+        const source = this.cwd.append(new Uri(from));
+        const target = this.cwd.append(new Uri(to));
+        const vfs = this.getDevice(source.device).vfs;
+        if (vfs !== this.getDevice(target.device).vfs) {
+            throw new VfsError(SceKernelErrors.ERROR_KERNEL_CROSS_DEVICE, to);
+        }
+        return vfs.renameAsync(source.pathWithoutDevice, target.pathWithoutDevice);
+    }
 
 	mount(device: string, vfs: Vfs) {
 		this.devices[device] = new Device(device, vfs);

@@ -1,14 +1,61 @@
 ﻿import {Stream} from "../../global/stream";
 import {Struct, StructClass, StructUInt32, UInt32} from "../../global/struct";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {ProxyVfs, Vfs} from "./vfs";
+import {FileMode, FileOpenFlags, ProxyVfs, Vfs, VfsEntry, VfsStat} from "./vfs";
 import {CallbackManager} from "../manager/callback";
 import {Memory} from "../../core/memory";
+import {PromiseFast} from "../../global/utils";
 
 export class MemoryStickVfs extends ProxyVfs {
 	constructor(parentVfsList: Vfs[], private callbackManager: CallbackManager, private memory: Memory) {
 		super(parentVfsList);
 	}
+
+    openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode) {
+        return flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)
+            ? this.parentVfsList[0].openPromiseAsync(path, flags, mode)
+            : super.openPromiseAsync(path, flags, mode);
+    }
+
+    openDirectoryAsync(path: string) {
+        return PromiseFast.fromPromise(this.openMergedDirectory(path));
+    }
+
+    private async openMergedDirectory(path: string) {
+        const children = new Map<string, VfsStat>();
+        let directoryStat: VfsStat | undefined;
+        let firstError: unknown;
+        for (const vfs of this.parentVfsList) {
+            try {
+                const directory = await vfs.openDirectoryAsync(path);
+                try {
+                    if (!directory.isDirectory) continue;
+                    const entries = await directory.enumerateAsync();
+                    directoryStat ??= directory.stat();
+                    for (const entry of entries) {
+                        const name = (entry.name ?? '').toLowerCase();
+                        if (!children.has(name)) children.set(name, entry);
+                    }
+                } finally {
+                    directory.close();
+                }
+            } catch (error) {
+                firstError ??= error;
+            }
+        }
+        if (!directoryStat) throw firstError ?? new Error(`Directory '${path}' doesn't exist`);
+        return new MemoryStickDirectory(directoryStat, Array.from(children.values()));
+    }
+
+    deleteAsync(path: string) { return this.parentVfsList[0].deleteAsync(path); }
+    mkdirAsync(path: string) { return this.parentVfsList[0].mkdirAsync(path); }
+    rmdirAsync(path: string) { return this.parentVfsList[0].rmdirAsync(path); }
+    renameAsync(from: string, to: string) {
+        // The Memory Stick driver's rename operation retains the source directory.
+        const directory = from.slice(0, from.lastIndexOf('/') + 1);
+        const name = to.slice(to.lastIndexOf('/') + 1);
+        return this.parentVfsList[0].renameAsync(from, directory + name);
+    }
 
 	devctlAsync(command: CommandType, input: Stream, output: Stream): any {
 		switch (command) {
@@ -60,6 +107,12 @@ export class MemoryStickVfs extends ProxyVfs {
 				throw new Error(`Invalid MemoryStick command '${command}'`);
 		}
 	}
+}
+
+class MemoryStickDirectory extends VfsEntry {
+    constructor(private info: VfsStat, private children: VfsStat[]) { super(); }
+    stat() { return this.info; }
+    enumerateAsync() { return PromiseFast.resolve(this.children); }
 }
 
 export const enum CommandType {

@@ -6,6 +6,7 @@ import {EmulatorContext} from "../../../emu/context";
 import {BYTES, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {HleDirectory, HleFile} from "../../manager/file";
 import {FileMode, FileOpenFlags, VfsStat} from "../../vfs/vfs";
+import {VfsError} from "../../vfs/errors";
 import {Thread} from "../../manager/thread";
 import {HleIoDirent, IOFileModes, SceIoStat, ScePspDateTime, SeekAnchor} from "../../structs";
 
@@ -48,13 +49,13 @@ export class IoFileMgrForUser {
 	}
 
 	private _sceIoOpenAsync(filename: string, flags: FileOpenFlags, mode: FileMode) {
-		return this.context.fileManager.openAsync(filename, flags, mode)
+		return PromiseFast.resolve().thenFast(() => this.context.fileManager.openAsync(filename, flags, mode))
 			.thenFast(file => {
 				return this.fileUids.allocate(file);
 			})
 			.catch(e => {
 				log.error('Not found', filename, e);
-				return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+				return e instanceof VfsError ? e.code : SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
 			})
 		;
 	}
@@ -352,10 +353,36 @@ export class IoFileMgrForUser {
 	}
 
 	@nativeFunction(0x06A70004, 150)
-	@U32 sceIoMkdir(@STRING path: string, @I32 accessMode: number) {
-		log.warn(`Not implemented: sceIoMkdir("${path}", ${accessMode.toString(8)})`);
-		return 0;
+	@I32 sceIoMkdir(@STRING path: string, @I32 accessMode: number) {
+		return this.pathOperation(this.context.fileManager.mkdirAsync(path));
 	}
+
+    @nativeFunction(0x1117C65F, 150)
+    @I32 sceIoRmdir(@STRING path: string) {
+        return this.pathOperation(this.context.fileManager.rmdirAsync(path));
+    }
+
+    @nativeFunction(0xF27A9C51, 150)
+    @I32 sceIoRemove(@STRING path: string) {
+        return this.pathOperation(this.context.fileManager.removeAsync(path));
+    }
+
+    @nativeFunction(0x779103A0, 150)
+    @I32 sceIoRename(@STRING from: string, @STRING to: string) {
+        try {
+            return this.pathOperation(this.context.fileManager.renameAsync(from, to));
+        } catch (error) {
+            return this.pathError(error);
+        }
+    }
+
+    private pathOperation(operation: Promise<void> | PromiseFast<void>) {
+        return PromiseFast.resolve(operation).thenFast(() => 0, error => this.pathError(error));
+    }
+
+    private pathError(error: unknown) {
+        return error instanceof VfsError ? error.code : SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+    }
 
 	@nativeFunction(0xB29DDF9C, 150)
 	@U32 sceIoDopen(@STRING path: string) {

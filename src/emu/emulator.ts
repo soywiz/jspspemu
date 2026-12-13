@@ -164,9 +164,9 @@ export class Emulator {
         this.emulatorVfs = new EmulatorVfs(this.context)
         this.ms0Vfs = new MountableVfs()
             .mountVfs('/', new MemoryVfs())
-        this.storageVfs = new StorageVfs('psp_storage')
+        this.storageVfs = new StorageVfs('psp_storage', ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA'])
 
-        const memStickVfsList: Vfs[] = [this.storageVfs, this.ms0Vfs, this.storageVfs]
+        const memStickVfsList: Vfs[] = [this.storageVfs, this.ms0Vfs]
 
         if (hasDropboxToken()) {
             //memStickVfsList.unshift(new DropboxVfs())
