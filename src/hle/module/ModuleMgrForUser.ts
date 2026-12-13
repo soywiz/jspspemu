@@ -75,26 +75,60 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0x977DE386, 150)
-	@U32 async sceKernelLoadModule(@STRING path: string | null, @U32 flags: number, @PTR sceKernelLMOption: Stream, @THREAD thread: Thread) {
+	@U32 sceKernelLoadModule(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
 		if (path === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		const {fileManager, memory, memoryManager, moduleManager} = this.context;
+		if (optionAddress && !this.validUserRange(optionAddress, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const position = optionAddress ? this.context.memory.readUInt8(optionAddress + 0x10) : 0;
+		if (position > 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
+		if (position >= 3) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
+		if (position === 2) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
+		const manager = thread.manager;
+		const canWait = manager.dispatchEnabled && thread.state.IC && !thread.state.insideInterrupt;
+		let cancelled = false;
+		let cancelTimer: (() => void) | undefined;
+		const promise = new PromiseFast<number>(resolve => {
+			this.readModuleFile(path).then(data => {
+				if (cancelled) return;
+				if (!canWait) {
+					resolve(this.loadModuleData(data, position === 1, thread));
+					return;
+				}
+				// The PSP waits for the file and loader work before the new module reaches guest RAM.
+				const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
+				const readUs = Math.max(100, Math.floor(data.length / 100));
+				const loadUs = 1000 + Math.floor(data.length / 34);
+				cancelTimer = manager.clock.schedule(openUs + readUs + loadUs, () => resolve(this.loadModuleData(data, position === 1, thread)));
+				manager.eventOcurred();
+			}, error => {
+				if (!cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+			});
+		});
+		return new WaitingThreadInfo('sceKernelLoadModule', path, promise, AcceptCallbacks.NO, Compensate.NO, () => {
+			cancelled = true;
+			cancelTimer?.();
+		});
+	}
+
+	private async readModuleFile(path: string) {
+		const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read, 0);
 		try {
-			const file = await fileManager.openAsync(path, FileOpenFlags.Read, 0);
-			let data: Stream;
-			try {
-				data = Stream.fromArrayBuffer(await file.entry.readAllAsync());
-			} finally {
-				file.close();
-			}
+			return Stream.fromArrayBuffer(await file.entry.readAllAsync());
+		} finally {
+			file.close();
+		}
+	}
+
+	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread) {
+		const {memory, memoryManager, moduleManager} = this.context;
+		try {
 			if (data.available >= 4 && data.clone().readUInt32() === 0x50425000) data = Pbp.fromStream(data).get(PbpNames.PspData);
 			if (data.available >= 4 && data.clone().readUInt32() === 0x5053507e) data = decrypt(data);
 			const icache = thread.state.icache;
 			const module = new PspElfLoader(memory, memoryManager, moduleManager, icache.syscallManager);
-			const id = module.load(data);
+			const id = module.load(data, fromTop);
 			icache.invalidateRange(module.partition.low, module.partition.high);
 			return id;
 		} catch (error) {
-			if (error instanceof VfsError) return error.code;
 			if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
 			return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
 		}

@@ -105,9 +105,9 @@ export class PspElfLoader implements ISymbolLookup {
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
     }
 
-	load(stream: Stream) {
+	load(stream: Stream, fromTop = false) {
 		this.elfLoader = ElfLoader.fromStream(stream);
-		this.allocateMemory();
+		this.allocateMemory(fromTop);
 		try {
 			this.writeToMemory();
 			this.relocateFromHeaders();
@@ -230,28 +230,39 @@ export class PspElfLoader implements ISymbolLookup {
         };
     }
 
-	private allocateMemory() {
-		this.baseAddress = 0;
-
-		if (this.elfLoader.needsRelocation) {
-			const free = this.memoryManager.userPartition.nonAllocatedPartitions.sortBy(partition => -partition.size).first();
-			if (!free) throw new OutOfMemoryError('No space for the PSP module');
-			this.baseAddress = MathUtils.nextAligned(free.low, 0x1000);
-		}
-
+	private allocateMemory(fromTop: boolean) {
         let lowest = 0xFFFFFFFF;
         let highest = 0;
         this.elfLoader.sectionHeaders.filter(section => ((section.flags & ElfSectionHeaderFlags.Allocate) != 0)).forEach(section => {
-			lowest = Math.min(lowest, (this.baseAddress + section.address));
-			highest = Math.max(highest, (this.baseAddress + section.address + section.size));
+			lowest = Math.min(lowest, section.address);
+			highest = Math.max(highest, section.address + section.size);
 		});
 
-		this.elfLoader.programHeaders.filter(program => program.type === ElfProgramHeaderType.Load).forEach(program => {
-			lowest = Math.min(lowest, (this.baseAddress + program.virtualAddress));
-			highest = Math.max(highest, (this.baseAddress + program.virtualAddress + program.memorySize));
+		const segments = this.elfLoader.programHeaders.filter(program => program.type === ElfProgramHeaderType.Load);
+		segments.forEach(program => {
+			lowest = Math.min(lowest, program.virtualAddress);
+			highest = Math.max(highest, program.virtualAddress + program.memorySize);
 		});
 
-        this.partition = this.memoryManager.userPartition.allocateSet(highest - lowest, lowest, 'Elf');
+        const memory = this.memoryManager.userPartition;
+        if (highest <= lowest) throw new Error('Empty PSP load region');
+        if (!this.elfLoader.needsRelocation) {
+            this.partition = memory.allocateSet(highest - lowest, lowest, 'Elf');
+            return;
+        }
+
+        const size = MathUtils.nextAligned(highest - lowest, 0x100);
+        const alignment = Math.max(0x100, ...segments.map(segment => segment.alignment));
+        const free = memory.nonAllocatedPartitions;
+        if (fromTop) free.reverse();
+        for (const range of free) {
+            const address = fromTop ? Math.floor((range.high - size) / alignment) * alignment : MathUtils.nextAligned(range.low, alignment);
+            if (address < range.low || address + size > range.high) continue;
+            this.baseAddress = address - lowest;
+            this.partition = memory.allocateSet(size, address, 'Elf');
+            return;
+        }
+        throw new OutOfMemoryError('No space for the PSP module');
     }
 
 	private relocateFromHeaders() {
