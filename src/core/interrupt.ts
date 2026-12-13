@@ -26,6 +26,8 @@ export class InterruptHandlers {
 	}
 
 	remove(handlerIndex: number) {
+		const handler = this.handlers[handlerIndex];
+		if (handler) handler.enabled = false;
 		delete this.handlers[handlerIndex];
 	}
 
@@ -60,7 +62,7 @@ export class InterruptManager {
         const handlers = interrupt.handlers;
         for (let n in handlers) {
             const handler = handlers[n];
-            if (handler.enabled && !this.queue.includes(handler)) this.queue.push(handler);
+			if (handler.enabled && handler.address && !this.queue.includes(handler)) this.queue.push(handler);
 		}
         this.execute(null);
 	}

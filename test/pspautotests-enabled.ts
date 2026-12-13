@@ -34,6 +34,8 @@ export const enabledPspAutotests: readonly string[] = [
     'hle/check_not_used_uids',
     'intr/intr',
     'intr/mfic',
+    'intr/registersub',
+    'intr/releasesub',
     'intr/suspended',
     'loader/bss/bss',
     'malloc/malloc',
