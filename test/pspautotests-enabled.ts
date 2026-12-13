@@ -174,6 +174,7 @@ export const enabledPspAutotests: readonly string[] = [
     'jpeg/create',
     'jpeg/delete',
     'jpeg/finish',
+    'jpeg/getoutputinfo',
     'jpeg/init',
     'misc/dcache',
     'misc/deadbeef',
