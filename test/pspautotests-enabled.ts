@@ -410,6 +410,8 @@ export const enabledPspAutotests: readonly string[] = [
     'video/psmfplayer/getpsmfinfo',
     'video/psmfplayer/getvideodata',
     'video/psmfplayer/releasepsmf',
+    'video/psmfplayer/selectspecific',
+    'video/psmfplayer/selectstream',
     'video/psmfplayer/setpsmf',
     'video/psmfplayer/setpsmfoffset',
     'video/psmfplayer/settempbuf',

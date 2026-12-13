@@ -19,7 +19,7 @@ export function readPsmfHeader(data: ArrayBuffer, available: number) {
 
     const timestamp = (at: number) => header.getUint16(at) * 0x100000000 + header.getUint32(at + 2);
     const video: PsmfVideoTrack[] = [];
-    let audioTracks = 0;
+    const audio: number[] = [];
     let pcmTracks = 0;
     for (let index = 0; index < streamCount; index++) {
         const at = 0x82 + index * 16;
@@ -28,17 +28,25 @@ export function readPsmfHeader(data: ArrayBuffer, available: number) {
             video.push({id, width: header.getUint8(at + 12) * 16,
                 hasEntryPoints: header.getUint32(at + 4) !== 0 && header.getUint32(at + 8) !== 0});
         } else if (id === 0xbd) {
-            if ((header.getUint8(at + 1) & 0xf0) === 0) audioTracks++;
-            else if ((header.getUint8(at + 1) & 0xf0) === 0x10) pcmTracks++;
+            const substream = header.getUint8(at + 1);
+            if ((substream & 0xf0) === 0) audio.push(substream);
+            else if ((substream & 0xf0) === 0x10) pcmTracks++;
         }
     }
-    return {offset, size, duration: timestamp(0x5a) - timestamp(0x54), video, audioTracks, pcmTracks};
+    return {offset, size, duration: timestamp(0x5a) - timestamp(0x54), video, audio, pcmTracks};
 }
 
 export type PsmfHeader = NonNullable<ReturnType<typeof readPsmfHeader>>;
 
 const READ_SIZE = 64 * 1024;
 const MAX_AVC_UNIT_SIZE = 2 * 1024 * 1024;
+const PRIVATE_STREAM = 0xbd;
+
+export interface PsmfPacket {
+    streamId: number;
+    substreamId?: number;
+    payload: Uint8Array;
+}
 
 function append(first: Uint8Array, second: Uint8Array) {
     if (first.length === 0) return second;
@@ -50,24 +58,21 @@ function append(first: Uint8Array, second: Uint8Array) {
 
 /** Pulls one Annex B access unit at a time from the selected PSMF video track. */
 export class PsmfVideoReader {
-    private program = new Uint8Array(0);
-    private programPosition = 0;
     private elementary = new Uint8Array(0);
     private elementaryPosition = 0;
     private hasSlice = false;
-    private offset = 0;
     private eof = false;
 
-    constructor(private size: number, private streamId: number,
-        private read: (offset: number, size: number) => PromiseLike<ArrayBuffer>) { }
+    constructor(private program: PsmfProgramReader, private streamId: number) { }
 
     async nextUnit(): Promise<Uint8Array | undefined> {
         while (!this.eof) {
             const boundary = this.nextBoundary();
             if (boundary > 0) return this.takeUnit(boundary);
             if (this.elementary.length > MAX_AVC_UNIT_SIZE) throw new Error('PSMF AVC access unit is too large');
-            const payload = await this.nextPayload();
-            if (payload) this.elementary = append(this.elementary, payload);
+            const packet = await this.program.nextPacket();
+            if (!packet) this.eof = true;
+            else if (packet.streamId === this.streamId) this.elementary = append(this.elementary, packet.payload);
         }
         const boundary = this.nextBoundary();
         if (boundary > 0) return this.takeUnit(boundary);
@@ -100,44 +105,64 @@ export class PsmfVideoReader {
         }
         return 0;
     }
+}
+
+/** Reads the MPEG program stream in bounded chunks and preserves split PES packets. */
+export class PsmfProgramReader {
+    private program = new Uint8Array(0);
+    private position = 0;
+    private offset = 0;
+    private eof = false;
+
+    constructor(private size: number, private read: (offset: number, size: number) => PromiseLike<ArrayBuffer>,
+        private onPacket?: (packet: PsmfPacket) => void) { }
 
     private async fill(minimum: number) {
-        while (this.program.length - this.programPosition < minimum && this.offset < this.size) {
+        while (this.program.length - this.position < minimum && this.offset < this.size) {
             const count = Math.min(READ_SIZE, this.size - this.offset);
             const next = new Uint8Array(await this.read(this.offset, count));
             if (next.length === 0) break;
             this.offset += next.length;
-            this.program = append(this.program.subarray(this.programPosition), next);
-            this.programPosition = 0;
+            this.program = append(this.program.subarray(this.position), next);
+            this.position = 0;
         }
-        return this.program.length - this.programPosition >= minimum;
+        return this.program.length - this.position >= minimum;
     }
 
-    private async nextPayload() {
-        while (await this.fill(6)) {
-            const start = this.programPosition;
+    async nextPacket(): Promise<PsmfPacket | undefined> {
+        while (!this.eof && await this.fill(6)) {
+            const start = this.findStartCode();
+            if (start < 0) continue;
             const code = this.program[start + 3];
-            if (this.program[start] !== 0 || this.program[start + 1] !== 0 || this.program[start + 2] !== 1 || code < 0xb9) {
-                this.programPosition++;
-                continue;
-            }
             if (code === 0xb9) break;
             if (code === 0xba) {
                 if (!await this.fill(14)) break;
-                const packSize = 14 + (this.program[this.programPosition + 13] & 7);
+                const packSize = 14 + (this.program[this.position + 13] & 7);
                 if (!await this.fill(packSize)) break;
-                this.programPosition += packSize;
+                this.position += packSize;
                 continue;
             }
             const packetSize = 6 + (this.program[start + 4] << 8) + this.program[start + 5];
             if (!await this.fill(packetSize)) break;
-            const head = this.programPosition;
-            this.programPosition += packetSize;
-            if (code === this.streamId && packetSize >= 9) {
-                const payload = head + 9 + this.program[head + 8];
-                if (payload < this.programPosition) return this.program.subarray(payload, this.programPosition);
-            }
+            const head = this.position;
+            this.position += packetSize;
+            if ((code !== PRIVATE_STREAM && (code & 0xf0) !== 0xe0) || packetSize < 9) continue;
+            const payloadStart = head + 9 + this.program[head + 8];
+            if (payloadStart >= this.position) continue;
+            const payload = this.program.subarray(payloadStart, this.position);
+            const packet = {streamId: code, substreamId: code === PRIVATE_STREAM ? payload[0] : undefined, payload};
+            this.onPacket?.(packet);
+            return packet;
         }
         this.eof = true;
+    }
+
+    private findStartCode() {
+        while (this.position + 6 <= this.program.length) {
+            const at = this.position;
+            if (this.program[at] === 0 && this.program[at + 1] === 0 && this.program[at + 2] === 1 && this.program[at + 3] >= 0xb9) return at;
+            this.position++;
+        }
+        return -1;
     }
 }

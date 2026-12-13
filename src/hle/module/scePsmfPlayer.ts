@@ -2,7 +2,7 @@ import type {EmulatorContext} from '../../emu/context';
 import {OpenH264Decoder} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {PixelConverter, PixelFormat} from '../../core/pixelformat';
-import {PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
+import {PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfHeader, PsmfVideoTrack} from '../../format/psmf';
 import type {Stream} from '../../global/stream';
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
@@ -30,11 +30,31 @@ const MAX_WORKER_PRIORITY = 0x6d;
 const PLAYER_INIT_US = 20000;
 const VIDEO_DECODE_US = 3000;
 const WARMUP_CALLS = 3;
+const PLAYER_RING_SIZE = 500 * PSMF_HEADER_SIZE;
 
-interface PsmfMedia {
-    entry: VfsEntry;
-    header: PsmfHeader;
-    offset: number;
+class PsmfMedia {
+    readonly video = new Set<number>();
+    readonly audio = new Set<number>();
+
+    constructor(readonly entry: VfsEntry, readonly header: PsmfHeader, private offset: number) { }
+
+    openProgram(canRead: () => boolean, size = this.header.size) {
+        const start = this.offset + this.header.offset;
+        return new PsmfProgramReader(size, (offset, size) =>
+            canRead() ? this.entry.readChunkAsync(start + offset, size) : Promise.resolve(new ArrayBuffer(0)), packet => {
+            if (packet.substreamId === undefined) this.video.add(packet.streamId);
+            else this.audio.add(packet.substreamId);
+        });
+    }
+
+    async inspectTracks(canRead: () => boolean) {
+        // A PSMF can declare extra tracks that have no packets in its program stream.
+        const program = this.openProgram(canRead, Math.min(this.header.size, PLAYER_RING_SIZE));
+        while (await program.nextPacket()) {
+            if (this.header.video.every(track => this.video.has(track.id)) &&
+                this.header.audio.every(track => this.audio.has(track))) return;
+        }
+    }
 }
 
 export class scePsmfPlayer {
@@ -149,14 +169,14 @@ export class scePsmfPlayer {
         const speed = params.readInt32();
         if (videoCodec !== 0 && videoCodec !== 0x0e) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
         if (!track) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
-        if (source.header.audioTracks > 0) {
+        if (source.header.audio.length > 0) {
             if (audioCodec !== 1 && audioCodec !== 0x0f) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
-            if (audioStream < 0 || audioStream >= source.header.audioTracks) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
+            if (audioStream < 0 || audioStream >= source.header.audio.length) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
         }
         if (mode < PLAY || mode > PAUSE || pts !== 0) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
         const restarting = this.playback?.status === PLAYING;
         this.closePlayback();
-        this.playback = new PsmfPlayback(source, track, mode, speed, videoStream, source.header.audioTracks ? audioStream : -1);
+        this.playback = new PsmfPlayback(source, track, mode, speed, videoStream, source.header.audio.length ? audioStream : -1);
         return restarting ? this.waitForWorker(thread, 0, VIDEO_DECODE_US) : 0;
     }
 
@@ -220,7 +240,7 @@ export class scePsmfPlayer {
         const {header} = this.source;
         output.writeUInt32(header.duration - PSMF_FRAME_DURATION);
         output.writeUInt32(header.video.length);
-        output.writeUInt32(header.audioTracks);
+        output.writeUInt32(header.audio.length);
         output.writeUInt32(header.pcmTracks);
         output.writeUInt32(header.video.every(track => track.hasEntryPoints) ? 0 : 1);
         return 0;
@@ -236,6 +256,26 @@ export class scePsmfPlayer {
     @I32 scePsmfPlayerGetCurrentAudioStream(@PTR input: Stream | null, @PTR codec: Stream | null, @PTR streamNumber: Stream | null) {
         const stream = this.playback?.audioStream ?? -1;
         return this.writeStreamInfo(input, codec, streamNumber, stream, 1);
+    }
+
+    @nativeFunction(0x8A9EBDCD, 150)
+    @I32 scePsmfPlayerSelectVideo(@PTR input: Stream | null, @THREAD thread: Thread) {
+        return this.selectStream(input, false, undefined, thread);
+    }
+
+    @nativeFunction(0x75F03FA2, 150)
+    @I32 scePsmfPlayerSelectSpecificVideo(@PTR input: Stream | null, @I32 codec: number, @I32 stream: number, @THREAD thread: Thread) {
+        return this.selectStream(input, false, {codec, stream}, thread);
+    }
+
+    @nativeFunction(0xB8D10C56, 150)
+    @I32 scePsmfPlayerSelectAudio(@PTR input: Stream | null, @THREAD thread: Thread) {
+        return this.selectStream(input, true, undefined, thread);
+    }
+
+    @nativeFunction(0x85461EFF, 150)
+    @I32 scePsmfPlayerSelectSpecificAudio(@PTR input: Stream | null, @I32 codec: number, @I32 stream: number, @THREAD thread: Thread) {
+        return this.selectStream(input, true, {codec, stream}, thread);
     }
 
     @nativeFunction(0xF3EFAA91, 150)
@@ -279,6 +319,31 @@ export class scePsmfPlayer {
         if (codec && codec.available >= 4) codec.writeInt32(stream < 0 ? -1 : codecId);
         if (streamNumber && streamNumber.available >= 4) streamNumber.writeInt32(stream);
         return 0;
+    }
+
+    private selectStream(input: Stream | null, audio: boolean, requested: {codec: number; stream: number} | undefined, thread: Thread) {
+        const {source, playback} = this;
+        if (!this.isPlayer(input) || !source || !playback || playback.status !== PLAYING) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        const count = audio ? source.header.audio.length : source.header.video.length;
+        if (count < 2) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
+        const current = audio ? playback.audioStream : playback.videoStream;
+        const next = requested ? requested.stream : (current + 1) % count;
+        if (next < 0 || next >= count) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
+        if (requested && requested.codec !== Number(audio) && requested.codec !== (audio ? 0x0f : 0x0e)) {
+            return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
+        }
+        if (audio) {
+            if (!source.audio.has(source.header.audio[next])) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
+            playback.audioStream = next;
+        } else {
+            const track = source.header.video[next];
+            if (!source.video.has(track.id)) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
+            if (next !== current) {
+                this.closePlayback();
+                this.playback = playback.reselect(track, next);
+            }
+        }
+        return requested && next !== current ? this.waitForWorker(thread, 0, 100) : 0;
     }
 
     @nativeFunction(0x46F61F8B, 150)
@@ -362,9 +427,15 @@ export class scePsmfPlayer {
                     }
                     const header = readPsmfHeader(data, available);
                     if (!header) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-                    this.source = {entry: file.entry, header, offset};
-                    entry = undefined;
-                    return 0;
+                    const media = new PsmfMedia(file.entry, header, offset);
+                    const complete = () => {
+                        if (this.opening !== opening) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+                        this.source = media;
+                        entry = undefined;
+                        return 0;
+                    };
+                    if (header.video.length < 2 && header.audio.length < 2) return complete();
+                    return PromiseFast.fromPromise(media.inspectTracks(() => this.opening === opening)).thenFast(complete);
                 });
             }).catch(() => SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT).thenFast(result => {
                 cancel();
@@ -418,12 +489,11 @@ class PsmfPlayback {
     private flushedFrame?: AvcFrame;
     private reader: PsmfVideoReader;
     private stepPending = false;
+    private decodedPts = -PSMF_FRAME_DURATION;
 
     constructor(private source: PsmfMedia, readonly track: PsmfVideoTrack, public mode: number, readonly speed: number,
-        readonly videoStream: number, readonly audioStream: number) {
-        const start = source.offset + source.header.offset;
-        this.reader = new PsmfVideoReader(source.header.size, track.id, (offset, size) =>
-            this.closed ? Promise.resolve(new ArrayBuffer(0)) : source.entry.readChunkAsync(start + offset, size));
+        readonly videoStream: number, public audioStream: number) {
+        this.reader = new PsmfVideoReader(source.openProgram(() => !this.closed), track.id);
     }
 
     changeMode(mode: number) {
@@ -433,6 +503,14 @@ class PsmfPlayback {
 
     repeat() {
         const playback = new PsmfPlayback(this.source, this.track, this.mode, this.speed, this.videoStream, this.audioStream);
+        playback.warmup = this.warmup;
+        return playback;
+    }
+
+    reselect(track: PsmfVideoTrack, stream: number) {
+        const playback = new PsmfPlayback(this.source, track, this.mode, this.speed, stream, this.audioStream);
+        playback.frame = this.frame;
+        playback.pts = this.pts;
         playback.warmup = this.warmup;
         return playback;
     }
@@ -459,7 +537,7 @@ class PsmfPlayback {
                 return;
             }
             this.decoder = decoder;
-            while (!this.closed) {
+            for (let skipped = 0; !this.closed && skipped < 8;) {
                 const unit = await this.reader.nextUnit();
                 if (this.closed) return;
                 const frame = unit ? decoder.decode(unit) : this.flushedFrame ?? decoder.flush();
@@ -471,9 +549,14 @@ class PsmfPlayback {
                     }
                 }
                 if (frame) {
-                    this.frame = frame;
-                    this.pts += PSMF_FRAME_DURATION;
-                    return;
+                    this.decodedPts += PSMF_FRAME_DURATION;
+                    if (this.decodedPts > this.pts) {
+                        this.frame = frame;
+                        this.pts = this.decodedPts;
+                        return;
+                    }
+                    // Bound the work per syscall when catching a newly selected track up.
+                    skipped++;
                 }
                 if (this.ended) return;
             }
