@@ -27,6 +27,30 @@ export class ThreadManForUser {
 
 	private threadUids = new UidCollection<Thread>(1, false);
 
+	@nativeFunction(0x6652B8CA, 150)
+	@I32 sceKernelSetAlarm(@U32 delay: number, @U32 handler: number, @U32 common: number, @CPUSTATE state: CpuState) {
+		return this.context.threadManager.alarms.create(Integer64.fromUnsignedInt(delay), handler, common, state);
+	}
+
+	@nativeFunction(0xB2C25152, 150)
+	@I32 sceKernelSetSysClockAlarm(@U32 address: number, @U32 handler: number, @U32 common: number, @CPUSTATE state: CpuState) {
+		const memory = this.context.memory;
+		if ((address & 3) !== 0 || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < 8) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		return this.context.threadManager.alarms.create(memory.getPointerStream(address, 8)!.readInt64(), handler, common, state);
+	}
+
+	@nativeFunction(0x7E65B999, 150)
+	@I32 sceKernelCancelAlarm(@I32 id: number) {
+		return this.context.threadManager.alarms.cancel(id);
+	}
+
+	@nativeFunction(0xDAA3F564, 150)
+	@I32 sceKernelReferAlarmStatus(@I32 id: number, @PTR info: Stream | null) {
+		return this.context.threadManager.alarms.refer(id, info);
+	}
+
 	@nativeFunction(0x3AD58B8C, 150)
 	@I32 sceKernelSuspendDispatchThread() {
 		if (!this.context.interruptManager.enabled) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;
@@ -393,7 +417,7 @@ export class ThreadManForUser {
 
     @I32 @nativeFunction(0x293B45B8, 150)
 	sceKernelGetThreadId(@THREAD currentThread: Thread) {
-		return currentThread.id
+		return currentThread.state.insideInterrupt ? -1 : currentThread.id;
 	}
 
 	@nativeFunction(0x9944F31F, 150)

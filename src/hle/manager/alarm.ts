@@ -1,0 +1,93 @@
+import {CpuState} from "../../core/cpu/cpu_core";
+import {InterruptHandler, InterruptManager, PspInterrupts} from "../../core/interrupt";
+import {Integer64} from "../../global/int64";
+import {Stream} from "../../global/stream";
+import {UidCollection} from "../../global/utils";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {KernelClock} from "./kernelclock";
+
+const statusSize = 20;
+// Cycle costs measured at the default PSP CPU clock.
+const setupCycles = 4440;
+const interruptEntryCycles = 3330;
+const interruptReturnCycles = 11100;
+const minimumFirstDelay = 215;
+const maximumDelay = 2 ** 52;
+
+interface Alarm {
+    handler: InterruptHandler;
+    deadline: Integer64;
+    cancelTimer: () => void;
+}
+
+export class AlarmManager {
+    private readonly alarms = new UidCollection<Alarm>();
+
+    constructor(private clock: KernelClock, private interrupts: InterruptManager) { }
+
+    create(delay: Integer64, address: number, common: number, state: CpuState) {
+        if (!state.memory.isValidAddress(address)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+
+        this.clock.advance(setupCycles);
+        const now = Integer64.fromNumber(this.clock.microseconds);
+        const handler = new InterruptHandler(0, PspInterrupts.PSP_SYSTIMER0_INT);
+        handler.address = address;
+        handler.enabled = true;
+        handler.firstArgument = common;
+        handler.cpuState = state;
+        const alarm: Alarm = {
+            handler,
+            deadline: now.add(delay),
+            cancelTimer: () => {},
+        };
+        const id = this.alarms.allocate(alarm);
+        handler.onResult = result => {
+            this.clock.advance(interruptReturnCycles);
+            if (!handler.enabled) return;
+            if (result <= 0) {
+                this.cancel(id);
+                return;
+            }
+            const now = this.clock.microseconds;
+            // Repeat from the previous deadline while it is still possible to keep the cadence.
+            const next = alarm.deadline.getNumber() + result;
+            const timeout = next > now ? next - now : result;
+            alarm.deadline = Integer64.fromNumber(now + timeout);
+            this.arm(alarm, timeout);
+        };
+        const delayUs = delay.high < 0 ? maximumDelay : delay.getNumber();
+        // The timer has a minimum arming delay and status reports the requested deadline.
+        this.arm(alarm, Math.max(minimumFirstDelay, Math.min(delayUs, maximumDelay)));
+        this.clock.advance(setupCycles);
+        return id;
+    }
+
+    cancel(id: number) {
+        const alarm = this.alarms.get(id);
+        if (!alarm) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_ALARM;
+        alarm.handler.enabled = false;
+        alarm.cancelTimer();
+        this.alarms.remove(id);
+        return 0;
+    }
+
+    refer(id: number, info: Stream | null) {
+        const alarm = this.alarms.get(id);
+        if (!alarm) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_ALARM;
+        if (!info || info.available < statusSize) return -1;
+
+        const size = info.clone().readUInt32();
+        if (size > 0) info.writeInt32(statusSize);
+        if (size > 4) info.writeInt64(alarm.deadline);
+        if (size > 12) info.writeInt32(alarm.handler.address);
+        if (size > 16) info.writeInt32(alarm.handler.firstArgument!);
+        return 0;
+    }
+
+    private arm(alarm: Alarm, delay: number) {
+        alarm.cancelTimer = this.clock.schedule(delay, () => {
+            this.clock.advance(interruptEntryCycles);
+            this.interrupts.enqueue(alarm.handler);
+        });
+    }
+}

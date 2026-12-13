@@ -9,6 +9,8 @@ export class InterruptHandler {
 	address = 0;
 	argument = 0;
 	cpuState: CpuState|null = null;
+    firstArgument?: number;
+    onResult?: (value: number) => void;
 
 	constructor(public no:number, readonly interrupt: PspInterrupts, readonly primary = false) {
 	}
@@ -90,6 +92,12 @@ export class InterruptManager {
         this.execute(null);
 	}
 
+    enqueue(handler: InterruptHandler) {
+        this.interruptPending = true;
+        this.queue.push(handler);
+        this.execute(null);
+    }
+
 	execute(_state: CpuState | null) {
 		if (!this.enabled || this.activeHandler) return;
         if (this.interruptPending) {
@@ -107,12 +115,13 @@ export class InterruptManager {
 				state.preserveRegisters(() => {
 					state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
 					if (item.cpuState) state.GP = item.cpuState.GP;
-					state.setGPR(4, item.no);
+					state.setGPR(4, item.firstArgument ?? item.no);
 					state.setGPR(5, item.argument);
                     if (item.primary) state.setGPR(6, state.PC);
 					state.insideInterrupt = true;
 					state.setPC(item.address);
 					CpuExecutor.executeAtPC(state);
+					item.onResult?.(state.V0);
 				});
 			} finally {
                 state.clearLoadLink();
