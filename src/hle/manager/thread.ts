@@ -28,6 +28,7 @@ import {CpuExecutor} from "../../core/cpu/cpu_executor";
 import {Component} from "../../core/component";
 import {LwMutexManager} from "./lwmutex";
 import {SemaphoreManager} from "./semaphore";
+import {MailboxManager} from "./mailbox";
 import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
 import {KernelWaitQueue} from "./waitqueue";
@@ -368,6 +369,7 @@ export class Thread {
 export class ThreadManager implements Component {
     readonly clock = new KernelClock(() => this.eventOcurred());
     readonly lwMutexes: LwMutexManager;
+    readonly mailboxes: MailboxManager;
     readonly semaphores = new SemaphoreManager();
     readonly eventFlags = new EventFlagManager();
     threads: DSet<Thread> = new DSet<Thread>();
@@ -407,6 +409,7 @@ export class ThreadManager implements Component {
         private cpuConfig: CpuConfig
     ) {
 		this.lwMutexes = new LwMutexManager(memory);
+		this.mailboxes = new MailboxManager(memory);
 		this.rootCpuState = new CpuState(this.memory, this.syscallManager, this.cpuConfig);
 		this.exitPromise = new PromiseFast((resolve, reject) => {
 			this.exitResolve = resolve;
@@ -559,6 +562,7 @@ export class ThreadManager implements Component {
 		this.interruptIdleThread?.delete();
 		this.interruptIdleThread = undefined;
 		this.lwMutexes.stop();
+		this.mailboxes.stop();
 		this.semaphores.stop();
 		this.eventFlags.stop();
 		this.callbackManager.onAdded.remove(this.callbackAdded)
