@@ -1,23 +1,36 @@
-﻿import {AcceptCallbacks, UidCollection} from "../../global/utils";
+﻿import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
-import {F32, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {F32, I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {FileOpenFlags} from "../vfs/vfs";
+import {PgfFont} from "../../format/pgf";
 
 const enum FontError {
 	OutOfMemory = 0x80460001,
 	InvalidLibrary = 0x80460002,
 	InvalidParameter = 0x80460003,
+	FileNotFound = 0x80460005,
+	InvalidFontData = 0x80460006,
+	TooManyFonts = 0x80460009,
 }
 
 const paramsSize = 0x2C;
 const librarySize = 0x4C;
 const resolutionOffset = 0x38;
 const libraryFontLimit = 9;
+const fontReferenceLimit = 4;
 const fontStyleSize = 0xA8;
+const fontInfoSize = 264;
+const fontSlotSize = 0x4C;
+const fontCharInfoSize = 60;
 
 const latinStyles = [1, 2, 5, 6];
+const internalFontSizes = [1581700, 69108, 65124, 72948, 67700, 72828, 68220, 77032, 71144,
+	41000, 40164, 42692, 41488, 43136, 41772, 45184, 43044, 394192];
+const internalFontCacheSizes = [145844, 16680, 16920, 16872, 17112, 16648, 16928, 16792, 17160,
+	16192, 16476, 16300, 16656, 16176, 16436, 16272, 16704, 51856];
 const internalFonts = [
 	{file: 'jpn0.pgf', name: 'FTT-NewRodin Pro DB', size: 10.125, family: 1, style: 103, language: 1, country: 1},
 	...Array.from({length: 16}, (_, index) => {
@@ -35,11 +48,33 @@ const internalFonts = [
 	{file: 'kr0.pgf', name: 'AsiaNHH(512Johab)', size: 10.125, family: 1, style: 1, language: 3, country: 3},
 ];
 
+type FontStyle = typeof internalFonts[number];
+
+interface FontLibrary {
+	handle: number;
+	userData: number;
+	alloc: number;
+	free: number;
+	slots: number;
+	reserved: Set<number>;
+	bitmap: {address: number, size: number} | null;
+}
+
+interface LoadedFont {
+	library: FontLibrary;
+	font: PgfFont;
+	style: FontStyle | null;
+	key: string | null;
+	allocation: number;
+	references: number;
+	onDemand: boolean;
+}
+
 export class sceLibFont {
 	constructor(private context: EmulatorContext) { }
 
-	private libraries = new Map<number, {userData: number, free: number}>();
-	private fontUid = new UidCollection<Font>(1);
+	private libraries = new Map<number, FontLibrary>();
+	private fonts = new Map<number, LoadedFont>();
 
 	@nativeFunction(0x67F17ED7, 150)
     @U32 sceFontNewLib(@PTR paramsPtr: Stream | null, @PTR errorCodePtr: Stream | null, @THREAD thread: Thread) {
@@ -59,9 +94,8 @@ export class sceLibFont {
 			return 0;
 		}
 
-		const slotSize = 0x4C;
 		const fontInfoSize = 0x230;
-		const internalInfoOffset = librarySize + fontSlots * (slotSize + fontInfoSize);
+		const internalInfoOffset = librarySize + fontSlots * (fontSlotSize + fontInfoSize);
 		const allocationSize = internalInfoOffset + internalFonts.length * fontStyleSize;
 		const caller = thread.state;
 		thread.beginCallback(alloc, [userData, allocationSize], result => {
@@ -77,13 +111,13 @@ export class sceLibFont {
 			header.writeUInt32(fontSlots);
 			header.position = paramsSize;
 			header.writeUInt32(handle + librarySize);
-			header.writeUInt32(handle + librarySize + fontSlots * slotSize);
+			header.writeUInt32(handle + librarySize + fontSlots * fontSlotSize);
 			header.writeUInt32(0);
 			header.writeFloat32(128).writeFloat32(128);
 			header.writeUInt32(internalFonts.length);
 			header.writeUInt32(handle + internalInfoOffset);
 			header.writeUInt16(0x5F).writeUInt16(0);
-			this.libraries.set(handle, {userData, free});
+			this.libraries.set(handle, {handle, userData, alloc, free, slots: fontSlots, reserved: new Set(), bitmap: null});
 			errorCodePtr.writeUInt32(0);
 			thread.suspendUntilDone(thread.delay(30000, AcceptCallbacks.NO, handle));
 		});
@@ -95,10 +129,26 @@ export class sceLibFont {
 		const library = this.libraries.get(handle);
 		if (!library) return 0;
 		this.libraries.delete(handle);
+		const allocations: number[] = [];
+		for (let slot = 0; slot < library.slots; slot++) {
+			const fontHandle = handle + librarySize + slot * fontSlotSize;
+			const font = this.fonts.get(fontHandle);
+			if (font?.allocation) allocations.push(font.allocation);
+			this.fonts.delete(fontHandle);
+		}
+		if (library.bitmap) allocations.push(library.bitmap.address);
+		allocations.push(handle);
+		return this.freeAllocations(thread, library, allocations);
+	}
+
+	private freeAllocations(thread: Thread, library: FontLibrary, addresses: number[]) {
 		const caller = thread.state;
-		thread.beginCallback(library.free, [library.userData, handle], () => {
-			thread.state.V0 = 0;
-		});
+		const freeNext = () => {
+			const address = addresses.shift();
+			if (address) thread.beginCallback(library.free, [library.userData, address], freeNext);
+			else thread.state.V0 = 0;
+		};
+		freeNext();
 		return caller.throwEndCycles();
 	}
 
@@ -174,13 +224,13 @@ export class sceLibFont {
 		return this.findFont(library, criteria, error, false);
 	}
 
-	private writeFontStyle(destination: Stream, font: typeof internalFonts[number]) {
-		destination.writeFloat32(font.size).writeFloat32(font.size);
-		destination.writeFloat32(128).writeFloat32(128).writeFloat32(0);
-		destination.writeUInt16(font.family).writeUInt16(font.style).writeUInt16(0);
-		destination.writeUInt16(font.language).writeUInt16(0).writeUInt16(font.country);
-		destination.writeString(font.name.padEnd(64, '\0'));
-		destination.writeString(font.file.padEnd(64, '\0'));
+	private writeFontStyle(destination: Stream, font: FontStyle | null, pgf?: PgfFont) {
+		destination.writeFloat32(font?.size ?? pgf!.horizontalSize).writeFloat32(font?.size ?? pgf!.verticalSize);
+		destination.writeFloat32(font ? 128 : pgf!.horizontalDpi).writeFloat32(font ? 128 : pgf!.verticalDpi).writeFloat32(0);
+		destination.writeUInt16(font?.family ?? 0).writeUInt16(font?.style ?? 0).writeUInt16(0);
+		destination.writeUInt16(font?.language ?? 0).writeUInt16(0).writeUInt16(font?.country ?? 0);
+		destination.writeString((font?.name ?? '').padEnd(64, '\0'));
+		destination.writeString((font?.file ?? '').padEnd(64, '\0'));
 		destination.writeUInt32(0).writeUInt32(0);
 	}
 
@@ -217,15 +267,229 @@ export class sceLibFont {
 		return this.libraries.has(handle) ? internalFonts.length : 0;
 	}
 
+	private reserveFont(library: FontLibrary, key: string | null, error: Stream) {
+		let handle = 0;
+		for (let slot = 0; slot < library.slots; slot++) {
+			const candidate = library.handle + librarySize + slot * fontSlotSize;
+			const font = this.fonts.get(candidate);
+			if (font?.references && key !== null && font.key === key) {
+				if (font.references >= fontReferenceLimit) {
+					error.writeUInt32(FontError.TooManyFonts);
+					return 0;
+				}
+				font.references++;
+				error.writeUInt32(0);
+				return candidate;
+			}
+			if (!handle && !font?.references && !library.reserved.has(candidate)) handle = candidate;
+		}
+		if (!handle) {
+			error.writeUInt32(FontError.TooManyFonts);
+			return 0;
+		}
+		library.reserved.add(handle);
+		return {handle, library, key};
+	}
+
+	private allocateFont(thread: Thread, slot: {handle: number, library: FontLibrary, key: string | null},
+		pgf: PgfFont, style: FontStyle | null, size: number, onDemand: boolean, error: Stream, done: (value: number) => void) {
+		const {handle, library, key} = slot;
+		thread.beginCallback(library.alloc, [library.userData, size], result => {
+			library.reserved.delete(handle);
+			const allocation = result >>> 0;
+			if (!allocation) {
+				error.writeUInt32(FontError.OutOfMemory);
+				done(0);
+				return;
+			}
+			if (this.libraries.get(library.handle) !== library) {
+				error.writeUInt32(FontError.InvalidLibrary);
+				thread.beginCallback(library.free, [library.userData, allocation], () => done(0));
+				return;
+			}
+			this.fonts.set(handle, {library, font: pgf, style, key, allocation, references: 1, onDemand});
+			error.writeUInt32(0);
+			done(handle);
+		});
+	}
+
+	private openFontFile(thread: Thread, library: FontLibrary, name: string, key: string | null,
+		style: FontStyle | null, size: number | null, onDemand: boolean, error: Stream) {
+		const slot = this.reserveFont(library, key, error);
+		if (typeof slot === 'number') return slot;
+		let cancelled = false;
+		const promise = new PromiseFast<number>(resolve => {
+			const fail = (code: number) => {
+				library.reserved.delete(slot.handle);
+				if (cancelled) return;
+				error.writeUInt32(code);
+				resolve(0);
+			};
+			const read = async () => {
+				const file = await this.context.fileManager.openAsync(name, FileOpenFlags.Read, 0);
+				try {
+					return new Uint8Array(await file.entry.readAllAsync());
+				} finally {
+					file.close();
+				}
+			};
+			PromiseFast.ensure(read()).thenFast(bytes => {
+				if (cancelled || this.libraries.get(library.handle) !== library) {
+					fail(FontError.InvalidLibrary);
+					return;
+				}
+				let pgf: PgfFont;
+				try {
+					pgf = new PgfFont(bytes);
+				} catch {
+					fail(FontError.InvalidFontData);
+					return;
+				}
+				this.allocateFont(thread, slot, pgf, style, size ?? bytes.length + 12, onDemand, error, resolve);
+				thread.manager.eventOcurred();
+			}, () => fail(FontError.FileNotFound));
+		});
+		return new WaitingThreadInfo('sceFontOpen', library, promise, AcceptCallbacks.NO, Compensate.NO, () => {
+			cancelled = true;
+			library.reserved.delete(slot.handle);
+		});
+	}
+
 	@nativeFunction(0xA834319D, 150)
-    @U32 sceFontOpen(@I32 fontLibId: number, @I32 index: number, @I32 mode:number, @PTR errorCodePointer:Stream) {
-        return this.fontUid.allocate(new Font());
+	@U32 sceFontOpen(@U32 handle: number, @I32 index: number, @I32 mode: number, @PTR error: Stream | null, @THREAD thread: Thread) {
+		if (!error || error.available < 4) return FontError.InvalidParameter;
+		const library = this.libraries.get(handle);
+		if (!library) {
+			error.writeUInt32(FontError.InvalidLibrary);
+			return 0;
+		}
+		const font = internalFonts[index];
+		if (!font) {
+			error.writeUInt32(FontError.InvalidParameter);
+			return 0;
+		}
+		const size = mode === 1 ? internalFontSizes[index] + 12 : internalFontCacheSizes[index];
+		return this.openFontFile(thread, library, 'flash0:/font/' + font.file, font.file, font, size, mode !== 1, error);
+	}
+
+	@nativeFunction(0x57FCB733, 150)
+	@U32 sceFontOpenUserFile(@U32 handle: number, @STRING name: string | null, @I32 mode: number, @PTR error: Stream | null, @THREAD thread: Thread) {
+		if (!error || error.available < 4) return FontError.InvalidParameter;
+		const library = this.libraries.get(handle);
+		if (!library) {
+			error.writeUInt32(FontError.InvalidLibrary);
+			return 0;
+		}
+		if (!name || mode !== 1) {
+			error.writeUInt32(FontError.InvalidParameter);
+			return 0;
+		}
+		return this.openFontFile(thread, library, name, null, null, null, false, error);
+	}
+
+	@nativeFunction(0xBB8E7FE6, 150)
+	@U32 sceFontOpenUserMemory(@U32 handle: number, @U32 address: number, @U32 length: number, @PTR error: Stream | null, @THREAD thread: Thread) {
+		if (!error || error.available < 4) return FontError.InvalidParameter;
+		const library = this.libraries.get(handle);
+		if (!library) {
+			error.writeUInt32(FontError.InvalidLibrary);
+			return 0;
+		}
+		const memory = this.context.memory.getPointerStream(address);
+		if (!memory || memory.available === 0 || !length) {
+			error.writeUInt32(FontError.InvalidParameter);
+			return 0;
+		}
+		let pgf: PgfFont;
+		try {
+			pgf = new PgfFont(memory.readBytes(Math.min(length, memory.available)));
+		} catch {
+			error.writeUInt32(FontError.InvalidFontData);
+			return 0;
+		}
+		const slot = this.reserveFont(library, `memory:${address}`, error);
+		if (typeof slot === 'number') return slot;
+		const caller = thread.state;
+		this.allocateFont(thread, slot, pgf, null, 12, false, error, value => {
+			thread.state.V0 = value;
+		});
+		return caller.throwEndCycles();
+	}
+
+	@nativeFunction(0x3AEA8CB6, 150)
+	@I32 sceFontClose(@U32 handle: number, @THREAD thread: Thread) {
+		const font = this.fonts.get(handle);
+		if (!font || !font.references) return 0;
+		const addresses: number[] = [];
+		if (--font.references === 0) {
+			addresses.push(font.allocation);
+			font.allocation = 0;
+		}
+		if (font.library.bitmap) {
+			addresses.push(font.library.bitmap.address);
+			font.library.bitmap = null;
+		}
+		return addresses.length ? this.freeAllocations(thread, font.library, addresses) : 0;
 	}
 
 	@nativeFunction(0x0DA7535E, 150)
-	@U32 sceFontGetFontInfo(@I32 fontId: number, @PTR fontInfoPointer: Stream) {
-        const font = this.fontUid.get(fontId);
+	@U32 sceFontGetFontInfo(@U32 handle: number, @PTR destination: Stream | null) {
+		const font = this.fonts.get(handle);
+		if (!font || !destination || destination.available < fontInfoSize) return FontError.InvalidParameter;
+		font.font.writeFontInfo(destination);
+		this.writeFontStyle(destination, font.style, font.font);
+		destination.writeUInt8(font.font.bitsPerPixel);
         return 0;
+	}
+
+	@nativeFunction(0xEE232411, 150)
+	@I32 sceFontSetAltCharacterCode(@PTR library: Stream | null, @U32 character: number) {
+		if (!library || library.available < librarySize) return FontError.InvalidLibrary;
+		library.position = 0x48;
+		library.writeUInt16(character);
+		return 0;
+	}
+
+	@nativeFunction(0xDCC80C2F, 150)
+	@I32 sceFontGetCharInfo(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null, @THREAD thread: Thread) {
+		const font = this.fonts.get(handle);
+		if (!font || !destination || destination.available < fontCharInfoSize) return FontError.InvalidParameter;
+		character &= 0xFFFF;
+		let glyph = font.font.readGlyph(character);
+		if (!glyph && character >= font.font.firstCharacter) {
+			glyph = font.font.readGlyph(this.context.memory.lhu(font.library.handle + 0x48));
+		}
+		if (!glyph) {
+			destination.writeBytes(new Uint8Array(fontCharInfoSize));
+			return 0;
+		}
+		const [[width, height], [bearingX, verticalBearingX], [bearingY, verticalBearingY], [advance, verticalAdvance]] = glyph.metrics;
+		destination.writeInt32(glyph.width).writeInt32(glyph.height).writeInt32(glyph.left).writeInt32(glyph.top);
+		destination.writeInt32(width).writeInt32(height).writeInt32(bearingY).writeInt32(bearingY - height);
+		destination.writeInt32(bearingX).writeInt32(bearingY).writeInt32(verticalBearingX).writeInt32(verticalBearingY);
+		destination.writeInt32(advance).writeInt32(verticalAdvance);
+		destination.writeUInt16(glyph.shadowFlags).writeUInt16(glyph.shadowId);
+		const bitmapSize = glyph.width * glyph.height;
+		const library = font.library;
+		if (!font.references || !bitmapSize || (library.bitmap?.size ?? 0) >= bitmapSize) return 0;
+
+		const caller = thread.state;
+		thread.beginCallback(library.alloc, [library.userData, bitmapSize], value => {
+			const address = value >>> 0;
+			if (!address) {
+				thread.state.V0 = FontError.OutOfMemory;
+				return;
+			}
+			const previous = library.bitmap;
+			library.bitmap = {address, size: bitmapSize};
+			const finish = () => {
+				if (font.onDemand) thread.suspendUntilDone(thread.delay(100, AcceptCallbacks.NO));
+				else thread.state.V0 = 0;
+			};
+			if (previous) thread.beginCallback(library.free, [library.userData, previous.address], finish);
+			else finish();
+		});
+		return caller.throwEndCycles();
 	}
 
 	@nativeFunction(0x48293280, 150)
@@ -267,9 +531,6 @@ export class sceLibFont {
 	@F32 sceFontPointToPixelV(@PTR library: Stream | null, @F32 points: number, @PTR error: Stream | null) {
 		return this.convertFontSize(library, points, error, resolutionOffset + 4, true);
 	}
-}
-
-class Font {
 }
 
 /*
