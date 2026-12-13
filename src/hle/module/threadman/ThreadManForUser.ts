@@ -218,8 +218,8 @@ export class ThreadManForUser {
         if (result !== 0) return result;
         if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
 		newThread.start();
-		if (newThread.priority < currentThread.priority && currentThread.manager.dispatchEnabled &&
-            this.context.interruptManager.enabled && !currentThread.state.insideInterrupt) {
+		currentThread.manager.dispatchEnabled = true;
+		if (newThread.priority < currentThread.priority && this.context.interruptManager.enabled) {
 			currentThread.manager.handoffToStartedThread(newThread);
 			currentThread.state.V0 = 0;
 			currentThread.state.throwEndCycles();
