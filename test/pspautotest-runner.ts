@@ -134,7 +134,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     try {
         const run = async () => {
             const directoryReader = renderer ? readBrowserDirectory : undefined;
-            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader);
+            // This test measures a stack offset after the SDK copies its PSPLink command line onto the stack.
+            const guestPath = name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
+            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
             if (disc) emulator.mountDisc(disc);
             else {

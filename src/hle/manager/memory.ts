@@ -186,6 +186,8 @@ export class MemoryPartition {
 export class MemoryManager {
     memoryPartitionsUid: NumberDictionary<MemoryPartition> = {};
     readonly memoryBlocks = new UidCollection<MemoryPartition>(1, false);
+    private readonly blockIds = new WeakMap<MemoryPartition, number>();
+    private readonly stackBlockIds = new Set<number>();
 
     readonly volatileMemory: VolatileMemory;
 
@@ -214,6 +216,25 @@ export class MemoryManager {
         return this.memoryPartitionsUid[MemoryPartitions.UserStacks];
     }
 
+    getMemoryBlockId(block: MemoryPartition) { return this.blockIds.get(block); }
+
+    getStackBlockId(stack: MemoryPartition) {
+        const existing = this.blockIds.get(stack);
+        if (existing !== undefined) return existing;
+        const id = this.memoryBlocks.allocate(stack);
+        this.blockIds.set(stack, id);
+        this.stackBlockIds.add(id);
+        return id;
+    }
+
+    forgetStackBlock(stack: MemoryPartition) {
+        const id = this.blockIds.get(stack);
+        if (id === undefined) return;
+        this.stackBlockIds.delete(id);
+        this.memoryBlocks.remove(id);
+        this.blockIds.delete(stack);
+    }
+
     allocateMemoryBlock(partition: number, name: string | null, anchor: MemoryAnchor, size: number, address: number, kernel = false) {
         if (anchor < MemoryAnchor.Low || anchor > MemoryAnchor.HighAligned) return Errors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
         const aligned = anchor === MemoryAnchor.LowAligned || anchor === MemoryAnchor.HighAligned;
@@ -230,7 +251,9 @@ export class MemoryManager {
             if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, Math.floor(address / 256) * 256, name);
             else if (anchor === MemoryAnchor.High || anchor === MemoryAnchor.HighAligned) block = arena.allocateHigh(alignedSize, name, alignment);
             else block = arena.allocateLow(alignedSize, name, alignment);
-            return this.memoryBlocks.allocate(block);
+            const id = this.memoryBlocks.allocate(block);
+            this.blockIds.set(block, id);
+            return id;
         } catch {
             return Errors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
         }
@@ -239,7 +262,9 @@ export class MemoryManager {
     freeMemoryBlock(id: number) {
         const block = this.memoryBlocks.get(id);
         if (!block) return Errors.ERROR_KERNEL_UNKNOWN_UID;
+        if (this.stackBlockIds.has(id)) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         block.deallocate();
+        this.blockIds.delete(block);
         this.memoryBlocks.remove(id);
         return 0;
     }

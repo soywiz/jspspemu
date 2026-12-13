@@ -417,7 +417,8 @@ export class Emulator {
         return files;
     }
 
-	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader) {
+	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader,
+	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP') {
 		if (typeof document != 'undefined') DomHelp.fromId('game_menu').hide();
 		url = String(url);
 
@@ -429,7 +430,7 @@ export class Emulator {
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
-            return await this._loadAndExecuteAsync(asyncStream, "ms0:/PSP/GAME/virtual/EBOOT.PBP");
+            return await this._loadAndExecuteAsync(asyncStream, guestPath);
         } catch (e) {
 			console.error(e);
 			console.error(e.stack);

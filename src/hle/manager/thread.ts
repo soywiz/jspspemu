@@ -133,6 +133,7 @@ export class Thread {
 		if (this.attributes & PspThreadAttributes.ClearStack) {
 			this.state.memory.memset(this.stackPartition.low, 0, this.stackPartition.size);
 		}
+        this.manager.memoryManager.forgetStackBlock(this.stackPartition);
 		this.stackPartition.deallocate();
 	}
 
@@ -516,7 +517,7 @@ export class ThreadManager implements Component {
 	    private memory: Memory,
         private interruptManager: InterruptManager,
         private callbackManager: CallbackManager,
-        private memoryManager: MemoryManager,
+        readonly memoryManager: MemoryManager,
         private syscallManager: SyscallManager,
         private cpuConfig: CpuConfig
     ) {

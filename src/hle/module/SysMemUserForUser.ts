@@ -47,6 +47,40 @@ export class SysMemUserForUser {
         return this.memory.memoryBlocks.get(blockId)?.low ?? 0;
     }
 
+    @nativeFunction(0x2A3E5280, 280)
+    @U32 sceKernelQueryMemoryInfo(@U32 address: number, @U32 partitionPointer: number, @U32 blockPointer: number) {
+        if ((address | partitionPointer | blockPointer) < 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+        const physical = address & 0x1fffffff;
+        const memory = this.context.memory;
+        const partition = this.memory.userPartition.contains(physical) ? 2 :
+            physical < 0x08000000 || physical >= 0x08800000 ? 0 :
+                physical < 0x08300000 ? 1 : physical < 0x08400000 ? 4 : 5;
+        if (!partition) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        for (const pointer of [partitionPointer, blockPointer]) {
+            if (pointer && (!memory.isValidAddress(pointer) || memory.availableAfterAddress(pointer) < 4)) {
+                return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+            }
+        }
+
+        let blockId = 0;
+        if (blockPointer) {
+            // Partition queries accept mirrors. The allocation lookup uses the original user address.
+            if (partition !== 2 || physical !== address) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID;
+            const allocation = this.memory.userPartition.childPartitions.find(block => block.allocated && block.contains(address));
+            if (!allocation) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID;
+            let id = this.memory.getMemoryBlockId(allocation);
+            if (id === undefined) {
+                const thread = this.context.threadManager.threadUids.list().find(thread => thread.stackPartition === allocation);
+                if (!thread) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+                id = this.memory.getStackBlockId(thread.stackPartition);
+            }
+            blockId = id;
+        }
+        if (partitionPointer) memory.writeInt32(partitionPointer, partition);
+        if (blockPointer) memory.writeInt32(blockPointer, blockId);
+        return 0;
+    }
+
 	/**
 		* Get the size of the largest free memory block.
 		*/
