@@ -88,7 +88,7 @@ export class ModuleMgrForUser {
 		let cancelTimer: (() => void) | undefined;
 		const promise = new PromiseFast<number>(resolve => {
 			this.readModuleFile(path).then(data => {
-				if (cancelled) return;
+				if (cancelled || !manager.running) return;
 				if (!canWait) {
 					resolve(this.loadModuleData(data, position === 1, thread));
 					return;
@@ -125,7 +125,7 @@ export class ModuleMgrForUser {
 			if (data.available >= 4 && data.clone().readUInt32() === 0x5053507e) data = decrypt(data);
 			const icache = thread.state.icache;
 			const module = new PspElfLoader(memory, memoryManager, moduleManager, icache.syscallManager);
-			const id = module.load(data, fromTop);
+			const id = module.load(data, fromTop ? 'high' : 'low');
 			icache.invalidateRange(module.partition.low, module.partition.high);
 			return id;
 		} catch (error) {

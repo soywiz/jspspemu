@@ -73,6 +73,7 @@ export const enum ElfPspModuleInfoAtributesEnum {
 }
 
 export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped, Unloading }
+export type PspModulePlacement = 'root' | 'low' | 'high';
 	
 class InstructionReader {
 	constructor(private memory: Memory) {
@@ -105,9 +106,9 @@ export class PspElfLoader implements ISymbolLookup {
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
     }
 
-	load(stream: Stream, fromTop = false) {
+	load(stream: Stream, placement: PspModulePlacement = 'root') {
 		this.elfLoader = ElfLoader.fromStream(stream);
-		this.allocateMemory(fromTop);
+		this.allocateMemory(placement);
 		try {
 			this.writeToMemory();
 			this.relocateFromHeaders();
@@ -230,7 +231,7 @@ export class PspElfLoader implements ISymbolLookup {
         };
     }
 
-	private allocateMemory(fromTop: boolean) {
+	private allocateMemory(placement: PspModulePlacement) {
         let lowest = 0xFFFFFFFF;
         let highest = 0;
         this.elfLoader.sectionHeaders.filter(section => ((section.flags & ElfSectionHeaderFlags.Allocate) != 0)).forEach(section => {
@@ -251,9 +252,11 @@ export class PspElfLoader implements ISymbolLookup {
             return;
         }
 
-        const size = MathUtils.nextAligned(highest - lowest, 0x100);
-        const alignment = Math.max(0x100, ...segments.map(segment => segment.alignment));
+        const root = placement === 'root';
+        const size = root ? highest - lowest : MathUtils.nextAligned(highest - lowest, 0x100);
+        const alignment = Math.max(root ? 0x1000 : 0x100, ...segments.map(segment => segment.alignment));
         const free = memory.nonAllocatedPartitions;
+        const fromTop = placement === 'high';
         if (fromTop) free.reverse();
         for (const range of free) {
             const address = fromTop ? Math.floor((range.high - size) / alignment) * alignment : MathUtils.nextAligned(range.low, alignment);
