@@ -62,6 +62,7 @@ export const enabledPspAutotests: readonly string[] = [
     'misc/timeconv',
     'power/cpu',
     'power/freq',
+    'power/power',
     'power/volatile/lock',
     'power/volatile/trylock',
     'power/volatile/unlock',

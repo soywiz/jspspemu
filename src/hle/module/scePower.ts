@@ -10,6 +10,8 @@ const BUS_FREQUENCIES = [95.142860, 111, 133.199997, 166.5];
 const BUS_FREQUENCIES_DIRECT = [94.956673, 111, 132.939331, 165.848343];
 const PLL_TRANSITION_DELAYS = [15700, 150000, 16600];
 const MAX_DIVIDER_STEPS = 511;
+const USER_CALLBACK_SLOTS = 16;
+const TOTAL_CALLBACK_SLOTS = 32;
 
 export class scePower {
     constructor(private context: EmulatorContext) { }
@@ -32,6 +34,7 @@ export class scePower {
     private pllMode = 1;
     private cpuSteps = MAX_DIVIDER_STEPS;
     private busFreq = BUS_FREQUENCIES[this.pllMode];
+    private readonly callbackSlots = new Int32Array(USER_CALLBACK_SLOTS);
     private get pllFreq() { return PLL_FREQUENCIES[this.pllMode]; }
 
     private get cpuFreq() { return this.pllFreq * this.cpuSteps / MAX_DIVIDER_STEPS; }
@@ -43,21 +46,29 @@ export class scePower {
         this.context.threadManager.clock.setCpuFrequency(this.cpuFreq);
     }
 
-	@nativeFunction(0x04B7766E, 150)
-	@I32 scePowerRegisterCallback(@I32 slotIndex: number, @I32 callbackId: number) {
-		this.context.callbackManager.notify(callbackId, CallbackStatus.BATTERY_EXIST);
-		return 0;
-	}
+    @nativeFunction(0x04B7766E, 150)
+    @I32 scePowerRegisterCallback(@I32 slotIndex: number, @I32 callbackId: number) {
+        if (slotIndex < -1 || slotIndex >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
+        if (slotIndex >= USER_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_PRIVATE_SLOT;
+        if (!this.context.callbackManager.get(callbackId)) return SceKernelErrors.PSP_POWER_ERROR_INVALID_CB;
+        const index = slotIndex === -1 ? this.callbackSlots.indexOf(0) : slotIndex;
+        if (index < 0) return SceKernelErrors.PSP_POWER_ERROR_SLOTS_FULL;
+        if (this.callbackSlots[index]) return SceKernelErrors.PSP_POWER_ERROR_TAKEN_SLOT;
+        this.callbackSlots[index] = callbackId;
+        const flags = PowerFlagsSet.BatteryExists | (this.scePowerIsPowerOnline() ? PowerFlagsSet.AcPower : 0);
+        this.context.callbackManager.notify(callbackId, flags | (this.scePowerGetBatteryLifePercent() & PowerFlagsSet.BatteryPower));
+        return slotIndex === -1 ? index : 0;
+    }
 
-	@nativeFunction(0xDB9D28DD, 150)
-    @I32 scePowerUnregitserCallback(@I32 slotIndex: number) {
-		return 0;
-	}
-
-	@nativeFunction(0xDFA8BAF8, 150)
+    @nativeFunction(0xDB9D28DD, 150)
+    @nativeFunction(0xDFA8BAF8, 150)
     @I32 scePowerUnregisterCallback(@I32 slotIndex: number) {
-		return 0;
-	}
+        if (slotIndex < 0 || slotIndex >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
+        if (slotIndex >= USER_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_PRIVATE_SLOT;
+        if (!this.callbackSlots[slotIndex]) return SceKernelErrors.PSP_POWER_ERROR_EMPTY_SLOT;
+        this.callbackSlots[slotIndex] = 0;
+        return 0;
+    }
 
     private setClockFrequency(thread: Thread, pllFreq: number, cpuFreq: number, busFreq: number) {
         if (pllFreq < 19 || pllFreq > 333 || cpuFreq < 1 || cpuFreq > pllFreq || busFreq < 1 || busFreq > 166) {
@@ -160,12 +171,6 @@ export class scePower {
 	}
 }
 
-
-enum CallbackStatus {
-	AC_POWER = 0x00001000,
-	BATTERY_EXIST = 0x00000080,
-	BATTERY_FULL = 0x00000064,
-}
 
 enum PowerFlagsSet {
 	PowerSwitch = 0x80000000, // PSP_POWER_CB_POWER_SWITCH - Indicates the power switch it pushed, putting the unit into suspend mode

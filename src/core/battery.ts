@@ -1,7 +1,7 @@
 export class Battery {
-	public charging: boolean = false
-	public level: number = 0
-	public lifetime: number = 0
+	public charging: boolean = true
+	public level: number = 1
+	public lifetime: number = 3 * 3600
 	
 	get isLowBattery() {
 		return this.level < 0.22;
