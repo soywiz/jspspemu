@@ -2,7 +2,7 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, vfpuHalfToFloatBits} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, vfpuHalfToFloatBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -650,8 +650,8 @@ export class InstructionAst {
 	vsat0(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sat0', [src[i]])); }
 	vsat1(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sat1', [src[i]])); }
 	vrsq(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.rsq', [src[i]])); }
-	vsin(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sinv1', [src[i]])); }
-	vcos(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.cosv1', [src[i]])); }
+	vsin(i: Instruction) { return this.vfpuTrig(i, VfpuTrigOperation.Sine); }
+	vcos(i: Instruction) { return this.vfpuTrig(i, VfpuTrigOperation.Cosine); }
 	vexp2(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.exp2', [src[i]])); }
 	vrexp2(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.rexp2', [src[i]])); }
 	vlog2(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.log2', [src[i]])); }
@@ -663,8 +663,13 @@ export class InstructionAst {
 			//ast.debugger()
 		]);
 	}
-	vnsin(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.nsinv1', [src[i]])); }
+	vnsin(i: Instruction) { return this.vfpuTrig(i, VfpuTrigOperation.NegativeSine); }
 	vnrcp(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.nrcp', [src[i]])); }
+
+	private vfpuTrig(i: Instruction, operation: VfpuTrigOperation) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuTrig}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(operation)]);
+	}
 
 	private vfpuMinMax(i: Instruction, maximum: boolean) {
 		this.eatPrefixes();

@@ -62,6 +62,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/jump/unaligned',
     'cpu/lsu/llsc',
     'cpu/lsu/lsu',
+    'cpu/vfpu/callout',
     'cpu/vfpu/colors',
     'cpu/vfpu/convert',
     'cpu/vfpu/convert_scaled',

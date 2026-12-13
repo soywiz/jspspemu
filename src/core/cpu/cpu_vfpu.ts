@@ -1,5 +1,30 @@
+import {MathFloat} from "../../global/math";
+
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
 export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
+
+export const enum VfpuTrigOperation { Sine, Cosine, NegativeSine }
+
+export function vfpuTrigBits(bits: number, operation: VfpuTrigOperation) {
+    const cosine = operation === VfpuTrigOperation.Cosine;
+    const sign = 0x80000000;
+    let outputSign = cosine ? 0 : bits & sign;
+    if (operation === VfpuTrigOperation.NegativeSine) outputSign ^= sign;
+    const magnitude = MathFloat.reinterpretIntAsFloat(bits & ~sign);
+    if (!Number.isFinite(magnitude)) return outputSign | 0x7f800001;
+
+    // The VFPU reduces its angle in quarter turns, with 23 fractional bits.
+    const phase = Math.floor((magnitude % 4) * 0x800000) / 0x800000;
+    const halfTurn = phase % 2;
+    if (phase >= 2) outputSign ^= sign;
+    if (cosine && halfTurn >= 1) outputSign ^= sign;
+    const acuteAngle = Math.min(halfTurn, 2 - halfTurn);
+    const sineAngle = cosine ? 1 - acuteAngle : acuteAngle;
+    if (sineAngle === 0) return outputSign;
+    if (sineAngle === 1) return outputSign | 0x3f800000;
+    const sine = Math.sin(sineAngle * (Math.PI / 2));
+    return outputSign | (MathFloat.reinterpretFloatAsInt(sine) & ~3);
+}
 
 export const enum VfpuPackOperation {
     FloatToHalf = 0x12, HalfToFloat = 0x13,

@@ -16,7 +16,7 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuDotBits, vfpuHalfToFloatBits, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuDotBits, vfpuHalfToFloatBits, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -1607,6 +1607,33 @@ export class CpuState extends Instruction {
     int_vsgn() { this.unaryVfpu(value => value === 0 ? 0 : Math.sign(value)) }
     int_vrcp() { this.unaryVfpu(value => 1 / value) }
     int_vrsq() { this.unaryVfpu(MathFloat.rsq) }
+
+    vfpuTrig(destination: number, source: number, size: VectorSize, operation: VfpuTrigOperation) {
+        const values = getVectorRegs(source, size).map(register => this.vfpr_i[register]);
+        const registers = getVectorRegs(destination, size);
+        const last = size - 1;
+        for (let lane = 0; lane < last; lane++) {
+            this.vfpr_i[registers[lane]] = vfpuTrigBits(values[lane], operation);
+        }
+
+        // Trigonometric instructions apply the first prefix lane to their final component.
+        const lastInput = [values[last]];
+        const ignoreNegate = operation === VfpuTrigOperation.NegativeSine ? 1 << 16 : 0;
+        this.vpfxs.transformValues(lastInput, lastInput, true, ignoreNegate);
+        const result = this.vpfxs.hasInvalidSwizzle(0, 1) ? 0 : vfpuTrigBits(lastInput[0], operation);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, [registers[last]], [result], true);
+        this.eatPrefixes();
+    }
+
+    private interpretVfpuTrig(operation: VfpuTrigOperation) {
+        this.vfpuTrig(this.VD, this.VS, this.ONE_TWO, operation);
+        this.advance_pc();
+    }
+
+    int_vsin() { this.interpretVfpuTrig(VfpuTrigOperation.Sine); }
+    int_vcos() { this.interpretVfpuTrig(VfpuTrigOperation.Cosine); }
+    int_vnsin() { this.interpretVfpuTrig(VfpuTrigOperation.NegativeSine); }
+
     vfpuAddSubtract(destination: number, source: number, target: number, size: VectorSize, subtract: boolean) {
         this.vpfxs.transformValues(getVectorRegs(source, size).map(register => this.vfpr[register]), this.vector_vs);
         this.vpfxt.transformValues(getVectorRegs(target, size).map(register => this.vfpr[register]), this.vector_vt);
