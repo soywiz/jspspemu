@@ -5,7 +5,7 @@ import {Stream} from "../../global/stream";
 import {
     Int32,
     Struct,
-    StructInt32, StructMember,
+    StructInt32, StructInt64, StructMember,
     StructStructArray, StructStructStringz, StructStructUtf8Stringz, StructUInt32, StructUInt8,
     UInt8
 } from "../../global/struct";
@@ -21,6 +21,7 @@ import {VfsError} from "../vfs/errors";
 import {PspLanguages, ScePspDateTime} from "../structs";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
+const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
 
 const moduleLoadErrors = {
 	general: {
@@ -200,6 +201,10 @@ export class sceUtility {
             const nameOffset = SceUtilitySavedataParam.struct.offsetOfField('saveName');
             dialog.pointer.sliceFrom(nameOffset).writeStringz(dialog.params.saveName.slice(0, 19));
         }
+        if (result === 0 && dialog.params.mode === PspUtilitySavedataMode.Files) {
+            const bindOffset = SceUtilitySavedataParam.struct.offsetOfField('bind');
+            dialog.pointer.sliceFrom(bindOffset).writeUInt32(1021);
+        }
         dialog.status = DialogStepEnum.SUCCESS;
         return 0;
     }
@@ -259,12 +264,62 @@ export class sceUtility {
                 return this.writeSavedataSizes(params);
             case PspUtilitySavedataMode.List:
                 return this.listSavedata(params);
+            case PspUtilitySavedataMode.Files:
+                return this.listSavedataFiles(params, directory);
             case PspUtilitySavedataMode.Read:
             case PspUtilitySavedataMode.Write:
                 return this.accessSavedataFile(params, directory);
             default:
                 return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
         }
+    }
+
+    private async listSavedataFiles(params: SceUtilitySavedataParam, directory: string) {
+        const {fileManager: files, memory} = this.context;
+        if (!memory.isValidAddress(params.fileListAddr) || memory.availableAfterAddress(params.fileListAddr) < 36) return -1;
+        const info = memory.getPointerStream(params.fileListAddr, 36)!;
+        const maxima = [info.readUInt32(), info.readUInt32(), info.readUInt32()];
+        const countOffset = info.position;
+        info.skip(12);
+        const addresses = [info.readUInt32(), info.readUInt32(), info.readUInt32()];
+        const limits = [99, 8192, this.context.compiledSdkVersion >= 0x02060000 ? 5 : 0xffffffff];
+        const entrySize = SavedataFileListEntry.struct.length;
+        const capacities = addresses.map((address, index) => memory.isValidAddress(address) ? maxima[index] : 0);
+        if (capacities.some((capacity, index) => capacity > limits[index])) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+        const entries = await files.openDirectoryAsync(directory).catch(error => {
+            if (error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) return undefined;
+            return null;
+        });
+        if (entries === undefined) return SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA;
+        if (entries === null) return SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
+
+        const counts = info.sliceFrom(countOffset);
+        for (let index = 0; index < 3; index++) counts.writeUInt32(0);
+        let psf: Psf;
+        try { psf = Psf.fromStream(Stream.fromArrayBuffer(await this.readSaveFile(directory + '/PARAM.SFO'))); }
+        catch { return SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN; }
+        const crypt = psf.entriesByName.SAVEDATA_PARAMS;
+        const encrypted = crypt instanceof Stream && crypt.length > 0 && crypt.clone().readUInt8() !== 0;
+        const countsByType = [0, 0, 0];
+        for (const stat of entries.childs) {
+            if (stat.isDirectory || !stat.name || /[a-z]/.test(stat.name)) continue;
+            const type = savedataSystemFiles.has(stat.name) ? 2 : this.savedataFileHash(psf, stat.name) ? 0 : 1;
+            const count = countsByType[type];
+            if (count >= capacities[type] || memory.availableAfterAddress(addresses[type]) < (count + 1) * entrySize) continue;
+            const output = memory.getPointerStream(addresses[type] + count * entrySize, entrySize)!;
+            const entry = new SavedataFileListEntry();
+            entry.attributes = output.sliceFrom(4).readUInt32();
+            entry.size = encrypted && type === 0 ? Math.max(0, stat.size - 16) : stat.size;
+            entry.timeCreation = ScePspDateTime.fromDate(stat.timeCreation);
+            entry.timeLastAccess = ScePspDateTime.fromDate(stat.timeLastAccess);
+            entry.timeLastModification = ScePspDateTime.fromDate(stat.timeLastModification);
+            entry.name = stat.name.slice(0, 15);
+            SavedataFileListEntry.struct.write(output, entry);
+            countsByType[type]++;
+        }
+        counts.position = 0;
+        for (const count of countsByType) counts.writeUInt32(count);
+        return 0;
     }
 
     private async loadListedSavedata(params: SceUtilitySavedataParam, directory: string) {
@@ -937,7 +992,7 @@ class PspUtilitySavedataSFOParam extends Struct {
 class SceUtilitySavedataParam extends Struct {
 	@StructMember(PspUtilityDialogCommon.struct) base = new PspUtilityDialogCommon(); // 0000 - PspUtilityDialogCommon
 	@StructInt32 mode = <PspUtilitySavedataMode>0; // 0030 -
-	@StructInt32 unknown1 = 0; // 0034 -
+	@StructInt32 bind = 0; // 0034 -
 	@StructInt32 overwrite = 0; // 0038 -
 	@StructStructStringz(16) gameName = ''; // 003C - GameName: name used from the game for saves, equal for all saves
 	@StructStructStringz(20) saveName = ''; // 004C - SaveName: name of the particular save, normally a number
@@ -973,6 +1028,16 @@ class SavedataIdListEntry extends Struct {
     @StructMember(ScePspDateTime.struct) timeLastAccess = new ScePspDateTime();
     @StructMember(ScePspDateTime.struct) timeLastModification = new ScePspDateTime();
     @StructStructStringz(20) name = '';
+}
+
+class SavedataFileListEntry extends Struct {
+    @StructUInt32 mode = 0x21ff;
+    @StructUInt32 attributes = 0;
+    @StructInt64 size = 0;
+    @StructMember(ScePspDateTime.struct) timeCreation = new ScePspDateTime();
+    @StructMember(ScePspDateTime.struct) timeLastAccess = new ScePspDateTime();
+    @StructMember(ScePspDateTime.struct) timeLastModification = new ScePspDateTime();
+    @StructStructStringz(16) name = '';
 }
 
 class SizeFreeInfo extends Struct {
