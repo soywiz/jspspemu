@@ -19,7 +19,6 @@ function gpr(index: number) { return ast.gpr(index); }
 function gpr_f(index: number) { return ast.gpr_f(index); }
 function tempr(index: number) { return ast.tempr(index); }
 function vfpr(reg: number) { return ast.vfpr(reg); }
-function vfprc(reg: number) { return ast.vfprc(reg); }
 function vfpr_i(index: number) { return ast.vfpr_i(index); }
 function immBool(value: boolean) { return ast.raw(value ? 'true' : 'false'); }
 function imm32(value: number) { return ast.imm32(value); }
@@ -278,6 +277,12 @@ export class InstructionAst {
 		this._vpfxd.reset();
 	}
 
+    forgetPrefixes() {
+        this._vpfxs.setUnknown();
+        this._vpfxt.setUnknown();
+        this._vpfxd.setUnknown();
+    }
+
 	eatPrefixes() {
 		this._vpfxs.eat();
 		this._vpfxt.eat();
@@ -447,8 +452,13 @@ export class InstructionAst {
         return setMatrix(getMatrixRegsVD(i), (c, r, index) => binop(src[index!], '*', vfpr(i.VT)))
 	}
 
-	vzero(i: Instruction) { return this._vset1(i, (i) => imm_f(0)) }
-	vone(i: Instruction) { return this._vset1(i, (i) => imm_f(1)) }
+    private initVfpuVector(i: Instruction, value: number) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.initVfpuVector}`, [imm32(i.VD), imm32(i.ONE_TWO), imm_f(value)]);
+    }
+
+	vzero(i: Instruction) { return this.initVfpuVector(i, 0); }
+	vone(i: Instruction) { return this.initVfpuVector(i, 1); }
 
 	vmov(i: Instruction) { return this._vset3(i, (i, s, t) => s[i]); } // vset3 in order to eat prefixes
 	vrcp(i: Instruction) { return this._vset2(i, (i, s) => binop(imm_f(1.0), '/', s[i])); }
@@ -588,20 +598,29 @@ export class InstructionAst {
 	bvfl(i: Instruction) { return this.bvf(i); }
 	bvtl(i: Instruction) { return this.bvt(i); }
 
-	mtv(i: Instruction) { return this._vset1(i, (_) => gpr(i.rt), 1, 'int'); }
-	mfv(i: Instruction) { return assign_stm(gpr(i.rt), vfpr_i(i.VD)); }
+	mtv(i: Instruction) { return assign_stm(vfpr_i(i.VD), gpr(i.rt)); }
+	mfv(i: Instruction) { return assignGpr(i.rt, vfpr_i(i.VD)); }
 
-	mtvc(i: Instruction) {
-		switch (i.IMM7) {
+	private writeVfpuControl(index: number, value: ANodeExpr) {
+		switch (index) {
 			case 0: this._vpfxs.setUnknown(); break;
 			case 1: this._vpfxt.setUnknown(); break;
 			case 2: this._vpfxd.setUnknown(); break;
 		}
-		return assign_stm(vfprc(i.IMM7), gpr(i.rt));
+		return call_stm(`state.${CpuStateFields.writeVfpuControl}`, [imm32(index), value]);
 	}
+
+    mtvc(i: Instruction) { return this.writeVfpuControl(i.IMM7, gpr(i.rt)); }
+    vmtvc(i: Instruction) { return this.writeVfpuControl(i.IMM7, vfpr_i(i.VS)); }
+
 	mfvc(i: Instruction) {
-		return assign_stm(gpr(i.rt), vfprc(i.IMM7));
+		if (i.IMM7 >= VFPU_CTRL.MAX) return ast.stm();
+        return assignGpr(i.rt, call(`state.${CpuStateFields.readVfpuControl}`, [imm32(i.IMM7)]));
 	}
+
+    vmfvc(i: Instruction) {
+        return assign_stm(vfpr_i(i.VD), call(`state.${CpuStateFields.readVfpuControl}`, [imm32((i.IDATA >>> 8) & 127)]));
+    }
 
 	private _vcmovtf(i: Instruction, True: boolean) {
         const result = call_stm(`state.${CpuStateFields.vcmovtf}`, [
@@ -617,63 +636,14 @@ export class InstructionAst {
 	vcmovt(i: Instruction) { return this._vcmovtf(i, true); }
 	vcmovf(i: Instruction) { return this._vcmovtf(i, false); }
 
-	vcmp(ins: Instruction) {
-		/*
-        return call_stm('state.vcmp', [
-            imm32(ins.IMM4),
-            ast.array(readVector_f(ins.VS, ins.ONE_TWO)),
-            ast.array(readVector_f(ins.VT, ins.ONE_TWO))
+    vcmp(i: Instruction) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vcmp}`, [
+            imm32(i.IMM4),
+            ast.array(readVector_f(i.VS, i.ONE_TWO)),
+            ast.array(readVector_f(i.VT, i.ONE_TWO)),
         ]);
-		*/
-
-        const out: ANodeStm[] = [];
-        const vectorSize = ins.ONE_TWO;
-
-        //out.push(ast.raw_stm(`debugger;`));
-		this._vset_readVS(out, ins, 'float', vectorSize);
-		this._vset_readVT(out, ins, 'float', vectorSize);
-        const conds: string[] = [];
-        for (let i = 0; i < vectorSize; i++) {
-            const c = false;
-            let cond = '';
-            switch (ins.IMM4) {
-				case VCondition.FL: cond = `false`; break;
-				case VCondition.EQ: cond = `s${i} == t${i}`; break;
-				case VCondition.LT: cond = `s${i} < t${i}`; break;
-				case VCondition.LE: cond = `s${i} <= t${i}`; break;
-
-				case VCondition.TR: cond = `true`; break;
-				case VCondition.NE: cond = `s${i} != t${i}`; break;
-				case VCondition.GE: cond = `s${i} >= t${i}`; break;
-				case VCondition.GT: cond = `s${i} > t${i}`; break;
-
-				case VCondition.EZ: cond = `(s${i} == 0.0) || (s${i} == -0.0)`; break;
-				case VCondition.EN: cond = `MathFloat.isnan(s${i})`; break;
-				case VCondition.EI: cond = `MathFloat.isinf(s${i})`; break;
-				case VCondition.ES: cond = `MathFloat.isnanorinf(s${i})`; break;   // Tekken Dark Resurrection
-					 
-				case VCondition.NZ: cond = `s${i} != 0;`; break;
-				case VCondition.NN: cond = `!MathFloat.isnan(s${i})`; break;
-				case VCondition.NI: cond = `!MathFloat.isinf(s${i})`; break;
-				case VCondition.NS: cond = `!(MathFloat.isnanorinf(s${i}))`; break;   // How about t[i] ?	
-			}
-			conds.push(`((${cond}) << ${i})`);
-		}
-		let mask = (1 << vectorSize) - 1;
-		let inv_affected_bits = ~(mask | (1 << 4) | (1 << 5));
-		//out.push(ast.raw_stm(`debugger;`));
-		out.push(ast.raw_stm(`
-		{
-		    let cc = ${conds.join(' | ')};
-		    cc |= ((cc & ${mask}) != 0) << 4;
-		    cc |= ((cc & ${mask}) == ${mask}) << 5;
-		    state.vfprc[${VFPU_CTRL.CC}] = (state.vfprc[${VFPU_CTRL.CC}] & ${inv_affected_bits}) | cc;
-        }
-        `));
-		this.eatPrefixes();
-
-		return ast.stms(out);
-	}
+    }
 
 	// @TODO:
 	//vwbn(i: Instruction) { return ast.stm(ast.debugger('not implemented')); }
@@ -712,8 +682,18 @@ export class InstructionAst {
 	vmin(i: Instruction) { return this.vfpuMinMax(i, false); }
 	vmax(i: Instruction) { return this.vfpuMinMax(i, true); }
 	vdiv(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '/', target[i])); }
-	vadd(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '+', target[i])); }
-	vsub(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '-', target[i])); }
+    private vfpuAddSubtract(i: Instruction, subtract: boolean) {
+        if (this._vpfxs.known && this._vpfxt.known &&
+            this._vpfxs.value === PrefixPrediction.DEFAULT_LOAD_VALUE && this._vpfxt.value === PrefixPrediction.DEFAULT_LOAD_VALUE) {
+            return this._vset3(i, (lane, source, target) => binop(source[lane], subtract ? '-' : '+', target[lane]));
+        }
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuAddSubtract}`,
+            [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(subtract)]);
+    }
+
+	vadd(i: Instruction) { return this.vfpuAddSubtract(i, false); }
+	vsub(i: Instruction) { return this.vfpuAddSubtract(i, true); }
 	vscl(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '*', target[0]), 0, 0, 1); }
     private vfpuDot(i: Instruction, homogeneous: boolean) {
         this.eatPrefixes();

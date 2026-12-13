@@ -86,10 +86,13 @@ export interface IInstructionCache {
 
 class VfpuPrefixBase {
 	enabled = false;
-	constructor(private vfrc: Int32Array, private index: number) { }
+	constructor(private vfrc: Int32Array, private index: number, private defaultValue: number) { }
 	_info: number = 0;
 	_readInfo() { this._info = this.getInfo(); }
-	eat() { this.enabled = false; }
+	eat() {
+        this.enabled = false;
+        this.vfrc[this.index] = this.defaultValue;
+    }
 	getInfo() { return this.vfrc[this.index]; }
 	setInfo(info: number) {
 		this.vfrc[this.index] = info;
@@ -323,7 +326,10 @@ export class CpuState extends Instruction {
 	vfpr_Buffer = new ArrayBuffer(128 * 4);
 	vfpr: Float32Array = new Float32Array(this.vfpr_Buffer);
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
-	vfprc: Int32Array = new Int32Array([0, 0, 0, 0xFF, 0, 0, 0, 0, 0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000]);
+	vfprc = new Int32Array([
+        0xe4, 0xe4, 0, 0x3f, 0, 0, 0, 0x7772ceab,
+        0x3f800001, 0x3f800002, 0x3f800004, 0x3f800008, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
+    ]);
 	setVfrCc(index: number, value: boolean) {
 		if (value) {
 			this.vfprc[VFPU_CTRL.CC] |= (1 << index);
@@ -379,13 +385,34 @@ export class CpuState extends Instruction {
         }
     }
 
-	private vpfxs = new VfpuPrefixRead(this.vfprc, VFPU_CTRL.SPREFIX);
-	private vpfxt = new VfpuPrefixRead(this.vfprc, VFPU_CTRL.TPREFIX);
-	private vpfxd = new VfpuPrefixWrite(this.vfprc, VFPU_CTRL.DPREFIX);
+	private vpfxs = new VfpuPrefixRead(this.vfprc, VFPU_CTRL.SPREFIX, 0xe4);
+	private vpfxt = new VfpuPrefixRead(this.vfprc, VFPU_CTRL.TPREFIX, 0xe4);
+	private vpfxd = new VfpuPrefixWrite(this.vfprc, VFPU_CTRL.DPREFIX, 0);
 
-	setVpfxt(value: number) { this.vpfxt.setInfo(value); }
-	setVpfxs(value: number) { this.vpfxs.setInfo(value); }
-	setVpfxd(value: number) { this.vpfxd.setInfo(value); }
+	setVpfxt(value: number) { this.vpfxt.setInfo(value & 0x000fffff); }
+	setVpfxs(value: number) { this.vpfxs.setInfo(value & 0x000fffff); }
+	setVpfxd(value: number) { this.vpfxd.setInfo(value & 0x00000fff); }
+
+    readVfpuControl(index: number) { return this.vfprc[index] ?? 0; }
+
+    writeVfpuControl(index: number, value: number) {
+        switch (index) {
+            case VFPU_CTRL.SPREFIX: this.setVpfxs(value); break;
+            case VFPU_CTRL.TPREFIX: this.setVpfxt(value); break;
+            case VFPU_CTRL.DPREFIX: this.setVpfxd(value); break;
+            case VFPU_CTRL.CC: this.vfprc[index] = value & 0x3f; break;
+            case VFPU_CTRL.INF4: this.vfprc[index] = value; break;
+            default:
+                if (index >= VFPU_CTRL.RCX0 && index < VFPU_CTRL.MAX) this.vfprc[index] = 0x3f800000 | (value & 0x000fffff);
+        }
+    }
+
+    initVfpuVector(destination: number, size: number, value: number) {
+        const negate = this.readVfpuControl(VFPU_CTRL.SPREFIX) >>> 16;
+        const values = Array.from({length: size}, (_, i) => (negate & (1 << i)) ? -value : value);
+        this.storeVd_prefixed(getVectorRegs(destination, size), values);
+        this.eatPrefixes();
+    }
 
 	vector_vs = [0, 0, 0, 0];
 	vector_vt = [0, 0, 0, 0];
@@ -702,6 +729,9 @@ export class CpuState extends Instruction {
         this.fcr31 = other.fcr31
         this.vfpr.set(other.vfpr)
         this.vfprc.set(other.vfprc)
+        this.vpfxs.enabled = other.vpfxs.enabled;
+        this.vpfxt.enabled = other.vpfxt.enabled;
+        this.vpfxd.enabled = other.vpfxd.enabled;
 		//for (let n = 0; n < 32; n++) this.setGPR(n, other.getGPR(n));
         //for (let n = 0; n < 32; n++) this.fpr[n] = other.fpr[n];
 		//for (let n = 0; n < 128; n++) this.vfpr[n] = other.vfpr[n];
@@ -1409,7 +1439,26 @@ export class CpuState extends Instruction {
     int_vf2id() { this.interpretVfpuScaledConvert(3); }
 
     int_mfv() { this.RT = this.vfpr_i[this.VD]; this.advance_pc() }
-    int_mtv() { this.storeVd_prefixed_i([this.VD], [this.RT]); this.eatPrefixes(); this.advance_pc() }
+    int_mtv() { this.vfpr_i[this.VD] = this.RT; this.advance_pc(); }
+    int_mfvc() {
+        if (this.IMM7 < VFPU_CTRL.MAX) this.RT = this.readVfpuControl(this.IMM7);
+        this.advance_pc();
+    }
+    int_mtvc() { this.writeVfpuControl(this.IMM7, this.RT); this.advance_pc(); }
+    int_vmfvc() { this.vfpr_i[this.VD] = this.readVfpuControl((this.IDATA >>> 8) & 127); this.advance_pc(); }
+    int_vmtvc() { this.writeVfpuControl(this.IMM7, this.vfpr_i[this.VS]); this.advance_pc(); }
+    int_vnop() { this.advance_pc(); }
+    int_vsync() { this.advance_pc(); }
+    int_vflush() { this.advance_pc(); }
+    int_vzero() { this.initVfpuVector(this.VD, this.ONE_TWO, 0); this.advance_pc(); }
+    int_vone() { this.initVfpuVector(this.VD, this.ONE_TWO, 1); this.advance_pc(); }
+    int_vcmp() {
+        const size = this.ONE_TWO;
+        const source = getVectorRegs(this.VS, size).map(register => this.vfpr[register]);
+        const target = getVectorRegs(this.VT, size).map(register => this.vfpr[register]);
+        this.vcmp(this.IMM4, source, target);
+        this.advance_pc();
+    }
 
     private fillVfpuMatrix(diagonal: number, offDiagonal: number) {
         const size = this.ONE_TWO;
@@ -1521,8 +1570,19 @@ export class CpuState extends Instruction {
     int_vsgn() { this.unaryVfpu(value => value === 0 ? 0 : Math.sign(value)) }
     int_vrcp() { this.unaryVfpu(value => 1 / value) }
     int_vrsq() { this.unaryVfpu(MathFloat.rsq) }
-    int_vadd() { this.binaryVfpu((left, right) => left + right) }
-    int_vsub() { this.binaryVfpu((left, right) => left - right) }
+    vfpuAddSubtract(destination: number, source: number, target: number, size: VectorSize, subtract: boolean) {
+        this.vpfxs.transformValues(getVectorRegs(source, size).map(register => this.vfpr[register]), this.vector_vs);
+        this.vpfxt.transformValues(getVectorRegs(target, size).map(register => this.vfpr[register]), this.vector_vt);
+        const values = Array.from({length: size}, (_, lane) => {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) return 0;
+            return subtract ? this.vector_vs[lane] - this.vector_vt[lane] : this.vector_vs[lane] + this.vector_vt[lane];
+        });
+        this.storeVd_prefixed(getVectorRegs(destination, size), values);
+        this.eatPrefixes();
+    }
+
+    int_vadd() { this.vfpuAddSubtract(this.VD, this.VS, this.VT, this.ONE_TWO, false); this.advance_pc(); }
+    int_vsub() { this.vfpuAddSubtract(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
     int_vmul() { this.binaryVfpu((left, right) => left * right) }
     int_vdiv() { this.binaryVfpu((left, right) => left / right) }
     int_vmin() { this.vfpuMinMax(this.VD, this.VS, this.VT, this.ONE_TWO, false); this.advance_pc(); }
@@ -1718,6 +1778,10 @@ export class CpuState extends Instruction {
     int_bc1f() { this.int__branchN(!this.fcr31_cc) }
     int_bc1tl() { this.int__branchN_likely(this.fcr31_cc) }
     int_bc1fl() { this.int__branchN_likely(!this.fcr31_cc) }
+    int_bvt() { this.int__branchN(this.getVfrCc(this.IMM3)); }
+    int_bvf() { this.int__branchN(!this.getVfrCc(this.IMM3)); }
+    int_bvtl() { this.int__branchN_likely(this.getVfrCc(this.IMM3)); }
+    int_bvfl() { this.int__branchN_likely(!this.getVfrCc(this.IMM3)); }
 
     int_mfc1() { this.RT = this.FS_I; this.advance_pc() }
     int_mtc1() { this.FS_I = this.RT; this.advance_pc() }
@@ -2132,6 +2196,7 @@ export class FunctionGenerator {
 			
 		for (let PC = info.min; PC <= info.max; PC += 4) {
             if (labels[PC]) {
+                this.instructionAst.forgetPrefixes();
                 if (cycles) func.add(createCycles(PC));
                 func.add(labels[PC]);
                 func.add(createCycles(PC));
@@ -2152,6 +2217,7 @@ export class FunctionGenerator {
 			if (type.name == 'syscall') {
 				func.add(createCycles(PC));
 				func.add(ast.raw(`${state_PC} = ${PC + 4};`));
+                this.instructionAst.forgetPrefixes();
 			}
 
             if (type.name === 'eret') {
@@ -2250,6 +2316,7 @@ export class FunctionGenerator {
 					//func.add(ast.raw(`state.PC = ${nextAddressHex};`));
 				}
 
+                this.instructionAst.forgetPrefixes();
 				PC += 4;
 			}
 		}
