@@ -400,6 +400,8 @@ export const enabledPspAutotests: readonly string[] = [
     'video/mpeg/ringbuffer/memsize',
     'video/mpeg/ringbuffer/packnum',
     'video/psmfplayer/create',
+    'video/psmfplayer/setpsmf',
+    'video/psmfplayer/setpsmfoffset',
 ];
 
 export const browserPspAutotests: readonly string[] = [
