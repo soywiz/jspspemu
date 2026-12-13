@@ -15,7 +15,7 @@ import {PromiseFast, Signal1} from "../../../global/utils";
 import {ClearBufferSet, GL} from "./webgl_enums";
 import {mat4} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
-import {BatchesTransfer, OptimizedBatchTransfer, SpriteExpander} from "../gpu_vertex";
+import {BatchesTransfer, OptimizedBatchTransfer, readVertexNormal, SpriteExpander} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {Memory} from "../../memory";
@@ -76,6 +76,7 @@ export class WebGlPspDrawDriver {
 	}
 
 	register(memory: Memory) {
+		this.carriedNormal.set([0, 0, 1]);
         this.cache = new ShaderCache(this.gl, shader_vert, shader_frag);
         this.textureHandler = new TextureHandler(this.gl, this.stats, memory);
 	}
@@ -290,6 +291,7 @@ export class WebGlPspDrawDriver {
 	private optimizedIndexBuffer:WebGLBuffer|null = null;
 	private convertedDataBuffer:WebGLBuffer|null = null;
 	private projectedSprites = new ProjectedSpriteBuffer();
+	private readonly carriedNormal = new Float32Array([0, 0, 1]);
 	private morphVertices = new MorphVertexBuffer();
 	
 	get rehashSignal() { return this.textureHandler.rehashSignal }
@@ -313,13 +315,22 @@ export class WebGlPspDrawDriver {
 	
 	public drawRatio: number = 1.0;
 	private lastTransfer: BatchesTransfer|null = null;
+	private readonly lastTransferNormal = new Float32Array(3);
 	
 	redrawLastTransfer(): void {
-		if (this.lastTransfer != null) this.drawBatchesTransfer(this.lastTransfer);
+		if (!this.lastTransfer) return;
+		const currentNormal = this.carriedNormal.slice();
+		this.carriedNormal.set(this.lastTransferNormal);
+		try {
+			this.drawBatchesTransfer(this.lastTransfer);
+		} finally {
+			this.carriedNormal.set(currentNormal);
+		}
 	}
 	
 	drawBatchesTransfer(transfer: BatchesTransfer) {
 		this.lastTransfer = transfer;
+		this.lastTransferNormal.set(this.carriedNormal);
         const buffer = transfer.buffer;
         const verticesData = new Uint8Array(buffer, transfer.data.data, transfer.data.datasize);
         const indicesData = new Uint32Array(buffer, transfer.data.indices, transfer.data.indicesCount);
@@ -335,13 +346,13 @@ export class WebGlPspDrawDriver {
 		
 		this.textureHandler.startFrame();
 		for (let batch of transfer.batches.slice(0, this.drawRatio * transfer.batches.length)) {
-			this.drawOptimized(buffer, batch, verticesData);
+			this.drawOptimized(buffer, batch, verticesData, indicesData);
 		}
 		this.textureHandler.endFrame();
 	}
 
 	private vs = new VertexInfo();	
-	private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array): void {
+	private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array): void {
 		this.state.writeData(new Uint32Array(data, batch.stateOffset, 512));
 		this.beforeDraw(this.state);
         const state = this.state;
@@ -353,22 +364,30 @@ export class WebGlPspDrawDriver {
 		let databuffer = this.optimizedDataBuffer!
 		let indexbuffer = this.optimizedIndexBuffer;
 		let vs = this.vs.setState(state);
-        if (!vs.hasPosition) return;
 		const primType = batch.primType;
 		const isSprite = primType === PrimitiveType.Sprites;
 		const projectedSprite = isSprite && !vs.transform2D;
+		const lighting = !vs.transform2D && state.lightning.enabled;
 		const morph = vs.realMorphingVertexCount > 1;
-		if (projectedSprite || morph) {
-			let input = verticesData.subarray(batch.dataLow, batch.dataHigh);
-			if (morph) {
-				input = this.morphVertices.blend(input, vs, state);
-				vs = this.morphVertices.format;
+		let input = verticesData.subarray(batch.dataLow, batch.dataHigh);
+		if (morph) {
+			input = this.morphVertices.blend(input, vs, state);
+			vs = this.morphVertices.format;
+		}
+		const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
+		if (vs.hasNormal && input.length >= vs.size) {
+			const last = isSprite ? input.length / vs.size - (projectedSprite || morph ? 1 : 3) : indices[batch.indexHigh - 1];
+			if (last * vs.size < input.length && last >= 0) {
+				const vertices = new DataView(input.buffer, input.byteOffset, input.byteLength);
+				readVertexNormal(this.carriedNormal, vertices, last * vs.size, vs, bones);
 			}
-
+		}
+		if (!vs.hasPosition) return;
+		if (projectedSprite || morph) {
 			let vertices: ArrayBufferView = input;
 			if (projectedSprite) {
-				const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
-				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, state.viewport, bones);
+				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, state.viewport, bones,
+					lighting ? this.carriedNormal : undefined);
 			} else if (isSprite) {
 				const sprites = new Uint8Array(input.byteLength * 2);
 				SpriteExpander.forVertexInfo(vs)(input, sprites, input.byteLength / (2 * vs.size));
@@ -380,7 +399,7 @@ export class WebGlPspDrawDriver {
 			gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 		}
 		const baseOffset = projectedSprite || morph ? 0 : batch.dataLow;
-		const stride = projectedSprite ? ProjectedSpriteBuffer.stride : vs.size;
+		const stride = projectedSprite ? (lighting ? ProjectedSpriteBuffer.litStride : ProjectedSpriteBuffer.stride) : vs.size;
 		const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
 		const textureOffset = projectedSprite ? ProjectedSpriteBuffer.textureOffset : vs.textureOffset;
 		const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
@@ -389,8 +408,8 @@ export class WebGlPspDrawDriver {
 		const textured = state.isTextured(vs, primType);
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
+        if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
-			if (state.lightning.enabled) effects |= VertexEffects.Lighting;
 			if (state.fog.enabled) effects |= VertexEffects.Fog;
 			if (textured && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
 				effects |= VertexEffects.EnvironmentMap;
@@ -402,6 +421,10 @@ export class WebGlPspDrawDriver {
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
         if (effects & (VertexEffects.Lighting | VertexEffects.Fog | VertexEffects.EnvironmentMap)) {
             this.updateVertexEffects(program, vs, effects);
+			if (!projectedSprite && !vs.hasNormal) {
+				const normal = this.carriedNormal;
+				program.getUniform('u_carriedNormal').set3f(normal[0], normal[1], normal[2]);
+			}
         }
         if (effects & VertexEffects.Points) {
             const width = vs.transform2D ? 480 : Math.abs(state.viewport.width * 2);
@@ -426,8 +449,11 @@ export class WebGlPspDrawDriver {
 			}
 		}
 
-		if (!projectedSprite && vs.hasNormal) {
-			this.setAttribute(databuffer, program.vNormal, vs.normalComponents, convertVertexNumericEnum[vs.normal], vs.size, vs.normalOffset + baseOffset);
+		if (projectedSprite && lighting) {
+			this.setAttribute(databuffer, program.getAttrib('vSpriteSourcePosition'), 3, GL.FLOAT, stride, ProjectedSpriteBuffer.lightPositionOffset);
+			this.setAttribute(databuffer, program.vNormal, 3, GL.FLOAT, stride, ProjectedSpriteBuffer.lightNormalOffset);
+		} else if (!projectedSprite && vs.hasNormal) {
+			this.setAttribute(databuffer, program.vNormal, vs.normalComponents, convertVertexNumericEnum[vs.normal], stride, vs.normalOffset + baseOffset);
 		}
 		
 		if (!projectedSprite && vs.realWeightCount > 0) {
@@ -470,7 +496,8 @@ export class WebGlPspDrawDriver {
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();
 		if (textured && vs.hasTexture) program.vTexcoord.disable();
-		if (!projectedSprite && vs.hasNormal) program.vNormal.disable();
+		if (projectedSprite && lighting) program.getAttrib('vSpriteSourcePosition').disable();
+		if (projectedSprite ? lighting : vs.hasNormal) program.vNormal.disable();
 		
 		if (!projectedSprite && vs.realWeightCount > 0) {
 			program.vertexWeight1.disable();

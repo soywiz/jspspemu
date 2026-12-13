@@ -121,6 +121,33 @@ export function readVertexComponent(data: DataView, offset: number, type: Numeri
 	}
 }
 
+export function readVertexNormal(output: Float32Array, data: DataView, offset: number,
+                                 format: VertexInfo, bones?: Float32Array[]) {
+    const source = offset + format.normalOffset;
+    const scale = format.normal === NumericEnum.Byte ? 128 : format.normal === NumericEnum.Short ? 32768 : 1;
+    const x = readVertexComponent(data, source, format.normal) / scale;
+    const y = readVertexComponent(data, source + format.normalSize, format.normal) / scale;
+    const z = readVertexComponent(data, source + 2 * format.normalSize, format.normal) / scale;
+    if (bones && format.hasWeight) {
+        output.fill(0);
+        let totalWeight = 0;
+        for (let index = 0; index < format.realWeightCount; index++) {
+            const weight = readVertexComponent(data, offset + format.oneWeightOffset(index), format.weight);
+            const bone = bones[index];
+            totalWeight += weight;
+            output[0] += weight * (bone[0] * x + bone[3] * y + bone[6] * z);
+            output[1] += weight * (bone[1] * x + bone[4] * y + bone[7] * z);
+            output[2] += weight * (bone[2] * x + bone[5] * y + bone[8] * z);
+        }
+        if (totalWeight === 0) output.fill(0);
+        else for (let component = 0; component < 3; component++) output[component] /= totalWeight;
+    } else {
+        output[0] = x;
+        output[1] = y;
+        output[2] = z;
+    }
+}
+
 export interface OptimizedDrawBufferDataTransfer {
 	data: number;
 	datasize: number;

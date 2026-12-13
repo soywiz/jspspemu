@@ -131,6 +131,9 @@ uniform mat4 u_modelViewProjMatrix;
 
 #ifdef PROJECTED_SPRITE
   in highp vec4 vPosition;
+  #ifdef LIGHTING
+    in highp vec4 vSpriteSourcePosition;
+  #endif
 #else
   in vec4 vPosition;
 #endif
@@ -180,6 +183,9 @@ uniform int u_enableSkinning;
   };
   uniform Light u_lights[4];
   uniform int u_reverseNormal;
+  #if !defined(PROJECTED_SPRITE) && !defined(VERTEX_NORMAL)
+    uniform highp vec3 u_carriedNormal;
+  #endif
 
   highp vec3 unitVector(highp vec3 direction) {
     highp float squared = dot(direction, direction);
@@ -260,7 +266,7 @@ uniform int u_enableSkinning;
   out vec4 v_Texcoord;
 #endif
 
-#ifdef VERTEX_NORMAL
+#if defined(VERTEX_NORMAL) || (defined(PROJECTED_SPRITE) && defined(LIGHTING))
   in highp vec4 vNormal;
 #endif
 
@@ -401,6 +407,9 @@ void main() {
 
   #ifdef PROJECTED_SPRITE
     gl_Position = vPosition;
+    #ifdef LIGHTING
+      highp vec4 pos = vSpriteSourcePosition;
+    #endif
   #else
     highp vec4 pos = vPosition;
     #ifdef TRANSFORM_2D
@@ -438,36 +447,40 @@ void main() {
       #endif
     #endif
 
-    #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(FOG)
-      highp vec4 worldPosition = u_worldMatrix * pos;
-    #endif
-    #ifdef FOG
-      highp float viewZ = (u_viewMatrix * worldPosition).z;
-      v_Fog = (viewZ + u_fog.x) * u_fog.y;
-    #endif
-    #if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
-      vec3 normal = vec3(0.0, 0.0, 1.0);
-      #ifdef VERTEX_NORMAL
-        normal = u_reverseNormal == 0 ? vNormal.xyz : -vNormal.xyz;
-        #if VERTEX_NORMAL == TYPE_BYTE
-          normal /= 128.0;
-        #elif VERTEX_NORMAL == TYPE_SHORT
-          normal /= 32768.0;
-        #endif
-        #if VERTEX_SKINNING >= 1
-          if (u_enableSkinning != 0) normal = performSkinning(vec4(normal, 0.0)).xyz;
-        #endif
-        normal = unitVector(mat3(u_worldMatrix) * normal);
+  #endif
+  #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(FOG)
+    highp vec4 worldPosition = u_worldMatrix * pos;
+  #endif
+  #ifdef FOG
+    highp float viewZ = (u_viewMatrix * worldPosition).z;
+    v_Fog = (viewZ + u_fog.x) * u_fog.y;
+  #endif
+  #if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
+    #ifdef PROJECTED_SPRITE
+      vec3 normal = vNormal.xyz;
+    #elif defined(VERTEX_NORMAL)
+      vec3 normal = vNormal.xyz;
+      #if VERTEX_NORMAL == TYPE_BYTE
+        normal /= 128.0;
+      #elif VERTEX_NORMAL == TYPE_SHORT
+        normal /= 32768.0;
       #endif
-      vec3 viewDirection = unitVector(vec3(u_viewMatrix[0].z, u_viewMatrix[1].z, u_viewMatrix[2].z));
+      #if VERTEX_SKINNING >= 1
+        if (u_enableSkinning != 0) normal = performSkinning(vec4(normal, 0.0)).xyz;
+      #endif
+    #else
+      vec3 normal = u_carriedNormal;
+    #endif
+    if (u_reverseNormal != 0) normal = -normal;
+    normal = unitVector(mat3(u_worldMatrix) * normal);
+    vec3 viewDirection = unitVector(vec3(u_viewMatrix[0].z, u_viewMatrix[1].z, u_viewMatrix[2].z));
 
-      #ifdef LIGHTING
-        applyLighting(worldPosition.xyz, normal, viewDirection);
-      #endif
-      #ifdef ENVIRONMENT_MAP
-        v_Texcoord = vec4(shadeCoordinate(u_shadeU, worldPosition.xyz, normal, viewDirection),
-                         shadeCoordinate(u_shadeV, worldPosition.xyz, normal, viewDirection), 0.0, 1.0);
-      #endif
+    #ifdef LIGHTING
+      applyLighting(worldPosition.xyz, normal, viewDirection);
+    #endif
+    #ifdef ENVIRONMENT_MAP
+      v_Texcoord = vec4(shadeCoordinate(u_shadeU, worldPosition.xyz, normal, viewDirection),
+                       shadeCoordinate(u_shadeV, worldPosition.xyz, normal, viewDirection), 0.0, 1.0);
     #endif
   #endif
 }

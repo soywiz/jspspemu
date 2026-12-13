@@ -1,5 +1,5 @@
 import {NumericEnum, VertexInfo, ViewPort} from './gpu_state';
-import {readVertexComponent as readComponent} from './gpu_vertex';
+import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
 
 // Interleaved XYZ, UV, and packed color for WebGL. Each rectangle has the
 // same corner order as OptimizedDrawBuffer.addVerticesIndicesSprite.
@@ -8,16 +8,20 @@ export class ProjectedSpriteBuffer {
     static readonly textureOffset = 12;
     static readonly colorOffset = 20;
     static readonly stride = 24;
+    static readonly lightPositionOffset = 24;
+    static readonly lightNormalOffset = 36;
+    static readonly litStride = 48;
     private vertices = new Float32Array(0);
     private colors = new Uint32Array(this.vertices.buffer);
     private first = new Float32Array(3);
-    private second = new Float32Array(3);
+    private second = new Float32Array(6);
 
     expand(input: Uint8Array, format: VertexInfo, matrix: Float32Array,
-           viewport: Pick<ViewPort, 'width' | 'height'>, bones?: Float32Array[]) {
+           viewport: Pick<ViewPort, 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array) {
         const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const pairSize = 2 * format.size;
-        const wordsPerVertex = ProjectedSpriteBuffer.stride / Float32Array.BYTES_PER_ELEMENT;
+        const stride = lightingNormal ? ProjectedSpriteBuffer.litStride : ProjectedSpriteBuffer.stride;
+        const wordsPerVertex = stride / Float32Array.BYTES_PER_ELEMENT;
         const wordsPerSprite = 4 * wordsPerVertex;
         const length = pairSize ? Math.floor(input.byteLength / pairSize) * wordsPerSprite : 0;
         if (this.vertices.length < length) {
@@ -32,6 +36,7 @@ export class ProjectedSpriteBuffer {
         const b = this.second;
         for (let offset = 0, out = 0; out < length; offset += pairSize, out += wordsPerSprite) {
             const second = offset + format.size;
+            if (lightingNormal && format.hasNormal) readVertexNormal(lightingNormal, data, second, format, bones);
             if (!this.project(a, data, offset, format, matrix, positionScale, bones) ||
                 !this.project(b, data, second, format, matrix, positionScale, bones)) {
                 // Keep the index buffer valid while discarding rectangles behind the eye.
@@ -55,6 +60,7 @@ export class ProjectedSpriteBuffer {
             this.writeCorner(out + wordsPerVertex, b[0], b[1], b[2], uB, vB, color);
             this.writeCorner(out + 2 * wordsPerVertex, b[0], a[1], b[2], rotateUV ? uA : uB, rotateUV ? vB : vA, color);
             this.writeCorner(out + 3 * wordsPerVertex, a[0], b[1], b[2], rotateUV ? uB : uA, rotateUV ? vA : vB, color);
+            if (lightingNormal) this.writeLighting(out, wordsPerVertex, lightingNormal);
         }
         return this.vertices.subarray(0, length);
     }
@@ -87,7 +93,24 @@ export class ProjectedSpriteBuffer {
         out[0] = (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w;
         out[1] = (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w;
         out[2] = (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) / w;
+        if (out === this.second) {
+            out[3] = x;
+            out[4] = y;
+            out[5] = z;
+        }
         return Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]);
+    }
+
+    private writeLighting(offset: number, stride: number, normal: Float32Array) {
+        // Lighting, like color, is constant across the rectangle and comes from the second endpoint.
+        for (let vertex = 0; vertex < 4; vertex++, offset += stride) {
+            this.vertices[offset + 6] = this.second[3];
+            this.vertices[offset + 7] = this.second[4];
+            this.vertices[offset + 8] = this.second[5];
+            this.vertices[offset + 9] = normal[0];
+            this.vertices[offset + 10] = normal[1];
+            this.vertices[offset + 11] = normal[2];
+        }
     }
 
     private writeCorner(offset: number, x: number, y: number, z: number, u: number, v: number, color: number) {
