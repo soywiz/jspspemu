@@ -4,6 +4,7 @@ import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {Sample} from "../../core/audio";
+import {SasNoise} from "../../core/sas_noise";
 import {SasReverb} from "../../core/sas_reverb";
 import {VagSoundSource} from "../../format/vag";
 import {AcceptCallbacks} from "../../global/utils";
@@ -235,10 +236,12 @@ export class sceSasCore {
 
 	@nativeFunction(0xB7660A23, 150)
     @U32 __sceSasSetNoise(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 noiseFrequency: number) {
-		if (noiseFrequency < 0 || noiseFrequency >= 64) return SceKernelErrors.ERROR_SAS_INVALID_NOISE_CLOCK;
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-        const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        return 0;
+		if (noiseFrequency < 0 || noiseFrequency >= 64) return SceKernelErrors.ERROR_SAS_INVALID_NOISE_CLOCK;
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		if (voice.source instanceof SasNoise) voice.source.frequency = noiseFrequency;
+		else voice.setSource(new SasNoise(noiseFrequency));
+		return 0;
 	}
 
 	@nativeFunction(0x440CA7D8, 150)
@@ -322,6 +325,10 @@ class SasCore {
 		let perSample = 0.49;
 		for (const voice of this.voices) {
 			if (!voice.playing || voice.paused) continue;
+			if (voice.source instanceof SasNoise) {
+				perSample += 0.41;
+				continue;
+			}
 			perSample += (voice.source instanceof PcmSoundSource ? 0.405 : 0.445) + 0.0675 * voice.pitch / PSP_SAS_PITCH_BASE;
 		}
 		if (this.reverb.active && this.waveformEffectIsWet) perSample += 0.64;
@@ -441,7 +448,7 @@ class Voice {
 		const sample = value - (((value - next) * this.sampleFraction) >> 12);
 		const height = (Math.max(0, this.envelope.height) + 0x4000) >> 15;
 		this.envelope.step();
-		this.sampleFraction += this.pitch;
+		this.sampleFraction += this.source instanceof SasNoise ? PSP_SAS_PITCH_BASE : this.pitch;
 		while (this.sampleFraction >= PSP_SAS_PITCH_BASE) {
 			this.sampleFraction -= PSP_SAS_PITCH_BASE;
 			this.currentSample = this.nextSample;

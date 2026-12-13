@@ -44,6 +44,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/sascore/getheight',
     'audio/sascore/keyoff',
     'audio/sascore/keyon',
+    'audio/sascore/noise',
     'audio/sascore/outputmode',
     'audio/sascore/pause',
     'audio/sascore/pcm',
