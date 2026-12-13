@@ -99,7 +99,7 @@ export class PixelConverter {
 		switch (format) {
 			case PixelFormat.RGBA_8888: return PixelConverter.decode8888(from, to, useAlpha);
 			case PixelFormat.RGBA_5551: return PixelConverter.update5551(ArrayBufferUtils.uint8ToUint16(from), to, useAlpha);
-			case PixelFormat.RGBA_5650: return PixelConverter.update5650(ArrayBufferUtils.uint8ToUint16(from), to, useAlpha);
+			case PixelFormat.RGBA_5650: return PixelConverter.update5650(ArrayBufferUtils.uint8ToUint16(from), to);
 			case PixelFormat.RGBA_4444: return PixelConverter.update4444(ArrayBufferUtils.uint8ToUint16(from), to, useAlpha);
             case PixelFormat.PALETTE_T4: return PixelConverter.updateT4(from, to, useAlpha, palette!, clutStart, clutShift, clutMask);
 			case PixelFormat.PALETTE_T8: return PixelConverter.updateT8(from, to, useAlpha, palette!, clutStart, clutShift, clutMask);
@@ -154,9 +154,9 @@ export class PixelConverter {
 		return to;
 	}
 
-	private static update5650(from: Uint16Array, to: Uint32Array, useAlpha: boolean = true) {
+	private static update5650(from: Uint16Array, to: Uint32Array) {
 		for (let n = 0; n < to.length; n++) {
-			to[n] = this.decode5650(from[n], useAlpha)
+			to[n] = this.decode5650(from[n]);
 		}
 		return to;
 	}
@@ -173,23 +173,24 @@ export class PixelConverter {
         return it | orValue
     }
 
-	private static decode5551(it: number, useAlpha: boolean = true): number {
-        let value = 0;
-        value |= BitUtils.extractScalei(it, 0, 5, 0xFF) << 0;
-        value |= BitUtils.extractScalei(it, 5, 5, 0xFF) << 8;
-        value |= BitUtils.extractScalei(it, 10, 5, 0xFF) << 16;
-        value |= BitUtils.extractScalei(it, 15, 1, 0xFF) << 24;
-        value |= useAlpha ? 0 : 0xFF000000;
-        return value
+    private static expand5(value: number) {
+        return (value << 3) | (value >> 2);
     }
 
-    private static decode5650(it: number, useAlpha: boolean = true): number {
-        let value = 0;
-        value |= BitUtils.extractScalei(it, 0, 5, 0xFF) << 0;
-        value |= BitUtils.extractScalei(it, 5, 6, 0xFF) << 8;
-        value |= BitUtils.extractScalei(it, 11, 5, 0xFF) << 16;
-        value |= 0xFF000000;
-        return value
+	private static decode5551(it: number, useAlpha: boolean = true): number {
+        const red = this.expand5(it & 31);
+        const green = this.expand5((it >>> 5) & 31);
+        const blue = this.expand5((it >>> 10) & 31);
+        const alpha = !useAlpha || (it & 0x8000) !== 0 ? 255 : 0;
+        return red | (green << 8) | (blue << 16) | (alpha << 24);
+    }
+
+    private static decode5650(it: number): number {
+        const red = this.expand5(it & 31);
+        const greenBits = (it >>> 5) & 63;
+        const green = (greenBits << 2) | (greenBits >> 4);
+        const blue = this.expand5((it >>> 11) & 31);
+        return red | (green << 8) | (blue << 16) | 0xFF000000;
     }
 
 	private static decode4444(it: number, useAlpha: boolean = true): number {
@@ -205,7 +206,7 @@ export class PixelConverter {
 	    switch (pixelFormat) {
             case PixelFormat.RGBA_8888: return this._decode8888(rawColor, useAlpha)
             case PixelFormat.RGBA_5551: return this.decode5551(rawColor, useAlpha)
-            case PixelFormat.RGBA_5650: return this.decode5650(rawColor, useAlpha)
+            case PixelFormat.RGBA_5650: return this.decode5650(rawColor)
             case PixelFormat.RGBA_4444: return this.decode4444(rawColor, useAlpha)
             default: throw new Error(`Unsupported pixelFormat ${pixelFormat}`)
         }
