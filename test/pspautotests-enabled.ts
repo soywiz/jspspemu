@@ -39,6 +39,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/output2/rest',
     'audio/output2/threads',
     'audio/sascore/pause',
+    'audio/sascore/sascore',
     'audio/sceaudio/datalen',
     'audio/sceaudio/input',
     'audio/sceaudio/reserve',

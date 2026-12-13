@@ -32,42 +32,41 @@ export class sceSasCore {
 
 	@nativeFunction(0x42778A9F, 150)
     @U32 __sceSasInit(@I32 sasCorePointer: number, @I32 grainSamples: number, @I32 maxVoices: number, @I32 outputMode: number, @I32 sampleRate: number) {
-		if (sampleRate != 44100) {
-			return SceKernelErrors.ERROR_SAS_INVALID_SAMPLE_RATE;
-		}
+		if ((sasCorePointer & 0x3f) !== 0 || !this.context.memory.isValidAddress(sasCorePointer)) return SceKernelErrors.ERROR_SAS_INVALID_ADDRESS;
+		if (maxVoices < 1 || maxVoices > sceSasCore.PSP_SAS_VOICES_MAX) return SceKernelErrors.ERROR_SAS_INVALID_MAX_VOICES;
+		if (!this.validGrain(grainSamples)) return SceKernelErrors.ERROR_SAS_INVALID_GRAIN;
+		if (!this.validOutputMode(outputMode)) return SceKernelErrors.ERROR_SAS_INVALID_OUTPUT_MODE;
+		if (sampleRate !== 44100) return SceKernelErrors.ERROR_SAS_INVALID_SAMPLE_RATE;
 
-		//CheckGrains(GrainSamples);
-
-		if (maxVoices < 1 || maxVoices > sceSasCore.PSP_SAS_VOICES_MAX) {
-			return SceKernelErrors.ERROR_SAS_INVALID_MAX_VOICES;
-		}
-
-		if (outputMode != OutputMode.STEREO && outputMode != OutputMode.MULTICHANNEL) {
-			return SceKernelErrors.ERROR_SAS_INVALID_OUTPUT_MODE;
-		}
-
-		//const SasCore = GetSasCore(SasCorePointer, CreateIfNotExists: true);
+		this.core = new SasCore();
 		this.core.grainSamples = grainSamples;
-		this.core.maxVoices = maxVoices;
 		this.core.outputMode = outputMode;
-		this.core.sampleRate = sampleRate;
-		this.core.initialized = true;
-
-		//BufferTemp = new StereoIntSoundSample[SasCore.GrainSamples * 2];
-		//BufferShort = new StereoShortSoundSample[SasCore.GrainSamples * 2];
-		//MixBufferShort = new StereoShortSoundSample[SasCore.GrainSamples * 2];
-
 		return 0;
+	}
+
+	private validGrain(samples: number) { return samples >= 0x40 && samples <= 0x800 && (samples & 0x1f) === 0; }
+	private validOutputMode(mode: number) { return mode === OutputMode.STEREO || mode === OutputMode.MULTICHANNEL; }
+
+	@nativeFunction(0xBD11B7C2, 150)
+    @U32 __sceSasGetGrain(@I32 sasCorePointer: number) {
+		return this.core.grainSamples;
 	}
 
 	@nativeFunction(0xD1E0A01E, 150)
     @U32 __sceSasSetGrain(@I32 sasCorePointer: number, @I32 grainSamples: number) {
+		if (!this.validGrain(grainSamples)) return SceKernelErrors.ERROR_SAS_INVALID_GRAIN;
 		this.core.grainSamples = grainSamples;
 		return 0;
 	}
 
+	@nativeFunction(0xE175EF66, 150)
+    @U32 __sceSasGetOutputmode(@I32 sasCorePointer: number) {
+		return this.core.outputMode;
+	}
+
 	@nativeFunction(0xE855BF76, 150)
     @U32 __sceSasSetOutputmode(@I32 sasCorePointer: number, @I32 outputMode: OutputMode) {
+		if (!this.validOutputMode(outputMode)) return SceKernelErrors.ERROR_SAS_INVALID_OUTPUT_MODE;
 		this.core.outputMode = outputMode;
 		return 0;
 	}
@@ -290,11 +289,8 @@ export class sceSasCore {
 }
 
 class SasCore {
-	initialized = false;
 	grainSamples = 0;
-	maxVoices = 32;
 	outputMode = OutputMode.STEREO;
-	sampleRate = 44100;
 	delay = 0;
 	feedback = 0;
 	endFlags = 0;
