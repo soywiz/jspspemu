@@ -24,6 +24,7 @@ import {CallbackManager} from "./callback";
 import {Memory} from "../../core/memory";
 import {InterruptManager} from "../../core/interrupt";
 import {AlarmManager} from "./alarm";
+import {VTimerManager} from "./vtimer";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {CpuExecutor} from "../../core/cpu/cpu_executor";
 import {Component} from "../../core/component";
@@ -429,6 +430,7 @@ export class ThreadManager implements Component {
     private readyOrder = 0;
     private startHandoff?: Thread;
     readonly alarms: AlarmManager;
+    readonly vtimers: VTimerManager;
     private interruptIdleThread?: Thread;
 
     nextReadyOrder() { return this.readyOrder++; }
@@ -453,6 +455,7 @@ export class ThreadManager implements Component {
         private cpuConfig: CpuConfig
     ) {
 		this.alarms = new AlarmManager(this.clock, interruptManager);
+		this.vtimers = new VTimerManager(this.clock, interruptManager);
 		this.lwMutexes = new LwMutexManager(memory);
 		this.mailboxes = new MailboxManager(memory);
 		this.messagePipes = new MessagePipeManager(memory, memoryManager);

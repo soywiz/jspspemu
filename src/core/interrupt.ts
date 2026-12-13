@@ -10,6 +10,7 @@ export class InterruptHandler {
 	argument = 0;
 	cpuState: CpuState|null = null;
     firstArgument?: number;
+    prepare?: (state: CpuState) => void;
     onResult?: (value: number) => void;
 
 	constructor(public no:number, readonly interrupt: PspInterrupts, readonly primary = false) {
@@ -118,6 +119,7 @@ export class InterruptManager {
 					state.setGPR(4, item.firstArgument ?? item.no);
 					state.setGPR(5, item.argument);
                     if (item.primary) state.setGPR(6, state.PC);
+					item.prepare?.(state);
 					state.insideInterrupt = true;
 					state.setPC(item.address);
 					CpuExecutor.executeAtPC(state);
