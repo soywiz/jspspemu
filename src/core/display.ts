@@ -86,6 +86,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
 	static VERTICAL_SYNC_HZ = PspDisplay.HORIZONTAL_SYNC_HZ / PspDisplay.HCOUNT_PER_VBLANK; // 59.998800024
 	static VERTICAL_SECONDS = 1 / PspDisplay.VERTICAL_SYNC_HZ; // 0.016667
+    private static HOST_FRAME_BUDGET_MS = PspDisplay.VERTICAL_SECONDS * 1000 * 1.2;
 
     hcountTotal = 0;
     hcountCurrent = 0;
@@ -94,6 +95,9 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     secondsLeftForVblankStart = 0;
     private dispatchedVblank = 0;
     private bufferSwapVblank = -1;
+    private lastHostFrameMs = 0;
+    private lastSlowHostFrameMs = -Infinity;
+    private clockRunning = false;
     private vblankTimer: ReturnType<typeof setTimeout> | undefined;
     private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
 
@@ -154,11 +158,15 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.startTime = this.getCurrentMs();
         this.dispatchedVblank = 0;
         this.bufferSwapVblank = -1;
+        this.lastHostFrameMs = this.startTime;
+        this.lastSlowHostFrameMs = -Infinity;
+        this.clockRunning = true;
         this.updateTime();
         this.scheduleVblank();
     }
 
     unregister() {
+        this.clockRunning = false;
         if (this.vblankTimer !== undefined) clearTimeout(this.vblankTimer);
         this.vblankTimer = undefined;
         this.vblankWaiters = [];
@@ -168,12 +176,28 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         const blankStart = PspDisplay.VSYNC_ROW * PspDisplay.HORIZONTAL_SECONDS;
         const deadline = this.startTime + 1000 * (blankStart + this.dispatchedVblank * PspDisplay.VERTICAL_SECONDS);
         this.vblankTimer = setTimeout(() => {
-            this.frame();
-            if (this.vblankTimer !== undefined) this.scheduleVblank();
+            this.vblankTimer = undefined;
+            // If rendering is falling behind, let the next host frame wake the guest.
+            const now = this.getCurrentMs();
+            if (this.canvas && (now - this.lastHostFrameMs > PspDisplay.HOST_FRAME_BUDGET_MS || !this.hostKeepingUp(now))) return;
+            this.dispatchVblank();
+            if (this.clockRunning) this.scheduleVblank();
         }, Math.max(0, Math.ceil(deadline - this.getCurrentMs())));
     }
 
     frame() {
+        const now = this.getCurrentMs();
+        if (now - this.lastHostFrameMs > PspDisplay.HOST_FRAME_BUDGET_MS) this.lastSlowHostFrameMs = now;
+        this.lastHostFrameMs = now;
+        this.dispatchVblank();
+        if (this.clockRunning && this.vblankTimer === undefined && this.hostKeepingUp(now)) this.scheduleVblank();
+    }
+
+    private hostKeepingUp(now: number) {
+        return !this.canvas || now - this.lastSlowHostFrameMs >= PspDisplay.HOST_FRAME_BUDGET_MS * 3;
+    }
+
+    private dispatchVblank() {
         this.updateTime();
         if (this.vblankCount <= this.dispatchedVblank) return;
 
