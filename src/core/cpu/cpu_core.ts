@@ -68,6 +68,12 @@ export const enum CpuSpecialAddresses {
     EXIT_EXTENDED_STACK = 0x0133700c,
 }
 
+const enum DelaySlot {
+    None,
+    Branch,
+    Jump,
+}
+
 const enum FpuException {
     Inexact = 1,
     Underflow = 2,
@@ -701,6 +707,7 @@ export class CpuState extends Instruction {
 	setPC(pc: number) {
 	    this.PC = pc
         this.nPC = pc + 4
+        this.delaySlot = DelaySlot.None;
         this.fpuCompareNextPC = -1;
     }
 
@@ -742,6 +749,7 @@ export class CpuState extends Instruction {
 	    //const oldPC = this.PC
         this.PC = this.nPC
         this.nPC = address
+        this.delaySlot = DelaySlot.None;
         if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
         //if (address % 4 != 0) {
         //    try {
@@ -766,6 +774,7 @@ export class CpuState extends Instruction {
 	copyRegistersFrom(other: CpuState) {
         this.nPC = other.nPC;
 		this.PC = other.PC;
+        this.delaySlot = other.delaySlot;
 		this.standaloneInterruptsEnabled = other.standaloneInterruptsEnabled;
 		this.LO = other.LO;
 		this.HI = other.HI;
@@ -2109,36 +2118,83 @@ export class CpuState extends Instruction {
 
     // BRANCHES
 
+    private delaySlot = DelaySlot.None;
+
     int__link() {
-	    this.RA = this.nPC + 4
+        this.RA = this.branchLinkAddress();
     }
 
-    int__branchN(cond: boolean) {
-        this.advance_pc(cond ? (this.imm16 * 4) : 4)
+    private branchLinkAddress() {
+        return this.delaySlot === DelaySlot.Jump ? this.nPC : this.PC + 8;
     }
 
-    int__branchN_likely(cond: boolean) {
-	    if (cond) {
-            this.advance_pc(this.imm16 * 4)
-        } else {
-            this.PC = this.nPC + 4
-            this.nPC = this.PC + 4
+    int__branchN(cond: boolean, likely = false) {
+        if (cond) {
+            const target = this.PC + 4 + this.imm16 * 4;
+            if (this.delaySlot !== DelaySlot.None) this.setPC(target);
+            else {
+                this.jump_pc(target);
+                this.delaySlot = DelaySlot.Branch;
+            }
+        } else if (likely && this.delaySlot === DelaySlot.None) {
+            this.skipLikelySlot();
+        } else this.advance_pc();
+    }
+
+    private skipLikelySlot() {
+        const pc = this.PC + 4;
+        const word = this.memory.lw(pc);
+        const opcode = word >>> 26;
+        const registerJump = opcode === 0 && ((word & 63) === 8 || (word & 63) === 9);
+        this.kernelClock?.advance(1);
+        this.setPC(pc + 4);
+        // An annulled jump still transfers control with its own delay slot. Its link is discarded.
+        if (registerJump || opcode === 2 || opcode === 3) {
+            this.nPC = registerJump ? this.getGPR((word >>> 21) & 31) & ~3 :
+                (pc & 0xf0000000) | ((word & 0x03ffffff) << 2);
+            this.delaySlot = DelaySlot.Jump;
+        }
+    }
+
+    int__branchN_likely(cond: boolean) { this.int__branchN(cond, true); }
+
+    private jumpTo(target: number) {
+        switch (this.delaySlot) {
+            case DelaySlot.Branch: this.advance_pc(); break;
+            case DelaySlot.Jump: this.setPC(target); break;
+            default:
+                this.jump_pc(target);
+                this.delaySlot = DelaySlot.Jump;
+                break;
         }
     }
 
     int__j(link: boolean) {
-        if (link) {
-            this.RA = this.PC + 8
-        }
-        this.jump_pc(this.jump_address)
+        if (link) this.int__link();
+        this.jumpTo((this.PC & 0xf0000000) | this.jump_address);
     }
 
     int__jr(link: boolean) {
         const newAddress = this.RS & ~3;
-        if (link) {
-            this.RD = this.PC + 8
-        }
-        this.jump_pc(newAddress)
+        if (link) this.RD = this.branchLinkAddress();
+        this.jumpTo(newAddress);
+    }
+
+    interpretBranchPair(pc: number) {
+        this.PC = pc;
+        this.nPC = pc + 4;
+        this.delaySlot = DelaySlot.None;
+        this.jumpCall = null;
+        let cycles = 0;
+        do {
+            this.IDATA = this.memory.lw(this.PC);
+            const name = 'int_' + Instructions.instance.findByData(this.IDATA, this.PC).name;
+            const execute = (this as unknown as Record<string, (() => void) | undefined>)[name];
+            if (execute) execute.call(this);
+            else this.int_unknown(name);
+            cycles++;
+        } while (this.delaySlot !== DelaySlot.None);
+        this.checkCycles(cycles);
     }
 
     int_beq () { this.int__branchN(this.RS == this.RT) }
@@ -2469,6 +2525,8 @@ export class FunctionGenerator {
             const type = di.type;
             info.min = Math.min(info.min, PC);
 			info.max = Math.max(info.max, PC + 4); // delayed branch
+			// The interpreter resolves both branches before dispatching to the next address.
+			if (type.hasDelayedBranch && this.decodeInstruction(PC + 4).type.hasDelayedBranch) continue;
 			
 			//printf("PC: %08X: %s", PC, di.type.name);
 			if (++exploredCount >= MAX_EXPLORE) {
@@ -2601,9 +2659,15 @@ export class FunctionGenerator {
 				func.add(ins);
 			} else {
                 func.add(createCycles(PC));
+                const di2 = this.decodeInstruction(PC + 4);
+                if (di2.type.hasDelayedBranch) {
+                    func.add(ast.raw(`state.interpretBranchPair(${PC}); return;`));
+                    this.instructionAst.forgetPrefixes();
+                    if (!labels[PC + 4]) PC += 4;
+                    continue;
+                }
                 // Charge the branch and its delay slot together without yielding between them.
                 func.add(ast.raw(`state.kernelClock?.advance(2);`));
-                const di2 = this.decodeInstruction(PC + 4);
                 delayedSlotInstruction = this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
                 const delayedCode = ast.stm(di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction);

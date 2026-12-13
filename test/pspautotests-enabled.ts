@@ -77,6 +77,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/cpu_alu/cpu_branch2',
     'cpu/cpu_alu/cpu_div',
     'cpu/cpu_alu/shift_encodings',
+    'cpu/delayslot/branch',
     'cpu/exec/exec_addr',
     'cpu/fpu/denormal',
     'cpu/fpu/fcr',
