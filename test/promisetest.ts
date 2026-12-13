@@ -1,10 +1,24 @@
 import {assert, before, after, it, describe} from "./@microtest";
-import {PromiseFast} from "../src/global/utils";
+import {_Microtask, PromiseFast} from "../src/global/utils";
 import {waitAsync} from "../src/global/async";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('promise', function () {
+	it('continues queued work after a long frame callback', async () => {
+		const queue = new _Microtask();
+		let finished = false;
+		queue.queueExecuteNow(() => {
+			queue.queue(() => {
+				const end = performance.now() + 21;
+				while (performance.now() < end) { }
+			});
+			queue.queue(() => { finished = true; });
+		});
+		await new Promise<void>(resolve => setTimeout(resolve, 0));
+		assert.ok(finished, 'The callback must run without another emulator frame');
+	});
+
 	it('simple', () => {
 		return new PromiseFast<any>((resolve, _) => {
 			setTimeout(() => {

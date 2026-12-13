@@ -416,12 +416,8 @@ export class _Microtask {
 	    this._cancelTimeout()
         this.queued = true
         callback()
-        this._execute(false)
+        this.execute()
     }
-
-	execute() {
-	    this._execute(true)
-	}
 
 	_cancelTimeout() {
         if (this.timeout != -1) {
@@ -436,7 +432,7 @@ export class _Microtask {
         this.timeout = setTimeout(() => { this.execute() }, 0) as any;
     }
 
-    _execute(scheduleNext: boolean) {
+    execute() {
         const start = performance.now();
         while (this._timedTasks.length > 0) {
             const task = this._timedTasks[0]
@@ -449,11 +445,8 @@ export class _Microtask {
         while (this.callbacks.length > 0) {
             const callback = this.callbacks.shift()!;
             callback();
-            const end = performance.now();
-            if ((end - start) >= 20) {
-                if (scheduleNext) {
-                    this._executeLater()
-                }
+            if (this.callbacks.length > 0 && performance.now() - start >= 20) {
+                this._executeLater();
                 return;
             }
         }
