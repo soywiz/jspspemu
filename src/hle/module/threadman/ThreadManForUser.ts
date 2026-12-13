@@ -389,7 +389,7 @@ export class ThreadManForUser {
 
 	@nativeFunction(0x17C1684E, 150)
     @I32 sceKernelReferThreadStatus(@I32 threadId: number, @PTR sceKernelThreadInfoPtr: Stream) {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (threadId !== 0 && !this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const thread = this.getThreadById(threadId);
 
         const info = new SceKernelThreadInfo();
@@ -409,7 +409,7 @@ export class ThreadManForUser {
 		info.priority = thread.priority;
 		info.waitType = 0;
 		info.waitId = 0;
-		info.wakeupCount = 0;
+		info.wakeupCount = thread.pendingWakeups;
 		info.exitStatus = thread.exitStatus;
 		info.runClocksLow = 0;
 		info.runClocksHigh = 0;

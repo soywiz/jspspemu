@@ -28,11 +28,17 @@ class Mutex {
 
     validCount(count: number) { return count > 0 && (count === 1 || (this.attributes & RECURSIVE) !== 0); }
 
-    acquire(thread: Thread, count: number) {
+    checkLock(thread: Thread, count: number) {
         if (!this.validCount(count)) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         if (count + this.count > 0x7fffffff) return Errors.ERROR_KERNEL_MUTEX_LOCK_OVERFLOW;
         if (this.owner && this.owner !== thread) return Errors.ERROR_KERNEL_MUTEX_LOCKED;
         if (this.owner && !(this.attributes & RECURSIVE)) return Errors.ERROR_KERNEL_MUTEX_RECURSIVE_NOT_ALLOWED;
+        return 0;
+    }
+
+    acquire(thread: Thread, count: number) {
+        const result = this.checkLock(thread, count);
+        if (result) return result;
         this.count += count;
         this.owner = thread;
         return 0;
@@ -71,10 +77,14 @@ export class MutexManager {
         return mutex.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, currentPriority);
     }
 
-    lock(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
+    lock(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks,
+         pendingCallbacks = false) {
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const mutex = this.mutexes.get(id);
         if (!mutex) return Errors.ERROR_KERNEL_MUTEX_NOT_FOUND;
+        if (pendingCallbacks && mutex.checkLock(thread, count) === 0) {
+            thread.manager.runPendingBeforeWait(thread, () => this.lock(thread, id, count, timeout, callbacks));
+        }
         const result = mutex.acquire(thread, count);
         if (result !== Errors.ERROR_KERNEL_MUTEX_LOCKED) return result;
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;

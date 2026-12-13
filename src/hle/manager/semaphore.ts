@@ -27,8 +27,10 @@ class Semaphore {
         this.currentCount = initialCount;
     }
 
+    canAcquire(count: number) { return !this.waitingCount && count <= this.currentCount; }
+
     acquire(count: number) {
-        if (this.waitingCount || count > this.currentCount) return false;
+        if (!this.canAcquire(count)) return false;
         this.currentCount -= count;
         return true;
     }
@@ -91,13 +93,17 @@ export class SemaphoreManager {
         return semaphore.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_CANCELLED, currentPriority);
     }
 
-    wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
+    wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks,
+         pendingCallbacks = false) {
         if (count <= 0) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
         if (count > semaphore.maximumCount) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         semaphore.waiters.cleanup();
+        if (pendingCallbacks && semaphore.canAcquire(count)) {
+            thread.manager.runPendingBeforeWait(thread, () => this.wait(thread, id, count, timeout, callbacks));
+        }
         if (semaphore.acquire(count)) return 0;
         return semaphore.wait(thread, count, timeout, callbacks);
     }

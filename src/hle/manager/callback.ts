@@ -1,6 +1,6 @@
 import "../../emu/global";
 
-import {Signal1, UidCollection} from "../../global/utils";
+import {Signal1, UidCollection, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {Interop} from "./interop";
 import type {Thread} from "./thread";
@@ -36,6 +36,7 @@ export class CallbackManager {
         callbacks?.delete(callback);
         if (callbacks?.size === 0) this.callbacksByThread.delete(callback.owner);
         this.uids.remove(id);
+        if (!this.hasPendingFor(callback.owner)) callback.owner.cancelWaitCallback();
         return 0;
     }
 
@@ -52,6 +53,7 @@ export class CallbackManager {
         if (!callback) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_CALLBACK;
         callback.count++;
         callback.notifyArgument = argument;
+        callback.owner.prepareWaitCallback(true);
         this.onAdded.dispatch(callback.count);
         return 0;
     }
@@ -60,6 +62,7 @@ export class CallbackManager {
         const callback = this.get(id);
         if (!callback) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_CALLBACK;
         callback.count = callback.notifyArgument = 0;
+        if (!this.hasPendingFor(callback.owner)) callback.owner.cancelWaitCallback();
         return 0;
     }
 
@@ -74,14 +77,14 @@ export class CallbackManager {
         return this.findPending(thread) !== undefined;
     }
 
-    beginPending(thread: Thread, force = false) {
+    beginPending(thread: Thread, force = false, onComplete?: () => void) {
         const callback = this.findPending(thread);
         if (!callback) return false;
         const args = [callback.count, callback.notifyArgument, callback.argument];
         callback.count = callback.notifyArgument = 0;
         thread.beginCallback(callback.funcptr, args, result => {
             if (result !== 0 && this.get(callback.id) === callback) this.remove(callback.id);
-            if (force) this.beginPending(thread, true);
+            if (force && !this.beginPending(thread, true, onComplete)) onComplete?.();
         });
         return true;
     }
@@ -92,6 +95,15 @@ export class CallbackManager {
         if (!this.beginPending(thread, true)) return;
         caller.V0 = returnValue;
         caller.throwEndCycles();
+    }
+
+    runPendingBeforeWait(thread: Thread, wait: () => number | WaitingThreadInfo<number>) {
+        const caller = thread.state;
+        if (this.beginPending(thread, true, () => {
+            const result = wait();
+            if (result instanceof WaitingThreadInfo) thread.suspendUntilDone(result);
+            else thread.state.V0 = result;
+        })) caller.throwEndCycles();
     }
 
     executeLater(callback: number, args: number[]) {

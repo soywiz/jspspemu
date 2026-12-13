@@ -28,7 +28,8 @@ export class ThreadManForUser {
     @nativeFunction(0x328C546A, 150)
     @I32 sceKernelWaitEventFlagCB(@THREAD thread: Thread, @I32 id: number, @U32 bits: number, @U32 mode: number,
                                  @PTR output: Stream | null, @PTR timeout: Stream | null) {
-        return this.eventFlags.wait(thread, id, bits, mode, output, timeout, AcceptCallbacks.YES);
+        return this.eventFlags.wait(thread, id, bits, mode, output, timeout, AcceptCallbacks.YES,
+            this.context.callbackManager.hasPendingFor(thread));
     }
 
     @nativeFunction(0x30FD48F0, 150)

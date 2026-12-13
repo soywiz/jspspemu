@@ -42,7 +42,8 @@ export class ThreadManForUser {
 
     @nativeFunction(0x5BF4DD27, 150, {disableInsideInterrupt: true})
     @I32 sceKernelLockMutexCB(@THREAD thread: Thread, @I32 id: number, @I32 count: number, @PTR timeout: Stream | null) {
-        return this.mutexes.lock(thread, id, count, timeout, AcceptCallbacks.YES);
+        return this.mutexes.lock(thread, id, count, timeout, AcceptCallbacks.YES,
+            this.context.callbackManager.hasPendingFor(thread));
     }
 
     @nativeFunction(0x0DDCD2C9, 150)

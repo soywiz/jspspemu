@@ -98,6 +98,7 @@ export class Thread {
 	waitingPromise: PromiseFast<any>|null = null;
 	private readonly exitWaiters = new KernelWaitQueue<void>(this, 'sceKernelWaitThreadEnd');
 	acceptingCallbacks = false;
+    pendingWaitCallback = false;
 
     private callbackFrames: CallbackFrame[] = [];
     get inCallback() { return this.callbackFrames.length > 0; }
@@ -124,6 +125,7 @@ export class Thread {
 	}
 
 	private wakeupCount: number = 0;
+    get pendingWakeups() { return this.wakeupCount; }
 	private wakeupPromise: PromiseFast<number>|null = null;
 	private wakeupFunc: ((result: number) => void) | null = null;
 
@@ -138,6 +140,7 @@ export class Thread {
 
 	wakeupSleepAsync(callbacks: AcceptCallbacks) {
         if (this.wakeupCount > 0) {
+            if (callbacks === AcceptCallbacks.YES) this.manager.runPendingBeforeWait(this, () => this.wakeupSleepAsync(callbacks));
             this.wakeupCount--;
             return 0;
         }
@@ -218,6 +221,7 @@ export class Thread {
 		this.waitingObject = info.object;
 		this.acceptingCallbacks = (info.callbacks == AcceptCallbacks.YES);
 		this._suspendUntilPromiseDone(PromiseFast.ensure(info.promise), info.compensate);
+        if (this.manager.hasPendingCallback(this)) this.prepareWaitCallback(false);
 	}
 
 	suspendUntilPromiseDone(promise: PromiseFast<any>, info: NativeFunction) {
@@ -281,7 +285,22 @@ export class Thread {
         return true;
     }
 
+    prepareWaitCallback(addToReadyQueue: boolean) {
+        if (!this.acceptingCallbacks || this.pendingWaitCallback) return;
+        this.pendingWaitCallback = true;
+        if (addToReadyQueue) this.readyOrder = this.manager.nextReadyOrder();
+        this.info?.pause?.();
+    }
+
+    cancelWaitCallback() {
+        if (!this.pendingWaitCallback) return;
+        this.pendingWaitCallback = false;
+        this.info?.resume?.();
+    }
+
     beginCallback(address: number, args: number[], onReturn: (result: number) => void) {
+        this.pendingWaitCallback = false;
+        this.manager.clock.advance(2400);
         this.callbackFrames.push({
             state: this.state, running: this.running, info: this.info,
             name: this.waitingName, object: this.waitingObject, promise: this.waitingPromise,
@@ -353,6 +372,7 @@ export class Thread {
 		this.waitingName = null;
 		this.waitingObject = null;
 		this.acceptingCallbacks = false;
+		this.pendingWaitCallback = false;
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
@@ -469,6 +489,12 @@ export class ThreadManager implements Component {
         this.callbackManager.removeForThread(thread);
     }
 
+    hasPendingCallback(thread: Thread) { return this.callbackManager.hasPendingFor(thread); }
+
+    runPendingBeforeWait(thread: Thread, wait: () => number | WaitingThreadInfo<number>) {
+        this.callbackManager.runPendingBeforeWait(thread, wait);
+    }
+
 	eventOcurredCallback() {
 		if (!this.running) return;
 
@@ -504,7 +530,7 @@ export class ThreadManager implements Component {
             if (!next) break;
 
             try {
-                if (!next.running) this.callbackManager.beginPending(next);
+                if (!next.running || next.pendingWaitCallback) this.callbackManager.beginPending(next, next.running);
                 this.callbackManager.executeLaterPendingWithinThread(next);
                 this.runThreadStep(next);
             } catch (e) {

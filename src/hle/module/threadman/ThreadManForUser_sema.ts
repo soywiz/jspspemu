@@ -30,7 +30,8 @@ export class ThreadManForUser {
         if (!thread.manager.dispatchEnabled || !this.context.interruptManager.enabled) {
             return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         }
-        return this.semaphores.wait(thread, id, count, timeout, callbacks);
+        const pending = callbacks === AcceptCallbacks.YES && this.context.callbackManager.hasPendingFor(thread);
+        return this.semaphores.wait(thread, id, count, timeout, callbacks, pending);
     }
 
     @nativeFunction(0x6D212BAC, 150)

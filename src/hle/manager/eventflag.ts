@@ -43,9 +43,13 @@ class EventFlag {
         this.currentPattern = initialPattern;
     }
 
-    match(bits: number, mode: number, output: Stream | null) {
+    matches(bits: number, mode: number) {
         const intersection = (this.currentPattern & bits) >>> 0;
-        if (mode & WaitMode.Or ? intersection === 0 : intersection !== bits) return false;
+        return mode & WaitMode.Or ? intersection !== 0 : intersection === bits;
+    }
+
+    match(bits: number, mode: number, output: Stream | null) {
+        if (!this.matches(bits, mode)) return false;
         writeOutput(output, this.currentPattern);
         if (mode & WaitMode.ClearAll) this.currentPattern = 0;
         else if (mode & WaitMode.Clear) this.currentPattern &= ~bits;
@@ -104,7 +108,7 @@ export class EventFlagManager {
     }
 
     wait(thread: Thread, id: number, bits: number, mode: number, output: Stream | null, timeout: Stream | null,
-         callbacks: AcceptCallbacks) {
+         callbacks: AcceptCallbacks, pendingCallbacks = false) {
         if (mode & ~WAIT_MODE_MASK) return Errors.ERROR_KERNEL_ILLEGAL_MODE;
         if (!bits) return Errors.ERROR_KERNEL_EVENT_FLAG_ILLEGAL_WAIT_PATTERN;
         if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
@@ -112,11 +116,14 @@ export class EventFlagManager {
 
         const flag = this.flags.get(id);
         if (!flag) return Errors.ERROR_KERNEL_NOT_FOUND_EVENT_FLAG;
+        if (pendingCallbacks && flag.matches(bits, mode)) {
+            thread.manager.runPendingBeforeWait(thread, () => this.wait(thread, id, bits, mode, output, timeout, callbacks));
+        }
         if (flag.match(bits, mode, output)) return 0;
         flag.waiters.cleanup();
         if (flag.waitOccupied) return Errors.ERROR_KERNEL_EVENT_FLAG_NO_MULTI_PERM;
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-        if (timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
+        if (!pendingCallbacks && timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
         return flag.waiters.wait(thread, {bits, mode, output}, timeout, callbacks, {
             finish: result => { if (result !== 0) writeOutput(output, flag.currentPattern); },
             resume: () => flag.match(bits, mode, output) ? 0 : undefined,

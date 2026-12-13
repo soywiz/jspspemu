@@ -21,11 +21,13 @@ export class KernelWaitQueue<T> {
 
     constructor(private owner: object, private name: string, private onCountChanged?: (count: number) => void) { }
 
-    wait(thread: Thread, value: T, timeout: Stream | null, callbacks: AcceptCallbacks, hooks?: WaitHooks) {
-        const micros = timeout?.slice().readUInt32();
+    wait(thread: Thread, value: T, timeout: Stream | number | null, callbacks: AcceptCallbacks, hooks?: WaitHooks) {
+        const timeoutPointer = typeof timeout === 'number' ? null : timeout;
+        const micros = timeoutPointer?.slice().readUInt32();
         const clock = thread.manager.clock;
         // On PSP the kernel's alarm has a minimum interval and delivery latency.
-        const delay = micros === undefined ? undefined : Math.max(micros, 205) + 12;
+        const delay = typeof timeout === 'number' ? timeout : micros === undefined ? undefined : Math.max(micros, 205) + 12;
+        const deliveryLatency = timeoutPointer ? 18 : 0;
         const deadline = delay === undefined ? undefined : clock.microseconds + delay;
         let cancelWait!: () => void;
         let pauseWait!: () => void;
@@ -44,12 +46,12 @@ export class KernelWaitQueue<T> {
                     }
                     cancelTimer?.();
                     if (!resume || !thread.isWaitingOn(this.owner)) return;
-                    if (timeout && deadline !== undefined) {
+                    if (timeoutPointer && deadline !== undefined) {
                         const expired = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ||
                             (wasPaused && result === Errors.ERROR_KERNEL_WAIT_DELETE);
                         const remaining = expired ? 0 :
                             Math.max(0, Math.floor(deadline - clock.microseconds));
-                        timeout.slice().writeUInt32(remaining);
+                        timeoutPointer.slice().writeUInt32(remaining);
                     }
                     hooks?.finish?.(result);
                     // This is a PSP kernel wake, so the thread is ready before the syscall returns.
@@ -65,7 +67,7 @@ export class KernelWaitQueue<T> {
                 hooks?.timeout?.();
             };
             if (delay !== undefined) {
-                cancelTimer = clock.schedule(delay + 18, timeOut);
+                cancelTimer = clock.schedule(delay + deliveryLatency, timeOut);
             }
             pauseWait = () => {
                 const index = this.entries.indexOf(waiter);
@@ -83,7 +85,7 @@ export class KernelWaitQueue<T> {
                 const result = hooks?.resume?.();
                 if (result !== undefined) waiter.finish(result);
                 else if (deadline !== undefined && this.entries.includes(waiter)) {
-                    const remaining = deadline + 18 - clock.microseconds;
+                    const remaining = deadline + deliveryLatency - clock.microseconds;
                     if (remaining <= 0) timeOut();
                     else cancelTimer = clock.schedule(remaining, timeOut);
                 }
