@@ -158,9 +158,9 @@ export class FileManager {
         await vfs.replaceFilesAsync(files.map((file, index) => ({...file, path: paths[index].pathWithoutDevice})));
     }
 
-    async rmdirAsync(path: string) {
+    async rmdirAsync(path: string, recursive = false) {
         const uri = this.cwd.append(new Uri(path));
-        return await this.getDevice(uri.device).vfs.rmdirAsync(uri.pathWithoutDevice);
+        return await this.getDevice(uri.device).vfs.rmdirAsync(uri.pathWithoutDevice, recursive);
     }
 
     async removeAsync(path: string) {

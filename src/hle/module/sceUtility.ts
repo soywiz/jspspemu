@@ -16,7 +16,7 @@ import {memoryStickClusterBytes} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
-import {FileOpenFlags} from "../vfs/vfs";
+import {FileOpenFlags, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {PspLanguages, ScePspDateTime} from "../structs";
 
@@ -272,8 +272,84 @@ export class sceUtility {
             case PspUtilitySavedataMode.Write:
             case PspUtilitySavedataMode.WriteSecure:
                 return this.accessSavedataFile(params, directory);
+            case PspUtilitySavedataMode.AutoDelete:
+            case PspUtilitySavedataMode.SingleDelete:
+            case PspUtilitySavedataMode.DeleteData:
+            case PspUtilitySavedataMode.ListDelete:
+            case PspUtilitySavedataMode.ListAllDelete:
+                return this.deleteSavedataDirectory(params, directory);
+            case PspUtilitySavedataMode.Erase:
+            case PspUtilitySavedataMode.EraseSecure:
+                return this.eraseSavedataFile(params, directory);
             default:
                 return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        }
+    }
+
+    private async deleteSavedataDirectory(params: SceUtilitySavedataParam, directory: string) {
+        const files = this.context.fileManager;
+        const listDelete = params.mode === PspUtilitySavedataMode.ListDelete;
+        const listAll = params.mode === PspUtilitySavedataMode.ListAllDelete;
+        const noData = params.mode === PspUtilitySavedataMode.DeleteData ? SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA :
+            SceKernelErrors.ERROR_SAVEDATA_DELETE_NO_DATA;
+        const accessError = params.mode === PspUtilitySavedataMode.DeleteData ? SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR :
+            SceKernelErrors.ERROR_SAVEDATA_DELETE_ACCESS_ERROR;
+        if (!params.gameName) return noData;
+        try {
+            const stat = await files.getStatAsync(directory);
+            if (!stat.isDirectory) return noData;
+            if (listDelete || listAll) {
+                const confirm = this.context.showSystemMessage;
+                if (confirm && !confirm(`Delete the saved data for ${params.gameName}${params.saveName}?`, true)) return 1;
+            }
+            await files.rmdirAsync(directory, true);
+            if (!listDelete && !listAll) return 0;
+            const remaining = await files.openDirectoryAsync(savedataPath);
+            const prefix = params.gameName.toUpperCase();
+            if (remaining.childs.some(entry => entry.isDirectory && entry.name?.toUpperCase().startsWith(prefix))) return 0;
+            return listDelete ? noData : 1;
+        } catch (error) {
+            return error instanceof FileNotFoundError ? (listAll ? 1 : noData) : accessError;
+        }
+    }
+
+    private async eraseSavedataFile(params: SceUtilitySavedataParam, directory: string) {
+        const files = this.context.fileManager;
+        if (!params.gameName || params.fileName.toUpperCase() === 'PARAM.SFO') return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+        try {
+            if (!(await files.getStatAsync(directory)).isDirectory) return SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA;
+        } catch (error) {
+            return error instanceof FileNotFoundError ? SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA : SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
+        }
+        const sfoPath = directory + '/PARAM.SFO';
+        let sfoBytes: ArrayBuffer;
+        let sfo: Psf;
+        try {
+            sfoBytes = await this.readSaveFile(sfoPath);
+            sfo = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes));
+        } catch {
+            return SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
+        }
+        if (!params.fileName) return 0;
+        try {
+            const fileList = sfo.entriesByName.SAVEDATA_FILE_LIST;
+            const slot = fileList instanceof Stream ? this.savedataFileSlot(fileList, params.fileName) : -1;
+            const replacements: VfsFileReplacement[] = [
+                {path: directory + '/' + params.fileName, data: null},
+            ];
+            if (slot >= 0) {
+                const updated = (fileList as Stream).toUInt8Array();
+                updated.fill(0, slot, slot + 32);
+                const signature = sfo.entriesByName.SAVEDATA_PARAMS;
+                const flags = signature instanceof Stream && signature.length > 0 ? signature.clone().readUInt8() : 0;
+                const encoded = flags ? this.signSecureSavedataSfo(sfo, updated, flags & 0x40 ? 5 : flags & 0x20 ? 3 : 1) :
+                    sfo.encodeWith({SAVEDATA_FILE_LIST: {value: updated}});
+                replacements.push({path: sfoPath, data: encoded, previous: new Uint8Array(sfoBytes)});
+            }
+            await files.replaceFilesAsync(replacements);
+            return 0;
+        } catch (error) {
+            return error instanceof FileNotFoundError ? SceKernelErrors.ERROR_SAVEDATA_RW_FILE_NOT_FOUND : SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
         }
     }
 
@@ -543,6 +619,10 @@ export class sceUtility {
         fileList.fill(0, offset, offset + 32);
         list.sliceFrom(offset).writeString(name);
         fileList.set(hash, offset + 13);
+        return this.signSecureSavedataSfo(sfo, fileList, mode);
+    }
+
+    private signSecureSavedataSfo(sfo: Psf, fileList: Uint8Array, mode: SavedataCryptMode) {
         const encoded = sfo.encodeWith({SAVEDATA_FILE_LIST: {value: fileList}, SAVEDATA_PARAMS: {value: new Uint8Array(128)}});
         const psf = Psf.fromStream(Stream.fromArrayBuffer(encoded));
         signSavedataSfo(new Uint8Array(encoded), psf.entriesByName.SAVEDATA_PARAMS, mode);
@@ -1068,7 +1148,7 @@ enum PspUtilitySavedataMode {
 	ListLoad = 4, // PSP_UTILITY_SAVEDATA_LISTLOAD = 4
 	ListSave = 5, // PSP_UTILITY_SAVEDATA_LISTSAVE = 5 
 	ListDelete = 6, // PSP_UTILITY_SAVEDATA_LISTDELETE = 6
-	Delete = 7, // PSP_UTILITY_SAVEDATA_DELETE = 7
+	ListAllDelete = 7, // PSP_UTILITY_SAVEDATA_LISTALLDELETE = 7
 	Sizes = 8, // PSP_UTILITY_SAVEDATA_SIZES = 8
 	AutoDelete = 9, // PSP_UTILITY_SAVEDATA_AUTODELETE = 9
 	SingleDelete = 10, // PSP_UTILITY_SAVEDATA_SINGLEDELETE = 10 = 0x0A

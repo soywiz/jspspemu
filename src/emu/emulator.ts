@@ -113,7 +113,7 @@ export class Emulator {
 	get interpreted() { return this.cpuConfig.interpreted }
     set interpreted(value: boolean) { this.cpuConfig.interpreted = value }
 
-	constructor(memory?: Memory) {
+	constructor(memory?: Memory, private readonly storageKey = 'psp_storage') {
 		if (!memory) memory = getMemoryInstance();
 		this.memory = memory;
 	}
@@ -186,7 +186,7 @@ export class Emulator {
         } else {
             this.emulatorVfs = new EmulatorVfs(this.context);
             this.ms0Vfs = new MountableVfs().mountVfs('/', new MemoryVfs());
-            this.storageVfs = new StorageVfs('psp_storage', ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA']);
+            this.storageVfs = new StorageVfs(this.storageKey, ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA']);
             this.fileManager.mount('host0', new MemoryVfs()).mount('flash0', new UriVfs('data/flash0'));
         }
 

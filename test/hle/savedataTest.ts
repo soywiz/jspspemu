@@ -59,5 +59,12 @@ describe('savedata writes', () => {
         const afterFailure = await run(15, 'DATA.BIN');
         assert.equal(afterFailure.result, 0);
         assert.equal(afterFailure.text, 'Updated payload');
+
+        await storage.setReadOnlyAsync('PSP/SAVEDATA/TEST99901ABC/PARAM.SFO', false);
+        assert.equal((await run(19, 'DATA.BIN')).result, 0);
+        assert.equal((await run(15, 'DATA.BIN')).result, SceKernelErrors.ERROR_SAVEDATA_RW_FILE_NOT_FOUND);
+        const remaining = await run(15, 'OTHER.BIN');
+        assert.equal(remaining.result, 0);
+        assert.equal(remaining.text, 'Another file');
     });
 });

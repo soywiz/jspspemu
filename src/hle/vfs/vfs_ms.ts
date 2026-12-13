@@ -91,7 +91,7 @@ export class MemoryStickVfs extends ProxyVfs {
 
     deleteAsync(path: string) { return this.mutate(storage => storage.deleteAsync(path)); }
     mkdirAsync(path: string) { return this.mutate(storage => storage.mkdirAsync(path)); }
-    rmdirAsync(path: string) { return this.mutate(storage => storage.rmdirAsync(path)); }
+    rmdirAsync(path: string, recursive = false) { return this.mutate(storage => storage.rmdirAsync(path, recursive)); }
     setReadOnlyAsync(path: string, readOnly: boolean) { return this.mutate(storage => storage.setReadOnlyAsync(path, readOnly)); }
     renameAsync(from: string, to: string) {
         // The Memory Stick driver's rename operation retains the source directory.

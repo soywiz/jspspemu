@@ -5,7 +5,7 @@ import {VfsError} from "./errors";
 
 export interface VfsFileReplacement {
     path: string;
-    data: ArrayBuffer;
+    data: ArrayBuffer | null;
     previous?: Uint8Array;
 }
 
@@ -50,7 +50,7 @@ export class Vfs {
         return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));
     }
 
-    rmdirAsync(path: string): PromiseFast<void> {
+    rmdirAsync(path: string, _recursive = false): PromiseFast<void> {
         return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));
     }
 

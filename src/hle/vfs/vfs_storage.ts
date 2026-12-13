@@ -135,6 +135,7 @@ export class StorageVfs extends Vfs {
             const db = await this.database();
             const paths = await this.paths(db);
             const replacements = new Map<string, StorageRecord>();
+            const removals: string[] = [];
             const names = new Set<string>();
             for (const {path, data, previous} of files) {
                 const name = path.replace(/^\/+|\/+$/g, '');
@@ -146,7 +147,7 @@ export class StorageVfs extends Vfs {
                     if (record.directory || record.readOnly) throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
                     key = node.key!;
                 } else {
-                    if (previous !== undefined) throw missing(path);
+                    if (previous !== undefined || data === null) throw missing(path);
                     key = joinPath(await this.requireParent(db, paths, name), baseName(name));
                     const siblings = Array.from(replacements.values()).filter(file => parentPath(file.name) === parentPath(key));
                     const shortName = await this.newShortName(db, paths, key, undefined, siblings.map(file => file.shortName!));
@@ -158,9 +159,14 @@ export class StorageVfs extends Vfs {
                     throw new VfsError(SceKernelErrors.ERROR_ERRNO_DEVICE_BUSY, path);
                 }
                 names.add(normalized);
-                replacements.set(key, withContent(record, new Uint8Array(data.slice(0))));
+                if (data === null) {
+                    if (this.files.has(key)) throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+                    removals.push(key);
+                } else {
+                    replacements.set(key, withContent(record, new Uint8Array(data.slice(0))));
+                }
             }
-            await db.replaceAsync(Array.from(replacements), []);
+            await db.replaceAsync(Array.from(replacements), removals);
             for (const [key, record] of replacements) {
                 const file = this.files.get(key);
                 if (file) file.record = record;
@@ -254,7 +260,7 @@ export class StorageVfs extends Vfs {
     }
 
     deleteAsync(path: string) { return this.remove(path, false); }
-    rmdirAsync(path: string) { return this.remove(path, true); }
+    rmdirAsync(path: string, recursive = false) { return this.remove(path, true, recursive); }
 
     setReadOnlyAsync(path: string, readOnly: boolean) {
         return PromiseFast.fromPromise(this.enqueue(async () => {
@@ -270,7 +276,7 @@ export class StorageVfs extends Vfs {
         }));
     }
 
-    private remove(path: string, directory: boolean) {
+    private remove(path: string, directory: boolean, recursive = false) {
         return PromiseFast.fromPromise(this.enqueue(async () => {
             const db = await this.database();
             const paths = await this.paths(db);
@@ -281,13 +287,20 @@ export class StorageVfs extends Vfs {
             if (!!record.directory !== directory) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
             }
-            if (directory && Array.from(paths.keys()).some(child => child.startsWith(name + '/'))) {
+            const children = directory ? Array.from(paths.values()).filter(child => child.name.toLowerCase().startsWith(name + '/')) : [];
+            if ((!recursive && children.length > 0) || (recursive && (!name || record.readOnly)) ||
+                (!recursive && node.key === undefined) || (node.key !== undefined && this.files.has(node.key))) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
             }
-            if (node.key === undefined || this.files.has(node.key)) {
-                throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+            const removals = node.key === undefined ? [] : [node.key];
+            for (const child of children) {
+                if (child.key === undefined) continue;
+                if (this.files.has(child.key) || (await this.record(db, child)).readOnly) {
+                    throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, child.name);
+                }
+                removals.push(child.key);
             }
-            await db.replaceAsync([], [node.key]);
+            await db.replaceAsync([], removals);
         }));
     }
 

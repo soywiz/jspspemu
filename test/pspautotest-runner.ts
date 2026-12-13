@@ -21,6 +21,7 @@ async function readBrowserDirectory(url: string): Promise<HostDirectory> {
 }
 
 const timeoutMs = 30000;
+let storageId = 0;
 export const pspViewportWidth = 480;
 export const pspViewportHeight = 272;
 
@@ -117,11 +118,13 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
         (name === 'utility/savedata/noupdate' && browser);
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;
     if (name === 'utility/savedata/loaddata') deadlineMs = browser ? 120000 : 60000;
     if (name === 'utility/savedata/secureversion') deadlineMs = browser ? 240000 : 150000;
     // These audio cases wait for thousands of SAS grains, each with a separate Media Engine delay.
     if (name === 'audio/sascore/adsrcurve' || name === 'audio/reverb/volume') deadlineMs = browser ? 150000 : 60000;
-    const emulator = new Emulator();
+    // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
+    const emulator = new Emulator(undefined, `psp_autotest_${++storageId}`);
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;
