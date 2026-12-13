@@ -4,6 +4,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/cpu_alu/cpu_branch2',
     'cpu/cpu_alu/cpu_div',
     'cpu/vfpu/vregs',
+    'hash/mt19937ctx',
     'misc/testgp',
     'rtc/lookup',
     'rtc/rtc',

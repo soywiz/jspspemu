@@ -8,6 +8,11 @@ import {Memory} from "../../core/memory";
 const MT_STATE_WORDS = 624;
 const MT_CONTEXT_BYTES = (1 + MT_STATE_WORDS) * 4;
 
+function twistMtWord(state: Uint32Array, index: number) {
+    const word = (state[index] & 0x80000000) | (state[(index + 1) % MT_STATE_WORDS] & 0x7fffffff);
+    state[index] = state[(index + 397) % MT_STATE_WORDS] ^ (word >>> 1) ^ ((word & 1) ? 0x9908b0df : 0);
+}
+
 export class UtilsForUser {
 	constructor(private context: EmulatorContext) { }
 
@@ -48,12 +53,14 @@ export class UtilsForUser {
         if ((contextPtr & 3) !== 0 || !memory.isValidAddress(contextPtr) ||
             !memory.isValidAddress(contextPtr + MT_CONTEXT_BYTES - 1)) return SceKernelErrors.ERROR_INVALID_POINTER;
         const context = memory.getPointerU32Array(contextPtr, MT_CONTEXT_BYTES);
-        context[0] = MT_STATE_WORDS;
-        context[1] = seed;
+        const state = context.subarray(1);
+        context[0] = 0;
+        state[0] = seed;
         for (let i = 1; i < MT_STATE_WORDS; i++) {
-            const previous = context[i];
-            context[i + 1] = Math.imul(1812433253, previous ^ (previous >>> 30)) + i;
+            const previous = state[i - 1];
+            state[i] = Math.imul(1812433253, previous ^ (previous >>> 30)) + i;
         }
+        for (let i = 0; i < MT_STATE_WORDS; i++) twistMtWord(state, i);
         return 0;
     }
 
@@ -63,14 +70,10 @@ export class UtilsForUser {
             !memory.isValidAddress(contextPtr + MT_CONTEXT_BYTES - 1)) return 0;
         const context = memory.getPointerU32Array(contextPtr, MT_CONTEXT_BYTES);
         const state = context.subarray(1);
-        if (context[0] >= MT_STATE_WORDS) {
-            for (let i = 0; i < MT_STATE_WORDS; i++) {
-                const next = (state[i] & 0x80000000) | (state[(i + 1) % MT_STATE_WORDS] & 0x7fffffff);
-                state[i] = state[(i + 397) % MT_STATE_WORDS] ^ (next >>> 1) ^ ((next & 1) ? 0x9908b0df : 0);
-            }
-            context[0] = 0;
-        }
-        let value = state[context[0]++];
+        const index = context[0] % MT_STATE_WORDS;
+        let value = state[index];
+        twistMtWord(state, index);
+        context[0] = (index + 1) % MT_STATE_WORDS;
         value ^= value >>> 11;
         value ^= (value << 7) & 0x9d2c5680;
         value ^= (value << 15) & 0xefc60000;
