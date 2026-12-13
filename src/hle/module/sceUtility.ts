@@ -198,6 +198,10 @@ export class sceUtility {
     }
 
     private async runSavedata(params: SceUtilitySavedataParam) {
+        if (!this.context.config.memoryStickInserted) {
+            const result = this.savedataWithoutMemoryStick(params.mode);
+            if (result !== undefined) return result;
+        }
         const files = this.context.fileManager;
         const memory = this.context.memory;
         const directory = 'ms0:/PSP/SAVEDATA/' + params.gameName + params.saveName;
@@ -256,6 +260,29 @@ export class sceUtility {
                 return this.writeSavedataSizes(params);
             default:
                 return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        }
+    }
+
+    private savedataWithoutMemoryStick(mode: PspUtilitySavedataMode) {
+        switch (mode) {
+            case PspUtilitySavedataMode.Autoload: return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_MEMSTICK;
+            case PspUtilitySavedataMode.Autosave: return SceKernelErrors.ERROR_SAVEDATA_SAVE_NO_MEMSTICK;
+            case PspUtilitySavedataMode.AutoDelete: return SceKernelErrors.ERROR_SAVEDATA_DELETE_NO_MEMSTICK;
+            case PspUtilitySavedataMode.Sizes: return SceKernelErrors.ERROR_SAVEDATA_SIZES_NO_MEMSTICK;
+            case PspUtilitySavedataMode.List:
+            case PspUtilitySavedataMode.Files:
+            case PspUtilitySavedataMode.MakeData:
+            case PspUtilitySavedataMode.MakeDataSecure:
+            case PspUtilitySavedataMode.Read:
+            case PspUtilitySavedataMode.ReadSecure:
+            case PspUtilitySavedataMode.Write:
+            case PspUtilitySavedataMode.WriteSecure:
+            case PspUtilitySavedataMode.Erase:
+            case PspUtilitySavedataMode.EraseSecure:
+            case PspUtilitySavedataMode.DeleteData:
+            case PspUtilitySavedataMode.GetSize:
+                return SceKernelErrors.ERROR_SAVEDATA_RW_NO_MEMSTICK;
+            default: return undefined;
         }
     }
 

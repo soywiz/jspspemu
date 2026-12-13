@@ -128,6 +128,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     emulator.config.dateFormat = PspDateFormat.DDMMYYYY;
     emulator.config.timezoneMinutes = 60;
     emulator.config.parentalLevel = 9;
+    // This fixture was recorded with the Memory Stick removed after booting PSPLink.
+    if (name === 'utility/savedata/nomemstick') emulator.config.memoryStickInserted = false;
     const renderer = createRenderer?.(emulator);
 
     let timer: ReturnType<typeof setTimeout> | undefined;

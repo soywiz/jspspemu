@@ -440,7 +440,7 @@ export class IoFileMgrForUser {
 			return this.directoryUids.allocate(directory);
 		}).catch((error) => {
 			log.error(error);
-			return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+			return error instanceof VfsError ? error.code : SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
 		});
 	}
 

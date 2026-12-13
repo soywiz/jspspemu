@@ -197,8 +197,9 @@ export class Emulator {
             //memStickVfsList.push(new DropboxVfs())
         }
 
-        const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory)
-        const msstor = new MemoryStickStorageVfs();
+        const memoryStickInserted = () => this.config.memoryStickInserted;
+        const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory, memoryStickInserted)
+        const msstor = new MemoryStickStorageVfs(memoryStickInserted);
         this.fileManager
             .mount('fatms0', msvfs)
             .mount('ms0', msvfs)

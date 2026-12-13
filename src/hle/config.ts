@@ -17,6 +17,7 @@ export class Config {
 	timezoneMinutes = -5 * 60;
 	daylightSavingTime = false;
 	parentalLevel = 0;
+	memoryStickInserted = true;
 
 	constructor() {
 		this.language = Config.detectLanguage();
