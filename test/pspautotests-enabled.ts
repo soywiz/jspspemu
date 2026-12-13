@@ -205,6 +205,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/addr',
     'net/inet/bind',
     'net/inet/errnothread',
+    'net/inet/udp',
     'net/parseuri/edge',
     'net/parseuri/escape',
     'net/parseuri/parse',
