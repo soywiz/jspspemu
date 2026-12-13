@@ -51,45 +51,59 @@ export class sceAtrac3plus {
     }
 
     @nativeFunction(0x7A20E7AF, 150)
-	@U32 sceAtracSetDataAndGetID(@U32 dataPtr: number, @I32 bufferSize: number) {
-        return this.setDataAndGetId(dataPtr, bufferSize, bufferSize);
+	@U32 sceAtracSetDataAndGetID(@U32 dataPtr: number, @I32 bufferSize: number, @THREAD thread: Thread) {
+        return this.setDataAndGetId(dataPtr, bufferSize, bufferSize, thread);
 	}
 
     @nativeFunction(0x0FAE370E, 150)
-    @U32 sceAtracSetHalfwayBufferAndGetID(@U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number) {
+    @U32 sceAtracSetHalfwayBufferAndGetID(@U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number, @THREAD thread: Thread) {
         if (readSize > bufferSize) return SceKernelErrors.ATRAC_ERROR_INCORRECT_READ_SIZE;
-        return this.setDataAndGetId(dataPtr, readSize, bufferSize);
+        return this.setDataAndGetId(dataPtr, readSize, bufferSize, thread);
     }
 
-    private setDataAndGetId(dataPtr: number, readSize: number, bufferSize: number) {
+    private setDataAndGetId(dataPtr: number, readSize: number, bufferSize: number, thread: Thread) {
         const track = this.readTrack(dataPtr, readSize, bufferSize);
         if (typeof track === "number") return track;
         const id = this.sceAtracGetAtracID(track.codec);
         if (!this.hasById(id)) return id;
-        this.setTrack(this.getAtrac(id), track.info, track.data, dataPtr, track.capacity);
-        return id;
+        const atrac = this.getAtrac(id);
+        this.setTrack(atrac, track.info, track.data, dataPtr, track.capacity);
+        return this.waitForDecoderSetup(thread, atrac, id);
     }
 
     @nativeFunction(0x0E2A73AB, 150)
-    @U32 sceAtracSetData(@I32 atID: number, @U32 dataPtr: number, @I32 bufferSize: number) {
-        return this.setData(atID, dataPtr, bufferSize, bufferSize);
+    @U32 sceAtracSetData(@I32 atID: number, @U32 dataPtr: number, @I32 bufferSize: number, @THREAD thread: Thread) {
+        return this.setData(atID, dataPtr, bufferSize, bufferSize, thread);
     }
 
     @nativeFunction(0x3F6E26B5, 150)
-    @U32 sceAtracSetHalfwayBuffer(@I32 atID: number, @U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number) {
+    @U32 sceAtracSetHalfwayBuffer(@I32 atID: number, @U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number, @THREAD thread: Thread) {
         if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         if (readSize > bufferSize) return SceKernelErrors.ATRAC_ERROR_INCORRECT_READ_SIZE;
-        return this.setData(atID, dataPtr, readSize, bufferSize);
+        return this.setData(atID, dataPtr, readSize, bufferSize, thread);
     }
 
-    private setData(atID: number, dataPtr: number, readSize: number, bufferSize: number) {
+    private setData(atID: number, dataPtr: number, readSize: number, bufferSize: number, thread: Thread) {
         if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const id = this.getAtrac(atID);
         const track = this.readTrack(dataPtr, readSize, bufferSize);
         if (typeof track === "number") return track;
         if (track.codec !== id.codec) return 0x80630007;
         this.setTrack(id, track.info, track.data, dataPtr, track.capacity);
-        return 0;
+        return this.waitForDecoderSetup(thread, id, 0);
+    }
+
+    private waitForDecoderSetup(thread: Thread, id: AtracID, result: number) {
+        if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return result;
+        if (id.codec === CodecType.PSP_MODE_AT_3) return thread.delay(210, AcceptCallbacks.NO, result);
+
+        // The Media Engine initializes the decoder and discards any frames before the first sample.
+        const mono = id.info.atracChannels === 1;
+        const frameBytes = id.info.atracBytesPerFrame;
+        const frameTime = mono ? 1500 + Math.floor(frameBytes * 0.84) : 1815 + Math.floor(frameBytes * 1.58);
+        const initializationTime = mono ? 524 : 646;
+        const discardedFrames = frameBytes > 0 ? id.readAddr / frameBytes : 0;
+        return thread.delay(initializationTime + discardedFrames * frameTime, AcceptCallbacks.NO, result);
     }
 
     private readTrack(address: number, size: number, capacity: number) {

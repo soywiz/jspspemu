@@ -1,6 +1,6 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 
-import {PromiseFast} from "../../global/utils";
+import {AcceptCallbacks, PromiseFast} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {
     Int32,
@@ -11,7 +11,8 @@ import {
 } from "../../global/struct";
 import {MathUtils, parseIntFormat} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, PTR, U32} from "../utils";
+import {Thread} from "../manager/thread";
+import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags} from "../vfs/vfs";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {PspLanguages} from "../structs";
@@ -20,11 +21,39 @@ export class sceUtility {
 	constructor(private context: EmulatorContext) { }
 
 	private currentStep: DialogStepEnum = DialogStepEnum.NONE;
+	private readonly loadedModules = new Set<PspModule>();
 
 	@nativeFunction(0x2A2B3DE0, 150)
-	@U32 sceUtilityLoadModule(@I32 pspModule: PspModule) {
-		console.warn("Not implemented sceUtilityLoadModule '" + pspModule + "'");
-		return PromiseFast.resolve(0);
+	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
+		const result = this.loadModule(module, false);
+		return this.finishModuleChange(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 130 : 25000, result);
+	}
+
+	@nativeFunction(0xE49BFE92, 150)
+	@U32 sceUtilityUnloadModule(@I32 module: PspModule, @THREAD thread: Thread) {
+		const result = this.unloadModule(module, false);
+		return this.finishModuleChange(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 110 : 400, result);
+	}
+
+	private loadModule(module: PspModule, av: boolean) {
+		if (PspModule[module] === undefined) return av ? SceKernelErrors.ERROR_AV_MODULE_BAD_ID : SceKernelErrors.ERROR_MODULE_BAD_ID;
+		if (this.loadedModules.has(module)) return av ? SceKernelErrors.ERROR_AV_MODULE_ALREADY_LOADED : SceKernelErrors.ERROR_MODULE_ALREADY_LOADED;
+		if (moduleDependencies[module]?.some(dependency => !this.loadedModules.has(dependency))) {
+			return SceKernelErrors.ERROR_KERNEL_LIBRARY_NOT_FOUND;
+		}
+		this.loadedModules.add(module);
+		return 0;
+	}
+
+	private unloadModule(module: PspModule, av: boolean) {
+		if (PspModule[module] === undefined) return av ? SceKernelErrors.ERROR_AV_MODULE_BAD_ID : SceKernelErrors.ERROR_MODULE_BAD_ID;
+		if (!this.loadedModules.delete(module)) return av ? SceKernelErrors.ERROR_AV_MODULE_NOT_LOADED : SceKernelErrors.ERROR_MODULE_NOT_LOADED;
+		return 0;
+	}
+
+	private finishModuleChange(thread: Thread, microseconds: number, result: number) {
+		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return result;
+		return thread.delay(microseconds, AcceptCallbacks.NO, result);
 	}
 
 	@nativeFunction(0x50C4CD57, 150)
@@ -240,8 +269,15 @@ export class sceUtility {
 	}
 
 	@nativeFunction(0xC629AF26, 150)
-    @U32 sceUtilityLoadAvModule(@I32 id: number) {
-		return 0;
+	@U32 sceUtilityLoadAvModule(@U32 id: number, @THREAD thread: Thread) {
+		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
+		return this.finishModuleChange(thread, 25000, this.loadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
+	}
+
+	@nativeFunction(0xF7D8D092, 150)
+	@U32 sceUtilityUnloadAvModule(@U32 id: number, @THREAD thread: Thread) {
+		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
+		return this.finishModuleChange(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
 	}
 }
 
@@ -348,12 +384,15 @@ enum PspModule {
 	PSP_MODULE_NET_PARSEHTTP = 0x0104,
 	PSP_MODULE_NET_HTTP = 0x0105,
 	PSP_MODULE_NET_SSL = 0x0106,
+	PSP_MODULE_NET_0107 = 0x0107,
+	PSP_MODULE_NET_HTTPSTORAGE = 0x0108,
 
 	// USB Modules
 	PSP_MODULE_USB_PSPCM = 0x0200,
 	PSP_MODULE_USB_MIC = 0x0201,
 	PSP_MODULE_USB_CAM = 0x0202,
 	PSP_MODULE_USB_GPS = 0x0203,
+	PSP_MODULE_USB_02FF = 0x02ff,
 
 	// Audio/video Modules
 	PSP_MODULE_AV_AVCODEC = 0x0300,
@@ -364,17 +403,34 @@ enum PspModule {
 	PSP_MODULE_AV_VAUDIO = 0x0305,
 	PSP_MODULE_AV_AAC = 0x0306,
 	PSP_MODULE_AV_G729 = 0x0307,
+	PSP_MODULE_AV_MP4 = 0x0308,
+	PSP_MODULE_AV_03FE = 0x03fe,
+	PSP_MODULE_AV_MECORE = 0x03ff,
 
 	// NP
 	PSP_MODULE_NP_COMMON = 0x0400,
 	PSP_MODULE_NP_SERVICE = 0x0401,
 	PSP_MODULE_NP_MATCHING2 = 0x0402,
+	PSP_MODULE_NP_0403 = 0x0403,
 
 	PSP_MODULE_NP_DRM = 0x0500,
 
 	// IrDA
 	PSP_MODULE_IRDA = 0x0600,
+	PSP_MODULE_0601 = 0x0601,
 }
+
+const moduleDependencies: Partial<Record<PspModule, PspModule[]>> = {
+	[PspModule.PSP_MODULE_NET_HTTP]: [PspModule.PSP_MODULE_NET_INET, PspModule.PSP_MODULE_NET_PARSEURI, PspModule.PSP_MODULE_NET_PARSEHTTP],
+	[PspModule.PSP_MODULE_NET_SSL]: [PspModule.PSP_MODULE_NET_INET],
+	[PspModule.PSP_MODULE_NET_HTTPSTORAGE]: [
+		PspModule.PSP_MODULE_NET_COMMON, PspModule.PSP_MODULE_NET_INET, PspModule.PSP_MODULE_NET_PARSEURI,
+		PspModule.PSP_MODULE_NET_PARSEHTTP, PspModule.PSP_MODULE_NET_HTTP,
+	],
+	[PspModule.PSP_MODULE_AV_ATRAC3PLUS]: [PspModule.PSP_MODULE_AV_AVCODEC],
+	[PspModule.PSP_MODULE_AV_MPEGBASE]: [PspModule.PSP_MODULE_AV_AVCODEC],
+	[PspModule.PSP_MODULE_AV_MP4]: [PspModule.PSP_MODULE_AV_AVCODEC],
+};
 
 enum PspUtilityMsgDialogMode {
 	PSP_UTILITY_MSGDIALOG_MODE_ERROR = 0, // Error message
