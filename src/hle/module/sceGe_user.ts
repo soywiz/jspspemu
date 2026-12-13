@@ -40,13 +40,23 @@ export class sceGe_user {
 	}
 
 	@nativeFunction(0xAB49E76A, 150)
-    @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream) {
+    @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream | null) {
 		return this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr);
     }
 
 	@nativeFunction(0x5FB86AB0, 150)
 	@I32 sceGeListDeQueue(@I32 id: number) {
 		return this.context.gpu.dequeueList(id);
+	}
+
+	@nativeFunction(0x438A385A, 150)
+	@I32 sceGeSaveContext(@PTR context: Stream | null) {
+		return this.context.gpu.saveContext(context);
+	}
+
+	@nativeFunction(0x0BF608FB, 150)
+	@I32 sceGeRestoreContext(@PTR context: Stream | null) {
+		return this.context.gpu.restoreContext(context);
 	}
 
 	@nativeFunction(0xDC93CFEF, 150)

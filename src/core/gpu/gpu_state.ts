@@ -2,6 +2,7 @@
 
 import {ArrayBufferUtils} from "../../global/utils";
 import {BitUtils, MathFloat, MathUtils} from "../../global/math";
+import {Stream} from "../../global/stream";
 import {GpuOpCodes} from "./gpu_opcodes";
 import {Memory} from "../memory";
 import {PixelConverter, PixelFormat, PixelFormatUtils} from "../pixelformat";
@@ -745,12 +746,69 @@ export class OffsetState {
 	get y() { return param4(this.data[Op.OFFSETY], 0); }
 }
 
+// GE contexts contain a command list followed by the matrix contents and cursors.
+const contextCommandRanges = [
+	[0x00, 0x02], [0x10, 0x10], [0x12, 0x28], [0x2C, 0x33], [0x36, 0x38],
+	[0x42, 0x4D], [0x50, 0x51], [0x53, 0x58], [0x5B, 0xB5], [0xB8, 0xC3],
+	[0xC5, 0xD0], [0xD2, 0xE9], [0xEB, 0xEC], [0xEE, 0xEE], [0xF0, 0xF6], [0xF8, 0xF9],
+];
+
+const contextMatrices = [
+	{offset: Op.MAT_BONES, count: 8 * 12, cursor: Op.BONEMATRIXNUMBER, value: Op.BONEMATRIXDATA, mask: 0x7F},
+	{offset: Op.MAT_WORLD, count: 12, cursor: Op.WORLDMATRIXNUMBER, value: Op.WORLDMATRIXDATA, mask: 0xF},
+	{offset: Op.MAT_VIEW, count: 12, cursor: Op.VIEWMATRIXNUMBER, value: Op.VIEWMATRIXDATA, mask: 0xF},
+	{offset: Op.MAT_PROJ, count: 16, cursor: Op.PROJMATRIXNUMBER, value: Op.PROJMATRIXDATA, mask: 0xF},
+	{offset: Op.MAT_TEXTURE, count: 12, cursor: Op.TGENMATRIXNUMBER, value: Op.TGENMATRIXDATA, mask: 0xF},
+];
+
 export class GpuState {
+	static readonly contextSize = 512 * 4;
 	data = new Uint32Array(512);
 	dataf = new Float32Array(this.data.buffer);
 	copyFrom(that:GpuState) { return this.writeData(that.data); }
 	writeData(data:Uint32Array) { this.data.set(data); return this; }
 	readData():Uint32Array { return ArrayBufferUtils.cloneUint32Array(this.data); }
+
+	saveContext(destination: Stream) {
+		const context = destination.slice();
+		context.position = 5 * 4;
+		context.writeUInt32(this.getAddressRelativeToBaseOffset(this.vertex.address));
+		context.writeUInt32(this.getAddressRelativeToBaseOffset(this.indexAddress));
+		context.writeUInt32(this.baseOffset);
+		context.position = 17 * 4;
+		for (const [first, last] of contextCommandRanges) {
+			for (let command = first; command <= last; command++) {
+				context.writeUInt32((command << 24) | param24(this.data[command]));
+			}
+		}
+		for (const matrix of contextMatrices) {
+			context.writeUInt32(matrix.cursor << 24);
+			for (let index = 0; index < matrix.count; index++) {
+				context.writeUInt32((matrix.value << 24) | (this.data[matrix.offset + index] >>> 8));
+			}
+		}
+		for (const matrix of contextMatrices) {
+			context.writeUInt32((matrix.cursor << 24) | (this.data[matrix.cursor] & matrix.mask));
+		}
+		context.writeUInt32(Op.END << 24);
+	}
+
+	restoreContext(source: Stream) {
+		const context = source.slice();
+		context.position = 17 * 4;
+		for (const [first, last] of contextCommandRanges) {
+			for (let command = first; command <= last; command++) {
+				this.data[command] = param24(context.readUInt32());
+			}
+		}
+		for (const matrix of contextMatrices) {
+			context.position += 4;
+			for (let index = 0; index < matrix.count; index++) {
+				this.data[matrix.offset + index] = context.readUInt32() << 8;
+			}
+		}
+		for (const matrix of contextMatrices) this.data[matrix.cursor] = context.readUInt32() & matrix.mask;
+	}
 	
 	frameBuffer = new GpuFrameBufferState(this.data);
 	vertex = new VertexState(this.data);

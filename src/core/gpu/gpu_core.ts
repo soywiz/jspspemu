@@ -56,11 +56,10 @@ class PspGpuList {
     current4: number = 0
     stall4: number = 0
 	callbackId: number = 0
-	// @ts-ignore
-    argsPtr: Stream;
+    private context: Stream | null = null;
+    private contextSaved = false;
     completed: boolean = false;
     started = false;
-    private generation = 0;
 	status = DisplayListStatus.Paused;
     // @ts-ignore
 	private promise: PromiseFast<any>;
@@ -74,6 +73,8 @@ class PspGpuList {
     }
 
     complete() {
+        if (this.context && this.contextSaved) this.state.restoreContext(this.context);
+        this.context = null;
         this.completed = true;
         this.status = DisplayListStatus.Completed;
 		this.runner.deallocate(this);
@@ -382,7 +383,11 @@ class PspGpuList {
 		*/
 	}
 
-	private runUntilStall() {
+	runUntilStall() {
+		if (this.context && !this.contextSaved) {
+			this.state.saveContext(this.context);
+			this.contextSaved = true;
+		}
 		if (!this.hasMoreInstructions) {
 			if (this.isStalled && !this.completed) this.status = DisplayListStatus.Stalling;
 			return;
@@ -401,20 +406,15 @@ class PspGpuList {
 		}
     }
 
-    private enqueueRunUntilStall() {
-        const generation = this.generation;
-        Microtask.queue(() => {
-            if (generation === this.generation && !this.completed) this.runUntilStall();
-        });
-    }
-
     updateStall(stall: number) {
         this.stall4 = ((stall >>> 2) & Memory.MASK);
-        this.enqueueRunUntilStall();
+        this.runner.schedule();
     }
 
-	start() {
-		this.generation++;
+	start(context: Stream | null) {
+		this.context = context;
+		this.contextSaved = false;
+		this.callstackIndex = 0;
 		this.started = false;
 		this.status = DisplayListStatus.Queued;
 
@@ -424,7 +424,7 @@ class PspGpuList {
 		});
         this.completed = false;
 
-        this.enqueueRunUntilStall();
+        this.runner.schedule();
     }
 
     waitAsync() {
@@ -436,6 +436,8 @@ class PspGpuListRunner {
     private lists: PspGpuList[] = [];
     private freeLists: PspGpuList[] = [];
 	private runningLists: PspGpuList[] = [];
+	private scheduled = false;
+	private processing = false;
 	readonly state = new GpuState();
 
 	constructor(private memory: Memory, private stats: GpuStats, private gpu: PspGpu, private callbackManager: CpuExecutor) {
@@ -456,6 +458,29 @@ class PspGpuListRunner {
     getById(id: number) {
         return this.lists[id];
     }
+
+	schedule() {
+		if (this.scheduled) return;
+		this.scheduled = true;
+		Microtask.queue(() => {
+			this.scheduled = false;
+			this.runPending();
+		});
+	}
+
+	runPending() {
+		if (this.processing) return;
+		this.processing = true;
+		try {
+			while (this.runningLists.length) {
+				const list = this.runningLists[0];
+				list.runUntilStall();
+				if (!list.completed) break;
+			}
+		} finally {
+			this.processing = false;
+		}
+	}
 
     dequeue(id: number) {
         const list = this.getById(id);
@@ -513,6 +538,22 @@ export class PspGpu implements Component {
 
 	dequeueList(id: number) { return this.listRunner.dequeue(id); }
 
+	saveContext(context: Stream | null) {
+		this.listRunner.runPending();
+		if (this.listRunner.peek() !== DisplayListStatus.Completed) return -1;
+		if (!context || context.available < GpuState.contextSize) return SceKernelErrors.ERROR_INVALID_POINTER;
+		this.state.saveContext(context);
+		return 0;
+	}
+
+	restoreContext(context: Stream | null) {
+		this.listRunner.runPending();
+		if (this.listRunner.peek() !== DisplayListStatus.Completed) return SceKernelErrors.ERROR_BUSY;
+		if (!context || context.available < GpuState.contextSize) return SceKernelErrors.ERROR_INVALID_POINTER;
+		this.state.restoreContext(context);
+		return 0;
+	}
+
 	register() {
         this.vblankSubscription = this.display.vblank.add(() => {
             if (this.freezing.value) this.clearBatches();
@@ -527,13 +568,14 @@ export class PspGpu implements Component {
 		this.onDrawBatches.clear();
     }
 
-	listEnqueue(start: number, stall: number, callbackId: number, argsPtr: Stream) {
+	listEnqueue(start: number, stall: number, callbackId: number, argsPtr: Stream | null) {
+        const contextAddress = argsPtr && argsPtr.available >= 8 ? argsPtr.sliceFrom(4).readUInt32() : 0;
+        const context = this.memory.getPointerStream(contextAddress);
         const list = this.listRunner.allocate();
         list.current4 = ((start >>> 2) & Memory.MASK);
         list.stall4 = ((stall >>> 2) & Memory.MASK);
 		list.callbackId = callbackId;
-		list.argsPtr = argsPtr;
-        list.start();
+        list.start(context && context.available >= GpuState.contextSize ? context : null);
         return list.id;
     }
 
@@ -541,6 +583,8 @@ export class PspGpu implements Component {
         //console.log('listSync');
 		//overlay.update();
         const list = this.listRunner.getById(displayListId);
+        if (!list) return SceKernelErrors.ERROR_INVALID_ID;
+        if (syncType === SyncType.Peek) this.listRunner.runPending();
         return syncType === SyncType.Peek ? list.status : list.waitAsync();
 		//return 0;
     }
@@ -620,7 +664,10 @@ export class PspGpu implements Component {
 	}
 
 	drawSync(syncType: SyncType): any {
-		if (syncType === SyncType.Peek) return this.listRunner.peek();
+		if (syncType === SyncType.Peek) {
+			this.listRunner.runPending();
+			return this.listRunner.peek();
+		}
 		return this.listRunner.waitAsync().thenFast(() => {
 			try {
 				if (this.presentBatches()) {
