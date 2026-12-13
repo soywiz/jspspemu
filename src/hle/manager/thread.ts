@@ -28,6 +28,7 @@ import {CpuExecutor} from "../../core/cpu/cpu_executor";
 import {Component} from "../../core/component";
 import {LwMutexManager} from "./lwmutex";
 import {SemaphoreManager} from "./semaphore";
+import {EventFlagManager} from "./eventflag";
 
 const console = logger.named('hle.thread');
 
@@ -226,6 +227,14 @@ export class Thread {
         this.manager.eventOcurred();
     }
 
+    rescheduleAfterWake(result: number | boolean) {
+        if (typeof result === 'number') return result;
+        if (result && this.state.IC && this.manager.dispatchEnabled && !this.state.insideInterrupt) {
+            return PromiseFast.resolve(0);
+        }
+        return 0;
+    }
+
     start() {
 		this.running = true;
 		console.info('starting thread ', this.name);
@@ -256,6 +265,7 @@ export class Thread {
 export class ThreadManager implements Component {
     readonly lwMutexes: LwMutexManager;
     readonly semaphores = new SemaphoreManager();
+    readonly eventFlags = new EventFlagManager();
     threads: DSet<Thread> = new DSet<Thread>();
 	dispatchEnabled = true;
 	enqueued: boolean = false;
@@ -443,6 +453,7 @@ export class ThreadManager implements Component {
 		this.running = false
 		this.lwMutexes.stop();
 		this.semaphores.stop();
+		this.eventFlags.stop();
 		this.callbackManager.onAdded.remove(this.callbackAdded)
 	}
 

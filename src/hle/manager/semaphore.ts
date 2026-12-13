@@ -1,8 +1,9 @@
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz} from "../../global/struct";
-import {AcceptCallbacks, PromiseFast, UidCollection, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, UidCollection} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Thread} from "./thread";
+import {KernelWaitQueue} from "./waitqueue";
 
 const PRIORITY_ORDER = 0x100;
 
@@ -16,87 +17,45 @@ class SemaphoreInfo extends Struct {
     @StructInt32 waitingCount = 0;
 }
 
-interface Waiter {
-    thread: Thread;
-    count: number;
-    finish: (result: number, resume?: boolean) => void;
-}
-
 class Semaphore {
     currentCount: number;
-    readonly waiting: Waiter[] = [];
+    readonly waiters = new KernelWaitQueue<number>(this, 'sceKernelWaitSema');
+    get waitingCount() { return this.waiters.entries.length; }
 
     constructor(readonly name: string, readonly attributes: number,
                 readonly initialCount: number, readonly maximumCount: number) {
         this.currentCount = initialCount;
     }
 
-    cleanupWaiters() {
-        for (const waiter of this.waiting.slice()) {
-            if (waiter.thread.waitingObject !== this) waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
-        }
-    }
-
     acquire(count: number) {
-        if (this.waiting.length || count > this.currentCount) return false;
+        if (this.waitingCount || count > this.currentCount) return false;
         this.currentCount -= count;
         return true;
     }
 
     wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
-        const micros = timeout?.slice().readUInt32();
-        const deadline = micros === undefined ? undefined : performance.now() + micros / 1000;
-        const promise = new PromiseFast<number>(resolve => {
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            const waiter: Waiter = {
-                thread, count,
-                finish: (result, resume = true) => {
-                    const index = this.waiting.indexOf(waiter);
-                    if (index < 0) return;
-                    this.waiting.splice(index, 1);
-                    if (timer !== undefined) clearTimeout(timer);
-                    if (!resume || thread.waitingObject !== this) return;
-                    if (timeout && deadline !== undefined) {
-                        const remaining = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ? 0 :
-                            Math.min(micros!, Math.max(0, Math.ceil((deadline - performance.now()) * 1000)));
-                        timeout.slice().writeUInt32(remaining);
-                    }
-                    resolve(result);
-                },
-            };
-            this.waiting.push(waiter);
-            if (micros !== undefined) {
-                timer = setTimeout(() => {
-                    waiter.finish(Errors.ERROR_KERNEL_WAIT_TIMEOUT);
-                    this.cleanupWaiters();
-                    if (!(this.attributes & PRIORITY_ORDER)) this.wakeAvailable(-Infinity, true);
-                }, micros / 1000);
-            }
+        return this.waiters.wait(thread, count, timeout, callbacks, undefined, () => {
+            this.waiters.cleanup();
+            if (!(this.attributes & PRIORITY_ORDER)) this.wakeAvailable(-Infinity, true);
         });
-        return new WaitingThreadInfo('sceKernelWaitSema', this, promise, callbacks);
     }
 
     wakeAvailable(currentPriority: number, stopAtFirstBlocked = false) {
-        if (this.attributes & PRIORITY_ORDER) this.waiting.sort((a, b) => a.thread.priority - b.thread.priority);
+        const waiting = this.waiters.entries.slice();
+        if (this.attributes & PRIORITY_ORDER) waiting.sort((a, b) => a.thread.priority - b.thread.priority);
         let preempt = false;
-        for (const waiter of this.waiting.slice()) {
-            if (waiter.count > this.currentCount) {
+        for (const waiter of waiting) {
+            if (waiter.value > this.currentCount) {
                 if (stopAtFirstBlocked) break;
                 continue;
             }
-            this.currentCount -= waiter.count;
+            this.currentCount -= waiter.value;
             waiter.finish(0);
             if (waiter.thread.priority < currentPriority) preempt = true;
         }
         return preempt;
     }
 
-    finishWaiters(result: number, currentPriority: number, resume = true) {
-        this.cleanupWaiters();
-        const preempt = this.waiting.some(waiter => waiter.thread.priority < currentPriority);
-        for (const waiter of this.waiting.slice()) waiter.finish(result, resume);
-        return preempt;
-    }
 }
 
 export class SemaphoreManager {
@@ -112,17 +71,17 @@ export class SemaphoreManager {
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
         this.semaphores.remove(id);
-        return semaphore.finishWaiters(Errors.ERROR_KERNEL_WAIT_DELETE, currentPriority);
+        return semaphore.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, currentPriority);
     }
 
     cancel(id: number, count: number, numWaiting: Stream | null, currentPriority: number) {
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
         if (count > semaphore.maximumCount) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
-        semaphore.cleanupWaiters();
-        if (numWaiting && numWaiting !== Stream.INVALID) numWaiting.writeInt32(semaphore.waiting.length);
+        semaphore.waiters.cleanup();
+        if (numWaiting && numWaiting !== Stream.INVALID) numWaiting.writeInt32(semaphore.waitingCount);
         semaphore.currentCount = count < 0 ? semaphore.initialCount : count;
-        return semaphore.finishWaiters(Errors.ERROR_KERNEL_WAIT_CANCELLED, currentPriority);
+        return semaphore.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_CANCELLED, currentPriority);
     }
 
     wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
@@ -131,7 +90,7 @@ export class SemaphoreManager {
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
         if (count > semaphore.maximumCount) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-        semaphore.cleanupWaiters();
+        semaphore.waiters.cleanup();
         if (semaphore.acquire(count)) return 0;
         return semaphore.wait(thread, count, timeout, callbacks);
     }
@@ -140,15 +99,15 @@ export class SemaphoreManager {
         if (count <= 0) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
-        semaphore.cleanupWaiters();
+        semaphore.waiters.cleanup();
         return semaphore.acquire(count) ? 0 : Errors.ERROR_KERNEL_SEMA_ZERO;
     }
 
     signal(id: number, count: number, currentPriority: number) {
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
-        semaphore.cleanupWaiters();
-        if (semaphore.currentCount + count - semaphore.waiting.length > semaphore.maximumCount) {
+        semaphore.waiters.cleanup();
+        if (semaphore.currentCount + count - semaphore.waitingCount > semaphore.maximumCount) {
             return Errors.ERROR_KERNEL_SEMA_OVERFLOW;
         }
         semaphore.currentCount = (semaphore.currentCount + count) | 0;
@@ -160,7 +119,7 @@ export class SemaphoreManager {
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
         if (!output || output.length < SemaphoreInfo.struct.length) return -1;
         if (output.slice().readUInt32() === 0) return 0;
-        semaphore.cleanupWaiters();
+        semaphore.waiters.cleanup();
         const info = new SemaphoreInfo();
         info.size = SemaphoreInfo.struct.length;
         info.name = semaphore.name;
@@ -168,12 +127,12 @@ export class SemaphoreManager {
         info.initialCount = semaphore.initialCount;
         info.currentCount = semaphore.currentCount;
         info.maximumCount = semaphore.maximumCount;
-        info.waitingCount = semaphore.waiting.length;
+        info.waitingCount = semaphore.waitingCount;
         SemaphoreInfo.struct.write(output, info);
         return 0;
     }
 
     stop() {
-        for (const semaphore of this.semaphores.list()) semaphore.finishWaiters(Errors.ERROR_KERNEL_WAIT_DELETE, -Infinity, false);
+        for (const semaphore of this.semaphores.list()) semaphore.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, -Infinity, false);
     }
 }

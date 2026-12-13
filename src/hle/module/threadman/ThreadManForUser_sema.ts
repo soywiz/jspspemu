@@ -1,4 +1,4 @@
-import {AcceptCallbacks, PromiseFast} from "../../../global/utils";
+import {AcceptCallbacks} from "../../../global/utils";
 import {Stream} from "../../../global/stream";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
@@ -10,14 +10,6 @@ export class ThreadManForUser {
 
     private get semaphores() { return this.context.threadManager.semaphores; }
 
-    private reschedule(result: boolean | number, thread: Thread) {
-        if (typeof result === 'number') return result;
-        if (result && this.context.interruptManager.enabled && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
-            return PromiseFast.resolve(0);
-        }
-        return 0;
-    }
-
     @nativeFunction(0xD6DA4BA1, 150)
     @I32 sceKernelCreateSema(@STRING name: string | null, @U32 attributes: number, @I32 initial: number, @I32 maximum: number) {
         return this.semaphores.create(name, attributes, initial, maximum);
@@ -25,12 +17,12 @@ export class ThreadManForUser {
 
     @nativeFunction(0x28B6489C, 150)
     @I32 sceKernelDeleteSema(@THREAD thread: Thread, @I32 id: number) {
-        return this.reschedule(this.semaphores.delete(id, thread.priority), thread);
+        return thread.rescheduleAfterWake(this.semaphores.delete(id, thread.priority));
     }
 
     @nativeFunction(0x8FFDF9A2, 150)
     @I32 sceKernelCancelSema(@THREAD thread: Thread, @I32 id: number, @I32 count: number, @PTR numWaiting: Stream | null) {
-        return this.reschedule(this.semaphores.cancel(id, count, numWaiting, thread.priority), thread);
+        return thread.rescheduleAfterWake(this.semaphores.cancel(id, count, numWaiting, thread.priority));
     }
 
     private wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
@@ -58,7 +50,7 @@ export class ThreadManForUser {
 
     @nativeFunction(0x3F53E640, 150)
     @I32 sceKernelSignalSema(@THREAD thread: Thread, @I32 id: number, @I32 count: number) {
-        return this.reschedule(this.semaphores.signal(id, count, thread.priority), thread);
+        return thread.rescheduleAfterWake(this.semaphores.signal(id, count, thread.priority));
     }
 
     @nativeFunction(0x58B1F937, 150)
