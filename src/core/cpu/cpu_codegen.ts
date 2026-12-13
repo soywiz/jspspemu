@@ -944,11 +944,11 @@ export class InstructionAst {
 	bgtzl(i: Instruction) { return this.bgtz(i); }
 	bgezl(i: Instruction) { return this.bgez(i); }
 
-	bltzal(i: Instruction) { return stms([assignGpr(31, u_imm32(i.PC + 8)), this.bltz(i)]); }
-	bltzall(i: Instruction) { return stms([assignGpr(31, u_imm32(i.PC + 8)), this.bltzl(i)]); }
+	bltzal(i: Instruction) { return stms([this.bltz(i), assignGpr(31, u_imm32(i.PC + 8))]); }
+	bltzall(i: Instruction) { return stms([this.bltzl(i), assignGpr(31, u_imm32(i.PC + 8))]); }
 
-	bgezal(i: Instruction) { return stms([assignGpr(31, u_imm32(i.PC + 8)), this.bgez(i)]); }
-	bgezall(i: Instruction) { return stms([assignGpr(31, u_imm32(i.PC + 8)), this.bgezl(i)]); }
+	bgezal(i: Instruction) { return stms([this.bgez(i), assignGpr(31, u_imm32(i.PC + 8))]); }
+	bgezall(i: Instruction) { return stms([this.bgezl(i), assignGpr(31, u_imm32(i.PC + 8))]); }
 
 	bc1t(i: Instruction) { return this._branch(i, fcr31_cc()); }
 	bc1f(i: Instruction) { return this._branch(i, unop("!", fcr31_cc())); }

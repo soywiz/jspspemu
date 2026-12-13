@@ -1379,10 +1379,10 @@ export class CpuState extends Instruction {
     int_bgtzl() { this.int__branchN_likely(this.RS > 0) }
     int_bgezl() { this.int__branchN_likely(this.RS >= 0) }
 
-    int_bltzal()  { this.int__link(); this.int__branchN(this.RS < 0) }
-    int_bgezal()  { this.int__link(); this.int__branchN(this.RS >= 0) }
-    int_bltzall() { this.int__link(); this.int__branchN_likely(this.RS < 0) }
-    int_bgezall() { this.int__link(); this.int__branchN_likely(this.RS >= 0) }
+    int_bltzal()  { const taken = this.RS < 0; this.int__link(); this.int__branchN(taken) }
+    int_bgezal()  { const taken = this.RS >= 0; this.int__link(); this.int__branchN(taken) }
+    int_bltzall() { const taken = this.RS < 0; this.int__link(); this.int__branchN_likely(taken) }
+    int_bgezall() { const taken = this.RS >= 0; this.int__link(); this.int__branchN_likely(taken) }
 
     int_bc1t() { this.int__branchN(this.fcr31_cc) }
     int_bc1f() { this.int__branchN(!this.fcr31_cc) }
@@ -1860,8 +1860,8 @@ export class FunctionGenerator {
 					func.add(ins);
 					func.add(delayedCode);
 					func.add(ast.raw('if (BRANCHFLAG) {'));
-					func.add(ast.raw(`${state_PC} = BRANCHPC & ${Memory.MASK};`));
-					func.add(ast.raw(`expectedRA = ${state_RA};`));
+					func.add(ast.raw(`${state_PC} = ${type.isRegister ? `BRANCHPC & ${Memory.MASK}` : targetAddressHex};`));
+					func.add(ast.raw(`expectedRA = ${nextAddressHex};`));
 					func.add(ast.raw(`if (args.${cacheaddrName} != ${state_PC}) args.${cachefuncName} = state.${CpuStateFields.getFunction}(args.${cacheaddrName} = ${state_PC});`));
 					func.add(ast.raw(`args.${cachefuncName}.execute(state);`));
 					func.add(ast.raw(`while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.execute(state);`));

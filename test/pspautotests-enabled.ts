@@ -1,4 +1,7 @@
 export const enabledPspAutotests: readonly string[] = [
+    'cpu/cpu_alu/branch_link_ra',
+    'cpu/cpu_alu/cpu_branch',
+    'cpu/cpu_alu/cpu_branch2',
     'cpu/cpu_alu/cpu_div',
     'cpu/vfpu/vregs',
     'misc/testgp',
