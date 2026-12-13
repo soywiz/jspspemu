@@ -87,6 +87,7 @@ interface InetSocket {
     listener?: {capacity: number; pending: InetSocket[]};
     connectFailed: boolean;
     connectPending: boolean;
+    shutdownDirections: number;
     sendBuffer: number;
     receiveBuffer: number;
     sendLowWater: number;
@@ -170,7 +171,7 @@ export class sceNetInet {
     private createSocket(type: number): InetSocket {
         return {
             type, datagrams: [], queuedBytes: 0, pendingError: 0, flags: 0, nonblocking: 0,
-            connectFailed: false, connectPending: false, sendTimeout: 0, receiveTimeout: 0, lingerSeconds: 0,
+            connectFailed: false, connectPending: false, shutdownDirections: 0, sendTimeout: 0, receiveTimeout: 0, lingerSeconds: 0,
             sendLowWater: 2048, receiveLowWater: 1, ipTtl: 64, tcpNoDelay: 0,
             sendBuffer: type === SOCK_DGRAM ? UDP_SEND_BUFFER : TCP_BUFFER,
             receiveBuffer: type === SOCK_DGRAM ? UDP_RECEIVE_BUFFER : TCP_BUFFER,
@@ -306,9 +307,13 @@ export class sceNetInet {
         const socket = this.sockets.get(id);
         if (!socket) return this.fail(thread, EBADF);
         if (!this.isStream(socket)) return this.fail(thread, EOPNOTSUPP);
-        if (socket.listener || socket.endpoint) return this.fail(thread, EINVAL);
-        socket.listener = {capacity: Math.max(1, Math.min(backlog, SOCKET_LIMIT)), pending: []};
-        return socket.bound ? this.succeed(thread) : this.fail(thread, EINVAL);
+        if (socket.shutdownDirections === 3) return this.fail(thread, EINVAL);
+        if (socket.endpoint) return this.succeed(thread);
+        socket.bound ??= {ip: 0, port: this.allocatePort(socket.type, 0)};
+        const capacity = Math.max(1, Math.min(backlog, SOCKET_LIMIT));
+        if (socket.listener) socket.listener.capacity = capacity;
+        else socket.listener = {capacity, pending: []};
+        return this.succeed(thread);
     }
 
     @nativeFunction(0xDB094E1B, 150)
@@ -354,7 +359,8 @@ export class sceNetInet {
     }
 
     private connectStream(id: number, socket: InetSocket, address: InetAddress, thread: Thread) {
-        if (socket.listener || socket.connectFailed) return this.fail(thread, EINVAL);
+        if (socket.shutdownDirections === 3 || socket.connectFailed) return this.fail(thread, EINVAL);
+        if (socket.listener) return this.fail(thread, EOPNOTSUPP);
         if (socket.connectPending) return this.fail(thread, EALREADY);
         if (socket.endpoint) return this.fail(thread, EISCONN);
         const listeners = Array.from(this.sockets.values()).filter(candidate => {
@@ -404,6 +410,8 @@ export class sceNetInet {
         const socket = this.sockets.get(id);
         if (!socket) return this.fail(thread, EBADF);
         if (how < 0 || how > 2) return this.fail(thread, EINVAL);
+        if (!socket.endpoint && how === 2 && socket.shutdownDirections === 3) return this.fail(thread, EINVAL);
+        socket.shutdownDirections |= how + 1;
         socket.endpoint?.shutdown(how !== 1, how !== 0);
         this.wakeWaiters();
         return this.succeed(thread);
