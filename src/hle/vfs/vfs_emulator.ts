@@ -2,6 +2,7 @@
 import {PromiseFast} from "../../global/utils";
 import {Vfs} from "./vfs";
 import {EmulatorContext} from "../../emu/context";
+import {SceKernelErrors} from "../SceKernelErrors";
 
 export class EmulatorVfs extends Vfs {
 	output = '';
@@ -11,13 +12,14 @@ export class EmulatorVfs extends Vfs {
 		super();
 	}
 
-	devctlAsync(command: EmulatorDevclEnum, input: Stream, output: Stream):number | PromiseFast<number> {
+	devctlAsync(command: EmulatorDevclEnum, input: Stream | null, output: Stream | null): number | PromiseFast<number> {
 		switch (command) {
 			case EmulatorDevclEnum.GetHasDisplay:
 				if (output) output.writeInt32(0);
 				//output.writeInt32(1);
 				break;
 			case EmulatorDevclEnum.SendOutput:
+                if (!input) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
                 const str = input.readString(input.length);
 				this.output += str;
 				this.context.onStdout.dispatch(str);
@@ -25,6 +27,7 @@ export class EmulatorVfs extends Vfs {
 			case EmulatorDevclEnum.IsEmulator:
 				return 0; // Running on emulator
 			case EmulatorDevclEnum.EmitScreenshot:
+                if (!input) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
 				this.screenshot = input.toUInt8Array();
 				console.warn('emit screenshot!');
 				return 0;

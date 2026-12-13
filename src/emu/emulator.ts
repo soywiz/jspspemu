@@ -47,7 +47,7 @@ import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
-import {MemoryStickVfs} from "../hle/vfs/vfs_ms";
+import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
 import {MemoryVfs} from "../hle/vfs/vfs_memory";
 import {UriVfs} from "../hle/vfs/vfs_uri";
 import {ZipVfs} from "../hle/vfs/vfs_zip";
@@ -174,10 +174,14 @@ export class Emulator {
         }
 
         const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory)
+        const msstor = new MemoryStickStorageVfs();
         this.fileManager
             .mount('fatms0', msvfs)
             .mount('ms0', msvfs)
             .mount('mscmhc0', msvfs)
+            .mount('msstor', msstor)
+            .mount('msstor0', msstor)
+            .mount('msstor0p1', msstor)
             .mount('host0', new MemoryVfs())
             .mount('flash0', new UriVfs('data/flash0'))
             .mount('emulator', this.emulatorVfs)

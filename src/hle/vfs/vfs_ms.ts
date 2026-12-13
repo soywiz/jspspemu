@@ -5,6 +5,8 @@ import {FileMode, FileOpenFlags, ProxyVfs, Vfs, VfsEntry, VfsStat} from "./vfs";
 import {CallbackManager} from "../manager/callback";
 import {Memory} from "../../core/memory";
 import {PromiseFast} from "../../global/utils";
+import {Uri} from "../manager/file";
+import {FileNotFoundError, VfsError} from "./errors";
 
 export class MemoryStickVfs extends ProxyVfs {
 	constructor(parentVfsList: Vfs[], private callbackManager: CallbackManager, private memory: Memory) {
@@ -58,8 +60,17 @@ export class MemoryStickVfs extends ProxyVfs {
         return this.parentVfsList[0].renameAsync(from, directory + name);
     }
 
-	devctlAsync(command: CommandType, input: Stream, output: Stream): any {
+	devctlAsync(command: CommandType, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
 		switch (command) {
+            case CommandType.Move:
+                if (device !== 'ms0' && device !== 'fatms0') return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
+                return this.moveDevicePaths(input);
+            case CommandType.SetControllerParameters:
+                if (device !== 'mscmhc0') return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
+                if (!input || input.length < 20) return SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
+                return 0;
+            case CommandType.InvalidateFatCache:
+                return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION;
 			case CommandType.CheckInserted:
 				if (output == null || output.length < 4) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
 				// 0 - Device is not assigned (callback not registered).
@@ -97,9 +108,11 @@ export class MemoryStickVfs extends ProxyVfs {
 
 				return 0;
 			case CommandType.CheckMemoryStickIsInserted:
+                if (!output || output.length < 4) return SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
 				output.writeInt32(1);
 				return 0;
 			case CommandType.CheckMemoryStickStatus:
+                if (!output || output.length < 4) return SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
 				// 0 <- Busy
 				// 1 <- Ready
 				output.writeInt32(4);
@@ -108,12 +121,59 @@ export class MemoryStickVfs extends ProxyVfs {
 				throw new Error(`Invalid MemoryStick command '${command}'`);
 		}
 	}
+
+    private moveDevicePaths(input: Stream | null): number | PromiseFast<number> {
+        if (!input || input.length < 8) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        const from = this.readDevicePath(input.readUInt32());
+        const to = this.readDevicePath(input.readUInt32());
+        if (!from || !to) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        return this.parentVfsList[0].renameAsync(from, to).thenFast(() => 0).catch(error =>
+            error instanceof VfsError ? error.code : SceKernelErrors.ERROR_ERRNO_IO_ERROR);
+    }
+
+    private readDevicePath(address: number) {
+        if (!address || !this.memory.isValidAddress(address)) return;
+        const stream = this.memory.getPointerStream(address)!;
+        const path = stream.readStringz();
+        if (stream.position === path.length || !path || path.includes(':')) return;
+        return new Uri('ms0:/').append(new Uri(path)).pathWithoutDevice;
+    }
 }
 
 class MemoryStickDirectory extends VfsEntry {
     constructor(private info: VfsStat, private children: VfsStat[]) { super(); }
     stat() { return this.info; }
     enumerateAsync() { return PromiseFast.resolve(this.children); }
+}
+
+export class MemoryStickStorageVfs extends Vfs {
+    openImmediate(path: string) {
+        if (path && path !== '/') throw new FileNotFoundError(path);
+        return new MemoryStickStorageEntry();
+    }
+
+    async openPromiseAsync(path: string) { return this.openImmediate(path); }
+
+    devctlAsync(command: number, input: Stream | null, output: Stream | null) {
+        if (command === 0x02125801 && (!output || output.length < 5)) return SceKernelErrors.ERROR_MSSTOR_BAD_PARAMS;
+        if (command !== 0x02125802) return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
+        if (!output || output.length < 4) return SceKernelErrors.ERROR_MSSTOR_BAD_PARAMS;
+        output.writeUInt32(0x40); // Memory Stick PRO
+        return 0;
+    }
+}
+
+class MemoryStickStorageEntry extends VfsEntry {
+    get isDirectory() { return false; }
+    get size() { return 0; }
+    readChunkAsync() { return PromiseFast.resolve(new ArrayBuffer(0)); }
+
+    ioctl(command: number, input: Stream | null, output: Stream | null) {
+        if (command !== 0x02125008 && command !== 0x02125009) return super.ioctl(command, input, output);
+        if (!output || output.length < 4) return SceKernelErrors.ERROR_MSSTOR_BAD_PARAMS;
+        output.writeUInt32(command === 0x02125008 ? 1 : 0); // Inserted, writable media
+        return 0;
+    }
 }
 
 export const enum CommandType {
@@ -123,6 +183,9 @@ export const enum CommandType {
 	GetMemoryStickCapacity = 0x02425818,
 	CheckMemoryStickIsInserted = 0x02025806,
 	CheckMemoryStickStatus = 0x02025801,
+    Move = 0x02415830,
+    SetControllerParameters = 0x0201580B,
+    InvalidateFatCache = 0x0240D81E,
 }
 
 class SizeInfoStruct extends Struct {

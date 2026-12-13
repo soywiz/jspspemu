@@ -18,12 +18,29 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0x54F5FB11, 150)
 	@U32 sceIoDevctl(@STRING deviceName: string, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number, @U32 outputPointer: number, @I32 outputLength: number) {
-        const input = this.context.memory.getPointerStream(inputPointer, inputLength)!
-		const output = this.context.memory.getPointerStream(outputPointer, outputLength)!
+        const input = this.deviceBuffer(inputPointer, inputLength);
+		const output = this.deviceBuffer(outputPointer, outputLength);
 
-		return this.context.fileManager.devctlAsync(deviceName, command, input, output);
+        if (!deviceName) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        try {
+            return this.context.fileManager.devctlAsync(deviceName, command, input, output);
+        } catch (error) {
+            return this.pathError(error);
+        }
 	}
 
+    @nativeFunction(0x63632449, 150)
+    @I32 sceIoIoctl(@I32 fd: number, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number,
+        @U32 outputPointer: number, @I32 outputLength: number) {
+        if (!this.hasFileById(fd)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        const input = this.deviceBuffer(inputPointer, inputLength);
+        const output = this.deviceBuffer(outputPointer, outputLength);
+        return this.getFileById(fd).entry.ioctl(command, input, output);
+    }
+
+    private deviceBuffer(pointer: number, length: number) {
+        return this.bufferError(pointer, length) ? null : this.context.memory.getPointerStream(pointer, length);
+    }
 
     static STDIN_ID = 0
     static STDOUT_ID = 1
@@ -37,6 +54,13 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0x109F50BC, 150)
 	@I32 sceIoOpen(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode) {
+        if (!filename) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+        try {
+            const file = this.context.fileManager.openImmediate(filename, flags, mode);
+            if (file) return this.fileUids.allocate(file);
+        } catch (error) {
+            return this.pathError(error);
+        }
 		return this._sceIoOpenAsync(filename, flags, mode).thenFast(result => {
             const str = sprintf('IoFileMgrForUser.sceIoOpen("%s", %d(%s), 0%o)', filename, flags, setToString(FileOpenFlags, flags), mode);
             if (result == SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) {

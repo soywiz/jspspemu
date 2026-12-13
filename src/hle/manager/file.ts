@@ -12,8 +12,8 @@ export class Device {
 	constructor(public name: string, public vfs: Vfs) {
 	}
 
-	devctlAsync(command: number, input: Stream, output: Stream) {
-		return this.vfs.devctlAsync(command, input, output);
+	devctlAsync(command: number, input: Stream | null, output: Stream | null) {
+		return this.vfs.devctlAsync(command, input, output, this.name);
 	}
 
 	openAsync(uri: Uri, flags: FileOpenFlags, mode: FileMode) {
@@ -129,11 +129,17 @@ export class FileManager {
 	}
 
 	getDevice(name: string) {
-		name = name.replace(/:$/, '');
+		name = name.replace(/:\/*$/, '').toLowerCase();
         const device = this.devices[name];
         if (!device) throw new VfsError(SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE, sprintf("Can't find device '%s'", name));
 		return device;
 	}
+
+    openImmediate(name: string, flags: FileOpenFlags, mode: FileMode): HleFile | undefined {
+        const uri = this.cwd.append(new Uri(name));
+        const entry = this.getDevice(uri.device).vfs.openImmediate(uri.pathWithoutDevice, flags, mode);
+        if (entry) return new HleFile(entry, flags);
+    }
 
 	openAsync(name: string, flags: FileOpenFlags, mode: FileMode) {
         const uri = this.cwd.append(new Uri(name));
@@ -146,7 +152,7 @@ export class FileManager {
         });
 	}
 
-	devctlAsync(deviceName: string, command: number, input: Stream, output: Stream) {
+	devctlAsync(deviceName: string, command: number, input: Stream | null, output: Stream | null) {
 		return this.getDevice(deviceName).devctlAsync(command, input, output);
 	}
 

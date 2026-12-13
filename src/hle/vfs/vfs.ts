@@ -4,7 +4,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
 
 export class Vfs {
-	devctlAsync(command: number, input: Stream, output: Stream): any {
+	devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
 		console.error('VfsMustOverride devctlAsync', this);
 		throw new Error("Must override devctlAsync : " + this);
 	}
@@ -12,6 +12,8 @@ export class Vfs {
 	openAsync(path: string, flags: FileOpenFlags, mode: FileMode): PromiseFast<VfsEntry> {
 	    return PromiseFast.ensure(this.openPromiseAsync(path, flags, mode))
 	}
+
+    openImmediate(path: string, flags: FileOpenFlags, mode: FileMode): VfsEntry | undefined { return undefined; }
 
     openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode): Promise<VfsEntry> {
         console.error('VfsMustOverride openAsync', this);
@@ -101,9 +103,9 @@ export class ProxyVfs extends Vfs {
         return promise;
     }
 
-    devctlAsync(command: number, input: Stream, output: Stream) {
+    devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
 		return this._callChainWhenError<number>((vfs, e) => {
-			return vfs.devctlAsync(command, input, output);
+			return vfs.devctlAsync(command, input, output, device);
 		});
 	}
 	async openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode): Promise<VfsEntry> {
@@ -152,6 +154,9 @@ export class VfsEntry {
     }
 	stat(): VfsStat { throw (new Error("Must override stat")); }
 	close() { }
+    ioctl(command: number, input: Stream | null, output: Stream | null): number {
+        return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
+    }
 }
 
 export class VfsEntryStream extends VfsEntry {
