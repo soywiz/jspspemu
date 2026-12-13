@@ -7,9 +7,18 @@ import {Atrac3PlusUtil, AtracFileInfo} from "../../me/atrac3plus/Atrac3PlusUtil"
 import {Atrac3plusDecoder} from "../../me/atrac3plus/Atrac3plusDecoder";
 import {Atrac3plusConstants, CodecType} from "../../me/atrac3plus/Atrac3plusConstants";
 import {IMemory} from "../../me/MeUtils";
+import {MemoryPartition} from "../manager/memory";
 import {Thread} from "../manager/thread";
 
 type Int = number
+
+const atracContextSize = 256;
+const atracContextInfoOffset = 128;
+const atracContextStateOffset = atracContextInfoOffset + 21;
+
+const enum AtracBufferState {
+    NoData = 1, Loaded = 2, Halfway = 3, Streaming = 4, StreamingLoop = 5, StreamingLoopWithTrailer = 6, LowLevel = 8, Sas = 16,
+}
 
 export class sceAtrac3plus {
 	constructor(private context: EmulatorContext) { }
@@ -151,9 +160,64 @@ export class sceAtrac3plus {
                 id.moveNext();
             }
         }
+        if (id.context) this.writeAtracContext(this.atracIDs.indexOf(id), id, true);
     }
 
     getAtrac(id: Int) { return this.atracIDs[id]!; }
+
+    @nativeFunction(0x231FC6B7, 600)
+    @U32 _sceAtracGetContextAddress(@I32 atID: number) {
+        if (!this.hasById(atID)) return 0;
+        const id = this.getAtrac(atID);
+        const create = id.context === undefined;
+        if (create) {
+            try {
+                id.context = this.context.memoryManager.userPartition.allocateHigh(atracContextSize, 'Atrac context', 64);
+            } catch {
+                return 0;
+            }
+            this.context.memory.memset(id.context.low, 0, atracContextSize);
+        }
+        this.writeAtracContext(atID, id, create);
+        return id.context!.low;
+    }
+
+    private writeAtracContext(atID: number, id: AtracID, initializeState: boolean) {
+        const memory = this.context.memory;
+        const base = id.context!.low;
+        const info = id.info;
+        const output = memory.getPointerStream(base + atracContextInfoOffset, atracContextSize - atracContextInfoOffset)!;
+        output.position = 26;
+        output.writeInt16(id.codec);
+        output.position = 124;
+        output.writeInt32(atID);
+        if (!id.dataMem) {
+            if (initializeState) memory.writeInt8(base + atracContextStateOffset, AtracBufferState.NoData);
+            return;
+        }
+        const delay = id.codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69;
+        const firstValidSample = Math.max(0, info.atracSampleOffset + delay);
+        const loop = info.loops[0];
+        output.position = 0;
+        output.writeInt32(firstValidSample + id.currentFrame).writeInt32(firstValidSample + info.atracEndSample);
+        output.writeInt32(loop ? firstValidSample + loop.startSample : 0).writeInt32(loop ? firstValidSample + loop.endSample : 0);
+        output.writeInt32(firstValidSample).writeUInt8(Math.floor(firstValidSample / this.getMaxSamples(id.codec)));
+        output.skip(1);
+        output.writeUInt8(0).writeUInt8(info.atracChannels).writeInt16(info.atracBytesPerFrame).writeInt16(id.codec);
+        output.writeInt32(info.inputFileDataOffset).writeInt32(info.inputFileDataOffset + id.readAddr);
+        output.writeInt32(info.inputFileDataOffset + info.inputDataSize).writeInt32(info.loopNum);
+        output.writeInt32(id.byteAvailable).writeInt32(id.guestReadOffset);
+        output.skip(4);
+        output.writeInt32(id.guestBuffer).writeInt32(0).writeInt32(id.guestCapacity).writeInt32(0);
+        if (initializeState) {
+            let state = id.endAddr < info.inputDataSize ? AtracBufferState.Halfway : AtracBufferState.Loaded;
+            if (id.streamed) {
+                state = !loop ? AtracBufferState.Streaming : loop.endSample >= info.atracEndSample
+                    ? AtracBufferState.StreamingLoop : AtracBufferState.StreamingLoopWithTrailer;
+            }
+            memory.writeInt8(base + atracContextStateOffset, state);
+        }
+    }
 
     @nativeFunction(0x83E85EA0, 150)
     @U32 sceAtracGetSecondBufferInfo(@I32 atID: number, @PTR puiPosition: Stream, @PTR puiDataByte: Stream) {
@@ -179,14 +243,16 @@ export class sceAtrac3plus {
 
     @nativeFunction(0xA2BBA8BE, 150)
     @U32 sceAtracGetSoundSample(@I32 id: number, @PTR endSamplePtr: Stream, @PTR loopStartSamplePtr: Stream, @PTR loopEndSamplePtr: Stream) {
-        if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
-        const atrac3 = this.getAtrac(id);
-        const hasLoops = (atrac3.info.loops != null) && (atrac3.info.loops.length > 0);
-        if (endSamplePtr) endSamplePtr.writeInt32(atrac3.info.atracEndSample)
-        //if (loopStartSamplePtr) loopStartSamplePtr.writeInt32(hasLoops ? atrac3.LoopInfoList[0].StartSample : -1);
-        if (loopStartSamplePtr) loopStartSamplePtr.writeInt32(-1);
-        //if (loopEndSamplePtr) *LoopEndSamplePointer = hasLoops ? atrac3.LoopInfoList[0].EndSample : -1;
-        if (loopEndSamplePtr) loopEndSamplePtr.writeInt32(-1);
+        if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const atrac = this.getAtrac(id);
+        const state = atrac.context && this.context.memory.readUInt8(atrac.context.low + atracContextStateOffset);
+        if (state === AtracBufferState.LowLevel) return SceKernelErrors.ATRAC_ERROR_IS_LOW_LEVEL;
+        if (state === AtracBufferState.Sas) return SceKernelErrors.ATRAC_ERROR_IS_FOR_SCESAS;
+        if (!atrac.dataMem || state === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        const loop = atrac.info.loops[0];
+        if (endSamplePtr?.available >= 4) endSamplePtr.writeInt32(atrac.info.atracEndSample);
+        if (loopStartSamplePtr?.available >= 4) loopStartSamplePtr.writeInt32(loop?.startSample ?? -1);
+        if (loopEndSamplePtr?.available >= 4) loopEndSamplePtr.writeInt32(loop?.endSample ?? -1);
         return 0;
     }
 
@@ -196,7 +262,7 @@ export class sceAtrac3plus {
         const atrac3 = this.getAtrac(id);
         if (!atrac3.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         if (!atrac3.info.loops.length) return SceKernelErrors.ATRAC_ERROR_UNSET_PARAM;
-        atrac3.info.numLoops = numberOfLoops;
+        atrac3.info.loopNum = numberOfLoops;
         return 0;
     }
     /**
@@ -273,6 +339,7 @@ export class sceAtrac3plus {
 	@nativeFunction(0x61EB33F5, 150)
     @U32 sceAtracReleaseAtracID(@I32 atID: number) {
 		if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        this.getAtrac(atID).context?.deallocate();
         this.atracIDs[atID] = undefined;
 		return 0;
 	}
@@ -410,6 +477,7 @@ class AtracID {
     }
 
     decoder = new Atrac3plusDecoder()
+    context?: MemoryPartition;
     isSecondBufferNeeded = false
     isSecondBufferSet = false
     info = new AtracFileInfo()
