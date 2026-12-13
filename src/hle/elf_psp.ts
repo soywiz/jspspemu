@@ -11,7 +11,7 @@ import {Memory} from "../core/memory";
 import {
     ElfLoader,
     ElfPspModuleNids,
-    ElfProgramHeaderType, ElfReloc, ElfRelocType,
+    ElfProgramHeaderFlags, ElfProgramHeaderType, ElfReloc, ElfRelocType,
     ElfSectionHeader,
     ElfSectionHeaderFlags,
     ElfSectionHeaderType
@@ -145,10 +145,17 @@ export class PspElfLoader implements ISymbolLookup {
 
     get textAddress() {
         const text = this.elfLoader.sectionHeadersByName['.text'];
-        return text ? this.baseAddress + text.address : 0;
+        if (text) return this.baseAddress + text.address;
+        const segment = this.elfLoader.programHeaders.find(segment => segment.type === ElfProgramHeaderType.Load &&
+            (segment.flags & ElfProgramHeaderFlags.Executable));
+        return segment ? this.baseAddress + segment.virtualAddress : 0;
     }
 
     get textSize() {
+        if (!this.elfLoader.sectionHeadersByName['.text']) {
+            return this.elfLoader.programHeaders.reduce((size, segment) => size + (segment.type === ElfProgramHeaderType.Load &&
+                (segment.flags & ElfProgramHeaderFlags.Executable) ? segment.fileSize : 0), 0);
+        }
         return this.allocatedSectionSize(section => section.type !== ElfSectionHeaderType.MipsAbiFlags &&
             !(section.flags & (ElfSectionHeaderFlags.Write | ElfSectionHeaderFlags.Strings)));
     }
@@ -168,12 +175,14 @@ export class PspElfLoader implements ISymbolLookup {
 		return this.elfDwarfLoader.getSymbolAt(address);
 	}
 
-	private getSectionHeaderMemoryStream(sectionHeader: ElfSectionHeader) {
-		return this.memory.getPointerStream(this.baseAddress + sectionHeader.address, sectionHeader.size)!;
-	}
-
 	private readModuleInfo() {
-		this.moduleInfo = ElfPspModuleInfo.struct.read(this.getSectionHeaderMemoryStream(this.elfLoader.sectionHeadersByName['.rodata.sceModuleInfo']));
+		const section = this.elfLoader.sectionHeadersByName['.rodata.sceModuleInfo'];
+		const segment = this.elfLoader.programHeaders.find(segment => segment.type === ElfProgramHeaderType.Load);
+		const offset = section?.address ?? (segment ? segment.virtualAddress + (segment.psysicalAddress & 0x7fffffff) - segment.offset : -1);
+		const address = this.baseAddress + offset;
+		const size = ElfPspModuleInfo.struct.length;
+		if (offset < 0 || !this.containsRange(address, size)) throw new Error('Invalid PSP module info address');
+		this.moduleInfo = ElfPspModuleInfo.struct.read(this.memory.getPointerStream(address, size)!);
 		const entry = this.elfLoader.header.entryPoint;
 		this.moduleInfo.pc = entry === 0xffffffff ? entry : this.baseAddress + entry;
 	}
@@ -347,6 +356,9 @@ export class PspElfLoader implements ISymbolLookup {
 			const memOffset = this.baseAddress + programHeader.virtualAddress
 			const fileSize = programHeader.fileSize
 			const memSize = programHeader.memorySize
+			if (fileOffset + fileSize > this.elfLoader.stream.length || fileSize > memSize) {
+				throw new Error('Invalid PSP load segment');
+			}
 
 			this.elfLoader.stream.sliceWithLength(fileOffset, fileSize).copyTo(this.memory.getPointerStream(memOffset, fileSize)!)
 			this.memory.memset(memOffset + fileSize, 0, memSize - fileSize)
@@ -384,6 +396,10 @@ export class PspElfLoader implements ISymbolLookup {
         const moduleInfo = this.moduleInfo;
         console.log(moduleInfo);
         const importsBytesSize = moduleInfo.importsEnd - moduleInfo.importsStart;
+        if (!importsBytesSize) return;
+        if (importsBytesSize < 0 || !this.containsRange(moduleInfo.importsStart, importsBytesSize)) {
+            throw new Error('Invalid PSP import table');
+        }
         const importsStream = this.memory.sliceWithBounds(moduleInfo.importsStart, moduleInfo.importsEnd);
         const importsCount = importsBytesSize / ElfPspModuleImport.struct.length;
         const imports = StructArray<ElfPspModuleImport>(ElfPspModuleImport.struct, importsCount).read(importsStream);

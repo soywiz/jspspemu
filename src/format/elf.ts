@@ -187,10 +187,6 @@ export class ElfLoader {
 	public sectionHeaders: ElfSectionHeader[] = []
 	// @ts-ignore
     public sectionHeadersByName: StringDictionary<ElfSectionHeader>;
-    // @ts-ignore
-	private sectionHeaderStringTable: ElfSectionHeader;
-    // @ts-ignore
-	private stringTableStream: Stream;
 
 	constructor() {
 	}
@@ -205,17 +201,19 @@ export class ElfLoader {
         this.programHeaders = StructArray<ElfProgramHeader>(ElfProgramHeader.struct, this.header.programHeaderCount).read(programHeadersStream);
 		this.sectionHeaders = StructArray<ElfSectionHeader>(ElfSectionHeader.struct, this.header.sectionHeaderCount).read(sectionHeadersStream);
 
-		this.sectionHeaderStringTable = this.sectionHeaders[this.header.sectionHeaderStringTable];
-		this.stringTableStream = this.getSectionHeaderFileStream(this.sectionHeaderStringTable);
+		const stringTable = this.sectionHeaders[this.header.sectionHeaderStringTable];
+		const names = stringTable && this.getSectionHeaderFileStream(stringTable);
 
-		this.sectionHeadersByName = {};
+		this.sectionHeadersByName = Object.create(null);
 		this.sectionHeaders.forEach((sectionHeader) => {
-            const name = this.getStringFromStringTable(sectionHeader.nameOffset);
-            sectionHeader.name = name;
+			if (names && sectionHeader.nameOffset < names.length) {
+				names.position = sectionHeader.nameOffset;
+				sectionHeader.name = names.readStringz();
+			}
 			if (sectionHeader.type != ElfSectionHeaderType.Null) {
 				sectionHeader.stream = this.getSectionHeaderFileStream(sectionHeader);
 			}
-			this.sectionHeadersByName[name] = sectionHeader;
+			if (sectionHeader.name) this.sectionHeadersByName[sectionHeader.name] = sectionHeader;
 		});
 
 		console.log(this.sectionHeadersByName);
@@ -229,19 +227,12 @@ export class ElfLoader {
 		if (!header.hasValidType) throw new Error(`Not a executable or a Prx but has type ${header.type}`)
 	}
 
-	private getStringFromStringTable(index: number) {
-		this.stringTableStream.position = index;
-		return this.stringTableStream.readStringz();
-	}
-
 	private getSectionHeaderFileStream(sectionHeader: ElfSectionHeader) {
-		//console.log(`::${sectionHeader.type} ; ${sectionHeader.offset} ; ${sectionHeader.size}`);
-		switch (sectionHeader.type) {
-			case ElfSectionHeaderType.NoBits: case ElfSectionHeaderType.Null:
-				return this.stream!.sliceWithLength(0, 0);
-			default:
-				return this.stream!.sliceWithLength(sectionHeader.offset, sectionHeader.size);
+		const {type, offset, size} = sectionHeader;
+		if (type === ElfSectionHeaderType.NoBits || type === ElfSectionHeaderType.Null || offset + size > this.stream.length) {
+			return this.stream.sliceWithLength(0, 0);
 		}
+		return this.stream.sliceWithLength(offset, size);
 	}
 
 	static fromStream(stream: Stream) {
