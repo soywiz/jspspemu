@@ -1,8 +1,9 @@
-﻿import {AcceptCallbacks, PromiseFast} from "../../global/utils";
+﻿import {AcceptCallbacks} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
+import {CpuState} from "../../core/cpu/cpu_core";
 
 export class Kernel_Library {
 	constructor(private context: EmulatorContext) { }
@@ -49,10 +50,11 @@ export class Kernel_Library {
 
 	@nativeFunction(0x5F10D406, 150)
 	@nativeFunction(0x3B84732D, 150)
-	@U32 sceKernelCpuResumeIntr(@U32 flags: number) {
+	@U32 sceKernelCpuResumeIntr(@U32 flags: number, @CPUSTATE state: CpuState) {
         const interrupts = this.context.interruptManager;
 		interrupts.resume(flags);
-		return interrupts.enabled ? PromiseFast.resolve(0) : 0;
+		interrupts.execute(state);
+		return 0;
 	}
 
 	@nativeFunction(0xB55249D2, 150)

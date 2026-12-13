@@ -1,4 +1,5 @@
 ﻿import {NumberDictionary, sprintf} from "../../global/utils";
+import {VolatileMemory} from "./volatilememory";
 
 enum MemoryPartitions {
     Kernel0 = 0,
@@ -191,8 +192,11 @@ export class MemoryPartition {
 export class MemoryManager {
     memoryPartitionsUid: NumberDictionary<MemoryPartition> = {};
 
-	constructor() {
+    readonly volatileMemory: VolatileMemory;
+
+    constructor() {
         this.init();
+        this.volatileMemory = new VolatileMemory(this.memoryPartitionsUid[MemoryPartitions.VolatilePartition]);
     }
 
     private init() {

@@ -1,9 +1,26 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {EmulatorContext} from "../../emu/context";
-import {F32, I32, nativeFunction} from "../utils";
+import {Stream} from "../../global/stream";
+import {Thread} from "../manager/thread";
+import {F32, I32, nativeFunction, PTR, THREAD} from "../utils";
 
 export class scePower {
     constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x23C31FFE, 150)
+    @I32 scePowerVolatileMemLock(@THREAD thread: Thread, @I32 mode: number, @PTR address: Stream | null, @PTR size: Stream | null) {
+        return this.context.memoryManager.volatileMemory.lock(thread, mode, address, size, true);
+    }
+
+    @nativeFunction(0xFA97A599, 150)
+    @I32 scePowerVolatileMemTryLock(@THREAD thread: Thread, @I32 mode: number, @PTR address: Stream | null, @PTR size: Stream | null) {
+        return this.context.memoryManager.volatileMemory.lock(thread, mode, address, size, false);
+    }
+
+    @nativeFunction(0xB3EDD801, 150)
+    @I32 scePowerVolatileMemUnlock(@THREAD thread: Thread, @I32 mode: number) {
+        return this.context.memoryManager.volatileMemory.unlock(thread, mode);
+    }
 
 	// 222/111
 	// 333/166
