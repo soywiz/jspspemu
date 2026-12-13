@@ -16,7 +16,7 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -1168,6 +1168,11 @@ export class CpuState extends Instruction {
     int_vpfxs() { this.setVpfxs(this.IDATA); this.advance_pc() }
     int_vpfxt() { this.setVpfxt(this.IDATA); this.advance_pc() }
     int_vpfxd() { this.setVpfxd(this.IDATA); this.advance_pc() }
+    int_viim() {
+        this.storeVd_prefixed([this.VT], [this.imm16]);
+        this.eatPrefixes();
+        this.advance_pc();
+    }
     int_vfim() { this.vfpr[this.VT] = this.IMM_HF; this.advance_pc() }
     int_mfv() { this.RT = this.vfpr_i[this.VD]; this.advance_pc() }
     int_mtv() { this.storeVd_prefixed_i([this.VD], [this.RT]); this.eatPrefixes(); this.advance_pc() }
@@ -1273,10 +1278,19 @@ export class CpuState extends Instruction {
     int_vfad() { this.sumVfpu(false) }
     int_vavg() { this.sumVfpu(true) }
     int_vmov() { this.unaryVfpu(value => value) }
+    int_vrcp() { this.unaryVfpu(value => 1 / value) }
     int_vrsq() { this.unaryVfpu(MathFloat.rsq) }
     int_vadd() { this.binaryVfpu((left, right) => left + right) }
+    int_vsub() { this.binaryVfpu((left, right) => left - right) }
     int_vmul() { this.binaryVfpu((left, right) => left * right) }
+    int_vdiv() { this.binaryVfpu((left, right) => left / right) }
     int_vscl() { this.binaryVfpu((left, right) => left * right, true) }
+
+    int_vcst() {
+        const size = this.ONE_TWO;
+        const value = VfpuConstants[this.IMM5]?.value ?? 0;
+        this.finishVfpuVector(Array<number>(size).fill(value), size);
+    }
 
     int_vdot() {
         const size = this.ONE_TWO;

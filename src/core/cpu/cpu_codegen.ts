@@ -2,7 +2,7 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -173,30 +173,6 @@ private AstNodeExpr Address_RS_IMM14(int Offset = 0)
 return ast.Cast<uint>(ast.Binary(ast.GPR_s(RS), "+", Instruction.IMM14 * 4 + Offset), false);
 }
 */
-
-// @TODO: Convert into enum?
-const VfpuConstants = [
-	{ name: "VFPU_ZERO", value: 0.0 },
-	{ name: "VFPU_HUGE", value: 340282346638528859811704183484516925440 },
-	{ name: "VFPU_SQRT2", value: Math.sqrt(2.0) },
-	{ name: "VFPU_SQRT1_2", value: Math.sqrt(1.0 / 2.0) },
-	{ name: "VFPU_2_SQRTPI", value: 2.0 / Math.sqrt(Math.PI) },
-	{ name: "VFPU_2_PI", value: 2.0 / Math.PI },
-	{ name: "VFPU_1_PI", value: 1.0 / Math.PI },
-	{ name: "VFPU_PI_4", value: Math.PI / 4.0 },
-	{ name: "VFPU_PI_2", value: Math.PI / 2.0 },
-	{ name: "VFPU_PI", value: Math.PI },
-	{ name: "VFPU_E", value: Math.E },
-	{ name: "VFPU_LOG2E", value: Math.log2(Math.E) },
-	{ name: "VFPU_LOG10E", value: Math.log10(Math.E) },
-	{ name: "VFPU_LN2", value: Math.log(2) },
-	{ name: "VFPU_LN10", value: Math.log(10) },
-	{ name: "VFPU_2PI", value: 2.0 * Math.PI },
-	{ name: "VFPU_PI_6", value: Math.PI / 6.0 },
-	{ name: "VFPU_LOG10TWO", value: Math.log10(2.0) },
-	{ name: "VFPU_LOG2TEN", value: Math.log2(10.0) },
-	{ name: "VFPU_SQRT3_2", value: Math.sqrt(3.0) / 2.0 },
-];
 
 function getMatrixRegsVD(i: Instruction) {
 	return getMatrixRegs(i.VD, i.ONE_TWO);
@@ -416,7 +392,7 @@ export class InstructionAst {
 	// @TODO: d-prefix in vt register
 	viim(i: Instruction) { return assign_stm(vfpr(i.VT), imm32(i.imm16)); }
 	vfim(i: Instruction) { return assign_stm(vfpr(i.VT), imm_f(i.IMM_HF)); }
-	vcst(i: Instruction) { return assign_stm(vfpr(i.VD), imm_f(VfpuConstants[i.IMM5].value)); }
+	vcst(i: Instruction) { return this._vset1(i, () => imm_f(VfpuConstants[i.IMM5]?.value ?? 0)); }
 	vhdp(i: Instruction) {
         const vectorSize = i.ONE_TWO;
         return this._vset3(i, (_, src, target) => {

@@ -1,6 +1,29 @@
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
 export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
 
+export const VfpuConstants = [
+	{ name: "VFPU_ZERO", value: 0.0 },
+	{ name: "VFPU_HUGE", value: 340282346638528859811704183484516925440 },
+	{ name: "VFPU_SQRT2", value: Math.sqrt(2.0) },
+	{ name: "VFPU_SQRT1_2", value: Math.sqrt(1.0 / 2.0) },
+	{ name: "VFPU_2_SQRTPI", value: 2.0 / Math.sqrt(Math.PI) },
+	{ name: "VFPU_2_PI", value: 2.0 / Math.PI },
+	{ name: "VFPU_1_PI", value: 1.0 / Math.PI },
+	{ name: "VFPU_PI_4", value: Math.PI / 4.0 },
+	{ name: "VFPU_PI_2", value: Math.PI / 2.0 },
+	{ name: "VFPU_PI", value: Math.PI },
+	{ name: "VFPU_E", value: Math.E },
+	{ name: "VFPU_LOG2E", value: Math.log2(Math.E) },
+	{ name: "VFPU_LOG10E", value: Math.log10(Math.E) },
+	{ name: "VFPU_LN2", value: Math.log(2) },
+	{ name: "VFPU_LN10", value: Math.log(10) },
+	{ name: "VFPU_2PI", value: 2.0 * Math.PI },
+	{ name: "VFPU_PI_6", value: Math.PI / 6.0 },
+	{ name: "VFPU_LOG10TWO", value: Math.log10(2.0) },
+	{ name: "VFPU_LOG2TEN", value: Math.log2(10.0) },
+	{ name: "VFPU_SQRT3_2", value: Math.sqrt(3.0) / 2.0 },
+];
+
 export function getVectorRegs(vectorReg: number, N: VectorSize) {
     const mtx = (vectorReg >>> 2) & 7;
     const col = vectorReg & 3;

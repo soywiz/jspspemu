@@ -18,6 +18,42 @@ describe("cpu_interpreter", () => {
     interpretCpuInstruction(state)
     assert.equal(state.getGPR(1), 1000)
 
+    it('loads signed VFPU immediates and consumes the destination prefix', () => {
+        const memory = new TestMemory(1024);
+        const register = 43;
+        const instruction = 0xdf000000 | (register << 16) | 0x8001; // viim S231, -32767
+        memory.sw(0, instruction);
+        memory.sw(4, instruction);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+        state.vfpr[register] = 42;
+        state.setVpfxd(1 << 8);
+
+        interpretCpuInstruction(state);
+        assert.equal(state.vfpr[register], 42);
+        interpretCpuInstruction(state);
+        assert.equal(state.vfpr[register], -32767);
+        assert.equal(state.PC, 8);
+    });
+
+    it('evaluates the VFPU reciprocal, division, subtraction and constants used by Cube', () => {
+        const memory = new TestMemory(1024);
+        memory.sw(0, 0xd0100103); // vrcp.s S030, S010
+        memory.sw(4, 0x63820104); // vdiv.s S100, S010, S020
+        memory.sw(8, 0x60820105); // vsub.s S110, S010, S020
+        memory.sw(12, 0xd0690086); // vcst.p C120, VFPU_PI
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+        state.vfpr[1] = 4;
+        state.vfpr[2] = 2;
+
+        for (let instruction = 0; instruction < 4; instruction++) interpretCpuInstruction(state);
+
+        assert.equal(state.vfpr[3], 0.25);
+        assert.equal(state.vfpr[4], 2);
+        assert.equal(state.vfpr[5], 2);
+        assert.equal(state.vfpr[6], Math.fround(Math.PI));
+        assert.equal(state.vfpr[38], Math.fround(Math.PI));
+    });
+
     it('yields and resumes a CPU-bound loop that performs no syscalls', () => {
         const memory = new TestMemory(1024);
         const entry = 0x100;
