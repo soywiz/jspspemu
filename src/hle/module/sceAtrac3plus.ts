@@ -1,28 +1,18 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
-import {logger} from "../../global/utils";
+import {AcceptCallbacks, logger} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, PTR, U32} from "../utils";
+import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Atrac3PlusUtil, AtracFileInfo} from "../../me/atrac3plus/Atrac3PlusUtil";
 import {Atrac3plusDecoder} from "../../me/atrac3plus/Atrac3plusDecoder";
-import {ArrayUtils} from "../../global/math";
 import {Atrac3plusConstants, CodecType} from "../../me/atrac3plus/Atrac3plusConstants";
 import {IMemory} from "../../me/MeUtils";
+import {Thread} from "../manager/thread";
 
 type Int = number
 
-const log = logger.named("sceAtrac3plus")
-
 export class sceAtrac3plus {
 	constructor(private context: EmulatorContext) { }
-
-    getStartSkippedSamples(codecType: CodecType) {
-        switch (codecType) {
-            case Atrac3plusConstants.PSP_CODEC_AT3: return 69
-            case Atrac3plusConstants.PSP_CODEC_AT3PLUS: return 368
-            default: return 0
-        }
-    }
 
     getMaxSamples(codecType: CodecType) {
         switch (codecType) {
@@ -32,53 +22,85 @@ export class sceAtrac3plus {
         }
     }
 
-    private atracIDs = ArrayUtils.create(6, i => new AtracID(i))
+    private readonly atracIDs: Array<AtracID | undefined> = new Array(6).fill(undefined);
+    private codecSlots = this.makeSlots(2, 2);
+    private initialized = true;
+
+    private makeSlots(at3: number, at3plus: number): CodecType[] {
+        const plusSlots = Math.min(3, Math.max(0, at3plus));
+        const baseSlots = Math.min(6 - 2 * plusSlots, Math.max(0, at3));
+        return [
+            ...new Array<CodecType>(plusSlots).fill(CodecType.PSP_MODE_AT_3_PLUS),
+            ...new Array<CodecType>(baseSlots).fill(CodecType.PSP_MODE_AT_3),
+        ];
+    }
+
+    @nativeFunction(0x132F1ECA, 150)
+    @U32 sceAtracReinit(@I32 at3: number, @I32 at3plus: number, @THREAD thread: Thread) {
+        if (this.atracIDs.some(id => id !== undefined)) return SceKernelErrors.ERROR_BUSY;
+        if (!this.initialized && thread.state.insideInterrupt && (at3 > 0 || at3plus > 0)) return 0x807F00FD;
+        this.codecSlots = this.makeSlots(at3, at3plus);
+        const closing = at3 === 0 && at3plus === 0;
+        const opening = !this.initialized && this.codecSlots.length > 0;
+        this.initialized = !closing;
+        const result = Math.max(0, at3) + 2 * Math.max(0, at3plus) > 6 ? SceKernelErrors.ERROR_OUT_OF_MEMORY : 0;
+        if ((closing || opening) && !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled) {
+            return thread.delay(closing ? 200 : 400, AcceptCallbacks.NO, result);
+        }
+        return result;
+    }
 
     @nativeFunction(0x7A20E7AF, 150)
-	@U32 sceAtracSetDataAndGetID(@I32 dataPtr: number, @I32 bufferSize: number) {
-        const id = this.atracIDs.first(it => !it.inUse)
-        if (!id) return SceKernelErrors.ERROR_ATRAC_NO_ID
-        this.sceAtracSetData(id.id, dataPtr, bufferSize)
-        return id.id
+	@U32 sceAtracSetDataAndGetID(@U32 dataPtr: number, @I32 bufferSize: number) {
+        const track = this.readTrack(dataPtr, bufferSize);
+        if (typeof track === "number") return track;
+        const id = this.sceAtracGetAtracID(track.codec);
+        if (!this.hasById(id)) return id;
+        this.setTrack(this.getAtrac(id), track.info, track.data);
+        return id;
 	}
 
     @nativeFunction(0x0E2A73AB, 150)
-    @U32 sceAtracSetData(@I32 atID: number, @I32 dataPtr: number, @I32 bufferSize: number) {
-        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
-        const id = this.getAtrac(atID)
-        const info = id.info
-        const mem = this.context.memory
-        const dataStream = mem.getPointerStream(dataPtr, bufferSize)!
-        //const fileData = dataStream.clone().readAllBytes()
-        log.trace("sceAtracSetData Partially implemented")
-
-        const res = Atrac3PlusUtil.analyzeRiffFile(dataStream.clone(), 0, bufferSize, id.info)
-        if (res < 0) {
-            console.error("Invalid atrac data")
-            return res
-        }
-        const outputChannels = 2
-        //id.inputBuffer = fileData
-        const startSkippedSamples = this.getStartSkippedSamples(Atrac3plusConstants.PSP_CODEC_AT3PLUS)
-        const maxSamples = this.getMaxSamples(Atrac3plusConstants.PSP_CODEC_AT3PLUS)
-        const skippedSamples = startSkippedSamples + info.atracSampleOffset
-        const skippedFrames = Math.ceil(skippedSamples / maxSamples)
-        //id.startAddr = dataPtr + id.info.inputFileDataOffset + (skippedFrames * info.atracBytesPerFrame)
-        id.data = dataStream.clone().skipThis(id.info.inputFileDataOffset).readBytesCloned(id.info.inputDataSize)
-        id.dataMem = new Uint8ArrayMem(id.data)
-        id.startAddr = 0
-        id.readAddr = id.startAddr
-        id.endAddr = id.startAddr + id.info.inputDataSize
-        id.decoder.init(id.info.atracBytesPerFrame, id.info.atracChannels, outputChannels, 0)
-        //console.log(id.info)
-        //console.error(`Decoder initialized with ${id.info.atracBytesPerFrame}, ${id.info.atracChannels}, ${outputChannels}, 0`)
+    @U32 sceAtracSetData(@I32 atID: number, @U32 dataPtr: number, @I32 bufferSize: number) {
+        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const id = this.getAtrac(atID);
+        const track = this.readTrack(dataPtr, bufferSize);
+        if (typeof track === "number") return track;
+        if (track.codec !== id.codec) return 0x80630007;
+        this.setTrack(id, track.info, track.data);
         return 0;
     }
 
-    getAtrac(id: Int) { return this.atracIDs[id] }
+    private readTrack(address: number, size: number) {
+        const memory = this.context.memory;
+        if (size >= 0 && size < 12) return Atrac3plusConstants.ERROR_ATRAC_INVALID_SIZE;
+        if (!memory.isValidAddress(address)) return Atrac3plusConstants.ERROR_ATRAC_UNKNOWN_FORMAT;
+        const available = memory.availableAfterAddress(address);
+        const length = size < 0 ? available : Math.min(size, available);
+        const stream = memory.getPointerStream(address, length)!;
+        const info = new AtracFileInfo();
+        const codec = Atrac3PlusUtil.analyzeRiffFile(stream.clone(), 0, length, info);
+        if (codec < 0) return codec;
+        const offset = info.inputFileDataOffset;
+        const stored = Math.max(0, Math.min(info.inputDataSize, length - offset));
+        const data = stream.sliceWithLength(offset, stored).readBytesCloned(stored);
+        return {codec: codec as CodecType, info, data};
+    }
+
+    private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array) {
+        id.info = info;
+        id.data = data;
+        id.dataMem = new Uint8ArrayMem(data);
+        id.startAddr = id.readAddr = id.currentFrame = 0;
+        id.endAddr = data.length;
+        id.decoder.init(info.atracBytesPerFrame, info.atracChannels, 2, 0);
+    }
+
+    getAtrac(id: Int) { return this.atracIDs[id]!; }
 
     @nativeFunction(0x83E85EA0, 150)
     @U32 sceAtracGetSecondBufferInfo(@I32 atID: number, @PTR puiPosition: Stream, @PTR puiDataByte: Stream) {
+        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         logger.error(`sceAtracGetSecondBufferInfo Not implemented (${atID}, ${puiPosition}, ${puiDataByte})`)
         const id = this.getAtrac(atID)
         if (!id.isSecondBufferNeeded) {
@@ -149,8 +171,10 @@ export class sceAtrac3plus {
         @PTR outEndAddr: Stream,
         @PTR remainFramesAddr: Stream
     ) {
+        if (!this.hasById(idAT)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         logger.trace("sceAtracDecodeData Not implemented ($idAT, $samplesAddr, $samplesNbrAddr, $outEndAddr, $remainFramesAddr)")
         const id = this.getAtrac(idAT)
+        if (!id.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         const info = id.info
         if (id.isSecondBufferNeeded && !id.isSecondBufferSet) {
             logger.warn("sceAtracDecodeData atracID=0x%X needs second buffer!".format(idAT))
@@ -177,9 +201,9 @@ export class sceAtrac3plus {
 
 	@nativeFunction(0x61EB33F5, 150)
     @U32 sceAtracReleaseAtracID(@I32 atID: number) {
-        const atrac = this.getAtrac(atID)
-        atrac.inUse = false
-        return 0
+		if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        this.atracIDs[atID] = undefined;
+		return 0;
 	}
 
 	@nativeFunction(0xA554A158, 150)
@@ -220,11 +244,14 @@ export class sceAtrac3plus {
 		if (codecType != CodecType.PSP_MODE_AT_3 && codecType != CodecType.PSP_MODE_AT_3_PLUS) {
 			return SceKernelErrors.ATRAC_ERROR_INVALID_CODECTYPE;
 		}
-		return 1
+		const id = this.codecSlots.findIndex((codec, index) => codec === codecType && !this.atracIDs[index]);
+		if (id < 0) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
+		this.atracIDs[id] = new AtracID(codecType);
+		return id;
 	}
 
 	hasById(id: number) {
-        return id >= 0 && id < this.atracIDs.length
+        return this.atracIDs[id] !== undefined;
     }
 	
 	@nativeFunction(0x7DB31251, 150)
@@ -295,11 +322,10 @@ class Uint8ArrayMem implements IMemory {
 }
 
 class AtracID {
-    constructor(public id: Int) {
+    constructor(readonly codec: CodecType) {
     }
 
     decoder = new Atrac3plusDecoder()
-    inUse = false
     isSecondBufferNeeded = false
     isSecondBufferSet = false
     info = new AtracFileInfo()

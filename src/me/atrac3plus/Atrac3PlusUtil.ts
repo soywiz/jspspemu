@@ -68,9 +68,10 @@ export class Atrac3PlusUtil {
         let foundData = false;
         while (bufferSize >= 8 && !foundData) {
 			const chunkMagic = this.readUnaligned32(mem, currentAddr)
-			const chunkSize = this.readUnaligned32(mem, currentAddr + 4)
+			const chunkSize = this.readUnaligned32(mem, currentAddr + 4) >>> 0
 			currentAddr += 8
 			bufferSize -= 8
+			if (chunkSize > bufferSize && chunkMagic !== Atrac3plusConstants.DATA_CHUNK_MAGIC) break;
 
 			switch (chunkMagic) {
                 case Atrac3plusConstants.DATA_CHUNK_MAGIC: {
@@ -91,8 +92,8 @@ export class Atrac3PlusUtil {
 						info.atracBitrate = this.readUnaligned32(mem, currentAddr + 8)
 						info.atracBytesPerFrame = this.read16(mem, currentAddr + 12)
 						const hiBytesPerSample = this.read16(mem, currentAddr + 14)
-						const extraDataSize = this.read16(mem, currentAddr + 16)
-						if (extraDataSize == 14) {
+						const extraDataSize = chunkSize >= 18 ? this.read16(mem, currentAddr + 16) : 0;
+						if (extraDataSize == 14 && chunkSize >= 26) {
 							info.atracCodingMode = this.read16(mem, currentAddr + 18 + 6)
 						}
 						if (log.isTraceEnabled) {
