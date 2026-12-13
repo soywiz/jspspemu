@@ -6,6 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
+import { copyGeTransfer } from './gpu_transfer';
 import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
@@ -302,6 +303,10 @@ class PspGpuList {
 				}
 				case Op.TFLUSH: this.gpu.textureFlush(state); this.finishPrimBatch(); break;
 				case Op.TSYNC: this.gpu.textureSync(state); break;
+				case Op.TRXKICK:
+					this.finishPrimBatch();
+					copyGeTransfer(memory, state.data, p);
+					break;
 				case Op.NOP: break;
 				case Op.DUMMY: break;
 				case Op.JUMP:

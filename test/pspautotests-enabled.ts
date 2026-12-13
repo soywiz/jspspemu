@@ -147,6 +147,7 @@ export const enabledPspAutotests: readonly string[] = [
     'gpu/ge/intrsuspend',
     'gpu/ge/kernel/edramsize',
     'gpu/ge/queue',
+    'gpu/transfer/overlap',
     'hash/hash',
     'hash/md5ctx',
     'hash/mt19937ctx',
