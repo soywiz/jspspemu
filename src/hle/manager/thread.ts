@@ -52,6 +52,13 @@ export const enum ThreadStatus {
 	WAITSUSPEND = WAIT | SUSPEND,
 }
 
+export const enum ThreadWaitType {
+    None = 0,
+    Sleep = 1,
+    Delay = 2,
+    ThreadEnd = 9,
+}
+
 export const enum PspThreadAttributes {
 	None = 0,
 	LowFF = 0x000000FF,
@@ -116,6 +123,23 @@ export class Thread {
         if (this.suspended) return this.running ? ThreadStatus.SUSPEND : ThreadStatus.WAITSUSPEND;
         if (!this.running) return ThreadStatus.WAIT;
         return this.manager.current === this ? ThreadStatus.RUNNING : ThreadStatus.READY;
+    }
+
+    get waitType() {
+        switch (this.waitingName) {
+            case 'sceKernelSleepThread': return ThreadWaitType.Sleep;
+            case 'sceKernelDelayThread': return ThreadWaitType.Delay;
+            case 'sceKernelWaitThreadEnd': return ThreadWaitType.ThreadEnd;
+            default: return ThreadWaitType.None;
+        }
+    }
+
+    get waitId() {
+        switch (this.waitType) {
+            case ThreadWaitType.Delay: return this.id;
+            case ThreadWaitType.ThreadEnd: return (this.waitingObject as Thread).id;
+            default: return 0;
+        }
     }
 
 	constructor(public name: string, public manager: ThreadManager, partition: MemoryPartition, public state: CpuState, stackSize: number, public attributes: PspThreadAttributes) {

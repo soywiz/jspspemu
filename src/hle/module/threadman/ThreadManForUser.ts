@@ -421,36 +421,40 @@ export class ThreadManForUser {
     }
 
 	@nativeFunction(0x17C1684E, 150)
-    @I32 sceKernelReferThreadStatus(@I32 threadId: number, @PTR sceKernelThreadInfoPtr: Stream) {
-        if (threadId !== 0 && !this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+    @I32 sceKernelReferThreadStatus(@I32 threadId: number, @PTR output: Stream | null) {
         const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!output || output.available < 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+
+        const wantedSize = output.slice().readUInt32();
+        const extended = this.context.compiledSdkVersion > 0x02060010;
+        const infoSize = extended ? SceKernelThreadInfo.struct.length : 104;
+        if (extended && wantedSize > infoSize) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+        const copySize = Math.min(wantedSize, infoSize);
+        if (copySize === 0) return 0;
+        if (copySize > output.available) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 
         const info = new SceKernelThreadInfo();
-
-        info.size = SceKernelThreadInfo.struct.length;
+        info.size = infoSize;
 
 		info.name = thread.name;
 		info.attributes = thread.attributes;
 		info.status = thread.status;
-		info.threadPreemptionCount = thread.preemptionCount;
-		info.entryPoint = thread.entryPoint
+		info.entryPoint = thread.entryPoint;
 		info.stackPointer = thread.stackPartition.low;
 		info.stackSize = thread.stackPartition.size;
 		info.GP = thread.state.GP;
 
 		info.priorityInit = thread.initialPriority;
 		info.priority = thread.priority;
-		info.waitType = 0;
-		info.waitId = 0;
+		info.waitType = thread.waitType;
+		info.waitId = thread.waitId;
 		info.wakeupCount = thread.pendingWakeups;
 		info.exitStatus = thread.exitStatus;
-		info.runClocksLow = 0;
-		info.runClocksHigh = 0;
-		info.interruptPreemptionCount = 0;
-		info.threadPreemptionCount = 0;
-		info.releaseCount = 0;
 
-		SceKernelThreadInfo.struct.write(sceKernelThreadInfoPtr, info);
+		const serialized = Stream.fromSize(SceKernelThreadInfo.struct.length);
+		SceKernelThreadInfo.struct.write(serialized, info);
+		output.writeBytes(serialized.sliceWithLength(0, copySize).readBytes(copySize));
 
 		return 0;
 	}
@@ -489,5 +493,6 @@ class SceKernelThreadInfo extends Struct {
     @StructInt32 interruptPreemptionCount: number = 0
     @StructInt32 threadPreemptionCount: number = 0
     @StructInt32 releaseCount: number = 0
+    @StructInt32 reserved: number = 0
 }
 
