@@ -4,56 +4,56 @@ import {EmulatorContext} from "../../emu/context";
 import {I32, U32, PTR, THREAD, F32, nativeFunction} from "../utils";
 import {Thread} from "../manager/thread";
 import {PspDisplay} from "../../core/display";
+import {Memory} from "../../core/memory";
 import {PixelFormat} from "../../core/pixelformat";
 import {SceKernelErrors} from "../SceKernelErrors";
-
-type uint = number;
-type int = number;
 
 const console = logger.named("sceDisplay")
 
 export class sceDisplay {
 	constructor(private context: EmulatorContext) { }
 
-	private mode = 0;
-	private width = 512;
-	private height = 272;
+	private initialized = false;
+	private hcountOffset = 0;
 
 	@nativeFunction(0x0E20F177, 150)
-    @U32 sceDisplaySetMode(@U32 mode: number, @U32 width: number, @U32 height: number) {
+    @U32 sceDisplaySetMode(@U32 mode: number, @U32 width: number, @U32 height: number, @THREAD thread: Thread) {
 		console.info(sprintf("sceDisplay.sceDisplaySetMode(mode: %d, width: %d, height: %d)", mode, width, height));
-		this.mode = mode;
-		this.width = width;
-		this.height = height;
-        return 0;
+		if (mode !== 0) return SceKernelErrors.ERROR_INVALID_MODE;
+		if (width !== 480 || height !== 272) return SceKernelErrors.ERROR_INVALID_SIZE;
+		this.initialized = true;
+		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return 0;
+		return this._waitVblankStartAsync(thread, AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0xDEA197D4, 150)
     @U32 sceDisplayGetMode(@PTR modePtr: Stream, @PTR widthPtr: Stream, @PTR heightPtr: Stream) {
-		if (modePtr) modePtr.writeInt32(this.mode);
-		if (widthPtr) widthPtr.writeInt32(this.width);
-		if (heightPtr) heightPtr.writeInt32(this.height);
+		this.writeDisplayValue(modePtr, 0);
+		this.writeDisplayValue(widthPtr, 480);
+		this.writeDisplayValue(heightPtr, 272);
 		return 0;
 	}
 
 	_waitVblankAsync(thread: Thread, acceptCallbacks: AcceptCallbacks) {
-		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		if (this.sceDisplayIsVblank()) return 1;
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		return new WaitingThreadInfo('_waitVblankAsync', this.context.display, this.context.display.waitVblankAsync(thread), acceptCallbacks);
 	}
 
 	_waitVblankStartAsync(thread: Thread, acceptCallbacks: AcceptCallbacks, count = 1) {
 		if (count <= 0) return SceKernelErrors.ERROR_INVALID_VALUE;
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		return new WaitingThreadInfo('_waitVblankStartAsync', this.context.display, this.context.display.waitVblankStartAsync(thread, count), acceptCallbacks);
 	}
 
-	@nativeFunction(0x36CDFADE, 150, {disableInsideInterrupt: true})
+	@nativeFunction(0x36CDFADE, 150)
     @U32 sceDisplayWaitVblank(@THREAD thread: Thread, @I32 cycleNum: number) {
 		return this._waitVblankAsync(thread, AcceptCallbacks.NO);
 	}
 
-	@nativeFunction(0x8EB9EC49, 150, {disableInsideInterrupt: true})
+	@nativeFunction(0x8EB9EC49, 150)
     @U32 sceDisplayWaitVblankCB(@THREAD thread: Thread, @I32 cycleNum: number) {
 		return this._waitVblankAsync(thread, AcceptCallbacks.YES);
 	}
@@ -68,12 +68,12 @@ export class sceDisplay {
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES);
 	}
 
-	@nativeFunction(0x40F1469C, 500, {disableInsideInterrupt: true})
+	@nativeFunction(0x40F1469C, 500)
 	@I32 sceDisplayWaitVblankStartMulti(@I32 count: number, @THREAD thread: Thread) {
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.NO, count);
 	}
 
-	@nativeFunction(0x77ED8B3A, 500, {disableInsideInterrupt: true})
+	@nativeFunction(0x77ED8B3A, 500)
 	@I32 sceDisplayWaitVblankStartMultiCB(@I32 count: number, @THREAD thread: Thread) {
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES, count);
 	}
@@ -95,13 +95,38 @@ export class sceDisplay {
 		return (this.context.display.secondsLeftForVblank == 0);
 	}
 
+	@nativeFunction(0xB4F378FA, 150)
+	@I32 sceDisplayIsForeground() { return Number(this.initialized && this.context.display.foreground); }
+
+	@nativeFunction(0x21038913, 150)
+	@I32 sceDisplayIsVsync() {
+		this.context.display.updateTime();
+		return Number(this.context.display.vsync);
+	}
+
+	@nativeFunction(0x69B53541, 150)
+	@I32 sceDisplayGetVblankRest() {
+		this.context.display.updateTime();
+		return this.context.display.vblankRest;
+	}
+
 	@nativeFunction(0x289D82FE, 150)
-	@U32 sceDisplaySetFrameBuf(@U32 address: uint, @I32 bufferWidth: int, @U32 pixelFormat: PixelFormat, @U32 sync: SebufMode, @THREAD thread: Thread) {
+	@U32 sceDisplaySetFrameBuf(@U32 address: number, @I32 bufferWidth: number, @U32 pixelFormat: PixelFormat, @U32 sync: SebufMode, @THREAD thread: Thread) {
         const display = this.context.display;
+        if (sync !== SebufMode.IMMEDIATE && sync !== SebufMode.NEXTFRAME) return SceKernelErrors.ERROR_INVALID_MODE;
+        const physical = address & Memory.MASK;
+        const inVram = physical >= Memory.DEFAULT_FRAME_ADDRESS && physical < Memory.DEFAULT_FRAME_ADDRESS + 0x800000;
+        const inRam = physical >= Memory.MAIN_OFFSET && physical < Memory.MAIN_OFFSET + 0x4000000;
+        if ((address & 15) || (address !== 0 && !inVram && !inRam)) return SceKernelErrors.ERROR_INVALID_POINTER;
+        if ((bufferWidth & 63) || (address !== 0 && bufferWidth === 0)) return SceKernelErrors.ERROR_INVALID_SIZE;
+        if (pixelFormat > PixelFormat.RGBA_8888) return SceKernelErrors.ERROR_INVALID_FORMAT;
+        if (sync === SebufMode.IMMEDIATE) {
+            const latched = display.getFrameBuffer(true);
+            if (bufferWidth !== latched.bufferWidth || pixelFormat !== latched.pixelFormat) return SceKernelErrors.ERROR_INVALID_MODE;
+        }
         const previous = display.address;
-        display.address = address;
-        display.bufferWidth = bufferWidth;
-        display.pixelFormat = pixelFormat;
+        display.setFrameBuffer({address, bufferWidth, pixelFormat}, sync === SebufMode.NEXTFRAME);
+        display.sync = sync;
         display.sync = sync;
         if (display instanceof PspDisplay && previous && address && previous !== address && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
             const wait = display.paceBufferSwap();
@@ -111,16 +136,21 @@ export class sceDisplay {
 	}
 
 	@nativeFunction(0xEEDA2E54, 150)
-    @U32 sceDisplayGetFrameBuf(@PTR topaddrPtr: Stream, @PTR bufferWidthPtr: Stream, @PTR pixelFormatPtr: Stream, @PTR syncPtr: Stream) {
-		if (topaddrPtr) topaddrPtr.writeInt32(this.context.display.address);
-		if (bufferWidthPtr) bufferWidthPtr.writeInt32(this.context.display.bufferWidth);
-		if (pixelFormatPtr) pixelFormatPtr.writeInt32(this.context.display.pixelFormat);
-		if (syncPtr) syncPtr.writeInt32(this.context.display.sync);
+    @U32 sceDisplayGetFrameBuf(@PTR topaddrPtr: Stream, @PTR bufferWidthPtr: Stream, @PTR pixelFormatPtr: Stream, @I32 sync: SebufMode) {
+		const frame = this.context.display.getFrameBuffer(sync === SebufMode.NEXTFRAME);
+		this.writeDisplayValue(topaddrPtr, frame.address);
+		this.writeDisplayValue(bufferWidthPtr, frame.bufferWidth);
+		this.writeDisplayValue(pixelFormatPtr, frame.pixelFormat);
 		return 0;
+	}
+
+	private writeDisplayValue(output: Stream | null, value: number) {
+		if (output && output !== Stream.INVALID && output.available >= 4) output.writeInt32(value);
 	}
 
 	@nativeFunction(0x773DD3A3, 150)
     @U32 sceDisplayGetCurrentHcount() {
+		this.context.threadManager.clock.advance(275);
 		this.context.display.updateTime();
 		return this.context.display.hcountCurrent;
 	}
@@ -128,7 +158,17 @@ export class sceDisplay {
 	@nativeFunction(0x210EAB3A, 150)
 	@I32 sceDisplayGetAccumulatedHcount() {
 		this.context.display.updateTime();
-		return this.context.display.hcountTotal & 0x7fffffff;
+		const count = (this.context.display.hcountTotal + this.hcountOffset) & 0x7fffffff;
+		this.context.threadManager.clock.advance(235);
+		return count;
+	}
+
+	@nativeFunction(0xA83EF139, 150)
+	@I32 sceDisplayAdjustAccumulatedHcount(@I32 value: number) {
+		if (value < 0) return SceKernelErrors.ERROR_INVALID_VALUE;
+		this.context.display.updateTime();
+		this.hcountOffset = value - this.context.display.hcountTotal;
+		return 0;
 	}
 }
 

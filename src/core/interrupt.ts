@@ -70,6 +70,11 @@ export class InterruptManager {
         this.queue.splice(next < 0 ? this.queue.length : next, 0, handler);
     }
 
+    hasEnabledSubInterrupt(interrupt: PspInterrupts) {
+        const handlers = this.interruptHandlers[interrupt]?.handlers;
+        return !!handlers && Object.values(handlers).some(handler => handler.enabled && handler.address);
+    }
+
 	interrupt(pspInterrupt: PspInterrupts) {
         const interrupt = this.get(pspInterrupt);
         const handlers = interrupt.handlers;
