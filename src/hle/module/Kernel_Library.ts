@@ -44,24 +44,25 @@ export class Kernel_Library {
 
 	@nativeFunction(0x092968F4, 150)
 	@U32 sceKernelCpuSuspendIntr() {
-		return PromiseFast.resolve(this.context.interruptManager.suspend());
+		return this.context.interruptManager.suspend();
 	}
 
 	@nativeFunction(0x5F10D406, 150)
-	@U32 sceKernelCpuResumeIntr(@THREAD thread:Thread, @U32 flags: number): any {
-		this.context.interruptManager.resume(flags);
-		//return 0;
-		//throw(new CpuBreakException());
-		//thread.state.V0 = 0;
-		//throw (new CpuBreakException());
-		thread.sceKernelCpuResumeIntrCount++;
-		if (thread.sceKernelCpuResumeIntrCount >= 3) {
-			thread.sceKernelCpuResumeIntrCount = 0;
-			return PromiseFast.resolve(0);
-			//return thread.delayMicrosecondsAsync(1000);
-		} else {
-			return PromiseFast.resolve(0);
-		}
+	@nativeFunction(0x3B84732D, 150)
+	@U32 sceKernelCpuResumeIntr(@U32 flags: number) {
+        const interrupts = this.context.interruptManager;
+		interrupts.resume(flags);
+		return interrupts.enabled ? PromiseFast.resolve(0) : 0;
+	}
+
+	@nativeFunction(0xB55249D2, 150)
+	@I32 sceKernelIsCpuIntrEnable() {
+		return Number(this.context.interruptManager.enabled);
+	}
+
+	@nativeFunction(0x47A0B729, 150)
+	@I32 sceKernelIsCpuIntrSuspended(@I32 flags: number) {
+		return Number(flags === 0);
 	}
 
 	@nativeFunction(0xA089ECA4, 150)

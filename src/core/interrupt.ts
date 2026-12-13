@@ -36,21 +36,18 @@ export class InterruptHandlers {
 
 export class InterruptManager {
 	enabled: boolean = true;
-	flags: number = 0xFFFFFFFF;
 	interruptHandlers: NumberDictionary<InterruptHandlers> = {};
 	event = new Signal0();
 	queue = <InterruptHandler[]>[];
 
 	suspend() {
-        const currentFlags = this.flags;
-        this.flags = 0;
+        const currentFlags = Number(this.enabled);
 		this.enabled = false;
 		return currentFlags;
 	}
 
 	resume(value: number) {
-		this.flags = value;
-		this.enabled = true;
+		this.enabled = (value & 1) !== 0;
 	}
 
 	get(pspInterrupt: PspInterrupts) {
@@ -63,17 +60,15 @@ export class InterruptManager {
         const handlers = interrupt.handlers;
         for (let n in handlers) {
             const handler = handlers[n];
-            if (handler.enabled) {
-				//debugger;
-				this.queue.push(handler);
-				this.execute(null);
-			}
+            if (handler.enabled && !this.queue.includes(handler)) this.queue.push(handler);
 		}
+        this.execute(null);
 	}
 
 	execute(_state: CpuState | null) {
-		while (this.queue.length > 0) {
+		while (this.enabled && this.queue.length > 0) {
 			const item = this.queue.shift()!
+            if (!item.enabled) continue;
 			const state = (item.cpuState ?? _state)!
 			state.preserveRegisters(() => {
 				state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;

@@ -96,6 +96,7 @@ class VfpuPrefixBase {
 }
 
 export interface IEmulatorContext {
+    interruptManager?: {enabled: boolean};
 }
 
 export class NativeFunction {
@@ -577,7 +578,16 @@ export class CpuState extends Instruction {
 
     nPC: number = 4;
 	PC: number = 0;
-	IC: number = 0;
+    private standaloneInterruptsEnabled = true;
+    get IC() {
+        return Number(this.syscallManager?.context.interruptManager?.enabled ?? this.standaloneInterruptsEnabled);
+    }
+    set IC(value: number) {
+        const interruptsEnabled = (value & 1) !== 0;
+        const interruptManager = this.syscallManager?.context.interruptManager;
+        if (interruptManager) interruptManager.enabled = interruptsEnabled;
+        else this.standaloneInterruptsEnabled = interruptsEnabled;
+    }
 	LO: number = 0;
 	HI: number = 0;
 
@@ -649,7 +659,7 @@ export class CpuState extends Instruction {
 	copyRegistersFrom(other: CpuState) {
         this.nPC = other.nPC;
 		this.PC = other.PC;
-		this.IC = other.IC;
+		this.standaloneInterruptsEnabled = other.standaloneInterruptsEnabled;
 		this.LO = other.LO;
 		this.HI = other.HI;
 		this.insideInterrupt = other.insideInterrupt;

@@ -26,6 +26,8 @@ export const enabledPspAutotests: readonly string[] = [
     'hash/mt19937ctx',
     'hle/check_not_used_uids',
     'intr/intr',
+    'intr/mfic',
+    'intr/suspended',
     'loader/bss/bss',
     'malloc/malloc',
     'misc/testgp',
