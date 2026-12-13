@@ -11,6 +11,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/output2/rest',
     'audio/output2/threads',
     'audio/sceaudio/datalen',
+    'audio/sceaudio/input',
     'audio/sceaudio/reserve',
     'audio/sceaudio/routing',
     'cpu/cop0/eret',

@@ -14,6 +14,9 @@ export class sceAudio {
 	private channels: Channel[] = [];
 	private mixerPhase = 0;
 	private mixerBusyUntil = 0;
+	private inputInitialized = false;
+	private inputSamples = 0;
+	private inputCapture: PromiseFast<number> | null = null;
 
 	constructor(private context: EmulatorContext) {
 		for (let n = 0; n < 8; n++) this.channels.push(new Channel());
@@ -356,6 +359,75 @@ export class sceAudio {
 	@nativeFunction(0xE9D97901, 150, {disableInsideInterrupt: true})
     @U32 sceAudioGetChannelRestLen(@I32 channelId: number) {
 		return this.getRestLength(channelId, true);
+	}
+
+	@nativeFunction(0x7DE61688, 150)
+	@I32 sceAudioInputInit(@THREAD thread: Thread) {
+		this.inputInitialized = true;
+		return thread.delay(3000, AcceptCallbacks.NO);
+	}
+
+	@nativeFunction(0x6D4BEC68, 150)
+	@I32 sceAudioInput(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
+		return this.captureInput(count, frequency, address, thread, false);
+	}
+
+	@nativeFunction(0x086E5895, 150)
+	@I32 sceAudioInputBlocking(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
+		return this.captureInput(count, frequency, address, thread, true);
+	}
+
+	@nativeFunction(0xA633048E, 150)
+	@I32 sceAudioPollInputEnd() {
+		return this.inputCapture === null ? 0 : 1;
+	}
+
+	@nativeFunction(0x87B2E651, 150)
+	@I32 sceAudioWaitInputEnd(@THREAD thread: Thread) {
+		if (!this.inputCapture) return 0;
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		return new WaitingThreadInfo('sceAudioWaitInputEnd', this, this.inputCapture.thenFast(() => 0), AcceptCallbacks.NO);
+	}
+
+	@nativeFunction(0xA708C6A6, 150)
+	@I32 sceAudioGetInputLength() {
+		return this.inputSamples;
+	}
+
+	private captureInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
+		if (!this.inputInitialized) return SceKernelErrors.ERROR_NOT_INITIALIZED;
+		if (count <= 0 || (count & 63) !== 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
+		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
+		if (!address) return blocking ? -1 : 0;
+		const memory = this.context.memory;
+		const size = count * 2;
+		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < size) return -1;
+		if (this.inputCapture) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
+		if (blocking && thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (blocking && (!thread.manager.dispatchEnabled || !thread.state.IC)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+
+		this.inputSamples = 0;
+		let cancel!: () => void;
+		let finish!: (value: number) => void;
+		const capture = new PromiseFast<number>(resolve => {
+			finish = resolve;
+			cancel = thread.manager.clock.schedule(count * 1000000 / frequency, () => {
+				// With no microphone connected, the emulated capture contains silence.
+				memory.memset(address, 0, size);
+				this.inputSamples = count;
+				this.inputCapture = null;
+				if (blocking) thread.completeWait(capture, count);
+				resolve(count);
+			});
+		});
+		this.inputCapture = capture;
+		if (!blocking) return count;
+		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO, () => {
+			cancel();
+			this.inputCapture = null;
+			finish(0);
+		});
 	}
 }
 
