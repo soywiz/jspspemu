@@ -2456,8 +2456,7 @@ export function createNativeFunction(
     const args: string[] = [];
     const maxGprIndex = 12;
     let gprindex = 4;
-    let fprindex = 0;
-    //let fprindex = 2;
+    let fprindex = 12;
 
 	function _readGpr32() {
 		if (gprindex >= maxGprIndex) {
@@ -2470,7 +2469,7 @@ export function createNativeFunction(
 		}
 	}
 
-	function readFpr32() { return `state.state.${CpuStateFields.fpr}[${fprindex++}]`; }
+	function readFpr32() { return `state.${CpuStateFields.fpr}[${fprindex++}]`; }
 	function readGpr32_S() { return `(${_readGpr32()} | 0)`; }
 	function readGpr32_U() { return `(${_readGpr32()} >>> 0)`; }
 
@@ -2486,6 +2485,7 @@ export function createNativeFunction(
             switch (item) {
                 case Int32: args.push(`${readGpr32_S()} | 0`); break;
                 case UInt32: args.push(`${readGpr32_U()} >>> 0`); break;
+                case Float32: args.push(readFpr32()); break;
                 case BoolTypeType: args.push(`${readGpr32_S()} != 0`); break;
                 case Ptr: args.push(`state.${CpuStateFields.memory}.getPointerStream(${readGpr32_S()})`); break;
                 case BytesTypeType: args.push(`state.${CpuStateFields.memory}.getPointerStream(${readGpr32_S()}, ${readGpr32_S()})`); break;
