@@ -1,0 +1,54 @@
+import {PspAudio, SrcChannel} from "../../core/audio";
+import {MathUtils} from "../../global/math";
+import {Stream} from "../../global/stream";
+import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {Thread} from "./thread";
+
+function queueSrc(channel: SrcChannel, now: number, volume: number, buffer: Stream) {
+	if (!channel.queuedUntil.length) channel.completion = true;
+	const count = channel.sampleCount;
+	channel.playbackEnd = Math.max(now, channel.playbackEnd) + count * 1000000 / channel.frequency;
+	// The DMA frees a descriptor before the codec finishes playing its last samples.
+	channel.queuedUntil.push(channel.playbackEnd - 100);
+	if (volume >= 0) channel.volume = volume;
+	const gain = MathUtils.clamp01(channel.volume / 32768);
+	void channel.channel.playAsync(2, buffer.slice().readInt16Array(count * 2), gain, gain);
+	return count;
+}
+
+export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null, thread: Thread) {
+	const clock = thread.manager.clock;
+	const queued = audio.getSrcChannel(clock.microseconds)?.queuedUntil.length ?? 0;
+	clock.advance(queued >= 2 ? 10000 : 25000);
+	const now = clock.microseconds;
+	const channel = audio.getSrcChannel(now);
+	if (!channel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+	if (channel.queuedUntil.length >= 2 || channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
+	if (buffer && buffer.available < channel.sampleCount * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+	const result = buffer ? queueSrc(channel, now, volume, buffer) : 0;
+	if (!channel.queuedUntil.length) return 0;
+	if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+	if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+	if (channel.completion) {
+		channel.completion = false;
+		return result;
+	}
+
+	channel.waiting = true;
+	let cancel!: () => void;
+	const promise = new PromiseFast<number>(resolve => {
+		cancel = clock.schedule(channel.queuedUntil[0] - now, () => {
+			channel.waiting = false;
+			const active = audio.getSrcChannel(clock.microseconds);
+			const status = active === channel ? result : SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+			if (active === channel) channel.completion = false;
+			thread.completeWait(promise, status);
+			resolve(status);
+		});
+	});
+	return new WaitingThreadInfo('sceAudioSRCOutputBlocking', channel, promise, AcceptCallbacks.NO, Compensate.NO, () => {
+		cancel();
+		channel.waiting = false;
+	});
+}

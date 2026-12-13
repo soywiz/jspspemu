@@ -1,9 +1,11 @@
 ﻿import {EmulatorContext} from "../../emu/context";
 import {isValidSrcFrequency} from "../../core/audio";
+import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
+import {outputSrc} from "../manager/audio";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {I32, nativeFunction, THREAD} from "../utils";
+import {I32, nativeFunction, PTR, THREAD} from "../utils";
 
 export class sceVaudio {
 	private reserved = false;
@@ -28,11 +30,29 @@ export class sceVaudio {
 	}
 
 	@nativeFunction(0x67585DFD, 150)
-	@I32 sceVaudioChRelease() {
+	@I32 sceVaudioChRelease(@THREAD thread: Thread) {
 		this.reserved = false;
 		const audio = this.context.audio;
-		if (!audio.srcChannel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
-		audio.releaseSrcChannel();
+		const clock = thread.manager.clock;
+		const now = clock.microseconds;
+		const channel = audio.getSrcChannel(now);
+		if (!channel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+		if (channel.queuedUntil.length >= 2) return SceKernelErrors.ERROR_AUDIO_CHANNEL_ALREADY_RESERVED;
+
+		// Release the reservation while the hardware finishes the queued audio.
+		audio.srcChannel = null;
+		if (channel.playbackEnd > now) clock.schedule(channel.playbackEnd - now, () => channel.channel.stop());
+		else channel.channel.stop();
+
+		if (channel.queuedUntil.length && !channel.completion && !thread.state.insideInterrupt &&
+			thread.manager.dispatchEnabled && thread.state.IC) {
+			return thread.delay(channel.queuedUntil[0] - now, AcceptCallbacks.NO);
+		}
 		return 0;
+	}
+
+	@nativeFunction(0x8986295E, 150)
+	@I32 sceVaudioOutputBlocking(@I32 volume: number, @PTR buffer: Stream | null, @THREAD thread: Thread) {
+		return outputSrc(this.context.audio, volume, buffer, thread);
 	}
 }

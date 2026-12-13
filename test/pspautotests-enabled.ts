@@ -7,6 +7,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/blocking/overhead',
     'audio/blocking/parked',
     'audio/blocking/restlen',
+    'audio/blocking/vaudio',
     'audio/output2/changelength',
     'audio/output2/release',
     'audio/output2/reserve',

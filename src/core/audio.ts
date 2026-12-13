@@ -55,6 +55,7 @@ export interface SrcChannel {
     channel: PspAudioChannel;
     sampleCount: number;
     frequency: number;
+    volume: number;
     queuedUntil: number[];
     playbackEnd: number;
     completion: boolean;
@@ -78,7 +79,7 @@ export class PspAudio implements Component {
         const channel = this.createChannel(true);
         this.srcChannel = {
             channel, sampleCount, frequency: frequency || 44100,
-            queuedUntil: [], playbackEnd: 0, completion: false, waiting: false,
+            volume: 0, queuedUntil: [], playbackEnd: 0, completion: false, waiting: false,
         };
         channel.start();
     }
