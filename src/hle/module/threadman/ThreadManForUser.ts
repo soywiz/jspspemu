@@ -137,6 +137,7 @@ export class ThreadManForUser {
     @U32 sceKernelStartThread(@THREAD currentThread: Thread, @I32 threadId: number, @I32 userDataLength: number, @I32 userDataPointer: number):any {
 		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const newThread = this.getThreadById(threadId);
+        if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
         newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
@@ -145,6 +146,7 @@ export class ThreadManForUser {
         const newState = newThread.state;
         const memory = newState.memory;
         const currentStack = newThread.stackPartition;
+        newState.setPC(newThread.entryPoint);
         newState.setRA(CpuSpecialAddresses.EXIT_THREAD);
 
 		if ((newThread.attributes & 0x00100000) == 0) { // PSP_THREAD_ATTR_NO_FILLSTACK
@@ -176,7 +178,10 @@ export class ThreadManForUser {
 		console.info(sprintf('sceKernelStartThread: %d:"%s":priority=%d, currentPriority=%d, SP=%08X, GP=%08X, FP=%08X', threadId, newThread.name, newThread.priority, currentThread.priority, newState.SP, newState.GP, newState.FP));
 
 		newThread.start();
-		return PromiseFast.resolve(0);
+		if (newThread.priority < currentThread.priority && currentThread.manager.dispatchEnabled && this.context.interruptManager.enabled) {
+			return PromiseFast.resolve(0);
+		}
+		return 0;
 	}
 
 	@nativeFunction(0x71BC9871, 150)

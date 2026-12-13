@@ -197,6 +197,7 @@ export class Thread {
 		//console.log(promise);
 
 		promise.thenFast((result: any) => {
+			if (this.waitingPromise !== promise) return;
 			this.waitingPromise = null;
 			this.waitingName = null;
 			this.waitingObject = null;
@@ -234,6 +235,10 @@ export class Thread {
 
     stop(reason: string) {
 		this.running = false;
+		this.waitingPromise = null;
+		this.waitingName = null;
+		this.waitingObject = null;
+		this.acceptingCallbacks = false;
 		this.runningStop();
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
@@ -367,13 +372,13 @@ export class ThreadManager implements Component {
 
 			if (runningThreadCount != 0) {
                 try {
-                    schedulable.forEach((thread) => {
-                        if (thread.running && (thread.priority == runningPriority)) {
-                            // No callbacks?
-                            this.callbackManager.executeLaterPendingWithinThread(thread);
-                            this.runThreadStep(thread);
-                        }
-                    });
+                    // Yielding to the host does not rotate the guest's ready queue.
+                    const ready = schedulable.filter(thread => thread.running && thread.priority === runningPriority);
+                    const thread = ready.includes(this.current) ? this.current : ready[0];
+                    if (thread) {
+                        this.callbackManager.executeLaterPendingWithinThread(thread);
+                        this.runThreadStep(thread);
+                    }
                 } catch (e) {
                     if (ProgramExitException.is(e)) {
                         console.error("Stopping game due to error", e)
