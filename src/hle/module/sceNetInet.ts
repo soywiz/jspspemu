@@ -38,6 +38,10 @@ const SO_TYPE = 0x1008;
 const SO_NBIO = 0x1009;
 const MSG_PEEK = 2;
 const MSG_DONTWAIT = 0x80;
+const POLLIN = 0x1;
+const POLLOUT = 0x4;
+const POLLNVAL = 0x20;
+const POLLFD_SIZE = 8;
 const UDP_SEND_BUFFER = 9216;
 const UDP_RECEIVE_BUFFER = 41600;
 const TCP_BUFFER = 16384;
@@ -166,6 +170,14 @@ export class sceNetInet {
 
     private isLoopback(ip: number) {
         return ip >>> 24 === 127;
+    }
+
+    private canRead(socket: InetSocket) {
+        return socket.datagrams.length !== 0 || socket.pendingError !== 0;
+    }
+
+    private canWrite(socket: InetSocket) {
+        return socket.type === SOCK_DGRAM;
     }
 
     @nativeFunction(0x1A33F9AE, 150)
@@ -391,11 +403,11 @@ export class sceNetInet {
                 if (!readable && !writable && !((requested[2]?.[word] ?? 0) & bit)) continue;
                 const socket = this.sockets.get(id);
                 if (!socket) return this.fail(thread, EBADF);
-                if (readable && (socket.datagrams.length || socket.pendingError)) {
+                if (readable && this.canRead(socket)) {
                     result[0][word] |= bit;
                     ready++;
                 }
-                if (writable && socket.type === SOCK_DGRAM) {
+                if (writable && this.canWrite(socket)) {
                     result[1][word] |= bit;
                     ready++;
                 }
@@ -420,6 +432,41 @@ export class sceNetInet {
                     this.succeed(thread);
                 }
             },
+        });
+    }
+
+    @nativeFunction(0xFAABB1DD, 150)
+    @I32 sceNetInetPoll(@PTR descriptors: Stream | null, @I32 count: number, @I32 timeout: number, @THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        if (count < 0 || count > SOCKET_LIMIT + 1) return this.fail(thread, EINVAL);
+        if (count && (!descriptors || descriptors.available < count * POLLFD_SIZE)) return this.fail(thread, EFAULT);
+        const requested = Array.from({length: count}, (_, index) => {
+            const entry = descriptors!.sliceFrom(index * POLLFD_SIZE);
+            return {id: entry.readInt32(), events: entry.readUInt16(), result: entry};
+        });
+        const check = () => {
+            let ready = 0;
+            for (const {id, events, result} of requested) {
+                const socket = this.sockets.get(id);
+                let returned = 0;
+                if (!socket) returned = POLLNVAL;
+                else {
+                    if ((events & POLLIN) && this.canRead(socket)) returned |= POLLIN;
+                    if ((events & POLLOUT) && this.canWrite(socket)) returned |= POLLOUT;
+                }
+                result.slice().writeUInt16(returned);
+                if (returned) ready++;
+            }
+            return ready ? this.succeed(thread, ready) : undefined;
+        };
+        const ready = check();
+        if (ready !== undefined) return ready;
+        if (timeout === 0 || thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) {
+            return this.succeed(thread);
+        }
+        return this.waiters.wait(thread, check, timeout < 0 ? null : timeout * 1000, AcceptCallbacks.NO, {
+            timeoutResult: 0,
+            finish: result => { if (result === 0) this.succeed(thread); },
         });
     }
 
