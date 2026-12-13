@@ -208,6 +208,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/errnothread',
     'net/inet/errors',
     'net/inet/limits',
+    'net/inet/msg',
     'net/inet/options',
     'net/inet/poll',
     'net/inet/polledge',

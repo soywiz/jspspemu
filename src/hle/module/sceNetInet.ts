@@ -4,6 +4,7 @@ import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import type {Thread} from "../manager/thread";
 import {InetTcpEndpoint} from "../manager/inet_tcp";
+import {readInetMessage} from "../manager/inet_message";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 
@@ -55,6 +56,7 @@ const SO_ERROR = 0x1007;
 const SO_TYPE = 0x1008;
 const SO_NBIO = 0x1009;
 const MSG_PEEK = 2;
+const MSG_TRUNC = 0x10;
 const MSG_WAITALL = 0x40;
 const MSG_DONTWAIT = 0x80;
 const POLLIN = 0x1;
@@ -523,12 +525,38 @@ export class sceNetInet {
         const socket = this.sockets.get(id);
         if (!socket) return this.fail(thread, EBADF);
         if (socket.type !== SOCK_DGRAM) return this.fail(thread, EOPNOTSUPP);
+        if (!destination) {
+            return socket.peer ? this.sendDatagram(socket, socket.peer, input, count, thread) : this.fail(thread, EDESTADDRREQ);
+        }
         if (socket.peer) return this.fail(thread, EISCONN);
         if (length !== SOCKADDR_SIZE) return this.fail(thread, EINVAL);
         if (!destination || destination.available < length) return this.fail(thread, EFAULT);
         const address = readAddress(destination);
         if (!address) return this.fail(thread, EAFNOSUPPORT);
         return this.sendDatagram(socket, address, input, count, thread);
+    }
+
+    @nativeFunction(0x774E36F4, 150)
+    @I32 sceNetInetSendmsg(@I32 id: number, @PTR header: Stream | null, @I32 flags: number, @THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        const socket = this.sockets.get(id);
+        if (!socket) return this.fail(thread, EBADF);
+        const msg = readInetMessage(this.context.memory, header);
+        if (typeof msg === 'number') return this.fail(thread, msg);
+        if (msg.controlLength) return this.fail(thread, EINVAL);
+        const destination = this.context.memory.getPointerStream(msg.name);
+        if (msg.name && (!destination || destination === Stream.INVALID)) return this.fail(thread, EFAULT);
+        if (!this.isStream(socket) && msg.size > Math.min(socket.sendBuffer, 65507)) return this.fail(thread, EMSGSIZE);
+        const count = this.isStream(socket) ? Math.min(msg.size, socket.sendBuffer) : msg.size;
+        const data = Stream.fromSize(count);
+        for (const vector of msg.vectors) {
+            if (!data.available) break;
+            data.writeBytes(vector.subarray(0, data.available));
+        }
+        data.position = 0;
+        return this.isStream(socket)
+            ? this.sceNetInetSend(id, data, count, flags, thread)
+            : this.sceNetInetSendto(id, data, count, flags, destination, msg.nameLength, thread);
     }
 
     @nativeFunction(0x7AA671BC, 150)
@@ -604,6 +632,44 @@ export class sceNetInet {
         if (count && (!output || output.available < count)) return this.fail(thread, EFAULT);
         if (from && (!fromLength || fromLength.available < 4 ||
             from.available < Math.min(fromLength.slice().readUInt32(), SOCKADDR_SIZE))) return this.fail(thread, EFAULT);
+        return this.receive(id, socket, count, flags, (bytes, source) => {
+            if (from && source) writeAddress(from, fromLength!, source);
+            if (bytes.length) output!.writeBytes(bytes);
+        }, thread);
+    }
+
+    @nativeFunction(0xEECE61D2, 150)
+    @I32 sceNetInetRecvmsg(@I32 id: number, @PTR header: Stream | null, @I32 flags: number, @THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        const socket = this.sockets.get(id);
+        if (!socket) return this.fail(thread, EBADF);
+        const endpoint = socket.endpoint;
+        if (this.isStream(socket) && !endpoint) return this.fail(thread, ENOTCONN);
+        if (!endpoint && socket.type !== SOCK_DGRAM) return this.fail(thread, EOPNOTSUPP);
+        const msg = readInetMessage(this.context.memory, header);
+        if (typeof msg === 'number') return this.fail(thread, msg);
+        const from = this.context.memory.getPointerStream(msg.name);
+        if (!endpoint && msg.name && (!from || from === Stream.INVALID ||
+            from.available < Math.min(msg.nameLength, SOCKADDR_SIZE))) return this.fail(thread, EFAULT);
+
+        return this.receive(id, socket, msg.size, flags, (bytes, source, fullLength) => {
+            let offset = 0;
+            for (const vector of msg.vectors) {
+                if (offset >= bytes.length) break;
+                const part = bytes.subarray(offset, offset + vector.length);
+                vector.set(part);
+                offset += part.length;
+            }
+            const nameLength = header!.sliceFrom(4);
+            if (from && source && !endpoint) writeAddress(from, nameLength, source);
+            if (endpoint) nameLength.writeInt32(0);
+            header!.sliceFrom(20).writeInt32(0).writeInt32(bytes.length < fullLength ? MSG_TRUNC : 0);
+        }, thread);
+    }
+
+    private receive(id: number, socket: InetSocket, count: number, flags: number,
+                    output: (bytes: Uint8Array, from: InetAddress | undefined, fullLength: number) => void, thread: Thread) {
+        const endpoint = socket.endpoint;
         const peek = !!(flags & MSG_PEEK);
         const nonblocking = Boolean(flags & MSG_DONTWAIT || socket.nonblocking || !this.canWait(thread));
         const minimum = nonblocking ? 1 : flags & MSG_WAITALL ? count : socket.receiveLowWater;
@@ -616,8 +682,7 @@ export class sceNetInet {
                 }
                 const bytes = endpoint.read(count, peek, minimum);
                 if (!bytes) return undefined;
-                if (from) writeAddress(from, fromLength!, socket.peer!);
-                if (bytes.length) output!.writeBytes(bytes);
+                output(bytes, socket.peer, bytes.length);
                 if (!peek) this.wakeWaiters();
                 return this.succeed(thread, bytes.length);
             }
@@ -628,9 +693,8 @@ export class sceNetInet {
                 return this.fail(thread, error);
             }
             if (!packet) return undefined;
-            if (from) writeAddress(from, fromLength!, packet.from);
             const size = Math.min(count, packet.data.byteLength);
-            if (size) output!.writeBytes(new Uint8Array(packet.data, 0, size));
+            output(new Uint8Array(packet.data, 0, size), packet.from, packet.data.byteLength);
             if (!peek) {
                 socket.datagrams.shift();
                 socket.queuedBytes -= packet.data.byteLength + SOCKADDR_SIZE;
