@@ -7,6 +7,8 @@ import {CpuBackend} from "../src/core/cpu/cpu_core";
 import {PspDateFormat} from "../src/hle/config";
 import {PspLanguages} from "../src/hle/structs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
+import {MountableVfs} from "../src/hle/vfs/vfs_mountable";
+import {ProxyVfs} from "../src/hle/vfs/vfs";
 import {UriVfs} from "../src/hle/vfs/vfs_uri";
 import {Iso} from "../src/format/iso";
 
@@ -98,10 +100,11 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     }
 
     const basePath = `${upstreamRoot}/tests/${name}`;
-    const [executable, reference, hasReferenceImage] = await Promise.all([
+    const [executable, reference, hasReferenceImage, atracParentSample] = await Promise.all([
         downloadFileAsync(basePath + '.prx'),
         downloadFileAsync(basePath + '.expected'),
         statFileAsync(basePath + '.expected.bmp').then(() => true, () => false),
+        name.startsWith('audio/atrac/second/') ? downloadFileAsync(`${upstreamRoot}/tests/audio/atrac/sample.at3`) : null,
     ]);
     if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
@@ -139,6 +142,13 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 emulator.fileManager.mount('disc0', mount).mount('umd0', mount);
             }
             emulator.fileManager.mount('host0', new UriVfs(upstreamRoot, false, directoryReader));
+            // These fixtures load the ATRAC sample from their parent directory.
+            if (atracParentSample) {
+                const memoryStick = emulator.fileManager.getDevice('ms0').vfs;
+                const mounts = memoryStick instanceof ProxyVfs && memoryStick.parentVfsList.find(vfs => vfs instanceof MountableVfs);
+                if (!(mounts instanceof MountableVfs)) throw new Error('Memory Stick fixture mount is unavailable');
+                mounts.mountFileData('/PSP/GAME/sample.at3', atracParentSample);
+            }
             return await emulator.context.threadManager.waitExitGameAsync();
         };
         const timeout = new Promise<never>((_, reject) => {

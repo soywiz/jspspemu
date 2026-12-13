@@ -1,6 +1,6 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
-import {AcceptCallbacks, logger} from "../../global/utils";
+import {AcceptCallbacks} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Atrac3PlusUtil, AtracFileInfo} from "../../me/atrac3plus/Atrac3PlusUtil";
@@ -146,6 +146,7 @@ export class sceAtrac3plus {
         id.dataMem = new Uint8ArrayMem(id.data);
         id.startAddr = id.readAddr = id.currentFrame = 0;
         id.loopByteOffset = 0;
+        id.secondBufferAddress = id.secondBufferCapacity = 0;
         id.endAddr = data.length;
         id.decoder.init(info.atracBytesPerFrame, info.atracChannels, 2, 0);
         id.skipSamples = id.firstValidSample % id.frameSamples;
@@ -201,7 +202,8 @@ export class sceAtrac3plus {
         output.writeInt32(id.streamed ? id.byteAvailable : id.endAddr);
         output.writeInt32(id.streamed ? id.guestReadOffset : info.inputFileDataOffset);
         output.skip(4);
-        output.writeInt32(id.guestBuffer).writeInt32(0).writeInt32(id.guestCapacity).writeInt32(0);
+        output.writeInt32(id.guestBuffer).writeInt32(id.secondBufferAddress);
+        output.writeInt32(id.guestCapacity).writeInt32(id.secondBufferCapacity);
         if (initializeState) {
             memory.writeInt8(base + atracContextStateOffset, id.bufferState);
         }
@@ -221,25 +223,34 @@ export class sceAtrac3plus {
         return 0;
     }
 
+    @nativeFunction(0xECA32A99, 150)
+    @I32 sceAtracIsSecondBufferNeeded(@I32 atID: number) {
+        const error = this.validateManagedTrack(atID);
+        if (error) return error;
+        return Number(this.getBufferState(this.getAtrac(atID)) === AtracBufferState.StreamingLoopWithTrailer);
+    }
+
     @nativeFunction(0x83E85EA0, 150)
-    @U32 sceAtracGetSecondBufferInfo(@I32 atID: number, @PTR puiPosition: Stream, @PTR puiDataByte: Stream) {
-        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
-        logger.error(`sceAtracGetSecondBufferInfo Not implemented (${atID}, ${puiPosition}, ${puiDataByte})`)
-        const id = this.getAtrac(atID)
-        if (!id.isSecondBufferNeeded) {
-            puiPosition.writeInt32(0)
-            puiDataByte.writeInt32(0)
-            return SceKernelErrors.ERROR_ATRAC_SECOND_BUFFER_NOT_NEEDED
-        } else {
-            puiPosition.writeInt32(id.secondBufferReadPosition)
-            puiDataByte.writeInt32(id.secondBufferSize)
-            return 0
-        }
+    @U32 sceAtracGetSecondBufferInfo(@I32 atID: number, @PTR position: Stream, @PTR size: Stream) {
+        const needed = this.sceAtracIsSecondBufferNeeded(atID);
+        if (needed !== 0 && needed !== 1) return needed;
+        if (!position || position.available < 4 || !size || size.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const id = this.getAtrac(atID);
+        position.writeInt32(needed ? id.info.inputFileDataOffset + id.loopEndOffset : 0);
+        size.writeInt32(needed ? id.info.inputDataSize - id.loopEndOffset : 0);
+        return needed ? 0 : SceKernelErrors.ATRAC_ERROR_SECOND_BUFFER_NOT_NEEDED;
     }
 
     @nativeFunction(0x83BF7AFD, 150)
-    @U32 sceAtracSetSecondBuffer(@I32 id: number, @PTR pucSecondBufferAddr: Stream, @U32 uiSecondBufferByte: number) {
-        //throw (new Error("Not implemented sceAtracSetSecondBuffer"));
+    @U32 sceAtracSetSecondBuffer(@I32 atID: number, @U32 address: number, @I32 capacity: number) {
+        const needed = this.sceAtracIsSecondBufferNeeded(atID);
+        if (needed !== 0 && needed !== 1) return needed;
+        const id = this.getAtrac(atID);
+        const minimum = Math.min(3 * id.info.atracBytesPerFrame, id.info.inputDataSize - id.loopEndOffset);
+        if (capacity < minimum) return SceKernelErrors.ATRAC_ERROR_SIZE_TOO_SMALL;
+        if (!needed) return SceKernelErrors.ATRAC_ERROR_SECOND_BUFFER_NOT_NEEDED;
+        id.secondBufferAddress = address;
+        id.secondBufferCapacity = capacity;
         return 0;
     }
 
@@ -300,7 +311,6 @@ export class sceAtrac3plus {
         if (!this.hasById(idAT)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const id = this.getAtrac(idAT);
         if (!id.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
-        if (id.isSecondBufferNeeded && !id.isSecondBufferSet) return SceKernelErrors.ERROR_ATRAC_SECOND_BUFFER_NEEDED;
 
         const prerollError = this.decodePreroll(id);
         if (prerollError) return prerollError;
@@ -503,7 +513,7 @@ export class sceAtrac3plus {
 
     private getResetBufferInfo(id: AtracID, sample: number) {
         const state = this.getBufferState(id);
-        if (state === AtracBufferState.StreamingLoopWithTrailer && !id.isSecondBufferSet) {
+        if (state === AtracBufferState.StreamingLoopWithTrailer && !id.secondBufferCapacity) {
             return SceKernelErrors.ATRAC_ERROR_SECOND_BUFFER_NEEDED;
         }
         const absoluteSample = (sample + id.firstValidSample) >>> 0;
@@ -572,13 +582,11 @@ class AtracID {
 
     decoder = new Atrac3plusDecoder()
     context?: MemoryPartition;
-    isSecondBufferNeeded = false
-    isSecondBufferSet = false
     info = new AtracFileInfo()
     atracCurrentSample: Int = 0
     get atracEndSample(): Int { return this.info.atracEndSample }
-    secondBufferReadPosition: Int = 0
-    secondBufferSize: Int = 0
+    secondBufferAddress = 0;
+    secondBufferCapacity = 0;
     data = new Uint8Array(0)
     // @ts-ignore
     dataMem: IMemory
@@ -600,6 +608,11 @@ class AtracID {
     get decoderDelay() { return this.codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69; }
     get firstValidSample() { return Math.max(0, this.info.atracSampleOffset + this.decoderDelay); }
     get fileReadOffset() { return this.readAddr - this.loopByteOffset; }
+    get loopEndOffset() {
+        const loop = this.info.loops[0];
+        const end = loop ? this.firstValidSample + loop.endSample : 0;
+        return Math.min(this.info.inputDataSize, (Math.floor(end / this.frameSamples) + 1) * this.info.atracBytesPerFrame);
+    }
 
     get bufferState() {
         if (!this.dataMem) return AtracBufferState.NoData;
