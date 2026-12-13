@@ -479,6 +479,9 @@ void main() {
     #ifdef TRANSFORM_2D
       #if VERTEX_POSITION == TYPE_BYTE
       pos.xyz = vec3(0.0);
+      #elif VERTEX_POSITION == TYPE_SHORT
+      // The PSP treats only Z as unsigned in a through-mode short position.
+      if (pos.z < 0.0) pos.z += 65536.0;
       #endif
       #ifdef POINT_PRIMITIVE
       pos.xy = floor(pos.xy) + 0.5;

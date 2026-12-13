@@ -132,7 +132,8 @@ class PrimitiveContinuation {
             const to = vertex * format.size;
             vertices.set(this.data.subarray(from, from + previous.positionOffset), to);
             for (let axis = 0; axis < 3; axis++) {
-                const position = source.getInt16(from + previous.positionOffset + axis * 2, true);
+                const component = from + previous.positionOffset + axis * 2;
+                const position = format.transform2D && axis === 2 ? source.getUint16(component, true) : source.getInt16(component, true);
                 target.setFloat32(to + format.positionOffset + axis * 4, position * scale, true);
             }
         }
