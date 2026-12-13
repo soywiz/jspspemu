@@ -37,6 +37,8 @@ export class KernelWaitQueue<T> {
                         timeout.slice().writeUInt32(remaining);
                     }
                     onFinish?.(result);
+                    // This is a PSP kernel wake, so the thread is ready before the syscall returns.
+                    thread.completeWait(promise, result);
                     resolve(result);
                 },
             };

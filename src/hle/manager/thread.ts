@@ -11,6 +11,7 @@ import {
 } from "../../global/utils";
 import {waitAsync} from "../../global/async";
 import {Integer64} from "../../global/int64";
+import {Stream} from "../../global/stream";
 import {MemoryManager, MemoryPartition} from "./memory";
 import {
     CpuConfig,
@@ -30,6 +31,7 @@ import {LwMutexManager} from "./lwmutex";
 import {SemaphoreManager} from "./semaphore";
 import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
+import {KernelWaitQueue} from "./waitqueue";
 
 const console = logger.named('hle.thread');
 
@@ -77,7 +79,6 @@ interface CallbackFrame {
 
 export class Thread {
     id: number = 0;
-	status: ThreadStatus = ThreadStatus.DORMANT;
 	initialPriority: number = 10;
 	entryPoint: number = 0;
 	priority: number = 10;
@@ -86,18 +87,25 @@ export class Thread {
 	//exitStatus: number = 0x800201a2;
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
     running: boolean = false;
+    suspended = false;
 	stackPartition: MemoryPartition;
 	preemptionCount: number = 0;
 	info: WaitingThreadInfo<any>|null = null;
 	waitingName: string|null = null;
 	waitingObject: any = null;
 	waitingPromise: PromiseFast<any>|null = null;
-    private runningPromise?: PromiseFast<number>;
-    private runningStop?: (exitStatus: number) => void;
+	private readonly exitWaiters = new KernelWaitQueue<void>(this, 'sceKernelWaitThreadEnd');
 	acceptingCallbacks = false;
 
     private callbackFrames: CallbackFrame[] = [];
     get inCallback() { return this.callbackFrames.length > 0; }
+    get active() { return this.manager.threads.has(this); }
+    get status() {
+        if (!this.active) return ThreadStatus.DORMANT;
+        if (this.suspended) return this.running ? ThreadStatus.SUSPEND : ThreadStatus.WAITSUSPEND;
+        if (!this.running) return ThreadStatus.WAIT;
+        return this.manager.current === this ? ThreadStatus.RUNNING : ThreadStatus.READY;
+    }
 
 	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number) {
         this.state.thread = this;
@@ -109,8 +117,8 @@ export class Thread {
 		this.stackPartition.deallocate();
 	}
 
-	waitEndAsync() {
-		return this.runningPromise;
+    waitEnd(waiter: Thread, timeout: Stream | null, callbacks: AcceptCallbacks) {
+        return this.exitWaiters.wait(waiter, undefined, timeout, callbacks);
 	}
 
 	private wakeupCount: number = 0;
@@ -131,7 +139,7 @@ export class Thread {
             this.wakeupCount--;
             return 0;
         }
-        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks);
+        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks, Compensate.NO);
 	}
 
 	wakeup() {
@@ -139,6 +147,7 @@ export class Thread {
             this.wakeupCount++;
             return false;
         }
+        this.completeWait(this.wakeupPromise!, 0);
         this.wakeupFunc(0);
         this.wakeupPromise = null;
         this.wakeupFunc = null;
@@ -230,30 +239,24 @@ export class Thread {
 
 		//console.log(promise);
 
-		promise.thenFast((result: any) => {
-            if (this.waitingPromise !== promise) {
-                const frame = this.callbackFrames.find(frame => frame.promise === promise);
-                if (!frame) return;
-                frame.info = frame.name = frame.object = frame.promise = null;
-                frame.acceptsCallbacks = false;
-                frame.running = true;
-                this.setWaitResult(frame.state, result);
-                return;
-            }
-			this.waitingPromise = null;
-			this.waitingName = null;
-			this.waitingObject = null;
-			this.acceptingCallbacks = false;
-            this.setWaitResult(this.state, result);
+        promise.thenFast(result => this.completeWait(promise, result, compensate === Compensate.YES ? startTime : undefined));
+    }
 
-			if (compensate == Compensate.YES) {
-                const endTime = performance.now();
-                this.accumulatedMicroseconds += (endTime - startTime) * 1000;
-			}
-
-			//console.error(`resumed ${this.name}`);
-            this.resume();
-        });
+    completeWait(promise: PromiseFast<any>, result: any, startTime?: number) {
+        if (this.waitingPromise !== promise) {
+            const frame = this.callbackFrames.find(frame => frame.promise === promise);
+            if (!frame) return;
+            frame.info = frame.name = frame.object = frame.promise = null;
+            frame.acceptsCallbacks = false;
+            frame.running = true;
+            this.setWaitResult(frame.state, result);
+            return;
+        }
+        this.info = this.waitingPromise = this.waitingName = this.waitingObject = null;
+        this.acceptingCallbacks = false;
+        this.setWaitResult(this.state, result);
+        if (startTime !== undefined) this.accumulatedMicroseconds += (performance.now() - startTime) * 1000;
+        this.resume();
     }
 
     private setWaitResult(state: CpuState, result: any) {
@@ -308,13 +311,13 @@ export class Thread {
     rescheduleAfterWake(result: number | boolean) {
         if (typeof result === 'number') return result;
         if (result && this.state.IC && this.manager.dispatchEnabled && !this.state.insideInterrupt) {
-            return PromiseFast.resolve(0);
+            this.state.V0 = 0;
+            this.state.throwEndCycles();
         }
         return 0;
     }
 
     start() {
-		this.runningPromise = new PromiseFast<number>(resolve => { this.runningStop = resolve; });
 		this.readyOrder = this.manager.nextReadyOrder();
 		this.running = true;
 		console.info('starting thread ', this.name);
@@ -334,6 +337,7 @@ export class Thread {
         if (this.callbackFrames.length) this.state = this.callbackFrames[0].state;
         this.callbackFrames.length = 0;
 		this.running = false;
+		this.suspended = false;
 		this.waitingPromise = null;
 		this.waitingName = null;
 		this.waitingObject = null;
@@ -341,8 +345,7 @@ export class Thread {
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
-		this.runningStop?.(this.exitStatus);
-		this.runningPromise = this.runningStop = undefined;
+		this.exitWaiters.finishAll(this.exitStatus, this.priority);
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
 		this.manager.threads.delete(this);
@@ -453,7 +456,7 @@ export class ThreadManager implements Component {
             const schedulable = canDispatch ? this.threads.elements : [this.current];
             let next: Thread | undefined;
             for (const thread of schedulable) {
-                if (!thread || (!thread.running && !(canDispatch && thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread)))) continue;
+                if (!thread || thread.suspended || (!thread.running && !(canDispatch && thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread)))) continue;
                 if (!next || thread.priority < next.priority ||
                     (thread.priority === next.priority && thread.readyOrder < next.readyOrder)) next = thread;
             }

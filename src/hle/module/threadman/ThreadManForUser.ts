@@ -3,8 +3,7 @@
 	logger,
 	PromiseFast,
 	sprintf,
-	UidCollection,
-	WaitingThreadInfo
+	UidCollection
 } from "../../../global/utils";
 import {Stream} from "../../../global/stream";
 import {
@@ -74,7 +73,6 @@ export class ThreadManForUser {
 
             const newThread = this.context.threadManager.create(name, entryPoint, initPriority, stackSize, attributes);
             newThread.id = this.threadUids.allocate(newThread);
-			newThread.status = ThreadStatus.DORMANT;
 
 			newThread.state.GP = currentThread.state.GP;
 
@@ -109,21 +107,29 @@ export class ThreadManForUser {
 		return this._sceKernelDelayThreadCB(thread, delayInMicroseconds, AcceptCallbacks.YES);
 	}
 
-	private _sceKernelWaitThreadEndCB(thread: Thread, acceptCallbacks:AcceptCallbacks) {
-        const promise = thread.waitEndAsync();
-        return promise ? new WaitingThreadInfo('sceKernelWaitThreadEnd', thread, promise, acceptCallbacks) : thread.exitStatus;
-	}
+    private waitThreadEnd(current: Thread, threadId: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
+        if (threadId === 0 || current.id === threadId) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+        if (current.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!current.manager.dispatchEnabled || !current.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread.active) {
+            if (callbacks === AcceptCallbacks.YES) this.context.callbackManager.runPendingFromSyscall(current, thread.exitStatus);
+            return thread.exitStatus;
+        }
+        if (timeout === Stream.INVALID) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (timeout?.slice().readUInt32() === 0) return SceKernelErrors.ERROR_KERNEL_WAIT_TIMEOUT;
+        return thread.waitEnd(current, timeout, callbacks);
+    }
 
 	@nativeFunction(0x840E8133, 150)
-    @U32 sceKernelWaitThreadEndCB(@U32 threadId: number, @PTR timeoutPtr: Stream):any {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-		return this._sceKernelWaitThreadEndCB(this.getThreadById(threadId), AcceptCallbacks.YES);
+    @U32 sceKernelWaitThreadEndCB(@THREAD current: Thread, @U32 threadId: number, @PTR timeoutPtr: Stream | null) {
+		return this.waitThreadEnd(current, threadId, timeoutPtr, AcceptCallbacks.YES);
 	}
 
 	@nativeFunction(0x278C0DF5, 150)
-    @U32 sceKernelWaitThreadEnd(@U32 threadId: number, @PTR timeoutPtr: Stream): any {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-		return this._sceKernelWaitThreadEndCB(this.getThreadById(threadId), AcceptCallbacks.NO);
+    @U32 sceKernelWaitThreadEnd(@THREAD current: Thread, @U32 threadId: number, @PTR timeoutPtr: Stream | null) {
+		return this.waitThreadEnd(current, threadId, timeoutPtr, AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0x94AA61EE, 150)
@@ -333,17 +339,25 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0x9944F31F, 150)
-    @I32 sceKernelSuspendThread(@I32 threadId: number) {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-		this.getThreadById(threadId).suspend();
-		return 0;
+    @I32 sceKernelSuspendThread(@THREAD current: Thread, @I32 threadId: number) {
+        if (threadId === 0 || threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+        const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread.active) return SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
+        if (thread.suspended) return SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_SUSPEND;
+        thread.suspended = true;
+        return 0;
 	}
 
 	@nativeFunction(0x75156E8F, 150)
-    @I32 sceKernelResumeThread(@I32 threadId: number) {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-		this.getThreadById(threadId).resume();
-		return 0;
+    @I32 sceKernelResumeThread(@THREAD current: Thread, @I32 threadId: number) {
+        if (threadId === 0 || threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+        const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread.suspended) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_SUSPEND;
+        thread.suspended = false;
+        if (thread.running) thread.readyOrder = thread.manager.nextReadyOrder();
+        return current.rescheduleAfterWake(thread.running && thread.priority < current.priority);
 	}
 
 	@nativeFunction(0x17C1684E, 150)
