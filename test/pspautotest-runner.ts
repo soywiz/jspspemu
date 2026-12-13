@@ -109,9 +109,10 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         ? await Iso.fromStreamAsync(MemoryAsyncStream.fromArrayBuffer(await downloadFileAsync(umdTestImage)))
         : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
-    // The message test repeats the complete dialog lifecycle. Nested browser timers also slow savedata polling.
+    // The dialog and PSMF start cases repeat operations with guest waits. Nested browser timers also slow savedata polling.
     const browser = typeof document !== 'undefined';
-    const needsExtraTime = name === 'utility/msgdialog/dialog' || (name === 'utility/savedata/noupdate' && browser);
+    const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
+        (name === 'utility/savedata/noupdate' && browser);
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     // These audio cases wait for thousands of SAS grains, each with a separate Media Engine delay.
     if (name === 'audio/sascore/adsrcurve' || name === 'audio/reverb/volume') deadlineMs = browser ? 150000 : 60000;

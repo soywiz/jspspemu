@@ -415,6 +415,7 @@ export const enabledPspAutotests: readonly string[] = [
     'video/psmfplayer/setpsmf',
     'video/psmfplayer/setpsmfoffset',
     'video/psmfplayer/settempbuf',
+    'video/psmfplayer/start',
     'video/psmfplayer/stop',
     'video/psmfplayer/update',
 ];

@@ -39,6 +39,7 @@ const PLAYER_RING_SIZE = 500 * PSMF_HEADER_SIZE;
 class PsmfMedia {
     readonly video = new Set<number>();
     readonly audio = new Set<number>();
+    private scannedEntireProgram = false;
 
     constructor(readonly entry: VfsEntry, readonly header: PsmfHeader, private offset: number) { }
 
@@ -53,11 +54,17 @@ class PsmfMedia {
 
     async inspectTracks(canRead: () => boolean) {
         // A PSMF can declare extra tracks that have no packets in its program stream.
-        const program = this.openProgram(canRead, Math.min(this.header.size, PLAYER_RING_SIZE));
+        const size = Math.min(this.header.size, PLAYER_RING_SIZE);
+        const program = this.openProgram(canRead, size);
         while (await program.nextPacket()) {
             if (this.header.video.every(track => this.video.has(track.id)) &&
                 this.header.audio.every(track => this.audio.has(track))) return;
         }
+        this.scannedEntireProgram = size === this.header.size && canRead();
+    }
+
+    missingAudio(track: number) {
+        return track >= 0 && this.scannedEntireProgram && !this.audio.has(this.header.audio[track]);
     }
 }
 
@@ -178,10 +185,12 @@ export class scePsmfPlayer {
             if (audioStream < 0 || audioStream >= source.header.audio.length) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
         }
         if (mode < PLAY || mode > PAUSE || pts !== 0) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
-        const restarting = this.playback?.status === PLAYING;
+        const previous = this.playback;
         this.closePlayback();
-        this.playback = new PsmfPlayback(source, track, mode, speed, videoStream, source.header.audio.length ? audioStream : -1);
-        return restarting ? this.waitForWorker(thread, 0, VIDEO_DECODE_US) : 0;
+        const playback = new PsmfPlayback(source, track, mode, speed, videoStream, source.header.audio.length ? audioStream : -1);
+        if (previous) playback.preserveDisplayedFrame(previous);
+        this.playback = playback;
+        return previous?.status === PLAYING ? this.waitForWorker(thread, 0, VIDEO_DECODE_US) : 0;
     }
 
     @nativeFunction(0x1078C008, 150)
@@ -231,7 +240,7 @@ export class scePsmfPlayer {
     @nativeFunction(0x3ED62233, 150)
     @I32 scePsmfPlayerGetCurrentPts(@PTR input: Stream | null, @PTR pts: Stream | null) {
         if (!this.isPlayer(input) || !this.source) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
-        if (!this.playback?.frame) return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
+        if (!this.playback?.visibleFrame) return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
         if (!pts || pts.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
         pts.writeUInt32(this.playback.pts);
         return 0;
@@ -369,7 +378,7 @@ export class scePsmfPlayer {
         const memory = this.context.memory;
         if (!memory.isValidAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
         const writeFrame = () => {
-            const frame = playback.frame;
+            const frame = playback.visibleFrame;
             if (!frame) return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
             if (stride < frame.width) return SceKernelErrors.ERROR_INVALID_VALUE;
             const size = PixelConverter.getSizeInBytes(this.pixelFormat, (frame.height - 1) * stride + frame.width);
@@ -504,7 +513,7 @@ export class scePsmfPlayer {
 
 class PsmfPlayback {
     status = PLAYING;
-    frame?: AvcFrame;
+    private frame?: AvcFrame;
     pts = -PSMF_FRAME_DURATION;
     warmup = 0;
     updates = 0;
@@ -518,6 +527,7 @@ class PsmfPlayback {
     private audioStartPts = 0;
     private stepPending = false;
     private decodedPts = -PSMF_FRAME_DURATION;
+    private skipThroughPts = -PSMF_FRAME_DURATION;
 
     constructor(private source: PsmfMedia, readonly track: PsmfVideoTrack, public mode: number, readonly speed: number,
         readonly videoStream: number, public audioStream: number) {
@@ -529,6 +539,16 @@ class PsmfPlayback {
         this.stepPending = mode === STEP_FRAME;
     }
 
+    get visibleFrame() {
+        // The player waits for both selected streams to become ready before presenting a frame.
+        return this.source.missingAudio(this.audioStream) ? undefined : this.frame;
+    }
+
+    preserveDisplayedFrame(previous: PsmfPlayback) {
+        this.frame = previous.visibleFrame;
+        if (this.frame) this.pts = previous.pts;
+    }
+
     repeat() {
         const playback = new PsmfPlayback(this.source, this.track, this.mode, this.speed, this.videoStream, this.audioStream);
         playback.warmup = this.warmup;
@@ -537,8 +557,8 @@ class PsmfPlayback {
 
     reselect(track: PsmfVideoTrack, stream: number) {
         const playback = new PsmfPlayback(this.source, track, this.mode, this.speed, stream, this.audioStream);
-        playback.frame = this.frame;
-        playback.pts = this.pts;
+        playback.preserveDisplayedFrame(this);
+        playback.skipThroughPts = playback.pts;
         playback.warmup = this.warmup;
         playback.audio = this.audio;
         playback.audioStartPts = this.audioStartPts;
@@ -555,7 +575,7 @@ class PsmfPlayback {
     }
 
     getAudio() {
-        if (this.audioStream < 0 || this.mode === PAUSE || this.warmup < WARMUP_CALLS) return;
+        if (this.audioStream < 0 || this.source.missingAudio(this.audioStream) || this.mode === PAUSE || this.warmup < WARMUP_CALLS) return;
         return this.audio ??= new PsmfAudioPlayback(this.source, this.audioStream, this.audioStartPts);
     }
 
@@ -595,7 +615,7 @@ class PsmfPlayback {
                 }
                 if (frame) {
                     this.decodedPts += PSMF_FRAME_DURATION;
-                    if (this.decodedPts > this.pts) {
+                    if (this.decodedPts > this.skipThroughPts) {
                         this.frame = frame;
                         this.pts = this.decodedPts;
                         return;
