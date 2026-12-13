@@ -75,6 +75,7 @@ export const enabledPspAutotests: readonly string[] = [
     'power/volatile/trylock',
     'power/volatile/unlock',
     'rtc/arithmetic',
+    'rtc/convert',
     'rtc/lookup',
     'rtc/rtc',
     'string/string',

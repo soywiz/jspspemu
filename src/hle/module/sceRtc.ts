@@ -2,8 +2,23 @@
 import {Stream} from "../../global/stream";
 import {Integer64} from "../../global/int64";
 import {EmulatorContext} from "../../emu/context";
-import {I32, I64, nativeFunction, PTR, U32} from "../utils";
+import {I32, I64, nativeFunction, PTR, STRING, U32} from "../utils";
 import {ScePspDateTime} from "../structs";
+import {sprintf} from "../../global/utils";
+
+const UNIX_EPOCH = Integer64.fromNumber(62135596800000000);
+const FILETIME_EPOCH = Integer64.fromNumber(50491123200000000);
+const TICKS_PER_SECOND = Integer64.fromInt(1000000);
+const TICKS_PER_MINUTE = Integer64.fromInt(60000000);
+const FILETIME_UNITS_PER_TICK = Integer64.fromInt(10);
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function divideUnsigned(value: Integer64, divisor: number) {
+    const high = value.high >>> 0;
+    const low = (high % divisor) * 0x100000000 + value.lowUnsigned;
+    return Integer64.fromBits(Math.floor(low / divisor), Math.floor(high / divisor));
+}
 
 export class sceRtc {
     constructor(private context: EmulatorContext) { }
@@ -13,6 +28,20 @@ export class sceRtc {
         if (!address || (address & 3) || !memory.isValidAddress(address + 7)) return null;
         const pointer = memory.getPointerStream(address, 8);
         return pointer === Stream.INVALID ? null : pointer;
+    }
+
+    private validPointer(pointer: Stream | null, length: number): pointer is Stream {
+        return !!pointer && pointer !== Stream.INVALID && pointer.length >= length;
+    }
+
+    private readDate(pointer: Stream | null) {
+        if (this.validPointer(pointer, ScePspDateTime.struct.length)) return ScePspDateTime.struct.read(pointer);
+    }
+
+    private writeDate(pointer: Stream | null, date: ScePspDateTime) {
+        if (!this.validPointer(pointer, ScePspDateTime.struct.length)) return false;
+        ScePspDateTime.struct.write(pointer, date);
+        return true;
     }
 
     @nativeFunction(0x9ED0AE87, 150)
@@ -142,14 +171,148 @@ export class sceRtc {
 
 	@nativeFunction(0x6FF40ACC, 150)
     @I32 sceRtcGetTick(@PTR datePtr: Stream, @PTR ticksPtr: Stream) {
-		try {
-            const date = ScePspDateTime.struct.read(datePtr);
-            ticksPtr.writeUInt64(date.getTotalMicroseconds());
-			return 0;
-		} catch (e) {
-			return SceKernelErrors.ERROR_INVALID_VALUE;
-		}
+        const date = this.readDate(datePtr);
+        if (!date || date.year < 1 || date.year > 9999 || !this.validPointer(ticksPtr, 8)) {
+            return SceKernelErrors.ERROR_INVALID_VALUE;
+        }
+        ticksPtr.writeUInt64(date.getTotalMicroseconds());
+        return 0;
 	}
+
+    @nativeFunction(0x3A807CC8, 150)
+    @I32 sceRtcSetTime_t(@PTR date: Stream, @U32 seconds: number) {
+        return this.sceRtcSetTime64_t(date, Integer64.fromUnsignedInt(seconds));
+    }
+
+    @nativeFunction(0x1909C99B, 200)
+    @I32 sceRtcSetTime64_t(@PTR date: Stream, @I64 seconds: Integer64) {
+        const ticks = UNIX_EPOCH.add(seconds.multiply(TICKS_PER_SECOND));
+        return this.writeDate(date, ScePspDateTime.fromTicks(ticks)) ? 0 : 1;
+    }
+
+    @nativeFunction(0x27C4594C, 150)
+    @I32 sceRtcGetTime_t(@PTR date: Stream, @PTR seconds: Stream) {
+        return this.writeUnixTime(date, seconds, false);
+    }
+
+    @nativeFunction(0xE1C93E47, 200)
+    @I32 sceRtcGetTime64_t(@PTR date: Stream, @PTR seconds: Stream) {
+        return this.writeUnixTime(date, seconds, true);
+    }
+
+    private writeUnixTime(input: Stream, output: Stream, wide: boolean) {
+        const date = this.readDate(input);
+        if (!date || !this.validPointer(output, wide ? 8 : 4)) return 1;
+        const seconds = divideUnsigned(date.getTotalMicroseconds().sub(UNIX_EPOCH), 1000000);
+        if (wide) output.writeUInt64(seconds);
+        else output.writeUInt32(seconds.lowUnsigned);
+        return 0;
+    }
+
+    @nativeFunction(0xF006F264, 150)
+    @I32 sceRtcSetDosTime(@PTR output: Stream, @U32 packedTime: number) {
+        const date = new ScePspDateTime();
+        date.year = 1980 + (packedTime >>> 25);
+        date.month = (packedTime >>> 21) & 15;
+        date.day = (packedTime >>> 16) & 31;
+        date.hour = (packedTime >>> 11) & 31;
+        date.minute = (packedTime >>> 5) & 63;
+        date.second = (packedTime & 31) * 2;
+        return this.writeDate(output, date) ? 0 : 1;
+    }
+
+    @nativeFunction(0x36075567, 150)
+    @I32 sceRtcGetDosTime(@PTR input: Stream, @PTR output: Stream) {
+        const date = this.readDate(input);
+        if (!date || !this.validPointer(output, 4)) return -1;
+        if (date.year < 1980 || date.year >= 2108) {
+            output.writeUInt32(date.year < 1980 ? 0 : 0xFF9FBF7D);
+            return -1;
+        }
+        output.writeUInt32(((date.year - 1980) << 25) | ((date.month & 15) << 21) | ((date.day & 31) << 16) |
+            ((date.hour & 31) << 11) | ((date.minute & 63) << 5) | ((date.second >>> 1) & 31));
+        return 0;
+    }
+
+    @nativeFunction(0x7ACE4C04, 150)
+    @I32 sceRtcSetWin32FileTime(@PTR output: Stream, @I64 value: Integer64) {
+        const ticks = FILETIME_EPOCH.add(divideUnsigned(value, 10));
+        return this.writeDate(output, ScePspDateTime.fromTicks(ticks)) ? 0 : -1;
+    }
+
+    @nativeFunction(0xCF561893, 150)
+    @I32 sceRtcGetWin32FileTime(@PTR input: Stream, @U32 output: number) {
+        const date = this.readDate(input);
+        if (!date) return -1;
+        const pointer = this.tickPointer(output);
+        if (!pointer) return SceKernelErrors.ERROR_INVALID_VALUE;
+        const ticks = date.getTotalMicroseconds().sub(FILETIME_EPOCH);
+        if (date.year < 1 || date.year > 9999 || ticks.isNegative()) {
+            pointer.writeUInt64(Integer64.ZERO);
+            return SceKernelErrors.ERROR_INVALID_VALUE;
+        }
+        pointer.writeUInt64(ticks.multiply(FILETIME_UNITS_PER_TICK));
+        return 0;
+    }
+
+    @nativeFunction(0xC663B3B9, 150)
+    @I32 sceRtcFormatRFC2822(@PTR output: Stream, @U32 input: number, @I32 timezone: number) {
+        return this.formatDate(output, input, timezone, false);
+    }
+
+    @nativeFunction(0x0498FB3C, 150)
+    @I32 sceRtcFormatRFC3339(@PTR output: Stream, @U32 input: number, @I32 timezone: number) {
+        return this.formatDate(output, input, timezone, true);
+    }
+
+    private formatDate(output: Stream, input: number, timezone: number, iso: boolean) {
+        const pointer = this.tickPointer(input);
+        if (!pointer) return -1;
+        const ticks = pointer.readInt64().add(Integer64.fromInt(timezone).multiply(TICKS_PER_MINUTE));
+        const date = ScePspDateTime.fromTicks(ticks);
+        const hours = Math.floor(Math.abs(timezone) / 60);
+        const minutes = Math.abs(timezone) % 60;
+        const sign = timezone < 0 ? '-' : '+';
+        const time = sprintf('%02d:%02d:%02d', date.hour, date.minute, date.second);
+        let text: string;
+        if (iso) {
+            const offset = timezone === 0 ? 'Z' : sprintf('%s%02d:%02d', sign, hours, minutes);
+            text = sprintf('%04d-%02d-%02dT%s.00%s', date.year, date.month, date.day, time, offset);
+        } else {
+            const weekday = this.context.rtc.getDayOfWeek(date.year, date.month, date.day);
+            text = sprintf('%s, %02d %s %04d %s %s%02d%02d', WEEKDAY_NAMES[weekday], date.day, MONTH_NAMES[date.month - 1],
+                date.year, time, sign, hours, minutes);
+        }
+        if (!this.validPointer(output, text.length + 1)) return -1;
+        output.writeStringz(text);
+        return 0;
+    }
+
+    @nativeFunction(0xDFBC5F16, 150)
+    @I32 sceRtcParseDateTime(@U32 output: number, @STRING input: string | null) {
+        const pointer = this.tickPointer(output);
+        if (!pointer || !input) return -1;
+        const date = new ScePspDateTime();
+        let offset = 0;
+        const iso = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{0,6}))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(input);
+        if (iso) {
+            const [, year, month, day, hour, minute, second, fraction = '', zone, sign, offsetHours, offsetMinutes] = iso;
+            [date.year, date.month, date.day, date.hour, date.minute, date.second] = [year, month, day, hour, minute, second].map(Number);
+            date.microseconds = Number(fraction) * 10 ** (6 - fraction.length);
+            if (zone !== 'Z') offset = (sign === '-' ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes));
+        } else {
+            const rfc = /^[^ ,]+, (\d{2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})$/.exec(input);
+            if (!rfc) return -1;
+            const [, day, month, year, hour, minute, second, sign, offsetHours, offsetMinutes] = rfc;
+            date.month = MONTH_NAMES.indexOf(month) + 1;
+            if (date.month === 0) return -1;
+            [date.year, date.day, date.hour, date.minute, date.second] = [year, day, hour, minute, second].map(Number);
+            offset = (sign === '-' ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes));
+        }
+        const ticks = date.getTotalMicroseconds().sub(Integer64.fromInt(offset).multiply(TICKS_PER_MINUTE));
+        pointer.writeUInt64(ticks);
+        return 0;
+    }
 
 	@nativeFunction(0x4CFA57B0, 150)
     @I32 sceRtcGetCurrentClock(@U32 dateAddress: number, @I32 timezone: number) {
