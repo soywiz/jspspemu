@@ -1,5 +1,6 @@
 export const PSMF_HEADER_SIZE = 2048;
 export const PSMF_FRAME_DURATION = 3003; // 90 kHz clock at 30000/1001 fps
+export const PSMF_AUDIO_DURATION = 4180; // 2048 samples at 44.1 kHz on a 90 kHz clock
 
 export interface PsmfVideoTrack {
     id: number;
@@ -33,7 +34,8 @@ export function readPsmfHeader(data: ArrayBuffer, available: number) {
             else if ((substream & 0xf0) === 0x10) pcmTracks++;
         }
     }
-    return {offset, size, duration: timestamp(0x5a) - timestamp(0x54), video, audio, pcmTracks};
+    const startPts = timestamp(0x54);
+    return {offset, size, startPts, duration: timestamp(0x5a) - startPts, video, audio, pcmTracks};
 }
 
 export type PsmfHeader = NonNullable<ReturnType<typeof readPsmfHeader>>;
@@ -46,6 +48,7 @@ export interface PsmfPacket {
     streamId: number;
     substreamId?: number;
     payload: Uint8Array;
+    pts?: number;
 }
 
 function append(first: Uint8Array, second: Uint8Array) {
@@ -107,6 +110,45 @@ export class PsmfVideoReader {
     }
 }
 
+/** Extracts ATRAC3+ access units from a private PSMF substream. */
+export class PsmfAtracReader {
+    private bytes = new Uint8Array(0);
+    private offset = 0;
+    private timestamp?: number;
+    private markers: {offset: number; pts: number}[] = [];
+
+    constructor(private program: PsmfProgramReader, private substreamId: number) { }
+
+    async nextFrame(): Promise<{bytes: Uint8Array; pts: number | undefined} | undefined> {
+        while (true) {
+            let sync = 0;
+            while (sync + 1 < this.bytes.length && (this.bytes[sync] !== 0x0f || this.bytes[sync + 1] !== 0xd0)) sync++;
+            this.discard(sync);
+            if (this.bytes.length >= 8) {
+                const payloadSize = (((this.bytes[2] & 3) << 8) | this.bytes[3]) * 8 + 8;
+                const size = 8 + payloadSize;
+                if (size <= this.bytes.length) {
+                    const frame = {bytes: this.bytes.subarray(8, size), pts: this.timestamp};
+                    this.timestamp = undefined;
+                    this.discard(size);
+                    return frame;
+                }
+            }
+            const packet = await this.program.nextPacket();
+            if (!packet) return;
+            if (packet.substreamId !== this.substreamId || packet.payload.length <= 4) continue;
+            if (packet.pts !== undefined) this.markers.push({offset: this.offset + this.bytes.length, pts: packet.pts});
+            this.bytes = append(this.bytes, packet.payload.subarray(4));
+        }
+    }
+
+    private discard(count: number) {
+        this.bytes = this.bytes.subarray(count);
+        this.offset += count;
+        while (this.markers.length > 0 && this.markers[0].offset <= this.offset) this.timestamp = this.markers.shift()!.pts;
+    }
+}
+
 /** Reads the MPEG program stream in bounded chunks and preserves split PES packets. */
 export class PsmfProgramReader {
     private program = new Uint8Array(0);
@@ -150,7 +192,9 @@ export class PsmfProgramReader {
             const payloadStart = head + 9 + this.program[head + 8];
             if (payloadStart >= this.position) continue;
             const payload = this.program.subarray(payloadStart, this.position);
-            const packet = {streamId: code, substreamId: code === PRIVATE_STREAM ? payload[0] : undefined, payload};
+            const hasPts = (this.program[head + 7] & 0x80) !== 0 && this.program[head + 8] >= 5;
+            const packet = {streamId: code, substreamId: code === PRIVATE_STREAM ? payload[0] : undefined, payload,
+                pts: hasPts ? this.readPts(head + 9) : undefined};
             this.onPacket?.(packet);
             return packet;
         }
@@ -164,5 +208,11 @@ export class PsmfProgramReader {
             this.position++;
         }
         return -1;
+    }
+
+    private readPts(at: number) {
+        const bytes = this.program;
+        return (bytes[at] & 14) * 0x20000000 + bytes[at + 1] * 0x400000 + (bytes[at + 2] & 254) * 0x4000 +
+            bytes[at + 3] * 0x80 + (bytes[at + 4] >> 1);
     }
 }

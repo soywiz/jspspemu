@@ -2,10 +2,12 @@ import type {EmulatorContext} from '../../emu/context';
 import {OpenH264Decoder} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {PixelConverter, PixelFormat} from '../../core/pixelformat';
-import {PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
+import {PSMF_AUDIO_DURATION, PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader,
+    PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfHeader, PsmfVideoTrack} from '../../format/psmf';
-import type {Stream} from '../../global/stream';
+import {Stream} from '../../global/stream';
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
+import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {SceKernelErrors} from '../SceKernelErrors';
 import {OutOfMemoryError} from '../manager/memory';
 import {PspThreadAttributes} from '../manager/thread';
@@ -29,6 +31,8 @@ const MIN_WORKER_PRIORITY = 0x10;
 const MAX_WORKER_PRIORITY = 0x6d;
 const PLAYER_INIT_US = 20000;
 const VIDEO_DECODE_US = 3000;
+const AUDIO_DECODE_US = 2300;
+const AUDIO_OUTPUT_SIZE = 8192; // 2048 stereo 16-bit samples
 const WARMUP_CALLS = 3;
 const PLAYER_RING_SIZE = 500 * PSMF_HEADER_SIZE;
 
@@ -117,7 +121,7 @@ export class scePsmfPlayer {
 
     @nativeFunction(0x3EA82A4B, 150)
     @I32 scePsmfPlayerGetAudioOutSize(@PTR input: Stream | null) {
-        return this.isPlayer(input) ? 8192 : SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        return this.isPlayer(input) ? AUDIO_OUTPUT_SIZE : SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
     }
 
     @nativeFunction(0x3D6D25A9, 150)
@@ -334,13 +338,14 @@ export class scePsmfPlayer {
         }
         if (audio) {
             if (!source.audio.has(source.header.audio[next])) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
-            playback.audioStream = next;
+            playback.selectAudio(next);
         } else {
             const track = source.header.video[next];
             if (!source.video.has(track.id)) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
             if (next !== current) {
+                const replacement = playback.reselect(track, next);
                 this.closePlayback();
-                this.playback = playback.reselect(track, next);
+                this.playback = replacement;
             }
         }
         return requested && next !== current ? this.waitForWorker(thread, 0, 100) : 0;
@@ -393,10 +398,31 @@ export class scePsmfPlayer {
     }
 
     @nativeFunction(0xB9848A74, 150)
-    @I32 scePsmfPlayerGetAudioData(@PTR input: Stream | null, @U32 address: number) {
-        if (!this.isPlayer(input) || !this.playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
-        if (!this.context.memory.isValidAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
-        return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
+    @I32 scePsmfPlayerGetAudioData(@PTR input: Stream | null, @U32 address: number, @THREAD thread: Thread) {
+        const playback = this.playback;
+        if (!this.isPlayer(input) || !playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < AUDIO_OUTPUT_SIZE) {
+            return SceKernelErrors.ERROR_INVALID_POINTER;
+        }
+        const audio = playback.getAudio();
+        if (!audio || audio.reading || audio.ended) return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
+        if (!thread.state.IC || thread.state.insideInterrupt || !thread.manager.dispatchEnabled) {
+            return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        }
+        const wait = thread.delay(AUDIO_DECODE_US, AcceptCallbacks.NO);
+        let cancelled = false;
+        const result = Promise.all([audio.nextSamples(), wait.promise]).then(([samples]) => {
+            if (cancelled || audio.closed) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+            if (!samples) return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
+            memory.getPointerU8Array(address, AUDIO_OUTPUT_SIZE).set(samples);
+            memory.invalidateDataRange.dispatch(address, address + AUDIO_OUTPUT_SIZE);
+            return 0;
+        });
+        return new WaitingThreadInfo('scePsmfPlayerGetAudioData', this, result, AcceptCallbacks.NO, Compensate.NO, () => {
+            cancelled = true;
+            wait.cancel?.();
+        });
     }
 
     private openMedia(input: Stream | null, filename: string | null, offset: number, thread: Thread, callbacks: AcceptCallbacks) {
@@ -488,6 +514,8 @@ class PsmfPlayback {
     private decoder?: OpenH264Decoder;
     private flushedFrame?: AvcFrame;
     private reader: PsmfVideoReader;
+    private audio?: PsmfAudioPlayback;
+    private audioStartPts = 0;
     private stepPending = false;
     private decodedPts = -PSMF_FRAME_DURATION;
 
@@ -512,14 +540,31 @@ class PsmfPlayback {
         playback.frame = this.frame;
         playback.pts = this.pts;
         playback.warmup = this.warmup;
+        playback.audio = this.audio;
+        playback.audioStartPts = this.audioStartPts;
+        this.audio = undefined;
         return playback;
+    }
+
+    selectAudio(stream: number) {
+        if (this.audioStream === stream) return;
+        if (this.audio) this.audio.closed = true;
+        this.audio = undefined;
+        this.audioStream = stream;
+        this.audioStartPts = Math.max(0, this.pts);
+    }
+
+    getAudio() {
+        if (this.audioStream < 0 || this.mode === PAUSE || this.warmup < WARMUP_CALLS) return;
+        return this.audio ??= new PsmfAudioPlayback(this.source, this.audioStream, this.audioStartPts);
     }
 
     get shouldDecode() {
         if (this.status !== PLAYING || this.ended) return false;
         if (!this.frame) return true;
         switch (this.mode) {
-            case PLAY: return this.updates >= 2;
+            case PLAY: return this.audio?.pts === undefined || this.audio.ended ? this.updates >= 2 :
+                this.pts + PSMF_FRAME_DURATION <= this.audio.pts;
             case SLOW_MOTION: return this.updates >= 6;
             case STEP_FRAME: return this.stepPending;
             default: return false;
@@ -574,6 +619,53 @@ class PsmfPlayback {
     close() {
         this.closed = true;
         this.decoder?.close();
+        if (this.audio) this.audio.closed = true;
+    }
+}
+
+class PsmfAudioPlayback {
+    closed = false;
+    reading = false;
+    ended = false;
+    pts?: number;
+    private nextPts = 0;
+    private reader: PsmfAtracReader;
+    private decoder?: Atrac3plusDecoder;
+
+    constructor(private source: PsmfMedia, track: number, private startPts: number) {
+        this.reader = new PsmfAtracReader(source.openProgram(() => !this.closed), source.header.audio[track]);
+    }
+
+    async nextSamples() {
+        this.reading = true;
+        try {
+            for (let skipped = 0; !this.closed && skipped < 8; skipped++) {
+                const frame = await this.reader.nextFrame();
+                if (this.closed) return;
+                if (!frame) {
+                    this.ended = true;
+                    return;
+                }
+                const pts = frame.pts === undefined ? this.nextPts : frame.pts - this.source.header.startPts;
+                this.nextPts = pts + PSMF_AUDIO_DURATION;
+                if (!this.decoder) {
+                    this.decoder = new Atrac3plusDecoder();
+                    this.decoder.init(frame.bytes.length, 2, 2, 0);
+                }
+                const pcm = Stream.fromSize(AUDIO_OUTPUT_SIZE);
+                const consumed = this.decoder.decode({read8: offset => frame.bytes[offset] ?? 0}, 0, frame.bytes.length, pcm);
+                if (consumed < 0 || pcm.position !== AUDIO_OUTPUT_SIZE) continue;
+                if (pts < this.startPts) continue;
+                this.pts = pts;
+                pcm.position = 0;
+                return pcm.readBytes(AUDIO_OUTPUT_SIZE);
+            }
+        } catch (error) {
+            this.ended = true;
+            if (!this.closed) console.warn('PSMF audio decode failed', error);
+        } finally {
+            this.reading = false;
+        }
     }
 }
 
