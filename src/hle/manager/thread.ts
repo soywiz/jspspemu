@@ -26,6 +26,7 @@ import {PspDisplay} from "../../core/display";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {CpuExecutor} from "../../core/cpu/cpu_executor";
 import {Component} from "../../core/component";
+import {LwMutexManager} from "./lwmutex";
 
 const console = logger.named('hle.thread');
 
@@ -248,6 +249,7 @@ export class Thread {
 }
 
 export class ThreadManager implements Component {
+    readonly lwMutexes: LwMutexManager;
     threads: DSet<Thread> = new DSet<Thread>();
 	dispatchEnabled = true;
 	enqueued: boolean = false;
@@ -269,6 +271,7 @@ export class ThreadManager implements Component {
         private syscallManager: SyscallManager,
         private cpuConfig: CpuConfig
     ) {
+		this.lwMutexes = new LwMutexManager(memory);
 		this.rootCpuState = new CpuState(this.memory, this.syscallManager, this.cpuConfig);
 		this.exitPromise = new PromiseFast((resolve, reject) => {
 			this.exitResolve = resolve;
@@ -432,6 +435,7 @@ export class ThreadManager implements Component {
 
     unregister() {
 		this.running = false
+		this.lwMutexes.stop();
 		this.callbackManager.onAdded.remove(this.callbackAdded)
 	}
 

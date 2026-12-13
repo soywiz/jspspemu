@@ -1,1 +1,3 @@
-export const enabledPspAutotests: readonly string[] = [];
+export const enabledPspAutotests: readonly string[] = [
+    'threads/lwmutex/delete',
+];

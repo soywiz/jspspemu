@@ -1,10 +1,41 @@
-﻿import {PromiseFast} from "../../global/utils";
+﻿import {AcceptCallbacks, PromiseFast} from "../../global/utils";
+import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, THREAD, U32} from "../utils";
+import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 
 export class Kernel_Library {
 	constructor(private context: EmulatorContext) { }
+
+	@nativeFunction(0xDC692EE3, 380, {disableInsideInterrupt: true})
+	@I32 sceKernelTryLockLwMutex(@U32 address: number, @I32 count: number, @THREAD thread: Thread) {
+		return this.context.threadManager.lwMutexes.tryLock(thread, address, count, false);
+	}
+
+	@nativeFunction(0x37431849, 600, {disableInsideInterrupt: true})
+	@I32 sceKernelTryLockLwMutex600(@U32 address: number, @I32 count: number, @THREAD thread: Thread) {
+		return this.context.threadManager.lwMutexes.tryLock(thread, address, count, true);
+	}
+
+	@nativeFunction(0xBEA46419, 380, {disableInsideInterrupt: true})
+	@I32 sceKernelLockLwMutex(@U32 address: number, @I32 count: number, @PTR timeout: Stream | null, @THREAD thread: Thread) {
+		return this.context.threadManager.lwMutexes.lock(thread, address, count, timeout, AcceptCallbacks.NO);
+	}
+
+	@nativeFunction(0x1FC64E09, 380, {disableInsideInterrupt: true})
+	@I32 sceKernelLockLwMutexCB(@U32 address: number, @I32 count: number, @PTR timeout: Stream | null, @THREAD thread: Thread) {
+		return this.context.threadManager.lwMutexes.lock(thread, address, count, timeout, AcceptCallbacks.YES);
+	}
+
+	@nativeFunction(0x15B6446B, 380, {disableInsideInterrupt: true})
+	@I32 sceKernelUnlockLwMutex(@U32 address: number, @I32 count: number, @THREAD thread: Thread) {
+		return this.context.threadManager.lwMutexes.unlock(thread, address, count);
+	}
+
+	@nativeFunction(0xC1734599, 380)
+	@I32 sceKernelReferLwMutexStatus(@U32 address: number, @PTR info: Stream | null) {
+		return this.context.threadManager.lwMutexes.referWorkArea(address, info);
+	}
 
 	@nativeFunction(0x092968F4, 150)
 	@U32 sceKernelCpuSuspendIntr() {
