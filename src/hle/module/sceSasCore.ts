@@ -1,4 +1,4 @@
-﻿import {BOOL, BYTES, I32, nativeFunction, PTR, THREAD, U32} from '../utils';
+﻿import {BOOL, I32, nativeFunction, PTR, THREAD, U32} from '../utils';
 import { SceKernelErrors } from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
@@ -66,23 +66,15 @@ export class sceSasCore {
 	}
 
 	@nativeFunction(0x99944089, 150)
-    @U32 __sceSasSetVoice(@I32 sasCorePointer: number, @I32 voiceId: number, @BYTES data: Stream, @I32 loop: number) {
+    @U32 __sceSasSetVoice(@I32 sasCorePointer: number, @I32 voiceId: number, @U32 address: number, @I32 bytes: number, @I32 loop: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-        const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        if (data == null) {
-			voice.unsetSource();
-			return 0;
-		}
-		if (data.length == 0) return SceKernelErrors.ERROR_SAS_INVALID_ADPCM_SIZE;
-		if (data.length < 0x10) return SceKernelErrors.ERROR_SAS_INVALID_ADPCM_SIZE;
-		if (data.length % 0x10) return SceKernelErrors.ERROR_SAS_INVALID_ADPCM_SIZE;
-		if (data == Stream.INVALID) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-		if (loop != 0 && loop != 1) return SceKernelErrors.ERROR_SAS_INVALID_LOOP_POS;
-		if (data == null) {
-			voice.unsetSource();
-		} else {
-			voice.setAdpcm(data, loop);
-		}
+		if (bytes === 0 || (bytes & 15) !== 0) return SceKernelErrors.ERROR_SAS_INVALID_ADPCM_SIZE;
+		if (loop !== 0 && loop !== 1) return SceKernelErrors.ERROR_SAS_INVALID_LOOP_POS;
+		const memory = this.context.memory;
+		if (!memory.isValidAddress(address)) return 0;
+		const length = Math.max(0, Math.min(bytes, memory.availableAfterAddress(address))) & ~15;
+		const stream = memory.getPointerStream(address, length);
+		if (stream && stream !== Stream.INVALID) this.getSasCoreVoice(sasCorePointer, voiceId).setSource(VagSoundSource.fromSasBlocks(stream, loop !== 0));
 		return 0;
 	}
 
@@ -406,15 +398,7 @@ class Voice {
 		this.envelope.keyOff();
 	}
 
-	unsetSource() {
-		this.setSource(null);
-	}
-
-	setAdpcm(stream: Stream, loopCount: number) {
-		this.setSource(new VagSoundSource(stream, loopCount));
-	}
-
-	setSource(source: SoundSource | null) {
+	setSource(source: SoundSource) {
 		this.source = source;
 		this.resetSource();
 	}
@@ -433,6 +417,8 @@ class Voice {
 	renderSample() {
 		if (this.keyOnDelay > 0) {
 			this.keyOnDelay--;
+			// The VAG path adds one silent sample while the envelope already advances.
+			if (this.keyOnDelay === 0 && this.source instanceof VagSoundSource) this.envelope.step();
 			return 0;
 		}
 		if (!this.sourceReady) {

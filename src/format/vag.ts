@@ -1,174 +1,90 @@
-﻿import "../emu/global"
+import "../emu/global";
 import {Stream} from "../global/stream";
-import {Struct, StructClass, StructUInt32, StructUInt32_b, UInt32, UInt32_b} from "../global/struct";
-import {BitUtils, MathUtils} from "../global/math";
+import {MathUtils} from "../global/math";
 import {Sample} from "../core/audio";
-import {SoundSource} from "../hle/module/sceSasCore";
+import type {SoundSource} from "../hle/module/sceSasCore";
 
-const VAG_f = [0, 0, 60, 0, 115, -52, 98, -55, 122, -60];
+// The Media Engine decodes all four predictor bits. The extra coefficients are observable on a PSP.
+const predictors = [
+    [0, 0], [60, 0], [115, -52], [98, -55], [122, -60], [0, 0], [0, 0], [52, 0],
+    [55, -2], [60, -125], [0, 0], [0, -91], [0, 0], [2, -216], [125, -6], [0, -151],
+];
+const blockBytes = 16;
+const blockSamples = 28;
 
 class VagDecoder {
-	static COMPRESSED_BYTES_IN_BLOCK = 14;
-	static DECOMPRESSED_SAMPLES_IN_BLOCK = VagDecoder.COMPRESSED_BYTES_IN_BLOCK * 2; // 28
+    private readonly decoded = new Int16Array(blockSamples);
+    private readonly sample = new Sample(0, 0);
+    private position = blockSamples;
+    private nextBlock = 0;
+    private loopStart = 0;
+    private history1 = 0;
+    private history2 = 0;
+    private ended = false;
 
-	decodedBlockSamples = <number[]>(new Array(VagDecoder.DECOMPRESSED_SAMPLES_IN_BLOCK));
-	private predict1: number = 0;
-	private predict2: number = 0;
+    constructor(private blocks: Stream, private loop: boolean, private sas: boolean) { }
 
-	sampleIndexInBlock: number = 0
-	sampleIndexInBlock2: number = 0
-	reachedEnd: boolean = false
-	loopStack = <VagState[]>[];
+    reset() {
+        this.position = blockSamples;
+        this.nextBlock = this.loopStart = 0;
+        this.history1 = this.history2 = 0;
+        this.ended = false;
+    }
 
-	currentState = new VagState();
-	currentLoopCount = 0;
-	totalLoopCount = 0;
+    get hasMore() { return !this.ended; }
 
-	get hasMore() { return !this.reachedEnd; }
-
-	constructor(private blockStream: Stream, private BlockTotalCount: number) {
-		this.reset();
-	}
-
-	reset() {
-		this.currentState = new VagState();
-		this.sampleIndexInBlock = 0;
-		this.sampleIndexInBlock2 = 0;
-		this.reachedEnd = false;
-		this.currentLoopCount = 0;
-	}
-
-	setLoopCount(LoopCount: number) {
-		this.currentLoopCount = 0;
-		this.totalLoopCount = LoopCount;
-	}
-
-	seekNextBlock() {
-		if (this.reachedEnd || this.currentState.blockIndex >= this.BlockTotalCount) { this.reachedEnd = true; return; }
-
-		this.blockStream.position = this.currentState.blockIndex * 16;
-		this.currentState.blockIndex++;
-
-		//const block = VagBlock.struct.read(this.blockStream);
-        const block = this.blockStream.readBytes(16);
-
-        switch (block[1]) {
-			case VagBlockType.LOOP_START:
-                const copyState = this.currentState.clone();
-                copyState.blockIndex--;
-				this.loopStack.push(copyState);
-				break;
-			case VagBlockType.LOOP_END:
-				if (this.currentLoopCount++ < this.totalLoopCount) {
-					this.currentState = this.loopStack.pop()!;
-				} else {
-					this.loopStack.pop();
-				}
-				break;
-			case VagBlockType.END:
-				this.reachedEnd = true;
-				return;
-		}
-		this.decodeBlock(block);
-	}
-
-	private sample = new Sample(0, 0);
-
-	getNextSample() {
-		if (this.reachedEnd) return this.sample.set(0, 0);
-
-		this.sampleIndexInBlock %= VagDecoder.DECOMPRESSED_SAMPLES_IN_BLOCK;
-
-		if (this.sampleIndexInBlock == 0) {
-			this.seekNextBlock();
-		}
-
-		if (this.reachedEnd) return this.sample.set(0, 0);
-
-        const value = this.decodedBlockSamples[this.sampleIndexInBlock++];
+    getNextSample() {
+        if (this.position === blockSamples && !this.ended) this.decodeBlock();
+        const value = this.ended ? 0 : this.decoded[this.position++];
         return this.sample.set(value, value);
-	}
+    }
 
-	decodeBlock(block: Uint8Array) {
-        let sampleOffset = 0
-        const shiftFactor = BitUtils.extract(block[0], 0, 4)
-        const predictIndex = BitUtils.extract(block[0], 4, 4) % VAG_f.length
+    private decodeBlock() {
+        this.blocks.position = this.nextBlock * blockBytes;
+        if (this.blocks.available < blockBytes) {
+            this.ended = true;
+            return;
+        }
+        const block = this.blocks.readBytes(blockBytes);
+        const flags = block[1];
+        if (flags === 7) {
+            this.ended = true;
+            return;
+        }
+        if (flags === 6) this.loopStart = this.nextBlock;
+        this.nextBlock = flags === 3 && this.loop ? this.loopStart : this.nextBlock + 1;
 
-        this.predict1 = VAG_f[predictIndex * 2 + 0]
-		this.predict2 = VAG_f[predictIndex * 2 + 1]
-
-		// Mono 4-bit/28 Samples per block.
-		for (let n = 0; n < VagDecoder.COMPRESSED_BYTES_IN_BLOCK; n++) {
-            const dataByte = block[n + 2]
-            //debugger;
-            const v1 = MathUtils.sextend16((((dataByte >>> 0) & 0xF) << 12)) >> shiftFactor
-            const v2 = MathUtils.sextend16((((dataByte >>> 4) & 0xF) << 12)) >> shiftFactor
-            this.decodedBlockSamples[sampleOffset + 0] = this.handleSampleKeepHistory(v1)
-			this.decodedBlockSamples[sampleOffset + 1] = this.handleSampleKeepHistory(v2)
-
-			//console.log("" + dataByte, ':', block.modificator, shiftFactor, ':', v1, v2, ':', this.currentState.history1, this.currentState.history2, ':', this.predict1, this.predict2, ':', this.decodedBlockSamples[sampleOffset + 0], this.decodedBlockSamples[sampleOffset + 1]);
-
-			sampleOffset += 2
-		}
-		//console.log('--------------> ', this.currentState.history1, this.currentState.history2);
-	}
-
-	private handleSampleKeepHistory(unpackedSample: number) {
-        const sample = this.handleSample(unpackedSample)
-        this.currentState.history2 = this.currentState.history1
-		this.currentState.history1 = sample
-		return sample
-	}
-
-	private handleSample(unpackedSample: number) {
-        let sample = 0
-        sample += unpackedSample
-		sample += ((this.currentState.history1 * this.predict1) / 64) >> 0 // integer divide by 64
-		sample += ((this.currentState.history2 * this.predict2) / 64) >> 0
-		//console.log(unpackedSample, '->', sample, ' : ')
-		return MathUtils.clamp(sample, -32768, 32767)
-	}
+        const shift = block[0] & 15;
+        const [first, second] = predictors[block[0] >>> 4];
+        for (let i = 0; i < blockSamples; i++) {
+            const packed = block[2 + (i >>> 1)];
+            const nibble = (packed >>> ((i & 1) * 4)) & 15;
+            const input = (nibble << 28) >> (16 + shift);
+            const recent = this.history1 * first;
+            const older = this.history2 * second;
+            const prediction = this.sas ? ((recent + older) >> 6) : Math.trunc(recent / 64) + Math.trunc(older / 64);
+            const value = MathUtils.clamp(input + prediction, -32768, 32767);
+            this.decoded[i] = value;
+            this.history2 = this.history1;
+            this.history1 = value;
+        }
+        this.position = 0;
+    }
 }
 
+export class VagSoundSource implements SoundSource {
+    private readonly decoder: VagDecoder;
 
-enum VagBlockType { LOOP_END = 3, LOOP_START = 6, END = 7 }
+    constructor(stream: Stream, loopCount: number, sasBlocks = false) {
+        const blocks = sasBlocks ? stream : stream.sliceWithLength(Math.min(blockBytes, stream.length));
+        this.decoder = new VagDecoder(blocks, loopCount > 0, sasBlocks);
+    }
 
-class VagHeader extends Struct {
-	@StructUInt32 magic: number = 0
-	@StructUInt32_b vagVersion: number = 0
-    @StructUInt32_b dataSize: number = 0
-    @StructUInt32_b sampleRate: number = 0
-	//name: string = ''
-}
+    static fromSasBlocks(blocks: Stream, loop: boolean) {
+        return new VagSoundSource(blocks, Number(loop), true);
+    }
 
-export class VagSoundSource implements SoundSource{
-	private header: VagHeader | null = null;
-	private samplesCount: number = 0;
-	private decoder: VagDecoder
-
-	constructor(stream: Stream, loopCount: number) {
-		if (stream.length < 0x10) {
-			this.header = null;
-			this.samplesCount = 0;
-			this.decoder = new VagDecoder(stream, 0);
-		} else {
-            const headerStream = stream.sliceWithLength(0, VagHeader.struct.length);
-            const dataStream = stream.sliceWithLength(VagHeader.struct.length);
-
-            //debugger;
-
-			this.header = VagHeader.struct.read(headerStream);
-			this.samplesCount = Math.floor(dataStream.length * 56 / 16);
-			this.decoder = new VagDecoder(dataStream, Math.floor(dataStream.length / 16));
-		}
-	}
-
-	reset() { this.decoder.reset(); }
-	get hasMore() { return this.decoder.hasMore; }
-	getNextSample(): Sample { return this.decoder.getNextSample(); }
-}
-
-class VagState {
-	constructor(public blockIndex = 0, public history1 = 0, public history2 = 0) { }
-	clone() { return new VagState(this.blockIndex, this.history1, this.history2); }
+    reset() { this.decoder.reset(); }
+    get hasMore() { return this.decoder.hasMore; }
+    getNextSample(): Sample { return this.decoder.getNextSample(); }
 }
