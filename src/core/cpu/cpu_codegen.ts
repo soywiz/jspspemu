@@ -598,17 +598,32 @@ export class InstructionAst {
 		}, 3, 3, 3);
 	}
 
-	vc2i(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vc2i}`, [imm32(index), src[0]]), 0, 1, 'int', 'int'); }
-	vuc2i(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vuc2i}`, [imm32(index), src[0]]), 0, 1, 'int', 'int'); }
-	vs2i(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vs2i}`, [imm32(index), src[Math.floor(index / 2)]]), i.ONE_TWO * 2, i.ONE_TWO, 'int', 'int'); }
-	vi2f(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vi2f}`, [src[index], imm32(-i.IMM5)]), 0, 0, 'float', 'int'); }
-	vi2uc(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vi2uc}`, [src[0], src[1], src[2], src[3]]), 1, 4, 'int', 'int'); }
-	vf2id(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vf2id}`, [src[index], imm32(i.IMM5)]), 0, 0, 'int', 'float'); }
-	vf2in(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vf2in}`, [src[index], imm32(i.IMM5)]), 0, 0, 'int', 'float'); }
-	vf2iu(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vf2iu}`, [src[index], imm32(i.IMM5)]), 0, 0, 'int', 'float'); }
-	vf2iz(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vf2iz}`, [src[index], imm32(i.IMM5)]), 0, 0, 'int', 'float'); }
-	vf2h(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vf2h}`, [imm32(index), src[index]]), 0, 0, 'float', 'float'); }
-	vh2f(i: Instruction) { return this._vset2(i, (index, src) => call(`state.${CpuStateFields.vh2f}`, [imm32(index), src[index]]), 0, 0, 'float', 'float'); }
+    private vfpuPackedConvert(i: Instruction) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuPackedConvert}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32((i.IDATA >>> 16) & 31)]);
+    }
+
+    vf2h(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vh2f(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vuc2i(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vc2i(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vus2i(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vs2i(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vi2uc(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vi2c(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vi2us(i: Instruction) { return this.vfpuPackedConvert(i); }
+    vi2s(i: Instruction) { return this.vfpuPackedConvert(i); }
+
+    private vfpuScaledConvert(i: Instruction, rounding: number) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuScaledConvert}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(i.IMM5), imm32(rounding)]);
+    }
+
+    vi2f(i: Instruction) { return this.vfpuScaledConvert(i, -1); }
+    vf2in(i: Instruction) { return this.vfpuScaledConvert(i, 0); }
+    vf2iz(i: Instruction) { return this.vfpuScaledConvert(i, 1); }
+    vf2iu(i: Instruction) { return this.vfpuScaledConvert(i, 2); }
+    vf2id(i: Instruction) { return this.vfpuScaledConvert(i, 3); }
 
 	vdet(i: Instruction) {
 		return this._vset3(i, (i, s, t) => {

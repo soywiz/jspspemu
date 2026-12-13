@@ -16,7 +16,7 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuHalfToFloatBits, vfpuMinMaxKey} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuHalfToFloatBits, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -206,7 +206,7 @@ class VfpuPrefixWrite extends VfpuPrefixBase {
 	//getDestinationSaturation(i: number) { return (this._info >> (0 + i * 2)) & 3; }
 	//getDestinationMask(i: number) { return (this._info >> (8 + i * 1)) & 1; }
 
-	storeTransformedValues(vfpr: Float32Array | Int32Array, indices: number[], values: number[], floatBits = false) {
+	storeTransformedValues(vfpr: Float32Array | Int32Array, indices: number[], values: number[], floatBits = false, applySaturation = true) {
 		this._readInfo();
 		const info = this._info;
 
@@ -225,7 +225,7 @@ class VfpuPrefixWrite extends VfpuPrefixBase {
 					// Masked. No write value.
 				} else {
                     let value = values[n];
-                    if (destinationSaturation === 1 || destinationSaturation === 3) {
+                    if (applySaturation && (destinationSaturation === 1 || destinationSaturation === 3)) {
                         const floatValue = floatBits ? MathFloat.reinterpretIntAsFloat(value) : value;
                         if (!floatBits || !Number.isNaN(floatValue)) {
                             const saturated = destinationSaturation === 1 ? MathFloat.sat0(floatValue) : MathFloat.sat1(floatValue);
@@ -463,17 +463,6 @@ export class CpuState extends Instruction {
     vqmul1(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul1(s0, s1, s2, s3, t0, t1, t2, t3); }
     vqmul2(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul2(s0, s1, s2, s3, t0, t1, t2, t3); }
     vqmul3(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul3(s0, s1, s2, s3, t0, t1, t2, t3); }
-    vi2uc(x: number, y: number, z: number, w: number) { return MathVfpu.vi2uc(x, y, z, w) }
-    vc2i(index: number, value: number) { return MathVfpu.vc2i(index, value) }
-    vuc2i(index: number, value: number) { return MathVfpu.vuc2i(index, value) }
-    vs2i(index: number, value: number) { return MathVfpu.vs2i(index, value) }
-    vi2f(value: number, count: number) { return MathVfpu.vi2f(value, count) }
-    vf2id(value: number, count: number) { return MathVfpu.vf2id(value, count) }
-    vf2in(value: number, count: number) { return MathVfpu.vf2in(value, count) }
-    vf2iu(value: number, count: number) { return MathVfpu.vf2iu(value, count) }
-    vf2iz(value: number, count: number) { return MathVfpu.vf2iz(value, count) }
-    vf2h() { debugger; return 0; }
-    vh2f() { debugger; return 0; }
 
 	_vt4444_step(i0: number, i1: number) {
         let o = 0;
@@ -1310,6 +1299,76 @@ export class CpuState extends Instruction {
         this.vpfxd.storeTransformedValues(this.vfpr_i, [register], [bits], true);
         this.eatPrefixes();
     }
+
+    private readVfpuConversionBits(source: number, size: VectorSize, prefixWidth = size) {
+        const values = getVectorRegs(source, size).map(register => this.vfpr_i[register]);
+        while (values.length < prefixWidth) values.push(0);
+        const prefixed = new Array<number>(prefixWidth);
+        this.vpfxs.transformValues(values, prefixed, true);
+        return prefixed;
+    }
+
+    vfpuPackedConvert(destination: number, source: number, size: VectorSize, operation: VfpuPackOperation) {
+        const fullPrefix = operation === VfpuPackOperation.FloatToHalf || operation >= VfpuPackOperation.IntToUnsignedByte;
+        const values = this.readVfpuConversionBits(source, size, fullPrefix ? VectorSize.Quad : size);
+        if (operation === VfpuPackOperation.FloatToHalf) {
+            for (let lane = 0; lane < values.length; lane++) {
+                if (this.vpfxs.hasInvalidSwizzle(lane, size)) values[lane] = 0;
+            }
+        }
+        const result = vfpuPackVector(values, size, operation);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, result.length), result, true);
+        this.eatPrefixes();
+    }
+
+    private interpretVfpuPackedConvert() {
+        this.vfpuPackedConvert(this.VD, this.VS, this.ONE_TWO, (this.IDATA >>> 16) & 31);
+        this.advance_pc();
+    }
+
+    int_vf2h() { this.interpretVfpuPackedConvert(); }
+    int_vh2f() { this.interpretVfpuPackedConvert(); }
+    int_vuc2i() { this.interpretVfpuPackedConvert(); }
+    int_vc2i() { this.interpretVfpuPackedConvert(); }
+    int_vus2i() { this.interpretVfpuPackedConvert(); }
+    int_vs2i() { this.interpretVfpuPackedConvert(); }
+    int_vi2uc() { this.interpretVfpuPackedConvert(); }
+    int_vi2c() { this.interpretVfpuPackedConvert(); }
+    int_vi2us() { this.interpretVfpuPackedConvert(); }
+    int_vi2s() { this.interpretVfpuPackedConvert(); }
+
+    vfpuScaledConvert(destination: number, source: number, size: VectorSize, shift: number, rounding: number) {
+        const registers = getVectorRegs(destination, size);
+        const values = this.readVfpuConversionBits(source, size);
+        const scale = 2 ** shift;
+        if (rounding < 0) {
+            const scaled = values.map(value => value / scale);
+            this.vpfxd.storeTransformedValues(this.vfpr, registers, scaled);
+        } else {
+            const round = [Math.rint, Math.trunc, Math.ceil, Math.floor][rounding];
+            const scaled = values.map(bits => {
+                const value = MathFloat.reinterpretIntAsFloat(bits) * scale;
+                if (Number.isNaN(value) || value >= 2147483647) return 2147483647;
+                if (value <= -2147483648) return -2147483648;
+                return round(value);
+            });
+            // Float-to-integer conversions honor the D write mask and bypass float saturation.
+            this.vpfxd.storeTransformedValues(this.vfpr_i, registers, scaled, true, false);
+        }
+        this.eatPrefixes();
+    }
+
+    private interpretVfpuScaledConvert(rounding: number) {
+        this.vfpuScaledConvert(this.VD, this.VS, this.ONE_TWO, this.IMM5, rounding);
+        this.advance_pc();
+    }
+
+    int_vi2f() { this.interpretVfpuScaledConvert(-1); }
+    int_vf2in() { this.interpretVfpuScaledConvert(0); }
+    int_vf2iz() { this.interpretVfpuScaledConvert(1); }
+    int_vf2iu() { this.interpretVfpuScaledConvert(2); }
+    int_vf2id() { this.interpretVfpuScaledConvert(3); }
+
     int_mfv() { this.RT = this.vfpr_i[this.VD]; this.advance_pc() }
     int_mtv() { this.storeVd_prefixed_i([this.VD], [this.RT]); this.eatPrefixes(); this.advance_pc() }
 

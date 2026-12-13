@@ -451,52 +451,6 @@ export class MathVfpu {
 	static vqmul2(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return +(s0 * t1) - (s1 * t0) + (s2 * t3) + (s3 * t2); }
 	static vqmul3(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return -(s0 * t0) - (s1 * t1) - (s2 * t2) + (s3 * t3); }
 
-	static vc2i(index: number, value: number) {
-		return (value << ((3 - index) * 8)) & 0xFF000000;
-	}
-	static vuc2i(index: number, value: number) {
-		return ((((value >>> (index * 8)) & 0xFF) * 0x01010101) >> 1) & ~0x80000000;
-	}
-
-	// @TODO
-	static vs2i(index: number, value: number) {
-		if ((index % 2) == 0) value <<= 16;
-		return value & 0xFFFF0000;
-	}
-	static vi2f(value: number, count: number) {
-		return MathFloat.scalb(value, count);
-	}
-	static vi2uc(x: number, y: number, z: number, w: number) {
-		return (0
-			| ((x < 0) ? 0 : ((x >>> 23) << 0))
-			| ((y < 0) ? 0 : ((y >>> 23) << 8))
-			| ((z < 0) ? 0 : ((z >>> 23) << 16))
-			| ((w < 0) ? 0 : ((w >>> 23) << 24))
-		);
-	}
-
-	static vf2id(value: number, count: number) {
-		return MathFloat.floor(MathFloat.scalb(value, count));
-	}
-	static vf2in(value: number, count: number) {
-		return MathFloat.rint(MathFloat.scalb(value, count));
-	}
-	static vf2iu(value: number, count: number) {
-		return MathFloat.ceil(MathFloat.scalb(value, count));
-	}
-	static vf2iz(Value: number, count: number) {
-        const ScalabValue = MathFloat.scalb(Value, count);
-        const DoubleValue = (Value >= 0) ? MathFloat.floor(ScalabValue) : MathFloat.ceil(ScalabValue);
-        return isNaN(DoubleValue) ? 0x7FFFFFFF : DoubleValue;
-	}
-	static vf2h() {
-		debugger;
-		return 0;
-	}
-	static vh2f() {
-		debugger;
-		return 0;
-	}
 }
 
 export class MathFloat {

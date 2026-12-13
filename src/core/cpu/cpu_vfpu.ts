@@ -1,6 +1,12 @@
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
 export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
 
+export const enum VfpuPackOperation {
+    FloatToHalf = 0x12, HalfToFloat = 0x13,
+    UnsignedByteToInt = 0x18, SignedByteToInt, UnsignedShortToInt, SignedShortToInt,
+    IntToUnsignedByte, IntToSignedByte, IntToUnsignedShort, IntToSignedShort,
+}
+
 export function vfpuHalfToFloatBits(half: number) {
     const sign = (half & 0x8000) << 16;
     const exponent = (half >>> 10) & 31;
@@ -9,6 +15,68 @@ export function vfpuHalfToFloatBits(half: number) {
     // The VFPU retains the bit positions of NaN payloads when unpacking a half.
     if (exponent === 31) return sign | 0x7f800000 | mantissa;
     return sign | ((exponent + 112) << 23) | (mantissa << 13);
+}
+
+function vfpuFloatToHalfBits(bits: number) {
+    const sign = (bits >>> 16) & 0x8000;
+    const exponent = (bits >>> 23) & 0xff;
+    if (exponent === 255) return sign | 0x7c00 | (bits & 0x3ff);
+    if (exponent >= 143) return sign | 0x7c00;
+    if (exponent <= 112) return sign;
+    return sign | ((exponent - 112) << 10) | ((bits >>> 13) & 0x3ff);
+}
+
+export function vfpuPackVector(source: number[], size: VectorSize, operation: VfpuPackOperation) {
+    const result: number[] = [];
+    switch (operation) {
+        case VfpuPackOperation.FloatToHalf:
+            for (let lane = 0; lane < size; lane += 2) {
+                result.push(vfpuFloatToHalfBits(source[lane]) | (vfpuFloatToHalfBits(source[lane + 1]) << 16));
+            }
+            break;
+        case VfpuPackOperation.HalfToFloat:
+            for (let lane = 0; lane < Math.min(size, 2); lane++) {
+                result.push(vfpuHalfToFloatBits(source[lane]), vfpuHalfToFloatBits(source[lane] >>> 16));
+            }
+            break;
+        case VfpuPackOperation.UnsignedByteToInt:
+        case VfpuPackOperation.SignedByteToInt:
+            for (let lane = 0; lane < 4; lane++) {
+                const byte = (source[0] >>> (lane * 8)) & 0xff;
+                result.push(operation === VfpuPackOperation.SignedByteToInt ? byte << 24 : (byte * 0x01010101) >>> 1);
+            }
+            break;
+        case VfpuPackOperation.UnsignedShortToInt:
+        case VfpuPackOperation.SignedShortToInt: {
+            const shift = operation === VfpuPackOperation.SignedShortToInt ? 16 : 15;
+            for (let lane = 0; lane < Math.min(size, 2); lane++) {
+                result.push((source[lane] & 0xffff) << shift, (source[lane] >>> 16) << shift);
+            }
+            break;
+        }
+        case VfpuPackOperation.IntToUnsignedByte:
+        case VfpuPackOperation.IntToSignedByte: {
+            const signed = operation === VfpuPackOperation.IntToSignedByte;
+            let packed = 0;
+            for (let lane = 0; lane < 4; lane++) {
+                const byte = signed ? source[lane] >>> 24 : Math.max(0, source[lane]) >>> 23;
+                packed |= byte << (lane * 8);
+            }
+            result.push(packed);
+            break;
+        }
+        case VfpuPackOperation.IntToUnsignedShort:
+        case VfpuPackOperation.IntToSignedShort: {
+            const signed = operation === VfpuPackOperation.IntToSignedShort;
+            for (let lane = 0; lane < size; lane += 2) {
+                const low = signed ? source[lane] >>> 16 : Math.max(0, source[lane]) >>> 15;
+                const high = signed ? source[lane + 1] >>> 16 : Math.max(0, source[lane + 1]) >>> 15;
+                result.push(low | (high << 16));
+            }
+            break;
+        }
+    }
+    return result;
 }
 
 export function vfpuMinMaxKey(bits: number) {
