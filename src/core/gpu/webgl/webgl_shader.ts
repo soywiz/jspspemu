@@ -10,6 +10,7 @@ export const enum VertexEffects {
 	Lighting = 1,
 	Fog = 2,
 	EnvironmentMap = 4,
+	Texturing = 8,
 }
 
 export class ShaderCache {
@@ -44,7 +45,7 @@ export class ShaderCache {
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
 		if (vertex.hasPosition) defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);
-		if (vertex.hasTexture || (effects & VertexEffects.EnvironmentMap)) {
+		if (effects & VertexEffects.Texturing) {
 			defines.push(`VERTEX_TEXTURE ${vertex.texture}`);
 			if (PixelFormatUtils.hasClut(state.texture.pixelFormat)) {
 				defines.push('TEXTURE_CLUT 1');

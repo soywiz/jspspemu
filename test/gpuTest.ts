@@ -2,7 +2,7 @@
 
 import {assert, before, after, it, describe} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
-import {ColorEnum, GpuState, NumericEnum, VertexInfo} from "../src/core/gpu/gpu_state";
+import {ColorEnum, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
@@ -11,6 +11,29 @@ import {MathFloat} from "../src/global/math";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('captures textures only when the GE enables texture mapping', () => {
+        const state = new GpuState();
+        const format = new VertexInfo();
+        format.texture = NumericEnum.Float;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x080004; // RAM address and a four-texel stride.
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = 3; // RGBA8888
+        const drawBuffer = new OptimizedDrawBuffer();
+        const batch = () => drawBuffer.createBatch(state, PrimitiveType.Triangles, format);
+
+        assert.equal(batch().textureData, null);
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        assert.equal(batch().textureData?.byteLength, 64);
+        state.data[GpuOpCodes.CLEAR] = 1;
+        assert.equal(batch().textureData, null);
+
+        state.data[GpuOpCodes.CLEAR] = 0;
+        format.texture = NumericEnum.Void;
+        assert.equal(batch().textureData, null);
+        state.data[GpuOpCodes.TMAP] = TextureMapMode.GU_ENVIRONMENT_MAP;
+        assert.equal(batch().textureData?.byteLength, 64);
+    });
+
     it('transfers vertex 65535 of a full sprite batch as a 32-bit index', () => {
         const drawBuffer = new OptimizedDrawBuffer();
         drawBuffer.addVerticesIndicesSprite(32768);

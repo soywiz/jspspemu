@@ -2,7 +2,7 @@
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance} from "../memory";
-import {GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "./gpu_state";
+import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from "./gpu_state";
 
 const memory = getMemoryInstance();
 
@@ -336,7 +336,7 @@ export class OptimizedBatch {
 	) {
 		this.stateData = state.readData();
 		this.indexCount = this.indexHigh - this.indexLow;
-		if (vertexInfo.hasTexture || (state.texture.enabled && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP)) {
+		if (state.isTextured(vertexInfo, primType)) {
             const mipmap = state.texture.mipmaps[0];
             this.textureData = memory.getPointerU8Array(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.hasClut) {

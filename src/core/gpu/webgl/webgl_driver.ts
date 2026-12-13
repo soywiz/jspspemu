@@ -387,25 +387,25 @@ export class WebGlPspDrawDriver {
 		const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
         const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
-		let effects = VertexEffects.None;
+		const textured = state.isTextured(vs, primType);
+		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (state.lightning.enabled) effects |= VertexEffects.Lighting;
 			if (state.fog.enabled) effects |= VertexEffects.Fog;
-			if (state.texture.enabled && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
+			if (textured && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
 				effects |= VertexEffects.EnvironmentMap;
 			}
 		}
-		const textured = vs.hasTexture || !!(effects & VertexEffects.EnvironmentMap);
         const program = this.cache.getProgram(vs, state, true, projectedSprite, effects);
         program.use();
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
-		if (effects) this.updateVertexEffects(program, vs, effects);
+		if (effects & ~VertexEffects.Texturing) this.updateVertexEffects(program, vs, effects);
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
 			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, type, stride, positionOffset + baseOffset);
 		}
-		if (vs.hasTexture) {
+		if (textured && vs.hasTexture) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericUnsignedEnum[vs.texture];
 			const components = projectedSprite ? 2 : vs.textureComponents;
 			this.setAttribute(databuffer, program.vTexcoord, components, type, stride, textureOffset + baseOffset);
@@ -450,13 +450,9 @@ export class WebGlPspDrawDriver {
 
 		// vertex: VertexState({"address":5833460,"texture":2,"color":7,"normal":0,"position":3,"weight":0,"index":0,"realWeightCount":0,"morphingVertexCount":0,"transform2D":true})
 		// jspspemu.js:14054 [0, 1, 2, 3, 4, 5, 6, 7, 6, 7]
-		if (this.clearing) {
-			this.textureHandler.unbindTexture(program, state);
-		} else {
-			this.prepareTexture(program, textured, data, batch);
-		}
+		this.prepareTexture(program, textured, data, batch);
 		
-		if (vs.hasTexture) {
+		if (textured && vs.hasTexture) {
 			this.calcTexMatrix(vs);
 			program.getUniform('u_texMatrix').setMat4(this.texMat);
 		}
@@ -466,7 +462,7 @@ export class WebGlPspDrawDriver {
 		
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();
-		if (vs.hasTexture) program.vTexcoord.disable();
+		if (textured && vs.hasTexture) program.vTexcoord.disable();
 		if (!projectedSprite && vs.hasNormal) program.vNormal.disable();
 		
 		if (!projectedSprite && vs.realWeightCount > 0) {

@@ -795,6 +795,13 @@ export class GpuState {
 
 	get clearing() { return param1(this.data[Op.CLEAR], 0) != 0; }
 	get clearFlags() { return param8(this.data[Op.CLEAR], 8); }
+
+	isTextured(vertex: VertexInfo, primitive: PrimitiveType) {
+		if (!this.texture.enabled || this.clearing) return false;
+		return vertex.hasTexture || (!vertex.transform2D && primitive !== PrimitiveType.Sprites &&
+			this.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP);
+	}
+
 	get baseAddress() { return ((param24(this.data[Op.BASE]) << 8) & 0xff000000); }
 	set baseOffset(value: number) {
 		this.data[Op.OFFSETADDR] &= ~0x00FFFFFF;
