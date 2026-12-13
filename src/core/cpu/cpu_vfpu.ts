@@ -85,6 +85,64 @@ export function vfpuMinMaxKey(bits: number) {
     return bits < 0 ? -magnitude : magnitude;
 }
 
+export function vfpuDotBits(left: number[], right: number[]) {
+    const fractionMask = 0x7fffff;
+    const implicitBit = 0x800000;
+    const productUnit = 0x200000;
+    const products: number[] = [];
+    const exponents: number[] = [];
+    let largestExponent = -254;
+    let infinitySign = 0;
+    for (let lane = 0; lane < left.length; lane++) {
+        const x = left[lane], y = right[lane];
+        const xExponent = (x >>> 23) & 255, yExponent = (y >>> 23) & 255;
+        const xFraction = x & fractionMask, yFraction = y & fractionMask;
+        const sign = (x ^ y) < 0 ? -1 : 1;
+        if (xExponent === 255 || yExponent === 255) {
+            if ((xExponent === 255 && xFraction !== 0) || (yExponent === 255 && yFraction !== 0) ||
+                xExponent === 0 || yExponent === 0 || (infinitySign && infinitySign !== sign)) return 0x7f800001;
+            infinitySign = sign;
+        }
+        if (!xExponent || !yExponent) continue;
+
+        // The intermediate multiplier keeps two extra bits and rounds an inexact product to odd.
+        const product = (implicitBit + xFraction) * (implicitBit + yFraction);
+        const extraPrecision = Math.floor(product / productUnit) | Number(product % productUnit !== 0);
+        products.push(sign * extraPrecision);
+        const exponent = xExponent + yExponent - 254;
+        exponents.push(exponent);
+        largestExponent = Math.max(largestExponent, exponent);
+    }
+    if (infinitySign) return infinitySign < 0 ? 0xff800000 : 0x7f800000;
+
+    let sum = 0;
+    for (let lane = 0; lane < products.length; lane++) {
+        const aligned = Math.abs(products[lane]) >>> Math.min(28, largestExponent - exponents[lane]);
+        sum += products[lane] < 0 ? -aligned : aligned;
+    }
+    const sign = sum < 0 ? 0x80000000 : 0;
+    let mantissa = Math.abs(sum) >>> 2;
+    if (!mantissa) return sign;
+
+    const shift = 8 - Math.clz32(mantissa);
+    largestExponent += shift;
+    if (shift > 0) {
+        const half = 1 << (shift - 1);
+        const top = mantissa >>> shift;
+        const remainder = mantissa & (2 * half - 1);
+        mantissa = top + Number(remainder + (top & 1) > half);
+        if (mantissa === 2 * implicitBit) {
+            mantissa >>>= 1;
+            largestExponent++;
+        }
+    } else {
+        mantissa <<= -shift;
+    }
+    if (largestExponent < -126) return sign;
+    if (largestExponent > 127) return sign | 0x7f800000;
+    return sign | ((largestExponent + 127) << 23) | (mantissa & fractionMask);
+}
+
 export const VfpuConstants = [
 	{ name: "VFPU_ZERO", value: 0.0 },
 	{ name: "VFPU_HUGE", value: 340282346638528859811704183484516925440 },

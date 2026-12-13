@@ -21,7 +21,7 @@ function tempr(index: number) { return ast.tempr(index); }
 function vfpr(reg: number) { return ast.vfpr(reg); }
 function vfprc(reg: number) { return ast.vfprc(reg); }
 function vfpr_i(index: number) { return ast.vfpr_i(index); }
-function immBool(value: boolean) { return ast.imm32(value ? 1 : 0); }
+function immBool(value: boolean) { return ast.raw(value ? 'true' : 'false'); }
 function imm32(value: number) { return ast.imm32(value); }
 function imm_f(value: number) { return ast.imm_f(value); }
 function u_imm32(value: number) { return ast.u_imm32(value); }
@@ -195,6 +195,7 @@ class VfpuPrefixes {
 				default: throw new Error("Invalid operation");
 			}
 		} else {
+			if (sourceIndex >= values.length) return imm_f(0);
 			value = values[sourceIndex];
 			if (sourceAbsolute) value = call('Math.abs', [value]);
 		}
@@ -396,14 +397,7 @@ export class InstructionAst {
 	viim(i: Instruction) { return this.vfpuImmediate(i, MathFloat.reinterpretFloatAsInt(i.imm16)); }
 	vfim(i: Instruction) { return this.vfpuImmediate(i, vfpuHalfToFloatBits(i.u_imm16)); }
 	vcst(i: Instruction) { return this._vset1(i, () => imm_f(VfpuConstants[i.IMM5]?.value ?? 0)); }
-	vhdp(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        return this._vset3(i, (_, src, target) => {
-			return this._aggregateV(imm_f(0), vectorSize, (aggregate, index) => {
-				return binop(aggregate, '+', binop(target[index], '*', (index == (vectorSize - 1)) ? <ANodeExpr>imm_f(1.0) : src[index]))
-			});
-		}, 1, vectorSize, vectorSize);
-	}
+	vhdp(i: Instruction) { return this.vfpuDot(i, true); }
 
 	vmidt(i: Instruction) { return setMatrix(getMatrixRegsVD(i), (c, r) => imm32((c == r) ? 1 : 0)); }
 	vmzero(i: Instruction) { return setMatrix(getMatrixRegsVD(i), (c, r) => imm32(0)); }
@@ -460,84 +454,28 @@ export class InstructionAst {
 	vrcp(i: Instruction) { return this._vset2(i, (i, s) => binop(imm_f(1.0), '/', s[i])); }
 	vmul(i: Instruction) { return this._vset3(i, (i, s, t) => binop(s[i], '*', t[i])); }
 
-	vbfy1(i: Instruction) {
-		return this._vset2(i, (i, src) => {
-			switch (i) {
-				case 0: return binop(src[0], '+', src[1]);
-				case 1: return binop(src[0], '-', src[1]);
-				case 2: return binop(src[2], '+', src[3]);
-				case 3: return binop(src[2], '-', src[3]);
-				default: throw (new Error("vbfy1: Invalid operation"));
-			}
-		});
-	}
-	vbfy2(i: Instruction) {
-		return this._vset2(i, (i, src) => {
-			switch (i) {
-				case 0: return binop(src[0], '+', src[2]);
-				case 1: return binop(src[1], '+', src[3]);
-				case 2: return binop(src[0], '-', src[2]);
-				case 3: return binop(src[1], '-', src[3]);
-				default: throw (new Error("vbfy1: Invalid operation"));
-			}
-		});
-	}
-	vsocp(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        return this._vset2(i, (index, src) => {
-			switch (index) {
-				case 0: return ast.call('MathFloat.sat0', [binop(imm_f(1), '-', src[0])]);
-				case 1: return ast.call('MathFloat.sat0', [src[0]]);
-				case 2: return ast.call('MathFloat.sat0', [binop(imm_f(1), '-', src[1])]);
-				case 3: return ast.call('MathFloat.sat0', [src[1]]);
-				default: throw (new Error("vsocp: " + index));
-			}
-		}, vectorSize * 2, vectorSize);
-	}
-	vsrt1(i: Instruction) {
-		return this._vset2(i, (i, src) => {
-			switch (i) {
-				case 0: return call('MathFloat.min', [src[0], src[1]]);
-				case 1: return call('MathFloat.max', [src[0], src[1]]);
-				case 2: return call('MathFloat.min', [src[2], src[3]]);
-				case 3: return call('MathFloat.max', [src[2], src[3]]);
-				default: throw (new Error("vsrt1: Invalid operation"));
-			}
-		}, i.ONE_TWO, 4);
-	}
-	vsrt2(i: Instruction) {
-		return this._vset2(i, (i, src) => {
-			switch (i) {
-				case 0: return call('MathFloat.min', [src[0], src[3]]);
-				case 1: return call('MathFloat.min', [src[1], src[2]]);
-				case 2: return call('MathFloat.max', [src[1], src[2]]);
-				case 3: return call('MathFloat.max', [src[0], src[3]]);
-				default: throw (new Error("vsrt2: Invalid operation"));
-			}
-		}, i.ONE_TWO, 4);
-	}
-	vsrt3(i: Instruction) {
-		return this._vset2(i, (i, src) => {
-			switch (i) {
-				case 0: return call('MathFloat.max', [src[0], src[1]]);
-				case 1: return call('MathFloat.min', [src[0], src[1]]);
-				case 2: return call('MathFloat.max', [src[2], src[3]]);
-				case 3: return call('MathFloat.min', [src[2], src[3]]);
-				default: throw (new Error("vsrt3: Invalid operation"));
-			}
-		}, i.ONE_TWO, 4);
-	}
-	vsrt4(i: Instruction) {
-		return this._vset2(i, (i, src) => {
-			switch (i) {
-				case 0: return call('MathFloat.max', [src[0], src[3]]);
-				case 1: return call('MathFloat.max', [src[1], src[2]]);
-				case 2: return call('MathFloat.min', [src[1], src[2]]);
-				case 3: return call('MathFloat.min', [src[0], src[3]]);
-				default: throw (new Error("vsrt4: Invalid operation"));
-			}
-		}, i.ONE_TWO, 4);
-	}
+    private vfpuButterfly(i: Instruction, wide: boolean) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuButterfly}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(wide)]);
+    }
+
+    vbfy1(i: Instruction) { return this.vfpuButterfly(i, false); }
+    vbfy2(i: Instruction) { return this.vfpuButterfly(i, true); }
+
+    vsocp(i: Instruction) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuSaturatedComplement}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
+    }
+
+    private vfpuSortPairs(i: Instruction, reverse: boolean, outer: boolean) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuSortPairs}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(reverse), immBool(outer)]);
+    }
+
+    vsrt1(i: Instruction) { return this.vfpuSortPairs(i, false, false); }
+    vsrt2(i: Instruction) { return this.vfpuSortPairs(i, false, true); }
+    vsrt3(i: Instruction) { return this.vfpuSortPairs(i, true, false); }
+    vsrt4(i: Instruction) { return this.vfpuSortPairs(i, true, true); }
 
 	vrnds(i: Instruction) { return call_stm(`state.${CpuStateFields.vrnds}`, []); }
 	vrndi(i: Instruction) { return this._vset1(i, (i) => call(`state.${CpuStateFields.vrndi}`, []), undefined, 'int'); }
@@ -560,32 +498,21 @@ export class InstructionAst {
 	vsync(i: Instruction) { return ast.stm(); }
 	vflush(i: Instruction) { return ast.stm(); }
 
-	vfad(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        return this._vset2(i, (i, src) => {
-			return this._aggregateV(imm_f(0), vectorSize, (value, index) => binop(value, '+', src[index]));
-		}, 1, vectorSize);
-	}
-	vavg(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        return this._vset2(i, (i, src) => {
-			return binop(this._aggregateV(imm_f(0), vectorSize, (value, index) => binop(value, '+', src[index])), '/', imm_f(vectorSize));
-		}, 1, vectorSize);
-	}
+    private vfpuSum(i: Instruction, average: boolean) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuSum}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(average)]);
+    }
+
+    vfad(i: Instruction) { return this.vfpuSum(i, false); }
+    vavg(i: Instruction) { return this.vfpuSum(i, true); }
 
 	vidt(i: Instruction) {
 		return this._vset1(i, (index) => imm_f((index == (i.IMM7 % i.ONE_TWO)) ? 1 : 0));
 	}
 
 	"vcrs.t"(i: Instruction) {
-		return this._vset3(i, (index, src, target) => {
-			switch (index) {
-				case 0: return binop(src[1], '*', target[2]);
-				case 1: return binop(src[2], '*', target[0]);
-				case 2: return binop(src[0], '*', target[1]);
-				default: throw(new Error("vcrs_t not implemented"));
-			}
-		}, 3, 3, 3);
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuHalfCross}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT)]);
 	}
 	"vcrsp.t"(i: Instruction) {
 		return this._vset3(i, (index, src, target) => {
@@ -626,9 +553,8 @@ export class InstructionAst {
     vf2id(i: Instruction) { return this.vfpuScaledConvert(i, 3); }
 
 	vdet(i: Instruction) {
-		return this._vset3(i, (i, s, t) => {
-			return binop(binop(s[0], '*', t[1]), '-', binop(s[1], '*', t[0]));
-		}, 1, 2, 2);
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuDeterminant}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
 	}
 
 	vqmul(i: Instruction) {
@@ -789,12 +715,12 @@ export class InstructionAst {
 	vadd(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '+', target[i])); }
 	vsub(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '-', target[i])); }
 	vscl(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '*', target[0]), 0, 0, 1); }
-	vdot(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        return this._vset3(i, (i, s, t) => {
-			return this._aggregateV(imm_f(0), vectorSize, (sum, n) => binop(sum, '+', binop(s[n], '*', t[n])));
-		}, 1, vectorSize, vectorSize);
-	}
+    private vfpuDot(i: Instruction, homogeneous: boolean) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuDot}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(homogeneous)]);
+    }
+
+    vdot(i: Instruction) { return this.vfpuDot(i, false); }
 	vrot(i: Instruction) {
         const vectorSize = i.ONE_TWO;
         const imm5 = i.IMM5;

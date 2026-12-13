@@ -23,6 +23,8 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/minmax',
     'cpu/vfpu/minmax_tie',
     'cpu/vfpu/minmax_zero',
+    'cpu/vfpu/overlap',
+    'cpu/vfpu/prefix_lanes',
     'cpu/vfpu/vavg',
     'cpu/vfpu/vfim',
     'cpu/vfpu/vregs',
