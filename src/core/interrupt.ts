@@ -10,6 +10,8 @@ export class InterruptHandler {
 	argument = 0;
 	cpuState: CpuState|null = null;
     firstArgument?: number;
+    onEnter?: () => void;
+    onExit?: () => void;
     prepare?: (state: CpuState) => void;
     onResult?: (value: number) => void;
 
@@ -109,25 +111,29 @@ export class InterruptManager {
 		while (this.enabled && this.queue.length > 0) {
 			const item = this.queue.shift()!
             if (!item.enabled) continue;
-			const state = this.stateForInterrupt?.() ?? _state ?? item.cpuState;
-			if (!state) continue;
 			this.activeHandler = item;
+            let state: CpuState | null | undefined;
 			try {
-				state.preserveRegisters(() => {
-					state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
-					if (item.cpuState) state.GP = item.cpuState.GP;
-					state.setGPR(4, item.firstArgument ?? item.no);
-					state.setGPR(5, item.argument);
-                    if (item.primary) state.setGPR(6, state.PC);
-					item.prepare?.(state);
-					state.insideInterrupt = true;
-					state.setPC(item.address);
-					CpuExecutor.executeAtPC(state);
-					item.onResult?.(state.V0);
+                item.onEnter?.();
+                if (!item.address) continue;
+                const cpu = state = this.stateForInterrupt?.() ?? _state ?? item.cpuState;
+                if (!cpu) continue;
+				cpu.preserveRegisters(() => {
+					cpu.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+					if (item.cpuState) cpu.GP = item.cpuState.GP;
+					cpu.setGPR(4, item.firstArgument ?? item.no);
+					cpu.setGPR(5, item.argument);
+                    if (item.primary) cpu.setGPR(6, cpu.PC);
+					item.prepare?.(cpu);
+					cpu.insideInterrupt = true;
+					cpu.setPC(item.address);
+					CpuExecutor.executeAtPC(cpu);
+					item.onResult?.(cpu.V0);
 				});
 			} finally {
-                state.clearLoadLink();
+                state?.clearLoadLink();
 				this.activeHandler = undefined;
+                item.onExit?.();
 			}
 		}
 	}

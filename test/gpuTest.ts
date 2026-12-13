@@ -13,6 +13,7 @@ import {TextureHandler} from "../src/core/gpu/webgl/webgl_texture";
 import {WrappedWebGLProgram} from "../src/core/gpu/webgl/webgl_utils";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
+import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
 
@@ -22,7 +23,7 @@ describe('gpu', () => {
     it('keeps queued geometry together until a stalled display list completes', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
-        const gpu = new PspGpu(memory, display, {execute() {}}, new GpuStats());
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
         const start = 0x100;
         memory.sw(start, GpuOpCodes.END << 24);
 

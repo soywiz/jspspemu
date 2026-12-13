@@ -10,13 +10,10 @@ import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
+import {InterruptHandler, InterruptManager, PspInterrupts} from "../interrupt";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {Component} from "../component";
 import {SceKernelErrors} from "../../hle/SceKernelErrors";
-
-export interface CpuExecutor {
-	execute(state: CpuState, address: number, gprArray: number[]): void;
-}
 
 const optimizedDrawBuffer = new OptimizedDrawBuffer();
 const singleCallTest = false;
@@ -69,6 +66,7 @@ const enum GeSignal {
 
 class PspGpuList {
     start4 = 0;
+    compiledSdkVersion = 0;
     current4: number = 0
     stall4: number = 0
 	callbackId: number = 0
@@ -76,6 +74,8 @@ class PspGpuList {
     private contextSaved = false;
     private offset = 0;
     private pauseSignal: number | null = null;
+    private pendingSignals = new Set<InterruptHandler>();
+    private pendingFinish: InterruptHandler | null = null;
     stackAddress = 0;
     valid = false;
     completed = false;
@@ -85,7 +85,7 @@ class PspGpuList {
     private promiseResolve: ((status: number) => void) | null = null;
 	errorCount: number = 0;
 
-	constructor(public id: number, public stats: GpuStats, public memory: Memory, private runner: PspGpuListRunner, public gpu: PspGpu, public cpuExecutor: CpuExecutor, public state: GpuState) {
+	constructor(public id: number, public stats: GpuStats, public memory: Memory, private runner: PspGpuListRunner, public gpu: PspGpu, public state: GpuState) {
     }
 
     complete() {
@@ -102,6 +102,10 @@ class PspGpuList {
     invalidate() {
         this.valid = false;
         this.context = null;
+        for (const signal of this.pendingSignals) signal.enabled = false;
+        this.pendingSignals.clear();
+        if (this.pendingFinish) this.pendingFinish.enabled = false;
+        this.pendingFinish = null;
     }
 
 	private callstack: {return4: number, offset: number, base: number}[] = [];
@@ -118,13 +122,6 @@ class PspGpuList {
 			output.writeUInt32((Op.BASE << 24) | entry.base);
 		}
 		return this.callstack.length;
-	}
-
-	private signalCallback(token: number) {
-		const callback = this.gpu.callbacks.get(this.callbackId);
-		if (callback?.signalFunction) {
-			this.cpuExecutor.execute(callback.cpuState, callback.signalFunction, [token, callback.signalArgument]);
-		}
 	}
 
 	private call(target4: number, return4: number) {
@@ -148,7 +145,7 @@ class PspGpuList {
 			case GeSignal.Suspend:
 			case GeSignal.Continue:
 				this.current4 = current4;
-				this.signalCallback(token);
+				this.notifyCallback(token, current4);
 				return current4;
 			case GeSignal.Pause:
 				this.pauseSignal = token;
@@ -179,6 +176,19 @@ class PspGpuList {
 		return current4;
 	}
 
+    private notifyCallback(token: number, pc4: number) {
+        const handler = this.makeInterrupt(token, pc4, false);
+        if (!handler.address) return;
+        handler.onExit = () => this.pendingSignals.delete(handler);
+        this.pendingSignals.add(handler);
+        this.gpu.interrupts.enqueue(handler);
+    }
+
+    private makeInterrupt(token: number, pc4: number, finish: boolean, onEnter?: () => void) {
+        const address = this.compiledSdkVersion <= 0x02000010 ? 0 : pc4 << 2;
+        return this.gpu.makeInterrupt(this.callbackId, token, address, finish, onEnter);
+    }
+
 	primBatchPrimitiveType: number = -1;
 
 	finishPrimBatch() {
@@ -196,16 +206,26 @@ class PspGpuList {
 	//private showOpcodes = true;
 	private showOpcodes = false;
 	private opcodes: string[] = [];
-	finish() {
-	}
+	private finish(token: number, nextPC4: number) {
+        const handler = this.makeInterrupt(token, nextPC4, true, () => { this.status = DisplayListStatus.Completed; });
+        this.current4 = nextPC4;
+        this.pendingFinish = handler;
+        handler.onExit = () => {
+            if (this.pendingFinish !== handler) return;
+            this.pendingFinish = null;
+            this.complete();
+            this.runner.schedule();
+        };
+        this.gpu.interrupts.enqueue(handler);
+    }
 
 	get isStalled() {
-		return this.stall4 !== 0 && this.current4 === this.stall4;
+		return !this.pendingFinish && this.stall4 !== 0 && this.current4 === this.stall4;
 	}
 
 
     private get hasMoreInstructions() {
-		return this.valid && !this.completed && !this.isStalled && this.status !== DisplayListStatus.Paused;
+		return this.valid && !this.completed && !this.pendingFinish && !this.isStalled && this.status !== DisplayListStatus.Paused;
 	}
 	
 	private gpuHang() {
@@ -271,11 +291,13 @@ class PspGpuList {
 						const token = this.pauseSignal;
 						this.pauseSignal = null;
 						this.status = DisplayListStatus.Paused;
-						this.signalCallback(token);
+						this.current4 = current4;
+						this.notifyCallback(token, current4);
 						break loop;
 					}
 					this.gpu.end();
-					this.complete();
+					if ((previous >>> 24) === Op.FINISH) this.finish(param16(previous, 0), current4);
+					else this.complete();
 					break loop;
 				}
 				case Op.TFLUSH: this.gpu.textureFlush(state); this.finishPrimBatch(); break;
@@ -291,16 +313,7 @@ class PspGpuList {
 				case Op.RET:
 					current4 = this.returnFromCall(current4, false);
 					break;
-				case Op.FINISH: {
-					this.finish();
-					if (this.pauseSignal !== null) break;
-					let callback = this.gpu.callbacks.get(this.callbackId);
-					if (callback && callback.cpuState && callback.finishFunction) {
-						this.cpuExecutor.execute(callback.cpuState, callback.finishFunction, [param24(p), callback.finishArgument]);
-					}
-					if (!this.valid || this.status === DisplayListStatus.Paused) break loop;
-					break;
-				}
+				case Op.FINISH: break;
 				case Op.SIGNAL: break;
 				
 				//case Op.PROJMATRIXNUMBER: console.log(state.projectionMatrix); break;
@@ -328,7 +341,7 @@ class PspGpuList {
 		this.stats.totalStalls++;
 		this.stats.primCount = localPrimCount;
 		this.stats.totalCommands += totalCommandsLocal;
-		if (!this.completed) {
+		if (!this.completed && !this.pendingFinish) {
 			if (this.pauseSignal !== null) this.status = DisplayListStatus.Paused;
 			else if (this.status !== DisplayListStatus.Paused) {
 				this.status = this.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
@@ -535,9 +548,9 @@ class PspGpuListRunner {
 	private processing = false;
 	readonly state = new GpuState();
 
-	constructor(private memory: Memory, private stats: GpuStats, private gpu: PspGpu, private callbackManager: CpuExecutor) {
+	constructor(private memory: Memory, private stats: GpuStats, private gpu: PspGpu) {
         for (let n = 0; n < displayListCount; n++) {
-            this.lists.push(new PspGpuList(displayListIdBase + n, stats, memory, this, gpu, callbackManager, this.state));
+            this.lists.push(new PspGpuList(displayListIdBase + n, stats, memory, this, gpu, this.state));
         }
     }
 	
@@ -569,6 +582,7 @@ class PspGpuListRunner {
     }
 
 	get current() { return this.runningLists[0]; }
+	get hasQueuedLists() { return this.runningLists.length > 1; }
 
 	hasDuplicate(start4: number, stackAddress: number) {
 		return this.runningLists.some(list => list.start4 === start4 ||
@@ -665,7 +679,7 @@ export class PspGpu implements Component {
 	callbacks = new UidCollection<PspGpuCallback>(1);
 	private vblankSubscription?: Cancelable;
 
-	constructor(private memory: Memory, private display: IPspDisplay, private cpuExecutor: CpuExecutor, public stats: GpuStats) {
+	constructor(private memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats) {
 		/*
 		try {
 			this.driver = new WebGlPspDrawDriver(memory, display, canvas);
@@ -676,7 +690,25 @@ export class PspGpu implements Component {
 		*/
 		//this.driver = new Context2dPspDrawDriver(memory, canvas);
 
-		this.listRunner = new PspGpuListRunner(memory, this.stats, this, this.cpuExecutor);
+		this.listRunner = new PspGpuListRunner(memory, this.stats, this);
+    }
+
+    makeInterrupt(id: number, token: number, pc: number, finish: boolean, onEnter?: () => void) {
+        const callback = this.callbacks.get(id);
+        const handler = new InterruptHandler(id, PspInterrupts.PSP_GE_INT);
+        handler.enabled = true;
+        if (callback) {
+            handler.cpuState = callback.cpuState;
+            handler.address = finish ? callback.finishFunction : callback.signalFunction;
+            handler.firstArgument = token;
+            handler.argument = finish ? callback.finishArgument : callback.signalArgument;
+            handler.prepare = state => state.setGPR(6, pc);
+        }
+        handler.onEnter = () => {
+            if (this.callbacks.get(id) !== callback) handler.address = 0;
+            onEnter?.();
+        };
+        return handler;
     }
 	
 	dumpCommands() {
@@ -773,6 +805,7 @@ export class PspGpu implements Component {
         const list = runner.allocate(head);
         if (!list) return SceKernelErrors.ERROR_OUT_OF_MEMORY;
         list.start4 = list.current4 = start4;
+        list.compiledSdkVersion = compiledSdkVersion;
         list.stall4 = (stall & Memory.MASK) >>> 2;
         list.stackAddress = stackAddress;
 		list.callbackId = callbackId;
@@ -796,7 +829,7 @@ export class PspGpu implements Component {
         this.listRunner.runPending();
         const list = this.listRunner.getById(displayListId);
         if (!list) return SceKernelErrors.ERROR_INVALID_ID;
-        if (list.completed) return SceKernelErrors.ERROR_ALREADY;
+        if (list.status === DisplayListStatus.Completed) return SceKernelErrors.ERROR_ALREADY;
         list.updateStall(stall);
         return 0;
     }
@@ -890,6 +923,7 @@ export class PspGpu implements Component {
 			this.listRunner.runPending();
 			const list = this.listRunner.current;
 			if (!list) return DisplayListStatus.Completed;
+            if (list.status === DisplayListStatus.Completed && !this.listRunner.hasQueuedLists) return DisplayListStatus.Completed;
 			return list.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 		}
 		return this.listRunner.waitAsync();
