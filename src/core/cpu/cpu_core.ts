@@ -8,7 +8,7 @@ import {
     sprintf,
     StringDictionary
 } from "../../global/utils";
-import {BitUtils, MathFloat, MathUtils, MathVfpu} from "../../global/math";
+import {BitUtils, MathFloat, MathUtils} from "../../global/math";
 import {compareNumbers} from "../../global/array";
 import {Integer64} from "../../global/int64";
 import {Memory} from "../memory";
@@ -338,17 +338,56 @@ export class CpuState extends Instruction {
 		}
 	}
 
-	vrnds() { }
-	vrndi() {
-        let v = 0;
-        for (let n = 0; n < 4; n++) {
-			v <<= 8;
-			v |= (Math.round(Math.random() * 255) & 0xFF);
-		}
-		return v;
-	}
-	vrndf1() { return Math.random() * 2; }
-	vrndf2() { return Math.random() * 4; }
+    seedVfpuRandom(source: number) {
+        const seed = this.readVfpuBits(source, VectorSize.Single)[0];
+        for (let i = 0; i < 8; i++) {
+            const half = (seed >>> (i < 4 ? 0 : 16)) & 0xffff;
+            const nibble = (seed >>> (i * 4)) & 15;
+            this.vfprc[VFPU_CTRL.RCX0 + i] = 0x3f800000 | (nibble << 16) | half;
+        }
+        this.eatPrefixes();
+    }
+
+    private nextVfpuRandom() {
+        const registers = this.vfprc.subarray(VFPU_CTRL.RCX0, VFPU_CTRL.MAX);
+        const words = Array.from({length: 4}, (_, i) => ((registers[i] & 0xffff) | (registers[i + 4] << 16)) >>> 0);
+        let packedCarry = 0;
+        for (let i = 0; i < registers.length; i++) packedCarry |= ((registers[i] >>> 16) & 15) << (i * 4);
+        const carry = packedCarry >>> 0;
+
+        const linear = (Math.imul(words[0], 69069) + 1) >>> 0;
+        let xor = words[1];
+        xor ^= xor << 13;
+        xor ^= xor >>> 17;
+        xor ^= xor << 5;
+        const previous = words[2], current = words[3];
+        const next = (2 * current + previous + carry) >>> 0;
+        const nextCarry = Math.floor((previous + (current >>> 1) + carry) / 0x100000000);
+        const updated = [linear, xor, current, next];
+        for (let i = 0; i < registers.length; i++) {
+            const half = (updated[i & 3] >>> (i < 4 ? 0 : 16)) & 0xffff;
+            const nibble = (nextCarry >>> (i * 4)) & 15;
+            registers[i] = 0x3f800000 | (nibble << 16) | half;
+        }
+        return (linear + xor + next) | 0;
+    }
+
+    generateVfpuRandom(destination: number, size: VectorSize, exponent: number) {
+        const registers = getVectorRegs(destination, size);
+        const values = new Array<number>(size);
+        for (let i = size - 1; i >= 0; i--) {
+            const random = this.nextVfpuRandom();
+            values[i] = exponent ? exponent | (random & 0x7fffff) : random;
+        }
+        this.vfpuStore_i(registers.slice(0, -1), values);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, [registers[size - 1]], [values[size - 1]], true);
+        this.eatPrefixes();
+    }
+
+    int_vrnds() { this.seedVfpuRandom(this.VS); this.advance_pc(); }
+    int_vrndi() { this.generateVfpuRandom(this.VD, this.ONE_TWO, 0); this.advance_pc(); }
+    int_vrndf1() { this.generateVfpuRandom(this.VD, this.ONE_TWO, 0x3f800000); this.advance_pc(); }
+    int_vrndf2() { this.generateVfpuRandom(this.VD, this.ONE_TWO, 0x40000000); this.advance_pc(); }
 
 	getVfrCc(index: number) {
 		return ((this.vfprc[VFPU_CTRL.CC] & (1 << index)) != 0);
@@ -484,11 +523,6 @@ export class CpuState extends Instruction {
 		this.vpfxd.storeTransformedValues(this.vfpr_i, indices, values);
 		this.vpfxd.eat();
 	}
-
-    vqmul0(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul0(s0, s1, s2, s3, t0, t1, t2, t3); }
-    vqmul1(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul1(s0, s1, s2, s3, t0, t1, t2, t3); }
-    vqmul2(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul2(s0, s1, s2, s3, t0, t1, t2, t3); }
-    vqmul3(s0:number, s1:number, s2:number, s3:number, t0:number, t1:number, t2:number, t3:number) { return MathVfpu.vqmul3(s0, s1, s2, s3, t0, t1, t2, t3); }
 
 	_vt4444_step(i0: number, i1: number) {
         let o = 0;
@@ -1629,6 +1663,27 @@ export class CpuState extends Instruction {
         this.vfpuCross(this.VD, this.VS, this.VT, this.ONE_TWO);
         this.advance_pc();
     }
+
+    vfpuQuaternionMultiply(destination: number, source: number, target: number) {
+        const out = getVectorRegs(destination, VectorSize.Quad);
+        const left = getVectorRegs(source, VectorSize.Quad).map(register => this.vfpr_i[register]);
+        const right = getVectorRegs(target, VectorSize.Quad).map(register => this.vfpr_i[register]);
+        const [x, y, z, w] = right;
+        const sign = 0x80000000;
+        const results = [
+            vfpuDotBits(left, [w, z, y ^ sign, x]),
+            vfpuDotBits(left, [z ^ sign, w, x, y]),
+            vfpuDotBits(left, [y, x ^ sign, w, z]),
+        ];
+        const prefixedLeft = [0, 0, 0, 0], prefixedRight = [0, 0, 0, 0];
+        this.vpfxs.transformValues(left, prefixedLeft, true);
+        this.vpfxt.transformValues(right, prefixedRight, true, 0x000f00ff, 0x000700e4);
+        this.vfpuStore_i(out.slice(0, 3), results);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, [out[3]], [vfpuDotBits(prefixedLeft, prefixedRight)], true);
+        this.eatPrefixes();
+    }
+
+    int_vqmul() { this.vfpuQuaternionMultiply(this.VD, this.VS, this.VT); this.advance_pc(); }
 
     vfpuMinMax(destination: number, source: number, target: number, size: VectorSize, maximum: boolean) {
         const left = new Int32Array(size), right = new Int32Array(size);

@@ -35,6 +35,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/vbranch',
     'cpu/vfpu/vfim',
     'cpu/vfpu/vregs',
+    'cpu/vfpu/vrnd',
     'ctrl/ctrl',
     'ctrl/idle/idle',
     'ctrl/peekcost',

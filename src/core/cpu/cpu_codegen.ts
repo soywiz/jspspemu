@@ -487,17 +487,19 @@ export class InstructionAst {
     vsrt3(i: Instruction) { return this.vfpuSortPairs(i, true, false); }
     vsrt4(i: Instruction) { return this.vfpuSortPairs(i, true, true); }
 
-	vrnds(i: Instruction) { return call_stm(`state.${CpuStateFields.vrnds}`, []); }
-	vrndi(i: Instruction) { return this._vset1(i, (i) => call(`state.${CpuStateFields.vrndi}`, []), undefined, 'int'); }
-	vrndf1(i: Instruction) { return this._vset1(i, (i) => call(`state.${CpuStateFields.vrndf1}`, [])); }
-	vrndf2(i: Instruction) { return this._vset1(i, (i) => call(`state.${CpuStateFields.vrndf2}`, [])); }
+    vrnds(i: Instruction) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.seedVfpuRandom}`, [imm32(i.VS)]);
+    }
 
-	/*
-	public AstNodeStm vrnds(i: Instruction) { return ast.Statement(ast.CallStatic((Action < CpuThreadState, int>) CpuEmitterUtils._vrnds, ast.CpuThreadState)); }
-	public AstNodeStm vrndi(i: Instruction) { return VEC_VD_i.SetVector(Index => ast.CallStatic((Func < CpuThreadState, int>) CpuEmitterUtils._vrndi, ast.CpuThreadState), PC); }
-	public AstNodeStm vrndf1(i: Instruction) { return VEC_VD.SetVector(Index => ast.CallStatic((Func < CpuThreadState, float>) CpuEmitterUtils._vrndf1, ast.CpuThreadState), PC); }
-	public AstNodeStm vrndf2(i: Instruction) { return VEC_VD.SetVector(Index => ast.CallStatic((Func < CpuThreadState, float>) CpuEmitterUtils._vrndf2, ast.CpuThreadState), PC); }
-	*/
+    private generateVfpuRandom(i: Instruction, exponent: number) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.generateVfpuRandom}`, [imm32(i.VD), imm32(i.ONE_TWO), imm32(exponent)]);
+    }
+
+    vrndi(i: Instruction) { return this.generateVfpuRandom(i, 0); }
+    vrndf1(i: Instruction) { return this.generateVfpuRandom(i, 0x3f800000); }
+    vrndf2(i: Instruction) { return this.generateVfpuRandom(i, 0x40000000); }
 
 	_aggregateV(val: ANodeExpr, size: number, generator: (value: ANodeExpr, index: number) => ANodeExpr) {
 		for (let n = 0; n < size; n++) val = generator(val, n);
@@ -565,15 +567,8 @@ export class InstructionAst {
 	}
 
 	vqmul(i: Instruction) {
-		return this._vset3(i, (i, s, t) => {
-			switch (i) {
-				case 0: return call(`state.${CpuStateFields.vqmul0}`, [s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3]]);
-				case 1: return call(`state.${CpuStateFields.vqmul1}`, [s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3]]);
-				case 2: return call(`state.${CpuStateFields.vqmul2}`, [s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3]]);
-				case 3: return call(`state.${CpuStateFields.vqmul3}`, [s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3]]);
-                default: throw new Error(`Unexpected ${i}`)
-			}
-		}, 4, 4, 4);
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuQuaternionMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT)]);
 	}
 
 	vslt(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vslt`, [s[i], t[i]])); }
