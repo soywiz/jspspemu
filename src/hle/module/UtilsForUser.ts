@@ -2,6 +2,7 @@
 import {MathUtils} from "../../global/math";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {EmulatorContext} from "../../emu/context";
+import {md5Hash, sha1Hash} from "../manager/hash";
 import {I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
 import {Memory} from "../../core/memory";
 
@@ -15,6 +16,46 @@ function twistMtWord(state: Uint32Array, index: number) {
 
 export class UtilsForUser {
 	constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x9E5C5086, 150)
+    @I32 sceKernelUtilsMd5BlockInit(@PTR context: Stream | null) {
+        return md5Hash.init(context);
+    }
+
+    @nativeFunction(0x61E1E525, 150)
+    @I32 sceKernelUtilsMd5BlockUpdate(@PTR context: Stream | null, @PTR input: Stream | null, @U32 size: number) {
+        return md5Hash.update(context, input, size);
+    }
+
+    @nativeFunction(0xB8D24E78, 150)
+    @I32 sceKernelUtilsMd5BlockResult(@PTR context: Stream | null, @PTR output: Stream | null) {
+        return md5Hash.result(context, output);
+    }
+
+    @nativeFunction(0xC8186A58, 150)
+    @I32 sceKernelUtilsMd5Digest(@PTR input: Stream | null, @U32 size: number, @PTR output: Stream | null) {
+        return md5Hash.digest(input, size, output);
+    }
+
+    @nativeFunction(0xF8FCD5BA, 150)
+    @I32 sceKernelUtilsSha1BlockInit(@PTR context: Stream | null) {
+        return sha1Hash.init(context);
+    }
+
+    @nativeFunction(0x346F6DA8, 150)
+    @I32 sceKernelUtilsSha1BlockUpdate(@PTR context: Stream | null, @PTR input: Stream | null, @U32 size: number) {
+        return sha1Hash.update(context, input, size);
+    }
+
+    @nativeFunction(0x585F1C09, 150)
+    @I32 sceKernelUtilsSha1BlockResult(@PTR context: Stream | null, @PTR output: Stream | null) {
+        return sha1Hash.result(context, output);
+    }
+
+    @nativeFunction(0x840259F1, 150)
+    @I32 sceKernelUtilsSha1Digest(@PTR input: Stream | null, @U32 size: number, @PTR output: Stream | null) {
+        return sha1Hash.digest(input, size, output);
+    }
 
 	@nativeFunction(0xC2DF770E, 150)
 	@I32 sceKernelIcacheInvalidateRange(@U32 address: number, @I32 size: number) {
