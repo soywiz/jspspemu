@@ -6,6 +6,7 @@ import {Stream} from "../../global/stream";
 import {GpuOpCodes} from "./gpu_opcodes";
 import {Memory} from "../memory";
 import {PixelConverter, PixelFormat, PixelFormatUtils} from "../pixelformat";
+import {dxtBlockSize} from "./gpu_dxt";
 
 const Op = GpuOpCodes
 
@@ -385,7 +386,12 @@ export class MipmapState {
 	get textureWidth() { return 1 << param4(this.data[Op.TSIZE0 + this.index], 0); } 
 	get textureHeight() { return 1 << param4(this.data[Op.TSIZE0 + this.index], 8); }
 	get size() { return this.bufferWidth * this.textureHeight; }
-	get sizeInBytes() { return PixelConverter.getSizeInBytes(this.texture.pixelFormat, this.size); }
+	get sizeInBytes() {
+		const format = this.texture.pixelFormat;
+		const block = dxtBlockSize(format);
+		if (block) return Math.ceil(this.bufferWidth / 4) * Math.ceil(this.textureHeight / 4) * block;
+		return PixelConverter.getSizeInBytes(format, this.size);
+	}
 }
 
 export class ClutState {

@@ -10,6 +10,7 @@ import {PixelConverter} from "../../pixelformat";
 import {WrappedWebGLProgram} from "./webgl_utils";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {Memory} from "../../memory";
+import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
 
 export class Texture {
 	private texture: WebGLTexture;
@@ -53,11 +54,13 @@ export class Texture {
         const bufferWidth = mipmap.bufferWidth;
         const width = Math.min(mipmap.textureWidth, bufferWidth);
 
-        const data = new Uint8Array(PixelConverter.getSizeInBytes(state.texture.pixelFormat, bufferWidth * height));
+        const format = textureState.pixelFormat;
+        const compressed = dxtBlockSize(format) !== 0;
+        const data = new Uint8Array(mipmap.sizeInBytes);
         data.set(textureData);
 		//data.set(new Uint8Array(this.memory.buffer, mipmap.address, data.length));
 
-		if (state.texture.swizzled) PixelConverter.unswizzleInline(state.texture.pixelFormat, data, bufferWidth, height);
+		if (textureState.swizzled && !compressed) PixelConverter.unswizzleInline(format, data, bufferWidth, height);
 
         let clut: Uint32Array | null = null;
         if (textureState.hasClut) {
@@ -67,8 +70,8 @@ export class Texture {
             }
 		}
 		
-		const rgba = PixelConverter.decode(textureState.pixelFormat, data, new Uint32Array(bufferWidth * height),
-			textureState.hasAlpha, clut, 0, 0, 0xFF);
+		const rgba = compressed ? decodeDxt(format, data, bufferWidth, height, textureState.hasAlpha) :
+			PixelConverter.decode(format, data, new Uint32Array(bufferWidth * height), textureState.hasAlpha, clut, 0, 0, 0xFF);
 		if (width < bufferWidth) {
 			// GE buffer width is the row stride in VRAM. It does not extend the sampled image.
 			for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * bufferWidth, row * bufferWidth + width);

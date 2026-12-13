@@ -483,6 +483,8 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/primitives/trianglefan',
     'gpu/primitives/triangles',
     'gpu/primitives/trianglestrip',
+    'gpu/texcolors/dxt1',
+    'gpu/texcolors/dxt3',
     'gpu/texcolors/rgb565',
     'gpu/texcolors/rgba4444',
     'gpu/texcolors/rgba5551',
