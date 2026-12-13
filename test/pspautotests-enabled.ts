@@ -73,6 +73,7 @@ export const enabledPspAutotests: readonly string[] = [
     'sysmem/freesize',
     'sysmem/memblock',
     'sysmem/partitions',
+    'threads/callbacks/afterwait',
     'threads/callbacks/callbacks',
     'threads/callbacks/cancel',
     'threads/callbacks/cbtimeout',

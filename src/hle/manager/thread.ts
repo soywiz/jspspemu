@@ -172,7 +172,10 @@ export class Thread {
         const delay = Math.max(microseconds, 200) + 10;
         let cancel!: () => void;
         const promise = new PromiseFast<number>(resolve => {
-            cancel = this.manager.clock.schedule(delay, () => resolve(0));
+            cancel = this.manager.clock.schedule(delay, () => {
+                this.completeWait(promise, 0);
+                resolve(0);
+            });
         });
         return new WaitingThreadInfo('sceKernelDelayThread', this, promise, callbacks, Compensate.NO, cancel);
     }
