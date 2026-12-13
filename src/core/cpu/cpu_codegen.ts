@@ -2,7 +2,7 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getVectorRegs, VectorSize, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
+import {getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -530,15 +530,15 @@ export class InstructionAst {
         return call_stm(`state.${CpuStateFields.vfpuQuaternionMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT)]);
 	}
 
-	private vfpuSetCompare(i: Instruction, greaterOrEqual: boolean) {
+	private vfpuSetCompare(i: Instruction, operation: VfpuCompareOperation) {
 		this.eatPrefixes();
-		return call_stm(`state.${CpuStateFields.vfpuSetCompare}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(greaterOrEqual)]);
+		return call_stm(`state.${CpuStateFields.vfpuSetCompare}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), imm32(operation)]);
 	}
-	vslt(i: Instruction) { return this.vfpuSetCompare(i, false); }
+	vslt(i: Instruction) { return this.vfpuSetCompare(i, VfpuCompareOperation.LessThan); }
 	vsle(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vsle`, [s[i], t[i]])); }
-	vsge(i: Instruction) { return this.vfpuSetCompare(i, true); }
+	vsge(i: Instruction) { return this.vfpuSetCompare(i, VfpuCompareOperation.GreaterOrEqual); }
 	vsgt(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.vsgt`, [s[i], t[i]])); }
-	vscmp(i: Instruction) { return this._vset3(i, (i, s, t) => call(`MathFloat.sign2`, [s[i], t[i]])); }
+	vscmp(i: Instruction) { return this.vfpuSetCompare(i, VfpuCompareOperation.ThreeWay); }
 
 	private _bvtf(i: Instruction, cond: boolean) {
         const reg = i.IMM3;
@@ -579,7 +579,7 @@ export class InstructionAst {
 
 	private _vcmovtf(i: Instruction, True: boolean) {
         const result = call_stm(`state.${CpuStateFields.vcmovtf}`, [
-            imm32(i.IMM3),
+            imm32(i.VCMOV_CC),
             immBool(True),
             imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO),
         ]);

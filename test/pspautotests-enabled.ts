@@ -103,6 +103,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/signed_zero',
     'cpu/vfpu/vavg',
     'cpu/vfpu/vbranch',
+    'cpu/vfpu/vector',
     'cpu/vfpu/vfim',
     'cpu/vfpu/vregs',
     'cpu/vfpu/vrnd',

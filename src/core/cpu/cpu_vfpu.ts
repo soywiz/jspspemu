@@ -1,10 +1,10 @@
 import {MathFloat} from "../../global/math";
 
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
-export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
 
 export const enum VfpuTrigOperation { Sine, Cosine, NegativeSine }
 export const enum VfpuExponentOperation { Vsbz, Vlgb, Vsbn, Vwbn }
+export const enum VfpuCompareOperation { LessThan, GreaterOrEqual, ThreeWay }
 export const enum VfpuMathOperation {
     Sine, Cosine, NegativeSine, Reciprocal, NegativeReciprocal, ReciprocalSqrt, Sqrt, Log2, Exp2, ReciprocalExp2, ArcSine,
 }
@@ -288,7 +288,7 @@ export function getVectorRegs(vectorReg: number, N: VectorSize) {
 	return regs;
 }
 
-export function getMatrixRegs(matrixReg: number, N: MatrixSize) {
+export function getMatrixRegs(matrixReg: number, N: VectorSize) {
     const mtx = (matrixReg >> 2) & 7;
     const col = matrixReg & 3;
 
@@ -296,9 +296,9 @@ export function getMatrixRegs(matrixReg: number, N: MatrixSize) {
     let side = 0;
 
     switch (N) {
-		case MatrixSize.M_2x2: row = (matrixReg >> 5) & 2; side = 2; break;
-		case MatrixSize.M_3x3: row = (matrixReg >> 6) & 1; side = 3; break;
-		case MatrixSize.M_4x4: row = (matrixReg >> 5) & 2; side = 4; break;
+		case VectorSize.Pair: row = (matrixReg >> 5) & 2; side = 2; break;
+		case VectorSize.Triple: row = (matrixReg >> 6) & 1; side = 3; break;
+		case VectorSize.Quad: row = (matrixReg >> 5) & 2; side = 4; break;
 		default: debugger;
 	}
 
