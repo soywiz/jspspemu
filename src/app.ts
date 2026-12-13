@@ -19,6 +19,7 @@ const description = element('screen-description');
 const status = element('player-status');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
+const headerFullscreen = element<HTMLButtonElement>('header-fullscreen');
 const touchControls = element('touch-buttons');
 const touchToggle = element<HTMLButtonElement>('toggle-touch');
 const developerPanel = element<HTMLDialogElement>('developer-tools');
@@ -116,6 +117,7 @@ function initializeController() {
 
 function updateTouchControls() {
     touchControls.hidden = !playing || !touchEnabled;
+    player.classList.toggle('has-touch-controls', !touchControls.hidden);
     touchToggle.disabled = !playing;
     touchToggle.setAttribute('aria-pressed', String(!touchControls.hidden));
     if (touchControls.hidden) controller?.clearTouchControls();
@@ -275,10 +277,13 @@ function nativeFullscreenElement() {
 function updateFullscreen() {
     const active = expanded || !!nativeFullscreenElement();
     const label = active ? 'Exit fullscreen' : 'Enter fullscreen';
-    fullscreen.setAttribute('aria-label', label);
-    fullscreen.setAttribute('aria-pressed', String(active));
-    fullscreen.title = label;
-    element('fullscreen-label').textContent = active ? 'Exit' : 'Fullscreen';
+    for (const button of [fullscreen, headerFullscreen]) {
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', String(active));
+        button.title = label;
+    }
+    element('fullscreen-label').textContent = active ? 'Exit full screen' : 'Full screen';
+    element('header-fullscreen-label').textContent = active ? 'Exit full screen' : 'Full screen';
 }
 
 function setExpanded(active: boolean) {
@@ -290,7 +295,7 @@ function setExpanded(active: boolean) {
     updateFullscreen();
 }
 
-fullscreen.addEventListener('click', async () => {
+async function toggleFullscreen() {
     try {
         if (nativeFullscreenElement()) {
             if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
@@ -311,7 +316,9 @@ fullscreen.addEventListener('click', async () => {
     }
     updateFullscreen();
     screen.focus({ preventScroll: true });
-});
+}
+fullscreen.addEventListener('click', toggleFullscreen);
+headerFullscreen.addEventListener('click', toggleFullscreen);
 document.addEventListener('fullscreenchange', updateFullscreen);
 document.addEventListener('webkitfullscreenchange', updateFullscreen);
 document.addEventListener('keydown', event => {

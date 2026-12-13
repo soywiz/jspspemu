@@ -12,6 +12,7 @@
   <header class="topbar">
     <div class="shell topbar-inner">
       <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>jspspemu</a>
+      <button type="button" class="button primary header-fullscreen" id="header-fullscreen" aria-label="Enter fullscreen" aria-pressed="false"><span class="fullscreen-icon" aria-hidden="true"></span><span id="header-fullscreen-label">Full screen</span></button>
       <nav class="header-actions" aria-label="Emulator tools">
         <button class="button quiet" type="button" id="show-controls">Controls</button>
         <button class="button quiet" type="button" id="show-developer-tools" aria-controls="developer-tools" aria-expanded="false"><span class="code-icon" aria-hidden="true">&lt;/&gt;</span> Developer tools</button>
@@ -26,7 +27,7 @@
           <h2 id="display-title">Display</h2>
           <div class="player-actions">
             <span class="status" id="player-status" role="status" data-state="idle">Ready</span>
-            <button type="button" class="button secondary" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span><span id="fullscreen-label">Fullscreen</span></button>
+            <button type="button" class="button secondary" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span><span id="fullscreen-label">Full screen</span></button>
           </div>
         </div>
         <div class="player-stage">
@@ -41,7 +42,7 @@
             <p class="drop-message" id="drop-message" hidden>Drop to open this file</p>
           </div>
           <div id="touch-buttons" class="touch-controls" aria-label="On-screen PSP controls" hidden>
-            <div class="touch-side">
+            <div class="touch-side touch-left">
               <button type="button" class="shoulder" data-psp-button="leftTrigger" aria-label="Left trigger">L</button>
               <div class="touch-grid">
                 <button type="button" class="north" data-psp-button="up" aria-label="Up">↑</button>
@@ -49,10 +50,12 @@
                 <button type="button" class="east" data-psp-button="right" aria-label="Right">→</button>
                 <button type="button" class="south" data-psp-button="down" aria-label="Down">↓</button>
               </div>
-              <button type="button" class="touch-small" data-psp-button="select">Select</button>
+              <div class="touch-bottom">
+                <div class="touch-stick" data-psp-stick role="img" aria-label="Analog stick"><span></span></div>
+                <button type="button" class="touch-small" data-psp-button="select">Select</button>
+              </div>
             </div>
-            <div class="touch-stick" data-psp-stick role="img" aria-label="Analog stick"><span></span></div>
-            <div class="touch-side">
+            <div class="touch-side touch-right">
               <button type="button" class="shoulder" data-psp-button="rightTrigger" aria-label="Right trigger">R</button>
               <div class="touch-grid touch-face">
                 <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle"></button>
