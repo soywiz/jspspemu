@@ -387,6 +387,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/primitives/invalidprim',
     'gpu/primitives/lines',
     'gpu/primitives/points',
+    'gpu/primitives/rectangles',
     'gpu/primitives/triangles',
     'gpu/vertices/colors',
     'gpu/vertices/morph',

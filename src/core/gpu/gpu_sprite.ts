@@ -15,6 +15,8 @@ export class ProjectedSpriteBuffer {
     private colors = new Uint32Array(this.vertices.buffer);
     private first = new Float32Array(3);
     private second = new Float32Array(6);
+    private xSpan = new Float32Array(4);
+    private ySpan = new Float32Array(4);
 
     expand(input: Uint8Array, format: VertexInfo, matrix: Float32Array,
            viewport: Pick<ViewPort, 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array) {
@@ -29,9 +31,8 @@ export class ProjectedSpriteBuffer {
             this.colors = new Uint32Array(this.vertices.buffer);
         }
 
-        const positionScale = format.position === NumericEnum.Byte ? 127 :
-            format.position === NumericEnum.Short ? 32767 : 1;
-        const viewportDirection = Math.sign(viewport.width * viewport.height);
+        const positionScale = format.position === NumericEnum.Byte ? 128 :
+            format.position === NumericEnum.Short ? 32768 : 1;
         const a = this.first;
         const b = this.second;
         for (let offset = 0, out = 0; out < length; offset += pairSize, out += wordsPerSprite) {
@@ -46,20 +47,34 @@ export class ProjectedSpriteBuffer {
 
             const textureA = offset + format.textureOffset;
             const textureB = second + format.textureOffset;
-            const uA = readComponent(data, textureA, format.texture, true);
-            const vA = readComponent(data, textureA + format.textureSize, format.texture, true);
-            const uB = readComponent(data, textureB, format.texture, true);
-            const vB = readComponent(data, textureB + format.textureSize, format.texture, true);
+            let uA = readComponent(data, textureA, format.texture, true);
+            let vA = readComponent(data, textureA + format.textureSize, format.texture, true);
+            let uB = readComponent(data, textureB, format.texture, true);
+            let vB = readComponent(data, textureB + format.textureSize, format.texture, true);
             const colorOffset = second + format.colorOffset;
             const color = format.colorSize === 4 ? data.getUint32(colorOffset, true) :
                 format.colorSize === 2 ? data.getUint16(colorOffset, true) : 0;
             // The GE swaps the mixed corners' UVs when the X and Y directions
             // oppose each other in PSP screen coordinates.
-            const rotateUV = (b[0] - a[0]) * (b[1] - a[1]) * viewportDirection < 0;
-            this.writeCorner(out, a[0], a[1], b[2], uA, vA, color);
-            this.writeCorner(out + wordsPerVertex, b[0], b[1], b[2], uB, vB, color);
-            this.writeCorner(out + 2 * wordsPerVertex, b[0], a[1], b[2], rotateUV ? uA : uB, rotateUV ? vB : vA, color);
-            this.writeCorner(out + 3 * wordsPerVertex, a[0], b[1], b[2], rotateUV ? uB : uA, rotateUV ? vA : vB, color);
+            const dx = (b[0] - a[0]) * viewport.width;
+            const dy = (b[1] - a[1]) * viewport.height;
+            const rotateUV = dx * dy < 0;
+            alignSpriteSpan(this.xSpan, a[0], b[0], viewport.width, 6);
+            alignSpriteSpan(this.ySpan, a[1], b[1], viewport.height, dx > 0 && dy < 0 ? 6 : 7);
+
+            // Changing the covered pixels must leave UVs on the original interpolation plane.
+            const x = this.xSpan, y = this.ySpan;
+            const uSpan = rotateUV ? y : x;
+            const vSpan = rotateUV ? x : y;
+            const du = uB - uA, dv = vB - vA;
+            uB = uA + uSpan[3] * du;
+            vB = vA + vSpan[3] * dv;
+            uA += uSpan[2] * du;
+            vA += vSpan[2] * dv;
+            this.writeCorner(out, x[0], y[0], b[2], uA, vA, color);
+            this.writeCorner(out + wordsPerVertex, x[1], y[1], b[2], uB, vB, color);
+            this.writeCorner(out + 2 * wordsPerVertex, x[1], y[0], b[2], rotateUV ? uA : uB, rotateUV ? vB : vA, color);
+            this.writeCorner(out + 3 * wordsPerVertex, x[0], y[1], b[2], rotateUV ? uB : uA, rotateUV ? vA : vB, color);
             if (lightingNormal) this.writeLighting(out, wordsPerVertex, lightingNormal);
         }
         return this.vertices.subarray(0, length);
@@ -121,4 +136,22 @@ export class ProjectedSpriteBuffer {
         this.vertices[offset + 4] = v;
         this.colors[offset + 5] = color;
     }
+}
+
+function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, startBias: number) {
+    const center = Math.abs(scale);
+    const a = Math.floor((first * scale + center) * 16);
+    const b = Math.floor((second * scale + center) * 16);
+    if (!scale || a === b) {
+        output[0] = output[1] = first;
+        output[2] = 0;
+        output[3] = 1;
+        return;
+    }
+    const start = Math.floor((a + (a < b ? startBias : 7)) / 16);
+    const end = Math.floor((b + (a < b ? 7 : startBias)) / 16);
+    output[0] = (start - center) / scale;
+    output[1] = (end - center) / scale;
+    output[2] = (16 * start - a) / (b - a);
+    output[3] = (16 * end - a) / (b - a);
 }

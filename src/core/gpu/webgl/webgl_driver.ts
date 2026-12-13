@@ -572,7 +572,10 @@ export class WebGlPspDrawDriver {
         mat4.identity(this.texMat);
         const t = this.tempVec;
         if (vertexInfo.transform2D) {
-			t[0] = 1.0 / (mipmap.bufferWidth); t[1] = 1.0 / (mipmap.textureHeight); t[2] = 1.0; mat4.scale(this.texMat, this.texMat, t);
+			t[0] = 1.0 / Math.min(mipmap.textureWidth, mipmap.bufferWidth);
+			t[1] = 1.0 / mipmap.textureHeight;
+			t[2] = 1.0;
+			mat4.scale(this.texMat, this.texMat, t);
 		} else {
 			switch (texture.textureMapMode) {
 				case TextureMapMode.GU_TEXTURE_COORDS:

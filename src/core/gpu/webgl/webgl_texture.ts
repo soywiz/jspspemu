@@ -49,13 +49,15 @@ export class Texture {
 		const clutState = state.texture.clut;
 		const mipmap = textureState.mipmaps[0];
 
-        const h = mipmap.textureHeight, w = mipmap.textureWidth, w2 = mipmap.bufferWidth;
+        const height = mipmap.textureHeight;
+        const bufferWidth = mipmap.bufferWidth;
+        const width = Math.min(mipmap.textureWidth, bufferWidth);
 
-        const data = new Uint8Array(PixelConverter.getSizeInBytes(state.texture.pixelFormat, w2 * h));
+        const data = new Uint8Array(PixelConverter.getSizeInBytes(state.texture.pixelFormat, bufferWidth * height));
         data.set(textureData);
 		//data.set(new Uint8Array(this.memory.buffer, mipmap.address, data.length));
 
-		if (state.texture.swizzled) PixelConverter.unswizzleInline(state.texture.pixelFormat, data, w2, h);
+		if (state.texture.swizzled) PixelConverter.unswizzleInline(state.texture.pixelFormat, data, bufferWidth, height);
 
         let clut: Uint32Array | null = null;
         if (textureState.hasClut) {
@@ -65,11 +67,13 @@ export class Texture {
             }
 		}
 		
-		this.fromBytesRGBA(PixelConverter.decode(
-			textureState.pixelFormat, data, new Uint32Array(w2 * h),
-			textureState.hasAlpha,
-			clut, 0, 0, 0xFF
-		), w2, h);
+		const rgba = PixelConverter.decode(textureState.pixelFormat, data, new Uint32Array(bufferWidth * height),
+			textureState.hasAlpha, clut, 0, 0, 0xFF);
+		if (width < bufferWidth) {
+			// GE buffer width is the row stride in VRAM. It does not extend the sampled image.
+			for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * bufferWidth, row * bufferWidth + width);
+		}
+		this.fromBytesRGBA(rgba.subarray(0, width * height), width, height);
 		
 		//console.log('texture updated!');
 	}
