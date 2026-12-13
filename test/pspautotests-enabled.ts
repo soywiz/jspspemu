@@ -175,6 +175,7 @@ export const enabledPspAutotests: readonly string[] = [
     'misc/testgp',
     'misc/timeconv',
     'modules/cutrel/cutrel',
+    'modules/cutrel/kernel/cutrel',
     'modules/idlist/idlist',
     'modules/loadexec/loader',
     'modules/loadrace/loadrace',

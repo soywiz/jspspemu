@@ -119,6 +119,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(IoFileMgrForUser);
     manager.registerAlias('IoFileMgrForKernel', 'IoFileMgrForUser');
     manager.registerAlias('LoadExecForKernel', 'LoadExecForUser');
+    manager.registerAlias('ModuleMgrForKernel', 'ModuleMgrForUser');
     manager.registerAlias('ThreadManForKernel', 'ThreadManForUser');
 	manager.registerModule(ThreadManForUser);
 	manager.registerModule(ThreadManForUser_callbacks);

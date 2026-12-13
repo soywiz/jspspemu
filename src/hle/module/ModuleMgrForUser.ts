@@ -23,11 +23,13 @@ export class ModuleMgrForUser {
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0xD1FF982A, 150)
+	@nativeFunction(0xE5D6087B, 660)
 	@U32 sceKernelStopModule(@I32 id: number, @I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
 		return this.runModuleEntry(false, id, size, args, status, options, thread);
 	}
 
 	@nativeFunction(0x2E0911AA, 150)
+	@nativeFunction(0x387E3CA9, 660)
 	@U32 sceKernelUnloadModule(@I32 id: number, @THREAD thread: Thread) {
 		const module = this.context.moduleManager.getGuestModule(id);
 		if (!module) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
@@ -75,6 +77,7 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0x977DE386, 150)
+	@nativeFunction(0x939E4270, 660)
 	@U32 sceKernelLoadModule(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
 		if (path === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (optionAddress && !this.validUserRange(optionAddress, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
@@ -135,6 +138,7 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0x50F0C1EC, 150)
+	@nativeFunction(0x3FF74DF1, 660)
 	@U32 sceKernelStartModule(@I32 id: number, @I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
 		return this.runModuleEntry(true, id, size, args, status, options, thread);
 	}
