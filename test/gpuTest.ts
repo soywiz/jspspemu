@@ -127,6 +127,20 @@ describe('gpu', () => {
         assert.equal(corners.join(','), '2,4,10,12,10,4,2,12');
     });
 
+    it('gathers indexed sprite endpoints in draw order and ignores an incomplete pair', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = 0x800000 | (NumericEnum.Short << 7);
+        const format = new VertexInfo().setState(state);
+        const positions = new Int16Array([1, 2, 0, 40, 50, 0, 7, 8, 0]);
+
+        const drawBuffer = new OptimizedDrawBuffer();
+        drawBuffer.addIndexedSprites(new Uint8Array(positions.buffer), new Uint16Array([2, 0, 1]), format);
+        const output = drawBuffer.getData();
+        const corners = new Int16Array(output.buffer, output.byteOffset, output.byteLength / 2);
+        assert.equal(corners.join(','), '7,8,0,1,2,0,1,8,0,7,2,0');
+        assert.equal(drawBuffer.getIndices().join(','), '3,0,2,3,2,1');
+    });
+
     it('blends morph positions and colors before skinning with the first target’s bone weights', () => {
         const source = new VertexInfo();
         source.weight = NumericEnum.Byte;

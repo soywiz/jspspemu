@@ -213,6 +213,7 @@ export class OptimizedDrawBufferTransfer {
 
 export class OptimizedDrawBuffer {
 	data = new Uint8Array(2 * 1024 * 1024);
+	private indexedSpriteEndpoints = new Uint8Array(0);
 	private dataOffset = 0;
 	// In WebGL 2, the maximum value of an element type restarts the primitive.
 	// Use 32-bit elements so vertex 65535 of a full sprite batch remains drawable.
@@ -280,6 +281,29 @@ export class OptimizedDrawBuffer {
         func(vertices, this.data.subarray(this.dataOffset), count / 2);
 		this.dataOffset += verticesSize * 2;
 	}
+
+    addSpriteVertices(vertices: Uint8Array, vertexCount: number, vi: VertexInfo) {
+        const size = vertexCount * vi.size * vi.realMorphingVertexCount;
+        this.addVerticesIndicesSprite(vertexCount);
+        if (vi.transform2D && vi.realMorphingVertexCount === 1) this.addVerticesDataSprite(vertices, size, vertexCount, vi);
+        else this.addVerticesData(vertices, size);
+    }
+
+    addIndexedSprites(vertices: Uint8Array, indices: Uint8Array | Uint16Array, vi: VertexInfo) {
+        const count = indices.length & ~1;
+        if (count === 0) return;
+        const stride = vi.size * vi.realMorphingVertexCount;
+        const size = count * stride;
+        if (this.indexedSpriteEndpoints.length < size) this.indexedSpriteEndpoints = new Uint8Array(size);
+        const endpoints = this.indexedSpriteEndpoints;
+        for (let index = 0; index < count; index++) {
+            const start = indices[index] * stride;
+            const end = start + stride;
+            if (end > vertices.length) endpoints.fill(0, index * stride, (index + 1) * stride);
+            else ArrayBufferUtils.copy(vertices, start, endpoints, index * stride, stride);
+        }
+        this.addSpriteVertices(endpoints, count, vi);
+    }
 	
 	addVerticesIndicesList(indices:Uint8Array | Uint16Array) {
         let max = 0;

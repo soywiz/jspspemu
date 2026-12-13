@@ -377,21 +377,18 @@ class PspGpuList {
 				this.primOptimizedNoIndex(primitiveType, (drawType == PrimDrawType.BATCH_DRAW_DEGENERATE), vertexSize, vertexInfo, vertexInput);
 			break;
 			case IndexEnum.Byte:
-			case IndexEnum.Short:
-				if (primitiveType == PrimitiveType.Sprites) {
-					throw new Error('@TODO: Sprites with indices not implemented!');
-				}
-
-                let totalVertices = 0;
-                if (vertexInfo.index == IndexEnum.Byte) {
-					totalVertices = optimizedDrawBuffer.addVerticesIndicesList(this.memory.getPointerU8Array(indicesAddress, vertexCount));
-                    state.indexAddress += vertexCount;
-				} else {
-					totalVertices = optimizedDrawBuffer.addVerticesIndicesList(this.memory.getPointerU16Array(indicesAddress, vertexCount * 2));
-                    state.indexAddress += vertexCount * 2;
-				}
-				optimizedDrawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
-				return PrimAction.FLUSH_PRIM;
+			case IndexEnum.Short: {
+                const indices = vertexInfo.index === IndexEnum.Byte ? memory.getPointerU8Array(indicesAddress, vertexCount)
+                    : memory.getPointerU16Array(indicesAddress, vertexCount * 2);
+                state.indexAddress += indices.byteLength;
+                if (primitiveType === PrimitiveType.Sprites) {
+                    optimizedDrawBuffer.addIndexedSprites(vertexInput, indices, vertexInfo);
+                } else {
+                    const totalVertices = optimizedDrawBuffer.addVerticesIndicesList(indices);
+                    optimizedDrawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
+                }
+                return PrimAction.FLUSH_PRIM;
+            }
 		}
 
 		return (drawType == PrimDrawType.SINGLE_DRAW) ? PrimAction.FLUSH_PRIM : PrimAction.NOTHING;
@@ -418,12 +415,7 @@ class PspGpuList {
 					const offset = totalVertexCount * vertexSize;
 					const size = pairedCount * vertexSize;
 					const endpoints = vertexInput.subarray(offset, offset + size);
-					_optimizedDrawBuffer.addVerticesIndicesSprite(pairedCount);
-					if (vertexInfo.transform2D && vertexInfo.realMorphingVertexCount === 1) {
-						_optimizedDrawBuffer.addVerticesDataSprite(endpoints, size, pairedCount, vertexInfo);
-					} else {
-						_optimizedDrawBuffer.addVerticesData(endpoints, size);
-					}
+					_optimizedDrawBuffer.addSpriteVertices(endpoints, pairedCount, vertexInfo);
 				}
 			} else {
 				if (drawTypeDegenerated && (batchPrimCount > 0)) _optimizedDrawBuffer.join(vertexSize);
