@@ -27,14 +27,16 @@ export class Sample {
 }
 
 export class PspAudioChannel {
-	constructor(public id:number, public audio:PspAudio) {
+	constructor(public id: number, public audio: PspAudio, readonly clocked = false) {
 	}
 
 	start() {
+		this.audio.playingChannels.add(this);
 		this.audio.onStart.dispatch(this.id);
 	}
 
 	stop() {
+		this.audio.playingChannels.delete(this);
 		this.audio.onStop.dispatch(this.id);
 	}
 
@@ -68,12 +70,12 @@ export class PspAudio implements Component {
     constructor() {
     }
 
-    createChannel() {
-        return new PspAudioChannel(this.lastId++, this);
+    createChannel(clocked = false) {
+        return new PspAudioChannel(this.lastId++, this, clocked);
     }
 
     reserveSrcChannel(sampleCount: number, frequency: number) {
-        const channel = this.createChannel();
+        const channel = this.createChannel(true);
         this.srcChannel = {
             channel, sampleCount, frequency: frequency || 44100,
             queuedUntil: [], playbackEnd: 0, completion: false, waiting: false,
@@ -97,6 +99,10 @@ export class PspAudio implements Component {
         this.srcChannel = null;
     }
 
+    isClockedChannel(id: number) {
+        return this.playingChannels.elements.some(channel => channel.id === id && channel.clocked);
+    }
+
     onPlayDataAsync = new SignalPromise<number, number, Int16Array, number, number>();
     onStart = new Signal1<number>();
     onStop = new Signal1<number>();
@@ -107,7 +113,7 @@ export class PspAudio implements Component {
 
     unregister() {
         this.releaseSrcChannel();
-        this.playingChannels.forEach((channel:PspAudioChannel) => {
+        this.playingChannels.elements.slice().forEach((channel:PspAudioChannel) => {
             channel.stop();
         });
         this.lastId = 0;

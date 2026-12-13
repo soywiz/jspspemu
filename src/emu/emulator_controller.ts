@@ -42,7 +42,7 @@ export class EmulatorController {
             const reserved = emulator.audio.srcChannel;
             const src = reserved?.channel.id === id ? reserved : null;
             return audio.playDataAsync(id, channels, ArrayBufferUtils.cloneInt16Array(data), left, right,
-                src?.frequency ?? 44100, src !== null);
+                src?.frequency ?? 44100, emulator.audio.isClockedChannel(id));
         });
         emulator.audio.onStart.add(id => audio.startChannel(id));
         emulator.audio.onStop.add(id => audio.stopChannel(id));
