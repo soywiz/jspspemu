@@ -75,10 +75,10 @@ export class ThreadManForUser {
 
     @nativeFunction(0xC07BB470, 150)
     @I32 sceKernelCreateFpl(@STRING name: string | null, @U32 partitionId: number, @U32 attributes: number,
-                           @U32 size: number, @U32 blocks: number, @PTR options: Stream | null) {
+                           @U32 size: number, @U32 blocks: number, @PTR options: Stream | null, @THREAD thread: Thread) {
         if (name === null) return Errors.ERROR_KERNEL_NO_MEMORY;
         if (partitionId < 1 || partitionId > 6) return Errors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-        if (partitionId !== 2 && partitionId !== 5 && partitionId !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+        if (!thread.isKernelMode && partitionId !== 2 && partitionId !== 5 && partitionId !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         if (attributes & ~(PRIORITY_ORDER | HIGH_MEMORY | 0xff)) return Errors.ERROR_KERNEL_ILLEGAL_ATTR;
         if (!size || !blocks || size > Math.floor(UINT32_LIMIT / blocks) - 4 ||
             Math.ceil(size / 4) * 4 * blocks >= UINT32_LIMIT) return Errors.ERROR_KERNEL_ILLEGAL_MEMSIZE;

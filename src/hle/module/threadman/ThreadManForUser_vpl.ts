@@ -160,10 +160,10 @@ export class ThreadManForUser {
     private readonly pools = new UidCollection<VariablePool>(1, false);
 
     @nativeFunction(0x56C039B5, 150)
-    @I32 sceKernelCreateVpl(@STRING name: string | null, @U32 partitionId: number, @U32 attributes: number, @U32 size: number) {
+    @I32 sceKernelCreateVpl(@STRING name: string | null, @U32 partitionId: number, @U32 attributes: number, @U32 size: number, @THREAD thread: Thread) {
         if (name === null) return Errors.ERROR_ERROR;
         if (partitionId < 1 || partitionId > 6) return Errors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-        if (partitionId !== 2 && partitionId !== 5 && partitionId !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+        if (!thread.isKernelMode && partitionId !== 2 && partitionId !== 5 && partitionId !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         if (attributes & ~(PRIORITY_ORDER | SKIP_BLOCKED_WAITERS | HIGH_MEMORY | 0xff)) return Errors.ERROR_KERNEL_ILLEGAL_ATTR;
         if (!size) return Errors.ERROR_KERNEL_ILLEGAL_MEMSIZE;
         const poolSize = size <= 48 ? 4096 : Math.ceil(size / BLOCK_HEADER_SIZE) * BLOCK_HEADER_SIZE;

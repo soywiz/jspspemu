@@ -190,10 +190,10 @@ export class MessagePipeManager {
 
     constructor(private memory: Memory, private memoryManager: MemoryManager) { }
 
-    create(name: string | null, partition: number, attributes: number, size: number) {
+    create(name: string | null, partition: number, attributes: number, size: number, thread: Thread) {
         if (name === null) return Errors.ERROR_KERNEL_NO_MEMORY;
         if (partition < 1 || partition > 6) return Errors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-        if (partition !== 2 && partition !== 5 && partition !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+        if (!thread.isKernelMode && partition !== 2 && partition !== 5 && partition !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         if (attributes & ~(SEND_PRIORITY | RECEIVE_PRIORITY | HIGH_MEMORY | 0xff)) return Errors.ERROR_KERNEL_ILLEGAL_ATTR;
         const arena = this.memoryManager.memoryPartitionsUid[partition];
         let buffer: MemoryPartition | null = null;

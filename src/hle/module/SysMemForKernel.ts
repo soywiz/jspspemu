@@ -2,7 +2,7 @@ import {EmulatorContext} from '../../emu/context';
 import {MathUtils} from '../../global/math';
 import {Stream} from '../../global/stream';
 import {UidCollection} from '../../global/utils';
-import {MemoryPartition, OutOfMemoryError} from '../manager/memory';
+import {MemoryAnchor, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, nativeFunction, PTR, STRING, U32} from '../utils';
 
@@ -71,6 +71,18 @@ export class SysMemForKernel {
     private readonly heaps = new UidCollection<KernelHeap>(1, false);
 
     constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x237DBD4F, 150)
+    @I32 sceKernelAllocPartitionMemory(@I32 partition: number, @STRING name: string | null, @I32 anchor: MemoryAnchor,
+                                      @U32 size: number, @U32 address: number) {
+        return this.context.memoryManager.allocateMemoryBlock(partition, name, anchor, size, address, true);
+    }
+
+    @nativeFunction(0xB6D61D02, 150)
+    @nativeFunction(0x50F61D8A, 150)
+    @I32 sceKernelFreePartitionMemory(@I32 id: number) {
+        return this.context.memoryManager.freeMemoryBlock(id);
+    }
 
     @nativeFunction(0x1C1FBFE7, 150)
     @nativeFunction(0x58148F07, 660)

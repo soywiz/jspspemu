@@ -10,8 +10,8 @@ export class ThreadManForUser {
     private get pipes() { return this.context.threadManager.messagePipes; }
 
     @nativeFunction(0x7C0DC2A0, 150)
-    @I32 sceKernelCreateMsgPipe(@STRING name: string | null, @I32 partition: number, @U32 attributes: number, @U32 size: number) {
-        return this.pipes.create(name, partition, attributes, size);
+    @I32 sceKernelCreateMsgPipe(@STRING name: string | null, @I32 partition: number, @U32 attributes: number, @U32 size: number, @THREAD thread: Thread) {
+        return this.pipes.create(name, partition, attributes, size, thread);
     }
 
     @nativeFunction(0xF0B7DA1C, 150)

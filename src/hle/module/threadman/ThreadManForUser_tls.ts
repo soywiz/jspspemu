@@ -10,8 +10,8 @@ export class ThreadManForUser {
 
     @nativeFunction(0x8DAFF657, 150)
     @I32 sceKernelCreateTlspl(@STRING name: string | null, @U32 partition: number, @U32 attributes: number,
-                             @U32 size: number, @U32 count: number, @PTR options: Stream | null) {
-        return this.tls.create(name, partition, attributes, size, count, options);
+                             @U32 size: number, @U32 count: number, @PTR options: Stream | null, @THREAD thread: Thread) {
+        return this.tls.create(name, partition, attributes, size, count, options, thread);
     }
 
     @nativeFunction(0x32BF938E, 150)

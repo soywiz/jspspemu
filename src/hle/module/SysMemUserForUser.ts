@@ -1,45 +1,19 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
-import {logger, UidCollection} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
-import {MemoryAnchor, MemoryPartition} from "../manager/memory";
+import {MemoryAnchor} from "../manager/memory";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../utils";
 import {Thread} from "../manager/thread";
-
-const console = logger.named('module.SysMemUserForUser');
 
 export class SysMemUserForUser {
 	constructor(private context: EmulatorContext) { }
 
-    private readonly blocks = new UidCollection<MemoryPartition>(1, false);
-
-    private allocateBlock(arena: MemoryPartition, name: string, anchor: MemoryAnchor, size: number, address: number) {
-        if (!size) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
-        const alignedSize = Math.ceil(size / 256) * 256;
-        const alignedAddress = Math.floor(address / 256) * 256;
-        const alignment = anchor === MemoryAnchor.LowAligned || anchor === MemoryAnchor.HighAligned ? Math.max(address, 256) : 256;
-        try {
-            let block: MemoryPartition;
-            if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, alignedAddress, name);
-            else if (anchor === MemoryAnchor.High || anchor === MemoryAnchor.HighAligned) block = arena.allocateHigh(alignedSize, name, alignment);
-            else block = arena.allocateLow(alignedSize, name, alignment);
-            return this.blocks.allocate(block);
-        } catch {
-            return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
-        }
-    }
+    private get memory() { return this.context.memoryManager; }
 
     @nativeFunction(0x237DBD4F, 150)
     @I32 sceKernelAllocPartitionMemory(@I32 partitionId: number, @STRING name: string | null, @I32 anchor: MemoryAnchor,
                                        @U32 size: number, @U32 address: number) {
-        if (anchor < MemoryAnchor.Low || anchor > MemoryAnchor.HighAligned) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
-        if ((anchor === MemoryAnchor.LowAligned || anchor === MemoryAnchor.HighAligned) && (!address || (address & (address - 1)))) {
-            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
-        }
-        if (partitionId < 1 || partitionId > 6) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-        if (partitionId !== 2 && partitionId !== 5 && partitionId !== 6) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PARTITION_ID;
-        if (name === null) return SceKernelErrors.ERROR_ERROR;
-        return this.allocateBlock(this.context.memoryManager.memoryPartitionsUid[partitionId], name, anchor, size, address);
+        return this.memory.allocateMemoryBlock(partitionId, name, anchor, size, address);
     }
 
     @nativeFunction(0xFE707FDF, 150)
@@ -47,13 +21,12 @@ export class SysMemUserForUser {
         if (options && (options.available < 4 || options.readUInt32() !== 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
         if (anchor !== MemoryAnchor.Low && anchor !== MemoryAnchor.High) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
         if (!size) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
-        if (name === null) return SceKernelErrors.ERROR_ERROR;
-        return this.allocateBlock(this.context.memoryManager.userPartition, name, anchor, size, 0);
+        return this.memory.allocateMemoryBlock(2, name, anchor, size, 0);
     }
 
     @nativeFunction(0xDB83A952, 150)
     @I32 sceKernelGetMemoryBlockPtr(@I32 blockId: number, @PTR output: Stream | null) {
-        const block = this.blocks.get(blockId);
+        const block = this.memory.memoryBlocks.get(blockId);
         if (block && output && output.available >= 4) output.writeUInt32(block.low);
         return 0;
     }
@@ -61,11 +34,7 @@ export class SysMemUserForUser {
     @nativeFunction(0x50F61D8A, 150)
     @nativeFunction(0xB6D61D02, 150)
     @I32 sceKernelFreePartitionMemory(@I32 blockId: number) {
-        const block = this.blocks.get(blockId);
-        if (!block) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID;
-        block.deallocate();
-        this.blocks.remove(blockId);
-        return 0;
+        return this.memory.freeMemoryBlock(blockId);
     }
 
 	@nativeFunction(0xF919F628, 150)
@@ -75,7 +44,7 @@ export class SysMemUserForUser {
 
 	@nativeFunction(0x9D9A5BA1, 150)
     @U32 sceKernelGetBlockHeadAddr(@I32 blockId: number) {
-        return this.blocks.get(blockId)?.low ?? 0;
+        return this.memory.memoryBlocks.get(blockId)?.low ?? 0;
     }
 
 	/**

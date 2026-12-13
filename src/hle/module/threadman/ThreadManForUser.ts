@@ -76,24 +76,29 @@ export class ThreadManForUser {
     ) {
 		if (name == null) return SceKernelErrors.ERROR_ERROR;
 		if (stackSize < 0x200) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_STACK_SIZE;
-		if (initPriority < 0x08 || initPriority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+		const kernel = currentThread.isKernelMode;
+		if (initPriority < (kernel ? 1 : 8) || initPriority > (kernel ? 0x7e : 0x77)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
 
 		if (!this.context.memory.isValidAddress(entryPoint) || entryPoint == 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD_ENTRY_ADDR;
 		if (name.length > 31) name = name.substr(0, 31);
 		if (stackSize > 2 * 1024 * 1024) return -3;
-		if ((attributes & (~PspThreadAttributes.ValidMask)) != 0) {
+		const validAttributes = PspThreadAttributes.ValidMask | (kernel ? PspThreadAttributes.Kernel : 0);
+		if ((attributes & ~validAttributes) != 0) {
 			//console.log(sprintf('Invalid mask %08X, %08X, %08X', attributes, PspThreadAttributes.ValidMask, (attributes & (~PspThreadAttributes.ValidMask))));
 			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ATTR;
 		}
 
-		attributes |= PspThreadAttributes.User;
+		const kernelThread = kernel && !(attributes & PspThreadAttributes.User);
+		attributes |= kernelThread ? PspThreadAttributes.Kernel : PspThreadAttributes.User;
 		attributes |= PspThreadAttributes.LowFF;
 
 		try {
 			stackSize = Math.max(stackSize, 0x200); // 512 byte min. (required for interrupts)
 			stackSize = MathUtils.nextAligned(stackSize, 0x100); // Aligned to 256 bytes.
 
-            const newThread = this.context.threadManager.create(name, entryPoint, initPriority, stackSize, attributes);
+            const memory = this.context.memoryManager;
+            const stackPartition = kernelThread ? memory.kernelPartition : memory.stackPartition;
+            const newThread = this.context.threadManager.create(name, entryPoint, initPriority, stackSize, attributes, stackPartition);
             newThread.id = this.threadUids.allocate(newThread);
 
 			newThread.state.GP = currentThread.state.GP;
@@ -205,12 +210,12 @@ export class ThreadManForUser {
     @U32 sceKernelStartThread(@THREAD currentThread: Thread, @I32 threadId: number, @I32 userDataLength: number, @I32 userDataPointer: number):any {
 		if (currentThread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (threadId === 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
-		if (userDataLength < 0 || userDataPointer < 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (userDataLength < 0 || (userDataPointer < 0 && !currentThread.isKernelMode)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const newThread = this.getThreadById(threadId);
         if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
-        const result = newThread.prepareStart(userDataLength, userDataPointer);
+        const result = newThread.prepareStart(userDataLength, userDataPointer >>> 0);
         if (result !== 0) return result;
         if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
 		newThread.start();

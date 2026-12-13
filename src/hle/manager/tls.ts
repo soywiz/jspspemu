@@ -88,11 +88,11 @@ export class TlsPoolManager {
 
     constructor(private memory: Memory, private memoryManager: MemoryManager) { }
 
-    create(name: string | null, partition: number, attributes: number, size: number, count: number, options: Stream | null) {
+    create(name: string | null, partition: number, attributes: number, size: number, count: number, options: Stream | null, thread: Thread) {
         if (name === null) return Errors.ERROR_KERNEL_NO_MEMORY;
         if (attributes & ~(PRIORITY_ORDER | HIGH_MEMORY | 0xff)) return Errors.ERROR_KERNEL_ILLEGAL_ATTR;
         if (partition < 1 || partition > 6) return Errors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-        if (partition !== 2 && partition !== 5 && partition !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+        if (!thread.isKernelMode && partition !== 2 && partition !== 5 && partition !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         if (!size || !count || size > Math.floor(UINT32_LIMIT / count) - 4 ||
             Math.ceil(size / 4) * 4 * count >= UINT32_LIMIT) return Errors.ERROR_KERNEL_ILLEGAL_MEMSIZE;
         const index = this.slots.indexOf(null);

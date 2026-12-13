@@ -55,6 +55,7 @@ export const enum ThreadStatus {
 export const enum PspThreadAttributes {
 	None = 0,
 	LowFF = 0x000000FF,
+	Kernel = 0x00001000,
 	Vfpu = 0x00004000, // Enable VFPU access for the thread.
 	V0x2000 = 0x2000,
 	V0x4000 = 0x4000,
@@ -96,6 +97,7 @@ export class Thread {
     running: boolean = false;
     suspended = false;
 	stackPartition: MemoryPartition;
+    get isKernelMode() { return (this.attributes & PspThreadAttributes.Kernel) !== 0; }
 	preemptionCount: number = 0;
 	info: WaitingThreadInfo<any>|null = null;
 	waitingName: string|null = null;

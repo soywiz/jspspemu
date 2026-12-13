@@ -33,13 +33,13 @@ import {Pbp, PbpNames} from "../format/pbp";
 import {decrypt} from "../hle/elf_crypted_prx";
 import {Zip} from "../format/zip";
 import {Iso} from "../format/iso";
-import {PspElfLoader, PspModuleState} from "../hle/elf_psp";
+import {ElfPspModuleInfoAtributesEnum, PspElfLoader, PspModuleState} from "../hle/elf_psp";
 import {OptimizedBatch, OptimizedDrawBuffer} from "../core/gpu/gpu_vertex";
 import {MemoryManager} from "../hle/manager/memory";
 import {FileManager, Uri} from "../hle/manager/file";
 import {PspGpu} from "../core/gpu/gpu_core";
 import {CpuConfig, SyscallManager} from "../core/cpu/cpu_core";
-import {ThreadManager} from "../hle/manager/thread";
+import {PspThreadAttributes, ThreadManager} from "../hle/manager/thread";
 import {NetManager} from "../hle/manager/net";
 import {ModuleManager} from "../hle/manager/module";
 import {MountableVfs} from "../hle/vfs/vfs_mountable";
@@ -374,7 +374,9 @@ export class Emulator {
                 //this.memory.dump(); debugger;
 
                 // "ms0:/PSP/GAME/virtual/EBOOT.PBP"
-                const thread = this.threadManager!.create('main', moduleInfo.pc, 10)
+                const kernel = (moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
+                const thread = this.threadManager.create('main', moduleInfo.pc, 10, undefined,
+                    kernel ? PspThreadAttributes.Kernel : 0, kernel ? this.memoryManager.kernelPartition : this.memoryManager.stackPartition);
                 thread.state.GP = moduleInfo.gp
                 thread.state.setGPR(4, argument.length)
                 thread.state.setGPR(5, argument.length ? argumentsPartition.low : 0)

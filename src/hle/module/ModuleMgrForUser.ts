@@ -204,11 +204,11 @@ export class ModuleMgrForUser {
 		}
 		const defaults = module.getLifecycleThreadParameters(starting);
 		const priority = options?.priority || defaults?.priority || 0x20;
-		if (priority < 8 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+		if (priority < (kernel ? 1 : 8) || priority > (kernel ? 0x7e : 0x77)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
 		const stackSize = options?.stackSize || defaults?.stackSize || (kernel ? 0x1000 : 0x40000);
 		if (stackSize < 0x200) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_STACK_SIZE;
 		const attributes = (((defaults?.attributes ?? 0) | (options?.attributes ?? 0)) & 0x0fffffff) |
-			PspThreadAttributes.LowFF | (kernel ? 0 : PspThreadAttributes.User);
+			PspThreadAttributes.LowFF | (kernel ? PspThreadAttributes.Kernel : PspThreadAttributes.User);
 		const manager = caller.manager;
 		let worker: Thread;
 		try {

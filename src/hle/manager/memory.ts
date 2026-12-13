@@ -1,4 +1,5 @@
-﻿import {NumberDictionary, sprintf} from "../../global/utils";
+﻿import {NumberDictionary, sprintf, UidCollection} from "../../global/utils";
+import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {VolatileMemory} from "./volatilememory";
 
 enum MemoryPartitions {
@@ -184,6 +185,7 @@ export class MemoryPartition {
 
 export class MemoryManager {
     memoryPartitionsUid: NumberDictionary<MemoryPartition> = {};
+    readonly memoryBlocks = new UidCollection<MemoryPartition>(1, false);
 
     readonly volatileMemory: VolatileMemory;
 
@@ -210,5 +212,35 @@ export class MemoryManager {
 
     get stackPartition() {
         return this.memoryPartitionsUid[MemoryPartitions.UserStacks];
+    }
+
+    allocateMemoryBlock(partition: number, name: string | null, anchor: MemoryAnchor, size: number, address: number, kernel = false) {
+        if (anchor < MemoryAnchor.Low || anchor > MemoryAnchor.HighAligned) return Errors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
+        const aligned = anchor === MemoryAnchor.LowAligned || anchor === MemoryAnchor.HighAligned;
+        if (aligned && (!address || (address & (address - 1)))) return Errors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
+        if (partition < 1 || partition > 6) return kernel ? Errors.ERROR_KERNEL_ILLEGAL_PARTITION_ID : Errors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
+        if (!kernel && partition !== 2 && partition !== 5 && partition !== 6) return Errors.ERROR_KERNEL_ILLEGAL_PARTITION_ID;
+        if (name === null) return Errors.ERROR_ERROR;
+        if (!size) return Errors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
+        const arena = this.memoryPartitionsUid[partition];
+        const alignedSize = Math.ceil(size / 256) * 256;
+        const alignment = aligned ? Math.max(address, 256) : 256;
+        try {
+            let block: MemoryPartition;
+            if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, Math.floor(address / 256) * 256, name);
+            else if (anchor === MemoryAnchor.High || anchor === MemoryAnchor.HighAligned) block = arena.allocateHigh(alignedSize, name, alignment);
+            else block = arena.allocateLow(alignedSize, name, alignment);
+            return this.memoryBlocks.allocate(block);
+        } catch {
+            return Errors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
+        }
+    }
+
+    freeMemoryBlock(id: number) {
+        const block = this.memoryBlocks.get(id);
+        if (!block) return Errors.ERROR_KERNEL_UNKNOWN_UID;
+        block.deallocate();
+        this.memoryBlocks.remove(id);
+        return 0;
     }
 }
