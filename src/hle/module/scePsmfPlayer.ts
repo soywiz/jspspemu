@@ -1,11 +1,14 @@
 import type {EmulatorContext} from '../../emu/context';
 import {OpenH264Decoder} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
+import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import {PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfHeader, PsmfVideoTrack} from '../../format/psmf';
 import type {Stream} from '../../global/stream';
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {SceKernelErrors} from '../SceKernelErrors';
+import {OutOfMemoryError} from '../manager/memory';
+import {PspThreadAttributes} from '../manager/thread';
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 import {FileOpenFlags} from '../vfs/vfs';
@@ -17,6 +20,8 @@ const PLAYING = 4;
 const PLAYBACK_ERROR = 0x100;
 const FINISHED = 0x200;
 const PLAY = 0;
+const SLOW_MOTION = 1;
+const STEP_FRAME = 2;
 const PAUSE = 3;
 const MIN_TEMP_BUFFER_SIZE = 0x10000;
 const WORK_BUFFER_SIZE = 0x285800;
@@ -37,8 +42,12 @@ export class scePsmfPlayer {
     private nextPlayer = 1;
     private source?: PsmfMedia;
     private playback?: PsmfPlayback;
+    private workerPriority = MIN_WORKER_PRIORITY;
+    private finishWorker?: Thread;
     private opening?: object;
     private tempBuffer = 0;
+    private loop = false;
+    private pixelFormat = PixelFormat.RGBA_8888;
 
     constructor(private context: EmulatorContext) { }
 
@@ -63,7 +72,10 @@ export class scePsmfPlayer {
         }
         if (this.player) return SceKernelErrors.ERROR_MPEG_ALREADY_INITIALIZED;
         this.player = this.nextPlayer++;
+        this.workerPriority = priority;
         this.tempBuffer = 0;
+        this.loop = false;
+        this.pixelFormat = PixelFormat.RGBA_8888;
         output.writeUInt32(this.player);
         return this.waitForWorker(thread, 0);
     }
@@ -129,20 +141,22 @@ export class scePsmfPlayer {
         if (!this.isPlayer(input) || !source) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
         if (!params || params.available < 24) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         const videoCodec = params.readInt32();
-        const track = source.header.video[params.readInt32()];
+        const videoStream = params.readInt32();
+        const track = source.header.video[videoStream];
         const audioCodec = params.readInt32();
         const audioStream = params.readInt32();
         const mode = params.readInt32();
+        const speed = params.readInt32();
         if (videoCodec !== 0 && videoCodec !== 0x0e) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
         if (!track) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
         if (source.header.audioTracks > 0) {
             if (audioCodec !== 1 && audioCodec !== 0x0f) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
             if (audioStream < 0 || audioStream >= source.header.audioTracks) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
         }
-        if ((mode !== PLAY && mode !== PAUSE) || pts !== 0) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
+        if (mode < PLAY || mode > PAUSE || pts !== 0) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
         const restarting = this.playback?.status === PLAYING;
         this.closePlayback();
-        this.playback = new PsmfPlayback(source, track, mode);
+        this.playback = new PsmfPlayback(source, track, mode, speed, videoStream, source.header.audioTracks ? audioStream : -1);
         return restarting ? this.waitForWorker(thread, 0, VIDEO_DECODE_US) : 0;
     }
 
@@ -153,13 +167,41 @@ export class scePsmfPlayer {
         return this.waitForWorker(thread, 0, VIDEO_DECODE_US);
     }
 
+    @nativeFunction(0x2BEB1569, 150)
+    @I32 scePsmfPlayerBreak(@PTR input: Stream | null) {
+        if (!this.isPlayer(input)) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        this.cancelFinish();
+        return 0;
+    }
+
     @nativeFunction(0xA0B8CA55, 150)
-    @I32 scePsmfPlayerUpdate(@PTR input: Stream | null) {
+    @I32 scePsmfPlayerUpdate(@PTR input: Stream | null, @THREAD thread: Thread) {
         const playback = this.playback;
         if (!this.isPlayer(input) || !playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
-        if (playback.ended && playback.status === PLAYING) playback.status = FINISHED;
+        const finish = playback.ended && playback.status === PLAYING && playback.updates >= 1;
         playback.updates++;
-        return 0;
+        if (!finish || this.finishWorker) return 0;
+        if (this.loop) {
+            this.closePlayback();
+            this.playback = playback.repeat();
+            return 0;
+        }
+
+        let worker: Thread;
+        try {
+            worker = thread.manager.create('scePsmfPlayer', 0, this.workerPriority, 0x200, PspThreadAttributes.Kernel,
+                this.context.memoryManager.kernelPartition);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+            throw error;
+        }
+        this.finishWorker = worker;
+        worker.kernelEntry = () => {
+            this.cancelFinish();
+            playback.status = FINISHED;
+        };
+        worker.start();
+        return thread.rescheduleAfterWake(worker.priority < thread.priority);
     }
 
     @nativeFunction(0x3ED62233, 150)
@@ -184,6 +226,61 @@ export class scePsmfPlayer {
         return 0;
     }
 
+    @nativeFunction(0x9FF2B2E7, 150)
+    @I32 scePsmfPlayerGetCurrentVideoStream(@PTR input: Stream | null, @PTR codec: Stream | null, @PTR streamNumber: Stream | null) {
+        const stream = this.playback?.videoStream ?? -1;
+        return this.writeStreamInfo(input, codec, streamNumber, stream, 0);
+    }
+
+    @nativeFunction(0x68F07175, 150)
+    @I32 scePsmfPlayerGetCurrentAudioStream(@PTR input: Stream | null, @PTR codec: Stream | null, @PTR streamNumber: Stream | null) {
+        const stream = this.playback?.audioStream ?? -1;
+        return this.writeStreamInfo(input, codec, streamNumber, stream, 1);
+    }
+
+    @nativeFunction(0xF3EFAA91, 150)
+    @I32 scePsmfPlayerGetCurrentPlayMode(@PTR input: Stream | null, @PTR mode: Stream | null, @PTR speed: Stream | null) {
+        if (!this.isPlayer(input)) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        if (mode && mode.available >= 4) mode.writeInt32(this.playback?.mode ?? PLAY);
+        if (speed && speed.available >= 4) speed.writeInt32(this.playback?.speed ?? 1);
+        return 0;
+    }
+
+    @nativeFunction(0xA3D81169, 150)
+    @I32 scePsmfPlayerChangePlayMode(@PTR input: Stream | null, @I32 mode: number, @I32 _speed: number) {
+        const playback = this.playback;
+        if (!this.isPlayer(input) || !playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        if (mode < PLAY || mode > 5) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
+        if (mode > PAUSE) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_STREAM;
+        playback.changeMode(mode);
+        return 0;
+    }
+
+    @nativeFunction(0x1E57A8E7, 150)
+    @I32 scePsmfPlayerConfigPlayer(@PTR input: Stream | null, @I32 key: number, @I32 value: number) {
+        if (!this.isPlayer(input)) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        switch (key) {
+            case 0:
+                if (value !== 0 && value !== 1) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
+                this.loop = value === 0;
+                if (this.loop) this.cancelFinish();
+                return 0;
+            case 1:
+                if (value < -1 || value > PixelFormat.RGBA_8888) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
+                this.pixelFormat = value === -1 ? PixelFormat.RGBA_8888 : value;
+                return 0;
+            default:
+                return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_CONFIG;
+        }
+    }
+
+    private writeStreamInfo(input: Stream | null, codec: Stream | null, streamNumber: Stream | null, stream: number, codecId: number) {
+        if (!this.isPlayer(input) || !this.source) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        if (codec && codec.available >= 4) codec.writeInt32(stream < 0 ? -1 : codecId);
+        if (streamNumber && streamNumber.available >= 4) streamNumber.writeInt32(stream);
+        return 0;
+    }
+
     @nativeFunction(0x46F61F8B, 150)
     @I32 scePsmfPlayerGetVideoData(@PTR input: Stream | null, @PTR output: Stream | null, @THREAD thread: Thread) {
         const playback = this.playback;
@@ -205,13 +302,9 @@ export class scePsmfPlayer {
             const frame = playback.frame;
             if (!frame) return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
             if (stride < frame.width) return SceKernelErrors.ERROR_INVALID_VALUE;
-            const size = ((frame.height - 1) * stride + frame.width) * 4;
+            const size = PixelConverter.getSizeInBytes(this.pixelFormat, (frame.height - 1) * stride + frame.width);
             if (size > memory.availableAfterAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
-            const pixels = memory.getPointerU8Array(address, size);
-            for (let row = 0; row < frame.height; row++) {
-                const start = row * frame.width * 4;
-                pixels.set(frame.rgba.subarray(start, start + frame.width * 4), row * stride * 4);
-            }
+            writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, this.pixelFormat);
             memory.invalidateDataRange.dispatch(address, address + size);
             output.writeUInt32(playback.pts);
             return 0;
@@ -289,8 +382,17 @@ export class scePsmfPlayer {
     }
 
     private closePlayback() {
+        this.cancelFinish();
         this.playback?.close();
         this.playback = undefined;
+    }
+
+    private cancelFinish() {
+        const worker = this.finishWorker;
+        if (!worker) return;
+        this.finishWorker = undefined;
+        worker.stop('PSMF finish worker ended');
+        worker.delete();
     }
 
     private isPlayer(input: Stream | null) {
@@ -313,21 +415,43 @@ class PsmfPlayback {
     reading = false;
     private closed = false;
     private decoder?: OpenH264Decoder;
+    private flushedFrame?: AvcFrame;
     private reader: PsmfVideoReader;
+    private stepPending = false;
 
-    constructor(source: PsmfMedia, readonly track: PsmfVideoTrack, private mode: number) {
+    constructor(private source: PsmfMedia, readonly track: PsmfVideoTrack, public mode: number, readonly speed: number,
+        readonly videoStream: number, readonly audioStream: number) {
         const start = source.offset + source.header.offset;
         this.reader = new PsmfVideoReader(source.header.size, track.id, (offset, size) =>
             this.closed ? Promise.resolve(new ArrayBuffer(0)) : source.entry.readChunkAsync(start + offset, size));
     }
 
+    changeMode(mode: number) {
+        this.mode = mode;
+        this.stepPending = mode === STEP_FRAME;
+    }
+
+    repeat() {
+        const playback = new PsmfPlayback(this.source, this.track, this.mode, this.speed, this.videoStream, this.audioStream);
+        playback.warmup = this.warmup;
+        return playback;
+    }
+
     get shouldDecode() {
-        return this.status === PLAYING && !this.ended && (!this.frame || (this.mode === PLAY && this.updates >= 2));
+        if (this.status !== PLAYING || this.ended) return false;
+        if (!this.frame) return true;
+        switch (this.mode) {
+            case PLAY: return this.updates >= 2;
+            case SLOW_MOTION: return this.updates >= 6;
+            case STEP_FRAME: return this.stepPending;
+            default: return false;
+        }
     }
 
     async decode() {
         this.reading = true;
         this.updates = 0;
+        this.stepPending = false;
         try {
             const decoder = this.decoder ?? await OpenH264Decoder.create();
             if (this.closed) {
@@ -338,17 +462,20 @@ class PsmfPlayback {
             while (!this.closed) {
                 const unit = await this.reader.nextUnit();
                 if (this.closed) return;
-                const frame = unit ? decoder.decode(unit) : decoder.flush();
+                const frame = unit ? decoder.decode(unit) : this.flushedFrame ?? decoder.flush();
+                if (!unit) {
+                    this.flushedFrame = frame ? decoder.flush() : undefined;
+                    if (!this.flushedFrame) {
+                        this.ended = true;
+                        decoder.close();
+                    }
+                }
                 if (frame) {
                     this.frame = frame;
                     this.pts += PSMF_FRAME_DURATION;
                     return;
                 }
-                if (!unit) {
-                    this.ended = true;
-                    decoder.close();
-                    return;
-                }
+                if (this.ended) return;
             }
         } catch (error) {
             if (!this.closed) {
@@ -364,5 +491,29 @@ class PsmfPlayback {
     close() {
         this.closed = true;
         this.decoder?.close();
+    }
+}
+
+function writeVideoPixels(output: Uint8Array, frame: AvcFrame, stride: number, format: PixelFormat) {
+    const {rgba, width, height} = frame;
+    if (format === PixelFormat.RGBA_8888) {
+        for (let row = 0; row < height; row++) {
+            const start = row * width * 4;
+            output.set(rgba.subarray(start, start + width * 4), row * stride * 4);
+        }
+        return;
+    }
+
+    const redBits = format === PixelFormat.RGBA_4444 ? 4 : 5;
+    const greenBits = format === PixelFormat.RGBA_5650 ? 6 : redBits;
+    for (let row = 0, src = 0; row < height; row++) {
+        for (let x = 0, dst = row * stride * 2; x < width; x++, src += 4) {
+            const red = rgba[src] >> (8 - redBits);
+            const green = rgba[src + 1] >> (8 - greenBits);
+            const blue = rgba[src + 2] >> (8 - redBits);
+            const pixel = red | (green << redBits) | (blue << (redBits + greenBits));
+            output[dst++] = pixel;
+            output[dst++] = pixel >> 8;
+        }
     }
 }

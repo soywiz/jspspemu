@@ -124,7 +124,7 @@ export class OpenH264Decoder {
                 rgba[dst++] = (luma + 409 * cr) >> 8;
                 rgba[dst++] = (luma - 100 * cb - 208 * cr) >> 8;
                 rgba[dst++] = (luma + 516 * cb) >> 8;
-                rgba[dst++] = 255;
+                rgba[dst++] = 0;
             }
         }
         return {width, height, rgba: new Uint8Array(rgba.buffer)};

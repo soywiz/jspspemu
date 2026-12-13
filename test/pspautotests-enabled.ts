@@ -399,17 +399,22 @@ export const enabledPspAutotests: readonly string[] = [
     'video/mpeg/ringbuffer/destruct',
     'video/mpeg/ringbuffer/memsize',
     'video/mpeg/ringbuffer/packnum',
+    'video/psmfplayer/break',
     'video/psmfplayer/create',
     'video/psmfplayer/delete',
+    'video/psmfplayer/getaudiodata',
     'video/psmfplayer/getaudiooutsize',
     'video/psmfplayer/getcurrentpts',
     'video/psmfplayer/getcurrentstatus',
+    'video/psmfplayer/getcurrentstream',
     'video/psmfplayer/getpsmfinfo',
+    'video/psmfplayer/getvideodata',
     'video/psmfplayer/releasepsmf',
     'video/psmfplayer/setpsmf',
     'video/psmfplayer/setpsmfoffset',
     'video/psmfplayer/settempbuf',
     'video/psmfplayer/stop',
+    'video/psmfplayer/update',
 ];
 
 export const browserPspAutotests: readonly string[] = [
