@@ -21,7 +21,7 @@ const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
 const touchControls = element('touch-buttons');
 const touchToggle = element<HTMLButtonElement>('toggle-touch');
-const developerPanel = element('developer-tools');
+const developerPanel = element<HTMLDialogElement>('developer-tools');
 const developerToggle = element<HTMLButtonElement>('show-developer-tools');
 const choose = element<HTMLButtonElement>('choose-file');
 const fileInput = element<HTMLInputElement>('load_file');
@@ -167,7 +167,7 @@ async function load(source: string | File) {
     try {
         const url = typeof source === 'string' ? webUrl(source) : undefined;
         const emulator = initializeController();
-        emulator.showDeveloperTools(!developerPanel.hidden);
+        emulator.showDeveloperTools(developerPanel.open);
         const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend);
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
@@ -274,18 +274,24 @@ document.addEventListener('fullscreenchange', () => {
 
 element('show-controls').addEventListener('click', () => element<HTMLDialogElement>('controls-dialog').showModal());
 developerToggle.addEventListener('click', () => {
-    const visible = developerPanel.hidden;
-    developerPanel.hidden = !visible;
-    developerToggle.setAttribute('aria-expanded', String(visible));
-    if (visible && !controller) {
+    if (developerPanel.open) {
+        developerPanel.close();
+        return;
+    }
+    developerPanel.show();
+    developerToggle.setAttribute('aria-expanded', 'true');
+    if (!controller) {
         try {
             initializeController();
         } catch (error) {
             element('debug-overlay').textContent = error instanceof Error ? error.message : 'Unable to initialize developer tools.';
         }
     }
-    controller?.showDeveloperTools(visible);
-    if (visible) developerPanel.scrollIntoView({ block: 'nearest' });
+    controller?.showDeveloperTools(true);
+});
+developerPanel.addEventListener('close', () => {
+    developerToggle.setAttribute('aria-expanded', 'false');
+    controller?.showDeveloperTools(false);
 });
 
 share.addEventListener('click', () => {

@@ -132,7 +132,6 @@ export class Emulator {
         this.frameRequest = requestAnimationFrame(this.doFrame)
         Microtask.queueExecuteNow(() => {
             this.display.frame()
-            this.controller.frame()
             this.audio.frame()
             this.threadManager.frame()
         })
@@ -188,6 +187,7 @@ export class Emulator {
         this.context.init(this.interruptManager, this.display, this.controller, this.gpu, this.memoryManager, this.threadManager, this.audio, this.memory, this.fileManager, this.rtc, this.callbackManager, this.moduleManager, this.config, this.interop, this.netManager, this.battery)
 
         this.display.register()
+        this.display.vblank.add(() => this.controller.frame(this.rtc.getClockMicroseconds()))
         this.gpu.register()
         this.audio.register()
         this.threadManager.register()

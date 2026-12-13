@@ -95,12 +95,17 @@ export class sceDisplay {
 	}
 
 	@nativeFunction(0x289D82FE, 150)
-	@U32 sceDisplaySetFrameBuf(@U32 address: uint, @I32 bufferWidth: int, @U32 pixelFormat: PixelFormat, @U32 sync: SebufMode) {
-	    //console.log('sceDisplaySetFrameBuf', sync, SebufMode[sync])
-        this.context.display.address = address;
-        this.context.display.bufferWidth = bufferWidth;
-        this.context.display.pixelFormat = pixelFormat;
-        this.context.display.sync = sync;
+	@U32 sceDisplaySetFrameBuf(@U32 address: uint, @I32 bufferWidth: int, @U32 pixelFormat: PixelFormat, @U32 sync: SebufMode, @THREAD thread: Thread) {
+        const display = this.context.display;
+        const previous = display.address;
+        display.address = address;
+        display.bufferWidth = bufferWidth;
+        display.pixelFormat = pixelFormat;
+        display.sync = sync;
+        if (display instanceof PspDisplay && previous && address && previous !== address && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
+            const wait = display.paceBufferSwap();
+            if (wait) return new WaitingThreadInfo('sceDisplaySetFrameBuf', display, wait, AcceptCallbacks.NO);
+        }
         return 0;
 	}
 

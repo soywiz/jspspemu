@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="theme-color" content="#101114">
   <title>jspspemu — PSP Emulator</title>
   <link rel="stylesheet" href="app.css">
@@ -20,11 +20,6 @@
   </header>
 
   <main class="shell">
-    <div class="intro">
-      <h1>PSP Emulator</h1>
-      <p>Play PSP games and homebrew in your browser.</p>
-    </div>
-
     <div class="workspace">
       <section id="canvas_container" class="player card" aria-labelledby="display-title">
         <div class="player-toolbar">
@@ -54,13 +49,14 @@
               </div>
               <button type="button" class="touch-small" data-psp-button="select">Select</button>
             </div>
+            <div class="touch-stick" data-psp-stick role="img" aria-label="Analog stick"><span></span></div>
             <div class="touch-side">
               <button type="button" class="shoulder" data-psp-button="rightTrigger" aria-label="Right trigger">R</button>
-              <div class="touch-grid">
-                <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle">△</button>
+              <div class="touch-grid touch-face">
+                <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle"></button>
                 <button type="button" class="west" data-psp-button="square" aria-label="Square">□</button>
                 <button type="button" class="east" data-psp-button="circle" aria-label="Circle">○</button>
-                <button type="button" class="south" data-psp-button="cross" aria-label="Cross">×</button>
+                <button type="button" class="south" data-psp-button="cross" aria-label="Cross"></button>
               </div>
               <button type="button" class="touch-small" data-psp-button="start">Start</button>
             </div>
@@ -76,7 +72,7 @@
       </section>
 
       <aside class="sidebar" aria-label="Game library">
-        <section class="card sidebar-card" aria-labelledby="load-title">
+        <section class="card sidebar-card load-card" aria-labelledby="load-title">
           <h2 id="load-title">Load a game</h2>
           <button type="button" id="choose-file" class="button primary"><span class="folder-icon" aria-hidden="true"></span> Choose file</button>
           <input type="file" id="load_file" accept=".iso,.cso,.pbp,.elf,.prx,.zip" hidden>
@@ -114,19 +110,13 @@
       </aside>
     </div>
 
-    <section class="developer-panel card" id="developer-tools" aria-labelledby="developer-title" hidden>
-      <div class="developer-heading">
-        <h2 id="developer-title">Developer tools</h2>
-        <p>GPU statistics and frame inspection</p>
-      </div>
-      <div id="debug-overlay"></div>
-    </section>
-
-    <footer class="site-footer">
-      <span>jspspemu</span>
-      <a href="https://github.com/soywiz/jspspemu">Source on GitHub</a>
-    </footer>
   </main>
+
+  <dialog class="developer-panel" id="developer-tools" aria-labelledby="developer-title">
+    <h2 id="developer-title">Developer tools</h2>
+    <div id="debug-overlay"></div>
+    <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+  </dialog>
 
   <dialog id="controls-dialog" aria-labelledby="controls-title">
     <h2 id="controls-title">Controls</h2>
@@ -138,7 +128,7 @@
       <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
     </dl>
     <p>You can also connect a gamepad or enable Touch controls below the display.</p>
-    <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+    <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Source on GitHub</a><button type="submit" class="button secondary">Close</button></form>
   </dialog>
 
   <dialog id="share-dialog" aria-labelledby="share-title">

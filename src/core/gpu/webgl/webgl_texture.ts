@@ -1,12 +1,12 @@
 ﻿import "../../../emu/global"
 import "./webgl_enums"
 import { GpuStats } from '../gpu_stats';
-import {addressToHex, ArrayBufferUtils, Signal1} from "../../../global/utils";
+import {ArrayBufferUtils, Signal1} from "../../../global/utils";
 import "./webgl_enums";
 import {MathUtils} from "../../../global/math";
 import {GL} from "./webgl_enums";
 import {GpuState, TextureFilter} from "../gpu_state";
-import {PixelConverter, PixelFormatUtils} from "../../pixelformat";
+import {PixelConverter} from "../../pixelformat";
 import {WrappedWebGLProgram} from "./webgl_utils";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {Memory} from "../../memory";
@@ -15,6 +15,7 @@ export class Texture {
 	private texture: WebGLTexture;
 	valid = false;
 	hash: string = '';
+    decodeKey = '';
 
 	recheckCount = 0;
 	framesEqual = 0;
@@ -62,7 +63,6 @@ export class Texture {
             for (let n = 0; n < clut.length; n++) {
                 clut[n] = clutState.getColor(mem, n)
             }
-            //if (clutState.numberOfColors <= 16) console.warn("clut", clutState.numberOfColors, clutState.start, clutState.mask, clutState.shift, [...clut].map(it => addressToHex(it)))
 		}
 		
 		this.fromBytesRGBA(PixelConverter.decode(
@@ -153,27 +153,23 @@ export class TextureHandler {
 		this.invalidateWithGl(gl);
 	}
 
-	private texturesByHash: Map<string, Texture> = new Map<string, Texture>();
-	private texturesByAddress: Map<number, Texture> = new Map<number, Texture>();
-	private textures: Texture[] = []
+	private texturesByAddress = new Map<string, Texture>();
 	
 	rehashSignal = new Signal1<number>();
 	
 	invalidateWithGl(gl: WebGL2RenderingContext) {
 		this.gl = gl;
 		
-		this.texturesByHash = new Map<string, Texture>();
-		this.texturesByAddress = new Map<number, Texture>();
-		this.textures = [];
+		this.texturesByAddress.clear();
 	}
 
 	invalidatedMemoryAll() {
-		for (let texture of this.textures) texture.valid = false;
+		for (const texture of this.texturesByAddress.values()) texture.valid = false;
 	}
 
 	invalidatedMemoryRange(low: number, high: number) {
 		//console.log('texture: invalidatedMemoryRange', low, high)
-		for (let texture of this.textures) {
+		for (const texture of this.texturesByAddress.values()) {
 			if (texture.addressStart >= low && texture.addressEnd <= high) texture.valid = false;
 		}
 	}
@@ -187,55 +183,39 @@ export class TextureHandler {
 	bindTexture(prog: WrappedWebGLProgram, state: GpuState, enableBilinear:boolean, buffer:ArrayBuffer, batch: OptimizedBatchTransfer) {
         const gl = this.gl;
 
-        const textureId = batch.textureLow + batch.clutLow * Math.pow(2, 24);
-
-        const textureData = (batch.textureLow > 0) ? new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow) : null;
-        const clutData = (batch.clutLow > 0) ? new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow) : null;
-
-        const mipmap = state.texture.mipmaps[0];
+        const textureState = state.texture;
+        const mipmap = textureState.mipmap;
 
         if (mipmap.bufferWidth == 0) return;
 		if (mipmap.textureWidth == 0) return;
 		if (mipmap.textureHeight == 0) return;
 
-		let hasClut = PixelFormatUtils.hasClut(state.texture.pixelFormat);
-		let clutState = state.texture.clut;
-		let textureState = state.texture;
-		let clutAddress = hasClut ? clutState.address : 0;
+        const hasClut = textureState.hasClut;
+        const clutAddress = hasClut ? textureState.clut.address : 0;
+        const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
+        let texture = this.texturesByAddress.get(addressKey);
+        if (!texture) {
+            texture = new Texture(gl);
+            this.texturesByAddress.set(addressKey, texture);
+        }
 
-		let texture: Texture;
+        const decodeKey = textureState.getDecodeKey();
+        if (!texture.valid || texture.decodeKey !== decodeKey) {
+            const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
+            const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
+            const hash = `${ArrayBufferUtils.hashFast(textureData)}:${hasClut ? ArrayBufferUtils.hashFast(clutData) : 0}`;
+            this.stats.hashMemoryCount++;
+            this.stats.hashMemorySize += mipmap.sizeInBytes;
+            this.rehashSignal.dispatch(mipmap.sizeInBytes);
 
-        const fastHash = mipmap.address + clutAddress * Math.pow(2, 24) + textureState.colorComponent * Math.pow(2, 18);
-
-        if (!this.texturesByAddress.get(fastHash)) {
-			texture = new Texture(gl);
-			this.texturesByAddress.set(fastHash, texture);
-			this.textures.push(texture);
-			//console.warn('New texture allocated!', mipmap, state.texture);
-		}
-
-		texture = this.texturesByAddress.get(fastHash)!
-		
-		//if (true) {
-		if (!texture.valid) {
-			const hash = textureState.getHashSlow(textureData!, clutData!);
-			this.stats.hashMemoryCount++;
-			this.stats.hashMemorySize += mipmap.sizeInBytes;
-			this.rehashSignal.dispatch(mipmap.sizeInBytes);
-			
-			if (this.texturesByHash.has(hash)) {
-				texture = this.texturesByHash.get(hash)!
-			} else if (texture.hash != hash) {
-				this.texturesByHash.delete(texture.hash);
-
-				texture.hash = hash;
-				texture.valid = true;
-
-				this.texturesByHash.set(hash, texture);
-
-				texture.updateFromState(state, textureData!, clutData!, this.mem);
-			}
-		}
+            if (texture.hash !== hash || texture.decodeKey !== decodeKey) {
+                texture.updateFromState(state, textureData, clutData, this.mem);
+                texture.hash = hash;
+                texture.decodeKey = decodeKey;
+            }
+            // A cache hit validates the texture for the rest of this submission too.
+            texture.valid = true;
+        }
 
 		texture.bind(
 			0,

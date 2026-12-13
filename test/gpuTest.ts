@@ -3,14 +3,52 @@
 import {assert, before, after, it, describe} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
-import {OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
+import {OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
+import {TestMemory} from "../src/core/memory";
+import {GpuStats} from "../src/core/gpu/gpu_stats";
+import {TextureHandler} from "../src/core/gpu/webgl/webgl_texture";
+import {WrappedWebGLProgram} from "../src/core/gpu/webgl/webgl_utils";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('validates unchanged textures only once per submission', () => {
+        let uploads = 0;
+        const gl = {
+            createTexture: () => ({}),
+            bindTexture() {},
+            activeTexture() {},
+            texParameteri() {},
+            texImage2D() { uploads++; },
+        } as unknown as WebGL2RenderingContext;
+        const program = {getUniform: () => ({set1i() {}, set2f() {}})} as unknown as WrappedWebGLProgram;
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = 3;
+        const batch = {textureLow: 16, textureHigh: 80, clutLow: 0, clutHigh: 0} as OptimizedBatchTransfer;
+        const buffer = new ArrayBuffer(80);
+        const stats = new GpuStats();
+        const textures = new TextureHandler(gl, stats, new TestMemory(1024));
+        const bind = () => textures.bindTexture(program, state, true, buffer, batch);
+
+        bind();
+        textures.invalidatedMemoryAll();
+        bind();
+        bind();
+        assert.equal(stats.hashMemoryCount, 2);
+        assert.equal(uploads, 1);
+
+        new Uint8Array(buffer)[16] = 255;
+        textures.invalidatedMemoryAll();
+        bind();
+        assert.equal(stats.hashMemoryCount, 3);
+        assert.equal(uploads, 2);
+    });
+
     it('captures textures only when the GE enables texture mapping', () => {
         const state = new GpuState();
         const format = new VertexInfo();

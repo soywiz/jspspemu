@@ -389,9 +389,6 @@ export class MipmapState {
 export class ClutState {
 	constructor(private data:Uint32Array) { }
 	
-	getHashFast() {
-		return (this.data[Op.CMODE] << 0) + (this.data[Op.CLOAD] << 8) + (this.data[Op.CLUTADDR] << 16) + (this.data[Op.CLUTADDRUPPER] << 24);
-	}
 	get cmode() { return this.data[Op.CMODE]; }
 	get cload() { return this.data[Op.CLOAD]; }
 
@@ -451,22 +448,11 @@ export class TextureState {
 		return PixelFormatUtils.hasClut(this.pixelFormat);
 	}
 	
-	getHashSlow(textureData:Uint8Array, clutData:Uint8Array) {
-        const hash: number[] = [];
-        hash.push(ArrayBufferUtils.hashFast(textureData));
-		hash.push(this.mipmap.address);
-		hash.push(this.mipmap.textureWidth);
-		hash.push(this.colorComponent);
-		hash.push(this.mipmap.textureHeight);
-		hash.push(+this.swizzled);
-		hash.push(+this.pixelFormat);
-		if (this.hasClut) {
-			hash.push(this.clut.getHashFast());
-			hash.push(ArrayBufferUtils.hashFast(clutData));
-		}
-		//value += this.clut.getHashFast();
-		return hash.join('_');
-	}
+    getDecodeKey() {
+        const mipmap = this.mipmap;
+        const format = `${mipmap.bufferWidth}:${mipmap.textureWidth}:${mipmap.textureHeight}:${this.pixelFormat}:${+this.swizzled}:${this.colorComponent}`;
+        return this.hasClut ? `${format}:${this.clut.cmode}:${this.clut.cload}` : format;
+    }
 	
 	get mipmap() { return this.mipmaps[0]; }
 	

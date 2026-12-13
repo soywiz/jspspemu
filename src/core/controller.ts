@@ -2,18 +2,26 @@
 import {
     Int8,
     Struct,
-    StructInt8,
+    StructUInt8,
     StructStructArray,
     StructUInt32
 } from "../global/struct";
 import {MathUtils} from "../global/math";
 import {Component} from "./component";
+import {Stream} from "../global/stream";
+import {PromiseFast} from "../global/utils";
+
+export const CTRL_SAMPLE_CAPACITY = 64;
 
 export class PspController implements IPspController {
     data = new SceCtrlData()
     latchSamplingCount: number = 0
 
     private contributors: PspControllerContributor[] = []
+    private samples = Array.from({length: CTRL_SAMPLE_CAPACITY}, () => new SceCtrlData());
+    private writeIndex = 0;
+    private unreadSamples = 1;
+    private readers: Array<{output: Stream, count: number, resolve: (result: number) => void}> = [];
 
     addContributor(contributor: PspControllerContributor) {
         this.addContributors(contributor)
@@ -29,26 +37,53 @@ export class PspController implements IPspController {
     }
 
     unregister() {
+        this.readers = [];
         let contributor: PspControllerContributor | undefined
         while (contributor = this.contributors.pop()) {
             contributor.unregister()
         }
     }
 
-    frame() {
-        this.data.reset()
+    frame(timeStamp: number) {
+        this.data.reset(timeStamp)
         for (const contributor of this.contributors) {
             contributor.computeFrame()
             this.data.setToMerge(this.data, contributor.data)
         }
+        this.samples[this.writeIndex].copyFrom(this.data);
+        this.writeIndex = (this.writeIndex + 1) % CTRL_SAMPLE_CAPACITY;
+        this.unreadSamples = Math.min(this.unreadSamples + 1, CTRL_SAMPLE_CAPACITY);
+        this.latchSamplingCount++;
+
+        const reader = this.readers.shift();
+        if (reader) reader.resolve(this.consumeSamples(reader.output, reader.count));
+    }
+
+    peekSamples(output: Stream, count: number) {
+        for (let index = this.writeIndex - count; index < this.writeIndex; index++) {
+            SceCtrlData.struct.write(output, this.samples[(index + CTRL_SAMPLE_CAPACITY) % CTRL_SAMPLE_CAPACITY]);
+        }
+        return count;
+    }
+
+    private consumeSamples(output: Stream, count: number) {
+        const available = Math.min(count, this.unreadSamples);
+        this.unreadSamples = 0;
+        return this.peekSamples(output, available);
+    }
+
+    readSamples(output: Stream, count: number): number | PromiseFast<number> {
+        if (count === 0) return 0;
+        if (this.unreadSamples > 0) return this.consumeSamples(output, count);
+        return new PromiseFast<number>(resolve => this.readers.push({output, count, resolve}));
     }
 }
 
 export class SceCtrlData extends Struct {
 	@StructUInt32 timeStamp: number = 0;
     @StructUInt32 buttons: PspCtrlButtons = PspCtrlButtons.none;
-    @StructInt8 lx: number = 0;
-    @StructInt8 ly: number = 0;
+    @StructUInt8 lx: number = 0;
+    @StructUInt8 ly: number = 0;
 	@StructStructArray(Int8, 6) _rsrv = new Int32Array(5)
 
     constructor() {
@@ -78,11 +113,11 @@ export class SceCtrlData extends Struct {
         this.ly = other.ly
     }
 		
-	get x() { return MathUtils.clampM1_1(((this.lx / 255.0) - 0.5) * 2.0); }
-	get y() { return MathUtils.clampM1_1(((this.ly / 255.0) - 0.5) * 2.0); }
+	get x() { return (this.lx - 128) / (this.lx < 128 ? 128 : 127); }
+	get y() { return (this.ly - 128) / (this.ly < 128 ? 128 : 127); }
 
-	set x(value: number) { this.lx = MathUtils.clamp0_255(((value / 2.0) + 0.5) * 255.0); }
-	set y(value: number) { this.ly = MathUtils.clamp0_255(((value / 2.0) + 0.5) * 255.0); }
+	set x(value: number) { this.lx = Math.round(MathUtils.clamp0_255(128 + value * (value < 0 ? 128 : 127))); }
+	set y(value: number) { this.ly = Math.round(MathUtils.clamp0_255(128 + value * (value < 0 ? 128 : 127))); }
 }
 
 export abstract class PspControllerContributor implements Component {
@@ -95,6 +130,8 @@ export abstract class PspControllerContributor implements Component {
 export interface IPspController extends Component {
     data: SceCtrlData;
     latchSamplingCount: number;
+    peekSamples(output: Stream, count: number): number;
+    readSamples(output: Stream, count: number): number | PromiseFast<number>;
 }
 
 // noinspection JSUnusedGlobalSymbols

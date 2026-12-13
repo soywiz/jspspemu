@@ -93,6 +93,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     secondsLeftForVblank = 0;
     secondsLeftForVblankStart = 0;
     private dispatchedVblank = 0;
+    private bufferSwapVblank = -1;
+    private vblankTimer: ReturnType<typeof setTimeout> | undefined;
     private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
 
     private getCurrentMs() { return performance.now() }
@@ -151,18 +153,31 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     register() {
         this.startTime = this.getCurrentMs();
         this.dispatchedVblank = 0;
+        this.bufferSwapVblank = -1;
         this.updateTime();
+        this.scheduleVblank();
     }
 
     unregister() {
+        if (this.vblankTimer !== undefined) clearTimeout(this.vblankTimer);
+        this.vblankTimer = undefined;
         this.vblankWaiters = [];
+    }
+
+    private scheduleVblank() {
+        const blankStart = PspDisplay.VSYNC_ROW * PspDisplay.HORIZONTAL_SECONDS;
+        const deadline = this.startTime + 1000 * (blankStart + this.dispatchedVblank * PspDisplay.VERTICAL_SECONDS);
+        this.vblankTimer = setTimeout(() => {
+            this.frame();
+            if (this.vblankTimer !== undefined) this.scheduleVblank();
+        }, Math.max(0, Math.ceil(deadline - this.getCurrentMs())));
     }
 
     frame() {
         this.updateTime();
         if (this.vblankCount <= this.dispatchedVblank) return;
 
-        // The host refresh only services events. The PSP clock determines their cadence.
+        // The browser's refresh can also service a due guest VBlank if it gets there first.
         this.dispatchedVblank = this.vblankCount;
         const waiters = this.vblankWaiters;
         this.vblankWaiters = [];
@@ -177,6 +192,19 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
     mustWaitVBlank = true;
 
+    paceBufferSwap() {
+        if (!this.canvas || !this.mustWaitVBlank) return;
+        this.updateTime();
+        if (this.vblankCount > this.bufferSwapVblank) {
+            this.bufferSwapVblank = this.vblankCount;
+            return;
+        }
+
+        // A tight swap loop can saturate the browser before it paints even one frame.
+        this.bufferSwapVblank = this.vblankCount + 1;
+        return this.waitForVblank(this.bufferSwapVblank);
+    }
+
     async waitVblankAsync(waiter: ThreadWaiter) {
         this.updateTime();
         if (this.secondsLeftForVblank === 0) return 0;
@@ -186,7 +214,10 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     async waitVblankStartAsync(_waiter: ThreadWaiter, count = 1) {
         if (!this.mustWaitVBlank) return 0;
         this.updateTime();
-        const target = this.vblankCount + count;
+        return this.waitForVblank(this.vblankCount + count);
+    }
+
+    private waitForVblank(target: number) {
         return new Promise<number>(resolve => this.vblankWaiters.push({target, resolve}));
     }
 }

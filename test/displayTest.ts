@@ -1,9 +1,23 @@
 import {PspDisplay} from '../src/core/display';
 import {InterruptManager} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
+import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
+import {Stream} from '../src/global/stream';
 import {assert, describe, it} from './@microtest';
 
 describe('PSP vblank', () => {
+    it('releases vblank waits without a host frame', async () => {
+        const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!);
+        const waiter = {delayMicrosecondsAsync: () => Promise.resolve(0)};
+        display.register();
+        try {
+            assert.equal(await display.waitVblankStartAsync(waiter, 2), 0);
+            assert.ok(display.vblankCount >= 2);
+        } finally {
+            display.unregister();
+        }
+    });
+
     it('runs at the same rate on 60 Hz and 120 Hz hosts', async () => {
         for (const refreshRate of [60, 120]) {
             let now = 0;
@@ -28,5 +42,36 @@ describe('PSP vblank', () => {
             assert.equal(waits, 120);
             display.unregister();
         }
+    });
+});
+
+describe('PSP controller sampling', () => {
+    it('consumes available samples and only waits when the buffer is empty', async () => {
+        const controller = new PspController();
+        const input = new class extends PspControllerContributor {}();
+        controller.addContributor(input);
+        const peeked = Stream.fromSize(16);
+        const buffered = Stream.fromSize(16);
+        const pending = Stream.fromSize(16);
+
+        controller.frame(100);
+        assert.equal(controller.peekSamples(peeked, 1), 1);
+        assert.equal(controller.readSamples(buffered, 1), 1);
+        const waiting = controller.readSamples(pending, 1);
+        assert.ok(typeof waiting !== 'number');
+
+        input.data.buttons = PspCtrlButtons.cross;
+        input.data.x = 1;
+        controller.frame(200);
+        assert.equal(await waiting, 1);
+
+        buffered.position = pending.position = 0;
+        const earlier = SceCtrlData.struct.read(buffered);
+        const latest = SceCtrlData.struct.read(pending);
+        assert.equal(earlier.timeStamp, 100);
+        assert.equal(earlier.buttons, PspCtrlButtons.none);
+        assert.equal(latest.timeStamp, 200);
+        assert.equal(latest.buttons, PspCtrlButtons.cross);
+        assert.equal(latest.lx, 255);
     });
 });

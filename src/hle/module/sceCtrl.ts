@@ -2,31 +2,27 @@
 import {AcceptCallbacks, WaitingThreadInfo} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
-import {SceCtrlData} from "../../core/controller";
+import {CTRL_SAMPLE_CAPACITY, SceCtrlData} from "../../core/controller";
 import {Thread} from "../manager/thread";
+import {SceKernelErrors} from "../SceKernelErrors";
 
 export class sceCtrl {
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0x3A622550, 150)
     @U32 sceCtrlPeekBufferPositive(@PTR sceCtrlDataPtr: Stream, @I32 count: number) {
-		//console.log('sceCtrlPeekBufferPositive');
-		for (let n = 0; n < count; n++) SceCtrlData.struct.write(sceCtrlDataPtr, this.context.controller.data);
-        return count;
+        if (count < 0 || count > CTRL_SAMPLE_CAPACITY) return SceKernelErrors.ERROR_INVALID_SIZE;
+        return this.context.controller.peekSamples(sceCtrlDataPtr, count);
     }
 
-	@nativeFunction(0x1F803938, 150)
+	@nativeFunction(0x1F803938, 150, {disableInsideInterrupt: true})
     @U32 sceCtrlReadBufferPositive(@THREAD thread: Thread, @PTR sceCtrlDataPtr: Stream, @I32 count: number) {
-		//console.log('sceCtrlReadBufferPositive');
-
-		for (let n = 0; n < count; n++) SceCtrlData.struct.write(sceCtrlDataPtr, this.context.controller.data);
-		//return PromiseFast.resolve(0);
-        const promise = (async () => {
-            await this.context.display.waitVblankStartAsync(thread)
-            return count
-        })()
-		return new WaitingThreadInfo('sceCtrlReadBufferPositive', this.context.display, promise, AcceptCallbacks.NO);
-		//return 0;
+        if (count < 0 || count > CTRL_SAMPLE_CAPACITY) return SceKernelErrors.ERROR_INVALID_SIZE;
+        if (!thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const controller = this.context.controller;
+        const result = controller.readSamples(sceCtrlDataPtr, count);
+        if (typeof result === 'number') return result;
+        return new WaitingThreadInfo('sceCtrlReadBufferPositive', controller, result, AcceptCallbacks.NO);
     }
 
 	@nativeFunction(0x6A2774F3, 150)
@@ -61,7 +57,7 @@ export class sceCtrl {
 		try {
 			return this._peekLatch(currentLatchPtr);
 		} finally {
-			this.lastLatchData = this.context.controller.data;
+			this.lastLatchData.copyFrom(this.context.controller.data);
 			this.context.controller.latchSamplingCount = 0;
 		}
 	}
