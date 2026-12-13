@@ -12,6 +12,7 @@ interface Waiter<T> {
 interface WaitHooks {
     finish?: (result: number) => void;
     timeout?: () => void;
+    timeoutResult?: number;
     resume?: () => number | undefined;
 }
 
@@ -63,7 +64,7 @@ export class KernelWaitQueue<T> {
             this.onCountChanged?.(this.entries.length);
             cancelWait = () => waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
             const timeOut = () => {
-                waiter.finish(Errors.ERROR_KERNEL_WAIT_TIMEOUT);
+                waiter.finish(hooks?.timeoutResult ?? Errors.ERROR_KERNEL_WAIT_TIMEOUT);
                 hooks?.timeout?.();
             };
             if (delay !== undefined) {
