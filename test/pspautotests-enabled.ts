@@ -422,6 +422,7 @@ export const enabledPspAutotests: readonly string[] = [
     'utility/savedata/autosave',
     'utility/savedata/initstatus',
     'utility/savedata/noupdate',
+    'utility/savedata/shutdownstatus',
     'utility/systemparam/systemparam',
     'video/mpeg/ringbuffer/avail',
     'video/mpeg/ringbuffer/construct',

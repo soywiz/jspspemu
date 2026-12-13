@@ -12,7 +12,8 @@ import {
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {Psf} from "../../format/psf";
-import {Thread} from "../manager/thread";
+import {OutOfMemoryError} from "../manager/memory";
+import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
@@ -311,15 +312,46 @@ export class sceUtility {
     }
 
     @nativeFunction(0x9790B33C, 150)
-    @U32 sceUtilitySavedataShutdownStart() {
+    @U32 sceUtilitySavedataShutdownStart(@THREAD caller: Thread) {
         if (this.dialogType !== DialogType.Savedata) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         const dialog = this.savedata;
         if (!dialog || dialog.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+
+        const finalPriority = 0x20;
+        const access = dialog.params.base.accessThread;
+        const graphics = dialog.params.base.graphicsThread;
+        const accessPriority = access >= 8 && access <= 0x77 ? access : finalPriority;
+        const graphicsPriority = graphics >= 8 && graphics <= 0x77 ? graphics : accessPriority;
+        const manager = caller.manager;
+        let worker: Thread;
+        try {
+            worker = manager.create('SceUtilityShutdown', 0, accessPriority, 0x200, PspThreadAttributes.Kernel, manager.memoryManager.kernelPartition);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+            throw error;
+        }
+
         dialog.status = DialogStepEnum.SHUTDOWN;
-        this.context.threadManager.clock.schedule(2000, () => {
+        const workPriorities = [graphicsPriority, accessPriority];
+        let phase = 0;
+        worker.kernelEntry = () => {
+            if (phase < workPriorities.length) {
+                worker.priority = workPriorities[phase++];
+                worker.runKernelWork(1000, 0);
+                return;
+            }
+            if (phase === workPriorities.length) {
+                // Equal-priority callers can observe SHUTDOWN before the final phase runs.
+                phase++;
+                worker.priority = finalPriority;
+                return;
+            }
             if (this.savedata === dialog) this.savedata = undefined;
-        });
-        return 0;
+            worker.stop('savedata shutdown completed');
+            worker.delete();
+        };
+        worker.start();
+        return caller.rescheduleAfterWake(worker.priority < caller.priority);
     }
 
     @nativeFunction(0x8874DBE0, 150)
