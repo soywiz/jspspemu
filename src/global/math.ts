@@ -486,7 +486,7 @@ export class MathFloat {
 	}
 	static ocp(value: number) { return 1 - value; }
 	static nrcp(value: number) { return -(1 / value); }
-	static sat0(value: number) { return MathUtils.clamp(value, 0, +1); }
+	static sat0(value: number) { return value <= 0 ? 0 : value > 1 ? 1 : value; }
 	static sat1(value: number) { return MathUtils.clamp(value, -1, +1); }
 	static rsq(value: number) { return 1 / Math.sqrt(value); }
 	static sqrt(value: number) { return Math.sqrt(value); }

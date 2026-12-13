@@ -1627,7 +1627,13 @@ export class CpuState extends Instruction {
 
     int_vfad() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
     int_vavg() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, true); this.advance_pc(); }
-    int_vmov() { this.unaryVfpu(value => value) }
+    vfpuMove(destination: number, source: number, size: VectorSize) {
+        const values = this.readVfpuBits(source, size);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
+        this.eatPrefixes();
+    }
+
+    int_vmov() { this.vfpuMove(this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
     int_vneg() { this.unaryVfpu(MathFloat.neg) }
     int_vabs() { this.unaryVfpu(Math.abs) }
     int_vocp() { this.unaryVfpu(MathFloat.ocp) }
@@ -1668,9 +1674,10 @@ export class CpuState extends Instruction {
         this.vpfxt.transformValues(getVectorRegs(target, size).map(register => this.vfpr[register]), this.vector_vt);
         const values = Array.from({length: size}, (_, lane) => {
             if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) return 0;
-            return subtract ? this.vector_vs[lane] - this.vector_vt[lane] : this.vector_vs[lane] + this.vector_vt[lane];
+            const result = subtract ? this.vector_vs[lane] - this.vector_vt[lane] : this.vector_vs[lane] + this.vector_vt[lane];
+            return Number.isNaN(result) ? 0x7f800001 : MathFloat.reinterpretFloatAsInt(result);
         });
-        this.storeVd_prefixed(getVectorRegs(destination, size), values);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
         this.eatPrefixes();
     }
 

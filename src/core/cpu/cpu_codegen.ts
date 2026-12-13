@@ -460,7 +460,10 @@ export class InstructionAst {
 	vzero(i: Instruction) { return this.initVfpuVector(i, 0); }
 	vone(i: Instruction) { return this.initVfpuVector(i, 1); }
 
-	vmov(i: Instruction) { return this._vset3(i, (i, s, t) => s[i]); } // vset3 in order to eat prefixes
+	vmov(i: Instruction) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuMove}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
+    }
 	vrcp(i: Instruction) { return this._vset2(i, (i, s) => binop(imm_f(1.0), '/', s[i])); }
 	vmul(i: Instruction) { return this._vset3(i, (i, s, t) => binop(s[i], '*', t[i])); }
 
@@ -680,10 +683,6 @@ export class InstructionAst {
 	vmax(i: Instruction) { return this.vfpuMinMax(i, true); }
 	vdiv(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '/', target[i])); }
     private vfpuAddSubtract(i: Instruction, subtract: boolean) {
-        if (this._vpfxs.known && this._vpfxt.known &&
-            this._vpfxs.value === PrefixPrediction.DEFAULT_LOAD_VALUE && this._vpfxt.value === PrefixPrediction.DEFAULT_LOAD_VALUE) {
-            return this._vset3(i, (lane, source, target) => binop(source[lane], subtract ? '-' : '+', target[lane]));
-        }
         this.eatPrefixes();
         return call_stm(`state.${CpuStateFields.vfpuAddSubtract}`,
             [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(subtract)]);
