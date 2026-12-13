@@ -174,6 +174,7 @@ export const enabledPspAutotests: readonly string[] = [
     'misc/sdkver',
     'misc/testgp',
     'misc/timeconv',
+    'modules/idlist/idlist',
     'mstick/mstick',
     'net/parseuri/edge',
     'net/parseuri/escape',

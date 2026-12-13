@@ -3,9 +3,10 @@ import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
+import {SceKernelErrors} from "../SceKernelErrors";
 
 export class ModuleMgrForUser {
-	constructor(_context: EmulatorContext) { }
+	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0xD1FF982A, 150)
     @U32 sceKernelStopModule() {
@@ -43,14 +44,31 @@ export class ModuleMgrForUser {
 
 	@nativeFunction(0xD8B73127, 150)
     @U32 sceKernelGetModuleIdByAddress(@U32 address: number) {
-		console.warn(sprintf('Not implemented ModuleMgrForUser.sceKernelGetModuleIdByAddress(%08X)', address));
-		return 3;
+		if (address >= 0x80000000) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		return this.context.moduleManager.findGuestModuleId(address) ?? SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
 	}
 
 	@nativeFunction(0xF0A26395, 150)
-    @U32 sceKernelGetModuleId() {
-		console.warn(sprintf('Not implemented ModuleMgrForUser.sceKernelGetModuleId()'));
-		return 4; // TODO!
+    @U32 sceKernelGetModuleId(@THREAD thread: Thread) {
+		return this.sceKernelGetModuleIdByAddress(thread.state.RA);
+	}
+
+	@nativeFunction(0x644395E2, 150)
+	@U32 sceKernelGetModuleIdList(@U32 list: number, @I32 bytes: number, @U32 count: number) {
+		const ids = this.context.moduleManager.getGuestModuleIds();
+		const written = Math.min(ids.length, Math.ceil(bytes / 4));
+		if (bytes < 0 || !this.validUserRange(list, Math.max(bytes, written * 4)) || !this.validUserRange(count, 4)) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		const memory = this.context.memory;
+		for (let index = 0; index < written; index++) memory.writeInt32(list + index * 4, ids[index]);
+		memory.writeInt32(count, ids.length);
+		return 0;
+	}
+
+	private validUserRange(address: number, bytes: number) {
+		const memory = this.context.memory;
+		return address < 0x80000000 && memory.isValidAddress(address) && memory.availableAfterAddress(address) >= bytes;
 	}
 
 	@nativeFunction(0xB7F46618, 150)

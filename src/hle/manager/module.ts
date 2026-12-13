@@ -1,5 +1,6 @@
 ﻿import {NumberDictionary, StringDictionary} from "../../global/utils";
 import {NativeFunction} from "../../core/cpu/cpu_core";
+import type {MemoryPartition} from "./memory";
 
 export class ModuleWrapper {
     private names: StringDictionary<NativeFunction> = {};
@@ -46,6 +47,8 @@ export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<any> = {};
     private aliases: StringDictionary<string> = {};
+    private readonly guestModules = new Map<number, MemoryPartition>();
+    private nextGuestModuleId = 0x100000;
 
 	constructor(public context:any) {
 	}
@@ -83,6 +86,21 @@ export class ModuleManager {
     }
 
     registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
+
+    registerGuestModule(memory: MemoryPartition) {
+        const id = this.nextGuestModuleId++;
+        this.guestModules.set(id, memory);
+        return id;
+    }
+
+    getGuestModuleIds() { return Array.from(this.guestModules.keys()); }
+
+    findGuestModuleId(address: number) {
+        const physical = address & 0x1fffffff;
+        for (const [id, memory] of this.guestModules) {
+            if (physical >= memory.low && physical < memory.high) return id;
+        }
+    }
 
     private add(name: string, _class: any) {
 		if (!_class) throw (new Error("Can't find module '" + name + "'"));

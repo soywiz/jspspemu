@@ -112,6 +112,7 @@ export class PspElfLoader implements ISymbolLookup {
 
 		this.elfDwarfLoader = new ElfDwarfLoader();
 		this.elfDwarfLoader.parseElfLoader(this.elfLoader);
+		this.moduleManager.registerGuestModule(this.partition);
 
 		//this.memory.dump(); debugger;
 
@@ -155,7 +156,7 @@ export class PspElfLoader implements ISymbolLookup {
 			highest = Math.max(highest, (this.baseAddress + program.virtualAddress + program.memorySize));
 		});
 
-        const memorySegment = this.memoryManager.userPartition.allocateSet(highest - lowest, lowest, 'Elf');
+        this.partition = this.memoryManager.userPartition.allocateSet(highest - lowest, lowest, 'Elf');
     }
 
 	private relocateFromHeaders() {
