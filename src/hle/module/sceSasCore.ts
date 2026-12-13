@@ -1,13 +1,14 @@
-﻿import {BOOL, BYTES, I32, nativeFunction, PTR, U32} from '../utils';
+﻿import {BOOL, BYTES, I32, nativeFunction, PTR, THREAD, U32} from '../utils';
 import { SceKernelErrors } from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {Sample} from "../../core/audio";
 import {VagSoundSource} from "../../format/vag";
+import {AcceptCallbacks} from "../../global/utils";
+import {Thread} from "../manager/thread";
 
 const PSP_SAS_VOL_MAX = 0x1000;
-const PSP_SAS_PITCH_MIN = 0x1;
 const PSP_SAS_PITCH_BASE = 0x1000;
 const PSP_SAS_PITCH_MAX = 0x4000;
 
@@ -105,13 +106,21 @@ export class sceSasCore {
 	}
 
 	@nativeFunction(0x50A14DFC, 150)
-    @U32 __sceSasCoreWithMix(@I32 sasCorePointer: number, @PTR sasOut: Stream, @I32 leftVolume: number, @I32 rightVolume: number) {
-		return this.core.mix(sasCorePointer, sasOut, leftVolume, rightVolume);
+    @U32 __sceSasCoreWithMix(@I32 sasCorePointer: number, @PTR sasOut: Stream, @I32 leftVolume: number, @I32 rightVolume: number, @THREAD thread: Thread) {
+		return this.mixGrain(sasCorePointer, sasOut, leftVolume, rightVolume, thread);
 	}
 
 	@nativeFunction(0xA3589D81, 150)
-    @U32 __sceSasCore(@I32 sasCorePointer: number, @PTR sasOut: Stream) {
-		return this.core.mix(sasCorePointer, sasOut, PSP_SAS_VOL_MAX, PSP_SAS_VOL_MAX);
+    @U32 __sceSasCore(@I32 sasCorePointer: number, @PTR sasOut: Stream, @THREAD thread: Thread) {
+		return this.mixGrain(sasCorePointer, sasOut, PSP_SAS_VOL_MAX, PSP_SAS_VOL_MAX, thread);
+	}
+
+	private mixGrain(sasCorePointer: number, output: Stream, leftVolume: number, rightVolume: number, thread: Thread) {
+		if (!output || output === Stream.INVALID || output.available < this.core.outputBytes) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
+		if (!thread.manager.dispatchEnabled || (!thread.state.IC && !thread.state.insideInterrupt)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		const microseconds = this.core.estimateMixDuration();
+		const result = this.core.mix(sasCorePointer, output, leftVolume, rightVolume);
+		return thread.state.insideInterrupt ? result : thread.delay(microseconds, AcceptCallbacks.NO, result);
 	}
 
 	@nativeFunction(0x68A46B95, 150)
@@ -258,7 +267,7 @@ export class sceSasCore {
     @U32 __sceSasSetPitch(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 pitch: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
         const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        if (pitch < PSP_SAS_PITCH_MIN || pitch > PSP_SAS_PITCH_MAX) return -1;
+        if (pitch < 0 || pitch > PSP_SAS_PITCH_MAX) return SceKernelErrors.ERROR_SAS_INVALID_PITCH_VAL;
 		voice.pitch = pitch;
 
 		return 0;
@@ -301,26 +310,39 @@ class SasCore {
 		while (this.voices.length < 32) this.voices.push(new Voice(this.voices.length));
 	}
 
+	private get channels() { return this.outputMode === OutputMode.STEREO ? 2 : 1; }
+
+	get outputBytes() { return this.grainSamples * this.channels * 2; }
+
+	estimateMixDuration() {
+		// Media Engine timing measured by the PSP SAS grain benchmark.
+		let perSample = 0.49;
+		for (const voice of this.voices) {
+			if (!voice.onAndPlaying || voice.paused) continue;
+			perSample += (voice.source instanceof PcmSoundSource ? 0.405 : 0.445) + 0.0675 * voice.pitch / PSP_SAS_PITCH_BASE;
+		}
+		if (this.waveformEffectType >= 0 && this.waveformEffectIsWet) perSample += 0.64;
+		return Math.floor(110 + perSample * this.grainSamples);
+	}
+
 	mix(sasCorePointer: number, sasOut: Stream, leftVolume: number, rightVolume: number) {
 		while (this.bufferTempArray.length < this.grainSamples) this.bufferTempArray.push(new Sample(0, 0));
 
-		const numberOfChannels = (this.outputMode == OutputMode.STEREO) ? 2 : 1;
+		const numberOfChannels = this.channels;
         const numberOfSamples = this.grainSamples;
-        const numberOfVoicesPlaying = Math.max(1, this.voices.count(Voice => Voice.onAndPlaying));
 
 		for (let n = 0; n < numberOfSamples; n++) this.bufferTempArray[n].set(0, 0);
 
-        let prevPosDiv = -1;
-
 		for (let n = 0; n < this.voices.length; n++) {
             const voice = this.voices[n];
-            if (!voice.onAndPlaying) continue;
+            if (!voice.onAndPlaying || voice.paused || voice.pitch === 0) continue;
 
 			//const sampleLeftSum = 0, sampleRightSum = 0;
 			//const sampleLeftMax = 0, sampleRightMax = 0;
 			//const sampleCount = 0;
 
             let pos = 0;
+            let prevPosDiv = -1;
 			while (true) {
 				if ((voice.source != null) && (voice.source.hasMore)) {
                     const posDiv = Math.floor(pos / voice.pitch);
