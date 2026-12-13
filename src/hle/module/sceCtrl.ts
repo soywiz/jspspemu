@@ -7,6 +7,9 @@ import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 
 export class sceCtrl {
+    private idleReset = -1;
+    private idleBack = -1;
+
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0x3A622550, 150)
@@ -63,7 +66,24 @@ export class sceCtrl {
 	}
 
 	@nativeFunction(0xA7144800, 150)
-    @U32 sceCtrlSetIdleCancelThreshold(@I32 idlereset: number, @I32 idleback: number) {
-		return 0;
-	}
+    @U32 sceCtrlSetIdleCancelThreshold(@I32 idleReset: number, @I32 idleBack: number) {
+        if (idleReset < -1 || idleReset > 128 || idleBack < -1 || idleBack > 128) {
+            return SceKernelErrors.ERROR_INVALID_VALUE;
+        }
+        this.idleReset = idleReset;
+        this.idleBack = idleBack;
+        return 0;
+    }
+
+    @nativeFunction(0x687660FA, 150)
+    @U32 sceCtrlGetIdleCancelThreshold(@U32 idleResetAddress: number, @U32 idleBackAddress: number) {
+        const memory = this.context.memory;
+        if ((idleResetAddress && (idleResetAddress % 4 !== 0 || !memory.isValidAddress(idleResetAddress))) ||
+            (idleBackAddress && (idleBackAddress % 4 !== 0 || !memory.isValidAddress(idleBackAddress)))) {
+            return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        }
+        if (idleResetAddress) memory.writeInt32(idleResetAddress, this.idleReset);
+        if (idleBackAddress) memory.writeInt32(idleBackAddress, this.idleBack);
+        return 0;
+    }
 }
