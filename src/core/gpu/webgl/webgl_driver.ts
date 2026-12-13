@@ -19,10 +19,12 @@ import {BatchesTransfer, OptimizedBatchTransfer, readVertexNormal, SpriteExpande
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {Memory} from "../../memory";
+import {PixelFormat} from "../../pixelformat";
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
     private gl!: WebGL2RenderingContext;
+    private memory!: Memory;
     // @ts-ignore
 	private cache: ShaderCache
     // @ts-ignore
@@ -76,6 +78,7 @@ export class WebGlPspDrawDriver {
 	}
 
 	register(memory: Memory) {
+		this.memory = memory;
 		this.carriedNormal.set([0, 0, 1]);
         this.cache = new ShaderCache(this.gl, shader_vert, shader_frag);
         this.textureHandler = new TextureHandler(this.gl, this.stats, memory);
@@ -316,19 +319,21 @@ export class WebGlPspDrawDriver {
 	public drawRatio: number = 1.0;
 	private lastTransfer: BatchesTransfer|null = null;
 	private readonly lastTransferNormal = new Float32Array(3);
+	private readonly readbackBuffers: WebGLBuffer[] = [];
+	private readbackPixels = new Uint32Array(0);
 	
 	redrawLastTransfer(): void {
 		if (!this.lastTransfer) return;
 		const currentNormal = this.carriedNormal.slice();
 		this.carriedNormal.set(this.lastTransferNormal);
 		try {
-			this.drawBatchesTransfer(this.lastTransfer);
+			this.drawBatchesTransfer(this.lastTransfer, false);
 		} finally {
 			this.carriedNormal.set(currentNormal);
 		}
 	}
 	
-	drawBatchesTransfer(transfer: BatchesTransfer) {
+	drawBatchesTransfer(transfer: BatchesTransfer, readback = true) {
 		this.lastTransfer = transfer;
 		this.lastTransferNormal.set(this.carriedNormal);
         const buffer = transfer.buffer;
@@ -345,11 +350,57 @@ export class WebGlPspDrawDriver {
 		gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indicesData, gl.DYNAMIC_DRAW);
 		
 		this.textureHandler.startFrame();
-		for (let batch of transfer.batches.slice(0, this.drawRatio * transfer.batches.length)) {
+		const batches = transfer.batches.slice(0, this.drawRatio * transfer.batches.length);
+		for (let batch of batches) {
 			this.drawOptimized(buffer, batch, verticesData, indicesData);
 		}
 		this.textureHandler.endFrame();
+		if (readback && batches.length) this.stageColorReadback();
 	}
+
+    private stageColorReadback() {
+        if (this.state.drawPixelFormat !== PixelFormat.RGBA_8888) return;
+        const gl = this.gl;
+        const hostWidth = gl.drawingBufferWidth;
+        const hostHeight = gl.drawingBufferHeight;
+        const stride = this.state.frameBuffer.width & 0x7FC;
+        const offset = this.state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
+        const width = Math.min(480, stride);
+        const rows = Math.min(272, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * 4)));
+        if (!width || !rows || !hostWidth || !hostHeight) return;
+
+        const buffer = this.readbackBuffers.pop() ?? gl.createBuffer();
+        if (!buffer) return;
+        const hostPixels = hostWidth * hostHeight;
+        // Stage the color copy on the GPU. Only a guest VRAM access downloads it to JavaScript.
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, hostPixels * 4, gl.STREAM_READ);
+        gl.readPixels(0, 0, hostWidth, hostHeight, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+        this.memory.deferVramWrite(Memory.DEFAULT_FRAME_ADDRESS + offset, (stride * (rows - 1) + width) * 4, stride * 4, destination => {
+            try {
+                if (!destination || gl.isContextLost()) return;
+                if (this.readbackPixels.length < hostPixels) this.readbackPixels = new Uint32Array(hostPixels);
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+                gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.readbackPixels, 0, hostPixels);
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+                const pixels = new Uint32Array(destination.buffer, destination.byteOffset, destination.length / 4);
+                for (let y = 0; y < rows; y++) {
+                    const source = (hostHeight - 1 - Math.floor((y + 0.5) * hostHeight / 272)) * hostWidth;
+                    for (let x = 0; x < width; x++) {
+                        const rgb = this.readbackPixels[source + Math.floor((x + 0.5) * hostWidth / 480)];
+                        const index = y * stride + x;
+                        // The PSP stores stencil bits alongside RGB. The canvas copy provides RGB only.
+                        pixels[index] = (pixels[index] & 0xFF000000) | (rgb & 0xFFFFFF);
+                    }
+                }
+            } finally {
+                this.readbackBuffers.push(buffer);
+            }
+        });
+    }
 
 	private vs = new VertexInfo();	
 	private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array): void {

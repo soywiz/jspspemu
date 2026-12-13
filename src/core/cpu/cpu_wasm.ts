@@ -33,7 +33,7 @@ const enum Op {
     LocalGet = 0x20, LocalSet = 0x21, LocalTee = 0x22, Load = 0x28, Load8S = 0x2c, Load8U = 0x2d,
     Load16S = 0x2e, Load16U = 0x2f, Store = 0x36, Store8 = 0x3a, Store16 = 0x3b,
     Const = 0x41, Eqz = 0x45, Eq = 0x46, Ne = 0x47, LtS = 0x48, LtU = 0x49,
-    GtS = 0x4a, LeS = 0x4c, GeS = 0x4e, Add = 0x6a, Sub = 0x6b, And = 0x71,
+    GtS = 0x4a, LeS = 0x4c, GeS = 0x4e, GeU = 0x4f, Add = 0x6a, Sub = 0x6b, And = 0x71,
     Or = 0x72, Xor = 0x73, Shl = 0x74, ShrS = 0x75, ShrU = 0x76,
 }
 
@@ -76,9 +76,14 @@ const stores = ['sb', 'sh', 'sw'] as const;
 const directLoads = [[Op.Load8S, 1], [Op.Load8U, 1], [Op.Load16S, 2], [Op.Load16U, 2], [Op.Load, 4]];
 const directStores = [[Op.Store8, 1], [Op.Store16, 2], [Op.Store, 4]];
 
-function checkGuestAddress(address: number[], width: number, layout: WasmMemoryLayout) {
+function canAccessMemoryDirectly(address: number[], width: number, layout: WasmMemoryLayout) {
     const mask = Memory.MASK & ~(width - 1);
-    return [...address, ...constant(mask), Op.And, Op.LocalTee, 2, ...constant(layout.guestSize), Op.LtU];
+    // VRAM accesses can synchronize with the renderer before touching the shared buffer.
+    return [
+        ...address, ...constant(mask), Op.And, Op.LocalTee, 2, ...constant(layout.guestSize), Op.LtU,
+        Op.LocalGet, 2, ...constant(Memory.DEFAULT_FRAME_ADDRESS), Op.Sub, ...constant(Memory.EDRAM_SIZE), Op.GeU,
+        Op.And,
+    ];
 }
 
 function guestAddress(layout: WasmMemoryLayout) {
@@ -100,9 +105,9 @@ function encodeInstruction(name: string, instruction: Instruction, layout?: Wasm
     if (load !== -1) {
         const [opcode, width] = directLoads[load];
         const value = layout ? [
-            ...checkGuestAddress(address, width, layout), Op.If, 0x7f,
+            ...canAccessMemoryDirectly(address, width, layout), Op.If, 0x7f,
             ...guestAddress(layout), opcode, 0, 0,
-            Op.Else, ...constant(0), Op.End,
+            Op.Else, Op.LocalGet, 2, ...constant(load), Op.Call, 0, Op.End,
         ] : [...address, ...constant(load), Op.Call, 0];
         return rt ? assign(rt, value) : [...value, Op.Drop];
     }
@@ -110,8 +115,9 @@ function encodeInstruction(name: string, instruction: Instruction, layout?: Wasm
     if (store !== -1) {
         const [opcode, width] = directStores[store];
         return layout ? [
-            ...checkGuestAddress(address, width, layout), Op.If, 0x40,
-            ...guestAddress(layout), ...register(rt), opcode, 0, 0, Op.End,
+            ...canAccessMemoryDirectly(address, width, layout), Op.If, 0x40,
+            ...guestAddress(layout), ...register(rt), opcode, 0, 0,
+            Op.Else, Op.LocalGet, 2, ...register(rt), ...constant(store), Op.Call, 1, Op.End,
         ] : [...address, ...register(rt), ...constant(store), Op.Call, 1];
     }
     return undefined;

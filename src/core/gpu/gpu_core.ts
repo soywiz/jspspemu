@@ -13,7 +13,7 @@ import {MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../interrupt";
 import {EmulatorUI} from "../../ui/emulator_ui";
-import {Component} from "../component";
+import {Component, EmulatedClock} from "../component";
 import {SceKernelErrors} from "../../hle/SceKernelErrors";
 
 const optimizedDrawBuffer = new OptimizedDrawBuffer();
@@ -829,12 +829,16 @@ export class PspGpuCallback {
 }
 
 export class PspGpu implements Component {
+    // Minimum guest time for a draw submission to finish when the host already rendered it.
+    private static readonly DRAW_SYNC_US = 6;
+    private drawCompletion?: PromiseFast<number>;
     //private gl: WebGLRenderingContext;
 	private listRunner: PspGpuListRunner;
 	callbacks = new UidCollection<PspGpuCallback>(1);
 	private vblankSubscription?: Cancelable;
 
-	constructor(private memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats) {
+	constructor(private memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats,
+	            private clock?: EmulatedClock) {
 		/*
 		try {
 			this.driver = new WebGlPspDrawDriver(memory, display, canvas);
@@ -1062,10 +1066,19 @@ export class PspGpu implements Component {
 
 	finishDrawSync(): number | PromiseFast<number> {
 		try {
-			if (this.presentBatches() && !this.wv.value) {
-				return this.wv.waitUntilValueAsync(true).thenFast(() =>
-					this.freezing.waitUntilValueAsync(false).thenFast(() => 0));
+			if (this.presentBatches()) {
+				const clock = this.clock;
+				if (!clock && this.wv.value && !this.freezing.value) return 0;
+				const completion = this.wv.waitUntilValueAsync(true).thenFast(() => {
+					return clock ? new PromiseFast<void>(resolve => clock.schedule(PspGpu.DRAW_SYNC_US, resolve)) : PromiseFast.resolve();
+				}).thenFast(() => this.freezing.waitUntilValueAsync(false)).thenFast(() => 0);
+				this.drawCompletion = completion;
+				completion.thenFast(() => {
+					if (this.drawCompletion === completion) this.drawCompletion = undefined;
+				});
+				return completion;
 			}
+			if (this.drawCompletion) return this.drawCompletion;
 			return this.freezing.value ? this.freezing.waitUntilValueAsync(false).thenFast(() => 0) : 0;
 		} catch (error) {
 			const failure = error as Error;

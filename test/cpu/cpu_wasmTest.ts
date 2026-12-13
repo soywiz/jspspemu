@@ -1,5 +1,5 @@
 import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
-import {TestMemory} from '../../src/core/memory';
+import {Memory, TestMemory} from '../../src/core/memory';
 import {assert, describe, it} from '../@microtest';
 
 describe('Wasm CPU loops', () => {
@@ -48,5 +48,39 @@ describe('Wasm CPU loops', () => {
         assert.equal(config.compilation.wasmRuns, 1);
         assert.equal(config.compilation.wasmDirectRuns, 1);
         assert.equal(hostStores, 0);
+    });
+
+    it('synchronizes VRAM reads from a compiled Wasm loop', async () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x20;
+        const memory = new TestMemory(address + 0x100);
+        const entry = 0x100;
+        const program = [
+            0x24010001, // addiu r1, r0, 1
+            0x8c640000, // loop: lw r4, 0(r3)
+            0x24630004, // addiu r3, r3, 4
+            0x1c20fffd, // bgtz r1, loop
+            0x2421ffff, // delay slot: addiu r1, r1, -1
+            0x03e00008, // jr ra
+            0,
+        ];
+        program.forEach((word, index) => memory.sw(entry + index * 4, word));
+        const config = new CpuConfig();
+        config.backend = 'wasm';
+        const state = new CpuState(memory, new SyscallManager({}), config);
+        function execute() {
+            state.setPC(entry);
+            state.setGPR(3, address | 0x40000000);
+            state.RA = 0x300;
+            state.getFunction(entry).execute(state);
+            return state.getGPR(4);
+        }
+
+        assert.equal(execute(), 0);
+        for (let attempt = 0; attempt < 100 && !config.compilation.wasmCompile.count; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        memory.deferVramWrite(address, 8, 8, destination => destination?.fill(0x5A));
+        assert.equal(execute(), 0x5A5A5A5A);
+        assert.equal(config.compilation.wasmDirectRuns, 1);
     });
 });

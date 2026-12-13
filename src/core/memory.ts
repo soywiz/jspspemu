@@ -37,6 +37,12 @@ export interface WasmMemoryLayout {
     registerScratch: Int32Array;
 }
 
+interface PendingVramWrite {
+    end: number;
+    rowBytes: number;
+    finish: (destination?: Uint8Array) => void;
+}
+
 export abstract class Memory {
     wasmLayout?: WasmMemoryLayout;
     enableWasmMemory(_preserve = true) { }
@@ -107,6 +113,44 @@ export abstract class Memory {
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
 
+    private readonly pendingVramWrites = new Map<number, PendingVramWrite>();
+
+    deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish']) {
+        const end = start + size;
+        const previous = this.pendingVramWrites.get(start);
+        if (previous?.end === end && previous.rowBytes === rowBytes) {
+            // A newer snapshot of the same pixels supersedes the older one on the GPU.
+            this.pendingVramWrites.delete(start);
+            previous.finish();
+        } else {
+            this.resolveVramWrites(start, size);
+        }
+        this.pendingVramWrites.set(start, {end, rowBytes, finish});
+    }
+
+    protected resolveVramWrites(start: number, size: number) {
+        if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
+            start + size <= Memory.DEFAULT_FRAME_ADDRESS || !this.pendingVramWrites.size) return;
+        for (const [address, write] of this.pendingVramWrites) {
+            if (start >= write.end || start + size <= address) continue;
+            this.pendingVramWrites.delete(address);
+            write.finish(new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address));
+        }
+    }
+
+    protected clearVramWrites() {
+        for (const write of this.pendingVramWrites.values()) write.finish();
+        this.pendingVramWrites.clear();
+    }
+
+    protected accessAddress(address: number, size: number) {
+        const aligned = (address & MASK) & ~(size - 1);
+        if (aligned >= Memory.DEFAULT_FRAME_ADDRESS && aligned < Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) {
+            this.resolveVramWrites(aligned, size);
+        }
+        return aligned;
+    }
+
 	isAddressInRange(address: number, min: number, max: number) {
 		address &= FastMemory.MASK; address >>>= 0;
 		min &= FastMemory.MASK; min >>>= 0;
@@ -139,26 +183,29 @@ export abstract class Memory {
 
 	getPointerDataView(address: number, size: number = this.availableAfterAddress(address)) {
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
+        this.resolveVramWrites(address & MASK, size);
         return new DataView(buffer, offset, size);
 	}
 	
 	slice(low: number, high: number) {
-        const buffer = this.getBuffer(low), offset = this.getOffsetInBuffer(low);
-        return new Uint8Array(buffer, offset, high - low);
+        return this.getPointerU8Array(low, high - low);
 	}
 
 	getPointerU8Array(address: number, size: number = this.availableAfterAddress(address)): Uint8Array {
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
+        this.resolveVramWrites(address & MASK, size);
         return new Uint8Array(buffer, offset, size);
 	}
 
 	getPointerU16Array(address: number, size: number = this.availableAfterAddress(address)) {
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
+        this.resolveVramWrites(address & MASK, size);
         return new Uint16Array(buffer, offset, size / 2);
 	}
 
 	getPointerU32Array(address: number, size: number = this.availableAfterAddress(address)) {
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
+        this.resolveVramWrites(address & MASK, size);
         return new Uint32Array(buffer, offset, size / 4);
 	}
 
@@ -422,22 +469,26 @@ class FastMemory extends Memory {
     }
 
 	reset() {
+        this.clearVramWrites();
 	    this.s8.fill(0)
         return this
     }
 
-    sb(address: number, value: number) { this.u8[(address & MASK) >> 0] = value; }
-	sh(address: number, value: number) { this.u16[(address & MASK) >> 1] = value; }
-	sw(address: number, value: number) { this.u32[(address & MASK) >> 2] = value; }
-	swc1(address: number, value: number) { this.f32[(address & MASK) >> 2] = value; }
-	lb(address: number) { return this.s8[(address & MASK) >> 0]; }
-	lbu(address: number) { return this.u8[(address & MASK) >> 0]; }
-	lh(address: number) { return this.s16[(address & MASK) >> 1]; }
-	lhu(address: number) { return this.u16[(address & MASK) >> 1]; }
-	lw(address: number) { return this.s32[(address & MASK) >> 2]; }
-	lwu(address: number) { return this.u32[(address & MASK) >> 2]; }
-	lwc1(address: number) { return this.f32[(address & MASK) >> 2]; }
-	lw_2(address: number) { return this.u32[address]; }
+    sb(address: number, value: number) { this.u8[this.accessAddress(address, 1)] = value; }
+	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2) >> 1] = value; }
+	sw(address: number, value: number) { this.u32[this.accessAddress(address, 4) >> 2] = value; }
+	swc1(address: number, value: number) { this.f32[this.accessAddress(address, 4) >> 2] = value; }
+	lb(address: number) { return this.s8[this.accessAddress(address, 1)]; }
+	lbu(address: number) { return this.u8[this.accessAddress(address, 1)]; }
+	lh(address: number) { return this.s16[this.accessAddress(address, 2) >> 1]; }
+	lhu(address: number) { return this.u16[this.accessAddress(address, 2) >> 1]; }
+	lw(address: number) { return this.s32[this.accessAddress(address, 4) >> 2]; }
+	lwu(address: number) { return this.u32[this.accessAddress(address, 4) >> 2]; }
+	lwc1(address: number) { return this.f32[this.accessAddress(address, 4) >> 2]; }
+	lw_2(address: number) {
+        this.resolveVramWrites(address * 4, 4);
+        return this.u32[address];
+    }
 
 	protected getBuffer(address: number):ArrayBuffer { return this.buffer; }
 	protected getOffsetInBuffer(address: number):number { return this.guestBase + (address & MASK); }
@@ -515,6 +566,7 @@ class LowMemory extends Memory {
 	}
 
     reset() {
+        this.clearVramWrites();
 	    this.scratchpad.u8.fill(0)
         this.videomem.u8.fill(0)
         this.mainmem.u8.fill(0)
@@ -535,18 +587,18 @@ class LowMemory extends Memory {
 		}
 	}
 
-	sb(address: number, value: number) { this.getMemRange(address)!.sb(address, value); }
-	sh(address: number, value: number) { this.getMemRange(address)!.sh(address, value); }
-	sw(address: number, value: number) { this.getMemRange(address)!.sw(address, value); }
-	swc1(address: number, value: number) { this.getMemRange(address)!.swc1(address, value); }
-	lb(address: number) { return this.getMemRange(address)!.lb(address); }
-	lbu(address: number) { return this.getMemRange(address)!.lbu(address); }
-	lh(address: number) { return this.getMemRange(address)!.lh(address); }
-	lhu(address: number) { return this.getMemRange(address)!.lhu(address); }
-	lw(address: number) { return this.getMemRange(address)!.lw(address); }
-	lwu(address: number) { return this.getMemRange(address)!.lwu(address); }
-	lwc1(address: number) { return this.getMemRange(address)!.lwc1(address); }
-	lw_2(address4: number) { return this.getMemRange(address4 * 4)!.lw(address4 * 4); }
+	sb(address: number, value: number) { this.getMemRange(this.accessAddress(address, 1))!.sb(address, value); }
+	sh(address: number, value: number) { this.getMemRange(this.accessAddress(address, 2))!.sh(address, value); }
+	sw(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4))!.sw(address, value); }
+	swc1(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4))!.swc1(address, value); }
+	lb(address: number) { return this.getMemRange(this.accessAddress(address, 1))!.lb(address); }
+	lbu(address: number) { return this.getMemRange(this.accessAddress(address, 1))!.lbu(address); }
+	lh(address: number) { return this.getMemRange(this.accessAddress(address, 2))!.lh(address); }
+	lhu(address: number) { return this.getMemRange(this.accessAddress(address, 2))!.lhu(address); }
+	lw(address: number) { return this.getMemRange(this.accessAddress(address, 4))!.lw(address); }
+	lwu(address: number) { return this.getMemRange(this.accessAddress(address, 4))!.lwu(address); }
+	lwc1(address: number) { return this.getMemRange(this.accessAddress(address, 4))!.lwc1(address); }
+	lw_2(address4: number) { return this.lw(address4 * 4); }
 
 	protected getBuffer(address: number):ArrayBuffer { return this.getMemRange(address)!.getBuffer(address); }
 	protected getOffsetInBuffer(address: number):number { return this.getMemRange(address)!.getOffsetInBuffer(address); }
