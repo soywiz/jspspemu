@@ -381,6 +381,7 @@ export const enabledPspAutotests: readonly string[] = [
 
 export const browserPspAutotests: readonly string[] = [
     'gpu/commands/basic',
+    'gpu/primitives/invalidprim',
     'gpu/primitives/lines',
     'gpu/primitives/points',
     'gpu/primitives/triangles',
