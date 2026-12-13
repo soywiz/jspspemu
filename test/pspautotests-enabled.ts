@@ -52,6 +52,8 @@ export const enabledPspAutotests: readonly string[] = [
     'dmac/dmactest',
     'gpu/ge/context',
     'gpu/ge/edram',
+    'gpu/ge/enqueueparam',
+    'gpu/ge/queue',
     'hash/hash',
     'hash/md5ctx',
     'hash/mt19937ctx',

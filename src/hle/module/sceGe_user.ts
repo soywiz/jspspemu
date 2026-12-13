@@ -1,5 +1,5 @@
 ﻿import {Stream} from "../../global/stream";
-import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {Struct, StructUInt32} from "../../global/struct";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
@@ -41,8 +41,15 @@ export class sceGe_user {
 
 	@nativeFunction(0xAB49E76A, 150)
     @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream | null) {
-		return this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr);
+		if (!this.context.memory.isValidAddress(start)) return SceKernelErrors.ERROR_INVALID_POINTER;
+		return this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr, false, this.context.compiledSdkVersion);
     }
+
+	@nativeFunction(0x1C0D95A6, 150)
+	@U32 sceGeListEnQueueHead(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream | null) {
+		if (!this.context.memory.isValidAddress(start)) return SceKernelErrors.ERROR_INVALID_POINTER;
+		return this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr, true, this.context.compiledSdkVersion);
+	}
 
 	@nativeFunction(0x5FB86AB0, 150)
 	@I32 sceGeListDeQueue(@I32 id: number) {
@@ -105,22 +112,20 @@ export class sceGe_user {
 	@nativeFunction(0xB287BD61, 150)
 	@U32 sceGeDrawSync(@I32 syncType: SyncType): any {
         const result = this.context.gpu.drawSync(syncType);
-        if (PromiseFast.isPromise(result)) {
-			//result = PromiseFast.all([result, waitAsync(10)]);
-			return new WaitingThreadInfo('sceGeDrawSync', this.context.gpu, result, AcceptCallbacks.NO, Compensate.YES);
-		} else {
-			return result;
-		}
+		return typeof result === 'number' ? result :
+			new WaitingThreadInfo('sceGeDrawSync', this.context.gpu, result, AcceptCallbacks.NO, Compensate.YES);
 	}
 
 	@nativeFunction(0x4C06E472, 150)
 	@U32 sceGeContinue() {
-		return -1;
+		return this.context.gpu.continueList(this.context.compiledSdkVersion);
 	}
 
 	@nativeFunction(0xB448EC0D, 150)
-	@U32 sceGeBreak(@I32 mode:number, @PTR breakAddress:Stream) {
-		return -1;
+	@U32 sceGeBreak(@I32 mode: number, @I32 breakAddress: number) {
+		if (mode !== 0 && mode !== 1) return SceKernelErrors.ERROR_INVALID_MODE;
+		if (breakAddress < 0 || ((breakAddress + 16) | 0) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
+		return this.context.gpu.breakLists(mode);
 	}
 
 	@nativeFunction(0xE47E40E4, 150)
