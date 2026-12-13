@@ -52,6 +52,7 @@ import * as ThreadManForUser_callbacks from './module/threadman/ThreadManForUser
 import * as ThreadManForUser_sema from './module/threadman/ThreadManForUser_sema';
 import * as ThreadManForUser_mbx from './module/threadman/ThreadManForUser_mbx';
 import * as ThreadManForUser_msgpipe from './module/threadman/ThreadManForUser_msgpipe';
+import * as ThreadManForUser_tls from './module/threadman/ThreadManForUser_tls';
 import * as ThreadManForUser_eventflag from './module/threadman/ThreadManForUser_eventflag';
 import * as ThreadManForUser_vpl from './module/threadman/ThreadManForUser_vpl';
 import * as ThreadManForUser_fpl from './module/threadman/ThreadManForUser_fpl';
@@ -120,6 +121,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(ThreadManForUser_sema);
 	manager.registerModule(ThreadManForUser_mbx);
 	manager.registerModule(ThreadManForUser_msgpipe);
+	manager.registerModule(ThreadManForUser_tls);
 	manager.registerModule(ThreadManForUser_eventflag);
 	manager.registerModule(ThreadManForUser_vpl);
     manager.registerModule(ThreadManForUser_fpl);

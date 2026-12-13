@@ -14,6 +14,11 @@ export class Kernel_Library {
 		return thread.id;
 	}
 
+    @nativeFunction(0xFA835CDE, 150)
+    @U32 sceKernelGetTlsAddr(@THREAD thread: Thread, @I32 id: number) {
+        return this.context.threadManager.tlsPools.address(thread, id);
+    }
+
 	@nativeFunction(0xDC692EE3, 380, {disableInsideInterrupt: true})
 	@I32 sceKernelTryLockLwMutex(@U32 address: number, @I32 count: number, @THREAD thread: Thread) {
 		return this.context.threadManager.lwMutexes.tryLock(thread, address, count, false);

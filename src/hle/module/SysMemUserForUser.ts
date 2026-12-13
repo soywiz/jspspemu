@@ -112,10 +112,8 @@ export class SysMemUserForUser {
 	}
 
 	@nativeFunction(0x3FC9AE6A, 150)
-    @U32 sceKernelDevkitVersion(@U32 version: number) {
-		//const Version = HleConfig.FirmwareVersion;
-		//return (Version.Major << 24) | (Version.Minor << 16) | (Version.Revision << 8) | 0x10;
-		return 0x02070110;
+    @U32 sceKernelDevkitVersion() {
+		return 0x06060110;
 	}
 
 	@nativeFunction(0x13A5ABEF, 150)

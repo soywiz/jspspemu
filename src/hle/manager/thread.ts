@@ -31,6 +31,7 @@ import {SemaphoreManager} from "./semaphore";
 import {MailboxManager} from "./mailbox";
 import {MutexManager} from "./mutex";
 import {MessagePipeManager} from "./messagepipe";
+import {TlsPoolManager} from "./tls";
 import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
 import {KernelWaitQueue} from "./waitqueue";
@@ -380,6 +381,7 @@ export class Thread {
         this.wakeupPromise = null;
         this.wakeupFunc = null;
 		this.manager.mutexes.releaseOwnedBy(this);
+		this.manager.tlsPools.releaseOwnedBy(this);
 		this.exitWaiters.finishAll(this.exitStatus, this.priority);
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
@@ -400,6 +402,7 @@ export class ThreadManager implements Component {
     readonly mutexes = new MutexManager();
     readonly mailboxes: MailboxManager;
     readonly messagePipes: MessagePipeManager;
+    readonly tlsPools: TlsPoolManager;
     readonly semaphores = new SemaphoreManager();
     readonly eventFlags = new EventFlagManager();
     threads: DSet<Thread> = new DSet<Thread>();
@@ -441,6 +444,7 @@ export class ThreadManager implements Component {
 		this.lwMutexes = new LwMutexManager(memory);
 		this.mailboxes = new MailboxManager(memory);
 		this.messagePipes = new MessagePipeManager(memory, memoryManager);
+		this.tlsPools = new TlsPoolManager(memory, memoryManager);
 		this.rootCpuState = new CpuState(this.memory, this.syscallManager, this.cpuConfig);
 		this.exitPromise = new PromiseFast((resolve, reject) => {
 			this.exitResolve = resolve;
@@ -602,6 +606,7 @@ export class ThreadManager implements Component {
 		this.mutexes.stop();
 		this.mailboxes.stop();
 		this.messagePipes.stop();
+		this.tlsPools.stop();
 		this.semaphores.stop();
 		this.eventFlags.stop();
 		this.callbackManager.onAdded.remove(this.callbackAdded)
