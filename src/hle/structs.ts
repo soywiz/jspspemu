@@ -31,6 +31,7 @@ export const enum IOFileModes {
 }
 
 export class ScePspDateTime extends Struct {
+    private static readonly unixEpoch = Integer64.fromNumber(62135596800000000);
     @StructInt16 year: number = 0;
     @StructInt16 month: number = 0;
     @StructInt16 day: number = 0;
@@ -39,27 +40,34 @@ export class ScePspDateTime extends Struct {
     @StructInt16 second: number = 0;
     @StructInt32 microseconds: number = 0;
 
-	static fromDate(date: Date) {
+	static fromDate(date: Date, utc = false) {
 		if (!date) date = new Date();
         const pspdate = new ScePspDateTime();
-		pspdate.year = date.getFullYear();
-		pspdate.month = date.getMonth();
-		pspdate.day = date.getDay();
-		pspdate.hour = date.getHours();
-		pspdate.minute = date.getMinutes();
-		pspdate.second = date.getSeconds();
-		pspdate.microseconds = date.getMilliseconds() * 1000;
+		pspdate.year = utc ? date.getUTCFullYear() : date.getFullYear();
+		pspdate.month = (utc ? date.getUTCMonth() : date.getMonth()) + 1;
+		pspdate.day = utc ? date.getUTCDate() : date.getDate();
+		pspdate.hour = utc ? date.getUTCHours() : date.getHours();
+		pspdate.minute = utc ? date.getUTCMinutes() : date.getMinutes();
+		pspdate.second = utc ? date.getUTCSeconds() : date.getSeconds();
+		pspdate.microseconds = date.getUTCMilliseconds() * 1000;
 		return pspdate;
 	}
 
 	static fromTicks(ticks: Integer64) {
-		return ScePspDateTime.fromDate(new Date(ticks.getNumber()));
+		const unixTicks = ticks.sub(ScePspDateTime.unixEpoch);
+		// Split each 32-bit word before converting to milliseconds, so the low microseconds survive.
+		const remainingMicros = unixTicks.high * (0x100000000 % 1000) + unixTicks.lowUnsigned;
+		const wholeMillis = Math.floor(remainingMicros / 1000);
+		const date = ScePspDateTime.fromDate(new Date(unixTicks.high * Math.floor(0x100000000 / 1000) + wholeMillis), true);
+		date.microseconds += remainingMicros - wholeMillis * 1000;
+		return date;
 	}
 
 	getTotalMicroseconds() {
-		return Integer64.fromNumber(
-			(Date.UTC(this.year + 1970, this.month - 1, this.day, this.hour, this.minute, this.second, this.microseconds / 1000) * 1000)// + 62135596800000000
-		);
+		const date = new Date(0);
+		date.setUTCFullYear(this.year, this.month - 1, this.day);
+		return ScePspDateTime.unixEpoch.add(Integer64.fromNumber(date.getTime() * 1000))
+			.add(Integer64.fromNumber(((this.hour * 60 + this.minute) * 60 + this.second) * 1000000 + this.microseconds));
 	}
 }
 

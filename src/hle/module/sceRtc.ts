@@ -9,7 +9,7 @@ export class sceRtc {
 
 	@nativeFunction(0x3F7AD767, 150)
 	@I32 sceRtcGetCurrentTick(@PTR tickPtr: Stream) {
-		tickPtr.writeUInt64(ScePspDateTime.fromDate(new Date()).getTotalMicroseconds());
+		tickPtr.writeUInt64(ScePspDateTime.fromDate(new Date(), true).getTotalMicroseconds());
         return 0;
     }
 
@@ -21,6 +21,25 @@ export class sceRtc {
 	@nativeFunction(0x05EF322C, 150)
     @I32 sceRtcGetDaysInMonth(@I32 year: number, @I32 month: number) {
 		return this.context.rtc.getDaysInMonth(year, month);
+	}
+
+	@nativeFunction(0x42307A17, 150)
+	@I32 sceRtcIsLeapYear(@I32 year: number) {
+		return Number(this.context.rtc.isLeapYear(year));
+	}
+
+	@nativeFunction(0x4B1B5E82, 150)
+	@I32 sceRtcCheckValid(@PTR datePtr: Stream | null) {
+		if (!datePtr || datePtr === Stream.INVALID || datePtr.length < ScePspDateTime.struct.length) return -1;
+		const date = ScePspDateTime.struct.read(datePtr);
+		if (date.year < 1 || date.year > 9999) return -1;
+		if (date.month < 1 || date.month > 12) return -2;
+		if (date.day < 1 || date.day > this.context.rtc.getDaysInMonth(date.year, date.month)) return -3;
+		if (date.hour < 0 || date.hour > 23) return -4;
+		if (date.minute < 0 || date.minute > 59) return -5;
+		if (date.second < 0 || date.second > 59) return -6;
+		if (date.microseconds < 0 || date.microseconds > 999999) return -7;
+		return 0;
 	}
 
 	@nativeFunction(0xC41C2853, 150)
@@ -48,11 +67,9 @@ export class sceRtc {
 
 	@nativeFunction(0x4CFA57B0, 150)
     @I32 sceRtcGetCurrentClock(@U32 dateAddress: number, @I32 timezone: number) {
-		//let currentDate = this.context.rtc.getCurrentUnixMicroseconds();
-		//currentDate += timezone * 60 * 1000000;
-		const date = new Date()
+		const date = new Date(Date.now() + timezone * 60 * 1000);
         const pointer = this.context.memory.getPointerPointer<ScePspDateTime>(ScePspDateTime.struct, dateAddress)!
-		pointer.write(ScePspDateTime.fromDate(new Date()));
+		pointer.write(ScePspDateTime.fromDate(date, true));
 
 		return 0;
 	}
