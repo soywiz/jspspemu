@@ -55,7 +55,7 @@ export const enum PspThreadAttributes {
 	Vfpu = 0x00004000, // Enable VFPU access for the thread.
 	V0x2000 = 0x2000,
 	V0x4000 = 0x4000,
-	V0x400000 = 0x400000,
+	LowStack = 0x00400000,
 	V0x800000 = 0x800000,
 	V0xf00000 = 0xf00000,
 	V0x8000000 = 0x8000000,
@@ -66,7 +66,7 @@ export const enum PspThreadAttributes {
 	//ScratchRamEnable = 0x00008000, // Allow using scratchpad memory for a thread, NOT USABLE ON V1.0
 	NoFillStack = 0x00100000, // Disables filling the stack with 0xFF on creation
 	ClearStack = 0x00200000, // Clear the stack when the thread is deleted
-	ValidMask = LowFF | Vfpu | User | UsbWlan | Vsh | /*ScratchRamEnable |*/ NoFillStack | ClearStack | V0x2000 | V0x4000 | V0x400000 | V0x800000 | V0xf00000 | V0x8000000 | V0xf000000,
+	ValidMask = LowFF | Vfpu | User | UsbWlan | Vsh | /*ScratchRamEnable |*/ NoFillStack | ClearStack | V0x2000 | V0x4000 | LowStack | V0x800000 | V0xf00000 | V0x8000000 | V0xf000000,
 }
 
 interface CallbackFrame {
@@ -86,7 +86,6 @@ export class Thread {
 	entryPoint: number = 0;
 	priority: number = 10;
     readyOrder = 0;
-	attributes: number = 0;
 	//exitStatus: number = 0x800201a2;
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
     running: boolean = false;
@@ -111,13 +110,22 @@ export class Thread {
         return this.manager.current === this ? ThreadStatus.RUNNING : ThreadStatus.READY;
     }
 
-	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number) {
+	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number, public attributes: PspThreadAttributes) {
         this.state.thread = this;
-		this.stackPartition = memoryManager.stackPartition.allocateHigh(stackSize, name + '-stack', 0x100);
+		const partition = memoryManager.stackPartition;
+		this.stackPartition = (attributes & PspThreadAttributes.LowStack)
+			? partition.allocateLow(stackSize, name + '-stack', 0x100)
+			: partition.allocateHigh(stackSize, name + '-stack', 0x100);
+		if (!(attributes & PspThreadAttributes.NoFillStack)) {
+			this.state.memory.memset(this.stackPartition.low, 0xFF, this.stackPartition.size);
+		}
 	}
 
 	delete() {
         this.manager.deleteThreadCallbacks(this);
+		if (this.attributes & PspThreadAttributes.ClearStack) {
+			this.state.memory.memset(this.stackPartition.low, 0, this.stackPartition.size);
+		}
 		this.stackPartition.deallocate();
 	}
 
@@ -459,22 +467,14 @@ export class ThreadManager implements Component {
     }
 
 	create(name: string, entryPoint: number, initialPriority: number, stackSize: number = 0x1000, attributes: PspThreadAttributes = 0) {
-        const thread = new Thread(name, this, this.memoryManager, this.rootCpuState.clone(), stackSize);
+        const thread = new Thread(name, this, this.memoryManager, this.rootCpuState.clone(), stackSize, attributes);
         thread.entryPoint = entryPoint;
         thread.state.setPC(entryPoint);
         thread.state.setRA(CpuSpecialAddresses.EXIT_THREAD);
 		thread.state.SP = thread.stackPartition.high;
 		thread.initialPriority = initialPriority;
 		thread.priority = initialPriority;
-		thread.attributes = attributes;
-
 		if ((thread.stackPartition.high & 0xFF) != 0) throw (new Error("Stack not aligned"));
-
-		if (!(thread.attributes & PspThreadAttributes.NoFillStack)) {
-			//this.memory.memset(thread.stackPartition.low, 0xFF, thread.stackPartition.size);
-		} else if ((thread.attributes & PspThreadAttributes.ClearStack)) {
-			//this.memory.memset(thread.stackPartition.low, 0x00, thread.stackPartition.size);
-		}
 
         return thread;
     }

@@ -138,49 +138,66 @@ export class ThreadManForUser {
 		return currentThread.priority;
 	}
 
+	@nativeFunction(0x52089CA1, 150)
+	@I32 sceKernelGetThreadStackFreeSize(@I32 threadId: number, @THREAD currentThread: Thread) {
+		const thread = threadId === 0 ? currentThread : this.getThreadById(threadId);
+		if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+		const stack = thread.stackPartition;
+		const start = stack.low + 0x10;
+		const memory = this.context.memory;
+		let address = start;
+		while (address < stack.high && memory.lbu(address) === 0xFF) address++;
+		return address - start;
+	}
+
+	@nativeFunction(0xD13BDE95, 150)
+	@I32 sceKernelCheckThreadStack(@THREAD thread: Thread, @CPUSTATE state: CpuState) {
+		return Math.abs(state.SP - thread.stackPartition.low);
+	}
+
 	@nativeFunction(0xF475845D, 150)
     @U32 sceKernelStartThread(@THREAD currentThread: Thread, @I32 threadId: number, @I32 userDataLength: number, @I32 userDataPointer: number):any {
 		if (currentThread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (threadId === 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+		if (userDataLength < 0 || userDataPointer < 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const newThread = this.getThreadById(threadId);
         if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
-        if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
-        newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
-
-		//if (!newThread) debugger;
-
         const newState = newThread.state;
         const memory = newState.memory;
         const currentStack = newThread.stackPartition;
+        const argumentLength = userDataPointer ? userDataLength : 0;
+        const kernelFrame = currentStack.high - 0x100;
+        const copiedDataAddress = kernelFrame - Math.ceil(argumentLength / 16) * 16;
+        const stackPointer = copiedDataAddress - 0x40;
+        if (stackPointer < currentStack.low + 0x10) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (argumentLength && (!memory.isValidAddress(userDataPointer) ||
+            !memory.isValidAddress(userDataPointer + argumentLength - 1))) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+
+        if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
+        newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
+
         newState.setPC(newThread.entryPoint);
         newState.setRA(CpuSpecialAddresses.EXIT_THREAD);
 
-		if ((newThread.attributes & 0x00100000) == 0) { // PSP_THREAD_ATTR_NO_FILLSTACK
+		if (!(newThread.attributes & PspThreadAttributes.NoFillStack)) {
 			memory.memset(currentStack.low, 0xFF, currentStack.size);
 		}
 
-        const argumentLength = userDataPointer && userDataLength > 0 ? userDataLength : 0;
-        const copiedDataAddress = currentStack.high - ((argumentLength + 0xF) & ~0xF);
-
-        if (argumentLength) {
-			memory.copy(userDataPointer, copiedDataAddress, argumentLength);
-			newState.setGPR(4, argumentLength);
-			newState.setGPR(5, copiedDataAddress);
-		} else {
-			newState.setGPR(4, 0);
-			newState.setGPR(5, 0);
-		}
-		
-		newState.SP = copiedDataAddress;
-		
-		newState.SP -= 0x100;
-		newState.K0 = newState.SP;
-		memory.memset(newState.K0, 0, 0x100);
-		memory.sw(newState.K0 + 0xc0, newThread.id); 
-		memory.sw(newState.K0 + 0xc8, currentStack.low);
-		memory.sw(newState.K0 + 0xf8, 0xFFFFFFFF);
-		memory.sw(newState.K0 + 0xfc, 0xFFFFFFFF);
+        if (argumentLength) memory.copy(userDataPointer, copiedDataAddress, argumentLength);
+		newState.setGPR(4, argumentLength);
+		newState.setGPR(5, argumentLength ? copiedDataAddress : 0);
+		newState.SP = stackPointer;
+		newState.FP = stackPointer;
+		newState.K0 = kernelFrame;
+		memory.memset(kernelFrame, 0, 0x100);
+		memory.sw(kernelFrame + 0xc0, newThread.id);
+		memory.sw(kernelFrame + 0xc8, currentStack.low);
+		memory.sw(kernelFrame + 0xf8, 0xFFFFFFFF);
+		memory.sw(kernelFrame + 0xfc, 0xFFFFFFFF);
 		memory.sw(currentStack.low, newThread.id);
 
 		console.info(sprintf('sceKernelStartThread: %d:"%s":priority=%d, currentPriority=%d, SP=%08X, GP=%08X, FP=%08X', threadId, newThread.name, newThread.priority, currentThread.priority, newState.SP, newState.GP, newState.FP));
@@ -401,7 +418,7 @@ export class ThreadManForUser {
 		info.status = thread.status;
 		info.threadPreemptionCount = thread.preemptionCount;
 		info.entryPoint = thread.entryPoint
-		info.stackPointer = thread.stackPartition.high;
+		info.stackPointer = thread.stackPartition.low;
 		info.stackSize = thread.stackPartition.size;
 		info.GP = thread.state.GP;
 
