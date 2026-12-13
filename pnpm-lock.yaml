@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@swf2es/native':
+        specifier: 0.1.55
+        version: 0.1.55
       '@types/node':
         specifier: 14.14.35
         version: 14.14.35
@@ -19,6 +22,9 @@ importers:
         version: 4.2.3
 
 packages:
+
+  '@swf2es/native@0.1.55':
+    resolution: {integrity: sha512-Nnbf6ycW5YYnsnrb6cetXLYmw4EfFrFxA+KjEiy73yp+0zCYNaFCoySeC/gvxcSieqcUBhS+5+Oakigoo+zUiw==}
 
   '@types/node@14.14.35':
     resolution: {integrity: sha512-Lt+wj8NVPx0zUmUwumiVXapmaLUcAk3yPuHCFVXras9k5VT9TdhJqKqGVUQCD60OTMCl0qxJ57OiTL0Mic3Iag==}
@@ -33,6 +39,8 @@ packages:
     hasBin: true
 
 snapshots:
+
+  '@swf2es/native@0.1.55': {}
 
   '@types/node@14.14.35': {}
 

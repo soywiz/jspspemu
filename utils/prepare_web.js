@@ -45,3 +45,8 @@ copyAsset(samples, outputSamples);
 const catalog = listExecutables(samples).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 fs.writeFileSync(path.join(outputSamples, 'index.json'), JSON.stringify(catalog));
 copyAsset(path.join(root, 'data', 'flash0'), path.join(dist, 'data', 'flash0'));
+
+const decoderPackage = path.resolve(path.dirname(require.resolve('@swf2es/native/mp3')), '../..');
+for (const name of ['LICENSE', 'LICENSE.third-party']) {
+    copyAsset(path.join(decoderPackage, name), path.join(dist, 'licenses', 'swf2es-native', name));
+}

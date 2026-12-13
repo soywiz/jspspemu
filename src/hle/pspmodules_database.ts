@@ -785,8 +785,11 @@ export const ModuleKnownFunctionNamesDatabase: any = {
     },
     "sceMp3": {
         "0x07EC321A": "sceMp3ReserveMp3Handle",
+        "0x0840E808": "sceMp3ResetPlayPositionByFrame",
         "0x0DB149F4": "sceMp3NotifyAddStreamData",
+        "0x1B839B83": "sceMp3LowLevelInit",
         "0x2A368661": "sceMp3ResetPlayPosition",
+        "0x3548AEC8": "sceMp3GetFrameNum",
         "0x354D27EA": "sceMp3GetSumDecodedSample",
         "0x35750070": "sceMp3InitResource",
         "0x3C2FA058": "sceMp3TermResource",
@@ -799,9 +802,11 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x8AB81558": "sceMp3StartEntry",
         "0x8F450998": "sceMp3GetSamplingRate",
         "0xA703FE0F": "sceMp3GetInfoToAddStreamData",
+        "0xAE6D2027": "sceMp3GetMPEGVersion",
         "0xD021C0FB": "sceMp3Decode",
         "0xD0A56296": "sceMp3CheckStreamDataNeeded",
         "0xD8F54A51": "sceMp3GetLoopNum",
+        "0xE3EE2C81": "sceMp3LowLevelDecode",
         "0xF5478233": "sceMp3ReleaseMp3Handle"
     },
     "sceParseHttp": {"0x8077A433": "sceParseHttpStatusLine", "0xAD7BFDEF": "sceParseHttpResponseHeader"},
