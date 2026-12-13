@@ -3,6 +3,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/cpu_alu/cpu_branch',
     'cpu/cpu_alu/cpu_branch2',
     'cpu/cpu_alu/cpu_div',
+    'cpu/vfpu/minmax_tie',
     'cpu/vfpu/vregs',
     'hash/mt19937ctx',
     'misc/testgp',

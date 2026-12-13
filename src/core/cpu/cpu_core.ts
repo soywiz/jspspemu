@@ -1284,6 +1284,8 @@ export class CpuState extends Instruction {
     int_vsub() { this.binaryVfpu((left, right) => left - right) }
     int_vmul() { this.binaryVfpu((left, right) => left * right) }
     int_vdiv() { this.binaryVfpu((left, right) => left / right) }
+    int_vmin() { this.binaryVfpu(MathFloat.min) }
+    int_vmax() { this.binaryVfpu(MathFloat.max) }
     int_vscl() { this.binaryVfpu((left, right) => left * right, true) }
 
     int_vcst() {
