@@ -20,7 +20,6 @@ const legacyTests = [
     'cpu/vfpu/vavg',
     'loader/bss/bss',
     'malloc/malloc',
-    'misc/testgp',
     'string/string',
     'threads/k0/k0',
 ];

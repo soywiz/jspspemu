@@ -11,6 +11,18 @@ const MT_CONTEXT_BYTES = (1 + MT_STATE_WORDS) * 4;
 export class UtilsForUser {
 	constructor(private context: EmulatorContext) { }
 
+	@nativeFunction(0xC2DF770E, 150)
+	@I32 sceKernelIcacheInvalidateRange(@U32 address: number, @I32 size: number) {
+		if (size > 0) this.context.currentInstructionCache.invalidateRange(address, address + size);
+		return 0;
+	}
+
+	@nativeFunction(0x920F104A, 150)
+	@I32 sceKernelIcacheInvalidateAll() {
+		this.context.currentInstructionCache.invalidateAll();
+		return 0;
+	}
+
 	@nativeFunction(0x91E4F6A7, 150)
 	@U32 sceKernelLibcClock() {
 		return this.context.rtc.getClockMicroseconds();

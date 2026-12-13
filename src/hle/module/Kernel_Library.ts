@@ -7,6 +7,11 @@ import {Thread} from "../manager/thread";
 export class Kernel_Library {
 	constructor(private context: EmulatorContext) { }
 
+	@nativeFunction(0x293B45B8, 150)
+	@I32 sceKernelGetThreadId(@THREAD thread: Thread) {
+		return thread.id;
+	}
+
 	@nativeFunction(0xDC692EE3, 380, {disableInsideInterrupt: true})
 	@I32 sceKernelTryLockLwMutex(@U32 address: number, @I32 count: number, @THREAD thread: Thread) {
 		return this.context.threadManager.lwMutexes.tryLock(thread, address, count, false);
