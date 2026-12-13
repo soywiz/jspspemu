@@ -1,5 +1,4 @@
 ﻿import {Stream} from "../../global/stream";
-import {MathUtils} from "../../global/math";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {EmulatorContext} from "../../emu/context";
 import {md5Hash, sha1Hash} from "../manager/hash";
@@ -168,16 +167,14 @@ export class UtilsForUser {
 	}
 
 	@nativeFunction(0xBFA98062, 150)
-    @U32 sceKernelDcacheInvalidateRange(@U32 pointer: number, @U32 size: number) {
-		//console.log('sceKernelDcacheInvalidateRange');
-		if (!MathUtils.isAlignedTo(size, 4)) return SceKernelErrors.ERROR_KERNEL_NOT_CACHE_ALIGNED;
-		//if (!this.context.memory.isValidAddress(pointer + size)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (size > 0x7FFFFFFF) return SceKernelErrors.ERROR_INVALID_SIZE;
-		if (pointer >= 0x80000000) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (!MathUtils.isAlignedTo(pointer, 4)) return SceKernelErrors.ERROR_KERNEL_NOT_CACHE_ALIGNED;
-		this.context.memory.invalidateDataRange.dispatch(pointer, pointer + size);
-		return 0;
-	}
+    @U32 sceKernelDcacheInvalidateRange(@U32 pointer: number, @I32 size: number) {
+        const end = pointer + size;
+        if (size < 0 || end >= 0x80000000) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (size === 0) return 0;
+        if ((pointer | size) & 63) return SceKernelErrors.ERROR_KERNEL_NOT_CACHE_ALIGNED;
+        this.context.memory.invalidateDataRange.dispatch(pointer, end);
+        return 0;
+    }
 		
 	@nativeFunction(0xB435DEC5, 150)
     @U32 sceKernelDcacheWritebackInvalidateAll() {
