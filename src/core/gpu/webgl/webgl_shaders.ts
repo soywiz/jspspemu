@@ -8,9 +8,6 @@ out vec4 fragColor;
 
 //#define DEBUG 1
 
-#define GU_TCC_RGB       0
-#define GU_TCC_RGBA      1
-
 uniform int u_enableColors;
 uniform int u_enableTextures;
 uniform int u_enableBilinear;
@@ -36,8 +33,10 @@ uniform int u_enableBilinear;
   uniform vec2 pixelSize;
   uniform vec2 u_geFilter;
   uniform vec2 u_geWrap;
-  uniform int tfx;
-  uniform int tcc;
+  uniform int u_textureFunction;
+  uniform int u_textureAlpha;
+  uniform int u_textureColorScale;
+  uniform vec3 u_textureEnvColor;
   in highp vec4 v_Texcoord;
 
   highp int wrapTexel(highp int coordinate, int size, float wrapMode) {
@@ -70,6 +69,39 @@ uniform int u_enableBilinear;
     ivec4 top = (readTexel(whole, size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 0), size) * fraction.x) >> 4;
     ivec4 bottom = (readTexel(whole + ivec2(0, 1), size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 1), size) * fraction.x) >> 4;
     return vec4((top * (16 - fraction.y) + bottom * fraction.y) >> 4) / 255.0;
+  }
+
+  vec4 combineTexture(highp vec4 primary, highp vec4 sampled) {
+    highp ivec4 color = ivec4(round(clamp(primary, 0.0, 1.0) * 255.0));
+    highp ivec4 texel = ivec4(round(sampled * 255.0));
+    highp ivec3 rgb;
+    int alpha = color.a;
+    if (u_textureAlpha != 0 && u_textureFunction != 1) {
+      alpha = u_textureFunction == 3 ? texel.a : ((color.a + 1) * texel.a) >> 8;
+    }
+
+    // Double before truncating so the extra fractional bit contributes to the result.
+    switch (u_textureFunction) {
+      case 0: // Modulate
+        rgb = ((color.rgb + 1) * texel.rgb * u_textureColorScale) >> 8;
+        break;
+      case 1: // Decal
+        rgb = u_textureAlpha == 0 ? texel.rgb * u_textureColorScale :
+          (((color.rgb + 1) * (255 - texel.a) + (texel.rgb + 1) * texel.a) * u_textureColorScale) >> 8;
+        break;
+      case 2: { // Blend
+        ivec3 env = ivec3(round(u_textureEnvColor * 255.0));
+        rgb = (((255 - texel.rgb) * color.rgb + texel.rgb * env + 255) * u_textureColorScale) >> 8;
+        break;
+      }
+      case 3: // Replace
+        rgb = texel.rgb * u_textureColorScale;
+        break;
+      default: // Add, including reserved values
+        rgb = (color.rgb + texel.rgb) * u_textureColorScale;
+        break;
+    }
+    return vec4(min(rgb, ivec3(255)), alpha) / 255.0;
   }
 #endif
 
@@ -113,54 +145,13 @@ void main() {
     #endif
 
     #ifdef VERTEX_TEXTURE
-      vec4 texColor;
-      highp vec2 uv = v_Texcoord.st;
-      #ifdef TRIANGLE_PRIMITIVE
-        uv = originalTriangleSample(v_Texcoord).st;
-      #endif
-      texColor = sampleTexture(uv);
-      if (u_enableTextures == 0) {
-        texColor.rgb = vec3(1.0, 1.0, 1.0);
-      }
-
-      #ifdef ALPHATEST
-        int alphaTestColor = int(texColor.a * 255.0);
-        if (alphaTestMask != 0xFF) alphaTestColor = 0;
-
-             if (alphaTestFunc == 0) { discard; } // GU_NEVER
-        else if (alphaTestFunc == 1) { } // GU_ALWAYS
-        else if (alphaTestFunc == 2) { if (!(alphaTestColor == alphaTestReference)) discard; } // GU_EQUAL
-        else if (alphaTestFunc == 3) { if (!(alphaTestColor != alphaTestReference)) discard; } // GU_NOT_EQUAL
-        else if (alphaTestFunc == 4) { if (!(alphaTestColor  < alphaTestReference)) discard; } // GU_LESS
-        else if (alphaTestFunc == 5) { if (!(alphaTestColor <= alphaTestReference)) discard; } // GU_LESS_OR_EQUAL
-        else if (alphaTestFunc == 6) { if (!(alphaTestColor  > alphaTestReference)) discard; } // GU_GREATER
-        else if (alphaTestFunc == 7) { if (!(alphaTestColor >= alphaTestReference)) discard; } // GU_GREATER_OR_EQUAL
-      #endif
-
-      if (u_enableColors != 0) {
-        if (tfx == 0) { // GU_TFX_MODULATE
-          fragColor.rgb = texColor.rgb * fragColor.rgb;
-          fragColor.a = (tcc == GU_TCC_RGBA) ? (fragColor.a * texColor.a) : texColor.a;
-        } else if (tfx == 1) { // GU_TFX_DECAL
-          if (tcc == GU_TCC_RGB) {
-            fragColor.rgba = texColor.rgba;
-          } else {
-            fragColor.rgb = texColor.rgb * fragColor.rgb;
-            fragColor.a = texColor.a;
-          }
-        } else if (tfx == 2) { // GU_TFX_BLEND
-          fragColor.rgba = mix(texColor, fragColor, 0.5);
-        } else if (tfx == 3) { // GU_TFX_REPLACE
-          fragColor.rgb = texColor.rgb;
-          fragColor.a = (tcc == GU_TCC_RGB) ? fragColor.a : texColor.a;
-        } else if (tfx == 4) { // GU_TFX_ADD
-          fragColor.rgb += texColor.rgb;
-          fragColor.a = (tcc == GU_TCC_RGB) ? fragColor.a : (texColor.a * fragColor.a);
-        } else {
-          fragColor = vec4(1, 0, 1, 1);
-        }
-      } else {
-        fragColor = texColor;
+      if (u_enableTextures != 0) {
+        highp vec2 uv = v_Texcoord.st;
+        #ifdef TRIANGLE_PRIMITIVE
+          uv = originalTriangleSample(v_Texcoord).st;
+        #endif
+        vec4 texel = sampleTexture(uv);
+        fragColor = u_enableColors != 0 ? combineTexture(fragColor, texel) : texel;
       }
     #endif
     #ifdef LIGHTING
@@ -176,6 +167,17 @@ void main() {
         fog = originalTriangleSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
       #endif
       fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(fog, 0.0, 1.0));
+    #endif
+    #ifdef ALPHATEST
+      int alpha = int(round(clamp(fragColor.a, 0.0, 1.0) * 255.0)) & alphaTestMask;
+      int reference = alphaTestReference & alphaTestMask;
+      if (alphaTestFunc == 0 ||
+          (alphaTestFunc == 2 && alpha != reference) ||
+          (alphaTestFunc == 3 && alpha == reference) ||
+          (alphaTestFunc == 4 && alpha >= reference) ||
+          (alphaTestFunc == 5 && alpha > reference) ||
+          (alphaTestFunc == 6 && alpha <= reference) ||
+          (alphaTestFunc == 7 && alpha < reference)) discard;
     #endif
   #endif
 }

@@ -484,10 +484,10 @@ export class TextureState {
 	get shadeU() { return param2(this.data[Op.TEXTURE_ENV_MAP_MATRIX], 0); }
 	get shadeV() { return param2(this.data[Op.TEXTURE_ENV_MAP_MATRIX], 8); }
 				
-	get effect() { return <TextureEffect>param8(this.data[Op.TFUNC], 0); }
+	get effect() { return <TextureEffect>param3(this.data[Op.TFUNC], 0); }
 	get hasAlpha() { return this.colorComponent == TextureColorComponent.Rgba; }
-	get colorComponent() { return <TextureColorComponent>param8(this.data[Op.TFUNC], 8); }
-	get fragment2X() { return param8(this.data[Op.TFUNC], 16) != 0; }
+	get colorComponent() { return <TextureColorComponent>param1(this.data[Op.TFUNC], 8); }
+	get fragment2X() { return param1(this.data[Op.TFUNC], 16) != 0; }
 	get envColor() { return new Color().setRGB(param24(this.data[Op.TEC])); }
 	
 	get pixelFormat() { return <PixelFormat>param4(this.data[Op.TPSM], 0); }
@@ -845,10 +845,8 @@ export class GpuState {
 	get clearing() { return param1(this.data[Op.CLEAR], 0) != 0; }
 	get clearFlags() { return param8(this.data[Op.CLEAR], 8); }
 
-	isTextured(vertex: VertexInfo, primitive: PrimitiveType) {
-		if (!this.texture.enabled || this.clearing) return false;
-		return vertex.hasTexture || (!vertex.transform2D && primitive !== PrimitiveType.Sprites &&
-			this.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP);
+	get isTextured() {
+		return this.texture.enabled && !this.clearing && this.texture.mipmap.bufferWidth !== 0;
 	}
 
 	get baseAddress() { return ((param24(this.data[Op.BASE]) << 8) & 0xff000000); }

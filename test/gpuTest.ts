@@ -28,7 +28,7 @@ describe('gpu', () => {
         memory.sw(start, GpuOpCodes.END << 24);
 
         const drawBuffer = new OptimizedDrawBuffer();
-        const frame = drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles, new VertexInfo());
+        const frame = drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles);
         const batchCounts: number[] = [];
         gpu.onDrawBatches.add((_buffer, batches) => batchCounts.push(batches.length));
         gpu.register();
@@ -84,13 +84,11 @@ describe('gpu', () => {
 
     it('captures textures only when the GE enables texture mapping', () => {
         const state = new GpuState();
-        const format = new VertexInfo();
-        format.texture = NumericEnum.Float;
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x080004; // RAM address and a four-texel stride.
         state.data[GpuOpCodes.TSIZE0] = 0x0202;
         state.data[GpuOpCodes.TPSM] = 3; // RGBA8888
         const drawBuffer = new OptimizedDrawBuffer();
-        const batch = () => drawBuffer.createBatch(state, PrimitiveType.Triangles, format);
+        const batch = () => drawBuffer.createBatch(state, PrimitiveType.Triangles);
 
         assert.equal(batch().textureData, null);
         state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
@@ -99,10 +97,10 @@ describe('gpu', () => {
         assert.equal(batch().textureData, null);
 
         state.data[GpuOpCodes.CLEAR] = 0;
-        format.texture = NumericEnum.Void;
-        assert.equal(batch().textureData, null);
         state.data[GpuOpCodes.TMAP] = TextureMapMode.GU_ENVIRONMENT_MAP;
         assert.equal(batch().textureData?.byteLength, 64);
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0;
+        assert.equal(batch().textureData, null);
     });
 
     it('transfers vertex 65535 of a full sprite batch as a 32-bit index', () => {

@@ -43,6 +43,11 @@ interface PendingVramWrite {
     finish: (destination?: Uint8Array) => void;
 }
 
+interface VramRange {
+    start: number;
+    end: number;
+}
+
 export abstract class Memory {
     wasmLayout?: WasmMemoryLayout;
     enableWasmMemory(_preserve = true) { }
@@ -114,6 +119,46 @@ export abstract class Memory {
 	static MAIN_OFFSET = 0x08000000;
 
     private readonly pendingVramWrites = new Map<number, PendingVramWrite>();
+    private cpuVramWrites: VramRange[] = [];
+
+    private markVramWrite(start: number, size: number) {
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const end = Math.min(start + size, base + Memory.EDRAM_SIZE);
+        start = Math.max(start, base);
+        if (start >= end) return;
+
+        const ranges = this.cpuVramWrites;
+        let first = ranges.length;
+        while (first > 0 && ranges[first - 1].end >= start) first--;
+        let last = first;
+        let high = end;
+        while (last < ranges.length && ranges[last].start <= high) high = Math.max(high, ranges[last++].end);
+        if (first < last) {
+            ranges[first].start = Math.min(start, ranges[first].start);
+            ranges[first].end = high;
+            if (last > first + 1) ranges.splice(first + 1, last - first - 1);
+        } else {
+            ranges.splice(first, 0, {start, end});
+        }
+    }
+
+    takeCpuVramWrites(start: number, size: number) {
+        const end = start + size;
+        const ranges = this.cpuVramWrites;
+        if (!ranges.some(range => range.start < end && range.end > start)) return undefined;
+        let dirtyStart = end;
+        let dirtyEnd = start;
+        this.cpuVramWrites = [];
+        for (const range of ranges) {
+            if (range.start < start) this.cpuVramWrites.push({start: range.start, end: Math.min(range.end, start)});
+            if (range.end > end) this.cpuVramWrites.push({start: Math.max(range.start, end), end: range.end});
+            if (range.start < end && range.end > start) {
+                dirtyStart = Math.min(dirtyStart, Math.max(start, range.start));
+                dirtyEnd = Math.max(dirtyEnd, Math.min(end, range.end));
+            }
+        }
+        return {start: dirtyStart, end: dirtyEnd};
+    }
 
     deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish']) {
         const end = start + size;
@@ -141,12 +186,14 @@ export abstract class Memory {
     protected clearVramWrites() {
         for (const write of this.pendingVramWrites.values()) write.finish();
         this.pendingVramWrites.clear();
+        this.cpuVramWrites.length = 0;
     }
 
-    protected accessAddress(address: number, size: number) {
+    protected accessAddress(address: number, size: number, writing = false) {
         const aligned = (address & MASK) & ~(size - 1);
         if (aligned >= Memory.DEFAULT_FRAME_ADDRESS && aligned < Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) {
             this.resolveVramWrites(aligned, size);
+            if (writing) this.markVramWrite(aligned, size);
         }
         return aligned;
     }
@@ -319,6 +366,7 @@ export abstract class Memory {
 		if (length <= 0) return;
 		//console.warn('copy:', from, to, length);
 		this.getPointerU8Array(to, length).set(this.getPointerU8Array(from, length));
+		this.markVramWrite(to & MASK, length);
 		//this._checkWriteBreakpoints(to, to + length);
 	}
 
@@ -331,16 +379,19 @@ export abstract class Memory {
 		} else {
 			for (let n = 0; n < buffer.length; n++) buffer[n] = value8;
 		}
+		this.markVramWrite(address & MASK, length);
 		//this._checkWriteBreakpoints(address, address + length);
 	}
 
 	writeBytes(address: number, data: ArrayBuffer) {
 		this.getPointerU8Array(address, data.byteLength).set(new Uint8Array(data));
+		this.markVramWrite(address & MASK, data.byteLength);
 		//this._checkWriteBreakpoints(address, address + data.byteLength);
 	}
 
 	writeUint8Array(address: number, data: Uint8Array) {
 		this.getPointerU8Array(address, data.length).set(data);
+		this.markVramWrite(address & MASK, data.length);
 		//this._checkWriteBreakpoints(address, address + data.length);
 	}
 
@@ -474,10 +525,10 @@ class FastMemory extends Memory {
         return this
     }
 
-    sb(address: number, value: number) { this.u8[this.accessAddress(address, 1)] = value; }
-	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2) >> 1] = value; }
-	sw(address: number, value: number) { this.u32[this.accessAddress(address, 4) >> 2] = value; }
-	swc1(address: number, value: number) { this.f32[this.accessAddress(address, 4) >> 2] = value; }
+    sb(address: number, value: number) { this.u8[this.accessAddress(address, 1, true)] = value; }
+	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2, true) >> 1] = value; }
+	sw(address: number, value: number) { this.u32[this.accessAddress(address, 4, true) >> 2] = value; }
+	swc1(address: number, value: number) { this.f32[this.accessAddress(address, 4, true) >> 2] = value; }
 	lb(address: number) { return this.s8[this.accessAddress(address, 1)]; }
 	lbu(address: number) { return this.u8[this.accessAddress(address, 1)]; }
 	lh(address: number) { return this.s16[this.accessAddress(address, 2) >> 1]; }
@@ -587,10 +638,10 @@ class LowMemory extends Memory {
 		}
 	}
 
-	sb(address: number, value: number) { this.getMemRange(this.accessAddress(address, 1))!.sb(address, value); }
-	sh(address: number, value: number) { this.getMemRange(this.accessAddress(address, 2))!.sh(address, value); }
-	sw(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4))!.sw(address, value); }
-	swc1(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4))!.swc1(address, value); }
+	sb(address: number, value: number) { this.getMemRange(this.accessAddress(address, 1, true))!.sb(address, value); }
+	sh(address: number, value: number) { this.getMemRange(this.accessAddress(address, 2, true))!.sh(address, value); }
+	sw(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4, true))!.sw(address, value); }
+	swc1(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4, true))!.swc1(address, value); }
 	lb(address: number) { return this.getMemRange(this.accessAddress(address, 1))!.lb(address); }
 	lbu(address: number) { return this.getMemRange(this.accessAddress(address, 1))!.lbu(address); }
 	lh(address: number) { return this.getMemRange(this.accessAddress(address, 2))!.lh(address); }

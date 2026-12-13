@@ -265,9 +265,9 @@ export class OptimizedDrawBuffer {
 		return this.dataOffset > this.batchDataOffset;
 	}
 	
-	createBatch(state: GpuState, primType: PrimitiveType, vertexInfo: VertexInfo) {
+	createBatch(state: GpuState, primType: PrimitiveType) {
         const data = new OptimizedBatch(
-            state, this, primType, vertexInfo,
+            state, this, primType,
             this.batchDataOffset, this.dataOffset,
             this.batchIndexOffset, this.indexOffset
         );
@@ -365,13 +365,13 @@ export class OptimizedBatch {
 	constructor(
 		state: GpuState,
 		public drawBuffer: OptimizedDrawBuffer,
-		public primType: PrimitiveType, vertexInfo: VertexInfo,
+		public primType: PrimitiveType,
 		public dataLow: number, public dataHigh: number,
 		public indexLow: number, public indexHigh: number
 	) {
 		this.stateData = state.readData();
 		this.indexCount = this.indexHigh - this.indexLow;
-		if (state.isTextured(vertexInfo, primType)) {
+		if (state.isTextured) {
             const mipmap = state.texture.mipmaps[0];
             this.textureData = memory.getPointerU8Array(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.hasClut) {

@@ -280,7 +280,7 @@ class PspGpuList {
 	finishPrimBatch() {
 		if (optimizedDrawBuffer.hasElements) {
 			this.batchPrimCount = 0;
-            const batch = optimizedDrawBuffer.createBatch(this.state, this.primBatchPrimitiveType, this.vertexInfo);
+            const batch = optimizedDrawBuffer.createBatch(this.state, this.primBatchPrimitiveType);
             this.gpu.queueBatch(batch);
 			if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
 			this.primBatchPrimitiveType = -1;
