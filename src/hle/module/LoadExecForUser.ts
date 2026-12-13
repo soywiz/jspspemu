@@ -1,6 +1,6 @@
 ﻿import {logger} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
-import {CPUSTATE, I32, nativeFunction, THREAD, U32} from "../utils";
+import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {CpuState} from "../../core/cpu/cpu_core";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
@@ -13,7 +13,7 @@ export class LoadExecForUser {
 
     private exitCallback?: Callback;
 
-    @nativeFunction(0xBD2F1094, 150)
+	@nativeFunction(0x05572A5F, 150)
 	@U32 sceKernelExitGame(@THREAD thread: Thread, @CPUSTATE state: CpuState) {
         console.info('sceKernelExitGame');
 		thread.stop('sceKernelExitGame');
@@ -22,16 +22,31 @@ export class LoadExecForUser {
         return 0;
 	}
 
-	@nativeFunction(0x05572A5F, 150)
-    @U32 sceKernelExitGame2(@THREAD thread: Thread, @CPUSTATE state: CpuState) {
-		console.info("Call stack:");
-		state.printCallstack(this.context.symbolLookup);
-		//this.context.instructionCache.functionGenerator.getInstructionUsageCount().forEach((item) => { console.log(item.name, ':', item.count); });
+	@nativeFunction(0x2AC9954B, 150)
+	@U32 sceKernelExitGameWithStatus(@THREAD thread: Thread, @CPUSTATE state: CpuState) {
+		return this.sceKernelExitGame(thread, state);
+	}
 
-		console.info('sceKernelExitGame2');
-		this.context.threadManager.exitGame(0);
-		thread.stop('sceKernelExitGame2');
-        state.throwEndCycles();
+	@nativeFunction(0xBD2F1094, 150)
+	@I32 sceKernelLoadExec(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
+		if (path === null) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		const memory = this.context.memory;
+		let args: Uint8Array | undefined;
+		if (params) {
+			if (params >= 0x80000000 || !memory.isValidAddress(params) || memory.availableAfterAddress(params) < 16) {
+				return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+			}
+			if (memory.readUInt32(params) < 16) return Errors.ERROR_KERNEL_ILLEGAL_SIZE;
+			const size = memory.readUInt32(params + 4);
+			const address = memory.readUInt32(params + 8);
+			if (size && (address >= 0x80000000 || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < size)) {
+				return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+			}
+			args = size ? memory.getPointerU8Array(address, size).slice() : new Uint8Array(0);
+		}
+		return this.context.loadExec?.(path, args) ?? Errors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
     }
 
     @nativeFunction(0x4AC57943, 150)

@@ -43,6 +43,8 @@ export class PspController implements IPspController {
         this.addContributors(contributor)
     }
 
+    getContributors() { return this.contributors.slice(); }
+
     addContributors(...contributors: PspControllerContributor[]) {
         this.contributors.push(...contributors)
         contributors.forEach(it => it.register())

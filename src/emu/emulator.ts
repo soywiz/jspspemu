@@ -56,6 +56,7 @@ import {IsoVfs} from "../hle/vfs/vfs_iso";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {DropboxVfs, hasDropboxToken} from "../hle/vfs/vfs_dropbox";
+import {SceKernelErrors} from "../hle/SceKernelErrors";
 
 const console = logger.named('emulator');
 
@@ -139,23 +140,37 @@ export class Emulator {
     }
 
     start() {
+        this.startRuntime(false);
+    }
+
+    private startRuntime(replaceProgram: boolean) {
+        const previous = replaceProgram ? this.context : undefined;
+        const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
         this.stop()
         if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
         this.memory.reset()
         this.context = new EmulatorContext()
         this.context.showSystemMessage = this.showSystemMessage;
+        this.context.loadExec = (path, args) => this.replaceExecutable(path, args);
+        if (previous) {
+            this.context.onStdout = previous.onStdout;
+            this.context.onStderr = previous.onStderr;
+        }
         this.memoryManager = new MemoryManager()
         this.interruptManager = new InterruptManager()
         this.syscallManager = new SyscallManager(this.context)
-        this.fileManager = new FileManager()
+        this.fileManager = previous?.fileManager ?? new FileManager()
         this.interop = new Interop()
         this.callbackManager = new CallbackManager(this.interop)
         this.rtc = new PspRtc()
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager, this.syscallManager, this.cpuConfig)
+        if (previous) {
+            this.threadManager.exitPromise = previous.threadManager.exitPromise;
+            this.threadManager.exitResolve = previous.threadManager.exitResolve;
+        }
         const clock = this.canvas ? undefined : this.threadManager.clock;
         this.controller = new PspController(clock)
-        this.controller.addContributor(new Html5Gamepad())
-        this.controller.addContributor(new Html5Keyboard())
+        this.controller.addContributors(...contributors)
         this.controller.register()
         this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgl_canvas, clock)
         this.gpu = new PspGpu(this.memory, this.display, this.interop, this.gpuStats)
@@ -166,10 +181,14 @@ export class Emulator {
         this.moduleManager = new ModuleManager(this.context)
         this.netManager = new NetManager()
 
-        this.emulatorVfs = new EmulatorVfs(this.context)
-        this.ms0Vfs = new MountableVfs()
-            .mountVfs('/', new MemoryVfs())
-        this.storageVfs = new StorageVfs('psp_storage', ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA'])
+        if (previous) {
+            this.emulatorVfs.context = this.context;
+        } else {
+            this.emulatorVfs = new EmulatorVfs(this.context);
+            this.ms0Vfs = new MountableVfs().mountVfs('/', new MemoryVfs());
+            this.storageVfs = new StorageVfs('psp_storage', ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA']);
+            this.fileManager.mount('host0', new MemoryVfs()).mount('flash0', new UriVfs('data/flash0'));
+        }
 
         const memStickVfsList: Vfs[] = [this.storageVfs, this.ms0Vfs]
 
@@ -187,8 +206,6 @@ export class Emulator {
             .mount('msstor', msstor)
             .mount('msstor0', msstor)
             .mount('msstor0p1', msstor)
-            .mount('host0', new MemoryVfs())
-            .mount('flash0', new UriVfs('data/flash0'))
             .mount('emulator', this.emulatorVfs)
             .mount('kemulator', this.emulatorVfs)
 
@@ -204,6 +221,44 @@ export class Emulator {
 
         this.doFrame()
 	}
+
+    private async replaceExecutable(path: string, args: Uint8Array | undefined) {
+        const previous = this.context;
+        const executable = this.fileManager.cwd.append(new Uri(path));
+        let data: ArrayBuffer;
+        try {
+            const file = await this.fileManager.openAsync(executable.path, FileOpenFlags.Read, 0);
+            try {
+                data = await file.entry.readAllAsync();
+            } finally {
+                file.close();
+            }
+        } catch {
+            return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
+        }
+        const stream = MemoryAsyncStream.fromArrayBuffer(data);
+        let format: string;
+        try {
+            format = await detectFormatAsync(stream);
+        } catch {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_OBJECT_FORMAT;
+        }
+        if (!['elf', 'pbp', 'psp'].includes(format)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_OBJECT_FORMAT;
+        if (this.context !== previous || !previous.threadManager.running) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
+
+        this.startRuntime(true);
+        const directory = executable.path.lastIndexOf('/');
+        this.fileManager.cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));
+        try {
+            await this._loadAndExecuteAsync(stream, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'));
+            return 0;
+        } catch (error) {
+            console.error('sceKernelLoadExec:', error);
+            this.threadManager.exitGame(-1);
+            this.stop();
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_OBJECT_FORMAT;
+        }
+    }
 
 	private gameTitle: string = '';
 
@@ -223,7 +278,7 @@ export class Emulator {
 		this.onPic1.dispatch(data.toUInt8Array());
 	}
 
-    private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string): Promise<any> {
+    private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string, guestArguments?: Uint8Array): Promise<any> {
         const fileFormat = await detectFormatAsync(asyncStream)
         console.info(`File:: size: ${asyncStream.size}, format: "${fileFormat}", name: "${asyncStream.name}", pathToFile: "${pathToFile}"`);
         switch (fileFormat) {
@@ -238,11 +293,11 @@ export class Emulator {
                 this.processParamsPsf(psf);
                 this.loadIcon0(pbp.get(PbpNames.Icon0Png));
                 this.loadPic1(pbp.get(PbpNames.Pic1Png));
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile);
+                return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile, guestArguments);
             }
             case 'psp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(decrypt(Stream.fromArrayBuffer(executableArrayBuffer)).slice().readAllBytes().buffer, pathToFile + ".CryptedPSP"), pathToFile);
+                return await this._loadAndExecuteAsync(new MemoryAsyncStream(decrypt(Stream.fromArrayBuffer(executableArrayBuffer)).slice().readAllBytes().buffer, pathToFile + ".CryptedPSP"), pathToFile, guestArguments);
             }
             case 'zip': {
                 const zip = await Zip.fromStreamAsync(asyncStream)
@@ -293,6 +348,7 @@ export class Emulator {
             }
             case 'elf': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
+                const replacing = guestArguments !== undefined;
 
                 if (typeof document != 'undefined') {
                     document.title = this.gameTitle ? `${this.gameTitle} - jspspemu` : 'jspspemu';
@@ -302,11 +358,10 @@ export class Emulator {
                 mountableVfs.mountFileData('/PSP/GAME/virtual/EBOOT.ELF', executableArrayBuffer)
                 const elfStream = Stream.fromArrayBuffer(executableArrayBuffer)
 
-                this.fileManager.cwd = new Uri('ms0:/PSP/GAME/virtual')
-                const args = [pathToFile]
-                const argumentsPartition = this.memoryManager.userPartition.allocateLow(0x4000)
-                const argument = args.map(argument => argument + String.fromCharCode(0)).join('')
-                this.memory.getPointerStream(argumentsPartition.low)!.writeString(argument)
+                if (!replacing) this.fileManager.cwd = new Uri('ms0:/PSP/GAME/virtual');
+                const argument = guestArguments ?? new TextEncoder().encode(pathToFile + '\0');
+                const argumentsPartition = this.memoryManager.userPartition.allocateLow(Math.max(0x4000, argument.length));
+                this.memory.getPointerU8Array(argumentsPartition.low, argument.length).set(argument);
 
                 const pspElf = new PspElfLoader(this.memory, this.memoryManager, this.moduleManager, this.syscallManager)
                 pspElf.load(elfStream)
@@ -322,7 +377,8 @@ export class Emulator {
                 const thread = this.threadManager!.create('main', moduleInfo.pc, 10)
                 thread.state.GP = moduleInfo.gp
                 thread.state.setGPR(4, argument.length)
-                thread.state.setGPR(5, argumentsPartition.low)
+                thread.state.setGPR(5, argument.length ? argumentsPartition.low : 0)
+                this.threadManager.exitWhenThreadsFinish = replacing;
                 thread.start();
                 return;
             }

@@ -474,6 +474,7 @@ export class ThreadManager implements Component {
     readonly tlsPools: TlsPoolManager;
     readonly semaphores = new SemaphoreManager();
     readonly eventFlags = new EventFlagManager();
+    exitWhenThreadsFinish = false;
     threads: DSet<Thread> = new DSet<Thread>();
 	dispatchEnabled = true;
 	enqueued: boolean = false;
@@ -622,7 +623,8 @@ export class ThreadManager implements Component {
                 return;
 			}
         }
-        this.clock.idle();
+        if (this.exitWhenThreadsFinish && !this.threads.elements.length) this.exitGame();
+        else this.clock.idle();
     }
 
 	private runThreadStep(thread: Thread) {
