@@ -76,6 +76,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/prefix_ctrl',
     'cpu/vfpu/prefix_lanes',
     'cpu/vfpu/prefix_load',
+    'cpu/vfpu/signed_zero',
     'cpu/vfpu/vavg',
     'cpu/vfpu/vbranch',
     'cpu/vfpu/vfim',

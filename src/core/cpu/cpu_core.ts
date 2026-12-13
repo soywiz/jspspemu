@@ -1555,8 +1555,10 @@ export class CpuState extends Instruction {
         this.finishVfpuVector(values, size);
     }
 
+    int_vtfm2() { this.transformVfpuVector(VectorSize.Pair, false) }
     int_vtfm3() { this.transformVfpuVector(VectorSize.Triple, false) }
     int_vtfm4() { this.transformVfpuVector(VectorSize.Quad, false) }
+    int_vhtfm2() { this.transformVfpuVector(VectorSize.Pair, true) }
     int_vhtfm3() { this.transformVfpuVector(VectorSize.Triple, true) }
     int_vhtfm4() { this.transformVfpuVector(VectorSize.Quad, true) }
 
