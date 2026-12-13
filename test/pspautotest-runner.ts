@@ -132,6 +132,10 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     emulator.config.parentalLevel = 9;
     // This fixture was recorded with the Memory Stick removed after booting PSPLink.
     if (name === 'utility/savedata/nomemstick') emulator.config.memoryStickInserted = false;
+    // The size fixtures record the free bytes on their original Memory Stick.
+    if (name === 'utility/savedata/sizes' || name === 'utility/savedata/getsize') {
+        emulator.config.memoryStickFreeBytes = 16 * 1024 ** 3 - 5 * 1024;
+    }
     const renderer = createRenderer?.(emulator);
 
     let timer: ReturnType<typeof setTimeout> | undefined;

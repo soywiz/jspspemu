@@ -7,10 +7,12 @@ import {Memory} from "../../core/memory";
 import {PromiseFast} from "../../global/utils";
 import {Uri} from "../manager/file";
 import {FileNotFoundError, VfsError} from "./errors";
+import {defaultMemoryStickFreeBytes, memoryStickClusterBytes} from "../config";
 
 export class MemoryStickVfs extends ProxyVfs {
 	constructor(parentVfsList: Vfs[], private callbackManager: CallbackManager, private memory: Memory,
-                private isInserted: () => boolean = () => true) {
+                private isInserted: () => boolean = () => true,
+                private freeBytes: () => number = () => defaultMemoryStickFreeBytes) {
 		super(parentVfsList);
 	}
 
@@ -131,13 +133,9 @@ export class MemoryStickVfs extends ProxyVfs {
                 const structStream = this.memory.getPointerStream(structAddress, SizeInfoStruct.struct.length)!
 
                 const sizeInfo = new SizeInfoStruct();
-                const memoryStickSectorSize = (32 * 1024);
-				//const TotalSpaceInBytes = 2L * 1024 * 1024 * 1024;
-				const freeSpaceInBytes = 1 * 1024 * 1024 * 1024;
-
 				sizeInfo.sectorSize = 0x200;
-				sizeInfo.sectorCount = (memoryStickSectorSize / sizeInfo.sectorSize);
-				sizeInfo.maxClusters = (freeSpaceInBytes * 95 / 100) / (sizeInfo.sectorSize * sizeInfo.sectorCount);
+				sizeInfo.sectorCount = memoryStickClusterBytes / sizeInfo.sectorSize;
+				sizeInfo.maxClusters = Math.floor(this.freeBytes() / memoryStickClusterBytes);
 				sizeInfo.freeClusters = sizeInfo.maxClusters;
 				sizeInfo.maxSectors = sizeInfo.maxClusters;
 

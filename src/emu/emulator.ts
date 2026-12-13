@@ -198,7 +198,8 @@ export class Emulator {
         }
 
         const memoryStickInserted = () => this.config.memoryStickInserted;
-        const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory, memoryStickInserted)
+        const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory, memoryStickInserted,
+            () => this.config.memoryStickFreeBytes)
         const msstor = new MemoryStickStorageVfs(memoryStickInserted);
         this.fileManager
             .mount('fatms0', msvfs)

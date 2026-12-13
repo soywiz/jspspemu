@@ -1,5 +1,8 @@
 ﻿import {ButtonPreference, PspLanguages} from "./structs";
 
+export const memoryStickClusterBytes = 32 * 1024;
+export const defaultMemoryStickFreeBytes = Math.floor(1024 ** 3 * 0.95);
+
 export const enum PspDateFormat {
 	YYYYMMDD = 0,
 	MMDDYYYY = 1,
@@ -18,6 +21,7 @@ export class Config {
 	daylightSavingTime = false;
 	parentalLevel = 0;
 	memoryStickInserted = true;
+	memoryStickFreeBytes = defaultMemoryStickFreeBytes;
 
 	constructor() {
 		this.language = Config.detectLanguage();

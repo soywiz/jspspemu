@@ -9,10 +9,10 @@ import {
     StructStructArray, StructStructStringz, StructStructUtf8Stringz, StructUInt32, StructUInt8,
     UInt8
 } from "../../global/struct";
-import {MathUtils} from "../../global/math";
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {EmulatorContext} from "../../emu/context";
 import {Psf} from "../../format/psf";
+import {memoryStickClusterBytes} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
@@ -262,6 +262,8 @@ export class sceUtility {
             }
             case PspUtilitySavedataMode.Sizes:
                 return this.writeSavedataSizes(params);
+            case PspUtilitySavedataMode.GetSize:
+                return this.writeSavedataAvailableSize(params, directory);
             case PspUtilitySavedataMode.List:
                 return this.listSavedata(params);
             case PspUtilitySavedataMode.Files:
@@ -600,37 +602,132 @@ export class sceUtility {
         finally { file.close(); }
     }
 
-    private writeSavedataSizes(params: SceUtilitySavedataParam) {
+    private savedataSpaceText(bytes: number, round = Math.floor) {
+        for (const unit of ['B', 'KB', 'MB', 'GB']) {
+            if (bytes < 1024) return `${bytes} ${unit}`;
+            bytes = round(bytes / 1024);
+        }
+        return `${bytes} TB`;
+    }
+
+    private savedataGuestBuffer(address: number, size: number) {
         const memory = this.context.memory;
-        const sectorSize = 1024;
-        const freeKB = 32 * 1024;
+        if (memory.isValidAddress(address) && memory.availableAfterAddress(address) >= size) {
+            return memory.getPointerStream(address, size)!;
+        }
+    }
+
+    private writeSavedataFreeSpace(output: Stream) {
+        const bytes = this.context.config.memoryStickFreeBytes;
+        const free = new SizeFreeInfo();
+        free.sectorSize = memoryStickClusterBytes;
+        free.freeSectors = Math.floor(bytes / memoryStickClusterBytes);
+        free.freeKb = Math.floor(bytes / 1024);
+        free.freeKbString = this.savedataSpaceText(bytes);
+        SizeFreeInfo.struct.write(output, free);
+    }
+
+    private writeSavedataUsedSpace(output: Stream, clusters: number) {
+        const bytes = clusters * memoryStickClusterBytes;
+        const used = new SizeRequiredSpaceInfo();
+        used.requiredSpaceSectors = clusters;
+        used.requiredSpaceKb = used.requiredSpace32KB = bytes / 1024;
+        used.requiredSpaceString = used.requiredSpace32KBString = clusters > 0 ? this.savedataSpaceText(bytes, Math.ceil) : '';
+        SizeRequiredSpaceInfo.struct.write(output, used);
+    }
+
+    private async writeSavedataSizes(params: SceUtilitySavedataParam) {
+        const {fileManager: files} = this.context;
+        const usedInfoSize = SizeRequiredSpaceInfo.struct.length;
+        let result = 0;
         if (params.msFreeAddr) {
-            if (!memory.isValidAddress(params.msFreeAddr) || memory.availableAfterAddress(params.msFreeAddr) < SizeFreeInfo.struct.length) {
+            const free = this.savedataGuestBuffer(params.msFreeAddr, SizeFreeInfo.struct.length);
+            if (!free) return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
+            this.writeSavedataFreeSpace(free);
+        }
+        if (params.msDataAddr) {
+            const existing = this.savedataGuestBuffer(params.msDataAddr, 36 + usedInfoSize);
+            if (!existing) return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
+            const gameName = existing.sliceWithLength(0, 16).readStringz(16);
+            const saveName = existing.sliceWithLength(16, 20).readStringz(20);
+            if (!gameName || [gameName, saveName].some(name => /[\\/:]/.test(name) || name === '.' || name === '..')) {
                 return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
             }
-            const free = new SizeFreeInfo();
-            free.sectorSize = sectorSize;
-            free.freeSectors = freeKB * 1024 / sectorSize;
-            free.freeKb = freeKB;
-            free.freeKbString = freeKB + 'KB';
-            SizeFreeInfo.struct.write(memory.getPointerStream(params.msFreeAddr)!, free);
+            let clusters = 0;
+            try {
+                const directory = await files.openDirectoryAsync(savedataPath + gameName + (saveName === '<>' ? '' : saveName));
+                // The directory itself uses a cluster, with the dot entries inside the same record.
+                clusters = 1 + directory.childs.reduce((sum, file) => sum + (file.name === '.' || file.name === '..' ? 0 :
+                    file.isDirectory ? 1 : Math.ceil(file.size / memoryStickClusterBytes)), 0);
+            } catch (error) {
+                result = error instanceof FileNotFoundError ? SceKernelErrors.ERROR_SAVEDATA_SIZES_NO_DATA :
+                    SceKernelErrors.ERROR_SAVEDATA_SIZES_ACCESS_ERROR;
+            }
+            this.writeSavedataUsedSpace(existing.sliceFrom(36), clusters);
         }
         if (params.utilityDataAddr) {
-            if (!memory.isValidAddress(params.utilityDataAddr) ||
-                memory.availableAfterAddress(params.utilityDataAddr) < SizeRequiredSpaceInfo.struct.length) {
-                return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
-            }
-            const bytes = params.dataSize + params.icon0FileData.size + params.icon1FileData.size +
-                params.pic1FileData.size + params.snd0FileData.size;
-            const required = new SizeRequiredSpaceInfo();
-            required.requiredSpaceSectors = MathUtils.requiredBlocks(bytes, sectorSize);
-            required.requiredSpaceKb = MathUtils.requiredBlocks(bytes, 1024);
-            required.requiredSpace32KB = MathUtils.requiredBlocks(bytes, 32 * 1024);
-            required.requiredSpaceString = required.requiredSpaceKb + 'KB';
-            required.requiredSpace32KBString = required.requiredSpace32KB + 'KB';
-            SizeRequiredSpaceInfo.struct.write(memory.getPointerStream(params.utilityDataAddr)!, required);
+            const required = this.savedataGuestBuffer(params.utilityDataAddr, usedInfoSize);
+            if (!required) return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
+            const contentSizes = [params.fileName ? params.dataSize + 16 : 0, params.icon0FileData.size,
+                params.icon1FileData.size, params.pic1FileData.size, params.snd0FileData.size];
+            const clusters = contentSizes.reduce((sum, size) => sum + Math.ceil(Math.max(0, size) / memoryStickClusterBytes), 2);
+            this.writeSavedataUsedSpace(required, clusters);
         }
-        return 0;
+        return result;
+    }
+
+    private async writeSavedataAvailableSize(params: SceUtilitySavedataParam, directory: string) {
+        const info = this.savedataGuestBuffer(params.sizeAddr, 60);
+        if (!info) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+        const counts = [info.readInt32(), info.readInt32()];
+        const addresses = [info.readUInt32(), info.readUInt32()];
+        const entries = [];
+        for (let type = 0; type < counts.length; type++) {
+            const count = counts[type];
+            if (count < 0) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+            if (count === 0) continue;
+            const input = this.savedataGuestBuffer(addresses[type], count * 24);
+            if (!input) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+            for (let index = 0; index < count; index++) {
+                const low = input.readUInt32();
+                const size = input.readUInt32() * 0x100000000 + low + (type === 0 ? 16 : 0);
+                const name = input.readString(16).split('\0', 1)[0].toUpperCase();
+                if (!Number.isSafeInteger(size)) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+                entries.push({name, size});
+            }
+        }
+        const plannedBytes = entries.reduce((sum, file) => sum + file.size, 0);
+        if (!Number.isSafeInteger(plannedBytes)) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+        let overwrittenBytes = 0;
+        let result = 0;
+        try {
+            const current = await this.context.fileManager.openDirectoryAsync(directory);
+            const sizes = new Map(current.childs.filter(file => !file.isDirectory && file.name)
+                .map(file => [file.name!.toUpperCase(), file.size]));
+            for (const entry of entries) {
+                overwrittenBytes += sizes.get(entry.name) ?? 0;
+                sizes.delete(entry.name);
+            }
+        } catch (error) {
+            result = error instanceof FileNotFoundError ? SceKernelErrors.ERROR_SAVEDATA_RW_NO_DATA :
+                SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
+        }
+        this.writeSavedataFreeSpace(info.sliceFrom(16));
+        const freeBytes = this.context.config.memoryStickFreeBytes;
+        const needed = Math.max(0, plannedBytes - overwrittenBytes - freeBytes);
+        const noOverwrite = info.sliceWithLength(36, 12);
+        const overwrite = info.sliceWithLength(48, 12);
+        if (needed === 0) {
+            noOverwrite.writeUInt32(0);
+            overwrite.writeUInt32(0);
+        } else {
+            const withoutOverwrite = plannedBytes - freeBytes;
+            noOverwrite.writeUInt32(Math.min(0xffffffff, Math.ceil(withoutOverwrite / 1024)));
+            noOverwrite.writeStringz(this.savedataSpaceText(withoutOverwrite, Math.ceil).slice(0, 7));
+            overwrite.writeUInt32(Math.min(0xffffffff, Math.ceil(needed / 1024)));
+            overwrite.writeStringz(this.savedataSpaceText(needed, Math.ceil).slice(0, 7));
+        }
+        return result;
     }
 
     @nativeFunction(0x9790B33C, 150)
