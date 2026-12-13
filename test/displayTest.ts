@@ -48,6 +48,7 @@ describe('PSP vblank', () => {
 describe('PSP controller sampling', () => {
     it('consumes available samples and only waits when the buffer is empty', async () => {
         const controller = new PspController();
+        controller.samplingMode = 1;
         const input = new class extends PspControllerContributor {}();
         controller.addContributor(input);
         const peeked = Stream.fromSize(16);

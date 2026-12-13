@@ -26,6 +26,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/vregs',
     'ctrl/ctrl',
     'ctrl/idle/idle',
+    'ctrl/sampling2/sampling2',
     'hash/hash',
     'hash/md5ctx',
     'hash/mt19937ctx',

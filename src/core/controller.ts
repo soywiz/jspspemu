@@ -15,13 +15,25 @@ export const CTRL_SAMPLE_CAPACITY = 64;
 
 export class PspController implements IPspController {
     data = new SceCtrlData()
-    latchSamplingCount: number = 0
+    samplingMode = 0;
+    private cycle = 0;
+
+    private registered = false;
+    private sampleTimer?: ReturnType<typeof setTimeout>;
+    private nextSampleTime = 0;
+    private latchSamplingCount = 0;
+    private previousButtons = 0;
+    private make = 0;
+    private break = 0;
+    private press = 0;
+    private release = 0;
 
     private contributors: PspControllerContributor[] = []
     private samples = Array.from({length: CTRL_SAMPLE_CAPACITY}, () => new SceCtrlData());
+    private outputSample = new SceCtrlData();
     private writeIndex = 0;
     private unreadSamples = 1;
-    private readers: Array<{output: Stream, count: number, resolve: (result: number) => void}> = [];
+    private readers: Array<{output: Stream, count: number, negative: boolean, resolve: (result: number) => void}> = [];
 
     addContributor(contributor: PspControllerContributor) {
         this.addContributors(contributor)
@@ -34,9 +46,13 @@ export class PspController implements IPspController {
     }
 
     register() {
+        this.registered = true;
+        if (this.cycle) this.restartSamplingTimer();
     }
 
     unregister() {
+        this.registered = false;
+        this.restartSamplingTimer();
         this.readers = [];
         let contributor: PspControllerContributor | undefined
         while (contributor = this.contributors.pop()) {
@@ -45,37 +61,99 @@ export class PspController implements IPspController {
     }
 
     frame(timeStamp: number) {
+        if (this.cycle === 0) this.sample(timeStamp);
+    }
+
+    get samplingCycle() { return this.cycle; }
+
+    setSamplingCycle(cycle: number) {
+        const previous = this.cycle;
+        this.cycle = cycle;
+        this.restartSamplingTimer();
+        return previous;
+    }
+
+    private restartSamplingTimer() {
+        if (this.sampleTimer !== undefined) clearTimeout(this.sampleTimer);
+        this.sampleTimer = undefined;
+        if (!this.registered || !this.cycle) return;
+        this.nextSampleTime = performance.now() * 1000 + this.cycle;
+        this.scheduleSample();
+    }
+
+    private scheduleSample() {
+        const delay = Math.max(0, (this.nextSampleTime - performance.now() * 1000) / 1000);
+        this.sampleTimer = setTimeout(() => {
+            const now = performance.now() * 1000;
+            const due = Math.floor((now - this.nextSampleTime) / this.cycle) + 1;
+            const missed = Math.max(0, due - CTRL_SAMPLE_CAPACITY);
+            this.nextSampleTime += missed * this.cycle;
+            this.latchSamplingCount += missed;
+            for (let i = missed; i < due; i++) {
+                this.sample(this.nextSampleTime >>> 0);
+                this.nextSampleTime += this.cycle;
+            }
+            this.scheduleSample();
+        }, Math.ceil(delay));
+    }
+
+    private sample(timeStamp: number) {
         this.data.reset(timeStamp)
         for (const contributor of this.contributors) {
             contributor.computeFrame()
             this.data.setToMerge(this.data, contributor.data)
         }
-        this.samples[this.writeIndex].copyFrom(this.data);
+        const sample = this.samples[this.writeIndex];
+        sample.copyFrom(this.data);
+        if (this.samplingMode === 0) sample.x = sample.y = 0;
         this.writeIndex = (this.writeIndex + 1) % CTRL_SAMPLE_CAPACITY;
-        this.unreadSamples = Math.min(this.unreadSamples + 1, CTRL_SAMPLE_CAPACITY);
+        this.unreadSamples = Math.min(this.unreadSamples + 1, CTRL_SAMPLE_CAPACITY - 1);
+        const buttons = sample.buttons & PspCtrlButtons.userMask;
+        const changed = this.previousButtons ^ buttons;
+        this.make |= buttons & changed;
+        this.break |= this.previousButtons & changed;
+        this.press |= buttons;
+        this.release |= ~buttons;
+        this.previousButtons = buttons;
         this.latchSamplingCount++;
 
         const reader = this.readers.shift();
-        if (reader) reader.resolve(this.consumeSamples(reader.output, reader.count));
+        if (reader) reader.resolve(this.consumeSamples(reader.output, reader.count, reader.negative));
     }
 
-    peekSamples(output: Stream, count: number) {
+    peekSamples(output: Stream, count: number, negative = false) {
+        count = Math.min(count, Math.floor(output.available / SceCtrlData.struct.length));
         for (let index = this.writeIndex - count; index < this.writeIndex; index++) {
-            SceCtrlData.struct.write(output, this.samples[(index + CTRL_SAMPLE_CAPACITY) % CTRL_SAMPLE_CAPACITY]);
+            this.outputSample.copyFrom(this.samples[(index + CTRL_SAMPLE_CAPACITY) % CTRL_SAMPLE_CAPACITY]);
+            const buttons = this.outputSample.buttons & PspCtrlButtons.userMask;
+            this.outputSample.buttons = negative ? ~buttons : buttons;
+            SceCtrlData.struct.write(output, this.outputSample);
         }
         return count;
     }
 
-    private consumeSamples(output: Stream, count: number) {
+    private consumeSamples(output: Stream, count: number, negative: boolean) {
         const available = Math.min(count, this.unreadSamples);
         this.unreadSamples = 0;
-        return this.peekSamples(output, available);
+        return this.peekSamples(output, available, negative);
     }
 
-    readSamples(output: Stream, count: number): number | PromiseFast<number> {
+    readSamples(output: Stream, count: number, negative = false): number | PromiseFast<number> {
         if (count === 0) return 0;
-        if (this.unreadSamples > 0) return this.consumeSamples(output, count);
-        return new PromiseFast<number>(resolve => this.readers.push({output, count, resolve}));
+        if (this.unreadSamples > 0) return this.consumeSamples(output, count, negative);
+        return new PromiseFast<number>(resolve => this.readers.push({output, count, negative, resolve}));
+    }
+
+    readLatch(output: Stream | null, reset: boolean) {
+        const count = this.latchSamplingCount;
+        if (output && output !== Stream.INVALID && output.available >= 16) {
+            output.writeInt32(this.make).writeInt32(this.break).writeInt32(this.press).writeInt32(this.release);
+        }
+        if (reset) {
+            this.make = this.break = this.press = this.release = 0;
+            this.latchSamplingCount = 0;
+        }
+        return count;
     }
 }
 
@@ -84,7 +162,7 @@ export class SceCtrlData extends Struct {
     @StructUInt32 buttons: PspCtrlButtons = PspCtrlButtons.none;
     @StructUInt8 lx: number = 0;
     @StructUInt8 ly: number = 0;
-	@StructStructArray(Int8, 6) _rsrv = new Int32Array(5)
+	@StructStructArray(Int8, 6) _rsrv = new Int32Array(6)
 
     constructor() {
 	    super()
@@ -129,9 +207,12 @@ export abstract class PspControllerContributor implements Component {
 
 export interface IPspController extends Component {
     data: SceCtrlData;
-    latchSamplingCount: number;
-    peekSamples(output: Stream, count: number): number;
-    readSamples(output: Stream, count: number): number | PromiseFast<number>;
+    samplingMode: number;
+    readonly samplingCycle: number;
+    setSamplingCycle(cycle: number): number;
+    peekSamples(output: Stream, count: number, negative?: boolean): number;
+    readSamples(output: Stream, count: number, negative?: boolean): number | PromiseFast<number>;
+    readLatch(output: Stream | null, reset: boolean): number;
 }
 
 // noinspection JSUnusedGlobalSymbols
@@ -159,4 +240,6 @@ export const enum PspCtrlButtons {
 	note = 0x0800000,
 	discPresent = 0x1000000,
 	memoryStickPresent = 0x2000000,
+    userMask = select | start | up | right | down | left | leftTrigger | rightTrigger | triangle | circle | cross | square |
+        home | hold | wirelessLanUp | remote | volumeUp | volumeDown | screen | note,
 }
