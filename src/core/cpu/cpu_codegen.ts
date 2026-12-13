@@ -524,16 +524,13 @@ export class InstructionAst {
 		this.eatPrefixes();
 		return call_stm(`state.${CpuStateFields.vfpuHalfCross}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT)]);
 	}
-	"vcrsp.t"(i: Instruction) {
-		return this._vset3(i, (index, src, target) => {
-			switch (index) {
-				case 0: return binop(binop(src[1], '*', target[2]), '-', binop(src[2], '*', target[1]));
-				case 1: return binop(binop(src[2], '*', target[0]), '-', binop(src[0], '*', target[2]));
-				case 2: return binop(binop(src[0], '*', target[1]), '-', binop(src[1], '*', target[0]));
-				default: throw (new Error("vcrs_t assert"));
-			}
-		}, 3, 3, 3);
-	}
+    private vfpuCross(i: Instruction) {
+        this.eatPrefixes();
+        return call_stm(`state.${CpuStateFields.vfpuCross}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
+    }
+    "vcrsp.s"(i: Instruction) { return this.vfpuCross(i); }
+    "vcrsp.p"(i: Instruction) { return this.vfpuCross(i); }
+    "vcrsp.t"(i: Instruction) { return this.vfpuCross(i); }
 
     private vfpuPackedConvert(i: Instruction) {
         this.eatPrefixes();

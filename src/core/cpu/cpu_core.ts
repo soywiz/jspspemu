@@ -1589,6 +1589,47 @@ export class CpuState extends Instruction {
     int_vmax() { this.vfpuMinMax(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
     int_vscl() { this.binaryVfpu((left, right) => left * right, true) }
 
+    vfpuCross(destination: number, source: number, target: number, size: VectorSize) {
+        const out = getVectorRegs(destination, size);
+        if (size === VectorSize.Single) {
+            this.vfpr_i[out[0]] = 0;
+            this.eatPrefixes();
+            return;
+        }
+
+        const sourceRegs = getVectorRegs(source, size);
+        const targetRegs = getVectorRegs(target, size);
+        const read = (registers: number[]) => Array.from({length: 4}, (_, lane) =>
+            lane < registers.length ? this.vfpr_i[registers[lane]] : 0);
+        const left = read(sourceRegs), right = read(targetRegs);
+        const prefixedLeft = [0, 0, 0, 0], prefixedRight = [0, 0, 0, 0];
+        this.vpfxs.transformValues(left, prefixedLeft, true);
+        this.vpfxt.transformValues(right, prefixedRight, true, 0x000f00ff, size === VectorSize.Pair ? 0 : 0x000200b1);
+        if (size === VectorSize.Pair) {
+            const product = vfpuDotBits([prefixedLeft[2]], [prefixedRight[2]]);
+            this.vpfxd.storeTransformedValues(this.vfpr_i, [out[1]], [product], true);
+            this.vfpr_i[out[0]] = 0;
+        } else {
+            this.vpfxd.storeTransformedValues(this.vfpr_i, [out[2]], [vfpuDotBits(prefixedLeft, prefixedRight)], true);
+
+            // Each earlier lane sees the registers written by the later lanes.
+            const middle = read(targetRegs);
+            this.vfpr_i[out[1]] = vfpuDotBits(read(sourceRegs), [middle[2] ^ 0x80000000, 0, middle[0], 0]);
+            const first = read(targetRegs);
+            this.vfpr_i[out[0]] = vfpuDotBits(read(sourceRegs), [0, first[2], first[1] ^ 0x80000000, 0]);
+        }
+        this.eatPrefixes();
+    }
+
+    "int_vcrsp.s"() { this.runVfpuCross(); }
+    "int_vcrsp.p"() { this.runVfpuCross(); }
+    "int_vcrsp.t"() { this.runVfpuCross(); }
+
+    private runVfpuCross() {
+        this.vfpuCross(this.VD, this.VS, this.VT, this.ONE_TWO);
+        this.advance_pc();
+    }
+
     vfpuMinMax(destination: number, source: number, target: number, size: VectorSize, maximum: boolean) {
         const left = new Int32Array(size), right = new Int32Array(size);
         this.vpfxs.transformValues(getVectorRegs(source, size).map(register => this.vfpr_i[register]), left, true);
