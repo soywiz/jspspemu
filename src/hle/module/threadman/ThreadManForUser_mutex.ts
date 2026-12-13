@@ -13,8 +13,8 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0x60107536, 380, {disableInsideInterrupt: true})
-	@I32 sceKernelDeleteLwMutex(@U32 address: number) {
-		return this.context.threadManager.lwMutexes.delete(address);
+	@I32 sceKernelDeleteLwMutex(@U32 address: number, @THREAD thread: Thread) {
+		return thread.rescheduleAfterWake(this.context.threadManager.lwMutexes.delete(address, thread.priority));
 	}
 
 	@nativeFunction(0x4C145944, 380)

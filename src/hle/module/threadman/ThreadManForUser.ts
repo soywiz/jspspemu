@@ -94,6 +94,7 @@ export class ThreadManForUser {
 	private _sceKernelDelayThreadCB(thread: Thread, delayInMicroseconds: number, acceptCallbacks: AcceptCallbacks) {
         if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        thread.manager.clock.advance(2000);
         return thread.delay(delayInMicroseconds, acceptCallbacks);
 	}
 

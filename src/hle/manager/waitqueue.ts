@@ -12,7 +12,7 @@ interface Waiter<T> {
 export class KernelWaitQueue<T> {
     readonly entries: Waiter<T>[] = [];
 
-    constructor(private owner: object, private name: string) { }
+    constructor(private owner: object, private name: string, private onCountChanged?: (count: number) => void) { }
 
     wait(thread: Thread, value: T, timeout: Stream | null, callbacks: AcceptCallbacks,
          onFinish?: (result: number) => void, onTimeout?: () => void) {
@@ -31,6 +31,7 @@ export class KernelWaitQueue<T> {
                     if (index < 0) return;
                     this.entries.splice(index, 1);
                     cancelTimer?.();
+                    this.onCountChanged?.(this.entries.length);
                     if (!resume || !thread.isWaitingOn(this.owner)) return;
                     if (timeout && deadline !== undefined) {
                         const remaining = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ? 0 :
@@ -44,6 +45,7 @@ export class KernelWaitQueue<T> {
                 },
             };
             this.entries.push(waiter);
+            this.onCountChanged?.(this.entries.length);
             cancelWait = () => waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
             if (delay !== undefined) {
                 cancelTimer = clock.schedule(delay + 18, () => {

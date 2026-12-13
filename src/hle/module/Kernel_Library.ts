@@ -36,7 +36,7 @@ export class Kernel_Library {
 
 	@nativeFunction(0x15B6446B, 380, {disableInsideInterrupt: true})
 	@I32 sceKernelUnlockLwMutex(@U32 address: number, @I32 count: number, @THREAD thread: Thread) {
-		return this.context.threadManager.lwMutexes.unlock(thread, address, count);
+		return thread.rescheduleAfterWake(this.context.threadManager.lwMutexes.unlock(thread, address, count));
 	}
 
 	@nativeFunction(0xC1734599, 380)
