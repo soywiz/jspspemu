@@ -1,7 +1,6 @@
 ﻿import {AcceptCallbacks, logger, sprintf, WaitingThreadInfo} from "../../global/utils";
-import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
-import {I32, U32, PTR, THREAD, F32, nativeFunction} from "../utils";
+import {I32, U32, THREAD, F32, nativeFunction} from "../utils";
 import {Thread} from "../manager/thread";
 import {PspDisplay} from "../../core/display";
 import {Memory} from "../../core/memory";
@@ -27,7 +26,8 @@ export class sceDisplay {
 	}
 
 	@nativeFunction(0xDEA197D4, 150)
-    @U32 sceDisplayGetMode(@PTR modePtr: Stream, @PTR widthPtr: Stream, @PTR heightPtr: Stream) {
+    @U32 sceDisplayGetMode(@U32 modePtr: number, @U32 widthPtr: number, @U32 heightPtr: number) {
+        if ((modePtr | widthPtr | heightPtr) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
 		this.writeDisplayValue(modePtr, 0);
 		this.writeDisplayValue(widthPtr, 480);
 		this.writeDisplayValue(heightPtr, 272);
@@ -114,10 +114,12 @@ export class sceDisplay {
 	@U32 sceDisplaySetFrameBuf(@U32 address: number, @I32 bufferWidth: number, @U32 pixelFormat: PixelFormat, @U32 sync: SebufMode, @THREAD thread: Thread) {
         const display = this.context.display;
         if (sync !== SebufMode.IMMEDIATE && sync !== SebufMode.NEXTFRAME) return SceKernelErrors.ERROR_INVALID_MODE;
-        const physical = address & Memory.MASK;
+        const segment = address >>> 29;
+        const physical = address & 0x1fffffff;
         const inVram = physical >= Memory.DEFAULT_FRAME_ADDRESS && physical < Memory.DEFAULT_FRAME_ADDRESS + 0x800000;
-        const inRam = physical >= Memory.MAIN_OFFSET && physical < Memory.MAIN_OFFSET + 0x4000000;
-        if ((address & 15) || (address !== 0 && !inVram && !inRam)) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const inRam = physical >= Memory.MAIN_OFFSET && physical < 0x10000000;
+        if ((address & 15) || (segment !== 0 && segment !== 2 && segment !== 4 && segment !== 5) ||
+            (address !== 0 && !inVram && !inRam)) return SceKernelErrors.ERROR_INVALID_POINTER;
         if ((bufferWidth & 63) || (address !== 0 && bufferWidth === 0)) return SceKernelErrors.ERROR_INVALID_SIZE;
         if (pixelFormat > PixelFormat.RGBA_8888) return SceKernelErrors.ERROR_INVALID_FORMAT;
         if (sync === SebufMode.IMMEDIATE) {
@@ -127,7 +129,6 @@ export class sceDisplay {
         const previous = display.address;
         display.setFrameBuffer({address, bufferWidth, pixelFormat}, sync === SebufMode.NEXTFRAME);
         display.sync = sync;
-        display.sync = sync;
         if (display instanceof PspDisplay && previous && address && previous !== address && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
             const wait = display.paceBufferSwap();
             if (wait) return new WaitingThreadInfo('sceDisplaySetFrameBuf', display, wait, AcceptCallbacks.NO);
@@ -136,7 +137,9 @@ export class sceDisplay {
 	}
 
 	@nativeFunction(0xEEDA2E54, 150)
-    @U32 sceDisplayGetFrameBuf(@PTR topaddrPtr: Stream, @PTR bufferWidthPtr: Stream, @PTR pixelFormatPtr: Stream, @I32 sync: SebufMode) {
+    @U32 sceDisplayGetFrameBuf(@U32 topaddrPtr: number, @U32 bufferWidthPtr: number, @U32 pixelFormatPtr: number, @I32 sync: SebufMode) {
+        if ((topaddrPtr | bufferWidthPtr | pixelFormatPtr) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        if (!topaddrPtr) return SceKernelErrors.ERROR_INVALID_POINTER;
 		const frame = this.context.display.getFrameBuffer(sync === SebufMode.NEXTFRAME);
 		this.writeDisplayValue(topaddrPtr, frame.address);
 		this.writeDisplayValue(bufferWidthPtr, frame.bufferWidth);
@@ -144,8 +147,26 @@ export class sceDisplay {
 		return 0;
 	}
 
-	private writeDisplayValue(output: Stream | null, value: number) {
-		if (output && output !== Stream.INVALID && output.available >= 4) output.writeInt32(value);
+    @nativeFunction(0x31C4BAA8, 150)
+    @U32 sceDisplayGetBrightness(@U32 level: number, @U32 other: number) {
+        if ((level | other) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        this.writeDisplayValue(level, 84);
+        this.writeDisplayValue(other, 0);
+        return 0;
+    }
+
+    @nativeFunction(0xBF79F646, 150)
+    @U32 sceDisplayGetResumeMode(@U32 mode: number) {
+        if ((mode | 0) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        this.writeDisplayValue(mode, 0);
+        return 0;
+    }
+
+	private writeDisplayValue(output: number, value: number) {
+        const memory = this.context.memory;
+		if (output && !(output & 3) && memory.isValidAddress(output) && memory.availableAfterAddress(output) >= 4) {
+            memory.writeInt32(output, value);
+        }
 	}
 
 	@nativeFunction(0x773DD3A3, 150)

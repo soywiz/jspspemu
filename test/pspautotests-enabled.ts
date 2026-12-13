@@ -44,6 +44,7 @@ export const enabledPspAutotests: readonly string[] = [
     'display/foreground',
     'display/hcount',
     'display/isstate',
+    'display/pointers',
     'display/setframebuf',
     'display/setmode',
     'display/vblankmulti',

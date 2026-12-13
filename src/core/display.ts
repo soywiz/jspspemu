@@ -170,7 +170,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 	update() {
 		if (!this.context || !this.imageData) return;
 		if (!this.enabled) return;
-		if (!this.address) {
+        const baseAddress = this.address & 0x0FFFFFFF;
+		if (!baseAddress || !this.memory.isValidAddress(baseAddress) || this.memory.availableAfterAddress(baseAddress) <= 0) {
 			this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
 			return;
 		}
@@ -179,8 +180,6 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         //const w8 = <Uint8ClampedArray><any>imageData.data;
         const w8 = <Uint8Array><any>imageData.data;
         const w32 = ArrayBufferUtils.uint8ToUint32(w8);
-        const baseAddress = this.address & 0x0FFFFFFF;
-
         PixelConverter.decode(this.pixelFormat, this.memory.getPointerU8Array(baseAddress), w32, false);
 		this.context.putImageData(imageData, 0, 0);
 	}
