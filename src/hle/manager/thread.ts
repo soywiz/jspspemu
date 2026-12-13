@@ -29,6 +29,7 @@ import {Component} from "../../core/component";
 import {LwMutexManager} from "./lwmutex";
 import {SemaphoreManager} from "./semaphore";
 import {MailboxManager} from "./mailbox";
+import {MutexManager} from "./mutex";
 import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
 import {KernelWaitQueue} from "./waitqueue";
@@ -352,6 +353,7 @@ export class Thread {
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
+		this.manager.mutexes.releaseOwnedBy(this);
 		this.exitWaiters.finishAll(this.exitStatus, this.priority);
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
@@ -369,6 +371,7 @@ export class Thread {
 export class ThreadManager implements Component {
     readonly clock = new KernelClock(() => this.eventOcurred());
     readonly lwMutexes: LwMutexManager;
+    readonly mutexes = new MutexManager();
     readonly mailboxes: MailboxManager;
     readonly semaphores = new SemaphoreManager();
     readonly eventFlags = new EventFlagManager();
@@ -562,6 +565,7 @@ export class ThreadManager implements Component {
 		this.interruptIdleThread?.delete();
 		this.interruptIdleThread = undefined;
 		this.lwMutexes.stop();
+		this.mutexes.stop();
 		this.mailboxes.stop();
 		this.semaphores.stop();
 		this.eventFlags.stop();
