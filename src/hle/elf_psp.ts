@@ -10,6 +10,7 @@ import {MathUtils} from "../global/math";
 import {Memory} from "../core/memory";
 import {
     ElfLoader,
+    ElfPspModuleNids,
     ElfProgramHeaderType, ElfReloc, ElfRelocType,
     ElfSectionHeader,
     ElfSectionHeaderFlags,
@@ -67,8 +68,10 @@ export class ElfPspModuleExport extends Struct {
 
 export const enum ElfPspModuleInfoAtributesEnum {
 	UserMode = 0x0000,
-	KernelMode = 0x100,
+	KernelMode = 0x1000,
 }
+
+export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped }
 	
 class InstructionReader {
 	constructor(private memory: Memory) {
@@ -95,6 +98,8 @@ export class PspElfLoader implements ISymbolLookup {
     // @ts-ignore
 	elfDwarfLoader: ElfDwarfLoader;
     private readonly importSyscalls: number[] = [];
+    private readonly systemExports = new Map<number, number>();
+    state = PspModuleState.Loaded;
 
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
     }
@@ -106,6 +111,7 @@ export class PspElfLoader implements ISymbolLookup {
 			this.writeToMemory();
 			this.relocateFromHeaders();
 			this.readModuleInfo();
+			this.readSystemExports();
 			this.updateModuleImports();
 			this.elfDwarfLoader = new ElfDwarfLoader();
 			this.elfDwarfLoader.parseElfLoader(this.elfLoader);
@@ -156,6 +162,48 @@ export class PspElfLoader implements ISymbolLookup {
 		const entry = this.elfLoader.header.entryPoint;
 		this.moduleInfo.pc = entry === 0xffffffff ? entry : this.baseAddress + entry;
 	}
+
+    private containsRange(address: number, size: number) {
+        return address >= this.partition.low && address + size <= this.partition.high;
+    }
+
+    private readSystemExports() {
+        const {exportsStart, exportsEnd} = this.moduleInfo;
+        const headerSize = ElfPspModuleExport.struct.length;
+        for (let address = exportsStart; address < exportsEnd;) {
+            if (!this.containsRange(address, headerSize)) throw new Error('Invalid PSP export header');
+            const entry = ElfPspModuleExport.struct.read(this.memory.getPointerStream(address, headerSize)!);
+            const size = entry.entrySize * 4;
+            if (size < headerSize || address + size > exportsEnd) throw new Error('Invalid PSP export size');
+            address += size;
+            if (!(entry.flags & 0x8000)) continue;
+            const count = entry.functionCount + entry.variableCount;
+            if (!count) continue;
+            if (!this.containsRange(entry.exports, count * 8)) throw new Error('Invalid PSP system export table');
+            for (let index = 0; index < count; index++) {
+                const nid = this.memory.readUInt32(entry.exports + index * 4);
+                const value = this.memory.readUInt32(entry.exports + (count + index) * 4);
+                this.systemExports.set(nid, value);
+            }
+        }
+    }
+
+    getLifecycleEntry(starting: boolean) {
+        const entry = this.systemExports.get(starting ? ElfPspModuleNids.MODULE_START : ElfPspModuleNids.MODULE_STOP);
+        if (entry && entry !== 0xffffffff) return entry;
+        return starting ? this.moduleInfo.pc : 0;
+    }
+
+    getLifecycleThreadParameters(starting: boolean) {
+        const nid = starting ? ElfPspModuleNids.MODULE_START_THREAD_PARAMETER : ElfPspModuleNids.MODULE_STOP_THREAD_PARAMETER;
+        const address = this.systemExports.get(nid);
+        if (!address || !this.containsRange(address, 16) || this.memory.readUInt32(address) !== 3) return undefined;
+        return {
+            priority: this.memory.readUInt32(address + 4),
+            stackSize: this.memory.readUInt32(address + 8),
+            attributes: this.memory.readUInt32(address + 12),
+        };
+    }
 
 	private allocateMemory() {
 		this.baseAddress = 0;

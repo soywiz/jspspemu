@@ -33,7 +33,7 @@ import {Pbp, PbpNames} from "../format/pbp";
 import {decrypt} from "../hle/elf_crypted_prx";
 import {Zip} from "../format/zip";
 import {Iso} from "../format/iso";
-import {PspElfLoader} from "../hle/elf_psp";
+import {PspElfLoader, PspModuleState} from "../hle/elf_psp";
 import {OptimizedBatch, OptimizedDrawBuffer} from "../core/gpu/gpu_vertex";
 import {MemoryManager} from "../hle/manager/memory";
 import {FileManager, Uri} from "../hle/manager/file";
@@ -310,6 +310,7 @@ export class Emulator {
 
                 const pspElf = new PspElfLoader(this.memory, this.memoryManager, this.moduleManager, this.syscallManager)
                 pspElf.load(elfStream)
+                pspElf.state = PspModuleState.Started
                 this.context.symbolLookup = pspElf
                 this.context.gameTitle = this.gameTitle
                 this.context.gameId = pspElf.moduleInfo.name

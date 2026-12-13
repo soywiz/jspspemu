@@ -1,32 +1,47 @@
-﻿import {sprintf} from "../../global/utils";
+﻿import {AcceptCallbacks, Compensate, PromiseFast, sprintf, WaitingThreadInfo} from "../../global/utils";
+import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {Pbp, PbpNames} from "../../format/pbp";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
-import {Thread} from "../manager/thread";
+import {PspThreadAttributes, Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {PspElfLoader} from "../elf_psp";
+import {ElfPspModuleInfoAtributesEnum, PspElfLoader, PspModuleState} from "../elf_psp";
 import {decrypt} from "../elf_crypted_prx";
 import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
 
+interface ModuleThreadOptions {
+	partition: number;
+	stackSize: number;
+	priority: number;
+	attributes: number;
+}
+
 export class ModuleMgrForUser {
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0xD1FF982A, 150)
-    @U32 sceKernelStopModule() {
-		return 0;
+	@U32 sceKernelStopModule(@I32 id: number, @I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
+		return this.runModuleEntry(false, id, size, args, status, options, thread);
 	}
 
 	@nativeFunction(0x2E0911AA, 150)
 	@U32 sceKernelUnloadModule(@I32 id: number, @THREAD thread: Thread) {
 		const module = this.context.moduleManager.getGuestModule(id);
 		if (!module) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
+		if (module.state !== PspModuleState.Loaded && module.state !== PspModuleState.Stopped) {
+			return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_REMOVE;
+		}
+		this.removeModule(id, module, thread);
+		return id;
+	}
+
+	private removeModule(id: number, module: PspElfLoader, thread: Thread) {
 		this.context.moduleManager.unregisterGuestModule(id);
 		thread.state.icache.invalidateRange(module.partition.low, module.partition.high);
 		module.release();
-		return id;
 	}
 
 	@nativeFunction(0xD675EBB8, 150)
@@ -68,9 +83,108 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0x50F0C1EC, 150)
-    @U32 sceKernelStartModule(@I32 moduleId: number, @I32 argumentSize: number, @U32 argumentPointer: number, @PTR status:Stream, @PTR sceKernelSMOption:Stream) {
-		console.warn(sprintf('Not implemented ModuleMgrForUser.sceKernelStartModule(%d, %d, %d)', moduleId, argumentSize, argumentPointer));
-		return 0;
+	@U32 sceKernelStartModule(@I32 id: number, @I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
+		return this.runModuleEntry(true, id, size, args, status, options, thread);
+	}
+
+	private readThreadOptions(address: number): ModuleThreadOptions | number | undefined {
+		if (!address) return undefined;
+		if (!this.validUserRange(address, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const memory = this.context.memory;
+		if ((this.context.compiledSdkVersion >>> 16) > 0x0207 && memory.readUInt32(address) !== 0x14) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+		}
+		const attributes = memory.readUInt32(address + 0x10);
+		if (attributes & ~0x00f06000) return SceKernelErrors.ERROR_ERROR;
+		return {partition: memory.readInt32(address + 4), stackSize: memory.readUInt32(address + 8),
+			priority: memory.readUInt32(address + 12), attributes};
+	}
+
+	private runModuleEntry(starting: boolean, id: number, size: number, args: number, status: number, optionAddress: number, caller: Thread) {
+		const options = this.readThreadOptions(optionAddress);
+		if (typeof options === 'number') return options;
+		const {memory, memoryManager, moduleManager} = this.context;
+		const module = moduleManager.getGuestModule(id);
+		if (!module) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
+		if (starting) {
+			if (module.state !== PspModuleState.Loaded) return SceKernelErrors.ERROR_ERROR;
+		} else if (module.state !== PspModuleState.Started) {
+			switch (module.state) {
+				case PspModuleState.Loaded: return SceKernelErrors.ERROR_KERNEL_MODULE_NOT_STARTED;
+				case PspModuleState.Stopped: return SceKernelErrors.ERROR_KERNEL_MODULE_ALREADY_STOPPED;
+				case PspModuleState.Stopping: return SceKernelErrors.ERROR_KERNEL_MODULE_ALREADY_STOPPING;
+				default: return SceKernelErrors.ERROR_ERROR;
+			}
+		}
+		if (status && !this.validUserRange(status, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const entry = module.getLifecycleEntry(starting);
+		if (!entry || entry === 0xffffffff) {
+			module.state = starting ? PspModuleState.Started : PspModuleState.Stopped;
+			if (starting && status) memory.writeInt32(status, 0);
+			return starting ? id : 0;
+		}
+		if ((entry & 3) !== 0 || !memory.isValidAddress(entry)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (caller.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!caller.manager.dispatchEnabled || !caller.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		if (size < 0 || (args && !this.validUserRange(args, size))) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+
+		const kernel = (module.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
+		const partition = options?.partition || 0;
+		let stackPartition = kernel ? memoryManager.kernelPartition : memoryManager.stackPartition;
+		if (partition) {
+			if (kernel ? ![1, 3, 4].includes(partition) : ![2, 5, 6].includes(partition)) {
+				return SceKernelErrors.ERROR_KERNEL_PARTITION_MISMATCH;
+			}
+			if (!kernel) stackPartition = memoryManager.memoryPartitionsUid[partition];
+		}
+		const defaults = module.getLifecycleThreadParameters(starting);
+		const priority = options?.priority || defaults?.priority || 0x20;
+		if (priority < 8 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+		const stackSize = options?.stackSize || defaults?.stackSize || (kernel ? 0x1000 : 0x40000);
+		if (stackSize < 0x200) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_STACK_SIZE;
+		const attributes = (((defaults?.attributes ?? 0) | (options?.attributes ?? 0)) & 0x0fffffff) |
+			PspThreadAttributes.LowFF | (kernel ? 0 : PspThreadAttributes.User);
+		const manager = caller.manager;
+		let worker: Thread;
+		try {
+			worker = manager.create(module.moduleInfo.name, entry, priority, MathUtils.nextAligned(stackSize, 0x100), attributes, stackPartition);
+		} catch (error) {
+			if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+			throw error;
+		}
+		worker.id = manager.threadUids.allocate(worker);
+		const prepared = worker.prepareStart(size, args);
+		if (prepared !== 0) {
+			worker.delete();
+			manager.threadUids.remove(worker.id);
+			return prepared;
+		}
+		worker.state.GP = module.moduleInfo.gp;
+		module.state = starting ? PspModuleState.Starting : PspModuleState.Stopping;
+		const promise = new PromiseFast<number>(resolve => {
+			worker.onExit = exitStatus => {
+				const result = this.finishModuleEntry(starting, id, module, exitStatus, caller);
+				if (status && caller.isWaitingOn(worker)) memory.writeInt32(status, exitStatus);
+				worker.delete();
+				manager.threadUids.remove(worker.id);
+				resolve(result);
+			};
+		});
+		worker.start();
+		return new WaitingThreadInfo(starting ? 'sceKernelStartModule' : 'sceKernelStopModule', worker, promise, AcceptCallbacks.NO, Compensate.NO);
+	}
+
+	private finishModuleEntry(starting: boolean, id: number, module: PspElfLoader, status: number, caller: Thread) {
+		if (starting) {
+			if (status === 0) {
+				module.state = PspModuleState.Started;
+				return id;
+			}
+			this.removeModule(id, module, caller);
+			return status === 1 ? 0 : status;
+		}
+		module.state = status === 0 ? PspModuleState.Stopped : PspModuleState.Started;
+		return status === 1 ? SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_STOP : status;
 	}
 
 	@nativeFunction(0xD8B73127, 150)

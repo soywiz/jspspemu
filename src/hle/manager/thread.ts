@@ -7,6 +7,7 @@ import {
     Microtask, ProgramExitException,
     PromiseFast,
     sprintf,
+    UidCollection,
     WaitingThreadInfo
 } from "../../global/utils";
 import {waitAsync} from "../../global/async";
@@ -90,6 +91,7 @@ export class Thread {
     readyOrder = 0;
 	//exitStatus: number = 0x800201a2;
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
+    onExit?: (status: number) => void;
     running: boolean = false;
     suspended = false;
 	stackPartition: MemoryPartition;
@@ -112,9 +114,8 @@ export class Thread {
         return this.manager.current === this ? ThreadStatus.RUNNING : ThreadStatus.READY;
     }
 
-	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number, public attributes: PspThreadAttributes) {
+	constructor(public name: string, public manager: ThreadManager, partition: MemoryPartition, public state: CpuState, stackSize: number, public attributes: PspThreadAttributes) {
         this.state.thread = this;
-		const partition = memoryManager.stackPartition;
 		this.stackPartition = (attributes & PspThreadAttributes.LowStack)
 			? partition.allocateLow(stackSize, name + '-stack', 0x100)
 			: partition.allocateHigh(stackSize, name + '-stack', 0x100);
@@ -360,6 +361,37 @@ export class Thread {
         return returnValue;
     }
 
+    prepareStart(size: number, source: number) {
+        const memory = this.state.memory;
+        const stack = this.stackPartition;
+        const length = source ? size : 0;
+        const kernelFrame = stack.high - 0x100;
+        const argument = kernelFrame - Math.ceil(length / 16) * 16;
+        const stackPointer = argument - 0x40;
+        if (size < 0 || source < 0 || stackPointer < stack.low + 0x10 || (length &&
+            (!memory.isValidAddress(source) || memory.availableAfterAddress(source) < length))) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+
+        this.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
+        this.state.resetThreadRegisters();
+        this.state.setPC(this.entryPoint);
+        this.state.setRA(CpuSpecialAddresses.EXIT_THREAD);
+        if (!(this.attributes & PspThreadAttributes.NoFillStack)) memory.memset(stack.low, 0xff, stack.size);
+        if (length) memory.copy(source, argument, length);
+        this.state.setGPR(4, length);
+        this.state.setGPR(5, length ? argument : 0);
+        this.state.SP = this.state.FP = stackPointer;
+        this.state.K0 = kernelFrame;
+        memory.memset(kernelFrame, 0, 0x100);
+        memory.sw(kernelFrame + 0xc0, this.id);
+        memory.sw(kernelFrame + 0xc8, stack.low);
+        memory.sw(kernelFrame + 0xf8, 0xffffffff);
+        memory.sw(kernelFrame + 0xfc, 0xffffffff);
+        memory.sw(stack.low, this.id);
+        return 0;
+    }
+
     start() {
 		this.readyOrder = this.manager.nextReadyOrder();
 		this.running = true;
@@ -396,6 +428,9 @@ export class Thread {
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
 		this.manager.threads.delete(this);
+		const onExit = this.onExit;
+		this.onExit = undefined;
+		onExit?.(this.exitStatus);
 		this.manager.eventOcurred();
     }
 
@@ -408,6 +443,7 @@ export class Thread {
 }
 
 export class ThreadManager implements Component {
+    readonly threadUids = new UidCollection<Thread>(1, false);
     readonly clock = new KernelClock(() => this.eventOcurred());
     readonly lwMutexes: LwMutexManager;
     readonly mutexes = new MutexManager();
@@ -473,8 +509,9 @@ export class ThreadManager implements Component {
 		};
     }
 
-	create(name: string, entryPoint: number, initialPriority: number, stackSize: number = 0x1000, attributes: PspThreadAttributes = 0) {
-        const thread = new Thread(name, this, this.memoryManager, this.rootCpuState.clone(), stackSize, attributes);
+	create(name: string, entryPoint: number, initialPriority: number, stackSize: number = 0x1000, attributes: PspThreadAttributes = 0,
+           stackPartition = this.memoryManager.stackPartition) {
+        const thread = new Thread(name, this, stackPartition, this.rootCpuState.clone(), stackSize, attributes);
         thread.entryPoint = entryPoint;
         thread.state.setPC(entryPoint);
         thread.state.setRA(CpuSpecialAddresses.EXIT_THREAD);

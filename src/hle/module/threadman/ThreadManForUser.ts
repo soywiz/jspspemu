@@ -1,8 +1,7 @@
 ﻿import {
 	AcceptCallbacks,
 	logger,
-	sprintf,
-	UidCollection
+	sprintf
 } from "../../../global/utils";
 import {Stream} from "../../../global/stream";
 import {
@@ -18,14 +17,14 @@ import {EmulatorContext} from "../../../emu/context";
 import {PspThreadAttributes, Thread, ThreadStatus} from "../../manager/thread";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {OutOfMemoryError} from "../../manager/memory";
-import {CpuSpecialAddresses, CpuState} from "../../../core/cpu/cpu_core";
+import {CpuState} from "../../../core/cpu/cpu_core";
 
 const console = logger.named('module.ThreadManForUser');
 
 export class ThreadManForUser {
 	constructor(private context: EmulatorContext) { }
 
-	private threadUids = new UidCollection<Thread>(1, false);
+	private get threadUids() { return this.context.threadManager.threadUids; }
 
 	@nativeFunction(0x6652B8CA, 150)
 	@I32 sceKernelSetAlarm(@U32 delay: number, @U32 handler: number, @U32 common: number, @CPUSTATE state: CpuState) {
@@ -211,45 +210,9 @@ export class ThreadManForUser {
         const newThread = this.getThreadById(threadId);
         if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
-        const newState = newThread.state;
-        const memory = newState.memory;
-        const currentStack = newThread.stackPartition;
-        const argumentLength = userDataPointer ? userDataLength : 0;
-        const kernelFrame = currentStack.high - 0x100;
-        const copiedDataAddress = kernelFrame - Math.ceil(argumentLength / 16) * 16;
-        const stackPointer = copiedDataAddress - 0x40;
-        if (stackPointer < currentStack.low + 0x10) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-        if (argumentLength && (!memory.isValidAddress(userDataPointer) ||
-            !memory.isValidAddress(userDataPointer + argumentLength - 1))) {
-            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-        }
-
+        const result = newThread.prepareStart(userDataLength, userDataPointer);
+        if (result !== 0) return result;
         if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
-        newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
-
-        newState.resetThreadRegisters();
-        newState.setPC(newThread.entryPoint);
-        newState.setRA(CpuSpecialAddresses.EXIT_THREAD);
-
-		if (!(newThread.attributes & PspThreadAttributes.NoFillStack)) {
-			memory.memset(currentStack.low, 0xFF, currentStack.size);
-		}
-
-        if (argumentLength) memory.copy(userDataPointer, copiedDataAddress, argumentLength);
-		newState.setGPR(4, argumentLength);
-		newState.setGPR(5, argumentLength ? copiedDataAddress : 0);
-		newState.SP = stackPointer;
-		newState.FP = stackPointer;
-		newState.K0 = kernelFrame;
-		memory.memset(kernelFrame, 0, 0x100);
-		memory.sw(kernelFrame + 0xc0, newThread.id);
-		memory.sw(kernelFrame + 0xc8, currentStack.low);
-		memory.sw(kernelFrame + 0xf8, 0xFFFFFFFF);
-		memory.sw(kernelFrame + 0xfc, 0xFFFFFFFF);
-		memory.sw(currentStack.low, newThread.id);
-
-		console.info(sprintf('sceKernelStartThread: %d:"%s":priority=%d, currentPriority=%d, SP=%08X, GP=%08X, FP=%08X', threadId, newThread.name, newThread.priority, currentThread.priority, newState.SP, newState.GP, newState.FP));
-
 		newThread.start();
 		if (newThread.priority < currentThread.priority && currentThread.manager.dispatchEnabled &&
             this.context.interruptManager.enabled && !currentThread.state.insideInterrupt) {
