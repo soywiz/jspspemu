@@ -98,7 +98,7 @@ class VfpuPrefixBase {
 }
 
 export interface IEmulatorContext {
-    interruptManager?: {enabled: boolean};
+    interruptManager?: {enabled: boolean; interruptSequence?: number};
 }
 
 export class NativeFunction {
@@ -592,6 +592,23 @@ export class CpuState extends Instruction {
     }
 	LO: number = 0;
 	HI: number = 0;
+    private loadLinkSequence = -1;
+
+    private get interruptSequence() { return this.syscallManager?.context.interruptManager?.interruptSequence ?? 0; }
+
+    clearLoadLink() { this.loadLinkSequence = -1; }
+
+    loadLinked(address: number, register: number) {
+        if (register !== 0) this.setGPR(register, this.memory.lw(address));
+        this.loadLinkSequence = this.interruptSequence;
+    }
+
+    storeConditional(address: number, register: number) {
+        // Allegrex checks the LL bit without comparing addresses or clearing it on a store.
+        const linked = this.loadLinkSequence === this.interruptSequence;
+        if (linked) this.memory.sw(address, this.getGPR(register));
+        this.setGPR(register, Number(linked));
+    }
 
 	thread: Thread | null = null;
 	get kernelClock() { return this.thread?.manager.clock; }
@@ -1030,6 +1047,7 @@ export class CpuState extends Instruction {
 		//if (DebugOnce('state.cache', 100)) console.warn(sprintf('cache opcode! %08X+%d, type: %d', rs, offset, type));
 	}
 	syscall(id: number) {
+        this.clearLoadLink();
 		this.kernelClock?.advance(1);
 		this.syscallManager.call(this, id);
 		this.checkCyclesSyscall(id);
@@ -1122,6 +1140,7 @@ export class CpuState extends Instruction {
 	//}
 
 	break() {
+        this.clearLoadLink();
 	    this.throwEndCycles()
 	}
 	
@@ -1242,6 +1261,7 @@ export class CpuState extends Instruction {
     int_sh  () { this.memory.sh(this.RS_IMM16, this.RT); this.advance_pc() }
     int_sw  () { this.memory.sw(this.RS_IMM16, this.RT); this.advance_pc() }
     int_swc1() { this.memory.sw(this.RS_IMM16, this.FT_I); this.advance_pc() }
+    int_sc  () { this.storeConditional(this.RS_IMM16, this.rt); this.advance_pc() }
     int_swl () { this.memory.swl(this.RS_IMM16, this.RT); this.advance_pc() }
     int_swr () { this.memory.swr(this.RS_IMM16, this.RT); this.advance_pc() }
     int_lb  () { this.RT = this.memory.lb(this.RS_IMM16); this.advance_pc() }
@@ -1249,6 +1269,7 @@ export class CpuState extends Instruction {
     int_lh  () { this.RT = this.memory.lh(this.RS_IMM16); this.advance_pc() }
     int_lhu () { this.RT = this.memory.lhu(this.RS_IMM16); this.advance_pc() }
     int_lw  () { this.RT = this.memory.lw(this.RS_IMM16); this.advance_pc() }
+    int_ll  () { this.loadLinked(this.RS_IMM16, this.rt); this.advance_pc() }
     int_lwc1() { this.FT_I = this.memory.lw(this.RS_IMM16); this.advance_pc() }
     int_lwl () { this.RT = this.memory.lwl(this.RS_IMM16, this.RT); this.advance_pc() }
     int_lwr () { this.RT = this.memory.lwr(this.RS_IMM16, this.RT); this.advance_pc() }

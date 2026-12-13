@@ -390,6 +390,7 @@ export class Thread {
     }
 
 	runStep() {
+        if (this.manager.current !== this) this.state.clearLoadLink();
 		this.manager.current = this;
 		this.preemptionCount++;
         CpuExecutor.executeAtPC(this.state, performance.now() + 4)

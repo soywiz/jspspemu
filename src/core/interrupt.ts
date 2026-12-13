@@ -42,6 +42,8 @@ export class InterruptManager {
 	event = new Signal0();
 	queue = <InterruptHandler[]>[];
     private activeHandler?: InterruptHandler;
+    private interruptPending = false;
+    interruptSequence = 0;
     stateForInterrupt?: () => CpuState;
 
 	suspend() {
@@ -76,6 +78,7 @@ export class InterruptManager {
     }
 
 	interrupt(pspInterrupt: PspInterrupts) {
+        this.interruptPending = true;
         const interrupt = this.get(pspInterrupt);
         const handlers = interrupt.handlers;
         for (let n in handlers) {
@@ -86,7 +89,12 @@ export class InterruptManager {
 	}
 
 	execute(_state: CpuState | null) {
-		if (this.activeHandler) return;
+		if (!this.enabled || this.activeHandler) return;
+        if (this.interruptPending) {
+            // The kernel takes the exception even when no guest subinterrupt handler is registered.
+            this.interruptPending = false;
+            this.interruptSequence++;
+        }
 		while (this.enabled && this.queue.length > 0) {
 			const item = this.queue.shift()!
             if (!item.enabled) continue;
@@ -104,6 +112,7 @@ export class InterruptManager {
 					CpuExecutor.executeAtPC(state);
 				});
 			} finally {
+                state.clearLoadLink();
 				this.activeHandler = undefined;
 			}
 		}

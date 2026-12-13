@@ -932,6 +932,7 @@ export class InstructionAst {
 	sb  (i: Instruction) { return stm(call(`memory.${MemoryFields.sb}`  , [rs_imm16(i), gpr(i.rt)])); }
 	sh  (i: Instruction) { return stm(call(`memory.${MemoryFields.sh}`  , [rs_imm16(i), gpr(i.rt)])); }
 	sw  (i: Instruction) { return stm(call(`memory.${MemoryFields.sw}`  , [rs_imm16(i), gpr(i.rt)])); }
+    sc  (i: Instruction) { return stm(call(`state.${CpuStateFields.storeConditional}`, [rs_imm16(i), imm32(i.rt)])); }
 	swc1(i: Instruction) { return stm(call(`memory.${MemoryFields.sw}`  , [rs_imm16(i), fpr_i(i.ft)])); }
 	swl (i: Instruction) { return stm(call(`memory.${MemoryFields.swl}` , [rs_imm16(i), gpr(i.rt)])); }
 	swr (i: Instruction) { return stm(call(`memory.${MemoryFields.swr}` , [rs_imm16(i), gpr(i.rt)])); }
@@ -941,6 +942,7 @@ export class InstructionAst {
 	lh  (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lh}`,   [rs_imm16(i)])); }
 	lhu (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lhu}`,  [rs_imm16(i)])); }
 	lw  (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lw}`,   [rs_imm16(i)])); }
+    ll  (i: Instruction) { return stm(call(`state.${CpuStateFields.loadLinked}`, [rs_imm16(i), imm32(i.rt)])); }
 	lwc1(i: Instruction) { return assignFpr_I(i.ft, call(`memory.${MemoryFields.lw}`,   [rs_imm16(i)])); }
 	lwl (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lwl}`,  [rs_imm16(i), gpr(i.rt)])); }
 	lwr (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lwr}`,  [rs_imm16(i), gpr(i.rt)])); }
