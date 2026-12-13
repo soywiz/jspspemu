@@ -11,6 +11,12 @@ export function vfpuHalfToFloatBits(half: number) {
     return sign | ((exponent + 112) << 23) | (mantissa << 13);
 }
 
+export function vfpuMinMaxKey(bits: number) {
+    const magnitude = bits & 0x7fffffff;
+    if (magnitude < 0x00800000) return 0;
+    return bits < 0 ? -magnitude : magnitude;
+}
+
 export const VfpuConstants = [
 	{ name: "VFPU_ZERO", value: 0.0 },
 	{ name: "VFPU_HUGE", value: 340282346638528859811704183484516925440 },

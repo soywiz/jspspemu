@@ -16,7 +16,7 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuHalfToFloatBits} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuHalfToFloatBits, vfpuMinMaxKey} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -154,7 +154,12 @@ class VfpuPrefixRead extends VfpuPrefixBase {
 	//private getSourceConstant(i: number) { return BitUtils.extractBool(this._info, 12 + i * 1); }
 	//private getSourceNegate(i: number) { return BitUtils.extractBool(this._info, 16 + i * 1); }
 
-	transformValues(input: Int32Array | number[], output: any) {
+    hasInvalidSwizzle(lane: number, size: number) {
+        const info = this.getInfo();
+        return this.enabled && ((info >>> (lane * 2)) & 3) >= size && !(info & (1 << (12 + lane)));
+    }
+
+	transformValues(input: Int32Array | number[], output: Int32Array | number[], floatBits = false) {
 		this._readInfo();
 		const info = this._info;
 
@@ -181,13 +186,14 @@ class VfpuPrefixRead extends VfpuPrefixBase {
 						case 3: value = sourceAbsolute ? (1 / 6) : (1 / 2); break;
 						default: throw new Error("Invalid operation");
 					}
+                    if (floatBits) value = MathFloat.reinterpretFloatAsInt(value);
 				} else {
 					//debugger;
 					value = input[sourceIndex];
-					if (sourceAbsolute) value = Math.abs(value);
+					if (sourceAbsolute) value = floatBits ? value & 0x7fffffff : Math.abs(value);
 				}
 
-				if (sourceNegate) value = MathFloat.neg(value);
+				if (sourceNegate) value = floatBits ? value ^ 0x80000000 : MathFloat.neg(value);
 				output[n] = value;
 			}
 		}
@@ -1401,9 +1407,26 @@ export class CpuState extends Instruction {
     int_vsub() { this.binaryVfpu((left, right) => left - right) }
     int_vmul() { this.binaryVfpu((left, right) => left * right) }
     int_vdiv() { this.binaryVfpu((left, right) => left / right) }
-    int_vmin() { this.binaryVfpu(MathFloat.min) }
-    int_vmax() { this.binaryVfpu(MathFloat.max) }
+    int_vmin() { this.vfpuMinMax(this.VD, this.VS, this.VT, this.ONE_TWO, false); this.advance_pc(); }
+    int_vmax() { this.vfpuMinMax(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
     int_vscl() { this.binaryVfpu((left, right) => left * right, true) }
+
+    vfpuMinMax(destination: number, source: number, target: number, size: VectorSize, maximum: boolean) {
+        const left = new Int32Array(size), right = new Int32Array(size);
+        this.vpfxs.transformValues(getVectorRegs(source, size).map(register => this.vfpr_i[register]), left, true);
+        this.vpfxt.transformValues(getVectorRegs(target, size).map(register => this.vfpr_i[register]), right, true);
+        const result = new Array<number>(size);
+        for (let lane = 0; lane < size; lane++) {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) {
+                result[lane] = 0;
+                continue;
+            }
+            const order = vfpuMinMaxKey(left[lane]) - vfpuMinMaxKey(right[lane]);
+            result[lane] = (maximum ? order > 0 : order < 0) ? left[lane] : right[lane];
+        }
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), result, true);
+        this.eatPrefixes();
+    }
 
     int_vcst() {
         const size = this.ONE_TWO;

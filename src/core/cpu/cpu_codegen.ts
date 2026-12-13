@@ -378,8 +378,8 @@ export class InstructionAst {
 
 	// Memory read/write
 
-	"lv.s"(i: Instruction) { return assign_stm(vfpr(i.VT5_2), call(`memory.${MemoryFields.lwc1}`, [address_RS_IMM14(i, 0)])); }
-	"sv.s"(i: Instruction) { return call_stm(`memory.${MemoryFields.swc1}`, [address_RS_IMM14(i, 0), vfpr(i.VT5_2)]); }
+	"lv.s"(i: Instruction) { return assign_stm(vfpr_i(i.VT5_2), call(`memory.${MemoryFields.lw}`, [address_RS_IMM14(i, 0)])); }
+	"sv.s"(i: Instruction) { return call_stm(`memory.${MemoryFields.sw}`, [address_RS_IMM14(i, 0), vfpr_i(i.VT5_2)]); }
 
 	"lv.q"(i: Instruction) { return setItems(readVector_i(i.VT5_1, VectorSize.Quad), getMemoryVector(address_RS_IMM14(i), 4)); }
 	"lvl.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.lvl_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
@@ -763,8 +763,13 @@ export class InstructionAst {
 	vnsin(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.nsinv1', [src[i]])); }
 	vnrcp(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.nrcp', [src[i]])); }
 
-	vmin(i: Instruction) { return this._vset3(i, (i, src, target) => call('MathFloat.min', [src[i], target[i]])); }
-	vmax(i: Instruction) { return this._vset3(i, (i, src, target) => call('MathFloat.max', [src[i], target[i]])); }
+	private vfpuMinMax(i: Instruction, maximum: boolean) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuMinMax}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(maximum)]);
+	}
+
+	vmin(i: Instruction) { return this.vfpuMinMax(i, false); }
+	vmax(i: Instruction) { return this.vfpuMinMax(i, true); }
 	vdiv(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '/', target[i])); }
 	vadd(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '+', target[i])); }
 	vsub(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '-', target[i])); }
