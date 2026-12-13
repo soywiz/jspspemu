@@ -608,37 +608,35 @@ export class CpuState extends Instruction {
         const vectorSize = vsValues.length;
         this.loadVs_prefixed(vsValues);
         this.loadVt_prefixed(vtValues);
-        const s = this.vector_vs;
-        const t = this.vector_vt;
-
         let cc = 0;
         let or_val = 0;
         let and_val = 1;
         let affected_bits = (1 << 4) | (1 << 5);  // 4 and 5
 
         for (let i = 0; i < vectorSize; i++) {
+            const s = Math.abs(this.vector_vs[i]) < 2 ** -126 ? 0 : this.vector_vs[i];
+            const t = Math.abs(this.vector_vt[i]) < 2 ** -126 ? 0 : this.vector_vt[i];
             let c = false;
             switch (cond) {
                 case VCondition.FL: c = false; break;
-                case VCondition.EQ: c = s[i] == t[i]; break;
-                case VCondition.LT: c = s[i] < t[i]; break;
-                case VCondition.LE: c = s[i] <= t[i]; break;
+                case VCondition.EQ: c = s === t; break;
+                case VCondition.LT: c = s < t; break;
+                case VCondition.LE: c = s <= t; break;
 
                 case VCondition.TR: c = true; break;
-                case VCondition.NE: c = s[i] != t[i]; break;
-                case VCondition.GE: c = s[i] >= t[i]; break;
-                case VCondition.GT: c = s[i] > t[i]; break;
+                case VCondition.NE: c = s !== t; break;
+                case VCondition.GE: c = s >= t; break;
+                case VCondition.GT: c = s > t; break;
 
-                //case VCondition.EZ: c = s[i] === 0.0 || s[i] === -0.0; break;
-                case VCondition.EZ: c = s[i] === 0.0; break;
-                case VCondition.EN: c = MathFloat.isnan(s[i]); break;
-                case VCondition.EI: c = MathFloat.isinf(s[i]); break;
-                case VCondition.ES: c = MathFloat.isnanorinf(s[i]); break;   // Tekken Dark Resurrection
+                case VCondition.EZ: c = s === 0; break;
+                case VCondition.EN: c = MathFloat.isnan(s); break;
+                case VCondition.EI: c = MathFloat.isinf(s); break;
+                case VCondition.ES: c = MathFloat.isnanorinf(s); break;
                      
-                case VCondition.NZ: c = s[i] != 0; break;
-                case VCondition.NN: c = !MathFloat.isnan(s[i]); break;
-                case VCondition.NI: c = !MathFloat.isinf(s[i]); break;
-                case VCondition.NS: c = !(MathFloat.isnanorinf(s[i])); break;   // How about t[i] ?    
+                case VCondition.NZ: c = s !== 0; break;
+                case VCondition.NN: c = !MathFloat.isnan(s); break;
+                case VCondition.NI: c = !MathFloat.isinf(s); break;
+                case VCondition.NS: c = !MathFloat.isnanorinf(s); break;
             }
             const c_i = (c ? 1 : 0);
             cc |= (c_i << i);
@@ -1641,18 +1639,6 @@ export class CpuState extends Instruction {
         this.advance_pc();
     }
 
-    private readVfpuSource(size: VectorSize) {
-        const registers = getVectorRegs(this.VS, size);
-        this.loadVs_prefixed(registers.map(register => this.vfpr[register]));
-        return registers;
-    }
-
-    private unaryVfpu(operation: (value: number) => number) {
-        const size = this.ONE_TWO;
-        const registers = this.readVfpuSource(size);
-        this.finishVfpuVector(registers.map((_, lane) => operation(this.vector_vs[lane])), size);
-    }
-
     vfpuSum(destination: number, source: number, size: VectorSize, average: boolean) {
         const values = this.readVfpuBits(source, size, VectorSize.Quad);
         const weights = [0, 0xf000, 0xf0ff, 0xff55, 0xffaa];
@@ -1695,8 +1681,8 @@ export class CpuState extends Instruction {
         const right = this.readVfpuBits(source, size, size, this.vpfxt, 0xff, 0xf055);
         const values = left.map((bits, lane) => {
             if (this.vpfxs.hasInvalidSwizzle(lane, size)) return 0;
-            const value = MathFloat.reinterpretIntAsFloat(bits);
-            return Number.isNaN(value) ? bits & 0x7fffffff : vfpuArithmeticBits(value + MathFloat.reinterpretIntAsFloat(right[lane]));
+            const value = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits));
+            return vfpuArithmeticBits(value + MathFloat.reinterpretIntAsFloat(right[lane]));
         });
         this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
         this.eatPrefixes();
@@ -1705,7 +1691,22 @@ export class CpuState extends Instruction {
     int_vocp() { this.vfpuComplement(this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
     int_vsat0() { this.vfpuSaturate(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
     int_vsat1() { this.vfpuSaturate(this.VD, this.VS, this.ONE_TWO, true); this.advance_pc(); }
-    int_vsgn() { this.unaryVfpu(value => value === 0 ? 0 : Math.sign(value)) }
+    vfpuSignum(destination: number, source: number, size: VectorSize) {
+        const left = this.readVfpuBits(source, size);
+        const right = this.readVfpuBits(source, size, size, this.vpfxt, 0xff, 0xf000);
+        const values = left.map((bits, lane) => {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size)) return 0;
+            const s = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits));
+            const t = MathFloat.reinterpretIntAsFloat(right[lane]);
+            const difference = Number.isNaN(s) ? bits : vfpuArithmeticBits(s - t);
+            if ((difference & 0x7f800000) === 0) return 0;
+            return (difference & 0x80000000) ? 0xbf800000 : 0x3f800000;
+        });
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
+        this.eatPrefixes();
+    }
+
+    int_vsgn() { this.vfpuSignum(this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
     private writeVfpuLastLanePrefix(registers: number[], values: number[]) {
         const last = registers.length - 1;
         for (let lane = 0; lane < last; lane++) this.vfpr_i[registers[lane]] = values[lane];
@@ -1963,8 +1964,9 @@ export class CpuState extends Instruction {
         // The narrow form swaps adjacent lanes. The wide form swaps the two halves.
         const left = this.readVfpuBits(source, size, size, this.vpfxs, 0, wide ? 0xc0000 : 0xa0000);
         const right = this.readVfpuBits(source, size, size, this.vpfxt, 0xff, wide ? 0x4e : 0xb1);
-        const result = left.map((bits, lane) => MathFloat.reinterpretIntAsFloat(bits) + MathFloat.reinterpretIntAsFloat(right[lane]));
-        this.storeVd_prefixed(getVectorRegs(destination, size), result);
+        const result = left.map((bits, lane) => vfpuArithmeticBits(
+            MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits)) + MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(right[lane]))));
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), result, true);
         this.eatPrefixes();
     }
 
@@ -1976,8 +1978,9 @@ export class CpuState extends Instruction {
         // S expands to [-x, x, -y, y]. T supplies [1, 0, 1, 0].
         const left = this.readVfpuBits(source, size, outputSize, this.vpfxs, 0xf00ff, 0x50050);
         const right = this.readVfpuBits(source, size, outputSize, this.vpfxt, 0xff, 0xf011);
-        const result = left.map((bits, lane) => MathFloat.sat0(MathFloat.reinterpretIntAsFloat(bits) + MathFloat.reinterpretIntAsFloat(right[lane])));
-        this.vpfxd.storeTransformedValues(this.vfpr, getVectorRegs(destination, outputSize), result, false, false);
+        const result = left.map((bits, lane) => vfpuArithmeticBits(MathFloat.sat0(
+            MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits)) + MathFloat.reinterpretIntAsFloat(right[lane]))));
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, outputSize), result, true, false);
         this.eatPrefixes();
     }
 

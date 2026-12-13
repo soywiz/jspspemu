@@ -79,11 +79,20 @@ export function vfpuTrigBits(bits: number, operation: VfpuTrigOperation) {
     const sign = 0x80000000;
     let outputSign = cosine ? 0 : bits & sign;
     if (operation === VfpuTrigOperation.NegativeSine) outputSign ^= sign;
-    const magnitude = MathFloat.reinterpretIntAsFloat(bits & ~sign);
-    if (!Number.isFinite(magnitude)) return outputSign | 0x7f800001;
+    const exponent = (bits >>> 23) & 255;
+    if (exponent === 255) return outputSign | VFPU_NAN;
 
-    // The VFPU reduces its angle in quarter turns, with 23 fractional bits.
-    const phase = Math.floor((magnitude % 4) * 0x800000) / 0x800000;
+    // The angle reducer shifts the significand into quarter turns with 23 fractional bits.
+    // Large exponents wrap the shift count, except when the reducer clears the significand.
+    const shift = exponent - 127;
+    const significand = (bits & 0x7fffff) | 0x800000;
+    let fixed = 0;
+    if (shift < 0) {
+        if (shift >= -23) fixed = significand >>> -shift;
+    } else if (!(shift >= 25 && shift < 32) && (exponent & 0x9f) !== 0x9f) {
+        fixed = significand << shift;
+    }
+    const phase = (fixed & 0x1ffffff) / 0x800000;
     const halfTurn = phase % 2;
     if (phase >= 2) outputSign ^= sign;
     if (cosine && halfTurn >= 1) outputSign ^= sign;
@@ -92,7 +101,9 @@ export function vfpuTrigBits(bits: number, operation: VfpuTrigOperation) {
     if (sineAngle === 0) return outputSign;
     if (sineAngle === 1) return outputSign | 0x3f800000;
     const sine = Math.sin(sineAngle * (Math.PI / 2));
-    return outputSign | (MathFloat.reinterpretFloatAsInt(sine) & ~3);
+    const rounded = MathFloat.reinterpretFloatAsInt(sine);
+    const truncated = rounded - Number(Math.fround(sine) > sine);
+    return outputSign | (truncated & ~3);
 }
 
 export const enum VfpuPackOperation {

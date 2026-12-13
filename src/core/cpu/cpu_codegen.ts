@@ -615,7 +615,10 @@ export class InstructionAst {
 		return call_stm(`state.${CpuStateFields.vfpuComplement}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
 	}
 	vneg(i: Instruction) { return this.vfpuSign(i, true); }
-	vsgn(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sign', [src[i]])); }
+	vsgn(i: Instruction) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuSignum}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
+	}
 	vsat0(i: Instruction) { return this.vfpuSaturate(i, false); }
 	vsat1(i: Instruction) { return this.vfpuSaturate(i, true); }
 	vrsq(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.ReciprocalSqrt); }
