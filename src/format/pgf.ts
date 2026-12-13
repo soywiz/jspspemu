@@ -31,6 +31,7 @@ export class PgfFont {
     readonly verticalDpi: number;
     private readonly characterMap: PackedTable;
     private readonly characterPointers: PackedTable;
+    private readonly shadowMap: PackedTable;
     private readonly ranges: Array<{first: number, count: number}> = [];
     private readonly metricTables: MetricPair[][] = [];
     private readonly glyphOffset: number;
@@ -66,7 +67,7 @@ export class PgfFont {
             if (offset > data.length) throw new Error('Incomplete PGF table');
             return table;
         };
-        readTable(view.getInt32(364, true), view.getInt32(368, true));
+        this.shadowMap = readTable(view.getInt32(364, true), view.getInt32(368, true));
 
         if (revision === 3) {
             const count = view.getUint16(pgfHeaderSize + 4, true);
@@ -110,11 +111,17 @@ export class PgfFont {
         return -1;
     }
 
-    readGlyph(character: number): PgfGlyph | null {
+    private glyphPosition(character: number) {
         const index = this.glyphIndex(character);
-        if (index < 0 || index >= this.characterPointers.count) return null;
+        if (index < 0 || index >= this.characterPointers.count) return -1;
         const pointer = this.readBits(this.characterPointers.offset * 8 + index * this.characterPointers.width, this.characterPointers.width);
-        let position = this.glyphOffset + pointer * 32 + 14;
+        return this.glyphOffset + pointer * 32;
+    }
+
+    readGlyph(character: number): PgfGlyph | null {
+        const start = this.glyphPosition(character);
+        if (start < 0) return null;
+        let position = start + 14;
         const read = (count: number) => {
             const result = this.readBits(position, count);
             position += count;
@@ -129,6 +136,26 @@ export class PgfFont {
             const metrics = this.metricTables.map((table, tableIndex): MetricPair =>
                 (flags & (4 << tableIndex)) ? table[read(8)] ?? [0, 0] : [read(32) | 0, read(32) | 0]);
             return {width, height, left, top, shadowFlags, shadowId, metrics, flags, bitmapPosition: position};
+        } catch {
+            return null;
+        }
+    }
+
+    readShadow(character: number): PgfGlyph | null {
+        const glyph = this.readGlyph(character);
+        const table = this.shadowMap;
+        if (!glyph || glyph.shadowId >= table.count) return null;
+        const shadowCharacter = this.readBits(table.offset * 8 + glyph.shadowId * table.width, table.width);
+        const start = this.glyphPosition(shadowCharacter);
+        if (start < 0) return null;
+        try {
+            const position = start + this.readBits(start, 14) * 8 + 14;
+            const width = this.readBits(position, 7);
+            const height = this.readBits(position + 7, 7);
+            const left = this.readBits(position + 14, 7) << 25 >> 25;
+            const top = this.readBits(position + 21, 7) << 25 >> 25;
+            const flags = this.readBits(position + 28, 6);
+            return {...glyph, width, height, left, top, flags, bitmapPosition: position + 34};
         } catch {
             return null;
         }

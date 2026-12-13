@@ -5,7 +5,7 @@ import {F32, I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {FileOpenFlags} from "../vfs/vfs";
-import {PgfFont} from "../../format/pgf";
+import {PgfFont, PgfGlyph} from "../../format/pgf";
 
 const enum FontError {
 	OutOfMemory = 0x80460001,
@@ -455,16 +455,8 @@ export class sceLibFont {
 		const font = this.fonts.get(handle);
 		if (!font || !destination || destination.available < fontCharInfoSize) return FontError.InvalidParameter;
 		const glyph = this.findGlyph(font, character);
-		if (!glyph) {
-			destination.writeBytes(new Uint8Array(fontCharInfoSize));
-			return 0;
-		}
-		const [[width, height], [bearingX, verticalBearingX], [bearingY, verticalBearingY], [advance, verticalAdvance]] = glyph.metrics;
-		destination.writeInt32(glyph.width).writeInt32(glyph.height).writeInt32(glyph.left).writeInt32(glyph.top);
-		destination.writeInt32(width).writeInt32(height).writeInt32(bearingY).writeInt32(bearingY - height);
-		destination.writeInt32(bearingX).writeInt32(bearingY).writeInt32(verticalBearingX).writeInt32(verticalBearingY);
-		destination.writeInt32(advance).writeInt32(verticalAdvance);
-		destination.writeUInt16(glyph.shadowFlags).writeUInt16(glyph.shadowId);
+		this.writeCharInfo(destination, glyph);
+		if (!glyph) return 0;
 		const bitmapSize = glyph.width * glyph.height;
 		const library = font.library;
 		if (!font.references || !bitmapSize || (library.bitmap?.size ?? 0) >= bitmapSize) return 0;
@@ -488,23 +480,55 @@ export class sceLibFont {
 		return caller.throwEndCycles();
 	}
 
-	private findGlyph(font: LoadedFont, character: number) {
+	private writeCharInfo(destination: Stream, glyph: PgfGlyph | null) {
+		if (!glyph) {
+			destination.writeBytes(new Uint8Array(fontCharInfoSize));
+			return;
+		}
+		const [[width, height], [bearingX, verticalBearingX], [bearingY, verticalBearingY], [advance, verticalAdvance]] = glyph.metrics;
+		destination.writeInt32(glyph.width).writeInt32(glyph.height).writeInt32(glyph.left).writeInt32(glyph.top);
+		destination.writeInt32(width).writeInt32(height).writeInt32(bearingY).writeInt32(bearingY - height);
+		destination.writeInt32(bearingX).writeInt32(bearingY).writeInt32(verticalBearingX).writeInt32(verticalBearingY);
+		destination.writeInt32(advance).writeInt32(verticalAdvance);
+		destination.writeUInt16(glyph.shadowFlags).writeUInt16(glyph.shadowId);
+	}
+
+	private findGlyph(font: LoadedFont, character: number, shadow = false) {
 		character &= 0xFFFF;
 		if (character < font.font.firstCharacter) return null;
-		return font.font.readGlyph(character) ?? font.font.readGlyph(this.context.memory.lhu(font.library.handle + 0x48));
+		const alternate = this.context.memory.lhu(font.library.handle + 0x48);
+		return shadow ? font.font.readShadow(character) ?? font.font.readShadow(alternate) :
+			font.font.readGlyph(character) ?? font.font.readGlyph(alternate);
 	}
 
 	@nativeFunction(0x5C3E4A9E, 150)
 	@I32 sceFontGetCharImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
+		return this.getImageRect(handle, character, destination, false);
+	}
+
+	@nativeFunction(0x48B06520, 150)
+	@I32 sceFontGetShadowImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
+		return this.getImageRect(handle, character, destination, true);
+	}
+
+	@nativeFunction(0xAA3DE7B5, 150)
+	@I32 sceFontGetShadowInfo(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
+		const font = this.fonts.get(handle);
+		if (!font || !destination || destination.available < fontCharInfoSize) return FontError.InvalidParameter;
+		this.writeCharInfo(destination, this.findGlyph(font, character, true));
+		return 0;
+	}
+
+	private getImageRect(handle: number, character: number, destination: Stream | null, shadow: boolean) {
 		const font = this.fonts.get(handle);
 		if (!font || !destination || destination.available < 4) return FontError.InvalidParameter;
-		const glyph = this.findGlyph(font, character);
+		const glyph = this.findGlyph(font, character, shadow);
 		destination.writeUInt16(glyph?.width ?? 0).writeUInt16(glyph?.height ?? 0);
 		return 0;
 	}
 
 	private renderGlyph(handle: number, character: number, image: Stream | null,
-		clipX: number, clipY: number, clipWidth: number, clipHeight: number) {
+		clipX: number, clipY: number, clipWidth: number, clipHeight: number, shadow = false) {
 		const font = this.fonts.get(handle);
 		if (!font || !image || image.available < 24) return FontError.InvalidParameter;
 		const format = image.readUInt32();
@@ -517,7 +541,7 @@ export class sceLibFont {
 		const memory = this.context.memory;
 		const buffer = memory.getU8Array(address);
 		if (!buffer) return 0;
-		const glyph = this.findGlyph(font, character);
+		const glyph = this.findGlyph(font, character, shadow);
 		if (!glyph) return 0;
 
 		const isPacked = format === 0;
@@ -571,6 +595,17 @@ export class sceLibFont {
 	@I32 sceFontGetCharGlyphImage_Clip(@U32 handle: number, @U32 character: number, @PTR image: Stream | null,
 		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number) {
 		return this.renderGlyph(handle, character, image, x, y, width, height);
+	}
+
+	@nativeFunction(0x568BE516, 150)
+	@I32 sceFontGetShadowGlyphImage(@U32 handle: number, @U32 character: number, @PTR image: Stream | null) {
+		return this.renderGlyph(handle, character, image, 0, 0, -1, -1, true);
+	}
+
+	@nativeFunction(0x5DCF6858, 150)
+	@I32 sceFontGetShadowGlyphImage_Clip(@U32 handle: number, @U32 character: number, @PTR image: Stream | null,
+		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number) {
+		return this.renderGlyph(handle, character, image, x, y, width, height, true);
 	}
 
 	@nativeFunction(0x48293280, 150)
