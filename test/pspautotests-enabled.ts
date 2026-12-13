@@ -50,6 +50,8 @@ export const enabledPspAutotests: readonly string[] = [
     'display/setmode',
     'display/vblankmulti',
     'dmac/dmactest',
+    'font/fontinfobyindex',
+    'font/fontlist',
     'font/newlib',
     'font/resolution',
     'gpu/ge/break',

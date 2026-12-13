@@ -15,7 +15,24 @@ const paramsSize = 0x2C;
 const librarySize = 0x4C;
 const resolutionOffset = 0x38;
 const libraryFontLimit = 9;
-const internalFontCount = 18;
+const fontStyleSize = 0xA8;
+
+const latinStyles = [1, 2, 5, 6];
+const internalFonts = [
+	{file: 'jpn0.pgf', name: 'FTT-NewRodin Pro DB', size: 10.125, family: 1, style: 103, language: 1},
+	...Array.from({length: 16}, (_, index) => {
+		const serif = (index & 1) !== 0;
+		return {
+			file: `ltn${index}.pgf`,
+			name: serif ? 'FTT-Matisse Pro Latin' : 'FTT-NewRodin Pro Latin',
+			size: index < 8 ? 10.125 : 7,
+			family: serif ? 2 : 1,
+			style: latinStyles[(index >>> 1) & 3],
+			language: 2,
+		};
+	}),
+	{file: 'kr0.pgf', name: 'AsiaNHH(512Johab)', size: 10.125, family: 1, style: 1, language: 3},
+];
 
 export class sceLibFont {
 	constructor(private context: EmulatorContext) { }
@@ -44,7 +61,7 @@ export class sceLibFont {
 		const slotSize = 0x4C;
 		const fontInfoSize = 0x230;
 		const internalInfoOffset = librarySize + fontSlots * (slotSize + fontInfoSize);
-		const allocationSize = internalInfoOffset + internalFontCount * 0xA8;
+		const allocationSize = internalInfoOffset + internalFonts.length * fontStyleSize;
 		const caller = thread.state;
 		thread.beginCallback(alloc, [userData, allocationSize], result => {
 			const handle = result >>> 0;
@@ -62,7 +79,7 @@ export class sceLibFont {
 			header.writeUInt32(handle + librarySize + fontSlots * slotSize);
 			header.writeUInt32(0);
 			header.writeFloat32(128).writeFloat32(128);
-			header.writeUInt32(internalFontCount);
+			header.writeUInt32(internalFonts.length);
 			header.writeUInt32(handle + internalInfoOffset);
 			header.writeUInt16(0x5F).writeUInt16(0);
 			this.libraries.set(handle, {userData, free});
@@ -87,6 +104,49 @@ export class sceLibFont {
 	@nativeFunction(0x099EF33C, 150)
     @U32 sceFontFindOptimumFont(@U32 fontLibId: number, @PTR fontStylePointer: Stream, @PTR errorCodePointer: Stream) {
         return 0;
+	}
+
+	private writeFontStyle(destination: Stream, font: typeof internalFonts[number]) {
+		destination.writeFloat32(font.size).writeFloat32(font.size);
+		destination.writeFloat32(128).writeFloat32(128).writeFloat32(0);
+		destination.writeUInt16(font.family).writeUInt16(font.style).writeUInt16(0);
+		destination.writeUInt16(font.language).writeUInt16(0).writeUInt16(font.language === 3 ? 3 : 1);
+		destination.writeString(font.name.padEnd(64, '\0'));
+		destination.writeString(font.file.padEnd(64, '\0'));
+		destination.writeUInt32(0).writeUInt32(0);
+	}
+
+	@nativeFunction(0x5333322D, 150)
+	@I32 sceFontGetFontInfoByIndexNumber(@U32 handle: number, @PTR destination: Stream | null, @I32 index: number) {
+		if (!handle || !this.context.memory.isValidAddress(handle)) return FontError.InvalidLibrary;
+		const font = internalFonts[index];
+		if (!this.libraries.has(handle) || !font || !destination || destination.available < fontStyleSize) {
+			return FontError.InvalidParameter;
+		}
+		this.writeFontStyle(destination, font);
+		return 0;
+	}
+
+	@nativeFunction(0xBC75D85B, 150)
+	@I32 sceFontGetFontList(@U32 handle: number, @PTR destination: Stream | null, @I32 count: number, @THREAD thread: Thread) {
+		if (!handle || !this.context.memory.isValidAddress(handle)) return FontError.InvalidLibrary;
+		if (!destination || destination.available < fontStyleSize) return FontError.InvalidParameter;
+		if (this.libraries.has(handle)) {
+			const limit = Math.min(count, internalFonts.length, Math.floor(destination.available / fontStyleSize));
+			for (let index = 0; index < limit; index++) this.writeFontStyle(destination, internalFonts[index]);
+		}
+		return thread.delay(100, AcceptCallbacks.NO);
+	}
+
+	@nativeFunction(0x27F6E642, 150)
+	@I32 sceFontGetNumFontList(@U32 handle: number, @PTR error: Stream | null) {
+		if (!error || error.available < 4) return FontError.InvalidParameter;
+		if (!handle || !this.context.memory.isValidAddress(handle)) {
+			error.writeUInt32(FontError.InvalidLibrary);
+			return 0;
+		}
+		error.writeUInt32(0);
+		return this.libraries.has(handle) ? internalFonts.length : 0;
 	}
 
 	@nativeFunction(0xA834319D, 150)
