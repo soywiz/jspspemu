@@ -17,6 +17,7 @@ import './format/zipTest';
 import './format/vagTest';
 import './hle/memorymanagerTest';
 import './hle/vfsTest';
+import './hle/savedataTest';
 import './util/utilsTest';
 import './testasm';
 import './gpuTest';

@@ -3,7 +3,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {FileNotFoundError, VfsError} from "./errors";
 import {MyStorage, indexedDbOpenAsync} from "./indexeddb";
 import {nextFatAlias, plainFatName} from "./fat_names";
-import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "./vfs";
+import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 
 interface StorageRecord {
     name: string;
@@ -121,13 +121,51 @@ export class StorageVfs extends Vfs {
         return entries;
     }
 
-    private async newShortName(db: MyStorage, paths: Map<string, StoragePath>, name: string, omit?: StoragePath) {
+    private async newShortName(db: MyStorage, paths: Map<string, StoragePath>, name: string, omit?: StoragePath, reserved: readonly string[] = []) {
         const fileName = baseName(name);
         const plain = plainFatName(fileName);
-        if (plain !== undefined) return plain;
+        if (plain !== undefined && !reserved.includes(plain)) return plain;
         const entries = await this.directoryEntries(db, paths, parentPath(name));
-        const taken = new Set(entries.filter(entry => entry.node !== omit).map(entry => entry.record.shortName));
+        const taken = new Set([...reserved, ...entries.filter(entry => entry.node !== omit).map(entry => entry.record.shortName)]);
         return nextFatAlias(fileName, taken);
+    }
+
+    async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
+        await this.enqueue(async () => {
+            const db = await this.database();
+            const paths = await this.paths(db);
+            const replacements = new Map<string, StorageRecord>();
+            const names = new Set<string>();
+            for (const {path, data, previous} of files) {
+                const name = path.replace(/^\/+|\/+$/g, '');
+                const node = await this.resolvePath(db, paths, name);
+                let record: StorageRecord;
+                let key: string;
+                if (node) {
+                    record = await this.record(db, node);
+                    if (record.directory || record.readOnly) throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+                    key = node.key!;
+                } else {
+                    if (previous !== undefined) throw missing(path);
+                    key = joinPath(await this.requireParent(db, paths, name), baseName(name));
+                    const siblings = Array.from(replacements.values()).filter(file => parentPath(file.name) === parentPath(key));
+                    const shortName = await this.newShortName(db, paths, key, undefined, siblings.map(file => file.shortName!));
+                    record = {...makeRecord(key), shortName};
+                }
+                const normalized = key.toLowerCase();
+                if (names.has(normalized) || (previous !== undefined &&
+                    (previous.length !== record.content.length || previous.some((byte, index) => byte !== record.content[index])))) {
+                    throw new VfsError(SceKernelErrors.ERROR_ERRNO_DEVICE_BUSY, path);
+                }
+                names.add(normalized);
+                replacements.set(key, withContent(record, new Uint8Array(data.slice(0))));
+            }
+            await db.replaceAsync(Array.from(replacements), []);
+            for (const [key, record] of replacements) {
+                const file = this.files.get(key);
+                if (file) file.record = record;
+            }
+        });
     }
 
     async openPromiseAsync(path: string, flags: FileOpenFlags, _mode: FileMode) {

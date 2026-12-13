@@ -1,7 +1,7 @@
 ﻿import "../../global/utils"
 import {Stream} from "../../global/stream";
 import {PromiseFast, sprintf, StringDictionary} from "../../global/utils";
-import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "../vfs/vfs";
+import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {SceKernelErrors} from "../SceKernelErrors";
 
@@ -146,6 +146,16 @@ export class FileManager {
     async mkdirAsync(path: string) {
         const uri = this.cwd.append(new Uri(path));
         return await this.getDevice(uri.device).vfs.mkdirAsync(uri.pathWithoutDevice);
+    }
+
+    async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
+        if (files.length === 0) return;
+        const paths = files.map(file => this.cwd.append(new Uri(file.path)));
+        const vfs = this.getDevice(paths[0].device).vfs;
+        if (paths.some(path => this.getDevice(path.device).vfs !== vfs)) {
+            throw new VfsError(SceKernelErrors.ERROR_KERNEL_CROSS_DEVICE, 'Atomic file replacement');
+        }
+        await vfs.replaceFilesAsync(files.map((file, index) => ({...file, path: paths[index].pathWithoutDevice})));
     }
 
     async rmdirAsync(path: string) {

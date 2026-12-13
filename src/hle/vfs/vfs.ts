@@ -3,6 +3,12 @@ import {AsyncStream, Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
 
+export interface VfsFileReplacement {
+    path: string;
+    data: ArrayBuffer;
+    previous?: Uint8Array;
+}
+
 export class Vfs {
 	devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
 		console.error('VfsMustOverride devctlAsync', this);
@@ -31,6 +37,10 @@ export class Vfs {
         try { return await entry.writeAllAsync(data); }
         finally { entry.close(); }
 	}
+
+    async replaceFilesAsync(_files: readonly VfsFileReplacement[]): Promise<void> {
+        throw new VfsError(SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED, 'Atomic file replacement');
+    }
 	
 	deleteAsync(path: string): PromiseFast<void> {
 		return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));

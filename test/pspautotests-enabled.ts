@@ -434,6 +434,7 @@ export const enabledPspAutotests: readonly string[] = [
     'utility/savedata/makedata',
     'utility/savedata/nomemstick',
     'utility/savedata/noupdate',
+    'utility/savedata/saveemptyfilename',
     'utility/savedata/secureversion',
     'utility/savedata/shutdownstatus',
     'utility/systemparam/systemparam',

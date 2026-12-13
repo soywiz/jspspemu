@@ -268,6 +268,7 @@ export class sceUtility {
                 return this.listSavedataFiles(params, directory);
             case PspUtilitySavedataMode.Read:
             case PspUtilitySavedataMode.Write:
+            case PspUtilitySavedataMode.WriteSecure:
                 return this.accessSavedataFile(params, directory);
             default:
                 return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
@@ -406,12 +407,18 @@ export class sceUtility {
     private savedataFileHash(sfo: Psf, name: string) {
         const list = sfo.entriesByName.SAVEDATA_FILE_LIST;
         if (!(list instanceof Stream) || !name) return;
+        const offset = this.savedataFileSlot(list, name);
+        if (offset >= 0) return list.sliceWithLength(offset + 13, 16).toUInt8Array();
+    }
+
+    private savedataFileSlot(list: Stream, name: string) {
         const fileName = name.toUpperCase();
         for (let offset = 0; offset + 32 <= list.length; offset += 32) {
             if (list.sliceWithLength(offset, 13).readStringz(13).toUpperCase() === fileName) {
-                return list.sliceWithLength(offset + 13, 16).toUInt8Array();
+                return offset;
             }
         }
+        return -1;
     }
 
     private async listSavedata(params: SceUtilitySavedataParam) {
@@ -461,7 +468,8 @@ export class sceUtility {
 
     private async accessSavedataFile(params: SceUtilitySavedataParam, directory: string) {
         const {fileManager: files, memory} = this.context;
-        const write = params.mode === PspUtilitySavedataMode.Write;
+        const secureWrite = params.mode === PspUtilitySavedataMode.WriteSecure;
+        const write = secureWrite || params.mode === PspUtilitySavedataMode.Write;
         const sfoPath = directory + '/PARAM.SFO';
         const filePath = directory + '/' + params.fileName;
         if (params.fileName.toUpperCase() === 'PARAM.SFO') return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
@@ -474,30 +482,43 @@ export class sceUtility {
         }
 
         let sfoBytes: ArrayBuffer;
-        let secureFile: boolean;
+        let sfo: Psf;
         try {
             sfoBytes = await this.readSaveFile(sfoPath);
-            const sfo = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes));
-            secureFile = this.savedataFileHash(sfo, params.fileName) !== undefined;
+            sfo = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes));
         } catch {
             return SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
         }
 
         try {
             const data = write || !params.fileName ? undefined : await this.readSaveFile(filePath);
-            if (secureFile) return write ? SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS : SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
+            if (!secureWrite && this.savedataFileHash(sfo, params.fileName)) {
+                return write ? SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS : SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN;
+            }
             const size = write ? params.dataSize : Math.min(data?.byteLength ?? 0, params.dataBufSize);
             if (size > params.dataBufSize || (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
                 memory.availableAfterAddress(params.dataBufPointer) < size))) {
                 return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
             }
             if (write) {
+                const previous = new Uint8Array(sfoBytes);
+                let updatedSfo = sfoBytes;
+                const replacements = [];
                 if (params.fileName) {
-                    const bytes = size > 0 ? memory.readArrayBuffer(params.dataBufPointer, size) : new ArrayBuffer(0);
-                    await this.writeSaveFile(filePath, bytes);
+                    let bytes = size > 0 ? memory.readArrayBuffer(params.dataBufPointer, size) : new ArrayBuffer(0);
+                    if (secureWrite) {
+                        const crypto = this.savedataCryptSettings(params);
+                        if (!crypto || params.fileName.length > 12) return SceKernelErrors.ERROR_SAVEDATA_RW_BAD_PARAMS;
+                        const encrypted = encryptSavedata(new Uint8Array(bytes), crypto.mode, crypto.key);
+                        const signed = this.updateSecureSavedataSfo(sfo, params.fileName, encrypted.hash, crypto.mode);
+                        if (!signed) return SceKernelErrors.ERROR_SAVEDATA_RW_SECURE_FILE_FULL;
+                        updatedSfo = signed;
+                        bytes = encrypted.data.buffer as ArrayBuffer;
+                    }
+                    replacements.push({path: filePath, data: bytes});
                 }
-                // Refresh the modification time while preserving the save's metadata.
-                await this.writeSaveFile(sfoPath, sfoBytes);
+                replacements.push({path: sfoPath, data: updatedSfo, previous});
+                await files.replaceFilesAsync(replacements);
             } else {
                 if (size > 0) memory.writeBytes(params.dataBufPointer, data!.slice(0, size));
                 params.dataSize = size;
@@ -507,6 +528,23 @@ export class sceUtility {
             return error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND ?
                 SceKernelErrors.ERROR_SAVEDATA_RW_FILE_NOT_FOUND : SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
         }
+    }
+
+    private updateSecureSavedataSfo(sfo: Psf, name: string, hash: Uint8Array, mode: SavedataCryptMode) {
+        const existingList = sfo.entriesByName.SAVEDATA_FILE_LIST;
+        const fileList = new Uint8Array(99 * 32);
+        if (existingList instanceof Stream) fileList.set(existingList.toUInt8Array().subarray(0, fileList.length));
+        const list = Stream.fromArrayBuffer(fileList.buffer as ArrayBuffer);
+        const match = this.savedataFileSlot(list, name);
+        const offset = match >= 0 ? match : fileList.findIndex((byte, index) => index % 32 === 0 && byte === 0);
+        if (offset < 0) return;
+        fileList.fill(0, offset, offset + 32);
+        list.sliceFrom(offset).writeString(name);
+        fileList.set(hash, offset + 13);
+        const encoded = sfo.encodeWith({SAVEDATA_FILE_LIST: {value: fileList}, SAVEDATA_PARAMS: {value: new Uint8Array(128)}});
+        const psf = Psf.fromStream(Stream.fromArrayBuffer(encoded));
+        signSavedataSfo(new Uint8Array(encoded), psf.entriesByName.SAVEDATA_PARAMS, mode);
+        return encoded;
     }
 
     private savedataWithoutMemoryStick(mode: PspUtilitySavedataMode) {

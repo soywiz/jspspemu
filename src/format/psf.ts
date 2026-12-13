@@ -31,6 +31,7 @@ class HeaderStruct extends Struct {
 export interface IEntryStruct {
 	key: string;
 	value: any;
+    valueSizePad: number;
 }
 
 class EntryStruct extends Struct implements IEntryStruct {
@@ -107,6 +108,15 @@ export class Psf {
             output.sliceFrom(header.valueTable + entry.valueOffset).writeBytes(bytes);
         }
         return output.toArrayBuffer();
+    }
+
+    encodeWith(replacements: Record<string, PsfField>) {
+        const fields: Record<string, PsfField> = Object.create(null);
+        for (const entry of this.entries) {
+            fields[entry.key] = {value: entry.value instanceof Stream ? entry.value.toUInt8Array() : entry.value,
+                capacity: entry.valueSizePad};
+        }
+        return Psf.encode(Object.assign(fields, replacements));
     }
 
 	load(stream: Stream) {
