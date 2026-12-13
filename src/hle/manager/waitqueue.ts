@@ -27,7 +27,7 @@ export class KernelWaitQueue<T> {
                     if (index < 0) return;
                     this.entries.splice(index, 1);
                     if (timer !== undefined) clearTimeout(timer);
-                    if (!resume || thread.waitingObject !== this.owner) return;
+                    if (!resume || !thread.isWaitingOn(this.owner)) return;
                     if (timeout && deadline !== undefined) {
                         const remaining = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ? 0 :
                             Math.min(micros!, Math.max(0, Math.ceil((deadline - performance.now()) * 1000)));
@@ -50,7 +50,7 @@ export class KernelWaitQueue<T> {
 
     cleanup() {
         for (const waiter of this.entries.slice()) {
-            if (waiter.thread.waitingObject !== this.owner) waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
+            if (!waiter.thread.isWaitingOn(this.owner)) waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
         }
     }
 

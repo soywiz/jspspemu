@@ -28,7 +28,9 @@ export class sceUmdUser {
 	}
 
 	_sceUmdWaitDriveStat(pspUmdState: number, acceptCallbacks: AcceptCallbacks) {
-		this.context.callbackManager.executePendingWithinThread(this.context.threadManager.current);
+        if (acceptCallbacks === AcceptCallbacks.YES) {
+            this.context.callbackManager.runPendingFromSyscall(this.context.threadManager.current, 0);
+        }
 		return 0;
 		/*
 		return new WaitingThreadInfo('sceUmdWaitDriveStatCB', this, new PromiseFast((resolve, reject) => {

@@ -61,6 +61,7 @@ export const BytesTypeType = new BytesType()
 export const enum CpuSpecialAddresses {
 	EXIT_THREAD = 0x01337000,
     EXIT_INTERRUPT = 0x01337004,
+    EXIT_CALLBACK = 0x01337008,
 }
 
 const enum FpuException {
@@ -298,6 +299,11 @@ export class CpuState extends Instruction {
 
     throwEndCycles(): never {
         throw new CpuBreakException()
+    }
+
+    returnFromCallback(): never {
+        this.thread.returnFromCallback(this.V0);
+        this.throwEndCycles();
     }
 
     icache: InstructionCache;
@@ -1822,7 +1828,9 @@ export class FunctionGenerator {
 	
 	getFunctionInfo(address: number, level: number): FunctionInfo {
 		if (address == CpuSpecialAddresses.EXIT_THREAD) return { start: address, min: address, max: address + 4, labels: {} };
-        if (address == CpuSpecialAddresses.EXIT_INTERRUPT) return { start: address, min: address, max: address + 4, labels: {} };
+        if (address == CpuSpecialAddresses.EXIT_INTERRUPT || address == CpuSpecialAddresses.EXIT_CALLBACK) {
+            return { start: address, min: address, max: address + 4, labels: {} };
+        }
 		if (address == 0x00000000) throw new ProgramExitException("Trying to execute 0x00000000");
 
 		const explored: NumberDictionary<Boolean> = {};
@@ -1897,6 +1905,7 @@ export class FunctionGenerator {
         const args: any = {};
         if (info.start == CpuSpecialAddresses.EXIT_THREAD) return new FunctionCode("state.throwCpuBreakException();", args);
         if (info.start == CpuSpecialAddresses.EXIT_INTERRUPT) return new FunctionCode("state.throwInterruptBreakException();", args);
+        if (info.start == CpuSpecialAddresses.EXIT_CALLBACK) return new FunctionCode("state.returnFromCallback();", args);
 
         const state_PC = `state.${CpuStateFields.PC}`
         const state_RA = `state.${CpuStateFields.RA}`

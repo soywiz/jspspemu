@@ -264,11 +264,18 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0xD59EAD2F, 150)
-    @U32 sceKernelWakeupThread(@I32 threadId: number) {
-		if (!this.hasThreadById(threadId)) return PromiseFast.resolve(SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD);
+    @U32 sceKernelWakeupThread(@THREAD current: Thread, @I32 threadId: number) {
+        if (threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const thread = this.getThreadById(threadId);
-        return thread.wakeupWakeupAsync();
+        return current.rescheduleAfterWake(thread.wakeup() && thread.priority < current.priority);
 	}
+
+    @nativeFunction(0xFCCFAD26, 150)
+    @I32 sceKernelCancelWakeupThread(@THREAD current: Thread, @I32 threadId: number) {
+        const thread = threadId === 0 ? current : this.getThreadById(threadId);
+        return thread ? thread.cancelWakeup() : SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+    }
 
 	_getCurrentMicroseconds() {
 		return this.context.rtc.getCurrentUnixMicroseconds();

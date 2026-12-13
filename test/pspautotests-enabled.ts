@@ -44,6 +44,12 @@ export const enabledPspAutotests: readonly string[] = [
     'rtc/lookup',
     'rtc/rtc',
     'string/string',
+    'threads/callbacks/cancel',
+    'threads/callbacks/check',
+    'threads/callbacks/count',
+    'threads/callbacks/create',
+    'threads/callbacks/notify',
+    'threads/callbacks/refer',
     'threads/events/cancel/cancel',
     'threads/events/create/create',
     'threads/events/delete/delete',
@@ -63,4 +69,5 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/semaphores/refer',
     'threads/semaphores/semaphores',
     'threads/semaphores/signal',
+    'threads/wakeup/wakeup',
 ];

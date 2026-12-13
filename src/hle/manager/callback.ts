@@ -1,86 +1,107 @@
-﻿import "../../emu/global"
+import "../../emu/global";
 
 import {Signal1, UidCollection} from "../../global/utils";
+import {SceKernelErrors} from "../SceKernelErrors";
 import {Interop} from "./interop";
-import {Thread} from "./thread";
-
-export class CallbackManager {
-	private uids = new UidCollection<Callback>(1);
-	private notifications = <CallbackNotification[]>[];
-	public onAdded = new Signal1<number>();
-
-	constructor(private interop:Interop) {
-	}
-
-	get hasPendingCallbacks() {
-		return this.notifications.length > 0;
-	}
-
-	register(callback: Callback) {
-		return this.uids.allocate(callback);
-	}
-
-	remove(id: number) {
-		return this.uids.remove(id);
-	}
-
-	get(id: number) {
-		return this.uids.get(id);
-	}
-
-	private normalCallbacks = <{ callback: number; args: number[] }[]>[];
-
-	executeLater(callback: number, args: number[]) {
-		this.normalCallbacks.push({ callback: callback, args: args });
-	}
-
-	notify(id: number, arg2: number) {
-        const callback = this.get(id);
-        //if (!callback) throw(new Error("Can't find callback by id '" + id + "'"));
-		this.notifications.push(new CallbackNotification(callback, arg2));
-		this.onAdded.dispatch(this.notifications.length);
-	}
-
-	executeLaterPendingWithinThread(thread: Thread) {
-        // noinspection UnnecessaryLocalVariableJS
-        const state = thread.state;
-
-        while (this.normalCallbacks.length > 0) {
-            const normalCallback = this.normalCallbacks.shift()!;
-            this.interop.execute(state, normalCallback.callback, normalCallback.args);
-		}
-	}
-
-	executePendingWithinThread(thread: Thread) {
-        const state = thread.state;
-        let count = 0;
-
-        this.executeLaterPendingWithinThread(thread);
-
-		while (this.notifications.length > 0) {
-            const notification = this.notifications.shift()!
-
-            this.interop.execute(
-				state,
-				notification.callback.funcptr,
-				[1, notification.arg2, notification.callback.argument]
-			);
-
-			count++;
-		}
-
-		return (count > 0);
-	}
-}
-
-export class CallbackNotification {
-	constructor(public callback: Callback, public arg2: number) {
-	}
-}
+import type {Thread} from "./thread";
 
 export class Callback {
-	public count = 0;
+    id = 0;
+    count = 0;
+    notifyArgument = 0;
 
-	constructor(public name: string, public funcptr: number, public argument: number) {
-	}
+    constructor(readonly owner: Thread, readonly name: string, readonly funcptr: number, readonly argument: number) { }
+}
+
+export class CallbackManager {
+    private readonly uids = new UidCollection<Callback>();
+    private readonly callbacksByThread = new Map<Thread, Set<Callback>>();
+    private readonly normalCallbacks: Array<{callback: number, args: number[]}> = [];
+    readonly onAdded = new Signal1<number>();
+
+    constructor(private interop: Interop) { }
+
+    register(callback: Callback) {
+        callback.id = this.uids.allocate(callback);
+        let callbacks = this.callbacksByThread.get(callback.owner);
+        if (!callbacks) this.callbacksByThread.set(callback.owner, callbacks = new Set());
+        callbacks.add(callback);
+        return callback.id;
+    }
+
+    remove(id: number) {
+        const callback = this.get(id);
+        if (!callback) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_CALLBACK;
+        const callbacks = this.callbacksByThread.get(callback.owner);
+        callbacks?.delete(callback);
+        if (callbacks?.size === 0) this.callbacksByThread.delete(callback.owner);
+        this.uids.remove(id);
+        return 0;
+    }
+
+    removeForThread(thread: Thread) {
+        for (const callback of this.callbacksByThread.get(thread) ?? []) this.remove(callback.id);
+    }
+
+    get(id: number) {
+        return this.uids.get(id);
+    }
+
+    notify(id: number, argument: number) {
+        const callback = this.get(id);
+        if (!callback) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_CALLBACK;
+        callback.count++;
+        callback.notifyArgument = argument;
+        this.onAdded.dispatch(callback.count);
+        return 0;
+    }
+
+    cancel(id: number) {
+        const callback = this.get(id);
+        if (!callback) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_CALLBACK;
+        callback.count = callback.notifyArgument = 0;
+        return 0;
+    }
+
+    private findPending(thread: Thread) {
+        for (const callback of this.callbacksByThread.get(thread) ?? []) {
+            if (callback.count > 0) return callback;
+        }
+        return undefined;
+    }
+
+    hasPendingFor(thread: Thread) {
+        return this.findPending(thread) !== undefined;
+    }
+
+    beginPending(thread: Thread, force = false) {
+        const callback = this.findPending(thread);
+        if (!callback) return false;
+        const args = [callback.count, callback.notifyArgument, callback.argument];
+        callback.count = callback.notifyArgument = 0;
+        thread.beginCallback(callback.funcptr, args, result => {
+            if (result !== 0 && this.get(callback.id) === callback) this.remove(callback.id);
+            if (force) this.beginPending(thread, true);
+        });
+        return true;
+    }
+
+    runPendingFromSyscall(thread: Thread, returnValue: number) {
+        if (thread.inCallback || thread.state.insideInterrupt) return;
+        const caller = thread.state;
+        if (!this.beginPending(thread, true)) return;
+        caller.V0 = returnValue;
+        caller.throwEndCycles();
+    }
+
+    executeLater(callback: number, args: number[]) {
+        this.normalCallbacks.push({callback, args});
+    }
+
+    executeLaterPendingWithinThread(thread: Thread) {
+        while (this.normalCallbacks.length > 0) {
+            const {callback, args} = this.normalCallbacks.shift()!;
+            this.interop.execute(thread.state, callback, args);
+        }
+    }
 }

@@ -63,6 +63,17 @@ export const enum PspThreadAttributes {
 	ValidMask = LowFF | Vfpu | User | UsbWlan | Vsh | /*ScratchRamEnable |*/ NoFillStack | ClearStack | V0x2000 | V0x4000 | V0x400000 | V0x800000 | V0xf00000 | V0x8000000 | V0xf000000,
 }
 
+interface CallbackFrame {
+    state: CpuState;
+    running: boolean;
+    info: WaitingThreadInfo<any> | null;
+    name: string | null;
+    object: unknown;
+    promise: PromiseFast<any> | null;
+    acceptsCallbacks: boolean;
+    onReturn: (result: number) => void;
+}
+
 export class Thread {
     id: number = 0;
 	status: ThreadStatus = ThreadStatus.DORMANT;
@@ -84,9 +95,8 @@ export class Thread {
     runningStop: () => void;
 	acceptingCallbacks = false;
 
-	get runningOrAcceptingCallbacks() {
-		return this.running || this.acceptingCallbacks;
-	}
+    private callbackFrames: CallbackFrame[] = [];
+    get inCallback() { return this.callbackFrames.length > 0; }
 
 	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number) {
         this.state.thread = this;
@@ -95,6 +105,7 @@ export class Thread {
 	}
 
 	delete() {
+        this.manager.deleteThreadCallbacks(this);
 		this.stackPartition.deallocate();
 	}
 
@@ -104,7 +115,7 @@ export class Thread {
 
 	private wakeupCount: number = 0;
 	private wakeupPromise: PromiseFast<number>|null = null;
-	private wakeupFunc: (() => void)|null = null;
+	private wakeupFunc: ((result: number) => void) | null = null;
 
 	private getWakeupPromise() {
 		if (!this.wakeupPromise) {
@@ -116,21 +127,29 @@ export class Thread {
 	}
 
 	wakeupSleepAsync(callbacks: AcceptCallbacks) {
-		this.wakeupCount--;
-		this.suspend();
-		//return new PromiseFast((resolve, reject) => { });
-		return this.getWakeupPromise();
+        if (this.wakeupCount > 0) {
+            this.wakeupCount--;
+            return 0;
+        }
+        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks);
 	}
 
-	wakeupWakeupAsync() {
-		this.wakeupCount++;
-		if (this.wakeupCount >= 0) {
-			this.wakeupFunc?.();
-			this.wakeupPromise = null;
-			this.wakeupFunc = null;
-		}
-		return PromiseFast.resolve(0);
+	wakeup() {
+        if (!this.wakeupFunc) {
+            this.wakeupCount++;
+            return false;
+        }
+        this.wakeupFunc(0);
+        this.wakeupPromise = null;
+        this.wakeupFunc = null;
+        return true;
 	}
+
+    cancelWakeup() {
+        const previous = this.wakeupCount;
+        this.wakeupCount = 0;
+        return previous;
+    }
 
 	accumulatedMicroseconds = 0;
 	async delayMicrosecondsAsync(delayMicroseconds: number, allowCompensating = false) {
@@ -198,19 +217,20 @@ export class Thread {
 		//console.log(promise);
 
 		promise.thenFast((result: any) => {
-			if (this.waitingPromise !== promise) return;
+            if (this.waitingPromise !== promise) {
+                const frame = this.callbackFrames.find(frame => frame.promise === promise);
+                if (!frame) return;
+                frame.info = frame.name = frame.object = frame.promise = null;
+                frame.acceptsCallbacks = false;
+                frame.running = true;
+                this.setWaitResult(frame.state, result);
+                return;
+            }
 			this.waitingPromise = null;
 			this.waitingName = null;
 			this.waitingObject = null;
 			this.acceptingCallbacks = false;
-			if (result !== undefined) {
-				if (result instanceof Integer64) {
-					this.state.V0 = result.low;
-					this.state.V1 = result.high;
-				} else {
-					this.state.V0 = result;
-				}
-			}
+            this.setWaitResult(this.state, result);
 
 			if (compensate == Compensate.YES) {
                 const endTime = performance.now();
@@ -220,6 +240,49 @@ export class Thread {
 			//console.error(`resumed ${this.name}`);
             this.resume();
         });
+    }
+
+    private setWaitResult(state: CpuState, result: any) {
+        if (result === undefined) return;
+        if (result instanceof Integer64) {
+            state.V0 = result.low;
+            state.V1 = result.high;
+        } else {
+            state.V0 = result;
+        }
+    }
+
+    isWaitingOn(object: unknown) {
+        return this.waitingObject === object || this.callbackFrames.some(frame => frame.object === object);
+    }
+
+    beginCallback(address: number, args: number[], onReturn: (result: number) => void) {
+        this.callbackFrames.push({
+            state: this.state, running: this.running, info: this.info,
+            name: this.waitingName, object: this.waitingObject, promise: this.waitingPromise,
+            acceptsCallbacks: this.acceptingCallbacks, onReturn,
+        });
+        this.state = this.state.clone();
+        this.state.thread = this;
+        this.state.setPC(address);
+        this.state.RA = CpuSpecialAddresses.EXIT_CALLBACK;
+        for (let i = 0; i < args.length; i++) this.state.setGPR(4 + i, args[i]);
+        this.info = this.waitingName = this.waitingObject = this.waitingPromise = null;
+        this.acceptingCallbacks = false;
+        this.running = true;
+    }
+
+    returnFromCallback(result: number) {
+        const frame = this.callbackFrames.pop();
+        if (!frame) throw new Error('Callback returned without a saved thread state');
+        this.state = frame.state;
+        this.running = frame.running;
+        this.info = frame.info;
+        this.waitingName = frame.name;
+        this.waitingObject = frame.object;
+        this.waitingPromise = frame.promise;
+        this.acceptingCallbacks = frame.acceptsCallbacks;
+        frame.onReturn(result);
     }
 
     resume() {
@@ -243,11 +306,16 @@ export class Thread {
     }
 
     stop(reason: string) {
+        if (this.callbackFrames.length) this.state = this.callbackFrames[0].state;
+        this.callbackFrames.length = 0;
 		this.running = false;
 		this.waitingPromise = null;
 		this.waitingName = null;
 		this.waitingObject = null;
 		this.acceptingCallbacks = false;
+        this.wakeupCount = 0;
+        this.wakeupPromise = null;
+        this.wakeupFunc = null;
 		this.runningStop();
 		//debugger;
 		console.info('stopping thread ', this.name, 'reason:', reason);
@@ -330,19 +398,12 @@ export class ThreadManager implements Component {
 
     //get runningThreads() { return this.threads.filter(thread => thread.running); }
 
-    private static getHighestPriority(threads: Thread[]) {
-        let priority = -9999;
-        threads.forEach(thread => {
-            priority = Math.max(priority, thread.priority);
-        });
-        return priority;
+    deleteThreadCallbacks(thread: Thread) {
+        this.callbackManager.removeForThread(thread);
     }
 
 	eventOcurredCallback() {
 		if (!this.running) return;
-
-        const microsecondsToCompensate = Math.round((performance.now() - this.enqueuedTime) * 1000);
-        //console.log('delayedTime', timeMsToCompensate);
 
         this.enqueued = false;
         const start = window.performance.now();
@@ -352,55 +413,27 @@ export class ThreadManager implements Component {
 				this.interruptManager.execute(this.threads.elements[0].state);
 			}
 
-            let callbackThreadCount = 0;
-            let callbackPriority = Number.MAX_VALUE;
-            let runningThreadCount = 0;
-            let runningPriority = Number.MAX_VALUE;
-			const schedulable = this.dispatchEnabled && this.interruptManager.enabled ? this.threads : [this.current];
+            const canDispatch = this.dispatchEnabled && this.interruptManager.enabled;
+            const schedulable = canDispatch ? this.threads.elements : [this.current];
+            let next: Thread | undefined;
+            for (const thread of schedulable) {
+                if (!thread || (!thread.running && !(canDispatch && thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread)))) continue;
+                if (!next || thread.priority < next.priority || (thread.priority === next.priority && thread === this.current)) next = thread;
+            }
+            if (!next) break;
 
-            schedulable.forEach((thread) => {
-				if (this.callbackManager.hasPendingCallbacks) {
-					if (thread.acceptingCallbacks) {
-						callbackThreadCount++;
-						callbackPriority = Math.min(callbackPriority, thread.priority);
-					}
-				}
-				if (thread.running) {
-					runningThreadCount++;
-					runningPriority = Math.min(runningPriority, thread.priority);
-				}
-			});
-
-			if ((runningThreadCount == 0) && (callbackThreadCount == 0)) break;
-
-			if (callbackThreadCount != 0) {
-				schedulable.forEach((thread) => {
-					if (thread.acceptingCallbacks && (thread.priority == callbackPriority)) {
-						this.callbackManager.executePendingWithinThread(thread);
-					}
-				});
-			}
-
-			if (runningThreadCount != 0) {
-                try {
-                    // Yielding to the host does not rotate the guest's ready queue.
-                    const ready = schedulable.filter(thread => thread.running && thread.priority === runningPriority);
-                    const thread = ready.includes(this.current) ? this.current : ready[0];
-                    if (thread) {
-                        this.callbackManager.executeLaterPendingWithinThread(thread);
-                        this.runThreadStep(thread);
-                    }
-                } catch (e) {
-                    if (ProgramExitException.is(e)) {
-                        console.error("Stopping game due to error", e)
-                        this.exitGame(-1)
-                        return;
-                    }
-                    throw e
+            try {
+                if (!next.running) this.callbackManager.beginPending(next);
+                this.callbackManager.executeLaterPendingWithinThread(next);
+                this.runThreadStep(next);
+            } catch (e) {
+                if (ProgramExitException.is(e)) {
+                    console.error("Stopping game due to error", e);
+                    this.exitGame(-1);
+                    return;
                 }
-			}
-			
-			//Microtask.execute(); // causes game to freeze
+                throw e;
+            }
 
             const current = window.performance.now();
             if (current - start >= 8) {
