@@ -60,6 +60,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/cop0/eret',
     'cpu/cpu_alu/allegrex_encodings',
     'cpu/cpu_alu/branch_link_ra',
+    'ccc/convertstring',
     'cpu/cpu_alu/cpu_alu',
     'cpu/cpu_alu/cpu_branch',
     'cpu/cpu_alu/cpu_branch2',
