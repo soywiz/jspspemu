@@ -16,7 +16,7 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuDotBits, vfpuHalfToFloatBits, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuDotBits, VfpuExponentOperation, vfpuHalfToFloatBits, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -336,6 +336,7 @@ export class CpuState extends Instruction {
 	vfpr: Float32Array = new Float32Array(this.vfpr_Buffer);
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
 	vfprc = new Int32Array(initialVfpuControl);
+    private readonly vfpuSourceLatch = new Int32Array(4);
 
     resetThreadRegisters() {
         // The kernel supplies GP, SP, FP, and RA separately when it starts the thread.
@@ -343,6 +344,7 @@ export class CpuState extends Instruction {
         this.fpr_i.fill(uninitializedFloatRegister);
         this.vfpr_i.fill(uninitializedFloatRegister);
         this.vfprc.set(initialVfpuControl);
+        this.vfpuSourceLatch.fill(0);
         this.vpfxs.enabled = this.vpfxt.enabled = this.vpfxd.enabled = false;
         this.HI = this.LO = uninitializedThreadRegister;
         this.fcr31 = 0x00000e00;
@@ -783,6 +785,7 @@ export class CpuState extends Instruction {
         this.fcr31 = other.fcr31
         this.vfpr.set(other.vfpr)
         this.vfprc.set(other.vfprc)
+        this.vfpuSourceLatch.set(other.vfpuSourceLatch);
         this.vpfxs.enabled = other.vpfxs.enabled;
         this.vpfxt.enabled = other.vpfxt.enabled;
         this.vpfxd.enabled = other.vpfxd.enabled;
@@ -1441,9 +1444,24 @@ export class CpuState extends Instruction {
         return prefixed;
     }
 
+    private readLatchedVfpuSource(source: number, size: VectorSize, replayInvalid: boolean) {
+        const values = this.readVfpuBits(source, size);
+        for (let lane = 0; lane < size; lane++) {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size)) {
+                // Integer unpacking retains the previous source value when no lane is selected.
+                if (replayInvalid) values[lane] = this.vfpuSourceLatch[lane];
+            } else {
+                this.vfpuSourceLatch[lane] = values[lane];
+            }
+        }
+        return values;
+    }
+
     vfpuPackedConvert(destination: number, source: number, size: VectorSize, operation: VfpuPackOperation) {
         const fullPrefix = operation === VfpuPackOperation.FloatToHalf || operation >= VfpuPackOperation.IntToUnsignedByte;
-        const values = this.readVfpuBits(source, size, fullPrefix ? VectorSize.Quad : size);
+        const unpack = operation >= VfpuPackOperation.UnsignedByteToInt && operation <= VfpuPackOperation.SignedShortToInt;
+        const values = unpack ? this.readLatchedVfpuSource(source, size, true) :
+            this.readVfpuBits(source, size, fullPrefix ? VectorSize.Quad : size);
         if (operation === VfpuPackOperation.FloatToHalf) {
             for (let lane = 0; lane < values.length; lane++) {
                 if (this.vpfxs.hasInvalidSwizzle(lane, size)) values[lane] = 0;
@@ -1628,7 +1646,7 @@ export class CpuState extends Instruction {
     int_vfad() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
     int_vavg() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, true); this.advance_pc(); }
     vfpuMove(destination: number, source: number, size: VectorSize) {
-        const values = this.readVfpuBits(source, size);
+        const values = this.readLatchedVfpuSource(source, size, false);
         this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
         this.eatPrefixes();
     }
@@ -1857,6 +1875,54 @@ export class CpuState extends Instruction {
         const size = this.ONE_TWO;
         this.finishVfpuVector(Array.from({ length: size }, (_, lane) => lane === this.IMM7 % size ? 1 : 0), size);
     }
+
+    vfpuExponent(destination: number, source: number, size: VectorSize, operation: VfpuExponentOperation, operand: number) {
+        const values = this.readVfpuBits(source, size);
+        const value = values[0];
+        const exponent = (value >>> 23) & 255;
+        const mantissa = value & 0x7fffff;
+        switch (operation) {
+            case VfpuExponentOperation.Vsbz:
+                if (exponent !== 0 && (exponent !== 255 || mantissa === 0)) values[0] = 0x3f800000 | mantissa;
+                break;
+            case VfpuExponentOperation.Vlgb:
+                if (exponent !== 255) values[0] = MathFloat.reinterpretFloatAsInt(exponent === 0 ? -Infinity : exponent - 127);
+                break;
+            case VfpuExponentOperation.Vsbn: {
+                const target = this.readVfpuBits(operand, size, size, this.vpfxt)[0];
+                if (exponent !== 0 && exponent !== 255) values[0] = (value & 0x807fffff) | (((127 + target) & 255) << 23);
+                break;
+            }
+            case VfpuExponentOperation.Vwbn: {
+                if (exponent === 0 || exponent === 255) {
+                    values[0] = value | (operand << 23);
+                } else {
+                    const significand = mantissa | 0x800000;
+                    const shift = Math.abs(operand - exponent) & 15;
+                    const adjusted = operand > exponent ? significand >>> shift : significand << shift;
+                    values[0] = (value & 0x80000000) | (operand << 23) | (adjusted & 0x7fffff);
+                }
+                break;
+            }
+        }
+        if (operation === VfpuExponentOperation.Vlgb || operation === VfpuExponentOperation.Vwbn) {
+            for (let lane = 0; lane < size; lane++) {
+                if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) values[lane] = 0;
+            }
+        }
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
+        this.eatPrefixes();
+    }
+
+    private interpretVfpuExponent(operation: VfpuExponentOperation, operand = 0) {
+        this.vfpuExponent(this.VD, this.VS, this.ONE_TWO, operation, operand);
+        this.advance_pc();
+    }
+
+    int_vsbz() { this.interpretVfpuExponent(VfpuExponentOperation.Vsbz); }
+    int_vlgb() { this.interpretVfpuExponent(VfpuExponentOperation.Vlgb); }
+    int_vsbn() { this.interpretVfpuExponent(VfpuExponentOperation.Vsbn, this.VT); }
+    int_vwbn() { this.interpretVfpuExponent(VfpuExponentOperation.Vwbn, (this.IDATA >>> 16) & 255); }
 
     vfpuRotate(destination: number, source: number, size: VectorSize, immediate: number) {
         const sourceRegister = getVectorRegs(source, VectorSize.Single)[0];

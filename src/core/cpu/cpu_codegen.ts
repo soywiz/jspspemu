@@ -2,7 +2,7 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, vfpuHalfToFloatBits, VfpuTrigOperation} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -640,11 +640,15 @@ export class InstructionAst {
         ]);
     }
 
-	// @TODO:
-	//vwbn(i: Instruction) { return ast.stm(ast.debugger('not implemented')); }
-	//vsbn(i: Instruction) { return ast.stm(ast.debugger('not implemented')); }
-	vwbn(i: Instruction) { return ast.stm(); }
-	vsbn(i: Instruction) { return ast.stm(); }
+	vsbz(i: Instruction) { return this.vfpuExponent(i, VfpuExponentOperation.Vsbz); }
+	vlgb(i: Instruction) { return this.vfpuExponent(i, VfpuExponentOperation.Vlgb); }
+	vsbn(i: Instruction) { return this.vfpuExponent(i, VfpuExponentOperation.Vsbn, i.VT); }
+	vwbn(i: Instruction) { return this.vfpuExponent(i, VfpuExponentOperation.Vwbn, (i.IDATA >>> 16) & 255); }
+
+	private vfpuExponent(i: Instruction, operation: VfpuExponentOperation, operand = 0) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuExponent}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(operation), imm32(operand)]);
+	}
 
 	vabs(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.abs', [src[i]])); }
 	vocp(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.ocp', [src[i]])); }

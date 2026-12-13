@@ -4,6 +4,7 @@ export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
 export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
 
 export const enum VfpuTrigOperation { Sine, Cosine, NegativeSine }
+export const enum VfpuExponentOperation { Vsbz, Vlgb, Vsbn, Vwbn }
 
 export function vfpuTrigBits(bits: number, operation: VfpuTrigOperation) {
     const cosine = operation === VfpuTrigOperation.Cosine;
