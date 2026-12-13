@@ -2,7 +2,7 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuTrigOperation} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -452,20 +452,20 @@ export class InstructionAst {
         return setMatrix(getMatrixRegsVD(i), (c, r, index) => binop(src[index!], '*', vfpr(i.VT)))
 	}
 
-    private initVfpuVector(i: Instruction, value: number) {
+    private initVfpuVector(i: Instruction, constants: number) {
         this.eatPrefixes();
-        return call_stm(`state.${CpuStateFields.initVfpuVector}`, [imm32(i.VD), imm32(i.ONE_TWO), imm_f(value)]);
+        return call_stm(`state.${CpuStateFields.initVfpuVector}`, [imm32(i.VD), imm32(i.ONE_TWO), imm32(constants)]);
     }
 
 	vzero(i: Instruction) { return this.initVfpuVector(i, 0); }
-	vone(i: Instruction) { return this.initVfpuVector(i, 1); }
+	vone(i: Instruction) { return this.initVfpuVector(i, 0x55); }
 
 	vmov(i: Instruction) {
         this.eatPrefixes();
         return call_stm(`state.${CpuStateFields.vfpuMove}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
     }
-	vrcp(i: Instruction) { return this._vset2(i, (i, s) => binop(imm_f(1.0), '/', s[i])); }
-	vmul(i: Instruction) { return this._vset3(i, (i, s, t) => binop(s[i], '*', t[i])); }
+	vrcp(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Reciprocal); }
+	vmul(i: Instruction) { return this.vfpuMultiply(i, false); }
 
     private vfpuButterfly(i: Instruction, wide: boolean) {
         this.eatPrefixes();
@@ -522,7 +522,7 @@ export class InstructionAst {
     vavg(i: Instruction) { return this.vfpuSum(i, true); }
 
 	vidt(i: Instruction) {
-		return this._vset1(i, (index) => imm_f((index == (i.IMM7 % i.ONE_TWO)) ? 1 : 0));
+		return this.initVfpuVector(i, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1))));
 	}
 
 	"vcrs.t"(i: Instruction) {
@@ -650,32 +650,36 @@ export class InstructionAst {
 		return call_stm(`state.${CpuStateFields.vfpuExponent}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(operation), imm32(operand)]);
 	}
 
-	vabs(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.abs', [src[i]])); }
+	vabs(i: Instruction) { return this.vfpuSign(i, false); }
 	vocp(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.ocp', [src[i]])); }
-	vneg(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.neg', [src[i]])); }
+	vneg(i: Instruction) { return this.vfpuSign(i, true); }
 	vsgn(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sign', [src[i]])); }
-	vsat0(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sat0', [src[i]])); }
-	vsat1(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sat1', [src[i]])); }
-	vrsq(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.rsq', [src[i]])); }
-	vsin(i: Instruction) { return this.vfpuTrig(i, VfpuTrigOperation.Sine); }
-	vcos(i: Instruction) { return this.vfpuTrig(i, VfpuTrigOperation.Cosine); }
-	vexp2(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.exp2', [src[i]])); }
-	vrexp2(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.rexp2', [src[i]])); }
-	vlog2(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.log2', [src[i]])); }
-	vsqrt(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.sqrt', [src[i]])); }
-	vasin(i: Instruction) {
-		//return this._vset2(i, (i, src) => call('MathFloat.asinv1', [src[i]]));
-		return stms([
-			this._vset2(i, (i, src) => call('MathFloat.asinv1', [src[i]])),
-			//ast.debugger()
-		]);
-	}
-	vnsin(i: Instruction) { return this.vfpuTrig(i, VfpuTrigOperation.NegativeSine); }
-	vnrcp(i: Instruction) { return this._vset2(i, (i, src) => call('MathFloat.nrcp', [src[i]])); }
+	vsat0(i: Instruction) { return this.vfpuSaturate(i, false); }
+	vsat1(i: Instruction) { return this.vfpuSaturate(i, true); }
+	vrsq(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.ReciprocalSqrt); }
+	vsin(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Sine); }
+	vcos(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Cosine); }
+	vexp2(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Exp2); }
+	vrexp2(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.ReciprocalExp2); }
+	vlog2(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Log2); }
+	vsqrt(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Sqrt); }
+	vasin(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.ArcSine); }
+	vnsin(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.NegativeSine); }
+	vnrcp(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.NegativeReciprocal); }
 
-	private vfpuTrig(i: Instruction, operation: VfpuTrigOperation) {
+	private vfpuSign(i: Instruction, negate: boolean) {
 		this.eatPrefixes();
-		return call_stm(`state.${CpuStateFields.vfpuTrig}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(operation)]);
+		return call_stm(`state.${CpuStateFields.vfpuSign}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(negate)]);
+	}
+
+	private vfpuSaturate(i: Instruction, signed: boolean) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuSaturate}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(signed)]);
+	}
+
+	private vfpuUnaryMath(i: Instruction, operation: VfpuMathOperation) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuUnaryMath}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(operation)]);
 	}
 
 	private vfpuMinMax(i: Instruction, maximum: boolean) {
@@ -685,7 +689,10 @@ export class InstructionAst {
 
 	vmin(i: Instruction) { return this.vfpuMinMax(i, false); }
 	vmax(i: Instruction) { return this.vfpuMinMax(i, true); }
-	vdiv(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '/', target[i])); }
+	vdiv(i: Instruction) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuDivide}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
+	}
     private vfpuAddSubtract(i: Instruction, subtract: boolean) {
         this.eatPrefixes();
         return call_stm(`state.${CpuStateFields.vfpuAddSubtract}`,
@@ -694,7 +701,11 @@ export class InstructionAst {
 
 	vadd(i: Instruction) { return this.vfpuAddSubtract(i, false); }
 	vsub(i: Instruction) { return this.vfpuAddSubtract(i, true); }
-	vscl(i: Instruction) { return this._vset3(i, (i, src, target) => binop(src[i], '*', target[0]), 0, 0, 1); }
+	vscl(i: Instruction) { return this.vfpuMultiply(i, true); }
+	private vfpuMultiply(i: Instruction, scalar: boolean) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(scalar)]);
+	}
     private vfpuDot(i: Instruction, homogeneous: boolean) {
         this.eatPrefixes();
         return call_stm(`state.${CpuStateFields.vfpuDot}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(homogeneous)]);

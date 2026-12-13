@@ -5,6 +5,74 @@ export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
 
 export const enum VfpuTrigOperation { Sine, Cosine, NegativeSine }
 export const enum VfpuExponentOperation { Vsbz, Vlgb, Vsbn, Vwbn }
+export const enum VfpuMathOperation {
+    Sine, Cosine, NegativeSine, Reciprocal, NegativeReciprocal, ReciprocalSqrt, Sqrt, Log2, Exp2, ReciprocalExp2, ArcSine,
+}
+
+const FLOAT_SIGN = 0x80000000;
+const FLOAT_INFINITY = 0x7f800000;
+const VFPU_NAN = 0x7f800001;
+const MIN_NORMAL = 0x00800000;
+
+export function vfpuFlushDenormal(bits: number) {
+    return (bits & FLOAT_INFINITY) === 0 ? bits & FLOAT_SIGN : bits;
+}
+
+export function vfpuArithmeticBits(value: number, nanSign = 0) {
+    if (Number.isNaN(value)) return VFPU_NAN | nanSign;
+    // The result flushes before rounding can promote it to the smallest normal float.
+    if (Math.abs(value) < 2 ** -126) return value < 0 || Object.is(value, -0) ? FLOAT_SIGN : 0;
+    return MathFloat.reinterpretFloatAsInt(value);
+}
+
+export function vfpuMathBits(bits: number, operation: VfpuMathOperation): number {
+    const magnitude = bits & ~FLOAT_SIGN;
+    const sign = bits & FLOAT_SIGN;
+    const value = MathFloat.reinterpretIntAsFloat(bits);
+    // Approximate the VFPU math units, which discard low significand bits.
+    const approximate = (result: number) => vfpuFlushDenormal(MathFloat.reinterpretFloatAsInt(result)) & ~3;
+    switch (operation) {
+        case VfpuMathOperation.Sine: return vfpuTrigBits(bits, VfpuTrigOperation.Sine);
+        case VfpuMathOperation.Cosine: return vfpuTrigBits(bits, VfpuTrigOperation.Cosine);
+        case VfpuMathOperation.NegativeSine: return vfpuTrigBits(bits, VfpuTrigOperation.NegativeSine);
+        case VfpuMathOperation.NegativeReciprocal: return vfpuMathBits(bits, VfpuMathOperation.Reciprocal) ^ FLOAT_SIGN;
+        case VfpuMathOperation.Reciprocal:
+            if (magnitude < MIN_NORMAL) return sign | FLOAT_INFINITY;
+            if (magnitude > FLOAT_INFINITY) return sign | VFPU_NAN;
+            return approximate(1 / value);
+        case VfpuMathOperation.ReciprocalSqrt:
+            if (magnitude < MIN_NORMAL) return sign | FLOAT_INFINITY;
+            if (sign || magnitude > FLOAT_INFINITY) return sign | VFPU_NAN;
+            return approximate(1 / Math.sqrt(value));
+        case VfpuMathOperation.Sqrt:
+            if (magnitude < MIN_NORMAL) return 0;
+            if (sign || magnitude > FLOAT_INFINITY) return VFPU_NAN;
+            return approximate(Math.sqrt(value));
+        case VfpuMathOperation.Log2: {
+            if (magnitude < MIN_NORMAL) return FLOAT_SIGN | FLOAT_INFINITY;
+            if (sign || magnitude > FLOAT_INFINITY) return VFPU_NAN;
+            if (magnitude === FLOAT_INFINITY) return FLOAT_INFINITY;
+            const exponent = (magnitude >>> 23) - 127;
+            const precision = exponent < 0 ? 15 : 22 - Math.max(0, 31 - Math.clz32(exponent));
+            const scale = 2 ** precision;
+            return MathFloat.reinterpretFloatAsInt(Math.trunc(Math.fround(Math.log2(value)) * scale) / scale);
+        }
+        case VfpuMathOperation.ReciprocalExp2: return vfpuMathBits(bits ^ FLOAT_SIGN, VfpuMathOperation.Exp2);
+        case VfpuMathOperation.Exp2: {
+            if (magnitude < MIN_NORMAL) return 0x3f800000;
+            if (magnitude > FLOAT_INFINITY) return VFPU_NAN;
+            if (value <= -126) return 0;
+            const step = 0x800000;
+            const argument = (Math.trunc(value * step) - Number(value < 0)) / step;
+            return approximate(2 ** argument);
+        }
+        case VfpuMathOperation.ArcSine: {
+            if (magnitude > 0x3f800000) return sign | VFPU_NAN;
+            const phase = Math.floor(Math.abs(value) * 0x800000) / 0x800000;
+            return sign | approximate(Math.asin(phase) * (2 / Math.PI));
+        }
+    }
+}
 
 export function vfpuTrigBits(bits: number, operation: VfpuTrigOperation) {
     const cosine = operation === VfpuTrigOperation.Cosine;
