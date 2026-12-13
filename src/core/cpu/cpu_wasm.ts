@@ -171,7 +171,8 @@ export class WasmLoop {
     execute(state: CpuState) {
         const runner = this.getRunner(state);
         const instructionCount = this.instructions.length;
-        const deadline = state.insideInterrupt ? Infinity : state.kernelClock?.cyclesUntilDeadline ?? Infinity;
+        // A pending timer cannot interrupt execution until interrupts are enabled again.
+        const deadline = state.insideInterrupt || !state.IC ? Infinity : state.kernelClock?.cyclesUntilDeadline ?? Infinity;
         const budget = Math.max(1, Math.ceil(deadline / instructionCount));
         if (runner) {
             this.stats.wasmRuns++;
