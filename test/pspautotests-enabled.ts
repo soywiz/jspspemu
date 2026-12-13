@@ -425,6 +425,7 @@ export const enabledPspAutotests: readonly string[] = [
     'utility/msgdialog/dialog',
     'utility/savedata/autosave',
     'utility/savedata/initstatus',
+    'utility/savedata/listtimes',
     'utility/savedata/makedata',
     'utility/savedata/nomemstick',
     'utility/savedata/noupdate',

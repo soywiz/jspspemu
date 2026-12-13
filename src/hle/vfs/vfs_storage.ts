@@ -9,6 +9,7 @@ interface StorageRecord {
     name: string;
     content: Uint8Array;
     date: Date;
+    created?: Date;
     exists: boolean;
     directory?: boolean;
     readOnly?: boolean;
@@ -160,7 +161,7 @@ export class StorageVfs extends Vfs {
             const key = node.key!;
             const file = this.files.get(key) ?? {key, record, handles: 0};
             if (flags & FileOpenFlags.Truncate) {
-                const truncated = {...record, content: new Uint8Array(0), date: new Date()};
+                const truncated = withContent(record, new Uint8Array(0));
                 await db.replaceAsync([[key, truncated]], []);
                 file.record = truncated;
             }
@@ -179,7 +180,7 @@ export class StorageVfs extends Vfs {
             const content = new Uint8Array(size);
             content.set(old.subarray(0, size));
             content.set(new Uint8Array(data), offset);
-            const record = {...file.record, content, date: new Date()};
+            const record = withContent(file.record, content);
             await (await this.database()).replaceAsync([[file.key, record]], []);
             file.record = record;
             return offset + data.byteLength;
@@ -308,16 +309,27 @@ function makeRecord(name: string, directory = false, date = new Date()): Storage
     return {name, directory, content: new Uint8Array(0), date, exists: true};
 }
 
+function withContent(record: StorageRecord, content: Uint8Array): StorageRecord {
+    return {...record, content, created: record.created ?? record.date, date: new Date()};
+}
+
 function toStat(record: StorageRecord): VfsStat {
+    const creation = new Date(record.created ?? record.date);
+    const access = new Date(creation);
+    const modification = new Date(record.date);
+    // FAT keeps the access date and stores modification time in two-second steps.
+    creation.setMilliseconds(0);
+    access.setHours(0, 0, 0, 0);
+    modification.setSeconds(modification.getSeconds() & ~1, 0);
     return {
         name: record.name,
         size: record.content.byteLength,
         isDirectory: !!record.directory,
         readOnly: record.readOnly,
         shortName: record.shortName,
-        timeCreation: record.date,
-        timeLastAccess: record.date,
-        timeLastModification: record.date,
+        timeCreation: creation,
+        timeLastAccess: access,
+        timeLastModification: modification,
     };
 }
 

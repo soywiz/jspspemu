@@ -63,7 +63,15 @@ export class MemoryStickVfs extends ProxyVfs {
 
     async getStatPromiseAsync(path: string) {
         if (!this.isInserted()) throw this.removedError();
-        return super.getStatPromiseAsync(path);
+        let firstError: unknown;
+        for (const vfs of this.parentVfsList) {
+            try {
+                return await vfs.getStatPromiseAsync(path);
+            } catch (error) {
+                firstError ??= error;
+            }
+        }
+        throw firstError ?? new FileNotFoundError(path);
     }
 
     private mutate(operation: (storage: Vfs) => PromiseFast<void>) {
