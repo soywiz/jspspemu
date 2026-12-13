@@ -168,13 +168,18 @@ export class IoFileMgrForUser {
 	}
 
 	@nativeFunction(0x6A638D83, 150)
-	@I32 sceIoRead(@I32 fileId: number, @U32 outputPointer: number, @I32 outputLength: number):number | PromiseFast<number> {
+	@I32 sceIoRead(@I32 fileId: number, @U32 outputPointer: number, @I32 outputLength: number, @THREAD thread: Thread) {
         if (fileId === IoFileMgrForUser.STDIN_ID) return 0;
 		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const file = this.getFileById(fileId);
 
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const error = this.bufferError(outputPointer, outputLength);
+        // The driver rejects a null buffer after rescheduling the caller, even for an empty read.
+        if (error === SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT && thread.manager.dispatchEnabled &&
+            thread.state.IC && !thread.state.insideInterrupt) {
+            return thread.delay(100, AcceptCallbacks.NO, error);
+        }
         if (error) return error;
         if (outputLength === 0) return 0;
         return this.read(file, outputPointer, outputLength);

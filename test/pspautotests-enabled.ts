@@ -21,6 +21,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/mp3/init',
     'audio/mp3/initresource',
     'audio/mp3/mp3test',
+    'audio/mp3/notifyadd',
     'audio/mp3/release',
     'audio/mp3/reserve',
     'audio/mp3/resetposbyframe',
