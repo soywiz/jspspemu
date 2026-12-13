@@ -32,6 +32,7 @@ export class sceAtrac3plus {
     }
 
     private readonly atracIDs: Array<AtracID | undefined> = new Array(6).fill(undefined);
+    private readonly previousSecondBuffers: Array<{address: number, capacity: number} | undefined> = [];
     private codecSlots = this.makeSlots(2, 2);
     private initialized = true;
 
@@ -49,6 +50,7 @@ export class sceAtrac3plus {
         if (this.atracIDs.some(id => id !== undefined)) return SceKernelErrors.ERROR_BUSY;
         if (!this.initialized && thread.state.insideInterrupt && (at3 > 0 || at3plus > 0)) return 0x807F00FD;
         this.codecSlots = this.makeSlots(at3, at3plus);
+        this.previousSecondBuffers.length = 0;
         const closing = at3 === 0 && at3plus === 0;
         const opening = !this.initialized && this.codecSlots.length > 0;
         this.initialized = !closing;
@@ -145,15 +147,23 @@ export class sceAtrac3plus {
         }
         id.dataMem = new Uint8ArrayMem(id.data);
         id.startAddr = id.readAddr = id.currentFrame = 0;
-        id.loopByteOffset = 0;
-        id.secondBufferAddress = id.secondBufferCapacity = 0;
-        id.secondPlaybackEnd = 0;
         id.endAddr = data.length;
+        id.loopByteOffset = 0;
+        if (id.bufferState === AtracBufferState.StreamingLoopWithTrailer) {
+            id.secondBufferAddress = id.secondBufferCapacity = 0;
+        }
+        id.secondPlaybackEnd = 0;
         id.decoder.init(info.atracBytesPerFrame, info.atracChannels, 2, 0);
         id.skipSamples = id.firstValidSample % id.frameSamples;
         id.pendingPreroll = Math.floor(id.firstValidSample / id.frameSamples);
         id.codecError = 0;
         this.decodePreroll(id);
+        if (id.streamed && info.atracBytesPerFrame > 0) {
+            // The ring wraps on a frame boundary. Its trailing partial frame is also visible at offset zero.
+            const frameSize = info.atracBytesPerFrame;
+            const wrap = info.inputFileDataOffset + Math.floor((capacity - info.inputFileDataOffset) / frameSize) * frameSize;
+            if (wrap > 0 && wrap < capacity) this.context.memory.getPointerU8Array(address, capacity).copyWithin(0, wrap);
+        }
         if (id.context) this.writeAtracContext(this.atracIDs.indexOf(id), id, true);
     }
 
@@ -197,7 +207,7 @@ export class sceAtrac3plus {
         output.writeInt32(loop ? firstValidSample + loop.startSample : 0).writeInt32(loop ? firstValidSample + loop.endSample : 0);
         output.writeInt32(firstValidSample).writeUInt8(id.pendingPreroll);
         output.skip(1);
-        output.writeUInt8(Number(id.readingSecondBuffer)).writeUInt8(info.atracChannels).writeInt16(info.atracBytesPerFrame).writeInt16(id.codec);
+        output.writeUInt8(id.streamBuffer).writeUInt8(info.atracChannels).writeInt16(info.atracBytesPerFrame).writeInt16(id.codec);
         output.writeInt32(info.inputFileDataOffset).writeInt32(info.inputFileDataOffset + id.fileReadOffset);
         output.writeInt32(info.inputFileDataOffset + info.inputDataSize).writeInt32(info.loopNum);
         output.writeInt32(id.streamed ? id.byteAvailable : id.endAddr);
@@ -314,7 +324,10 @@ export class sceAtrac3plus {
         if (!id.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
 
         const prerollError = this.decodePreroll(id);
-        if (prerollError) return prerollError;
+        if (prerollError) {
+            if (samplesNbrAddr?.available >= 4) samplesNbrAddr.writeInt32(0);
+            return prerollError;
+        }
 
         const samples = id.getNumberOfSamplesInNextFrame();
         const frameSamples = this.getMaxSamples(id.codec);
@@ -330,7 +343,12 @@ export class sceAtrac3plus {
         const direct = id.skipSamples === 0 && samples === frameSamples && samplesAddr?.available >= samples * 4;
         const pcm = direct ? samplesAddr : Stream.fromSize(frameSamples * 4);
         const decoded = this.decodeFrame(id, pcm);
-        if (decoded < 0) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
+        if (decoded < 0) {
+            id.codecError = 0x20b;
+            if (samplesNbrAddr?.available >= 4) samplesNbrAddr.writeInt32(0);
+            if (outEndAddr?.available >= 4) outEndAddr.writeInt32(0);
+            return SceKernelErrors.ATRAC_ERROR_API_FAIL;
+        }
         if (!direct && samplesAddr?.available >= samples * 4) {
             samplesAddr.writeBytes(pcm.sliceWithLength(id.skipSamples * 4, samples * 4).readBytes(samples * 4));
         }
@@ -351,7 +369,9 @@ export class sceAtrac3plus {
 	@nativeFunction(0x61EB33F5, 150)
     @U32 sceAtracReleaseAtracID(@I32 atID: number) {
 		if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
-        this.getAtrac(atID).context?.deallocate();
+        const atrac = this.getAtrac(atID);
+        this.previousSecondBuffers[atID] = {address: atrac.secondBufferAddress, capacity: atrac.secondBufferCapacity};
+        atrac.context?.deallocate();
         this.atracIDs[atID] = undefined;
 		return 0;
 	}
@@ -398,7 +418,13 @@ export class sceAtrac3plus {
 		}
 		const id = this.codecSlots.findIndex((codec, index) => codec === codecType && !this.atracIDs[index]);
 		if (id < 0) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
-		this.atracIDs[id] = new AtracID(codecType);
+        const atrac = new AtracID(codecType);
+        const previous = this.previousSecondBuffers[id];
+        if (previous) {
+            atrac.secondBufferAddress = previous.address;
+            atrac.secondBufferCapacity = previous.capacity;
+        }
+		this.atracIDs[id] = atrac;
 		return id;
 	}
 
@@ -596,20 +622,34 @@ export class sceAtrac3plus {
         return 0;
     }
 
-	@nativeFunction(0xE88F759B, 150)
-	@U32 sceAtracGetInternalErrorInfo(@I32 id: number, @PTR errorResultPtr: Stream) {
-		throw new Error("Not implemented sceAtracGetInternalErrorInfo");
-	}
+    @nativeFunction(0xE88F759B, 150)
+    @U32 sceAtracGetInternalErrorInfo(@I32 id: number, @PTR errorResultPtr: Stream) {
+        if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const atrac = this.getAtrac(id);
+        if (!atrac.dataMem || this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        if (errorResultPtr?.available >= 4) errorResultPtr.writeInt32(atrac.codecError);
+        return 0;
+    }
 
-	@nativeFunction(0xB3B5D042, 150)
-	@U32 sceAtracGetOutputChannel(@I32 id: number, @PTR outputChannelPtr: Stream) {
-		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
-        const atrac3 = this.getAtrac(id);
-        const sceAudioChReserve = this.context.moduleManager.getByName('sceAudio').getByName('sceAudioChReserve').nativeCall;
-        const channel = sceAudioChReserve(-1, this.getMaxSamples(Atrac3plusConstants.PSP_CODEC_AT3PLUS), 0);
-        outputChannelPtr.writeInt32(channel);
-		return 0;
-	}
+    @nativeFunction(0xFAA4F89B, 150)
+    @U32 sceAtracGetLoopStatus(@I32 id: number, @PTR count: Stream, @PTR status: Stream) {
+        if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const atrac = this.getAtrac(id);
+        if (!atrac.dataMem || this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        const loop = atrac.info.loops[0];
+        if (count?.available >= 4) count.writeInt32(atrac.info.loopNum);
+        if (status?.available >= 4) status.writeInt32(Number(!!loop && (atrac.info.loopNum !== 0 || atrac.currentFrame <= loop.endSample)));
+        return 0;
+    }
+
+    @nativeFunction(0xB3B5D042, 250)
+    @U32 sceAtracGetOutputChannel(@I32 id: number, @PTR outputChannelPtr: Stream) {
+        if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const atrac = this.getAtrac(id);
+        if (!atrac.dataMem || this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        if (outputChannelPtr?.available >= 4) outputChannelPtr.writeInt32(2);
+        return 0;
+    }
 }
 
 class Uint8ArrayMem implements IMemory {
@@ -660,9 +700,15 @@ class AtracID {
         return Math.min(this.info.inputDataSize, (Math.floor(end / this.frameSamples) + 1) * this.info.atracBytesPerFrame);
     }
     get readingSecondBuffer() { return this.fileReadOffset < this.secondPlaybackEnd && this.fileReadOffset >= this.loopEndOffset; }
+    get streamBuffer() {
+        if (this.readingSecondBuffer) return 1;
+        return this.secondPlaybackEnd && this.fileReadOffset === this.secondPlaybackEnd ? 2 : 0;
+    }
 
     includeSecondBuffer() {
-        if (this.secondPlaybackEnd && this.endAddr === this.loopEndOffset) this.endAddr = this.secondPlaybackEnd;
+        if (this.secondPlaybackEnd && this.endAddr - this.loopByteOffset === this.loopEndOffset) {
+            this.endAddr = this.loopByteOffset + this.secondPlaybackEnd;
+        }
     }
 
     get bufferState() {
@@ -681,10 +727,9 @@ class AtracID {
     }
 
     get remainingFramesStatus() {
+        if (this.cyclicStream) return this.loopStreamRemainingFrames();
         const fullyBuffered = this.endAddr - this.loopByteOffset >= this.info.inputDataSize;
-        if (!fullyBuffered || (this.streamed && this.playbackLoop)) {
-            return Math.max(0, this.remainFrames - this.pendingPreroll);
-        }
+        if (!fullyBuffered) return Math.max(0, this.remainFrames - this.pendingPreroll);
         if (!this.streamed) return Atrac3plusConstants.PSP_ATRAC_ALLDATA_IS_ON_MEMORY;
         return this.bufferState === AtracBufferState.StreamingLoop ? Atrac3plusConstants.PSP_ATRAC_LOOP_STREAM_DATA_IS_ON_MEMORY :
             Atrac3plusConstants.PSP_ATRAC_NONLOOP_STREAM_DATA_IS_ON_MEMORY;
@@ -695,8 +740,13 @@ class AtracID {
     }
 
     getStreamDataInfo() {
-        const dataOffset = this.endAddr - this.loopByteOffset;
-        const writeLimit = this.secondPlaybackEnd && dataOffset < this.loopEndOffset ? this.loopEndOffset : this.info.inputDataSize;
+        const loopEnd = this.loopEndOffset;
+        let dataOffset = this.endAddr - this.loopByteOffset;
+        const writeLimit = this.cyclicStream || (this.secondPlaybackEnd && dataOffset < loopEnd) ? loopEnd : this.info.inputDataSize;
+        if (this.cyclicStream && dataOffset >= loopEnd) {
+            const loopStart = this.loopStartSeek.readOffset;
+            dataOffset = loopStart + (dataOffset - loopEnd) % (loopEnd - loopStart);
+        }
         const remaining = writeLimit - dataOffset;
         if (remaining <= 0) return {bufferOffset: 0, writable: 0, fileOffset: 0};
         const fileOffset = this.info.inputFileDataOffset + dataOffset;
@@ -704,11 +754,12 @@ class AtracID {
 
         // The circular buffer wraps at the last complete frame that fits after its read cursor.
         const frameSize = this.info.atracBytesPerFrame;
-        const secondBytes = this.secondPlaybackEnd ? Math.max(0, Math.min(this.endAddr, this.secondPlaybackEnd) -
-            Math.max(this.readAddr, this.loopEndOffset)) : 0;
+        const secondBytes = this.secondPlaybackEnd ? Math.max(0, Math.min(this.endAddr - this.loopByteOffset, this.secondPlaybackEnd) -
+            Math.max(this.fileReadOffset, loopEnd)) : 0;
         const primaryBytes = this.byteAvailable - secondBytes;
-        const end = this.guestReadOffset + Math.floor((this.guestCapacity - this.guestReadOffset) / frameSize) * frameSize;
-        const next = this.guestReadOffset + primaryBytes;
+        const guestOffset = this.readingSecondBuffer ? 0 : this.guestReadOffset;
+        const end = guestOffset + Math.floor((this.guestCapacity - guestOffset) / frameSize) * frameSize;
+        const next = guestOffset + primaryBytes;
         const offset = next >= end ? next - end : next;
         const space = next >= end ? end - primaryBytes : end - next;
         const free = this.data.length - primaryBytes;
@@ -718,7 +769,7 @@ class AtracID {
     getNumberOfSamplesInNextFrame() {
         if (this.decodingReachedEnd) return 0;
         const size = this.frameSamples - this.skipSamples;
-        const endSample = this.playbackLoop?.endSample ?? this.info.atracEndSample;
+        const endSample = this.info.atracEndSample;
         if (endSample < 0) return size;
         return Math.max(0, Math.min(size, endSample - this.currentFrame + 1));
     }
@@ -726,8 +777,35 @@ class AtracID {
     private get playbackLoop() {
         const loop = this.info.loops[0];
         if (this.info.loopNum && loop && loop.startSample <= loop.endSample && this.currentFrame <= loop.endSample &&
-            (!this.streamed || this.bufferState === AtracBufferState.StreamingLoop)) return loop;
+            (!this.streamed || this.cyclicStream)) return loop;
         return undefined;
+    }
+
+    private get cyclicStream() {
+        const state = this.bufferState;
+        return (state === AtracBufferState.StreamingLoop ||
+            (state === AtracBufferState.StreamingLoopWithTrailer && this.currentFrame <= this.info.loops[0].endSample)) &&
+            this.loopEndOffset > this.loopStartSeek.readOffset;
+    }
+
+    private get loopStartSeek() { return this.getSeekPoint(this.firstValidSample + this.info.loops[0].startSample); }
+
+    private loopStreamRemainingFrames() {
+        const frameSize = this.info.atracBytesPerFrame;
+        const loopEnd = this.loopEndOffset;
+        const beyondLoop = this.endAddr - this.loopByteOffset - loopEnd;
+        if (beyondLoop < 0) return Math.max(0, this.remainFrames - this.pendingPreroll);
+
+        const loopStart = this.loopStartSeek;
+        const loopBytes = loopEnd - loopStart.readOffset;
+        const readyLoops = Math.floor(beyondLoop / loopBytes);
+        if (this.info.loopNum >= 0 && readyLoops >= this.info.loopNum) {
+            return Atrac3plusConstants.PSP_ATRAC_LOOP_STREAM_DATA_IS_ON_MEMORY;
+        }
+        const readyFrames = Math.floor((loopEnd - this.fileReadOffset) / frameSize);
+        const repeatFrames = readyLoops * (loopBytes / frameSize - loopStart.preroll);
+        const trailingFrames = Math.max(0, Math.floor((beyondLoop % loopBytes) / frameSize) - loopStart.preroll);
+        return Math.max(0, readyFrames + repeatFrames + trailingFrames - this.pendingPreroll);
     }
 
     getSeekPoint(absoluteSample: number) {
@@ -743,7 +821,16 @@ class AtracID {
         this.moveNext();
         this.currentFrame += samples;
         this.skipSamples = 0;
-        if (!loop || this.currentFrame <= loop.endSample) return;
+        if (!loop) {
+            if (this.bufferState === AtracBufferState.StreamingLoopWithTrailer && this.currentFrame > this.info.loops[0].endSample &&
+                this.fileReadOffset >= this.loopEndOffset && !this.secondPlaybackEnd) {
+                const bytes = Math.floor(this.secondBufferCapacity / this.info.atracBytesPerFrame) * this.info.atracBytesPerFrame;
+                this.secondPlaybackEnd = Math.min(this.info.inputDataSize, this.loopEndOffset + bytes);
+                this.endAddr = this.loopByteOffset + this.secondPlaybackEnd;
+            }
+            return;
+        }
+        if (this.currentFrame <= loop.endSample) return;
 
         const seek = this.getSeekPoint(this.firstValidSample + loop.startSample);
         if (this.streamed) this.loopByteOffset = this.readAddr - seek.readOffset;
@@ -766,7 +853,10 @@ class AtracID {
         const frameBytes = this.info.atracBytesPerFrame;
         const second = this.readingSecondBuffer;
         this.readAddr += frameBytes;
-        if (second) return;
+        if (second) {
+            if (!this.readingSecondBuffer) this.guestReadOffset = 0;
+            return;
+        }
         const next = this.guestReadOffset + frameBytes;
         this.guestReadOffset = this.streamed && next + frameBytes > this.guestCapacity ? 0 : next;
     }
