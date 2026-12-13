@@ -91,9 +91,15 @@ export class ThreadManForUser {
 		return this.threadUids.get(id);
 	}
 
-	private _sceKernelDelayThreadCB(thread: Thread, delayInMicroseconds: number, acceptCallbacks: AcceptCallbacks) {
+    private checkWait(thread: Thread) {
         if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        return 0;
+    }
+
+	private _sceKernelDelayThreadCB(thread: Thread, delayInMicroseconds: number, acceptCallbacks: AcceptCallbacks) {
+        const error = this.checkWait(thread);
+        if (error) return error;
         thread.manager.clock.advance(2000);
         return thread.delay(delayInMicroseconds, acceptCallbacks);
 	}
@@ -108,10 +114,27 @@ export class ThreadManForUser {
 		return this._sceKernelDelayThreadCB(thread, delayInMicroseconds, AcceptCallbacks.YES);
 	}
 
+	private delaySysClock(thread: Thread, clock: Stream | null, callbacks: AcceptCallbacks) {
+		if (!clock || clock.available < 8) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const low = clock.readUInt32();
+		const high = clock.readUInt32();
+		return this._sceKernelDelayThreadCB(thread, high * 0x100000000 + low, callbacks);
+	}
+
+	@nativeFunction(0xBD123D9E, 150)
+	@U32 sceKernelDelaySysClockThread(@THREAD thread: Thread, @PTR clock: Stream | null) {
+		return this.delaySysClock(thread, clock, AcceptCallbacks.NO);
+	}
+
+	@nativeFunction(0x1181E963, 150)
+	@U32 sceKernelDelaySysClockThreadCB(@THREAD thread: Thread, @PTR clock: Stream | null) {
+		return this.delaySysClock(thread, clock, AcceptCallbacks.YES);
+	}
+
     private waitThreadEnd(current: Thread, threadId: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
         if (threadId === 0 || current.id === threadId) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
-        if (current.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
-        if (!current.manager.dispatchEnabled || !current.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const error = this.checkWait(current);
+        if (error) return error;
         const thread = this.getThreadById(threadId);
         if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         if (!thread.active) {
@@ -293,12 +316,12 @@ export class ThreadManForUser {
 
 	@nativeFunction(0x82826F70, 150)
     @U32 sceKernelSleepThreadCB(@THREAD currentThread: Thread) {
-		return currentThread.wakeupSleepAsync(AcceptCallbacks.YES);
+		return this.checkWait(currentThread) || currentThread.wakeupSleepAsync(AcceptCallbacks.YES);
 	}
 
 	@nativeFunction(0x9ACE131E, 150)
     @U32 sceKernelSleepThread(@THREAD currentThread: Thread) {
-		return currentThread.wakeupSleepAsync(AcceptCallbacks.NO);
+		return this.checkWait(currentThread) || currentThread.wakeupSleepAsync(AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0xD59EAD2F, 150)

@@ -4,6 +4,7 @@ interface Timer {
 }
 
 const CYCLES_PER_MICROSECOND = 222;
+const MAX_HOST_TIMEOUT = 0x7FFFFFFF;
 
 export class KernelClock {
     // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
@@ -50,6 +51,13 @@ export class KernelClock {
         if (!timer) return;
         const milliseconds = (timer.deadline - this.cycles) / (CYCLES_PER_MICROSECOND * 1000);
         if (milliseconds <= 0) return;
+        if (milliseconds > MAX_HOST_TIMEOUT) {
+            this.idleTimer = setTimeout(() => {
+                this.leaveIdle();
+                this.wakeScheduler();
+            }, MAX_HOST_TIMEOUT);
+            return;
+        }
         this.idleTimer = setTimeout(() => {
             this.cycles = timer.deadline;
             this.idleStart = this.idleTimer = undefined;
