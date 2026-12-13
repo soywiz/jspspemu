@@ -368,6 +368,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/wakeup/wakeup',
     'umd/api/api',
     'umd/callbacks/umd',
+    'umd/raw_access/raw_access',
     'umd/register',
     'umd/wait/wait',
     'utility/dialog/abort',

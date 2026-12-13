@@ -21,7 +21,7 @@ import {
     UInt32_2lb,
     UInt8
 } from "../global/struct";
-import {MathUtils, parseIntFormat} from "../global/math";
+import {MathUtils} from "../global/math";
 
 const SECTOR_SIZE = 0x800;
 
@@ -210,16 +210,17 @@ export class Iso extends BaseAsyncStream {
 	get(path: string): IIsoNode {
 		path = path.replace(/^\/+/, '');
 
-        const sce_file = path.match(/^sce_lbn(0x[0-9a-f]+|\d+)_size(0x[0-9a-f]+|\d+)$/i);
-        if (sce_file) {
-            const lba = parseIntFormat(sce_file[1]);
-            const size = parseIntFormat(sce_file[2]);
+        const extent = path.match(/^sce_lbn((?:0x)?[0-9a-f]+)_size((?:0x)?[0-9a-f]+)$/i);
+        if (extent) {
+            const lba = parseInt(extent[1], 16);
+            const size = parseInt(extent[2], 16);
+            const offset = lba * SECTOR_SIZE;
+            if (offset >= this.size) throw new Error(`Invalid ISO sector ${lba}`);
             const dr = new DirectoryRecord();
             dr.extent = lba;
-			dr.size = size;
-			dr.name = '';
-			//console.log(dr);
-			return new IsoNode(this, dr, null);
+            dr.size = Math.min(size, this.size - offset);
+            dr.flags = 0;
+            return new IsoNode(this, dr);
 		}
 
 		if (path == '') return this.root;

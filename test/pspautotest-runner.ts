@@ -8,8 +8,10 @@ import {PspDateFormat} from "../src/hle/config";
 import {PspLanguages} from "../src/hle/structs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {UriVfs} from "../src/hle/vfs/vfs_uri";
+import {Iso} from "../src/format/iso";
 
 const upstreamRoot = 'data/pspautotests-disabled';
+const umdTestImage = upstreamRoot + '/demos/cube.iso';
 
 async function readBrowserDirectory(url: string): Promise<HostDirectory> {
     const data = await downloadFileAsync(`${url}?directory`);
@@ -103,6 +105,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     ]);
     if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
+    const disc = name === 'umd/raw_access/raw_access'
+        ? await Iso.fromStreamAsync(MemoryAsyncStream.fromArrayBuffer(await downloadFileAsync(umdTestImage)))
+        : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
     // The message test repeats the complete dialog lifecycle. Nested browser timers also slow savedata polling.
     const browser = typeof document !== 'undefined';
@@ -127,9 +132,11 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
             const directoryReader = renderer ? readBrowserDirectory : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
-            const mount = new MemoryVfs();
-            emulator.fileManager.mount('disc0', mount);
-            emulator.fileManager.mount('umd0', mount);
+            if (disc) emulator.mountDisc(disc);
+            else {
+                const mount = new MemoryVfs();
+                emulator.fileManager.mount('disc0', mount).mount('umd0', mount);
+            }
             emulator.fileManager.mount('host0', new UriVfs(upstreamRoot, false, directoryReader));
             return await emulator.context.threadManager.waitExitGameAsync();
         };

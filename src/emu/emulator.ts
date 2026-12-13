@@ -313,11 +313,7 @@ export class Emulator {
             }
             case 'iso': {
                 const iso = await Iso.fromStreamAsync(asyncStream);
-                const isoFs = new IsoVfs(iso);
-                this.fileManager.mount('umd0', isoFs);
-                this.fileManager.mount('umd1', isoFs);
-                this.fileManager.mount('disc0', isoFs);
-                this.fileManager.mount('disc1', isoFs);
+                const isoFs = this.mountDisc(iso);
 
                 const exists = await isoFs.existsAsync('PSP_GAME/PARAM.SFO');
 
@@ -344,7 +340,7 @@ export class Emulator {
                     const exists = await isoFs.existsAsync('PSP_GAME/SYSDIR/BOOT.BIN');
                     const path = exists ? 'PSP_GAME/SYSDIR/BOOT.BIN' : 'PSP_GAME/SYSDIR/EBOOT.BIN';
                     const bootBinData = await isoFs.readAllAsync(path)
-                    return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), `umd0:/${path}`);
+                    return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), `disc0:/${path}`);
                 }
             }
             case 'elf': {
@@ -412,6 +408,14 @@ export class Emulator {
 	}
 	
 	onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
+
+    mountDisc(iso: Iso) {
+        const files = new IsoVfs(iso);
+        const media = new IsoVfs(iso, true);
+        this.fileManager.mount('disc0', files).mount('disc1', files);
+        this.fileManager.mount('umd0', media).mount('umd1', media);
+        return files;
+    }
 
 	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader) {
 		if (typeof document != 'undefined') DomHelp.fromId('game_menu').hide();

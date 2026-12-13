@@ -1,13 +1,21 @@
 ﻿import {PromiseFast} from "../../global/utils";
-import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "./vfs";
+import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from "./vfs";
 import {IIsoNode, Iso} from "../../format/iso";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {VfsError} from "./errors";
 
 export class IsoVfs extends Vfs {
-	constructor(private iso: Iso) {
+	constructor(private iso: Iso, private rawDevice = false) {
 		super();
 	}
 
 	async openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode): Promise<VfsEntry> {
+        if (this.rawDevice && /[^/]/.test(path) && !(flags & FileOpenFlags._InternalDirOpen)) {
+            if (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)) {
+                throw new VfsError(SceKernelErrors.ERROR_ERRNO_READ_ONLY, path);
+            }
+            return new VfsEntryStream(this.iso);
+        }
         return new IsoVfsFile(this.iso.get(path));
 	}
 }
