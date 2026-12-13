@@ -12,7 +12,7 @@ function assignFpr(index: number, expr: ANodeStm) { return ast.assignFpr(index, 
 function assignFpr_I(index: number, expr: ANodeStm) { return ast.assignFpr_I(index, expr); }
 function assignIC(expr: ANodeStm) { return ast.assignIC(expr); }
 
-function fcr31_cc() { return ast.fcr31_cc(); }
+function fpuBranchCondition(pc: number) { return ast.call(`state.${CpuStateFields.readFpuBranchCondition}`, [imm32(pc)]); }
 function fpr(index: number) { return ast.fpr(index); }
 function fpr_i(index: number) { return ast.fpr_i(index); }
 function gpr(index: number) { return ast.gpr(index); }
@@ -881,8 +881,8 @@ export class InstructionAst {
 	bgezal(i: Instruction) { return stms([this.bgez(i), assignGpr(31, u_imm32(i.PC + 8))]); }
 	bgezall(i: Instruction) { return stms([this.bgezl(i), assignGpr(31, u_imm32(i.PC + 8))]); }
 
-	bc1t(i: Instruction) { return this._branch(i, fcr31_cc()); }
-	bc1f(i: Instruction) { return this._branch(i, unop("!", fcr31_cc())); }
+	bc1t(i: Instruction) { return this._branch(i, fpuBranchCondition(i.PC)); }
+	bc1f(i: Instruction) { return this._branch(i, unop("!", fpuBranchCondition(i.PC))); }
 
 	bc1tl(i: Instruction) { return this.bc1t(i); }
 	bc1fl(i: Instruction) { return this.bc1f(i); }
@@ -962,23 +962,8 @@ export class InstructionAst {
 	jal(i: Instruction) { return stms([this.j(i), this._callstackPush(i), assignGpr(31, u_imm32(i.PC + 8))]); }
 	jalr(i: Instruction) { return stms([this.jr(i), this._callstackPush(i), assignGpr(i.rd, u_imm32(i.PC + 8)),]); }
 
-	_comp(i: Instruction, fc02: number, fc3: number) {
-        const fc_unordererd = ((fc02 & 1) != 0);
-        const fc_equal = ((fc02 & 2) != 0);
-        const fc_less = ((fc02 & 4) != 0);
-        const fc_inv_qnan = (fc3 != 0); // TODO -- Only used for detecting invalid operations?
-		
-        //return stm(call('state._comp_impl', [fpr(i.fs), fpr(i.ft), immBool(fc_unordererd), immBool(fc_equal), immBool(fc_less), immBool(fc_inv_qnan)]));
-
-        const s = fpr(i.fs).toJs();
-        const t = fpr(i.ft).toJs();
-
-        let parts: string[] = [];
-        if (fc_equal) parts.push(`(${s} == ${t})`);
-		if (fc_less) parts.push(`(${s} < ${t})`);
-		if (parts.length == 0) parts = ['false'];
-		
-		return stm(ast.raw_stm(`state.${CpuStateFields.fcr31_cc} = (isNaN(${s}) || isNaN(${t})) ? ${fc_unordererd} : (${parts.join(' | ')})`));
+	_comp(i: Instruction, condition: number, _signalling: number) {
+        return call_stm(`state.${CpuStateFields.compareFpu}`, [fpr(i.fs), fpr(i.ft), imm32(condition), imm32(i.PC)]);
     }
 
 	"c.f.s"(i: Instruction) { return this._comp(i, 0, 0); }

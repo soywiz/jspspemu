@@ -708,6 +708,7 @@ export class CpuState extends Instruction {
 	setPC(pc: number) {
 	    this.PC = pc
         this.nPC = pc + 4
+        this.fpuCompareNextPC = -1;
     }
 
     get RD(): number { return this.getGPR(this.rd) }
@@ -748,6 +749,7 @@ export class CpuState extends Instruction {
 	    //const oldPC = this.PC
         this.PC = this.nPC
         this.nPC = address
+        if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
         //if (address % 4 != 0) {
         //    try {
         //        const NLINES = 4
@@ -981,6 +983,8 @@ export class CpuState extends Instruction {
 	private fcr31Exceptions = 0;
 	fcr31_cc: boolean = false;
 	fcr31_fs: boolean = false;
+    private fpuCompareNextPC = -1;
+    private fpuConditionBeforeCompare = false;
 	fcr0 = 0x00003351;
 
 	_trace_state() {
@@ -997,6 +1001,7 @@ export class CpuState extends Instruction {
 		this.fcr31Exceptions = value & 0x0001fffc;
 		this.fcr31_cc = (value & 0x00800000) !== 0;
 		this.fcr31_fs = (value & 0x01000000) !== 0;
+        this.fpuCompareNextPC = -1;
 	}
 
 	get fcr0_rev() { return BitUtils.extract(this.fcr0, 0, 8); }
@@ -1016,22 +1021,19 @@ export class CpuState extends Instruction {
 		}
 	}
 
-	_comp_impl(s: number, t: number, fc_unordererd: boolean, fc_equal: boolean, fc_less: boolean, fc_inv_qnan: boolean) {
+    compareFpu(s: number, t: number, condition: number, pc: number) {
+        // The FCR31 read sees the new bit immediately, but the next COP1 branch sees the old bit.
+        this.fpuConditionBeforeCompare = this.fcr31_cc;
+        this.fpuCompareNextPC = pc + 4;
+        this.fcr31_cc = Number.isNaN(s) || Number.isNaN(t) ? (condition & 1) !== 0 :
+            ((condition & 2) !== 0 && s === t) || ((condition & 4) !== 0 && s < t);
+    }
 
-		if (isNaN(s) || isNaN(t)) {
-			this.fcr31_cc = fc_unordererd;
-		}
-		else {
-			//bool cc = false;
-			//if (fc_equal) cc = cc || (s == t);
-			//if (fc_less) cc = cc || (s < t);
-			//return cc;
-            const equal = (fc_equal) && (s == t);
-            const less = (fc_less) && (s < t);
-
-            this.fcr31_cc = (less || equal);
-		}
-	}
+    readFpuBranchCondition(pc: number) {
+        const condition = this.fpuCompareNextPC === pc ? this.fpuConditionBeforeCompare : this.fcr31_cc;
+        this.fpuCompareNextPC = -1;
+        return condition;
+    }
 
     private setFpuExceptions(exceptions: number) {
         const enables = (this.fcr31Exceptions >>> 7) & 31;
@@ -1262,6 +1264,7 @@ export class CpuState extends Instruction {
 	}
 	
 	checkCycles(cycles: number) {
+		if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
 		const timerDue = this.kernelClock?.advance(cycles);
 		if (this.insideInterrupt || this.executionDeadline === Infinity) return;
 		this.cycles += Math.max(cycles, 1);
@@ -1926,10 +1929,10 @@ export class CpuState extends Instruction {
     int_bltzall() { const taken = this.RS < 0; this.int__link(); this.int__branchN_likely(taken) }
     int_bgezall() { const taken = this.RS >= 0; this.int__link(); this.int__branchN_likely(taken) }
 
-    int_bc1t() { this.int__branchN(this.fcr31_cc) }
-    int_bc1f() { this.int__branchN(!this.fcr31_cc) }
-    int_bc1tl() { this.int__branchN_likely(this.fcr31_cc) }
-    int_bc1fl() { this.int__branchN_likely(!this.fcr31_cc) }
+    int_bc1t() { this.int__branchN(this.readFpuBranchCondition(this.PC)) }
+    int_bc1f() { this.int__branchN(!this.readFpuBranchCondition(this.PC)) }
+    int_bc1tl() { this.int__branchN_likely(this.readFpuBranchCondition(this.PC)) }
+    int_bc1fl() { this.int__branchN_likely(!this.readFpuBranchCondition(this.PC)) }
     int_bvt() { this.int__branchN(this.getVfrCc(this.IMM3)); }
     int_bvf() { this.int__branchN(!this.getVfrCc(this.IMM3)); }
     int_bvtl() { this.int__branchN_likely(this.getVfrCc(this.IMM3)); }
@@ -1982,24 +1985,8 @@ export class CpuState extends Instruction {
     "int_c.le.s"() { return this.int__comp(6, 1) }
     "int_c.ngt.s"() { return this.int__comp(7, 1) }
 
-    int__comp(fc02: number, fc3: number) {
-        const fc_unordererd = ((fc02 & 1) != 0);
-        const fc_equal = ((fc02 & 2) != 0);
-        const fc_less = ((fc02 & 4) != 0);
-        const fc_inv_qnan = (fc3 != 0); // TODO -- Only used for detecting invalid operations?
-
-        const s = this.FS;
-        const t = this.FT;
-
-        let result = false
-        if (isNaN(s) || isNaN(t)) {
-            result = result || fc_unordererd
-        } else {
-            if (fc_equal) result = result || (s == t)
-            if (fc_less) result = result || (s < t)
-        }
-
-        this.fcr31_cc = result
+    int__comp(condition: number, _signalling: number) {
+        this.compareFpu(this.FS, this.FT, condition, this.PC);
         this.advance_pc()
     }
 }

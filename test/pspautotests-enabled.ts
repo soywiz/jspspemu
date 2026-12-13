@@ -71,6 +71,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/fpu/fcr',
     'cpu/fpu/fpu',
     'cpu/fpu/fpu_branch',
+    'cpu/fpu/fpu_branch_hazard',
     'cpu/fpu/fpu_nan',
     'cpu/fpu/rounding',
     'cpu/fpu/roundmode',

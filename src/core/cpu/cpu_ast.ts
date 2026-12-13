@@ -306,7 +306,6 @@ export class MipsAstBuilder extends AstBuilder {
 	vfpr_i(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.vfpr_i[${index}]`); }
 	fpr(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.fpr[${index}]`); }
 	fpr_i(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.fpr_i[${index}]`); }
-	fcr31_cc() { return new ANodeExprLValueVar('state.fcr31_cc'); }
 	lo() { return new ANodeExprLValueVar('state.LO'); }
 	hi() { return new ANodeExprLValueVar('state.HI'); }
 	ic() { return new ANodeExprLValueVar('state.IC'); }
