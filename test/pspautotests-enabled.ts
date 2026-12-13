@@ -1,6 +1,7 @@
 export const enabledPspAutotests: readonly string[] = [
     'audio/atrac/atractest',
     'audio/atrac/ids',
+    'audio/atrac/replay',
     'audio/blocking/channels',
     'audio/blocking/contend',
     'audio/blocking/depth',

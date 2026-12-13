@@ -52,26 +52,47 @@ export class sceAtrac3plus {
 
     @nativeFunction(0x7A20E7AF, 150)
 	@U32 sceAtracSetDataAndGetID(@U32 dataPtr: number, @I32 bufferSize: number) {
-        const track = this.readTrack(dataPtr, bufferSize);
+        return this.setDataAndGetId(dataPtr, bufferSize, bufferSize);
+	}
+
+    @nativeFunction(0x0FAE370E, 150)
+    @U32 sceAtracSetHalfwayBufferAndGetID(@U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number) {
+        if (readSize > bufferSize) return SceKernelErrors.ATRAC_ERROR_INCORRECT_READ_SIZE;
+        return this.setDataAndGetId(dataPtr, readSize, bufferSize);
+    }
+
+    private setDataAndGetId(dataPtr: number, readSize: number, bufferSize: number) {
+        const track = this.readTrack(dataPtr, readSize, bufferSize);
         if (typeof track === "number") return track;
         const id = this.sceAtracGetAtracID(track.codec);
         if (!this.hasById(id)) return id;
-        this.setTrack(this.getAtrac(id), track.info, track.data);
+        this.setTrack(this.getAtrac(id), track.info, track.data, dataPtr, track.capacity);
         return id;
-	}
+    }
 
     @nativeFunction(0x0E2A73AB, 150)
     @U32 sceAtracSetData(@I32 atID: number, @U32 dataPtr: number, @I32 bufferSize: number) {
+        return this.setData(atID, dataPtr, bufferSize, bufferSize);
+    }
+
+    @nativeFunction(0x3F6E26B5, 150)
+    @U32 sceAtracSetHalfwayBuffer(@I32 atID: number, @U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number) {
+        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        if (readSize > bufferSize) return SceKernelErrors.ATRAC_ERROR_INCORRECT_READ_SIZE;
+        return this.setData(atID, dataPtr, readSize, bufferSize);
+    }
+
+    private setData(atID: number, dataPtr: number, readSize: number, bufferSize: number) {
         if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const id = this.getAtrac(atID);
-        const track = this.readTrack(dataPtr, bufferSize);
+        const track = this.readTrack(dataPtr, readSize, bufferSize);
         if (typeof track === "number") return track;
         if (track.codec !== id.codec) return 0x80630007;
-        this.setTrack(id, track.info, track.data);
+        this.setTrack(id, track.info, track.data, dataPtr, track.capacity);
         return 0;
     }
 
-    private readTrack(address: number, size: number) {
+    private readTrack(address: number, size: number, capacity: number) {
         const memory = this.context.memory;
         if (size >= 0 && size < 12) return Atrac3plusConstants.ERROR_ATRAC_INVALID_SIZE;
         if (!memory.isValidAddress(address)) return Atrac3plusConstants.ERROR_ATRAC_UNKNOWN_FORMAT;
@@ -84,13 +105,22 @@ export class sceAtrac3plus {
         const offset = info.inputFileDataOffset;
         const stored = Math.max(0, Math.min(info.inputDataSize, length - offset));
         const data = stream.sliceWithLength(offset, stored).readBytesCloned(stored);
-        return {codec: codec as CodecType, info, data};
+        return {codec: codec as CodecType, info, data, capacity: capacity < 0 ? available : Math.min(capacity, available)};
     }
 
-    private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array) {
+    private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array, address: number, capacity: number) {
         id.info = info;
-        id.data = data;
-        id.dataMem = new Uint8ArrayMem(data);
+        id.guestBuffer = address;
+        id.guestCapacity = capacity;
+        id.guestReadOffset = info.inputFileDataOffset;
+        id.streamed = capacity < info.inputFileDataOffset + info.inputDataSize;
+        if (data.length < info.inputDataSize) {
+            id.data = new Uint8Array(Math.min(capacity, info.inputDataSize));
+            id.data.set(data);
+        } else {
+            id.data = data;
+        }
+        id.dataMem = new Uint8ArrayMem(id.data);
         id.startAddr = id.readAddr = id.currentFrame = 0;
         id.endAddr = data.length;
         id.decoder.init(info.atracBytesPerFrame, info.atracChannels, 2, 0);
@@ -199,6 +229,10 @@ export class sceAtrac3plus {
             this.writeDecodeResult(samplesNbrAddr, outEndAddr, remainFramesAddr, 0, true, id.remainingFramesStatus);
             return SceKernelErrors.ATRAC_ERROR_ALL_DATA_DECODED;
         }
+        if (id.remainFrames === 0) {
+            this.writeDecodeResult(samplesNbrAddr, outEndAddr, remainFramesAddr, 0, false, 0);
+            return SceKernelErrors.ATRAC_ERROR_BUFFER_IS_EMPTY;
+        }
         if (id.codec !== CodecType.PSP_MODE_AT_3_PLUS) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
         const direct = id.skipSamples === 0 && samples === frameSamples && samplesAddr?.available >= samples * 4;
         const pcm = direct ? samplesAddr : Stream.fromSize(frameSamples * 4);
@@ -280,34 +314,45 @@ export class sceAtrac3plus {
     }
 	
 	@nativeFunction(0x7DB31251, 150)
-	@U32 sceAtracAddStreamData(@I32 id: number, @I32 bytesToAdd: number) {
-		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
-        const atrac3 = this.getAtrac(id);
-        //console.warn("Not implemented sceAtracAddStreamData", id, bytesToAdd, atrac3);
-		//throw (new Error("Not implemented sceAtracAddStreamData"));
-		//return -1;
+	@U32 sceAtracAddStreamData(@I32 id: number, @U32 bytesToAdd: number) {
+		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const atrac = this.getAtrac(id);
+        if (!atrac.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        if (!atrac.streamed && atrac.endAddr >= atrac.info.inputDataSize) return SceKernelErrors.ATRAC_ERROR_ALL_DATA_LOADED;
+        if (bytesToAdd === 0) return 0;
+
+        const {bufferOffset, writable} = atrac.getStreamDataInfo();
+        if (bytesToAdd > writable) return SceKernelErrors.ATRAC_ERROR_ADD_DATA_IS_TOO_BIG;
+        const memory = this.context.memory;
+        const address = atrac.guestBuffer + bufferOffset;
+        if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < bytesToAdd) {
+            return SceKernelErrors.ERROR_INVALID_POINTER;
+        }
+        const input = memory.getPointerU8Array(address, bytesToAdd);
+        const offset = atrac.endAddr % atrac.data.length;
+        const firstSize = Math.min(input.length, atrac.data.length - offset);
+        atrac.data.set(input.subarray(0, firstSize), offset);
+        atrac.data.set(input.subarray(firstSize));
+        atrac.endAddr += bytesToAdd;
 		return 0;
 	}
 
 	@nativeFunction(0x5D268707, 150)
 	@U32 sceAtracGetStreamDataInfo(
 	    @I32 id: number,
-        @PTR writePointerPointer: Stream,
-        @PTR availableBytesPtr: Stream,
-        @PTR readOffsetPtr: Stream
+        @PTR writePointerPointer: Stream | null,
+        @PTR availableBytesPtr: Stream | null,
+        @PTR readOffsetPtr: Stream | null
     ) {
-		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_NO_ATRACID;
-        const atrac3 = this.getAtrac(id);
-        writePointerPointer.writeInt32(0);
-		availableBytesPtr.writeInt32(0);
-		readOffsetPtr.writeInt32(0);
-		//WritePointerPointer = Atrac.PrimaryBuffer.Low; // @FIXME!!
-		//AvailableBytes = Atrac.PrimaryBuffer.Size;
-		//ReadOffset = Atrac.PrimaryBufferReaded;
-
-		//console.warn("Not implemented sceAtracGetStreamDataInfo");
-		//throw (new Error("Not implemented sceAtracGetStreamDataInfo"));
-		//return -1;
+		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const atrac = this.getAtrac(id);
+        if (!atrac.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        const {bufferOffset, writable, fileOffset} = atrac.getStreamDataInfo();
+        if (writePointerPointer && writePointerPointer.available >= 4) {
+            writePointerPointer.writeUInt32(atrac.guestBuffer + bufferOffset);
+        }
+        if (availableBytesPtr && availableBytesPtr.available >= 4) availableBytesPtr.writeInt32(writable);
+        if (readOffsetPtr && readOffsetPtr.available >= 4) readOffsetPtr.writeUInt32(fileOffset);
 		return 0;
 	}
 
@@ -342,7 +387,7 @@ class Uint8ArrayMem implements IMemory {
     }
 
     read8(addr: Int): Int {
-        return this.data[addr]
+        return this.data[addr % this.data.length];
     }
 }
 
@@ -366,6 +411,10 @@ class AtracID {
     endAddr: Int = 0
     currentFrame = 0
     skipSamples = 0;
+    guestBuffer = 0;
+    guestCapacity = 0;
+    guestReadOffset = 0;
+    streamed = false;
 
     get byteLength(): Int { return this.endAddr - this.startAddr }
     get byteOffset(): Int { return this.readAddr - this.startAddr }
@@ -375,11 +424,29 @@ class AtracID {
     }
 
     get remainingFramesStatus() {
-        return this.data.length >= this.info.inputDataSize ? Atrac3plusConstants.PSP_ATRAC_ALLDATA_IS_ON_MEMORY : this.remainFrames;
+        if (this.endAddr < this.info.inputDataSize) return this.remainFrames;
+        return this.streamed ? Atrac3plusConstants.PSP_ATRAC_NONLOOP_STREAM_DATA_IS_ON_MEMORY :
+            Atrac3plusConstants.PSP_ATRAC_ALLDATA_IS_ON_MEMORY;
     }
 
     get decodingReachedEnd() {
-        return this.remainFrames <= 0
+        return this.info.inputDataSize - this.readAddr < this.info.atracBytesPerFrame;
+    }
+
+    getStreamDataInfo() {
+        const remaining = this.info.inputDataSize - this.endAddr;
+        if (remaining <= 0) return {bufferOffset: 0, writable: 0, fileOffset: 0};
+        const fileOffset = this.info.inputFileDataOffset + this.endAddr;
+        if (!this.streamed) return {bufferOffset: fileOffset, writable: remaining, fileOffset};
+
+        // The circular buffer wraps at the last complete frame that fits after its read cursor.
+        const frameSize = this.info.atracBytesPerFrame;
+        const end = this.guestReadOffset + Math.floor((this.guestCapacity - this.guestReadOffset) / frameSize) * frameSize;
+        const next = this.guestReadOffset + this.byteAvailable;
+        const offset = next >= end ? next - end : next;
+        const space = next >= end ? end - this.byteAvailable : end - next;
+        const free = this.data.length - this.byteAvailable;
+        return {bufferOffset: offset, writable: Math.max(0, Math.min(remaining, space, free)), fileOffset};
     }
 
     getNumberOfSamplesInNextFrame() {
@@ -398,6 +465,9 @@ class AtracID {
     }
 
     moveNext() {
-        this.readAddr += this.info.atracBytesPerFrame
+        const frameBytes = this.info.atracBytesPerFrame;
+        this.readAddr += frameBytes;
+        const next = this.guestReadOffset + frameBytes;
+        this.guestReadOffset = this.streamed && next + frameBytes > this.guestCapacity ? 0 : next;
     }
 }
