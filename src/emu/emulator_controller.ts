@@ -28,6 +28,11 @@ export class EmulatorController {
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
         emulator.canvas = canvas;
         emulator.webgl_canvas = webglCanvas;
+        emulator.showSystemMessage = (message, yesNo) => {
+            if (yesNo) return window.confirm(message);
+            window.alert(message);
+            return true;
+        };
         emulator.config.language = Config.detectLanguage();
         driver.register(emulator.memory);
         emulator.onPic0.add(data => Html5Icons.setPic0(data));

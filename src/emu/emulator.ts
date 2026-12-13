@@ -62,6 +62,7 @@ const console = logger.named('emulator');
 export class Emulator {
 	// @ts-ignore
     public context: EmulatorContext;
+    showSystemMessage?: EmulatorContext['showSystemMessage'];
 	public memory: Memory;
     // @ts-ignore
 	private memoryManager: MemoryManager;
@@ -142,6 +143,7 @@ export class Emulator {
         if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
         this.memory.reset()
         this.context = new EmulatorContext()
+        this.context.showSystemMessage = this.showSystemMessage;
         this.memoryManager = new MemoryManager()
         this.interruptManager = new InterruptManager()
         this.syscallManager = new SyscallManager(this.context)

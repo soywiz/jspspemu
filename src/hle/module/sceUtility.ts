@@ -16,26 +16,26 @@ import {Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
-import {EmulatorUI} from "../../ui/emulator_ui";
 import {PspLanguages} from "../structs";
 
 export class sceUtility {
 	constructor(private context: EmulatorContext) { }
 
-	private currentStep: DialogStepEnum = DialogStepEnum.NONE;
+	private dialogType?: DialogType;
+	private message?: MessageDialog;
 	private savedata?: SavedataDialog;
 	private readonly loadedModules = new Set<PspModule>();
 
 	@nativeFunction(0x2A2B3DE0, 150)
 	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
 		const result = this.loadModule(module, false);
-		return this.finishModuleChange(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 130 : 25000, result);
+		return this.delayUtilityCall(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 130 : 25000, result);
 	}
 
 	@nativeFunction(0xE49BFE92, 150)
 	@U32 sceUtilityUnloadModule(@I32 module: PspModule, @THREAD thread: Thread) {
 		const result = this.unloadModule(module, false);
-		return this.finishModuleChange(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 110 : 400, result);
+		return this.delayUtilityCall(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 110 : 400, result);
 	}
 
 	private loadModule(module: PspModule, av: boolean) {
@@ -54,14 +54,14 @@ export class sceUtility {
 		return 0;
 	}
 
-	private finishModuleChange(thread: Thread, microseconds: number, result: number) {
+	private delayUtilityCall(thread: Thread, microseconds: number, result: number) {
 		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return result;
 		return thread.delay(microseconds, AcceptCallbacks.NO, result);
 	}
 
     @nativeFunction(0x50C4CD57, 150)
     @U32 sceUtilitySavedataInitStart(@PTR pointer: Stream | null) {
-        if (this.savedata) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (this.savedata || this.message) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (size !== 1480 && size !== 1500 && size !== 1536) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
@@ -76,6 +76,7 @@ export class sceUtility {
         }
 
         const dialog: SavedataDialog = {params, pointer, status: DialogStepEnum.INIT, updating: false};
+        this.dialogType = DialogType.Savedata;
         this.savedata = dialog;
         this.context.threadManager.clock.schedule(100000, () => {
             if (this.savedata === dialog) dialog.status = DialogStepEnum.PROCESSING;
@@ -85,6 +86,7 @@ export class sceUtility {
 
     @nativeFunction(0xD4B95FFB, 150)
     @U32 sceUtilitySavedataUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.Savedata) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         const dialog = this.savedata;
         if (!dialog || dialog.status !== DialogStepEnum.PROCESSING || dialog.updating) {
             return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
@@ -222,6 +224,7 @@ export class sceUtility {
 
     @nativeFunction(0x9790B33C, 150)
     @U32 sceUtilitySavedataShutdownStart() {
+        if (this.dialogType !== DialogType.Savedata) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         const dialog = this.savedata;
         if (!dialog || dialog.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         dialog.status = DialogStepEnum.SHUTDOWN;
@@ -233,32 +236,105 @@ export class sceUtility {
 
     @nativeFunction(0x8874DBE0, 150)
     @U32 sceUtilitySavedataGetStatus() {
+        if (this.dialogType !== DialogType.Savedata) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         return this.savedata?.status ?? DialogStepEnum.NONE;
     }
 
-	@nativeFunction(0x2AD8E239, 150)
-    @U32 async sceUtilityMsgDialogInitStart(@PTR paramsPtr: Stream) {
-		// @TODO: should not stop
-		let params = PspUtilityMsgDialogParams.struct.createProxy(paramsPtr);
-		console.warn('sceUtilityMsgDialogInitStart:', params.message);
-        await EmulatorUI.openMessageAsync(params.message)
-        params.buttonPressed = PspUtilityMsgDialogPressed.PSP_UTILITY_MSGDIALOG_RESULT_YES;
-        this.currentStep = DialogStepEnum.SUCCESS;
+    @nativeFunction(0x2AD8E239, 150)
+    @U32 sceUtilityMsgDialogInitStart(@PTR pointer: Stream | null) {
+        if (this.message || this.savedata) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const size = pointer.clone().readUInt32();
+        if (size !== 572 && size !== 580 && size !== 708) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
+        if (size > pointer.available) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+
+        const copy = Stream.fromSize(PspUtilityMsgDialogParams.struct.length);
+        copy.writeBytes(pointer.clone().readBytes(Math.min(copy.length, size)));
+        copy.position = 0;
+        const params = PspUtilityMsgDialogParams.struct.read(copy);
+        const result = this.checkMessageOptions(params, size);
+        const dialog: MessageDialog = {params, pointer, result, status: DialogStepEnum.INIT, updates: 0, aborted: false};
+        this.dialogType = DialogType.Message;
+        this.message = dialog;
+        // The PSP stays in INIT for about 33 VBlanks while preparing a message dialog.
+        this.context.threadManager.clock.schedule(550000, () => {
+            if (this.message === dialog) dialog.status = DialogStepEnum.PROCESSING;
+        });
         return 0;
-	}
+    }
 
-	@nativeFunction(0x9A1C91D7, 150)
+    private checkMessageOptions(params: PspUtilityMsgDialogParams, size: number) {
+        const {options, mode, errorValue} = params;
+        if (mode === PspUtilityMsgDialogMode.Error && errorValue >= 0) return SceKernelErrors.ERROR_UTILITY_MSGDIALOG_INVALID_ERROR_CODE;
+        if (size === 580 && mode === PspUtilityMsgDialogMode.Text && (options & ~MessageOption.V2TextSupported)) {
+            return SceKernelErrors.ERROR_UTILITY_MSGDIALOG_BAD_OPTION;
+        }
+        if (size === 708 && ((options & ~MessageOption.V3Supported) || ((options & MessageOption.DefaultNo) && !(options & MessageOption.YesNo)))) {
+            return SceKernelErrors.ERROR_UTILITY_MSGDIALOG_BAD_OPTION;
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x9A1C91D7, 150)
     @U32 sceUtilityMsgDialogGetStatus() {
-		try {
-			return this.currentStep;
-		} finally {
-			if (this.currentStep == DialogStepEnum.SHUTDOWN) this.currentStep = DialogStepEnum.NONE;
-		}
-	}
+        if (this.dialogType !== DialogType.Message) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.message?.status ?? DialogStepEnum.NONE;
+    }
 
-	@nativeFunction(0x9A1C91D7, 150)
-    @U32 sceUtilityMsgDialogUpdate(@I32 value: number) {
-	}
+    @nativeFunction(0x95FC253B, 150)
+    @U32 sceUtilityMsgDialogUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.Message) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.message;
+        if (!dialog || dialog.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.updates++;
+        const resultOffset = PspUtilityMsgDialogParams.struct.offsetOfField('result');
+        // The opening animation delays abort and error completion. Games normally update once per VBlank.
+        if (dialog.result) {
+            if (dialog.updates >= 9) {
+                dialog.pointer.sliceFrom(resultOffset).writeInt32(dialog.result);
+                dialog.status = DialogStepEnum.SUCCESS;
+            }
+        } else {
+            dialog.pointer.sliceFrom(resultOffset).writeInt32(0);
+            if (dialog.aborted && dialog.updates >= 8) dialog.status = DialogStepEnum.SUCCESS;
+            if (!dialog.aborted && this.context.showSystemMessage) this.acknowledgeMessage(dialog, this.context.showSystemMessage);
+        }
+        return this.delayUtilityCall(thread, 800, 0);
+    }
+
+    private acknowledgeMessage(dialog: MessageDialog, show: NonNullable<EmulatorContext['showSystemMessage']>) {
+        const {params} = dialog;
+        const text = params.mode === PspUtilityMsgDialogMode.Error ? `PSP error 0x${(params.errorValue >>> 0).toString(16)}` : params.message;
+        const yesNo = (params.options & MessageOption.YesNo) !== 0 && (params.base.size === 708 || params.mode === PspUtilityMsgDialogMode.Text);
+        const accepted = show(text, yesNo);
+        if (params.base.size >= 580) {
+            let button = params.base.size === 708 ? MessageButton.Back : MessageButton.None;
+            if (yesNo) button = accepted ? MessageButton.Yes : MessageButton.No;
+            else if (params.base.size === 708 && (params.options & MessageOption.Ok)) button = MessageButton.Yes;
+            dialog.pointer.sliceFrom(PspUtilityMsgDialogParams.struct.offsetOfField('buttonPressed')).writeInt32(button);
+        }
+        dialog.status = DialogStepEnum.SUCCESS;
+    }
+
+    @nativeFunction(0x4928BD96, 150)
+    @U32 sceUtilityMsgDialogAbort() {
+        if (this.dialogType !== DialogType.Message) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        if (this.message?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        this.message.aborted = true;
+        return 0;
+    }
+
+    @nativeFunction(0x67AF3428, 150)
+    @U32 sceUtilityMsgDialogShutdownStart() {
+        if (this.dialogType !== DialogType.Message) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.message;
+        if (!dialog || dialog.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        this.context.threadManager.clock.schedule(26000, () => {
+            if (this.message === dialog) this.message = undefined;
+        });
+        return 0;
+    }
 
 	@nativeFunction(0x1579A159, 150)
     @U32 sceUtilityLoadNetModule() {
@@ -304,13 +380,13 @@ export class sceUtility {
 	@nativeFunction(0xC629AF26, 150)
 	@U32 sceUtilityLoadAvModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
-		return this.finishModuleChange(thread, 25000, this.loadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
+		return this.delayUtilityCall(thread, 25000, this.loadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
 	}
 
 	@nativeFunction(0xF7D8D092, 150)
 	@U32 sceUtilityUnloadAvModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
-		return this.finishModuleChange(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
+		return this.delayUtilityCall(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
 	}
 }
 
@@ -335,11 +411,22 @@ enum DialogStepEnum {
 	SHUTDOWN = 4,
 }
 
+enum DialogType { Savedata, Message }
+
 interface SavedataDialog {
     params: SceUtilitySavedataParam;
     pointer: Stream;
     status: DialogStepEnum;
     updating: boolean;
+}
+
+interface MessageDialog {
+    params: PspUtilityMsgDialogParams;
+    pointer: Stream;
+    result: number;
+    status: DialogStepEnum;
+    updates: number;
+    aborted: boolean;
 }
 
 enum PspModule {
@@ -399,23 +486,22 @@ const moduleDependencies: Partial<Record<PspModule, PspModule[]>> = {
 };
 
 enum PspUtilityMsgDialogMode {
-	PSP_UTILITY_MSGDIALOG_MODE_ERROR = 0, // Error message
-	PSP_UTILITY_MSGDIALOG_MODE_TEXT = 1, // String message
+	Error = 0,
+	Text = 1,
 }
 
-enum PspUtilityMsgDialogOption {
-	PSP_UTILITY_MSGDIALOG_OPTION_ERROR = 0x00000000, // Error message (why two flags?)
-	PSP_UTILITY_MSGDIALOG_OPTION_TEXT = 0x00000001, // Text message (why two flags?)
-	PSP_UTILITY_MSGDIALOG_OPTION_YESNO_BUTTONS = 0x00000010, // Yes/No buttons instead of 'Cancel'
-	PSP_UTILITY_MSGDIALOG_OPTION_DEFAULT_NO = 0x00000100, // Default position 'No', if not set will default to 'Yes'
+const enum MessageOption {
+	TextSound = 0x1,
+	NoSound = 0x2,
+	YesNo = 0x10,
+	Ok = 0x20,
+	NoCancel = 0x80,
+	DefaultNo = 0x100,
+	V2TextSupported = TextSound | YesNo | DefaultNo,
+	V3Supported = V2TextSupported | NoSound | Ok | NoCancel,
 }
 
-enum PspUtilityMsgDialogPressed {
-	PSP_UTILITY_MSGDIALOG_RESULT_UNKNOWN1 = 0,
-	PSP_UTILITY_MSGDIALOG_RESULT_YES = 1,
-	PSP_UTILITY_MSGDIALOG_RESULT_NO = 2,
-	PSP_UTILITY_MSGDIALOG_RESULT_BACK = 3,
-}
+const enum MessageButton { None, Yes, No, Back }
 
 class PspUtilityDialogCommon extends Struct {
 	@StructInt32 size = 0; // 0000 - Size of the structure
@@ -540,10 +626,10 @@ class SizeRequiredSpaceInfo extends Struct {
 class PspUtilityMsgDialogParams extends Struct {
 	// @ts-ignore
     @StructMember(PspUtilityDialogCommon.struct) base: PspUtilityDialogCommon;
-	@StructInt32 unknown: number = 0 // uint
-	@StructInt32 mnode: PspUtilityMsgDialogMode = PspUtilityMsgDialogMode.PSP_UTILITY_MSGDIALOG_MODE_ERROR // uint
+	@StructInt32 result = 0
+	@StructInt32 mode = PspUtilityMsgDialogMode.Error
 	@StructInt32 errorValue: number = 0 // uint
 	@StructStructUtf8Stringz(512) message: string = '' // byte[512]
-	@StructInt32 options: PspUtilityMsgDialogOption = PspUtilityMsgDialogOption.PSP_UTILITY_MSGDIALOG_OPTION_ERROR
-	@StructInt32 buttonPressed: PspUtilityMsgDialogPressed = PspUtilityMsgDialogPressed.PSP_UTILITY_MSGDIALOG_RESULT_UNKNOWN1
+	@StructInt32 options = 0
+	@StructInt32 buttonPressed = 0
 }

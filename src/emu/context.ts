@@ -68,6 +68,7 @@ export class EmulatorContext {
 	gameTitle = 'unknown';
 	gameId = 'unknown';
     compiledSdkVersion = 0;
+    showSystemMessage?: (message: string, yesNo: boolean) => boolean;
 
 	constructor() {
 	}

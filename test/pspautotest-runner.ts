@@ -104,8 +104,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
-    // This case polls with short sleeps for four guest seconds. Browsers clamp nested timers.
-    const deadlineMs = name === 'utility/savedata/noupdate' && typeof document !== 'undefined' ? 60000 : timeoutMs;
+    // The message test repeats the complete dialog lifecycle. Nested browser timers also slow savedata polling.
+    const needsExtraTime = name === 'utility/msgdialog/dialog' || (name === 'utility/savedata/noupdate' && typeof document !== 'undefined');
+    const deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     const emulator = new Emulator();
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
