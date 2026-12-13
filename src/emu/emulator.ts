@@ -162,13 +162,13 @@ export class Emulator {
         this.fileManager = previous?.fileManager ?? new FileManager()
         this.interop = new Interop()
         this.callbackManager = new CallbackManager(this.interop)
-        this.rtc = new PspRtc()
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager, this.syscallManager, this.cpuConfig)
         if (previous) {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
             this.threadManager.exitResolve = previous.threadManager.exitResolve;
         }
         const clock = this.canvas ? undefined : this.threadManager.clock;
+        this.rtc = new PspRtc(clock)
         this.controller = new PspController(clock)
         this.controller.addContributors(...contributors)
         this.controller.register()

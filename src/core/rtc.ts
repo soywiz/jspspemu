@@ -1,8 +1,17 @@
 ﻿import "../emu/global"
+import type {EmulatedClock} from "./component";
 
 export class PspRtc {
-	getCurrentUnixSeconds() { return Date.now() / 1000; }
-	getCurrentUnixMicroseconds() { return Date.now() * 1000; }
+    private readonly unixOrigin: number;
+
+    constructor(private clock?: EmulatedClock) {
+        this.unixOrigin = Date.now() * 1000 - Math.floor(clock?.microseconds ?? 0);
+    }
+
+	getCurrentUnixSeconds() { return this.getCurrentUnixMicroseconds() / 1000000; }
+	getCurrentUnixMicroseconds() {
+		return this.clock ? this.unixOrigin + Math.floor(this.clock.microseconds) : Date.now() * 1000;
+	}
 	getClockMicroseconds() { return (performance.now() * 1000) >>> 0; }
 	isLeapYear(year: number) { return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0); }
 	getDayOfWeek(year: number, month: number, day: number) {

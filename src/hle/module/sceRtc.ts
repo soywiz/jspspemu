@@ -123,8 +123,10 @@ export class sceRtc {
     }
 
 	@nativeFunction(0x3F7AD767, 150)
-	@I32 sceRtcGetCurrentTick(@PTR tickPtr: Stream) {
-		tickPtr.writeUInt64(ScePspDateTime.fromDate(new Date(), true).getTotalMicroseconds());
+	@I32 sceRtcGetCurrentTick(@U32 address: number) {
+		const tick = UNIX_EPOCH.add(Integer64.fromNumber(this.context.rtc.getCurrentUnixMicroseconds()));
+		this.tickPointer(address)?.writeUInt64(tick);
+		this.context.threadManager.clock.advance(300);
         return 0;
     }
 
@@ -316,9 +318,11 @@ export class sceRtc {
 
 	@nativeFunction(0x4CFA57B0, 150)
     @I32 sceRtcGetCurrentClock(@U32 dateAddress: number, @I32 timezone: number) {
-		const date = new Date(Date.now() + timezone * 60 * 1000);
+		const microseconds = this.context.rtc.getCurrentUnixMicroseconds();
+		const date = ScePspDateTime.fromDate(new Date(microseconds / 1000 + timezone * 60 * 1000), true);
+		date.microseconds = microseconds % 1000000;
         const pointer = this.context.memory.getPointerPointer<ScePspDateTime>(ScePspDateTime.struct, dateAddress)!
-		pointer.write(ScePspDateTime.fromDate(date, true));
+		pointer.write(date);
 
 		return 0;
 	}
@@ -326,8 +330,11 @@ export class sceRtc {
     @nativeFunction(0xE7C27D1B, 150)
     @nativeFunction(0x9012B140, 660)
     @I32 sceRtcGetCurrentClockLocalTime(@U32 dateAddress: number) {
+        const microseconds = this.context.rtc.getCurrentUnixMicroseconds();
+        const date = ScePspDateTime.fromDate(new Date(microseconds / 1000));
+        date.microseconds = microseconds % 1000000;
         const pointer = this.context.memory.getPointerPointer<ScePspDateTime>(ScePspDateTime.struct, dateAddress)!
-        pointer.write(ScePspDateTime.fromDate(new Date()));
+        pointer.write(date);
         return 0;
     }
 }
