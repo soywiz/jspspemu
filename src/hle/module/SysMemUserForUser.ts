@@ -20,7 +20,12 @@ export class SysMemUserForUser {
 
 		try {
             const parentPartition = this.context.memoryManager.memoryPartitionsUid[partitionId];
-            const allocatedPartition = parentPartition.allocate(size, anchor, address, name);
+            if (size <= 0) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
+            const alignedSize = Math.ceil(size / 256) * 256;
+            let allocatedPartition: MemoryPartition;
+            if (anchor === MemoryAnchor.Low) allocatedPartition = parentPartition.allocateLow(alignedSize, name, 256);
+            else if (anchor === MemoryAnchor.High) allocatedPartition = parentPartition.allocateHigh(alignedSize, name, 256);
+            else allocatedPartition = parentPartition.allocate(size, anchor, address, name);
             console.info(sprintf("SysMemUserForUser.sceKernelAllocPartitionMemory (partitionId:%d, name:'%s', type:%d, size:%d, address:%08X) : %08X-%08X", partitionId, name, anchor, size, address, allocatedPartition.low, allocatedPartition.high));
 			return this.partitionUids.allocate(allocatedPartition);
 		} catch (e) {

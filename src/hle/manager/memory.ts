@@ -84,12 +84,12 @@ export class MemoryPartition {
         throw (new Error("Can't find the segment"));
     }
 
-	allocateLow(size: number, name: string = '') {
-        return this.allocateLowHigh(size, true, name);
+	allocateLow(size: number, name: string = '', alignment = 1) {
+        return this.allocateLowHigh(size, true, name, alignment);
     }
 
 	allocateHigh(size: number, name: string = '', alignment: number = 1) {
-        return this.allocateLowHigh(size, false, name);
+        return this.allocateLowHigh(size, false, name, alignment);
 	}
 
 	private _validateChilds() {
@@ -103,29 +103,22 @@ export class MemoryPartition {
 		}
 	}
 
-	private allocateLowHigh(size: number, low: boolean, name: string = '') {
+	private allocateLowHigh(size: number, low: boolean, name: string, alignment: number) {
         const childs = this.childPartitions
         for (let n = 0; n < childs.length; n++) {
             const child = childs[n]
             if (child.allocated) continue
             if (child.size < size) continue
 
-            let allocatedChild: MemoryPartition
-            if (low) {
-                const p1 = child.low
-                const p2 = child.low + size
-                const p3 = child.high
-                allocatedChild = new MemoryPartition(name, p1, p2, true, this)
-                const unallocatedChild = new MemoryPartition("", p2, p3, false, this)
-				childs.splice(n, 1, allocatedChild, unallocatedChild)
-            } else {
-                const p1 = child.low
-                const p2 = child.high - size
-                const p3 = child.high
-                const unallocatedChild = new MemoryPartition("", p1, p2, false, this)
-                allocatedChild = new MemoryPartition(name, p2, p3, true, this)
-				childs.splice(n, 1, unallocatedChild, allocatedChild)
-            }
+            const start = low ? Math.ceil(child.low / alignment) * alignment :
+                Math.floor((child.high - size) / alignment) * alignment;
+            const end = start + size;
+            if (start < child.low || end > child.high) continue;
+            const allocatedChild = new MemoryPartition(name, start, end, true, this);
+            childs.splice(n, 1,
+                new MemoryPartition('', child.low, start, false, this),
+                allocatedChild,
+                new MemoryPartition('', end, child.high, false, this));
             this.cleanup();
             return allocatedChild
         }
@@ -201,10 +194,8 @@ export class MemoryManager {
 
     private init() {
         this.memoryPartitionsUid[MemoryPartitions.Kernel0] = new MemoryPartition("Kernel Partition 1", 0x88000000, 0x88300000, false);
-        //this.memoryPartitionsUid[MemoryPartitions.User] = new MemoryPartition("User Partition", 0x08800000, 0x08800000 + 0x100000 * 32, false);
-        //this.memoryPartitionsUid[MemoryPartitions.UserStacks] = new MemoryPartition("User Stacks Partition", 0x08800000, 0x08800000 + 0x100000 * 32, false);
         this.memoryPartitionsUid[MemoryPartitions.User] = new MemoryPartition("User Partition", 0x08800000, 0x08800000 + 0x100000 * 24, false);
-        this.memoryPartitionsUid[MemoryPartitions.UserStacks] = new MemoryPartition("User Stacks Partition", 0x08800000, 0x08800000 + 0x100000 * 24, false);
+        this.memoryPartitionsUid[MemoryPartitions.UserStacks] = this.memoryPartitionsUid[MemoryPartitions.User];
         this.memoryPartitionsUid[MemoryPartitions.VolatilePartition] = new MemoryPartition("Volatile Partition", 0x08400000, 0x08800000, false);
 	}
 
