@@ -92,6 +92,8 @@ export class ThreadManForUser {
 	}
 
 	private _sceKernelDelayThreadCB(thread: Thread, delayInMicroseconds: number, acceptCallbacks: AcceptCallbacks) {
+        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         return thread.delay(delayInMicroseconds, acceptCallbacks);
 	}
 
@@ -137,6 +139,7 @@ export class ThreadManForUser {
 
 	@nativeFunction(0xF475845D, 150)
     @U32 sceKernelStartThread(@THREAD currentThread: Thread, @I32 threadId: number, @I32 userDataLength: number, @I32 userDataPointer: number):any {
+		if (currentThread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         const newThread = this.getThreadById(threadId);
         if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;

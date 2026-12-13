@@ -7,7 +7,7 @@ import {
     StructUInt32
 } from "../global/struct";
 import {MathUtils} from "../global/math";
-import {Component} from "./component";
+import {Component, EmulatedClock} from "./component";
 import {Stream} from "../global/stream";
 import {PromiseFast} from "../global/utils";
 
@@ -19,7 +19,7 @@ export class PspController implements IPspController {
     private cycle = 0;
 
     private registered = false;
-    private sampleTimer?: ReturnType<typeof setTimeout>;
+    private cancelSample?: () => void;
     private nextSampleTime = 0;
     private latchSamplingCount = 0;
     private previousButtons = 0;
@@ -34,6 +34,10 @@ export class PspController implements IPspController {
     private writeIndex = 0;
     private unreadSamples = 1;
     private readers: Array<{output: Stream, count: number, negative: boolean, resolve: (result: number) => void}> = [];
+
+    constructor(private clock?: EmulatedClock) { }
+
+    private get currentMicroseconds() { return this.clock ? this.clock.microseconds : performance.now() * 1000; }
 
     addContributor(contributor: PspControllerContributor) {
         this.addContributors(contributor)
@@ -74,17 +78,18 @@ export class PspController implements IPspController {
     }
 
     private restartSamplingTimer() {
-        if (this.sampleTimer !== undefined) clearTimeout(this.sampleTimer);
-        this.sampleTimer = undefined;
+        this.cancelSample?.();
+        this.cancelSample = undefined;
         if (!this.registered || !this.cycle) return;
-        this.nextSampleTime = performance.now() * 1000 + this.cycle;
+        this.nextSampleTime = this.currentMicroseconds + this.cycle;
         this.scheduleSample();
     }
 
     private scheduleSample() {
-        const delay = Math.max(0, (this.nextSampleTime - performance.now() * 1000) / 1000);
-        this.sampleTimer = setTimeout(() => {
-            const now = performance.now() * 1000;
+        const delay = this.nextSampleTime - this.currentMicroseconds;
+        const sample = () => {
+            this.cancelSample = undefined;
+            const now = this.currentMicroseconds;
             const due = Math.floor((now - this.nextSampleTime) / this.cycle) + 1;
             const missed = Math.max(0, due - CTRL_SAMPLE_CAPACITY);
             this.nextSampleTime += missed * this.cycle;
@@ -94,7 +99,12 @@ export class PspController implements IPspController {
                 this.nextSampleTime += this.cycle;
             }
             this.scheduleSample();
-        }, Math.ceil(delay));
+        };
+        if (this.clock) this.cancelSample = this.clock.schedule(Math.max(1, delay), sample);
+        else {
+            const timer = setTimeout(sample, Math.max(0, Math.ceil(delay / 1000)));
+            this.cancelSample = () => clearTimeout(timer);
+        }
     }
 
     private sample(timeStamp: number) {

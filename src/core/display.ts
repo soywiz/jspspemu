@@ -4,6 +4,7 @@ import {ArrayBufferUtils, logger, PromiseFast, Signal1} from "../global/utils";
 import {PixelConverter, PixelFormat} from "./pixelformat";
 import {Memory} from "./memory";
 import {InterruptManager, PspInterrupts} from "./interrupt";
+import type {EmulatedClock} from "./component";
 
 export interface ThreadWaiter {
 	delayMicrosecondsAsync(delayMicroseconds: number, allowcompensating:boolean): Promise<number>;
@@ -14,8 +15,8 @@ export interface IPspDisplay {
 	bufferWidth: number;
 	pixelFormat: PixelFormat;
 	sync: number;
-	waitVblankAsync(waiter: ThreadWaiter): Promise<number>;
-	waitVblankStartAsync(waiter: ThreadWaiter, count?: number): Promise<number>;
+	waitVblankAsync(waiter: ThreadWaiter): Promise<number> | PromiseFast<number>;
+	waitVblankStartAsync(waiter: ThreadWaiter, count?: number): Promise<number> | PromiseFast<number>;
 	setEnabledDisplay(enable: boolean): void;
 	updateTime(): void;
 	vblankCount: number;
@@ -79,7 +80,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 	//static VSYNC_ROW = 100;
 
 	static NUMBER_OF_ROWS = 286;
-	static HCOUNT_PER_VBLANK = 285.72;
+	static HCOUNT_PER_VBLANK = 286;
 
 	static HORIZONTAL_SYNC_HZ = (PspDisplay.PROCESSED_PIXELS_PER_SECOND * PspDisplay.CYCLES_PER_PIXEL) / PspDisplay.PIXELS_IN_A_ROW; // 17142.85714285714
 	static HORIZONTAL_SECONDS = 1 / PspDisplay.HORIZONTAL_SYNC_HZ; // 5.8333333333333E-5
@@ -98,10 +99,10 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     private lastHostFrameMs = 0;
     private lastSlowHostFrameMs = -Infinity;
     private clockRunning = false;
-    private vblankTimer: ReturnType<typeof setTimeout> | undefined;
+    private cancelVblank?: () => void;
     private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
 
-    private getCurrentMs() { return performance.now() }
+    private getCurrentMs() { return this.clock ? this.clock.microseconds / 1000 : performance.now(); }
 
     updateTime() {
         const elapsed = (this.getCurrentMs() - this.startTime) / 1000;
@@ -116,7 +117,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.secondsLeftForVblankStart = untilBlank > 0 ? untilBlank : untilBlank + period;
     }
 
-	constructor(public memory: Memory, private interruptManager: InterruptManager, public canvas: HTMLCanvasElement, private webglcanvas: HTMLCanvasElement) {
+	constructor(public memory: Memory, private interruptManager: InterruptManager, public canvas: HTMLCanvasElement,
+                private webglcanvas: HTMLCanvasElement, private clock?: EmulatedClock) {
 		super();
 		if (this.canvas) {
             console.info('Canvas');
@@ -167,30 +169,41 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
     unregister() {
         this.clockRunning = false;
-        if (this.vblankTimer !== undefined) clearTimeout(this.vblankTimer);
-        this.vblankTimer = undefined;
+        this.cancelVblank?.();
+        this.cancelVblank = undefined;
         this.vblankWaiters = [];
     }
 
     private scheduleVblank() {
         const blankStart = PspDisplay.VSYNC_ROW * PspDisplay.HORIZONTAL_SECONDS;
         const deadline = this.startTime + 1000 * (blankStart + this.dispatchedVblank * PspDisplay.VERTICAL_SECONDS);
-        this.vblankTimer = setTimeout(() => {
-            this.vblankTimer = undefined;
+        const delay = deadline - this.getCurrentMs();
+        if (this.clock) {
+            this.cancelVblank = this.clock.schedule(Math.max(1, delay * 1000), () => {
+                this.cancelVblank = undefined;
+                this.dispatchVblank();
+                if (this.clockRunning) this.scheduleVblank();
+            });
+            return;
+        }
+        const timer = setTimeout(() => {
+            this.cancelVblank = undefined;
             // If rendering is falling behind, let the next host frame wake the guest.
             const now = this.getCurrentMs();
             if (this.canvas && (now - this.lastHostFrameMs > PspDisplay.HOST_FRAME_BUDGET_MS || !this.hostKeepingUp(now))) return;
             this.dispatchVblank();
             if (this.clockRunning) this.scheduleVblank();
-        }, Math.max(0, Math.ceil(deadline - this.getCurrentMs())));
+        }, Math.max(0, Math.ceil(delay)));
+        this.cancelVblank = () => clearTimeout(timer);
     }
 
     frame() {
+        if (this.clock) return;
         const now = this.getCurrentMs();
         if (now - this.lastHostFrameMs > PspDisplay.HOST_FRAME_BUDGET_MS) this.lastSlowHostFrameMs = now;
         this.lastHostFrameMs = now;
         this.dispatchVblank();
-        if (this.clockRunning && this.vblankTimer === undefined && this.hostKeepingUp(now)) this.scheduleVblank();
+        if (this.clockRunning && this.cancelVblank === undefined && this.hostKeepingUp(now)) this.scheduleVblank();
     }
 
     private hostKeepingUp(now: number) {
@@ -208,9 +221,13 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.update();
         this.vblank.dispatch(this.vblankCount);
         this.interruptManager.interrupt(PspInterrupts.PSP_VBLANK_INT);
-        for (const waiter of waiters) {
-            if (waiter.target <= this.dispatchedVblank) waiter.resolve(0);
-            else this.vblankWaiters.push(waiter);
+        const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);
+        this.vblankWaiters.push(...waiters.filter(waiter => waiter.target > this.dispatchedVblank));
+        if (ready.length) {
+            const resume = () => { for (const waiter of ready) waiter.resolve(0); };
+            // PSP finishes the VBlank interrupt before handing the CPU to display waiters.
+            if (this.clock) this.clock.schedule(60 + 3 * (ready.length - 1), resume);
+            else resume();
         }
     }
 
@@ -229,19 +246,21 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         return this.waitForVblank(this.bufferSwapVblank);
     }
 
-    async waitVblankAsync(waiter: ThreadWaiter) {
+    waitVblankAsync(waiter: ThreadWaiter) {
         this.updateTime();
-        if (this.secondsLeftForVblank === 0) return 0;
+        if (this.secondsLeftForVblank === 0) return PromiseFast.resolve(1);
         return this.waitVblankStartAsync(waiter);
     }
 
-    async waitVblankStartAsync(_waiter: ThreadWaiter, count = 1) {
-        if (!this.mustWaitVBlank) return 0;
+    waitVblankStartAsync(_waiter: ThreadWaiter, count = 1) {
+        if (!this.mustWaitVBlank) return PromiseFast.resolve(0);
         this.updateTime();
+        if (this.clock && this.secondsLeftForVblankStart <= 115 / 1000000) count++;
         return this.waitForVblank(this.vblankCount + count);
     }
 
     private waitForVblank(target: number) {
-        return new Promise<number>(resolve => this.vblankWaiters.push({target, resolve}));
+        const addWaiter = (resolve: (result: number) => void) => this.vblankWaiters.push({target, resolve});
+        return this.clock ? new PromiseFast<number>(addWaiter) : new Promise<number>(addWaiter);
     }
 }

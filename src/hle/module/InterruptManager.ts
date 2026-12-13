@@ -49,7 +49,7 @@ export class InterruptManager {
         if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS || handlerIndex >= SUB_INTERRUPT_COUNT) {
             return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
         }
-        this.context.interruptManager.get(interrupt).get(handlerIndex).enabled = true;
+        this.context.interruptManager.enableSubInterrupt(interrupt, handlerIndex);
         return 0;
     }
 

@@ -23,7 +23,6 @@ import {
 import {CallbackManager} from "./callback";
 import {Memory} from "../../core/memory";
 import {InterruptManager} from "../../core/interrupt";
-import {PspDisplay} from "../../core/display";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {CpuExecutor} from "../../core/cpu/cpu_executor";
 import {Component} from "../../core/component";
@@ -384,6 +383,7 @@ export class ThreadManager implements Component {
 	private rootCpuState: CpuState;
     private readyOrder = 0;
     private startHandoff?: Thread;
+    private interruptIdleThread?: Thread;
 
     nextReadyOrder() { return this.readyOrder++; }
 
@@ -403,7 +403,6 @@ export class ThreadManager implements Component {
         private interruptManager: InterruptManager,
         private callbackManager: CallbackManager,
         private memoryManager: MemoryManager,
-        private display: PspDisplay,
         private syscallManager: SyscallManager,
         private cpuConfig: CpuConfig
     ) {
@@ -413,6 +412,11 @@ export class ThreadManager implements Component {
 			this.exitResolve = resolve;
 		});
 		this.interruptManager.event.add(this.eventOcurred);
+		this.interruptManager.stateForInterrupt = () => {
+			if (this.current?.running && !this.current.suspended) return this.current.state;
+			if (!this.interruptIdleThread) this.interruptIdleThread = this.create('idle', 0, 0x7f);
+			return this.interruptIdleThread.state;
+		};
     }
 
 	create(name: string, entryPoint: number, initialPriority: number, stackSize: number = 0x1000, attributes: PspThreadAttributes = 0) {
@@ -552,6 +556,8 @@ export class ThreadManager implements Component {
     unregister() {
 		this.running = false
 		this.clock.stop();
+		this.interruptIdleThread?.delete();
+		this.interruptIdleThread = undefined;
 		this.lwMutexes.stop();
 		this.semaphores.stop();
 		this.eventFlags.stop();

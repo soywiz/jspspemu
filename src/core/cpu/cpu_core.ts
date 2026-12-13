@@ -2299,7 +2299,7 @@ export function createNativeFunction(
 
 	if (options.disableInsideInterrupt) {
 		// ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT
-		code += `if (state.${CpuStateFields.insideInterrupt}) return 0x80020064; \n`;
+		code += `if (state.${CpuStateFields.insideInterrupt}) { ${V0} = 0x80020064 | 0; return; }\n`;
 	}
 
 

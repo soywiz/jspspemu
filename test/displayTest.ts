@@ -29,7 +29,7 @@ describe('PSP vblank', () => {
             display.vblank.add(() => { frames++ });
             display.register();
 
-            const next = () => { void display.waitVblankStartAsync(waiter).then(() => { waits++; next() }) };
+            const next = () => { void Promise.resolve(display.waitVblankStartAsync(waiter)).then(() => { waits++; next() }) };
             next();
             for (let tick = 1; tick <= 2 * refreshRate; tick++) {
                 now = tick * 1000 / refreshRate;
@@ -38,8 +38,8 @@ describe('PSP vblank', () => {
                 await Promise.resolve();
                 await Promise.resolve();
             }
-            assert.equal(frames, 120);
-            assert.equal(waits, 120);
+            assert.equal(frames, 119);
+            assert.equal(waits, 119);
             display.unregister();
         }
     });

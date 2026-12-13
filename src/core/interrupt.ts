@@ -10,7 +10,7 @@ export class InterruptHandler {
 	argument = 0;
 	cpuState: CpuState|null = null;
 
-	constructor(public no:number) {
+	constructor(public no:number, readonly interrupt: PspInterrupts) {
 	}
 }
 
@@ -21,7 +21,7 @@ export class InterruptHandlers {
 	}
 
 	get(handlerIndex: number) {
-		if (!this.handlers[handlerIndex]) this.handlers[handlerIndex] = new InterruptHandler(handlerIndex);
+		if (!this.handlers[handlerIndex]) this.handlers[handlerIndex] = new InterruptHandler(handlerIndex, this.pspInterrupt);
 		return this.handlers[handlerIndex];
 	}
 
@@ -41,6 +41,8 @@ export class InterruptManager {
 	interruptHandlers: NumberDictionary<InterruptHandlers> = {};
 	event = new Signal0();
 	queue = <InterruptHandler[]>[];
+    private activeHandler?: InterruptHandler;
+    stateForInterrupt?: () => CpuState;
 
 	suspend() {
         const currentFlags = Number(this.enabled);
@@ -57,6 +59,17 @@ export class InterruptManager {
 		return this.interruptHandlers[pspInterrupt];
 	}
 
+    enableSubInterrupt(interrupt: PspInterrupts, index: number) {
+        const handler = this.get(interrupt).get(index);
+        if (handler.enabled) return;
+        handler.enabled = true;
+
+        // The hardware can still visit a newly enabled slot after the one it is executing.
+        if (!handler.address || this.activeHandler?.interrupt !== interrupt || index <= this.activeHandler.no || this.queue.includes(handler)) return;
+        const next = this.queue.findIndex(queued => queued.interrupt !== interrupt || queued.no > index);
+        this.queue.splice(next < 0 ? this.queue.length : next, 0, handler);
+    }
+
 	interrupt(pspInterrupt: PspInterrupts) {
         const interrupt = this.get(pspInterrupt);
         const handlers = interrupt.handlers;
@@ -68,30 +81,27 @@ export class InterruptManager {
 	}
 
 	execute(_state: CpuState | null) {
+		if (this.activeHandler) return;
 		while (this.enabled && this.queue.length > 0) {
 			const item = this.queue.shift()!
             if (!item.enabled) continue;
-			const state = (item.cpuState ?? _state)!
-			state.preserveRegisters(() => {
-				state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
-				state.setGPR(4, item.no);
-				state.setGPR(5, item.argument);
-				state.insideInterrupt = true;
-				state.setPC(item.address);
-				state.startThreadStep();
-                CpuExecutor.executeAtPC(state)
-				//let RA = state.RA;
-				//// @FIXME! @TODO: this is probably wrong, since the CpuBreakException means that a promise was yielded and we should not continue until it has been resolved!!!
-				//while (state.PC != RA) {
-				//	try {
-				//		state.executeAtPC();
-				//	} catch (e) {
-				//		if (!CpuBreakException.is(e)) throw e;
-				//	}
-				//}
-			});
+			const state = this.stateForInterrupt?.() ?? _state ?? item.cpuState;
+			if (!state) continue;
+			this.activeHandler = item;
+			try {
+				state.preserveRegisters(() => {
+					state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+					if (item.cpuState) state.GP = item.cpuState.GP;
+					state.setGPR(4, item.no);
+					state.setGPR(5, item.argument);
+					state.insideInterrupt = true;
+					state.setPC(item.address);
+					CpuExecutor.executeAtPC(state);
+				});
+			} finally {
+				this.activeHandler = undefined;
+			}
 		}
-		//state.callPCSafe();
 	}
 }
 

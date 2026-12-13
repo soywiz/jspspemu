@@ -37,11 +37,14 @@ export class sceDisplay {
 	}
 
 	_waitVblankAsync(thread: Thread, acceptCallbacks: AcceptCallbacks) {
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		if (this.sceDisplayIsVblank()) return 1;
 		return new WaitingThreadInfo('_waitVblankAsync', this.context.display, this.context.display.waitVblankAsync(thread), acceptCallbacks);
 	}
 
 	_waitVblankStartAsync(thread: Thread, acceptCallbacks: AcceptCallbacks, count = 1) {
 		if (count <= 0) return SceKernelErrors.ERROR_INVALID_VALUE;
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		return new WaitingThreadInfo('_waitVblankStartAsync', this.context.display, this.context.display.waitVblankStartAsync(thread, count), acceptCallbacks);
 	}
 
@@ -67,13 +70,11 @@ export class sceDisplay {
 
 	@nativeFunction(0x40F1469C, 500, {disableInsideInterrupt: true})
 	@I32 sceDisplayWaitVblankStartMulti(@I32 count: number, @THREAD thread: Thread) {
-		if (!thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.NO, count);
 	}
 
 	@nativeFunction(0x77ED8B3A, 500, {disableInsideInterrupt: true})
 	@I32 sceDisplayWaitVblankStartMultiCB(@I32 count: number, @THREAD thread: Thread) {
-		if (!thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES, count);
 	}
 
