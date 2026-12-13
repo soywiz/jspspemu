@@ -13,9 +13,11 @@ export class sceCtrl {
 	constructor(private context: EmulatorContext) { }
 
     private peekSamples(output: Stream | null, count: number, negative: boolean) {
-        if (count < 0 || count > CTRL_SAMPLE_CAPACITY) return SceKernelErrors.ERROR_INVALID_SIZE;
-        if (!output || output === Stream.INVALID) return 0;
-        return this.context.controller.peekSamples(output, count, negative);
+        let copied = 0;
+        if (count < 0 || count > CTRL_SAMPLE_CAPACITY) copied = SceKernelErrors.ERROR_INVALID_SIZE | 0;
+        else if (output && output !== Stream.INVALID) copied = this.context.controller.peekSamples(output, count, negative);
+        this.context.threadManager.clock.advance(330 + 45 * Math.max(copied, 0));
+        return copied;
     }
 
     private readSamples(thread: Thread, output: Stream | null, count: number, negative: boolean) {
