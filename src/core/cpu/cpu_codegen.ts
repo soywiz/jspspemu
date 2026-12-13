@@ -1,8 +1,8 @@
-﻿import {ArrayUtils, BitUtils, xrange} from "../../global/math";
+﻿import {ArrayUtils, BitUtils, MathFloat, xrange} from "../../global/math";
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, MatrixSize, VectorSize, VfpuConstants, vfpuHalfToFloatBits} from "./cpu_vfpu";
 import {MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -388,10 +388,13 @@ export class InstructionAst {
 	"svl.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.svl_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
 	"svr.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.svr_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
 
-	// Constants
-	// @TODO: d-prefix in vt register
-	viim(i: Instruction) { return assign_stm(vfpr(i.VT), imm32(i.imm16)); }
-	vfim(i: Instruction) { return assign_stm(vfpr(i.VT), imm_f(i.IMM_HF)); }
+	private vfpuImmediate(i: Instruction, bits: number) {
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuWriteImmediate}`, [imm32(i.VT), imm32(bits)]);
+	}
+
+	viim(i: Instruction) { return this.vfpuImmediate(i, MathFloat.reinterpretFloatAsInt(i.imm16)); }
+	vfim(i: Instruction) { return this.vfpuImmediate(i, vfpuHalfToFloatBits(i.u_imm16)); }
 	vcst(i: Instruction) { return this._vset1(i, () => imm_f(VfpuConstants[i.IMM5]?.value ?? 0)); }
 	vhdp(i: Instruction) {
         const vectorSize = i.ONE_TWO;

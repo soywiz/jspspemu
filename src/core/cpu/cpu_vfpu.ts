@@ -1,6 +1,16 @@
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
 export const enum MatrixSize { M_2x2 = 2, M_3x3 = 3, M_4x4 = 4 }
 
+export function vfpuHalfToFloatBits(half: number) {
+    const sign = (half & 0x8000) << 16;
+    const exponent = (half >>> 10) & 31;
+    const mantissa = half & 0x3ff;
+    if (exponent === 0) return sign;
+    // The VFPU retains the bit positions of NaN payloads when unpacking a half.
+    if (exponent === 31) return sign | 0x7f800000 | mantissa;
+    return sign | ((exponent + 112) << 23) | (mantissa << 13);
+}
+
 export const VfpuConstants = [
 	{ name: "VFPU_ZERO", value: 0.0 },
 	{ name: "VFPU_HUGE", value: 340282346638528859811704183484516925440 },

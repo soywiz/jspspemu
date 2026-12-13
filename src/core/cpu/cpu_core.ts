@@ -16,7 +16,7 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants} from "./cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuHalfToFloatBits} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -198,7 +198,7 @@ class VfpuPrefixWrite extends VfpuPrefixBase {
 	//getDestinationSaturation(i: number) { return (this._info >> (0 + i * 2)) & 3; }
 	//getDestinationMask(i: number) { return (this._info >> (8 + i * 1)) & 1; }
 
-	storeTransformedValues(vfpr: any, indices: number[], values: number[]) {
+	storeTransformedValues(vfpr: Float32Array | Int32Array, indices: number[], values: number[], floatBits = false) {
 		this._readInfo();
 		const info = this._info;
 
@@ -217,11 +217,13 @@ class VfpuPrefixWrite extends VfpuPrefixBase {
 					// Masked. No write value.
 				} else {
                     let value = values[n];
-					switch (destinationSaturation) {
-						case 1: value = MathFloat.sat0(value); break;
-						case 3: value = MathFloat.sat1(value); break;
-						default: break;
-					}
+                    if (destinationSaturation === 1 || destinationSaturation === 3) {
+                        const floatValue = floatBits ? MathFloat.reinterpretIntAsFloat(value) : value;
+                        if (!floatBits || !Number.isNaN(floatValue)) {
+                            const saturated = destinationSaturation === 1 ? MathFloat.sat0(floatValue) : MathFloat.sat1(floatValue);
+                            value = floatBits ? MathFloat.reinterpretFloatAsInt(saturated) : saturated;
+                        }
+                    }
 					vfpr[indices[n]] = value;
 				}
 			}
@@ -1277,11 +1279,18 @@ export class CpuState extends Instruction {
     int_vpfxt() { this.setVpfxt(this.IDATA); this.advance_pc() }
     int_vpfxd() { this.setVpfxd(this.IDATA); this.advance_pc() }
     int_viim() {
-        this.storeVd_prefixed([this.VT], [this.imm16]);
-        this.eatPrefixes();
+        this.vfpuWriteImmediate(this.VT, MathFloat.reinterpretFloatAsInt(this.imm16));
         this.advance_pc();
     }
-    int_vfim() { this.vfpr[this.VT] = this.IMM_HF; this.advance_pc() }
+    int_vfim() {
+        this.vfpuWriteImmediate(this.VT, vfpuHalfToFloatBits(this.u_imm16));
+        this.advance_pc();
+    }
+
+    vfpuWriteImmediate(register: number, bits: number) {
+        this.vpfxd.storeTransformedValues(this.vfpr_i, [register], [bits], true);
+        this.eatPrefixes();
+    }
     int_mfv() { this.RT = this.vfpr_i[this.VD]; this.advance_pc() }
     int_mtv() { this.storeVd_prefixed_i([this.VD], [this.RT]); this.eatPrefixes(); this.advance_pc() }
 

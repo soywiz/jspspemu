@@ -1,6 +1,5 @@
 import {Memory} from "../memory";
 import {BitUtils} from "../../global/math";
-import {HalfFloat} from "../../global/utils";
 import {InstructionType} from "./cpu_instructions";
 
 export class Instruction {
@@ -40,7 +39,6 @@ export class Instruction {
     get VT2() { return this.extract(0, 2); } set VT2(value: number) { this.insert(0, 2, value); }
     get VT5() { return this.extract(16, 5); } set VT5(value: number) { this.insert(16, 5, value); }
     get VT5_2() { return this.VT5 | (this.VT2 << 5); }
-    get IMM_HF() { return HalfFloat.toFloat(this.imm16); }
 
     get pos() { return this.lsb; } set pos(value: number) { this.lsb = value; }
     get size_e() { return this.msb + 1; } set size_e(value: number) { this.msb = value - 1; }

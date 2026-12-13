@@ -20,6 +20,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/matrix',
     'cpu/vfpu/minmax_tie',
     'cpu/vfpu/vavg',
+    'cpu/vfpu/vfim',
     'cpu/vfpu/vregs',
     'ctrl/ctrl',
     'ctrl/idle/idle',
