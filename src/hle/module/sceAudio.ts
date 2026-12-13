@@ -32,15 +32,37 @@ export class sceAudio {
 		channel.sampleCount = sampleCount;
 		channel.format = format;
 		channel.nullSamples = channel.leftVolume = channel.rightVolume = 0;
+		this.startChannel(channel);
+	}
+
+	private startChannel(channel: Channel) {
 		if (!channel.channel) {
 			channel.channel = this.context.audio.createChannel(true);
 			channel.channel.start();
 		}
+		return channel.channel;
 	}
 
-	private releaseChannel(channel: Channel) {
-		channel.channel?.stop();
-		channel.channel = null;
+	private stopUnreservedChannel(channel: Channel) {
+		const driver = channel.channel;
+		if (!driver) return;
+		const clock = this.context.threadManager.clock;
+		const deadline = channel.bufferEnd + mixerBlockTime;
+		const stop = () => {
+			if (channel.allocated || channel.channel !== driver || channel.bufferEnd + mixerBlockTime > deadline) return;
+			driver.stop();
+			channel.channel = null;
+		};
+		if (!channel.bufferSamples || deadline <= clock.microseconds) stop();
+		else clock.schedule(deadline - clock.microseconds, stop);
+	}
+
+	private findFreeChannel() {
+		const now = this.context.threadManager.clock.microseconds;
+		for (let index = this.channels.length - 1; index >= 0; index--) {
+			if (!this.channels[index].allocated && this.channels[index].bufferEnd <= now) return index;
+		}
+		return -1;
 	}
 
 	@nativeFunction(0x01562BA3, 150)
@@ -160,21 +182,16 @@ export class sceAudio {
 		if (!this.isValidChannel(channelId)) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
 		const channel = this.channels[channelId];
 		const now = this.context.threadManager.clock.microseconds;
-		const blocks = Math.ceil((channel.bufferEnd - now) / mixerBlockTime - 1e-10);
-		const remaining = Math.min(channel.bufferSamples, Math.max(0, blocks) * mixerBlockSize);
+		const blocks = Math.ceil(channel.bufferSamples / mixerBlockSize);
+		const remainingBlocks = Math.max(0, Math.ceil((channel.bufferEnd - now) / mixerBlockTime - 1e-10));
+		const remaining = Math.max(0, channel.bufferSamples - Math.max(0, blocks - remainingBlocks) * mixerBlockSize);
 		return remaining + (channel.waiting ? channel.sampleCount : 0) + (includeNullSamples ? channel.nullSamples : 0);
 	}
 
     @nativeFunction(0x5EC81C55, 150)
     @U32 sceAudioChReserve(@I32 channelId: number, @I32 sampleCount: number, @I32 format: AudioFormat) {
 		if (channelId < 0) {
-			const now = this.context.threadManager.clock.microseconds;
-			for (let index = this.channels.length - 1; index >= 0; index--) {
-				if (!this.channels[index].allocated && this.channels[index].bufferEnd <= now) {
-					channelId = index;
-					break;
-				}
-			}
+			channelId = this.findFreeChannel();
 			if (channelId < 0) return SceKernelErrors.ERROR_AUDIO_NO_CHANNELS_AVAILABLE;
 		}
 		const channel = this.channels[channelId];
@@ -197,16 +214,7 @@ export class sceAudio {
 		if (channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
 		channel.allocated = false;
 		channel.sampleCount = channel.nullSamples = 0;
-		const clock = this.context.threadManager.clock;
-		const delay = channel.bufferEnd + mixerBlockTime - clock.microseconds;
-		if (delay <= 0 || !channel.bufferSamples) {
-			this.releaseChannel(channel);
-		} else {
-			const driver = channel.channel;
-			clock.schedule(delay, () => {
-				if (!channel.allocated && channel.channel === driver) this.releaseChannel(channel);
-			});
-		}
+		this.stopUnreservedChannel(channel);
 		return 0;
 	}
 
@@ -234,9 +242,10 @@ export class sceAudio {
 		return 0;
 	}
 	
-	private queuePcm(channel: Channel, leftVolume: number, rightVolume: number, buffer: Stream | null, thread: Thread) {
-		const count = channel.sampleCount;
-		if (buffer && buffer.available < channel.totalSampleCount * 2) return SceKernelErrors.ERROR_INVALID_POINTER;
+	private queuePcm(channel: Channel, leftVolume: number, rightVolume: number, buffer: Stream | null,
+		thread: Thread, count = channel.sampleCount) {
+		const samples = count * channel.numberOfChannels;
+		if (buffer && buffer.available < samples * 2) return SceKernelErrors.ERROR_INVALID_POINTER;
 		if (leftVolume >= 0) channel.leftVolume = leftVolume;
 		if (rightVolume >= 0) channel.rightVolume = rightVolume;
 		channel.nullSamples = buffer ? 0 : count;
@@ -252,10 +261,10 @@ export class sceAudio {
 		} else {
 			firstBlock = this.mixerPhase + (Math.floor((now - this.mixerPhase) / mixerBlockTime + 1e-10) + 1) * mixerBlockTime;
 		}
-		channel.bufferEnd = firstBlock + (count / mixerBlockSize - 1) * mixerBlockTime;
+		channel.bufferEnd = firstBlock + (Math.ceil(count / mixerBlockSize) - 1) * mixerBlockTime;
 		channel.bufferSamples = count;
 		this.mixerBusyUntil = Math.max(this.mixerBusyUntil, channel.bufferEnd + mixerBlockTime);
-		void channel.channel!.playAsync(channel.numberOfChannels, buffer.slice().readInt16Array(channel.totalSampleCount),
+		void this.startChannel(channel).playAsync(channel.numberOfChannels, buffer.slice().readInt16Array(samples),
 			MathUtils.clamp01(channel.leftVolume / 32768), MathUtils.clamp01(channel.rightVolume / 32768));
 		return count;
 	}
@@ -322,9 +331,61 @@ export class sceAudio {
 		return 0;
 	}
 
+	@nativeFunction(0x41EFADE7, 150)
+	@I32 sceAudioOneshotOutput(@I32 channelId: number, @I32 count: number, @I32 format: AudioFormat,
+		@U32 leftVolume: number, @U32 rightVolume: number, @PTR buffer: Stream | null, @THREAD thread: Thread) {
+		if (leftVolume > 0xFFFF || rightVolume > 0xFFFF) return SceKernelErrors.ERROR_AUDIO_INVALID_VOLUME;
+		if (channelId < 0) {
+			channelId = this.findFreeChannel();
+			if (channelId < 0) return SceKernelErrors.ERROR_AUDIO_NO_CHANNELS_AVAILABLE;
+		}
+		const channel = this.channels[channelId];
+		if (!channel || channel.allocated) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
+		if (count <= 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
+		if (format !== AudioFormat.Stereo && format !== AudioFormat.Mono) return SceKernelErrors.ERROR_AUDIO_INVALID_FORMAT;
+		const channels = format === AudioFormat.Stereo ? 2 : 1;
+		if (buffer && buffer.available < count * channels * 2) return SceKernelErrors.ERROR_INVALID_POINTER;
+		channel.format = format;
+		const result = this.queuePcm(channel, leftVolume, rightVolume, buffer, thread, count);
+		if (result !== count) return result;
+		if (!buffer) channel.bufferEnd = channel.bufferSamples = 0;
+		this.stopUnreservedChannel(channel);
+		return channelId;
+	}
+
 	@nativeFunction(0xE9D97901, 150, {disableInsideInterrupt: true})
     @U32 sceAudioGetChannelRestLen(@I32 channelId: number) {
 		return this.getRestLength(channelId, true);
+	}
+}
+
+export class sceAudioRouting {
+	private mode = 0;
+	private volumeMode = 0;
+
+	@nativeFunction(0x39240E7D, 150)
+	@I32 sceAudioRoutingGetMode() {
+		return this.mode;
+	}
+
+	@nativeFunction(0x28235C56, 150)
+	@I32 sceAudioRoutingGetVolumeMode() {
+		return this.volumeMode;
+	}
+
+	@nativeFunction(0x36FD8AA9, 150)
+	@I32 sceAudioRoutingSetMode(@I32 mode: number) {
+		if (mode < 0 || mode > 3) return SceKernelErrors.ERROR_AUDIO_ROUTING_INVALID_MODE;
+		const previous = this.mode;
+		this.mode = mode;
+		return previous;
+	}
+
+	@nativeFunction(0xBB548475, 150)
+	@I32 sceAudioRoutingSetVolumeMode(@I32 mode: number) {
+		if (mode < 0 || mode > 1) return SceKernelErrors.ERROR_AUDIO_ROUTING_INVALID_MODE;
+		this.volumeMode = mode;
+		return 0;
 	}
 }
 
@@ -344,10 +405,6 @@ class Channel {
 	waiting = false;
 	leftVolume = 0;
 	rightVolume = 0;
-
-	get totalSampleCount() {
-		return this.sampleCount * this.numberOfChannels;
-	}
 
 	get numberOfChannels() {
 		return (this.format == AudioFormat.Stereo) ? 2 : 1;
