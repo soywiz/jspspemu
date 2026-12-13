@@ -19,7 +19,7 @@ const fontStyleSize = 0xA8;
 
 const latinStyles = [1, 2, 5, 6];
 const internalFonts = [
-	{file: 'jpn0.pgf', name: 'FTT-NewRodin Pro DB', size: 10.125, family: 1, style: 103, language: 1},
+	{file: 'jpn0.pgf', name: 'FTT-NewRodin Pro DB', size: 10.125, family: 1, style: 103, language: 1, country: 1},
 	...Array.from({length: 16}, (_, index) => {
 		const serif = (index & 1) !== 0;
 		return {
@@ -29,9 +29,10 @@ const internalFonts = [
 			family: serif ? 2 : 1,
 			style: latinStyles[(index >>> 1) & 3],
 			language: 2,
+			country: 1,
 		};
 	}),
-	{file: 'kr0.pgf', name: 'AsiaNHH(512Johab)', size: 10.125, family: 1, style: 1, language: 3},
+	{file: 'kr0.pgf', name: 'AsiaNHH(512Johab)', size: 10.125, family: 1, style: 1, language: 3, country: 3},
 ];
 
 export class sceLibFont {
@@ -46,7 +47,7 @@ export class sceLibFont {
 			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		}
 		const params = paramsPtr.sliceWithLength(paramsPtr.position, paramsSize);
-		const parameters = params.toUInt8Array().slice();
+		const parameters = params.toUInt8Array();
 		const userData = params.readUInt32();
 		const fontSlots = Math.min(params.readUInt32(), libraryFontLimit);
 		params.readUInt32(); // Cache data pointer.
@@ -101,16 +102,83 @@ export class sceLibFont {
 		return caller.throwEndCycles();
 	}
 
+	private findFont(library: Stream | null, criteria: Stream | null, error: Stream | null, optimum: boolean) {
+		if (!error || error.available < 4) return SceKernelErrors.ERROR_INVALID_ARGUMENT;
+		if (!library || library.available < librarySize) {
+			error.writeUInt32(FontError.InvalidLibrary);
+			return 0;
+		}
+		if (!criteria || criteria.available < fontStyleSize) {
+			error.writeUInt32(optimum ? FontError.InvalidLibrary : FontError.InvalidParameter);
+			return 0;
+		}
+
+		const requested = criteria.slice();
+		const horizontalSize = requested.readFloat32();
+		const verticalSize = requested.readFloat32();
+		const horizontalDpi = requested.readFloat32();
+		const verticalDpi = requested.readFloat32();
+		requested.position = 20;
+		const family = requested.readUInt16();
+		const style = requested.readUInt16();
+		requested.position = 26;
+		const language = requested.readUInt16();
+		requested.position = 30;
+		const country = requested.readUInt16();
+		const name = requested.readStringz(64);
+		requested.position = 96;
+		const file = requested.readStringz(64);
+		const filter = family || style || language || country || name || file;
+
+		library.position = resolutionOffset;
+		const defaultDpiH = library.readFloat32();
+		const defaultDpiV = library.readFloat32();
+		const horizontalTarget = Math.fround(horizontalSize * (horizontalDpi > 0 ? horizontalDpi : defaultDpiH));
+		// PSP firmware checks the horizontal size for both axes.
+		const verticalTarget = Math.fround(horizontalSize * (verticalDpi > 0 ? verticalDpi : defaultDpiV));
+		error.writeUInt32(0);
+		let nearestIndex = -1;
+		let nearestDistance = Infinity;
+		let lastMatch = 0;
+		for (let index = 0; index < internalFonts.length; index++) {
+			const font = internalFonts[index];
+			if ((family && family !== font.family) || (style && style !== font.style) ||
+				(language && language !== font.language) || (country && country !== font.country) ||
+				(name && name !== font.name) || (file && file !== font.file)) continue;
+
+			const size = font.size * 128;
+			const horizontalDistance = horizontalSize > 0 ? Math.abs(size - horizontalTarget) : Infinity;
+			if (!optimum) {
+				if (horizontalSize > 0 ? horizontalDistance > 0.001 : verticalSize > 0) continue;
+				return index;
+			}
+			if (filter) lastMatch = index;
+			const verticalDistance = verticalSize > 0 && !Number.isNaN(verticalTarget) ? Math.abs(size - verticalTarget) : Infinity;
+			const distance = Math.min(horizontalDistance, verticalDistance);
+			if (distance < nearestDistance) {
+				nearestIndex = index;
+				nearestDistance = distance;
+			}
+		}
+		if (!optimum) return -1;
+		return nearestIndex >= 0 ? nearestIndex : lastMatch;
+	}
+
 	@nativeFunction(0x099EF33C, 150)
-    @U32 sceFontFindOptimumFont(@U32 fontLibId: number, @PTR fontStylePointer: Stream, @PTR errorCodePointer: Stream) {
-        return 0;
+	@I32 sceFontFindOptimumFont(@PTR library: Stream | null, @PTR criteria: Stream | null, @PTR error: Stream | null) {
+		return this.findFont(library, criteria, error, true);
+	}
+
+	@nativeFunction(0x681E61A7, 150)
+	@I32 sceFontFindFont(@PTR library: Stream | null, @PTR criteria: Stream | null, @PTR error: Stream | null) {
+		return this.findFont(library, criteria, error, false);
 	}
 
 	private writeFontStyle(destination: Stream, font: typeof internalFonts[number]) {
 		destination.writeFloat32(font.size).writeFloat32(font.size);
 		destination.writeFloat32(128).writeFloat32(128).writeFloat32(0);
 		destination.writeUInt16(font.family).writeUInt16(font.style).writeUInt16(0);
-		destination.writeUInt16(font.language).writeUInt16(0).writeUInt16(font.language === 3 ? 3 : 1);
+		destination.writeUInt16(font.language).writeUInt16(0).writeUInt16(font.country);
 		destination.writeString(font.name.padEnd(64, '\0'));
 		destination.writeString(font.file.padEnd(64, '\0'));
 		destination.writeUInt32(0).writeUInt32(0);
