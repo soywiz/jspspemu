@@ -1457,7 +1457,7 @@ export class DomHelp {
 }
 
 export class CpuBreakException extends Error {
-    constructor(readonly hostTimeSlice = false) {
+    constructor(readonly resumeCurrentThread = false) {
         super('CpuBreakException');
     }
 

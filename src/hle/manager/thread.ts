@@ -11,8 +11,9 @@ import {
 } from "../../global/utils";
 import {waitAsync} from "../../global/async";
 import {Integer64} from "../../global/int64";
+import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
-import {MemoryManager, MemoryPartition} from "./memory";
+import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./memory";
 import {
     CpuConfig,
     CpuSpecialAddresses,
@@ -91,6 +92,13 @@ interface CallbackFrame {
     onReturn: (result: number) => void;
 }
 
+interface StackFrame {
+    partition: MemoryPartition;
+    pc: number;
+    sp: number;
+    ra: number;
+}
+
 export class Thread {
     id: number = 0;
 	initialPriority: number = 10;
@@ -116,6 +124,7 @@ export class Thread {
     pendingWaitCallback = false;
 
     private callbackFrames: CallbackFrame[] = [];
+    private readonly extendedStackFrames: StackFrame[] = [];
     get inCallback() { return this.callbackFrames.length > 0; }
     get active() { return this.manager.threads.has(this); }
     get status() {
@@ -400,6 +409,52 @@ export class Thread {
         return this.state.throwEndCycles();
     }
 
+    ownsStack(partition: MemoryPartition) {
+        return this.stackPartition === partition || this.extendedStackFrames.some(frame => frame.partition === partition);
+    }
+
+    extendStack(size: number, entry: number, argument: number) {
+        const state = this.state;
+        if (state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (size < 0x200) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_STACK_SIZE;
+        if (entry & 3 || !state.memory.isValidAddress(entry)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD_ENTRY_ADDR;
+
+        let stack: MemoryPartition;
+        try {
+            stack = this.manager.memoryManager.stackPartition.allocateHigh(MathUtils.nextAligned(size, 0x100), this.name + '-extended-stack', 0x100);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+            throw error;
+        }
+        state.memory.memset(stack.low, 0xff, stack.size);
+        state.memory.sw(stack.low, this.id);
+        this.extendedStackFrames.push({partition: this.stackPartition, pc: state.PC, sp: state.SP, ra: state.RA});
+        this.stackPartition = stack;
+
+        return state.continueAfterSyscall(() => {
+            state.setPC(entry);
+            state.SP = stack.high - 0x10;
+            state.RA = CpuSpecialAddresses.EXIT_EXTENDED_STACK;
+            state.setGPR(4, argument);
+        });
+    }
+
+    private releaseExtendedStack() {
+        const frame = this.extendedStackFrames.pop();
+        if (!frame) throw new Error('Extended stack returned without a saved stack');
+        this.manager.memoryManager.forgetStackBlock(this.stackPartition);
+        this.stackPartition.deallocate();
+        this.stackPartition = frame.partition;
+        return frame;
+    }
+
+    returnFromExtendedStack() {
+        const frame = this.releaseExtendedStack();
+        this.state.setPC(frame.pc);
+        this.state.SP = frame.sp;
+        this.state.RA = frame.ra;
+    }
+
     prepareStart(size: number, source: number) {
         const memory = this.state.memory;
         const stack = this.stackPartition;
@@ -454,6 +509,7 @@ export class Thread {
         for (const frame of this.callbackFrames) frame.info?.cancel?.();
         if (this.callbackFrames.length) this.state = this.callbackFrames[0].state;
         this.callbackFrames.length = 0;
+        while (this.extendedStackFrames.length) this.releaseExtendedStack();
 		this.running = false;
 		this.suspended = false;
 		this.info = null;
@@ -520,7 +576,7 @@ export class ThreadManager implements Component {
 	private rootCpuState: CpuState;
     private readyOrder = 0;
     private startHandoff?: Thread;
-    private resumeAfterHostYield?: {thread: Thread; readyOrder: number; interruptSequence: number};
+    private pendingResume?: {thread: Thread; readyOrder: number; interruptSequence: number};
     readonly alarms: AlarmManager;
     readonly vtimers: VTimerManager;
     private interruptIdleThread?: Thread;
@@ -623,7 +679,7 @@ export class ThreadManager implements Component {
             const canDispatch = this.dispatchEnabled && this.interruptManager.enabled;
             if (this.interruptManager.enabled && this.clock.runDue()) {
                 // Deliver the wake's promise before choosing the next runnable thread.
-                this.resumeAfterHostYield = undefined;
+                this.pendingResume = undefined;
                 this.eventOcurred();
                 return;
             }
@@ -634,9 +690,9 @@ export class ThreadManager implements Component {
                 this.startHandoff = undefined;
                 if (started.running && !started.suspended) next = started;
             }
-            const resume = this.resumeAfterHostYield;
-            this.resumeAfterHostYield = undefined;
-            // Resume the same PSP thread after a host yield unless a guest event changed the schedule.
+            const resume = this.pendingResume;
+            this.pendingResume = undefined;
+            // Resume the caller when execution paused without a request to reschedule.
             if (!next && resume && resume.readyOrder === this.readyOrder && resume.interruptSequence === this.interruptManager.interruptSequence &&
                 resume.thread.active && resume.thread.running && !resume.thread.suspended) {
                 next = resume.thread;
@@ -654,7 +710,7 @@ export class ThreadManager implements Component {
                 if (!next.running || next.pendingWaitCallback) this.callbackManager.beginPending(next, next.running);
                 this.callbackManager.executeLaterPendingWithinThread(next);
                 if (this.runThreadStep(next)) {
-                    this.resumeAfterHostYield = {thread: next, readyOrder: this.readyOrder, interruptSequence: this.interruptManager.interruptSequence};
+                    this.pendingResume = {thread: next, readyOrder: this.readyOrder, interruptSequence: this.interruptManager.interruptSequence};
                 }
             } catch (e) {
                 if (ProgramExitException.is(e)) {
@@ -688,7 +744,7 @@ export class ThreadManager implements Component {
 			//console.log(e);
 			//console.log(e['stack']);
 			//debugger;
-			if (CpuBreakException.is(e)) return e.hostTimeSlice;
+			if (CpuBreakException.is(e)) return e.resumeCurrentThread;
             if (ProgramExitException.is(e)) throw e
             const estack = e['stack'] || e;
             EmulatorUI.openMessageAsync(estack)

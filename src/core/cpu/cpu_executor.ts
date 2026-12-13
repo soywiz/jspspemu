@@ -16,6 +16,7 @@ export class CpuExecutor {
                     if (state.PC == CpuSpecialAddresses.EXIT_INTERRUPT) state.throwInterruptBreakException();
                     if (state.PC == CpuSpecialAddresses.EXIT_THREAD) state.throwCpuBreakException();
                     if (state.PC == CpuSpecialAddresses.EXIT_CALLBACK) state.returnFromCallback();
+                    if (state.PC == CpuSpecialAddresses.EXIT_EXTENDED_STACK) state.thread!.returnFromExtendedStack();
                     interpretCpuInstruction(state)
                     state.checkCycles(1);
                 }
@@ -41,6 +42,7 @@ export class CpuExecutor {
                     if (state.PC == CpuSpecialAddresses.EXIT_INTERRUPT) state.throwInterruptBreakException();
                     if (state.PC == CpuSpecialAddresses.EXIT_THREAD) state.throwCpuBreakException();
                     if (state.PC == CpuSpecialAddresses.EXIT_CALLBACK) state.returnFromCallback();
+                    if (state.PC == CpuSpecialAddresses.EXIT_EXTENDED_STACK) state.thread!.returnFromExtendedStack();
                     interpretCpuInstruction(state)
                 }
             } else {

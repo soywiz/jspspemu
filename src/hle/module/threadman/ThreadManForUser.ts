@@ -240,6 +240,11 @@ export class ThreadManForUser {
             (thread === currentThread || priority < currentThread.priority));
 	}
 
+    @nativeFunction(0xBC80EC7C, 620)
+    @I32 sceKernelExtendThreadStack(@THREAD thread: Thread, @U32 size: number, @U32 entry: number, @U32 argument: number) {
+        return thread.extendStack(size, entry, argument);
+    }
+
     @nativeFunction(0x912354A7, 150)
     @I32 sceKernelRotateThreadReadyQueue(@THREAD current: Thread, @I32 priority: number) {
         if (priority === 0) priority = current.priority;

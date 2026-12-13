@@ -65,6 +65,7 @@ export const enum CpuSpecialAddresses {
 	EXIT_THREAD = 0x01337000,
     EXIT_INTERRUPT = 0x01337004,
     EXIT_CALLBACK = 0x01337008,
+    EXIT_EXTENDED_STACK = 0x0133700c,
 }
 
 const enum FpuException {
@@ -311,8 +312,8 @@ export class CpuState extends Instruction {
         return this.thread!.exit(this.V0, 'thread returned');
     }
 
-    throwEndCycles(): never {
-        throw new CpuBreakException()
+    throwEndCycles(resumeCurrentThread = false): never {
+        throw new CpuBreakException(resumeCurrentThread)
     }
 
     returnFromCallback(): never {
@@ -1137,6 +1138,15 @@ export class CpuState extends Instruction {
 	cache(rs: number, type: number, offset: number) {
 		//if (DebugOnce('state.cache', 100)) console.warn(sprintf('cache opcode! %08X+%d, type: %d', rs, offset, type));
 	}
+
+    private syscallContinuation?: () => void;
+
+    continueAfterSyscall(continuation: () => void): never {
+        this.syscallContinuation = continuation;
+        this.jumpCall = null;
+        return this.throwEndCycles(true);
+    }
+
 	syscall(id: number) {
         this.clearLoadLink();
 		this.kernelClock?.advance(1);
@@ -1148,6 +1158,9 @@ export class CpuState extends Instruction {
             this.gpr.fill(uninitializedThreadRegister, 4, 16);
             this.gpr[24] = this.gpr[25] = uninitializedThreadRegister;
             this.HI = this.LO = uninitializedThreadRegister;
+            const continuation = this.syscallContinuation;
+            this.syscallContinuation = undefined;
+            continuation?.();
         }
 		this.checkCyclesSyscall(id);
 	}
@@ -1269,7 +1282,7 @@ export class CpuState extends Instruction {
 		this.cycles = 0;
 		if (performance.now() < this.executionDeadline) return;
 		this.jumpCall = null;
-		throw new CpuBreakException(true);
+		this.throwEndCycles(true);
 	}
 	
 	checkCyclesSyscall(id: number) {
@@ -2431,7 +2444,8 @@ export class FunctionGenerator {
 	
 	getFunctionInfo(address: number, level: number): FunctionInfo {
 		if (address == CpuSpecialAddresses.EXIT_THREAD) return { start: address, min: address, max: address + 4, labels: {} };
-        if (address == CpuSpecialAddresses.EXIT_INTERRUPT || address == CpuSpecialAddresses.EXIT_CALLBACK) {
+        if (address == CpuSpecialAddresses.EXIT_INTERRUPT || address == CpuSpecialAddresses.EXIT_CALLBACK ||
+            address == CpuSpecialAddresses.EXIT_EXTENDED_STACK) {
             return { start: address, min: address, max: address + 4, labels: {} };
         }
 		if (address == 0x00000000) throw new ProgramExitException("Trying to execute 0x00000000");
@@ -2509,6 +2523,7 @@ export class FunctionGenerator {
         if (info.start == CpuSpecialAddresses.EXIT_THREAD) return new FunctionCode("state.throwCpuBreakException();", args);
         if (info.start == CpuSpecialAddresses.EXIT_INTERRUPT) return new FunctionCode("state.throwInterruptBreakException();", args);
         if (info.start == CpuSpecialAddresses.EXIT_CALLBACK) return new FunctionCode("state.returnFromCallback();", args);
+        if (info.start == CpuSpecialAddresses.EXIT_EXTENDED_STACK) return new FunctionCode("state.thread.returnFromExtendedStack();", args);
 
         const state_PC = `state.${CpuStateFields.PC}`
         const state_RA = `state.${CpuStateFields.RA}`

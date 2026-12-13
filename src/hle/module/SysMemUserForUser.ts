@@ -70,9 +70,9 @@ export class SysMemUserForUser {
             if (!allocation) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID;
             let id = this.memory.getMemoryBlockId(allocation);
             if (id === undefined) {
-                const thread = this.context.threadManager.threadUids.list().find(thread => thread.stackPartition === allocation);
+                const thread = this.context.threadManager.threadUids.list().find(thread => thread.ownsStack(allocation));
                 if (!thread) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION;
-                id = this.memory.getStackBlockId(thread.stackPartition);
+                id = this.memory.getStackBlockId(allocation);
             }
             blockId = id;
         }
