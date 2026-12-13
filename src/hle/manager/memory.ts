@@ -1,5 +1,6 @@
-﻿import {NumberDictionary, sprintf, UidCollection} from "../../global/utils";
+﻿import {NumberDictionary, sprintf} from "../../global/utils";
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
 import {VolatileMemory} from "./volatilememory";
 
 enum MemoryPartitions {
@@ -185,13 +186,13 @@ export class MemoryPartition {
 
 export class MemoryManager {
     memoryPartitionsUid: NumberDictionary<MemoryPartition> = {};
-    readonly memoryBlocks = new UidCollection<MemoryPartition>(1, false);
+    readonly memoryBlocks = new KernelObjectCollection<MemoryPartition>(this.kernelObjects, KernelObjectType.MemoryBlock);
     private readonly blockIds = new WeakMap<MemoryPartition, number>();
     private readonly stackBlockIds = new Set<number>();
 
     readonly volatileMemory: VolatileMemory;
 
-    constructor() {
+    constructor(readonly kernelObjects = new KernelObjects()) {
         this.init();
         this.volatileMemory = new VolatileMemory(this.memoryPartitionsUid[MemoryPartitions.VolatilePartition]);
     }

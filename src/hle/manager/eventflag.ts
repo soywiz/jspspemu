@@ -1,6 +1,7 @@
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
-import {AcceptCallbacks, UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
+import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
@@ -71,7 +72,11 @@ class EventFlag {
 }
 
 export class EventFlagManager {
-    private readonly flags = new UidCollection<EventFlag>(1);
+    private readonly flags: KernelObjectCollection<EventFlag>;
+
+    constructor(registry: KernelObjects) {
+        this.flags = new KernelObjectCollection(registry, KernelObjectType.EventFlag);
+    }
 
     create(name: string | null, attributes: number, pattern: number) {
         if (name === null) return Errors.ERROR_ERROR;

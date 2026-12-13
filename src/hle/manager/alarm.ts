@@ -2,7 +2,7 @@ import {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../../core/interrupt";
 import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
-import {UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {KernelClock} from "./kernelclock";
 
@@ -21,9 +21,11 @@ interface Alarm {
 }
 
 export class AlarmManager {
-    private readonly alarms = new UidCollection<Alarm>();
+    private readonly alarms: KernelObjectCollection<Alarm>;
 
-    constructor(private clock: KernelClock, private interrupts: InterruptManager) { }
+    constructor(private clock: KernelClock, private interrupts: InterruptManager, registry: KernelObjects) {
+        this.alarms = new KernelObjectCollection(registry, KernelObjectType.Alarm);
+    }
 
     create(delay: Integer64, address: number, common: number, state: CpuState) {
         if (!state.memory.isValidAddress(address)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;

@@ -14,7 +14,8 @@ import {MathUtils} from "../../../global/math";
 import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
-import {PspThreadAttributes, Thread, ThreadStatus} from "../../manager/thread";
+import {PspThreadAttributes, Thread, ThreadStatus, ThreadWaitType} from "../../manager/thread";
+import {KernelObjectType} from "../../manager/kernelobjects";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {OutOfMemoryError} from "../../manager/memory";
 import {CpuState} from "../../../core/cpu/cpu_core";
@@ -112,8 +113,6 @@ export class ThreadManForUser {
 		}
 	}
 	
-	hasThreadById(id: number) { return this.threadUids.has(id);  }
-
 	getThreadById(id: number) {
 		if (id == 0) return this.context.threadManager.current;
 		return this.threadUids.get(id);
@@ -211,8 +210,8 @@ export class ThreadManForUser {
 		if (currentThread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (threadId === 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
 		if (userDataLength < 0 || (userDataPointer < 0 && !currentThread.isKernelMode)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-        const newThread = this.getThreadById(threadId);
+        const newThread = this.threadUids.get(threadId);
+        if (!newThread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
         const result = newThread.prepareStart(userDataLength, userDataPointer >>> 0);
@@ -258,14 +257,13 @@ export class ThreadManForUser {
 
 	@nativeFunction(0x3B183E26, 150)
     @I32 sceKernelGetThreadExitStatus(@I32 threadId: number) {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-        const thread = this.getThreadById(threadId);
-        return thread.exitStatus;
+        const thread = this.threadUids.get(threadId);
+        return thread ? thread.exitStatus : SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
 	}
 
 	_sceKernelTerminateThread(threadId: number) {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-        const newThread = this.getThreadById(threadId);
+        const newThread = this.threadUids.get(threadId);
+        if (!newThread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
 		newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_TERMINATED;
 		newThread.stop('_sceKernelTerminateThread');
 		newThread.priority = newThread.initialPriority;
@@ -273,8 +271,8 @@ export class ThreadManForUser {
 	}
 
 	_sceKernelDeleteThread(threadId: number) {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-        const newThread = this.getThreadById(threadId);
+        const newThread = this.threadUids.get(threadId);
+        if (!newThread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         newThread.delete();
 		this.threadUids.remove(threadId);
 		return 0;
@@ -320,8 +318,8 @@ export class ThreadManForUser {
 	@nativeFunction(0xD59EAD2F, 150)
     @U32 sceKernelWakeupThread(@THREAD current: Thread, @I32 threadId: number) {
         if (threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-        const thread = this.getThreadById(threadId);
+        const thread = this.threadUids.get(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         return current.rescheduleAfterWake(thread.wakeup() && thread.priority < current.priority);
 	}
 
@@ -457,6 +455,41 @@ export class ThreadManForUser {
 		output.writeBytes(serialized.sliceWithLength(0, copySize).readBytes(copySize));
 
 		return 0;
+	}
+
+	@nativeFunction(0x57CF62DD, 150)
+	@I32 sceKernelGetThreadmanIdType(@I32 id: number) {
+		const type = this.context.kernelObjects.typeOf(id);
+		return type !== undefined && type <= KernelObjectType.TlsPool ? type : SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
+	}
+
+	@nativeFunction(0x94416130, 150)
+	@I32 sceKernelGetThreadmanIdList(@I32 type: KernelObjectType, @U32 buffer: number, @U32 capacity: number, @U32 count: number) {
+		const memory = this.context.memory;
+		if (capacity >= 0x08000000 || (capacity > 0 && !memory.isValidAddress(buffer))) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const ids = this.getThreadmanIds(type);
+		if (!ids) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_TYPE;
+		const written = Math.min(capacity, ids.length);
+		if ((written && memory.availableAfterAddress(buffer) < written * 4) ||
+			(count && (!memory.isValidAddress(count) || memory.availableAfterAddress(count) < 4))) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		for (let index = 0; index < written; index++) memory.writeInt32(buffer + index * 4, ids[index]);
+		if (count) memory.writeInt32(count, ids.length);
+		return written;
+	}
+
+	private getThreadmanIds(type: KernelObjectType) {
+		if (type >= KernelObjectType.Thread && type <= KernelObjectType.TlsPool) return this.context.kernelObjects.ids(type);
+		let matches: (thread: Thread) => boolean;
+		switch (type) {
+			case KernelObjectType.SleepingThread: matches = thread => thread.waitType === ThreadWaitType.Sleep; break;
+			case KernelObjectType.DelayingThread: matches = thread => thread.waitType === ThreadWaitType.Delay; break;
+			case KernelObjectType.SuspendedThread: matches = thread => thread.suspended; break;
+			case KernelObjectType.DormantThread: matches = thread => !thread.active; break;
+			default: return undefined;
+		}
+		return this.threadUids.list().filter(matches).map(thread => thread.id);
 	}
 
 	@nativeFunction(0xEA748E31, 150)

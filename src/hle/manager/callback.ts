@@ -1,6 +1,7 @@
 import "../../emu/global";
 
-import {Signal1, UidCollection, WaitingThreadInfo} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
+import {Signal1, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {Interop} from "./interop";
 import type {Thread} from "./thread";
@@ -14,13 +15,14 @@ export class Callback {
 }
 
 export class CallbackManager {
-    // Keep callback UIDs distinct from the low IDs used by other kernel object collections.
-    private readonly uids = new UidCollection<Callback>(0x20000, false);
+    private readonly uids: KernelObjectCollection<Callback>;
     private readonly callbacksByThread = new Map<Thread, Set<Callback>>();
     private readonly normalCallbacks: Array<{callback: number, args: number[]}> = [];
     readonly onAdded = new Signal1<number>();
 
-    constructor(private interop: Interop) { }
+    constructor(private interop: Interop, registry: KernelObjects) {
+        this.uids = new KernelObjectCollection(registry, KernelObjectType.Callback);
+    }
 
     register(callback: Callback) {
         callback.id = this.uids.allocate(callback);

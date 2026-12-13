@@ -1,7 +1,8 @@
 import type {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
-import {AcceptCallbacks, UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
+import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
@@ -142,9 +143,11 @@ class Mailbox {
 }
 
 export class MailboxManager {
-    private readonly mailboxes = new UidCollection<Mailbox>(1, false);
+    private readonly mailboxes: KernelObjectCollection<Mailbox>;
 
-    constructor(private memory: Memory) { }
+    constructor(private memory: Memory, registry: KernelObjects) {
+        this.mailboxes = new KernelObjectCollection(registry, KernelObjectType.Mailbox);
+    }
 
     create(name: string | null, attributes: number) {
         if (name === null) return Errors.ERROR_ERROR;

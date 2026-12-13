@@ -1,6 +1,7 @@
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz} from "../../global/struct";
-import {AcceptCallbacks, UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
+import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
@@ -68,7 +69,11 @@ class Semaphore {
 }
 
 export class SemaphoreManager {
-    private readonly semaphores = new UidCollection<Semaphore>(1);
+    private readonly semaphores: KernelObjectCollection<Semaphore>;
+
+    constructor(registry: KernelObjects) {
+        this.semaphores = new KernelObjectCollection(registry, KernelObjectType.Semaphore);
+    }
 
     create(name: string | null, attributes: number, initial: number, maximum: number) {
         if (name === null) return Errors.ERROR_ERROR;

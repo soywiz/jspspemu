@@ -156,12 +156,12 @@ export class Emulator {
             this.context.onStdout = previous.onStdout;
             this.context.onStderr = previous.onStderr;
         }
-        this.memoryManager = new MemoryManager()
+        this.memoryManager = new MemoryManager(this.context.kernelObjects)
         this.interruptManager = new InterruptManager()
         this.syscallManager = new SyscallManager(this.context)
         this.fileManager = previous?.fileManager ?? new FileManager()
         this.interop = new Interop()
-        this.callbackManager = new CallbackManager(this.interop)
+        this.callbackManager = new CallbackManager(this.interop, this.context.kernelObjects)
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager, this.syscallManager, this.cpuConfig)
         if (previous) {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
@@ -374,6 +374,7 @@ export class Emulator {
                 const kernel = (moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
                 const thread = this.threadManager.create('main', moduleInfo.pc, 10, undefined,
                     kernel ? PspThreadAttributes.Kernel : 0, kernel ? this.memoryManager.kernelPartition : this.memoryManager.stackPartition);
+                thread.id = this.threadManager.threadUids.allocate(thread);
                 thread.state.GP = moduleInfo.gp
                 thread.state.setGPR(4, argument.length)
                 thread.state.setGPR(5, argument.length ? argumentsPartition.low : 0)

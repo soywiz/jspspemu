@@ -2,7 +2,7 @@ import {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../../core/interrupt";
 import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
-import {UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {KernelClock} from "./kernelclock";
 
@@ -25,10 +25,12 @@ class VTimer {
 
 export class VTimerManager {
     // Keep virtual timer IDs distinct from the ordinary thread IDs.
-    private readonly timers = new UidCollection<VTimer>(0x10000, false);
+    private readonly timers: KernelObjectCollection<VTimer>;
     private executingId = 0;
 
-    constructor(private clock: KernelClock, private interrupts: InterruptManager) { }
+    constructor(private clock: KernelClock, private interrupts: InterruptManager, registry: KernelObjects) {
+        this.timers = new KernelObjectCollection(registry, KernelObjectType.VTimer);
+    }
 
     create(name: string | null) {
         if (name === null) return SceKernelErrors.ERROR_ERROR;

@@ -1,7 +1,8 @@
 import {EmulatorContext} from "../../../emu/context";
 import {Stream} from "../../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../../global/struct";
-import {AcceptCallbacks, UidCollection} from "../../../global/utils";
+import {KernelObjectCollection, KernelObjectType} from "../../manager/kernelobjects";
+import {AcceptCallbacks} from "../../../global/utils";
 import {SceKernelErrors as Errors} from "../../SceKernelErrors";
 import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
 import {Thread} from "../../manager/thread";
@@ -71,7 +72,7 @@ class FixedPool {
 export class ThreadManForUser {
     constructor(private context: EmulatorContext) { }
 
-    private readonly pools = new UidCollection<FixedPool>(1, false);
+    private readonly pools = new KernelObjectCollection<FixedPool>(this.context.kernelObjects, KernelObjectType.FixedPool);
 
     @nativeFunction(0xC07BB470, 150)
     @I32 sceKernelCreateFpl(@STRING name: string | null, @U32 partitionId: number, @U32 attributes: number,

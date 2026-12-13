@@ -1,6 +1,7 @@
 import {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
-import {AcceptCallbacks, UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
+import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
@@ -20,9 +21,11 @@ class LwMutex {
 }
 
 export class LwMutexManager {
-    private readonly mutexes = new UidCollection<LwMutex>();
+    private readonly mutexes: KernelObjectCollection<LwMutex>;
 
-    constructor(private memory: Memory) {}
+    constructor(private memory: Memory, registry: KernelObjects) {
+        this.mutexes = new KernelObjectCollection(registry, KernelObjectType.LwMutex);
+    }
 
     private workArea(address: number) {
         if (!address || (address & 3) !== 0 || !this.memory.isValidAddress(address + workAreaSize - 1)) return null;

@@ -6,6 +6,7 @@ import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./memory";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
+import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
 
 const PRIORITY_ORDER = 0x100;
 const HIGH_MEMORY = 0x4000;
@@ -82,9 +83,8 @@ class TlsPool {
 }
 
 export class TlsPoolManager {
-    private readonly pools = new Map<number, TlsPool>();
+    private readonly pools = new KernelObjectCollection<TlsPool>(this.memoryManager.kernelObjects, KernelObjectType.TlsPool);
     private readonly slots = new Array<TlsPool | null>(16).fill(null);
-    private generation = 1;
 
     constructor(private memory: Memory, private memoryManager: MemoryManager) { }
 
@@ -115,11 +115,8 @@ export class TlsPoolManager {
             const block = attributes & HIGH_MEMORY ? arena.allocateHigh(capacity, tag, poolAlignment) :
                 arena.allocateLow(capacity, tag, poolAlignment);
             const pool = new TlsPool(this.memory, block, name.slice(0, 31), attributes, index, size, count, stride);
-            // The address getter also accepts IDs with matching slot bits.
-            const id = this.generation++ * 128 + index * 8;
-            this.pools.set(id, pool);
             this.slots[index] = pool;
-            return id;
+            return this.pools.allocate(pool, index);
         } catch (error) {
             if (error instanceof OutOfMemoryError) return Errors.ERROR_KERNEL_NO_MEMORY;
             throw error;
@@ -134,7 +131,7 @@ export class TlsPoolManager {
         }
         const preempt = pool.waiters.entries.some(waiter => waiter.thread.priority < thread.priority);
         pool.destroy(true);
-        this.pools.delete(id);
+        this.pools.remove(id);
         this.slots[pool.index] = null;
         return thread.rescheduleAfterWake(preempt);
     }
@@ -190,12 +187,14 @@ export class TlsPoolManager {
     }
 
     releaseOwnedBy(thread: Thread) {
-        for (const pool of this.pools.values()) pool.free(thread);
+        for (const pool of this.pools.list()) pool.free(thread);
     }
 
     stop() {
-        for (const pool of this.pools.values()) pool.destroy(false);
-        this.pools.clear();
+        for (const [id, pool] of this.pools.entries()) {
+            pool.destroy(false);
+            this.pools.remove(id);
+        }
         this.slots.fill(null);
     }
 }

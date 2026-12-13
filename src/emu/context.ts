@@ -13,6 +13,7 @@ import {MemoryManager} from "../hle/manager/memory";
 import {ThreadManager} from "../hle/manager/thread";
 import {CallbackManager} from "../hle/manager/callback";
 import {ModuleManager} from "../hle/manager/module";
+import {KernelObjects} from "../hle/manager/kernelobjects";
 import {FileManager} from "../hle/manager/file";
 import {Interop} from "../hle/manager/interop";
 import type {sceJpeg} from "../hle/module/sceJpeg";
@@ -28,6 +29,7 @@ export interface ISymbolLookup {
 }
 
 export class EmulatorContext {
+    readonly kernelObjects = new KernelObjects();
     // @ts-ignore
     display: IPspDisplay;
     // @ts-ignore

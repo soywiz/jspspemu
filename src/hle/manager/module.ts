@@ -1,6 +1,8 @@
 ﻿import {NumberDictionary, StringDictionary} from "../../global/utils";
 import {NativeFunction} from "../../core/cpu/cpu_core";
 import type {PspElfLoader} from "../elf_psp";
+import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
+import type {EmulatorContext} from "../../emu/context";
 
 export class ModuleWrapper {
     private names: StringDictionary<NativeFunction> = {};
@@ -47,10 +49,9 @@ export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<ModuleWrapper> = {};
     private aliases: StringDictionary<string> = {};
-    private readonly guestModules = new Map<number, PspElfLoader>();
-    private nextGuestModuleId = 0x100000;
+    private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
 
-	constructor(public context:any) {
+	constructor(public context: EmulatorContext) {
 	}
 
 	registerClass(clazz: any) {
@@ -88,18 +89,16 @@ export class ModuleManager {
     registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
 
     registerGuestModule(module: PspElfLoader) {
-        const id = this.nextGuestModuleId++;
-        this.guestModules.set(id, module);
-        return id;
+        return this.guestModules.allocate(module);
     }
 
-    getGuestModuleIds() { return Array.from(this.guestModules.keys()); }
+    getGuestModuleIds() { return this.context.kernelObjects.ids(KernelObjectType.Module); }
     getGuestModule(id: number) { return this.guestModules.get(id); }
-    unregisterGuestModule(id: number) { this.guestModules.delete(id); }
+    unregisterGuestModule(id: number) { this.guestModules.remove(id); }
 
     findGuestModuleId(address: number) {
         const physical = address & 0x1fffffff;
-        for (const [id, module] of this.guestModules) {
+        for (const [id, module] of this.guestModules.entries()) {
             const start = module.textAddress;
             const size = module.textSize + module.dataSize + module.bssSize;
             if (start && physical >= start && physical - start < size) return id;

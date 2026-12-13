@@ -1,7 +1,8 @@
 import type {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
-import {AcceptCallbacks, UidCollection} from "../../global/utils";
+import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
+import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./memory";
 import type {Thread} from "./thread";
@@ -186,9 +187,11 @@ class MessagePipe {
 }
 
 export class MessagePipeManager {
-    private readonly pipes = new UidCollection<MessagePipe>(1, false);
+    private readonly pipes: KernelObjectCollection<MessagePipe>;
 
-    constructor(private memory: Memory, private memoryManager: MemoryManager) { }
+    constructor(private memory: Memory, private memoryManager: MemoryManager, registry: KernelObjects) {
+        this.pipes = new KernelObjectCollection(registry, KernelObjectType.MessagePipe);
+    }
 
     create(name: string | null, partition: number, attributes: number, size: number, thread: Thread) {
         if (name === null) return Errors.ERROR_KERNEL_NO_MEMORY;

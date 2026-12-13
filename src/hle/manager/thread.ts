@@ -7,7 +7,6 @@ import {
     Microtask, ProgramExitException,
     PromiseFast,
     sprintf,
-    UidCollection,
     WaitingThreadInfo
 } from "../../global/utils";
 import {waitAsync} from "../../global/async";
@@ -37,6 +36,7 @@ import {MessagePipeManager} from "./messagepipe";
 import {TlsPoolManager} from "./tls";
 import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
+import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
 import {KernelWaitQueue} from "./waitqueue";
 
 const console = logger.named('hle.thread');
@@ -497,15 +497,15 @@ export class Thread {
 }
 
 export class ThreadManager implements Component {
-    readonly threadUids = new UidCollection<Thread>(1, false);
+    readonly threadUids: KernelObjectCollection<Thread>;
     readonly clock = new KernelClock(() => this.eventOcurred());
     readonly lwMutexes: LwMutexManager;
-    readonly mutexes = new MutexManager();
+    readonly mutexes: MutexManager;
     readonly mailboxes: MailboxManager;
     readonly messagePipes: MessagePipeManager;
     readonly tlsPools: TlsPoolManager;
-    readonly semaphores = new SemaphoreManager();
-    readonly eventFlags = new EventFlagManager();
+    readonly semaphores: SemaphoreManager;
+    readonly eventFlags: EventFlagManager;
     exitWhenThreadsFinish = false;
     threads: DSet<Thread> = new DSet<Thread>();
 	dispatchEnabled = true;
@@ -545,11 +545,16 @@ export class ThreadManager implements Component {
         private syscallManager: SyscallManager,
         private cpuConfig: CpuConfig
     ) {
-		this.alarms = new AlarmManager(this.clock, interruptManager);
-		this.vtimers = new VTimerManager(this.clock, interruptManager);
-		this.lwMutexes = new LwMutexManager(memory);
-		this.mailboxes = new MailboxManager(memory);
-		this.messagePipes = new MessagePipeManager(memory, memoryManager);
+		const registry = memoryManager.kernelObjects;
+		this.threadUids = new KernelObjectCollection(registry, KernelObjectType.Thread);
+		this.alarms = new AlarmManager(this.clock, interruptManager, registry);
+		this.vtimers = new VTimerManager(this.clock, interruptManager, registry);
+		this.lwMutexes = new LwMutexManager(memory, registry);
+		this.mutexes = new MutexManager(registry);
+		this.mailboxes = new MailboxManager(memory, registry);
+		this.messagePipes = new MessagePipeManager(memory, memoryManager, registry);
+		this.semaphores = new SemaphoreManager(registry);
+		this.eventFlags = new EventFlagManager(registry);
 		this.tlsPools = new TlsPoolManager(memory, memoryManager);
 		this.rootCpuState = new CpuState(this.memory, this.syscallManager, this.cpuConfig);
 		this.rootCpuState.resetThreadRegisters();

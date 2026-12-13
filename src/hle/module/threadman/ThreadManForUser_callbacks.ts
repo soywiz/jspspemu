@@ -73,8 +73,8 @@ export class ThreadManForUser {
     @I32 sceKernelNotifyCallback(@THREAD current: Thread, @I32 callbackId: number, @I32 argument: number) {
         const result = this.callbacks.notify(callbackId, argument);
         if (result) return result;
-        const owner = this.callbacks.get(callbackId).owner;
-        if (owner !== current && owner.priority < current.priority && owner.acceptingCallbacks &&
+        const owner = this.callbacks.get(callbackId)?.owner;
+        if (owner && owner !== current && owner.priority < current.priority && owner.acceptingCallbacks &&
             current.manager.dispatchEnabled && current.state.IC && !current.state.insideInterrupt) {
             current.state.V0 = 0;
             current.state.throwEndCycles();
