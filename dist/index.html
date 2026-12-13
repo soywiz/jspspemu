@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content, viewport-fit=cover">
   <meta name="theme-color" content="#101114">
   <title>jspspemu — PSP Emulator</title>
   <link rel="stylesheet" href="app.css">
@@ -26,18 +26,20 @@
           <h2 id="display-title">Display</h2>
           <div class="player-actions">
             <span class="status" id="player-status" role="status" data-state="idle">Ready</span>
-            <button type="button" class="button icon-button" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span></button>
+            <button type="button" class="button secondary" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span><span id="fullscreen-label">Fullscreen</span></button>
           </div>
         </div>
-        <div class="screen" id="player-screen" tabindex="0" aria-label="PSP game screen">
-          <canvas id="canvas" width="480" height="272"></canvas>
-          <canvas id="webgl_canvas" width="960" height="544"></canvas>
-          <div class="screen-message" id="screen-message">
-            <div class="screen-emblem" aria-hidden="true"><span></span></div>
-            <p class="screen-title" id="screen-title">No game loaded</p>
-            <p class="screen-description" id="screen-description">Drop a PSP file here or choose one to get started.</p>
+        <div class="player-stage">
+          <div class="screen" id="player-screen" tabindex="0" aria-label="PSP game screen">
+            <canvas id="canvas" width="480" height="272"></canvas>
+            <canvas id="webgl_canvas" width="960" height="544"></canvas>
+            <div class="screen-message" id="screen-message">
+              <div class="screen-emblem" aria-hidden="true"><span></span></div>
+              <p class="screen-title" id="screen-title">No game loaded</p>
+              <p class="screen-description" id="screen-description">Drop a PSP file here or choose one to get started.</p>
+            </div>
+            <p class="drop-message" id="drop-message" hidden>Drop to open this file</p>
           </div>
-          <p class="drop-message" id="drop-message" hidden>Drop to open this file</p>
           <div id="touch-buttons" class="touch-controls" aria-label="On-screen PSP controls" hidden>
             <div class="touch-side">
               <button type="button" class="shoulder" data-psp-button="leftTrigger" aria-label="Left trigger">L</button>
@@ -99,7 +101,7 @@
           <h2 id="demos-title">Try a demo</h2>
           <label for="demo-search" class="sr-only">Search demos</label>
           <input id="demo-search" type="search" placeholder="Search demos…" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-controls="demo-list" aria-describedby="demo-help" disabled>
-          <p id="demo-help" class="demo-hint">Use ↑ and ↓ to select, Enter to play.</p>
+          <p id="demo-help" class="demo-hint">Tap a demo to play. Use ↑ / ↓ and Enter with a keyboard.</p>
           <p id="demo-status" class="demo-message" role="status">Loading demos…</p>
           <p id="demo-selection" class="sr-only" role="status"></p>
           <ul id="demo-list" class="demo-list" aria-labelledby="demos-title" role="list" hidden></ul>

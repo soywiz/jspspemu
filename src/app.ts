@@ -256,21 +256,71 @@ touchToggle.addEventListener('click', () => {
     screen.focus({ preventScroll: true });
 });
 
-fullscreen.hidden = !document.fullscreenEnabled;
+// Keep a usable expanded player on browsers without element fullscreen (e.g. iPhone).
+type FullscreenDocument = Document & {
+    webkitFullscreenElement?: Element;
+    webkitFullscreenEnabled?: boolean;
+    webkitExitFullscreen?: () => void | Promise<void>;
+};
+type FullscreenPlayer = HTMLElement & { webkitRequestFullscreen?: () => void | Promise<void> };
+const fullscreenDocument = document as FullscreenDocument;
+const fullscreenPlayer = player as FullscreenPlayer;
+let expanded = false;
+let expandedScrollY = 0;
+
+function nativeFullscreenElement() {
+    return document.fullscreenElement || fullscreenDocument.webkitFullscreenElement;
+}
+
+function updateFullscreen() {
+    const active = expanded || !!nativeFullscreenElement();
+    const label = active ? 'Exit fullscreen' : 'Enter fullscreen';
+    fullscreen.setAttribute('aria-label', label);
+    fullscreen.setAttribute('aria-pressed', String(active));
+    fullscreen.title = label;
+    element('fullscreen-label').textContent = active ? 'Exit' : 'Fullscreen';
+}
+
+function setExpanded(active: boolean) {
+    if (active) expandedScrollY = window.scrollY;
+    expanded = active;
+    player.classList.toggle('is-expanded', active);
+    document.body.classList.toggle('player-expanded', active);
+    if (!active) window.scrollTo(0, expandedScrollY);
+    updateFullscreen();
+}
+
 fullscreen.addEventListener('click', async () => {
     try {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        else await player.requestFullscreen();
-        screen.focus({ preventScroll: true });
+        if (nativeFullscreenElement()) {
+            if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+            else await fullscreenDocument.webkitExitFullscreen?.();
+        } else if (expanded) {
+            setExpanded(false);
+        } else if (document.fullscreenEnabled && player.requestFullscreen) {
+            await player.requestFullscreen();
+        } else if (fullscreenDocument.webkitFullscreenEnabled && fullscreenPlayer.webkitRequestFullscreen) {
+            await fullscreenPlayer.webkitRequestFullscreen();
+        } else {
+            setExpanded(true);
+        }
     } catch (error) {
+        // A denied native request should still offer an expanded game view.
+        if (!nativeFullscreenElement()) setExpanded(true);
         console.error(error);
     }
+    updateFullscreen();
+    screen.focus({ preventScroll: true });
 });
-document.addEventListener('fullscreenchange', () => {
-    const label = document.fullscreenElement ? 'Exit fullscreen' : 'Enter fullscreen';
-    fullscreen.setAttribute('aria-label', label);
-    fullscreen.title = label;
+document.addEventListener('fullscreenchange', updateFullscreen);
+document.addEventListener('webkitfullscreenchange', updateFullscreen);
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && expanded) {
+        setExpanded(false);
+        fullscreen.focus({ preventScroll: true });
+    }
 });
+updateFullscreen();
 
 element('show-controls').addEventListener('click', () => element<HTMLDialogElement>('controls-dialog').showModal());
 developerToggle.addEventListener('click', () => {
