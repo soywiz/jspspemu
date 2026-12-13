@@ -364,6 +364,11 @@ export const enabledPspAutotests: readonly string[] = [
     'utility/savedata/initstatus',
     'utility/savedata/noupdate',
     'utility/systemparam/systemparam',
+    'video/mpeg/ringbuffer/avail',
+    'video/mpeg/ringbuffer/construct',
+    'video/mpeg/ringbuffer/destruct',
+    'video/mpeg/ringbuffer/memsize',
+    'video/mpeg/ringbuffer/packnum',
 ];
 
 export const browserPspAutotests: readonly string[] = [

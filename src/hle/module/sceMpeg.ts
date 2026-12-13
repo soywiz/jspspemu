@@ -1,4 +1,5 @@
-﻿import {I32, nativeFunction, PTR, THREAD, U32} from '../utils';
+﻿import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32} from '../utils';
+import {CpuState} from '../../core/cpu/cpu_core';
 import { EmulatorContext } from '../../emu/context';
 import { PixelFormat } from '../../core/pixelformat';
 import { SceKernelErrors } from '../SceKernelErrors';
@@ -23,6 +24,7 @@ export class sceMpeg {
 	constructor(private context: EmulatorContext) { }
 
 	static RING_BUFFER_PACKET_SIZE = 0x800;
+	private static readonly RING_BUFFER_BYTES_PER_PACKET = sceMpeg.RING_BUFFER_PACKET_SIZE + 0x68;
 	static MPEG_MEMSIZE = 64 * 1024;
 
 	@nativeFunction(0x682A619B, 150)
@@ -159,48 +161,53 @@ export class sceMpeg {
 	}
 
 	@nativeFunction(0xB5F6DC87, 150)
-    @U32 sceMpegRingbufferAvailableSize(@PTR rinbuggerAddr: Stream) {
-        const ringbuffer = RingBuffer.struct.createProxy(rinbuggerAddr);
+    @U32 sceMpegRingbufferAvailableSize(@PTR buffer: Stream | null) {
+        if (!buffer || buffer === Stream.INVALID || buffer.available < RingBuffer.struct.length - 4) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        const ringbuffer = RingBuffer.struct.createProxy(buffer);
+        if (!this.isValidMpeg(ringbuffer.mpeg)) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
         return ringbuffer.packets - ringbuffer.packetsAvail;
 	}
 
 	@nativeFunction(0xD7A29F46, 150)
-    @U32 sceMpegRingbufferQueryMemSize(@I32 numberOfPackets:number) {
-		return (sceMpeg.RING_BUFFER_PACKET_SIZE + 0x68) * numberOfPackets;
+    @U32 sceMpegRingbufferQueryMemSize(@I32 numberOfPackets: number) {
+		return Math.imul(numberOfPackets, sceMpeg.RING_BUFFER_BYTES_PER_PACKET) >>> 0;
+	}
+
+	@nativeFunction(0x769BEBB6, 150)
+    @U32 sceMpegRingbufferQueryPackNum(@U32 memorySize: number) {
+		return Math.floor(memorySize / sceMpeg.RING_BUFFER_BYTES_PER_PACKET);
 	}
 	
 	@nativeFunction(0x37295ED8, 150)
-    @U32 sceMpegRingbufferConstruct(@PTR ringbufferAddr: Stream, @I32 numPackets: number, @I32 data: number, @I32 size: number, @I32 callbackAddr: number, @I32 callbackArg: number) {
-		if (ringbufferAddr == Stream.INVALID) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (size < 0) return SceKernelErrors.ERROR_MPEG_NO_MEMORY;
-		if (this.__mpegRingbufferQueryMemSize(numPackets) > size) {
-			if (numPackets < 0x00100000) {
-				return SceKernelErrors.ERROR_MPEG_NO_MEMORY;
-			} else {
-				// The PSP's firmware allows some cases here, due to a bug in its validation.
-			}
-		}
-        const buf = RingBuffer.struct.createProxy(ringbufferAddr);
+    @U32 sceMpegRingbufferConstruct(@PTR buffer: Stream | null, @I32 numPackets: number, @U32 data: number,
+                                    @I32 size: number, @U32 callbackAddr: number, @U32 callbackArg: number,
+                                    @CPUSTATE state: CpuState) {
+        if (!buffer || buffer === Stream.INVALID || buffer.available < RingBuffer.struct.length) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        // Firmware allows packet counts above this limit even when their reported size exceeds the allocation.
+        if (size < 0 || ((numPackets >>> 0) < 0x100000 && this.sceMpegRingbufferQueryMemSize(numPackets) > size)) {
+            return SceKernelErrors.ERROR_MPEG_NO_MEMORY;
+        }
+        const buf = RingBuffer.struct.createProxy(buffer);
         buf.packets = numPackets;
 		buf.packetsRead = 0;
 		buf.packetsWritten = 0;
 		buf.packetsAvail = 0;
-		buf.packetSize = 2048;
+		buf.packetSize = sceMpeg.RING_BUFFER_PACKET_SIZE;
 		buf.data = data;
 		buf.callback_addr = callbackAddr;
 		buf.callback_args = callbackArg;
-		buf.dataUpperBound = data + numPackets * 2048;
-		buf.semaID = 0;
+		buf.dataUpperBound = data + Math.imul(numPackets, sceMpeg.RING_BUFFER_PACKET_SIZE);
 		buf.mpeg = 0;
-		// This isn't in ver 0104, but it is in 0105.
-		//if (mpegLibVersion >= 0x0105) buf.gp = __KernelGetModuleGP(__KernelGetCurThreadModuleId());
+		buf.gp = state.GP;
+		return 0;
 	}
 	
 	@nativeFunction(0x13407F13, 150)
-    @U32 sceMpegRingbufferDestruct(@I32 ringBufferPointer: number) {
-		//Ringbuffer- > PacketsAvailable = Ringbuffer- > PacketsTotal;
-		//Ringbuffer- > PacketsRead = 0;
-		//Ringbuffer- > PacketsWritten = 0;
+    @U32 sceMpegRingbufferDestruct(@U32 _ringBufferPointer: number) {
 		return 0;
 	}
 	
@@ -241,9 +248,6 @@ export class sceMpeg {
 		return state.V0;
 	}
 
-	private __mpegRingbufferQueryMemSize(packets: number) {
-		return packets * (104 + 2048);
-	}
 }
 
 enum StreamType {
