@@ -402,6 +402,7 @@ export const enabledPspAutotests: readonly string[] = [
     'video/psmfplayer/create',
     'video/psmfplayer/setpsmf',
     'video/psmfplayer/setpsmfoffset',
+    'video/psmfplayer/settempbuf',
 ];
 
 export const browserPspAutotests: readonly string[] = [

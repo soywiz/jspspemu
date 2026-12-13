@@ -3,13 +3,14 @@ import type {Stream} from '../../global/stream';
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {SceKernelErrors} from '../SceKernelErrors';
 import type {Thread} from '../manager/thread';
-import {I32, nativeFunction, PTR, STRING, THREAD} from '../utils';
+import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 import {FileOpenFlags} from '../vfs/vfs';
 import type {VfsEntry} from '../vfs/vfs';
 
 const INITIALIZED = 1;
 const STANDBY = 2;
 const HEADER_SIZE = 2048;
+const MIN_TEMP_BUFFER_SIZE = 0x10000;
 const WORK_BUFFER_SIZE = 0x285800;
 const MIN_WORKER_PRIORITY = 0x10;
 const MAX_WORKER_PRIORITY = 0x6d;
@@ -20,6 +21,7 @@ export class scePsmfPlayer {
     private nextPlayer = 1;
     private source?: VfsEntry;
     private opening?: object;
+    private tempBuffer = 0;
 
     constructor(private context: EmulatorContext) { }
 
@@ -44,6 +46,7 @@ export class scePsmfPlayer {
         }
         if (this.player) return SceKernelErrors.ERROR_MPEG_ALREADY_INITIALIZED;
         this.player = this.nextPlayer++;
+        this.tempBuffer = 0;
         output.writeUInt32(this.player);
         return this.waitForWorker(thread, 0);
     }
@@ -95,6 +98,14 @@ export class scePsmfPlayer {
         return 0;
     }
 
+    @nativeFunction(0x2D0E4E0A, 150)
+    @I32 scePsmfPlayerSetTempBuf(@PTR input: Stream | null, @U32 address: number, @U32 size: number) {
+        if (!this.isPlayer(input) || this.source || this.opening) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        if (size < MIN_TEMP_BUFFER_SIZE) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
+        this.tempBuffer = address;
+        return 0;
+    }
+
     private openMedia(input: Stream | null, filename: string | null, offset: number, thread: Thread, callbacks: AcceptCallbacks) {
         if (!this.isPlayer(input) || this.source || this.opening) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
         if (!filename) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
@@ -114,6 +125,13 @@ export class scePsmfPlayer {
                 if (available < HEADER_SIZE) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
                 return entry.readChunkAsync(offset, HEADER_SIZE).thenFast(data => {
                     if (this.opening !== opening) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+                    if (this.tempBuffer) {
+                        const memory = this.context.memory;
+                        if (!memory.isValidAddress(this.tempBuffer) || memory.availableAfterAddress(this.tempBuffer) < HEADER_SIZE) {
+                            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+                        }
+                        memory.writeBytes(this.tempBuffer, data);
+                    }
                     if (!validHeader(data, available)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
                     this.source = file.entry;
                     entry = undefined;
