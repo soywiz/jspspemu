@@ -60,7 +60,7 @@ export class MemoryPartition {
         const childs = this.childPartitions;
         const addressHigh = addressLow + size;
 
-        if (!this.contains(addressLow) || !this.contains(addressHigh)) {
+        if (!this.contains(addressLow) || addressHigh > this.high) {
 			throw (new OutOfMemoryError(sprintf("Can't allocate [%08X-%08X] in [%08X-%08X]", addressLow, addressHigh, this.low, this.high)));
         }
 
@@ -175,7 +175,7 @@ export class MemoryPartition {
     }
 
 	getMaxContiguousFreeMemory() {
-		return this.nonAllocatedPartitions.max(item => item.size).size;
+		return this.nonAllocatedPartitions.reduce((largest, item) => Math.max(largest, item.size), 0);
     }
 
     private findFreeChildWithSize(size: number) {

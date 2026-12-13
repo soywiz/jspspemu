@@ -67,6 +67,7 @@ export class EmulatorContext {
 	container: any = {};
 	gameTitle = 'unknown';
 	gameId = 'unknown';
+    compiledSdkVersion = 0;
 
 	constructor() {
 	}
@@ -92,5 +93,6 @@ export class EmulatorContext {
 		this.interop = interop;
 		this.netManager = netManager;
 		this.battery = battery;
+        this.compiledSdkVersion = 0;
 	}
 }
