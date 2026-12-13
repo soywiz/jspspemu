@@ -353,6 +353,7 @@ export class WebGlPspDrawDriver {
 		let databuffer = this.optimizedDataBuffer!
 		let indexbuffer = this.optimizedIndexBuffer;
 		let vs = this.vs.setState(state);
+        if (!vs.hasPosition) return;
 		const primType = batch.primType;
 		const isSprite = primType === PrimitiveType.Sprites;
 		const projectedSprite = isSprite && !vs.transform2D;
@@ -387,6 +388,7 @@ export class WebGlPspDrawDriver {
 		
 		const textured = state.isTextured(vs, primType);
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
+        if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (state.lightning.enabled) effects |= VertexEffects.Lighting;
 			if (state.fog.enabled) effects |= VertexEffects.Fog;
@@ -398,7 +400,14 @@ export class WebGlPspDrawDriver {
         program.use();
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
-		if (effects & ~VertexEffects.Texturing) this.updateVertexEffects(program, vs, effects);
+        if (effects & (VertexEffects.Lighting | VertexEffects.Fog | VertexEffects.EnvironmentMap)) {
+            this.updateVertexEffects(program, vs, effects);
+        }
+        if (effects & VertexEffects.Points) {
+            const width = vs.transform2D ? 480 : Math.abs(state.viewport.width * 2);
+            const height = vs.transform2D ? 272 : Math.abs(state.viewport.height * 2);
+            program.getUniform('u_pointViewport').set3f(width, height, this.getScaleRatio());
+        }
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
 			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, type, stride, positionOffset + baseOffset);

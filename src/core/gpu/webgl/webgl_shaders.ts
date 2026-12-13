@@ -136,6 +136,9 @@ uniform mat4 u_modelViewProjMatrix;
 #endif
 
 uniform int u_enableSkinning;
+#ifdef POINT_PRIMITIVE
+  uniform highp vec3 u_pointViewport;
+#endif
 
 #define TYPE_VOID 0
 #define TYPE_BYTE 1
@@ -399,12 +402,19 @@ void main() {
   #ifdef PROJECTED_SPRITE
     gl_Position = vPosition;
   #else
-    vec4 pos = vPosition;
-    #ifndef TRANSFORM_2D
+    highp vec4 pos = vPosition;
+    #ifdef TRANSFORM_2D
       #if VERTEX_POSITION == TYPE_BYTE
-      pos.xyz /= vec3(127.0);
+      pos.xyz = vec3(0.0);
+      #endif
+      #ifdef POINT_PRIMITIVE
+      pos.xy = floor(pos.xy) + 0.5;
+      #endif
+    #else
+      #if VERTEX_POSITION == TYPE_BYTE
+      pos.xyz /= vec3(128.0);
       #elif VERTEX_POSITION == TYPE_SHORT
-      pos.xyz /= vec3(32767.0);
+      pos.xyz /= vec3(32768.0);
       #endif
     #endif
 
@@ -415,6 +425,18 @@ void main() {
     #endif
 
     gl_Position = u_modelViewProjMatrix * pos;
+    #ifdef POINT_PRIMITIVE
+      gl_PointSize = u_pointViewport.z;
+      #ifndef TRANSFORM_2D
+        // Quantize the GE's subpixel coordinates before selecting the pixel center for WebGL.
+        highp vec2 flips = vec2(2.0, -2.0);
+        highp vec2 viewport = u_pointViewport.xy;
+        highp vec2 screen = (gl_Position.xy / (flips * gl_Position.w) + 0.5) * viewport;
+        highp vec2 subpixel = floor(screen * 16.0 + 0.5) / 16.0;
+        highp vec2 center = floor(subpixel) + 0.5;
+        gl_Position.xy = (center / viewport - 0.5) * flips * gl_Position.w;
+      #endif
+    #endif
 
     #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(FOG)
       highp vec4 worldPosition = u_worldMatrix * pos;

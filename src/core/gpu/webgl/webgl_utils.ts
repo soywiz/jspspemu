@@ -23,6 +23,7 @@ export class WrappedWebGLUniform {
 	set1i(x: number) { this.gl.uniform1i(this.location, x); }
 	set1f(x: number) { this.gl.uniform1f(this.location, x); }
 	set2f(x: number, y:number) { this.gl.uniform2f(this.location, x, y); }
+    set3f(x: number, y: number, z: number) { this.gl.uniform3f(this.location, x, y, z); }
 	set4f(x: number, y: number, z: number, w: number) { this.gl.uniform4f(this.location, x, y, z, w); }
 }
 
