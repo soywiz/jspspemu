@@ -202,6 +202,8 @@ export const enabledPspAutotests: readonly string[] = [
     'rtc/rtc',
     'string/string',
     'sysmem/freesize',
+    'sysmem/kernel/heap',
+    'sysmem/kernel/heapgrow',
     'sysmem/memblock',
     'sysmem/partitions',
     'sysmem/volatile',

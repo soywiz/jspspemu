@@ -43,6 +43,7 @@ import * as sceVaudio from './module/sceVaudio';
 import * as sceWlanDrv from './module/sceWlanDrv';
 import * as StdioForUser from './module/StdioForUser';
 import * as SysMemUserForUser from './module/SysMemUserForUser';
+import * as SysMemForKernel from './module/SysMemForKernel';
 import * as UtilsForKernel from './module/UtilsForKernel';
 import * as UtilsForUser from './module/UtilsForUser';
 
@@ -114,6 +115,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
 	manager.registerModule(SysMemUserForUser);
+	manager.registerModule(SysMemForKernel);
 	manager.registerModule(UtilsForKernel);
 	manager.registerModule(UtilsForUser);
 	manager.registerModule(IoFileMgrForUser);
