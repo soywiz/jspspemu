@@ -24,7 +24,8 @@ async function main() {
     const dataRoot = path.join(root, 'data');
     const args = process.argv.slice(2);
     const cases = args.filter(arg => arg.startsWith('--psp-test=')).map(arg => arg.slice('--psp-test='.length));
-    const watchdogMs = cases.includes('audio/sascore/adsrcurve') ? 160000 : 70000;
+    const longAudioTest = cases.includes('audio/sascore/adsrcurve') || cases.includes('audio/reverb/volume');
+    const watchdogMs = longAudioTest ? 160000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
     const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');
