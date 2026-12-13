@@ -97,6 +97,7 @@ export const enabledPspAutotests: readonly string[] = [
     'display/setframebuf',
     'display/setmode',
     'display/vblankmulti',
+    'display/vblankphase',
     'display/waitcontext',
     'dmac/dmactest',
     'font/altcharcode',

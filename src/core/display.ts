@@ -119,6 +119,12 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     private static VBLANK_SECONDS = 0.000818;
     private static FIRST_VBLANK_SECONDS = PspDisplay.VERTICAL_SECONDS - PspDisplay.VBLANK_SECONDS;
     private static HOST_FRAME_BUDGET_MS = PspDisplay.VERTICAL_SECONDS * 1000 * 1.2;
+    private static VBLANK_NO_HANDLER_US = 63;
+    private static VBLANK_HANDLER_ENTRY_US = 29;
+    private static VBLANK_HANDLER_EXIT_US = 43;
+    private static VBLANK_WAKE_US = 16;
+    private static VBLANK_EXTRA_WAITER_US = 3;
+    private static VBLANK_WAIT_SYSCALL_US = 11;
 
     hcountTotal = 0;
     hcountCurrent = 0;
@@ -258,17 +264,18 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.applyLatchedFrame();
         this.update();
         this.vblank.dispatch(this.vblankCount);
-        const interrupt = () => this.interruptManager.interrupt(PspInterrupts.PSP_VBLANK_INT);
-        const handler = this.clock && this.interruptManager.hasEnabledHandler(PspInterrupts.PSP_VBLANK_INT);
-        if (this.clock && handler) this.clock.schedule(29, interrupt);
-        else interrupt();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);
         this.vblankWaiters.push(...waiters.filter(waiter => waiter.target > this.dispatchedVblank));
-        if (ready.length) {
-            const resume = () => { for (const waiter of ready) waiter.resolve(0); };
-            // PSP finishes the VBlank interrupt before handing the CPU to display waiters.
-            if (this.clock) this.clock.schedule((handler ? 92 : 83) + 3 * (ready.length - 1), resume);
-            else resume();
+
+        const clock = this.interruptManager.enabled ? this.clock : undefined;
+        const handler = this.interruptManager.hasEnabledHandler(PspInterrupts.PSP_VBLANK_INT);
+        // The guest CPU is servicing VBlank during this interval, including when no handler is installed.
+        if (handler) clock?.advanceMicroseconds(PspDisplay.VBLANK_HANDLER_ENTRY_US);
+        this.interruptManager.interrupt(PspInterrupts.PSP_VBLANK_INT);
+        clock?.advanceMicroseconds(handler ? PspDisplay.VBLANK_HANDLER_EXIT_US : PspDisplay.VBLANK_NO_HANDLER_US);
+        if (ready.length > 0) {
+            clock?.advanceMicroseconds(PspDisplay.VBLANK_WAKE_US + PspDisplay.VBLANK_EXTRA_WAITER_US * (ready.length - 1));
+            for (const waiter of ready) waiter.resolve(0);
         }
     }
 
@@ -302,6 +309,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         const previous = this.lastVblankByThread.get(waiter);
         // Multi waits measure their interval from the same thread's last completed wait.
         const target = previous === undefined ? earliest : Math.max(earliest, previous + count);
+        this.clock?.advanceMicroseconds(PspDisplay.VBLANK_WAIT_SYSCALL_US);
         return this.waitForVblank(target, waiter);
     }
 
