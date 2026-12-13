@@ -18,6 +18,24 @@ import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
 import {PspLanguages} from "../structs";
 
+const moduleLoadErrors = {
+	general: {
+		badId: SceKernelErrors.ERROR_MODULE_BAD_ID,
+		loaded: SceKernelErrors.ERROR_MODULE_ALREADY_LOADED,
+		unloaded: SceKernelErrors.ERROR_MODULE_NOT_LOADED,
+	},
+	av: {
+		badId: SceKernelErrors.ERROR_AV_MODULE_BAD_ID,
+		loaded: SceKernelErrors.ERROR_AV_MODULE_ALREADY_LOADED,
+		unloaded: SceKernelErrors.ERROR_AV_MODULE_NOT_LOADED,
+	},
+	net: {
+		badId: SceKernelErrors.ERROR_NET_MODULE_BAD_ID,
+		loaded: SceKernelErrors.ERROR_NET_MODULE_ALREADY_LOADED,
+		unloaded: SceKernelErrors.ERROR_NET_MODULE_NOT_LOADED,
+	},
+};
+
 export class sceUtility {
 	constructor(private context: EmulatorContext) { }
 
@@ -28,19 +46,19 @@ export class sceUtility {
 
 	@nativeFunction(0x2A2B3DE0, 150)
 	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
-		const result = this.loadModule(module, false);
+		const result = this.loadModule(module, 'general');
 		return this.delayUtilityCall(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 130 : 25000, result);
 	}
 
 	@nativeFunction(0xE49BFE92, 150)
 	@U32 sceUtilityUnloadModule(@I32 module: PspModule, @THREAD thread: Thread) {
-		const result = this.unloadModule(module, false);
+		const result = this.unloadModule(module, 'general');
 		return this.delayUtilityCall(thread, module === PspModule.PSP_MODULE_AV_MECORE ? 110 : 400, result);
 	}
 
-	private loadModule(module: PspModule, av: boolean) {
-		if (PspModule[module] === undefined) return av ? SceKernelErrors.ERROR_AV_MODULE_BAD_ID : SceKernelErrors.ERROR_MODULE_BAD_ID;
-		if (this.loadedModules.has(module)) return av ? SceKernelErrors.ERROR_AV_MODULE_ALREADY_LOADED : SceKernelErrors.ERROR_MODULE_ALREADY_LOADED;
+	private loadModule(module: PspModule, kind: keyof typeof moduleLoadErrors) {
+		if (PspModule[module] === undefined) return moduleLoadErrors[kind].badId;
+		if (this.loadedModules.has(module)) return moduleLoadErrors[kind].loaded;
 		if (moduleDependencies[module]?.some(dependency => !this.loadedModules.has(dependency))) {
 			return SceKernelErrors.ERROR_KERNEL_LIBRARY_NOT_FOUND;
 		}
@@ -48,9 +66,9 @@ export class sceUtility {
 		return 0;
 	}
 
-	private unloadModule(module: PspModule, av: boolean) {
-		if (PspModule[module] === undefined) return av ? SceKernelErrors.ERROR_AV_MODULE_BAD_ID : SceKernelErrors.ERROR_MODULE_BAD_ID;
-		if (!this.loadedModules.delete(module)) return av ? SceKernelErrors.ERROR_AV_MODULE_NOT_LOADED : SceKernelErrors.ERROR_MODULE_NOT_LOADED;
+	private unloadModule(module: PspModule, kind: keyof typeof moduleLoadErrors) {
+		if (PspModule[module] === undefined) return moduleLoadErrors[kind].badId;
+		if (!this.loadedModules.delete(module)) return moduleLoadErrors[kind].unloaded;
 		if (module === PspModule.PSP_MODULE_AV_AVCODEC) this.context.jpeg?.reset();
 		return 0;
 	}
@@ -338,9 +356,15 @@ export class sceUtility {
     }
 
 	@nativeFunction(0x1579A159, 150)
-    @U32 sceUtilityLoadNetModule() {
-		console.warn('Not implemented sceUtilityLoadNetModule');
-		return 0;
+    @U32 sceUtilityLoadNetModule(@U32 id: number, @THREAD thread: Thread) {
+		if (id < 1 || id > 7) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
+		return this.delayUtilityCall(thread, 25000, this.loadModule(PspModule.PSP_MODULE_NET_COMMON + id - 1, 'net'));
+	}
+
+	@nativeFunction(0x64D50C56, 150)
+    @U32 sceUtilityUnloadNetModule(@U32 id: number, @THREAD thread: Thread) {
+		if (id < 1 || id > 7) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
+		return this.delayUtilityCall(thread, 400, this.unloadModule(PspModule.PSP_MODULE_NET_COMMON + id - 1, 'net'));
 	}
 
 	private getSystemParamInt(id: PSP_SYSTEMPARAM_ID) {
@@ -381,13 +405,13 @@ export class sceUtility {
 	@nativeFunction(0xC629AF26, 150)
 	@U32 sceUtilityLoadAvModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
-		return this.delayUtilityCall(thread, 25000, this.loadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
+		return this.delayUtilityCall(thread, 25000, this.loadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, 'av'));
 	}
 
 	@nativeFunction(0xF7D8D092, 150)
 	@U32 sceUtilityUnloadAvModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
-		return this.delayUtilityCall(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, true));
+		return this.delayUtilityCall(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, 'av'));
 	}
 }
 
