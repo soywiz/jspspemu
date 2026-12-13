@@ -20,7 +20,8 @@ const INSTR_TYPE_JAL = (1 << 4);
 const INSTR_TYPE_JUMP = (1 << 5);
 const INSTR_TYPE_BREAK = (1 << 6);
 
-function VM(format: string): ValueMask {
+// Default bits preserve the assembler's canonical encoding for fields ignored by the decoder.
+function VM(format: string, defaultBits = 0): ValueMask {
     const counts: { [k: string]: number } = {
         "cstw": 1, "cstz": 1, "csty": 1, "cstx": 1,
         "absw": 1, "absz": 1, "absy": 1, "absx": 1,
@@ -66,7 +67,7 @@ function VM(format: string): ValueMask {
 		}
 	});
 
-	return { value: value, mask: mask };
+    return { value: value | (defaultBits & ~mask), mask };
 }
 
 export class InstructionType {
@@ -122,14 +123,14 @@ export class Instructions {
 		ID("xori", VM("001110:rs:rt:imm16"), "%t, %s, %I", ADDR_TYPE_NONE, 0);
 
 		// Shift Left/Right Logical/Arithmethic (Variable).
-		ID("sll", VM("000000:00000:rt:rd:sa:000000"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
-		ID("sllv", VM("000000:rs:rt:rd:00000:000100"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
-		ID("sra", VM("000000:00000:rt:rd:sa:000011"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
-		ID("srav", VM("000000:rs:rt:rd:00000:000111"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
-		ID("srl", VM("000000:00000:rt:rd:sa:000010"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
-		ID("srlv", VM("000000:rs:rt:rd:00000:000110"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
-		ID("rotr", VM("000000:00001:rt:rd:sa:000010"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
-		ID("rotrv", VM("000000:rs:rt:rd:00001:000110"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
+		ID("sll", VM("000000:rs:rt:rd:sa:000000"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
+		ID("sllv", VM("000000:rs:rt:rd:sa:000100"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
+		ID("sra", VM("000000:rs:rt:rd:sa:000011"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
+		ID("srav", VM("000000:rs:rt:rd:sa:000111"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
+		ID("srl", VM("000000:----0:rt:rd:sa:000010"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
+		ID("srlv", VM("000000:rs:rt:rd:----0:000110"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
+		ID("rotr", VM("000000:----1:rt:rd:sa:000010"), "%d, %t, %a", ADDR_TYPE_NONE, 0);
+		ID("rotrv", VM("000000:rs:rt:rd:----1:000110"), "%d, %t, %s", ADDR_TYPE_NONE, 0);
 
 		// Set Less Than (Immediate) (Unsigned).
 		ID("slt", VM("000000:rs:rt:rd:00000:101010"), "%d, %s, %t", ADDR_TYPE_NONE, 0);
@@ -141,11 +142,11 @@ export class Instructions {
 		ID("lui", VM("001111:00000:rt:imm16"), "%t, %I", ADDR_TYPE_NONE, 0);
 
 		// Sign Extend Byte/Half word.
-		ID("seb", VM("011111:00000:rt:rd:10000:100000"), "%d, %t", ADDR_TYPE_NONE, 0);
-		ID("seh", VM("011111:00000:rt:rd:11000:100000"), "%d, %t", ADDR_TYPE_NONE, 0);
+		ID("seb", VM("011111:rs:rt:rd:100--:100000"), "%d, %t", ADDR_TYPE_NONE, 0);
+		ID("seh", VM("011111:rs:rt:rd:110--:100000"), "%d, %t", ADDR_TYPE_NONE, 0);
 
 		// BIT REVerse.
-		ID("bitrev", VM("011111:00000:rt:rd:10100:100000"), "%d, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("bitrev", VM("011111:rs:rt:rd:1-1--:100000"), "%d, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// MAXimum/MINimum.
 		ID("max", VM("000000:rs:rt:rd:00000:101100"), "%d, %s, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
@@ -184,8 +185,10 @@ export class Instructions {
 		ID("clo", VM("000000:rs:00000:rd:00000:010111"), "%d, %s", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// Word Swap Bytes Within Halfwords/Words.
-		ID("wsbh", VM("011111:00000:rt:rd:00010:100000"), "%d, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("wsbw", VM("011111:00000:rt:rd:00011:100000"), "%d, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("wsbh", VM("011111:rs:rt:rd:0---0:100000", 2 << 6), "%d, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("wsbw", VM("011111:rs:rt:rd:0---1:100000", 2 << 6), "%d, %t", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		// Allegrex treats SPECIAL3 function 0x18 as a no-op.
+		ID("special3_nop", VM("011111:rs:rt:rd:sa:011000"), "", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// Branch Equal (Likely).
 		ID("beq", VM("000100:rs:rt:imm16"), "%s, %t, %O", ADDR_TYPE_16, INSTR_TYPE_B);

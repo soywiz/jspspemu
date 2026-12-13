@@ -815,6 +815,7 @@ export class InstructionAst {
 	seh(i: Instruction) { return assignGpr(i.rd, call('BitUtils.seh', [gpr(i.rt)])); }
 
 	wsbh(i: Instruction) { return assignGpr(i.rd, call('BitUtils.wsbh', [gpr(i.rt)])); }
+	special3_nop() { return ast.stm(); }
 	wsbw(i: Instruction) { return assignGpr(i.rd, call('BitUtils.wsbw', [gpr(i.rt)])); }
 
 	_trace_state() { return stm(ast.call(`state.${CpuStateFields._trace_state}`, [])); }

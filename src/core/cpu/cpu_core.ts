@@ -1320,6 +1320,7 @@ export class CpuState extends Instruction {
     int_seb() { this.RD = BitUtils.seb(this.RT); this.advance_pc() }
     int_seh() { this.RD = BitUtils.seh(this.RT); this.advance_pc() }
     int_wsbh() { this.RD = BitUtils.wsbh(this.RT); this.advance_pc() }
+    int_special3_nop() { this.advance_pc() }
     int_wsbw() { this.RD = BitUtils.wsbw(this.RT); this.advance_pc() }
     int_min() { this.RD = this.min(this.RS, this.RT); this.advance_pc() }
     int_max() { this.RD = this.max(this.RS, this.RT); this.advance_pc() }
