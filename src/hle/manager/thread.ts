@@ -412,9 +412,13 @@ export class Thread {
     }
 
     exit(status: number, reason: string): never {
+        this.finish(status, reason);
+        return this.state.throwEndCycles();
+    }
+
+    finish(status: number, reason: string) {
         this.exitStatus = status < 0 ? SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT : status;
         this.stop(reason);
-        return this.state.throwEndCycles();
     }
 
     stop(reason: string) {

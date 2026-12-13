@@ -47,15 +47,31 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0xD675EBB8, 150)
-    @U32 sceKernelSelfStopUnloadModule(@I32 status: number, @I32 argsize: number, @I32 argp: number, @THREAD thread: Thread) {
-		thread.exitStatus = status;
-		thread.stop('sceKernelSelfStopUnloadModule');
-		thread.state.throwEndCycles();
+	@U32 sceKernelSelfStopUnloadModule(@I32 exitCode: number, @I32 size: number, @U32 args: number, @THREAD thread: Thread) {
+		return this.stopUnloadSelfModule(exitCode, size, args, 0, 0, thread);
 	}
 
 	@nativeFunction(0xCC1D3699, 150)
-    @U32 sceKernelStopUnloadSelfModule(@I32 argsize: number, @I32 argp: number, @I32 optionsAddress:number, @THREAD thread: Thread) {
-		throw new Error("sceKernelStopUnloadSelfModule");
+	@U32 sceKernelStopUnloadSelfModule(@I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
+		return this.stopUnloadSelfModule(0, size, args, status, options, thread);
+	}
+
+	@nativeFunction(0x8F2DF740, 150)
+	@U32 sceKernelStopUnloadSelfModuleWithStatus(@I32 exitCode: number, @I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
+		return this.stopUnloadSelfModule(exitCode, size, args, status, options, thread);
+	}
+
+	private stopUnloadSelfModule(exitCode: number, size: number, args: number, status: number, options: number, thread: Thread) {
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		const id = this.context.moduleManager.findGuestModuleId(thread.state.RA) ?? -1;
+		return this.runModuleEntry(false, id, size, args, status, options, thread, exitCode);
+	}
+
+	private exitUnloadedThread(thread: Thread, exitCode: number) {
+		thread.finish(exitCode, 'sceKernelStopUnloadSelfModule');
+		if (thread.id !== 0 && !thread.manager.threadUids.has(thread.id)) return;
+		thread.delete();
+		thread.manager.threadUids.remove(thread.id);
 	}
 
 	@nativeFunction(0x977DE386, 150)
@@ -102,11 +118,14 @@ export class ModuleMgrForUser {
 			priority: memory.readUInt32(address + 12), attributes};
 	}
 
-	private runModuleEntry(starting: boolean, id: number, size: number, args: number, status: number, optionAddress: number, caller: Thread) {
+	private runModuleEntry(starting: boolean, id: number, size: number, args: number, status: number, optionAddress: number, caller: Thread,
+	                       selfExitCode?: number) {
 		const options = this.readThreadOptions(optionAddress);
 		if (typeof options === 'number') return options;
 		const {memory, memoryManager, moduleManager} = this.context;
 		const module = moduleManager.getGuestModule(id);
+		const unloading = selfExitCode !== undefined;
+		if (unloading && (!module || (module.moduleInfo.moduleAtributes & 1))) return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_STOP;
 		if (!module) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
 		if (starting) {
 			if (module.state !== PspModuleState.Loaded) return SceKernelErrors.ERROR_ERROR;
@@ -114,13 +133,20 @@ export class ModuleMgrForUser {
 			switch (module.state) {
 				case PspModuleState.Loaded: return SceKernelErrors.ERROR_KERNEL_MODULE_NOT_STARTED;
 				case PspModuleState.Stopped: return SceKernelErrors.ERROR_KERNEL_MODULE_ALREADY_STOPPED;
-				case PspModuleState.Stopping: return SceKernelErrors.ERROR_KERNEL_MODULE_ALREADY_STOPPING;
+				case PspModuleState.Stopping:
+				case PspModuleState.Unloading: return SceKernelErrors.ERROR_KERNEL_MODULE_ALREADY_STOPPING;
 				default: return SceKernelErrors.ERROR_ERROR;
 			}
 		}
 		if (status && !this.validUserRange(status, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (size < 0 || (args && !this.validUserRange(args, size))) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		const entry = module.getLifecycleEntry(starting);
 		if (!entry || entry === 0xffffffff) {
+			if (selfExitCode !== undefined) {
+				this.removeModule(id, module, caller);
+				this.exitUnloadedThread(caller, selfExitCode);
+				return caller.state.throwEndCycles();
+			}
 			module.state = starting ? PspModuleState.Started : PspModuleState.Stopped;
 			if (starting && status) memory.writeInt32(status, 0);
 			return starting ? id : 0;
@@ -128,7 +154,6 @@ export class ModuleMgrForUser {
 		if ((entry & 3) !== 0 || !memory.isValidAddress(entry)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (caller.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!caller.manager.dispatchEnabled || !caller.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
-		if (size < 0 || (args && !this.validUserRange(args, size))) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 
 		const kernel = (module.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
 		const partition = options?.partition || 0;
@@ -162,21 +187,24 @@ export class ModuleMgrForUser {
 			return prepared;
 		}
 		worker.state.GP = module.moduleInfo.gp;
-		module.state = starting ? PspModuleState.Starting : PspModuleState.Stopping;
+		module.state = starting ? PspModuleState.Starting : unloading ? PspModuleState.Unloading : PspModuleState.Stopping;
 		const promise = new PromiseFast<number>(resolve => {
 			worker.onExit = exitStatus => {
-				if (status && caller.isWaitingOn(worker)) memory.writeInt32(status, exitStatus);
-				const result = this.finishModuleEntry(starting, id, module, exitStatus, caller);
+				const waiting = caller.isWaitingOn(worker);
+				if (status && waiting) memory.writeInt32(status, exitStatus);
+				const result = this.finishModuleEntry(starting, unloading, id, module, exitStatus, caller);
 				worker.delete();
 				manager.threadUids.remove(worker.id);
+				if (selfExitCode !== undefined && exitStatus === 0 && waiting) this.exitUnloadedThread(caller, selfExitCode);
 				resolve(result);
 			};
 		});
 		worker.start();
-		return new WaitingThreadInfo(starting ? 'sceKernelStartModule' : 'sceKernelStopModule', worker, promise, AcceptCallbacks.NO, Compensate.NO);
+		const syscall = starting ? 'sceKernelStartModule' : unloading ? 'sceKernelStopUnloadSelfModule' : 'sceKernelStopModule';
+		return new WaitingThreadInfo(syscall, worker, promise, AcceptCallbacks.NO, Compensate.NO);
 	}
 
-	private finishModuleEntry(starting: boolean, id: number, module: PspElfLoader, status: number, caller: Thread) {
+	private finishModuleEntry(starting: boolean, unloading: boolean, id: number, module: PspElfLoader, status: number, caller: Thread) {
 		if (starting) {
 			if (status === 0) {
 				module.state = PspModuleState.Started;
@@ -188,7 +216,11 @@ export class ModuleMgrForUser {
 		// Account for the kernel work of starting and reaping the stop thread.
 		caller.manager.clock.advanceMicroseconds(1000);
 		module.state = status === 0 ? PspModuleState.Stopped : PspModuleState.Started;
-		return status === 1 ? SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_STOP : status;
+		if (status === 1) return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_STOP;
+		if (!unloading) return status;
+		if (status !== 0) return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_REMOVE;
+		this.removeModule(id, module, caller);
+		return 0;
 	}
 
 	@nativeFunction(0xD8B73127, 150)
@@ -200,6 +232,16 @@ export class ModuleMgrForUser {
 	@nativeFunction(0xF0A26395, 150)
     @U32 sceKernelGetModuleId(@THREAD thread: Thread) {
 		return this.sceKernelGetModuleIdByAddress(thread.state.RA);
+	}
+
+	@nativeFunction(0xD2FBC957, 150)
+	@U32 sceKernelGetModuleGPByAddress(@U32 address: number, @U32 output: number) {
+		if (address >= 0x80000000 || !this.validUserRange(output, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const manager = this.context.moduleManager;
+		const id = manager.findGuestModuleId(address);
+		if (id === undefined) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
+		this.context.memory.writeInt32(output, manager.getGuestModule(id)!.moduleInfo.gp);
+		return 0;
 	}
 
 	@nativeFunction(0x644395E2, 150)

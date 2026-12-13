@@ -72,7 +72,7 @@ export const enum ElfPspModuleInfoAtributesEnum {
 	KernelMode = 0x1000,
 }
 
-export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped }
+export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped, Unloading }
 	
 class InstructionReader {
 	constructor(private memory: Memory) {

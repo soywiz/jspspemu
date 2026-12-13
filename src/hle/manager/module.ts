@@ -100,7 +100,9 @@ export class ModuleManager {
     findGuestModuleId(address: number) {
         const physical = address & 0x1fffffff;
         for (const [id, module] of this.guestModules) {
-            if (module.partition.contains(physical)) return id;
+            const start = module.textAddress;
+            const size = module.textSize + module.dataSize + module.bssSize;
+            if (start && physical >= start && physical - start < size) return id;
         }
     }
 

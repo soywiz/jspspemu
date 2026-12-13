@@ -178,6 +178,7 @@ export const enabledPspAutotests: readonly string[] = [
     'modules/idlist/idlist',
     'modules/nostart/nostart',
     'modules/queryinfo/queryinfo',
+    'modules/selfunload/selfunload',
     'modules/startoptions/startoptions',
     'modules/startresult/startresult',
     'modules/unloadfill/unloadfill',
