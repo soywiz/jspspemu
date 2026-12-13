@@ -48,7 +48,7 @@ export class MemoryStickVfs extends ProxyVfs {
         if (!directoryStat) throw firstError ?? new Error(`Directory '${path}' doesn't exist`);
         if (path && path !== '/') {
             for (const name of ['.', '..']) {
-                if (!children.has(name)) children.set(name, {...directoryStat, name, shortName: name});
+                if (!children.has(name)) children.set(name, {...directoryStat, name, size: name === '..' ? 4096 : 0, shortName: name});
             }
         }
         return new MemoryStickDirectory(directoryStat, Array.from(children.values()));

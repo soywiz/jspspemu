@@ -6,6 +6,19 @@ const os = require('os');
 const path = require('path');
 const esbuild = require('esbuild');
 
+async function directoryStats(directory) {
+    const stat = async file => {
+        const info = await fs.stat(file);
+        return {name: path.basename(file), size: info.size, directory: info.isDirectory(), created: info.birthtimeMs,
+            accessed: info.atimeMs, modified: info.mtimeMs};
+    };
+    const names = await fs.readdir(directory);
+    return {
+        stat: await stat(directory),
+        children: await Promise.all(names.sort().map(name => stat(path.join(directory, name)))),
+    };
+}
+
 async function main() {
     const root = path.resolve(__dirname, '..');
     const dataRoot = path.join(root, 'data');
@@ -70,11 +83,16 @@ async function main() {
                 response.writeHead(404).end();
                 return;
             }
+            if (request.method === 'GET' && url.searchParams.has('directory')) {
+                const directory = await directoryStats(file);
+                response.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(directory));
+                return;
+            }
             const bytes = await fs.readFile(file);
             response.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length});
             response.end(request.method === 'HEAD' ? undefined : bytes);
         } catch (error) {
-            if (error.code === 'ENOENT' || error.code === 'EISDIR') response.writeHead(404).end();
+            if (error.code === 'ENOENT' || error.code === 'EISDIR' || error.code === 'ENOTDIR') response.writeHead(404).end();
             else response.writeHead(500).end();
         }
     });

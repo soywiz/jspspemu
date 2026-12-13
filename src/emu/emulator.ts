@@ -49,7 +49,7 @@ import {StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
 import {MemoryVfs} from "../hle/vfs/vfs_memory";
-import {UriVfs} from "../hle/vfs/vfs_uri";
+import {UriDirectoryReader, UriVfs} from "../hle/vfs/vfs_uri";
 import {ZipVfs} from "../hle/vfs/vfs_zip";
 import {FileOpenFlags, ProxyVfs, Vfs} from "../hle/vfs/vfs";
 import {IsoVfs} from "../hle/vfs/vfs_iso";
@@ -351,7 +351,7 @@ export class Emulator {
 	
 	onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
 
-	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string) {
+	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader) {
 		if (typeof document != 'undefined') DomHelp.fromId('game_menu').hide();
 		url = String(url);
 
@@ -362,7 +362,7 @@ export class Emulator {
             this.start()
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
-            this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl));
+            this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
             return await this._loadAndExecuteAsync(asyncStream, "ms0:/PSP/GAME/virtual/EBOOT.PBP");
         } catch (e) {
 			console.error(e);

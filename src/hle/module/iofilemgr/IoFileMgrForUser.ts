@@ -435,8 +435,9 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0xB29DDF9C, 150)
 	@U32 sceIoDopen(@STRING path: string) {
+		if (!path) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
 		log.log(`sceIoDopen("${path}")`);
-		return this.context.fileManager.openDirectoryAsync(path).thenFast((directory) => {
+		return PromiseFast.fromPromise(this.context.fileManager.openDirectoryAsync(path)).thenFast((directory) => {
 			log.log(`opened directory "${path}"`);
 			return this.directoryUids.allocate(directory);
 		}).catch((error) => {
@@ -447,7 +448,7 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0xEB092469, 150)
 	@U32 sceIoDclose(@I32 fileId: number) {
-		if (!this.directoryUids.has(fileId)) return -1;
+		if (!this.directoryUids.has(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
 		this.directoryUids.get(fileId).close();
 		this.directoryUids.remove(fileId);
 		return 0;

@@ -2,6 +2,7 @@ import {PromiseFast} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {FileNotFoundError, VfsError} from "./errors";
 import {MyStorage, indexedDbOpenAsync} from "./indexeddb";
+import {nextFatAlias, plainFatName} from "./fat_names";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "./vfs";
 
 interface StorageRecord {
@@ -26,6 +27,7 @@ interface OpenFile {
 }
 
 export class StorageVfs extends Vfs {
+    private readonly mountedAt = new Date();
     private db?: Promise<MyStorage>;
     private pending = Promise.resolve();
     private files = new Map<string, OpenFile>();
@@ -61,7 +63,7 @@ export class StorageVfs extends Vfs {
     }
 
     private async record(db: MyStorage, path: StoragePath): Promise<StorageRecord> {
-        if (path.key === undefined) return makeRecord(path.name, true);
+        if (path.key === undefined) return makeRecord(path.name, true, this.mountedAt);
         return this.files.get(path.key)?.record ?? await db.getAsync(path.key);
     }
 
@@ -302,38 +304,8 @@ function baseName(name: string) { return name.substring(name.lastIndexOf('/') + 
 function joinPath(parent: string, name: string) { return parent ? parent + '/' + name : name; }
 function missing(path: string) { return new FileNotFoundError(`File '${path}' doesn't exist`); }
 
-const fatShortPart = /^[A-Z0-9$%'_@~`!(){}^#&-]+$/;
-function splitFatName(name: string) {
-    const dot = name.lastIndexOf('.');
-    return dot > 0 ? [name.slice(0, dot), name.slice(dot + 1)] : [name, ''];
-}
-
-function plainFatName(name: string) {
-    const [base, extension] = splitFatName(name);
-    const upperBase = uppercaseFatPart(base);
-    if (name.endsWith('.') || base.length > 8 || extension.length > 3 || !fatShortPart.test(upperBase)) return;
-    if (extension && !fatShortPart.test(extension)) return;
-    // The PSP honors the FAT lowercase flag for the base name, but not for the extension.
-    if (/[A-Z]/.test(base) && /[a-z]/.test(base)) return;
-    return extension ? `${upperBase}.${extension}` : upperBase;
-}
-
-function uppercaseFatPart(part: string) { return part.replace(/[a-z]/g, character => character.toUpperCase()); }
-
-function nextFatAlias(name: string, occupied: ReadonlySet<string | undefined>) {
-    const [base, extension] = splitFatName(name);
-    const clean = (part: string) => uppercaseFatPart(part).replace(/[ .]/g, '').replace(/[^A-Z0-9$%'_@~`!(){}^#&-]/g, '_');
-    const stem = clean(base) || '_';
-    const ext = clean(extension).slice(0, 3);
-    for (let serial = 1; ; serial++) {
-        const suffix = `~${serial}`;
-        const candidate = stem.slice(0, 8 - suffix.length) + suffix + (ext ? `.${ext}` : '');
-        if (!occupied.has(candidate)) return candidate;
-    }
-}
-
-function makeRecord(name: string, directory = false): StorageRecord {
-    return {name, directory, content: new Uint8Array(0), date: directory ? new Date(0) : new Date(), exists: true};
+function makeRecord(name: string, directory = false, date = new Date()): StorageRecord {
+    return {name, directory, content: new Uint8Array(0), date, exists: true};
 }
 
 function toStat(record: StorageRecord): VfsStat {

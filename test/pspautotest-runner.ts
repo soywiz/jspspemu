@@ -1,5 +1,5 @@
 import {MemoryAsyncStream, Stream} from "../src/global/stream";
-import {downloadFileAsync, statFileAsync} from "../src/global/async";
+import {downloadFileAsync, HostDirectory, statFileAsync} from "../src/global/async";
 import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 import {difflib} from "../src/util/difflib";
 import {Emulator} from "../src/emu/emulator";
@@ -10,6 +10,11 @@ import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {UriVfs} from "../src/hle/vfs/vfs_uri";
 
 const upstreamRoot = 'data/pspautotests-disabled';
+
+async function readBrowserDirectory(url: string): Promise<HostDirectory> {
+    const data = await downloadFileAsync(`${url}?directory`);
+    return JSON.parse(new TextDecoder().decode(data));
+}
 
 const timeoutMs = 30000;
 export const pspViewportWidth = 480;
@@ -115,12 +120,13 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const run = async () => {
-            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx');
+            const directoryReader = renderer ? readBrowserDirectory : undefined;
+            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
             const mount = new MemoryVfs();
             emulator.fileManager.mount('disc0', mount);
             emulator.fileManager.mount('umd0', mount);
-            emulator.fileManager.mount('host0', new UriVfs(upstreamRoot));
+            emulator.fileManager.mount('host0', new UriVfs(upstreamRoot, false, directoryReader));
             return await emulator.context.threadManager.waitExitGameAsync();
         };
         const timeout = new Promise<never>((_, reject) => {

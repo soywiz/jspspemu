@@ -3,7 +3,7 @@ import {Stream} from "../../global/stream";
 import {PromiseFast, sprintf, StringDictionary} from "../../global/utils";
 import {Integer64} from "../../global/int64";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "../vfs/vfs";
-import {VfsError} from "../vfs/errors";
+import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {SceKernelErrors} from "../SceKernelErrors";
 
 export class Device {
@@ -156,14 +156,15 @@ export class FileManager {
 		return this.getDevice(deviceName).devctlAsync(command, input, output);
 	}
 
-	openDirectoryAsync(name: string) {
+	async openDirectoryAsync(name: string) {
         const uri = this.cwd.append(new Uri(name));
-        return this.getDevice(uri.device).openDirectoryAsync(uri).thenFast(entry => {
-			return entry.enumerateAsync().thenFast((items) => {
-				entry.close();
-				return new HleDirectory(items);
-			});
-		});
+		const entry = await this.getDevice(uri.device).openDirectoryAsync(uri);
+		try {
+			if (!entry.isDirectory) throw new FileNotFoundError(name);
+			return new HleDirectory(await entry.enumerateAsync());
+		} finally {
+			entry.close();
+		}
 	}
 
 	getStatAsync(name:string) {

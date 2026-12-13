@@ -7,6 +7,20 @@ export interface StatInfo {
 	data?: ArrayBuffer;
 }
 
+export interface HostDirectoryEntry {
+    name: string;
+    size: number;
+    directory: boolean;
+    created: number;
+    accessed: number;
+    modified: number;
+}
+
+export interface HostDirectory {
+    stat: HostDirectoryEntry;
+    children: HostDirectoryEntry[];
+}
+
 export function waitAsync(timems: number, retval?: any) {
 	return new PromiseFast((resolve, reject) => {
 		setTimeout(() => { resolve(retval) }, timems);
@@ -49,6 +63,19 @@ export function toArrayBuffer(buffer:any) {
 const isNodeJs = (typeof XMLHttpRequest === 'undefined')
 
 const fs: any = isNodeJs ? eval('require')('fs') : null;
+
+export const readLocalDirectory: ((path: string) => Promise<HostDirectory>) | undefined = isNodeJs ? async path => {
+    const stat = async (name: string, file: string): Promise<HostDirectoryEntry> => {
+        const info = await fs.promises.stat(file);
+        return {name, size: info.size, directory: info.isDirectory(), created: info.birthtimeMs,
+            accessed: info.atimeMs, modified: info.mtimeMs};
+    };
+    const names: string[] = await fs.promises.readdir(path);
+    return {
+        stat: await stat(path.split('/').pop()!, path),
+        children: await Promise.all(names.sort().map(name => stat(name, `${path}/${name}`))),
+    };
+} : undefined;
 
 export async function downloadFileAsync(url: string, headers?: any): Promise<ArrayBuffer> {
 	if (isNodeJs) {
