@@ -1,6 +1,6 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 
-import {AcceptCallbacks, PromiseFast} from "../../global/utils";
+import {AcceptCallbacks} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {
     Int32,
@@ -9,11 +9,13 @@ import {
     StructStructArray, StructStructStringz, StructStructUtf8Stringz, StructUInt32, StructUInt8,
     UInt8
 } from "../../global/struct";
-import {MathUtils, parseIntFormat} from "../../global/math";
+import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
+import {Psf} from "../../format/psf";
 import {Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags} from "../vfs/vfs";
+import {VfsError} from "../vfs/errors";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {PspLanguages} from "../structs";
 
@@ -21,6 +23,7 @@ export class sceUtility {
 	constructor(private context: EmulatorContext) { }
 
 	private currentStep: DialogStepEnum = DialogStepEnum.NONE;
+	private savedata?: SavedataDialog;
 	private readonly loadedModules = new Set<PspModule>();
 
 	@nativeFunction(0x2A2B3DE0, 150)
@@ -56,156 +59,182 @@ export class sceUtility {
 		return thread.delay(microseconds, AcceptCallbacks.NO, result);
 	}
 
-	@nativeFunction(0x50C4CD57, 150)
-    @U32 async sceUtilitySavedataInitStart(@PTR paramsPtr: Stream) {
-        const result = await this._sceUtilitySavedataInitStart(paramsPtr.clone())
-        const params = SceUtilitySavedataParam.struct.read(paramsPtr.clone());
-        params.base.result = result;
+    @nativeFunction(0x50C4CD57, 150)
+    @U32 sceUtilitySavedataInitStart(@PTR pointer: Stream | null) {
+        if (this.savedata) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const size = pointer.clone().readUInt32();
+        if (size !== 1480 && size !== 1500 && size !== 1536) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
+        if (size > pointer.available) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+
+        const copy = Stream.fromSize(SceUtilitySavedataParam.struct.length);
+        copy.writeBytes(pointer.clone().readBytes(size));
+        copy.position = 0;
+        const params = SceUtilitySavedataParam.struct.read(copy);
+        if ([params.gameName, params.saveName, params.fileName].some(name => /[\\/:]/.test(name) || name === '.' || name === '..')) {
+            return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
+        }
+
+        const dialog: SavedataDialog = {params, pointer, status: DialogStepEnum.INIT, updating: false};
+        this.savedata = dialog;
+        this.context.threadManager.clock.schedule(100000, () => {
+            if (this.savedata === dialog) dialog.status = DialogStepEnum.PROCESSING;
+        });
         return 0;
-	}
+    }
 
-	async _sceUtilitySavedataInitStart(paramsPtr: Stream) {
-		console.error('sceUtilitySavedataInitStart');
-        const params = SceUtilitySavedataParam.struct.createProxy(paramsPtr);
+    @nativeFunction(0xD4B95FFB, 150)
+    @U32 sceUtilitySavedataUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        const dialog = this.savedata;
+        if (!dialog || dialog.status !== DialogStepEnum.PROCESSING || dialog.updating) {
+            return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        }
+        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 
-        const func = (async () => {
-            const fileManager = this.context.fileManager;
-            const savePathFolder = "ms0:/PSP/SAVEDATA/" + params.gameName + params.saveName;
-            const saveDataBin = savePathFolder + "/DATA.BIN";
-            const saveIcon0 = savePathFolder + "/ICON0.PNG";
-            const savePic1 = savePathFolder + "/PIC1.PNG";
+        dialog.updating = true;
+        return this.finishSavedataUpdate(dialog);
+    }
 
-            this.currentStep = DialogStepEnum.SUCCESS;
+    private async finishSavedataUpdate(dialog: SavedataDialog) {
+        const result = await this.runSavedata(dialog.params);
+        const resultOffset = PspUtilityDialogCommon.struct.offsetOfField('result');
+        dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
+        const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
+        dialog.pointer.sliceFrom(dataSizeOffset).writeUInt32(dialog.params.dataSize);
+        dialog.status = DialogStepEnum.SUCCESS;
+        return 0;
+    }
 
-			//debugger;
-			console.info('mode:', PspUtilitySavedataMode[params.mode]);
-			switch (params.mode) {
-				case PspUtilitySavedataMode.Autoload:
-				case PspUtilitySavedataMode.Load:
-				case PspUtilitySavedataMode.ListLoad: {
-				    try {
-                        const file = await fileManager.openAsync(saveDataBin, FileOpenFlags.Read, parseIntFormat('0777'))
-                        const data = await file.entry.readAllAsync()
-                        console.info('readed:', data.byteLength);
-                        params.dataSize = data.byteLength;
-                        this.context.memory.writeBytes(params.dataBufPointer, data);
-                        return 0;
-                    } catch (error) {
-                        console.info("can't read file:", saveDataBin, error);
-                        return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
-                    }
-                }
-				case PspUtilitySavedataMode.Autosave:
-				case PspUtilitySavedataMode.Save:
-				case PspUtilitySavedataMode.ListSave:
-                {
+    private async runSavedata(params: SceUtilitySavedataParam) {
+        const files = this.context.fileManager;
+        const memory = this.context.memory;
+        const directory = 'ms0:/PSP/SAVEDATA/' + params.gameName + params.saveName;
+        const fileName = params.fileName || 'DATA.BIN';
+        const filePath = directory + '/' + fileName;
+        switch (params.mode) {
+            case PspUtilitySavedataMode.Autoload:
+            case PspUtilitySavedataMode.Load:
+            case PspUtilitySavedataMode.ListLoad: {
+                try {
+                    const file = await files.openAsync(filePath, FileOpenFlags.Read, 0o777);
                     try {
-                        const data = this.context.memory.readArrayBuffer(params.dataBufPointer, params.dataSize);
-                        const file = await fileManager.openAsync(saveDataBin, FileOpenFlags.Create | FileOpenFlags.Truncate | FileOpenFlags.Write, parseIntFormat('0777'))
-                        const written = file.entry.writeAllAsync(data)
-                        return 0
-                    } catch (e) {
-                        return SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR;
-                    }
-                }
-				case PspUtilitySavedataMode.Read:
-				case PspUtilitySavedataMode.ReadSecure: {
-                    console.error("Not Implemented: sceUtilitySavedataInitStart.Read");
-                    return 0
-                }
-				case PspUtilitySavedataMode.Sizes: {
-                    const SceKernelError = SceKernelErrors.ERROR_OK;
-
-                    //Console.Error.WriteLine("Not Implemented: sceUtilitySavedataInitStart.Sizes");
-
-                    const SectorSize = 1024;
-                    const FreeSize = 32 * 1024 * 1024; // 32 MB
-                    const UsedSize = 0;
-
-                    // MS free size.
-                    // Gets the ammount of free space in the Memory Stick. If null,
-                    // the size is ignored and no error is returned.
-                    {
-                        const sizeFreeInfoPtr = this.context.memory.getPointerPointer<SizeFreeInfo>(SizeFreeInfo.struct, params.msFreeAddr)!
-                        sizeFreeInfoPtr.readWrite(sizeFreeInfo => {
-                            sizeFreeInfo.sectorSize = SectorSize;
-                            sizeFreeInfo.freeSectors = FreeSize / SectorSize;
-                            sizeFreeInfo.freeKb = FreeSize / 1024;
-                            sizeFreeInfo.freeKbString = sizeFreeInfo.freeKb + 'KB';
-                        });
-                    }
-
-                    // MS data size.
-                    // Gets the size of the data already saved in the Memory Stick.
-                    // If null, the size is ignored and no error is returned.
-                    {
-                        const sizeUsedInfoPtr = this.context.memory.getPointerPointer<SizeUsedInfo>(SizeUsedInfo.struct, params.msDataAddr);
-                    }
-
-                    // Utility data size.
-                    // Gets the size of the data to be saved in the Memory Stick.
-                    // If null, the size is ignored and no error is returned.
-                    {
-                        const sizeRequiredSpaceInfoPtr = this.context.memory.getPointerPointer<SizeRequiredSpaceInfo>(SizeRequiredSpaceInfo.struct, params.utilityDataAddr);
-
-                        if (sizeRequiredSpaceInfoPtr != null) {
-                            let RequiredSize = 0;
-                            RequiredSize += params.icon0FileData.size;
-                            RequiredSize += params.icon1FileData.size;
-                            RequiredSize += params.pic1FileData.size;
-                            RequiredSize += params.snd0FileData.size;
-                            RequiredSize += params.dataSize;
-
-                            sizeRequiredSpaceInfoPtr.readWrite(sizeRequiredSpaceInfo => {
-                                sizeRequiredSpaceInfo.requiredSpaceSectors = MathUtils.requiredBlocks(RequiredSize, SectorSize);
-                                sizeRequiredSpaceInfo.requiredSpaceKb = MathUtils.requiredBlocks(RequiredSize, 1024);
-                                sizeRequiredSpaceInfo.requiredSpace32KB = MathUtils.requiredBlocks(RequiredSize, 32 * 1024);
-
-                                sizeRequiredSpaceInfo.requiredSpaceString = (sizeRequiredSpaceInfo.requiredSpaceKb) + "KB";
-                                sizeRequiredSpaceInfo.requiredSpace32KBString = (sizeRequiredSpaceInfo.requiredSpace32KB) + "KB";
-                            });
+                        const data = await file.entry.readAllAsync();
+                        const size = Math.min(data.byteLength, params.dataBufSize);
+                        if (size > 0) {
+                            if (!memory.isValidAddress(params.dataBufPointer) || memory.availableAfterAddress(params.dataBufPointer) < size) {
+                                return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                            }
+                            memory.writeBytes(params.dataBufPointer, data.byteLength === size ? data : data.slice(0, size));
                         }
+                        params.dataSize = size;
+                        return 0;
+                    } finally {
+                        file.close();
                     }
-
-                    if (SceKernelError != SceKernelErrors.ERROR_OK) return PromiseFast.resolve(SceKernelError);
-                    break;
+                } catch (error) {
+                    return error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND
+                        ? SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA : SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
                 }
-				default: {
-                    console.error(`Not implemented ${params.mode}: ${PspUtilitySavedataMode[params.mode]}`);
-                    break;
+            }
+            case PspUtilitySavedataMode.Autosave:
+            case PspUtilitySavedataMode.Save:
+            case PspUtilitySavedataMode.MakeData:
+            case PspUtilitySavedataMode.ListSave: {
+                const size = params.dataSize;
+                if (fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize || (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
+                    memory.availableAfterAddress(params.dataBufPointer) < size))) {
+                    return SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS;
                 }
-			}
-			return PromiseFast.resolve(0);
-		})
-        const result = await func()
-        try {
-            console.error('result: ', result);
-            params.base.result = result as number;
-            return 0;
-        } catch (e) {
-			console.error(e);
-			return 0;
-		}
-	}
+                const sfo = this.createSavedataSfo(params);
+                try {
+                    try {
+                        await files.mkdirAsync(directory);
+                    } catch (error) {
+                        if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
+                    }
+                    const data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
+                    await this.writeSaveFile(filePath, data);
+                    await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
+                    return 0;
+                } catch {
+                    return SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR;
+                }
+            }
+            case PspUtilitySavedataMode.Sizes:
+                return this.writeSavedataSizes(params);
+            default:
+                return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        }
+    }
 
-	@nativeFunction(0x9790B33C, 150)
+    private createSavedataSfo(params: SceUtilitySavedataParam) {
+        return Psf.encode({
+            CATEGORY: {value: 'MS', capacity: 4},
+            PARENTAL_LEVEL: {value: params.sfoParam.parentalLevel},
+            SAVEDATA_DETAIL: {value: params.sfoParam.detail, capacity: 1024},
+            SAVEDATA_DIRECTORY: {value: params.gameName + params.saveName, capacity: 64},
+            SAVEDATA_FILE_LIST: {value: new Uint8Array(99 * 32)},
+            SAVEDATA_PARAMS: {value: new Uint8Array(128)},
+            SAVEDATA_TITLE: {value: params.sfoParam.savedataTitle, capacity: 128},
+            TITLE: {value: params.sfoParam.title, capacity: 128},
+        });
+    }
+
+    private async writeSaveFile(path: string, data: ArrayBuffer) {
+        const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Create | FileOpenFlags.Write, 0o777);
+        try { await file.entry.writeAllAsync(data); }
+        finally { file.close(); }
+    }
+
+    private writeSavedataSizes(params: SceUtilitySavedataParam) {
+        const memory = this.context.memory;
+        const sectorSize = 1024;
+        const freeKB = 32 * 1024;
+        if (params.msFreeAddr) {
+            if (!memory.isValidAddress(params.msFreeAddr) || memory.availableAfterAddress(params.msFreeAddr) < SizeFreeInfo.struct.length) {
+                return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
+            }
+            const free = new SizeFreeInfo();
+            free.sectorSize = sectorSize;
+            free.freeSectors = freeKB * 1024 / sectorSize;
+            free.freeKb = freeKB;
+            free.freeKbString = freeKB + 'KB';
+            SizeFreeInfo.struct.write(memory.getPointerStream(params.msFreeAddr)!, free);
+        }
+        if (params.utilityDataAddr) {
+            if (!memory.isValidAddress(params.utilityDataAddr) ||
+                memory.availableAfterAddress(params.utilityDataAddr) < SizeRequiredSpaceInfo.struct.length) {
+                return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
+            }
+            const bytes = params.dataSize + params.icon0FileData.size + params.icon1FileData.size +
+                params.pic1FileData.size + params.snd0FileData.size;
+            const required = new SizeRequiredSpaceInfo();
+            required.requiredSpaceSectors = MathUtils.requiredBlocks(bytes, sectorSize);
+            required.requiredSpaceKb = MathUtils.requiredBlocks(bytes, 1024);
+            required.requiredSpace32KB = MathUtils.requiredBlocks(bytes, 32 * 1024);
+            required.requiredSpaceString = required.requiredSpaceKb + 'KB';
+            required.requiredSpace32KBString = required.requiredSpace32KB + 'KB';
+            SizeRequiredSpaceInfo.struct.write(memory.getPointerStream(params.utilityDataAddr)!, required);
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x9790B33C, 150)
     @U32 sceUtilitySavedataShutdownStart() {
-		//console.log('sceUtilitySavedataShutdownStart');
-		//debugger;
-		this.currentStep = DialogStepEnum.SHUTDOWN;
-		return 0;
-	}
+        const dialog = this.savedata;
+        if (!dialog || dialog.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        this.context.threadManager.clock.schedule(2000, () => {
+            if (this.savedata === dialog) this.savedata = undefined;
+        });
+        return 0;
+    }
 
-	@nativeFunction(0x8874DBE0, 150)
+    @nativeFunction(0x8874DBE0, 150)
     @U32 sceUtilitySavedataGetStatus() {
-		//console.log('sceUtilitySavedataGetStatus');
-		//debugger;
-		try {
-			return this.currentStep;
-		} finally {
-			if (this.currentStep == DialogStepEnum.SHUTDOWN) this.currentStep = DialogStepEnum.NONE;
-		}
-	}
+        return this.savedata?.status ?? DialogStepEnum.NONE;
+    }
 
 	@nativeFunction(0x2AD8E239, 150)
     @U32 async sceUtilityMsgDialogInitStart(@PTR paramsPtr: Stream) {
@@ -304,6 +333,13 @@ enum DialogStepEnum {
 	PROCESSING = 2,
 	SUCCESS = 3,
 	SHUTDOWN = 4,
+}
+
+interface SavedataDialog {
+    params: SceUtilitySavedataParam;
+    pointer: Stream;
+    status: DialogStepEnum;
+    updating: boolean;
 }
 
 enum PspModule {
@@ -446,9 +482,9 @@ class PspUtilitySavedataFileData extends Struct {
 }
 
 class PspUtilitySavedataSFOParam extends Struct {
-	@StructStructStringz(0x80) title = ''; // 0000 -
-	@StructStructStringz(0x80) savedataTitle = ''; // 0080 -
-	@StructStructStringz(0x400) detail = ''; // 0100 -
+	@StructStructUtf8Stringz(0x80) title = ''; // 0000 -
+	@StructStructUtf8Stringz(0x80) savedataTitle = ''; // 0080 -
+	@StructStructUtf8Stringz(0x400) detail = ''; // 0100 -
 	@StructUInt8 parentalLevel = 0; // 0500 -
 	@StructStructArray(UInt8, 3) unknown = [0, 0, 0]; // 0501 -
 }
@@ -491,16 +527,6 @@ class SizeFreeInfo extends Struct {
     @StructUInt32 freeSectors: number = 0
     @StructUInt32 freeKb: number = 0
     @StructStructStringz(8) freeKbString: string = ''
-}
-
-class SizeUsedInfo extends Struct {
-	@StructStructStringz(16) gameName: string = '' // 16
-	@StructStructStringz(24) saveName: string = '' // 20
-	@StructUInt32 usedSectors: number = 0
-	@StructUInt32 usedKb: number = 0
-	@StructStructStringz(8) usedKbString: string = '' // 8
-	@StructUInt32 usedKb32: number = 0
-	@StructStructStringz(8) usedKb32String: string = '' // 8
 }
 
 class SizeRequiredSpaceInfo extends Struct {

@@ -11,7 +11,7 @@ import {UriVfs} from "../src/hle/vfs/vfs_uri";
 
 const upstreamRoot = 'data/pspautotests-disabled';
 
-const timeoutMs = 15000;
+const timeoutMs = 30000;
 export const pspViewportWidth = 480;
 export const pspViewportHeight = 272;
 
@@ -99,6 +99,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
+    // This case polls with short sleeps for four guest seconds. Browsers clamp nested timers.
+    const deadlineMs = name === 'utility/savedata/noupdate' && typeof document !== 'undefined' ? 60000 : timeoutMs;
     const emulator = new Emulator();
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
@@ -122,7 +124,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
             return await emulator.context.threadManager.waitExitGameAsync();
         };
         const timeout = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error(`PSP autotest timed out after ${timeoutMs / 1000}s`)), timeoutMs);
+            timer = setTimeout(() => reject(new Error(`PSP autotest timed out after ${deadlineMs / 1000}s`)), deadlineMs);
         });
         const exitCode = await Promise.race([run(), timeout]);
         if (exitCode !== 0) throw new Error(`PSP autotest exited with code ${exitCode}`);

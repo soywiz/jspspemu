@@ -10,6 +10,7 @@ import {
     UInt32,
     UInt8
 } from "../global/struct";
+import {MathUtils} from "../global/math";
 import {StringDictionary} from "../global/utils";
 import {Stream} from "../global/stream";
 
@@ -34,7 +35,7 @@ export interface IEntryStruct {
 
 class EntryStruct extends Struct implements IEntryStruct {
 	@StructUInt16 keyOffset: number = 0
-    @StructUInt8 private unknown: number = 0
+    @StructUInt8 alignment: number = 4
     @StructUInt8 dataType: DataType = DataType.Binary
     @StructUInt32 valueSize: number = 0
     @StructUInt32 valueSizePad: number = 0
@@ -42,6 +43,11 @@ class EntryStruct extends Struct implements IEntryStruct {
 
     key: string = ''
     value: any
+}
+
+interface PsfField {
+    value: string | number | Uint8Array;
+    capacity?: number;
 }
 
 export class Psf {
@@ -58,6 +64,50 @@ export class Psf {
         psf.load(stream);
 		return psf;
 	}
+
+    static encode(fields: Record<string, PsfField>) {
+        const encoder = new TextEncoder();
+        let keyOffset = 0;
+        let valueOffset = 0;
+        const entries = Object.keys(fields).sort().map(key => {
+            const {value, capacity} = fields[key];
+            const name = encoder.encode(key + '\0');
+            const entry = new EntryStruct();
+            let bytes: Uint8Array;
+            if (typeof value === 'string') {
+                entry.dataType = DataType.Text;
+                bytes = encoder.encode(value + '\0');
+            } else if (typeof value === 'number') {
+                entry.dataType = DataType.Int;
+                bytes = new Uint8Array(4);
+                new DataView(bytes.buffer).setInt32(0, value, true);
+            } else {
+                bytes = value;
+            }
+            entry.keyOffset = keyOffset;
+            entry.valueOffset = valueOffset;
+            entry.valueSize = bytes.length;
+            entry.valueSizePad = MathUtils.nextAligned(Math.max(bytes.length, capacity ?? 0), 4);
+            keyOffset += name.length;
+            valueOffset += entry.valueSizePad;
+            return {entry, name, bytes};
+        });
+
+        const header = new HeaderStruct();
+        header.magic = 0x46535000;
+        header.version = 0x00000101;
+        header.numberOfPairs = entries.length;
+        header.keyTable = HeaderStruct.struct.length + EntryStruct.struct.length * entries.length;
+        header.valueTable = MathUtils.nextAligned(header.keyTable + keyOffset, 4);
+        const output = Stream.fromSize(header.valueTable + valueOffset);
+        HeaderStruct.struct.write(output, header);
+        for (const {entry, name, bytes} of entries) {
+            EntryStruct.struct.write(output, entry);
+            output.sliceFrom(header.keyTable + entry.keyOffset).writeBytes(name);
+            output.sliceFrom(header.valueTable + entry.valueOffset).writeBytes(bytes);
+        }
+        return output.toArrayBuffer();
+    }
 
 	load(stream: Stream) {
         const header = this.header = HeaderStruct.struct.read(stream);

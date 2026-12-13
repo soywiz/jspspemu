@@ -28,7 +28,7 @@ async function main() {
     const finished = new Promise((resolve, reject) => { done = resolve; fail = reject; });
     const restartWatchdog = () => {
         clearTimeout(watchdog);
-        watchdog = setTimeout(() => fail(new Error(`The browser autotests stopped reporting results\n${browserLog}`)), 25000);
+        watchdog = setTimeout(() => fail(new Error(`The browser autotests stopped reporting results\n${browserLog}`)), 70000);
     };
     const server = http.createServer(async (request, response) => {
         try {

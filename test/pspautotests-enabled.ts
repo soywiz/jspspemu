@@ -319,6 +319,9 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/vtimers/vtimer',
     'threads/wakeup/wakeup',
     'umd/callbacks/umd',
+    'utility/savedata/autosave',
+    'utility/savedata/initstatus',
+    'utility/savedata/noupdate',
     'utility/systemparam/systemparam',
 ];
 
