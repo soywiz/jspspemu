@@ -932,15 +932,15 @@ export class CpuState extends Instruction {
 	div(rs: number, rt: number) {
 		rs |= 0; // signed
 		rt |= 0; // signed
-		this.LO = (rs / rt) | 0;
-		this.HI = (rs % rt) | 0;
+		this.LO = rt !== 0 ? (rs / rt) | 0 : (rs < 0 ? 1 : -1);
+		this.HI = rt !== 0 ? (rs % rt) | 0 : rs;
 	}
 
 	divu(rs: number, rt: number) {
 		rs >>>= 0; // unsigned
 		rt >>>= 0; // unsigned
-		this.LO = (rs / rt) | 0;
-		this.HI = (rs % rt) | 0;
+		this.LO = rt !== 0 ? (rs / rt) | 0 : (rs <= 0xffff ? 0xffff : -1);
+		this.HI = rt !== 0 ? (rs % rt) | 0 : rs | 0;
 	}
 
 	private static _mult_temp = new Int32Array(2);
