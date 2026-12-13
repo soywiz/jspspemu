@@ -23,3 +23,8 @@ jobs:
         run: yarn unit_test
       - name: Integration Test
         run: yarn integration_test
+      - name: Browser PSP autotests
+        run: npm run test_browser
+        env:
+          CHROMIUM_BIN: google-chrome
+          CHROMIUM_NO_SANDBOX: '1'

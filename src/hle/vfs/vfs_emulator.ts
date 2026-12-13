@@ -8,6 +8,7 @@ export class EmulatorVfs extends Vfs {
 	output = '';
 	screenshot:Uint8Array|null = null;
     screenshotRequested = false;
+    captureFrame?: () => Uint8Array;
 
 	constructor(public context:EmulatorContext) {
 		super();
@@ -29,7 +30,7 @@ export class EmulatorVfs extends Vfs {
 				return 0; // Running on emulator
 			case EmulatorDevclEnum.EmitScreenshot:
                 this.screenshotRequested = true;
-                if (input) this.screenshot = input.toUInt8Array();
+                this.screenshot = this.captureFrame?.() ?? input?.toUInt8Array() ?? null;
 				console.warn('emit screenshot!');
 				return 0;
 			default:

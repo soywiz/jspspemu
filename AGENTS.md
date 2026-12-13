@@ -20,6 +20,7 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 - Initialize the test fixtures with `git submodule update --init --recursive` before running integration tests.
 - Run `npm run build` or `pnpm build` to type-check, bundle the app, and prepare its static assets. With pnpm, use `pnpm install --frozen-lockfile` first. Publish the entire `dist/` directory, including its `samples/` and `data/` subdirectories. Run `npm run serve` for local browser testing and use the URL it prints.
 - Run `npm test` for both test suites. Use `npm run unit_test` or `npm run integration_test` to run a suite separately.
+- Run `pnpm test_browser` for PSP autotests that compare rendered frames on all three CPU backends. Set `CHROMIUM_BIN` if Chromium uses a different executable name.
 - For CPU changes, run `npm run test_interpreted`. For changes to the experimental Wasm backend, run `npm test -- --wasm`.
 - For player changes, check the affected flows in a browser with WebGL 2. Use a bundled demo to verify rendering and exercise any affected loading, input, or developer-panel controls.
 

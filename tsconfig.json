@@ -22,6 +22,7 @@
     "src/app.ts",
     "src/headless.ts",
     "src/at3decoder.ts",
-    "test/_alltests.ts"
+    "test/_alltests.ts",
+    "test/pspautotests-browser.ts"
   ]
 }

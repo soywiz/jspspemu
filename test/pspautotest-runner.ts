@@ -1,0 +1,135 @@
+import {MemoryAsyncStream, Stream} from "../src/global/stream";
+import {downloadFileAsync, statFileAsync} from "../src/global/async";
+import {LoggerLevel, loggerPolicies} from "../src/global/utils";
+import {difflib} from "../src/util/difflib";
+import {Emulator} from "../src/emu/emulator";
+import {CpuBackend} from "../src/core/cpu/cpu_core";
+import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
+import {UriVfs} from "../src/hle/vfs/vfs_uri";
+
+const upstreamRoot = 'data/pspautotests-disabled';
+
+const timeoutMs = 15000;
+export const pspViewportWidth = 480;
+export const pspViewportHeight = 272;
+
+interface ScreenshotRenderer {
+    capture(): Uint8Array;
+    dispose(): void;
+}
+const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: string[], actual: string[]) => {
+    get_opcodes(): Array<[string, number, number, number, number]>;
+};
+
+function normalizeOutput(text: string) {
+    return text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
+}
+
+function compareOutput(output: string, expected: string) {
+    output = normalizeOutput(output);
+    expected = normalizeOutput(expected);
+    if (output === expected) return;
+
+    const actualLines = difflib.stringAsLines(output);
+    const expectedLines = difflib.stringAsLines(expected);
+    const diffs: string[] = [];
+    const changes = new SequenceMatcher(expectedLines, actualLines).get_opcodes();
+    for (const [tag, expectedStart, expectedEnd, actualStart, actualEnd] of changes) {
+        if (tag === 'equal') continue;
+        diffs.push(
+            `Expected from line ${expectedStart + 1}:`,
+            ...expectedLines.slice(expectedStart, Math.min(expectedEnd, expectedStart + 5)),
+            `Actual from line ${actualStart + 1}:`,
+            ...actualLines.slice(actualStart, Math.min(actualEnd, actualStart + 5)),
+        );
+        if (diffs.length >= 24) break;
+    }
+    throw new Error(`PSP output differs from the reference.\n${diffs.join('\n')}`);
+}
+
+function compareScreenshot(pixels: Uint8Array, reference: ArrayBuffer) {
+    const bmp = new DataView(reference);
+    if (bmp.byteLength < 54 || bmp.getUint16(0, true) !== 0x4d42 ||
+        bmp.getUint16(26, true) !== 1 || bmp.getUint16(28, true) !== 32 || bmp.getUint32(30, true) !== 0) {
+        throw new Error('Unsupported PSP reference bitmap');
+    }
+
+    const offset = bmp.getUint32(10, true);
+    const stride = bmp.getInt32(18, true) * 4;
+    const height = bmp.getInt32(22, true);
+    const width = pspViewportWidth;
+    const rows = pspViewportHeight;
+    if (stride < width * 4 || Math.abs(height) !== rows || offset < 54 || offset + stride * rows > bmp.byteLength ||
+        pixels.length !== width * rows * 4) {
+        throw new Error('Unexpected PSP screenshot dimensions');
+    }
+
+    // Both the framebuffer readback and positive-height BMPs place the bottom row first.
+    // Compare the visible RGB pixels. The PSP's row padding and stencil/alpha are off-screen.
+    const expected = new Uint8Array(reference);
+    let count = 0;
+    let first = '';
+    for (let row = 0; row < rows; row++) {
+        const bmpRow = height > 0 ? row : rows - 1 - row;
+        const bmpOffset = offset + bmpRow * stride;
+        for (let x = 0; x < width; x++) {
+            const origin = bmpOffset + x * 4, actual = (row * width + x) * 4;
+            if (pixels[actual] === expected[origin + 2] && pixels[actual + 1] === expected[origin + 1] &&
+                pixels[actual + 2] === expected[origin]) continue;
+            if (count++ === 0) first = `(${x}, ${rows - 1 - row})`;
+        }
+    }
+    if (count) throw new Error(`PSP screenshot differs at ${count} visible pixels, first at ${first}`);
+}
+
+export async function runPspAutotest(name: string, backend: CpuBackend,
+    createRenderer?: (emulator: Emulator) => ScreenshotRenderer) {
+    if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(name) || name.split('/').some(part => part === '..' || part === '.')) {
+        throw new Error(`Invalid PSP autotest path: ${name}`);
+    }
+
+    const basePath = `${upstreamRoot}/tests/${name}`;
+    const [executable, reference, hasReferenceImage] = await Promise.all([
+        downloadFileAsync(basePath + '.prx'),
+        downloadFileAsync(basePath + '.expected'),
+        statFileAsync(basePath + '.expected.bmp').then(() => true, () => false),
+    ]);
+    if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
+    const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
+    const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
+    const emulator = new Emulator();
+    emulator.cpuConfig.backend = backend;
+    const renderer = createRenderer?.(emulator);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const run = async () => {
+            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx');
+            if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
+            const mount = new MemoryVfs();
+            emulator.fileManager.mount('disc0', mount);
+            emulator.fileManager.mount('umd0', mount);
+            emulator.fileManager.mount('host0', new UriVfs(upstreamRoot));
+            return await emulator.context.threadManager.waitExitGameAsync();
+        };
+        const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`PSP autotest timed out after ${timeoutMs / 1000}s`)), timeoutMs);
+        });
+        const exitCode = await Promise.race([run(), timeout]);
+        if (exitCode !== 0) throw new Error(`PSP autotest exited with code ${exitCode}`);
+        compareOutput(emulator.emulatorVfs.output, expected);
+        if (expectedImage) {
+            const captured = emulator.emulatorVfs.screenshot;
+            if (!captured) throw new Error('The PSP autotest did not capture a screenshot');
+            compareScreenshot(captured, expectedImage);
+        } else if (emulator.emulatorVfs.screenshotRequested) {
+            throw new Error('The PSP autotest captured a screenshot without a reference bitmap');
+        }
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        emulator.stop();
+        renderer?.dispose();
+    }
+}
+
+loggerPolicies.setNameMinLoggerLevel("elf.psp", LoggerLevel.ERROR);

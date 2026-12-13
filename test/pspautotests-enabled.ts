@@ -206,3 +206,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/vpl/vpl',
     'threads/wakeup/wakeup',
 ];
+
+export const browserPspAutotests: readonly string[] = [
+    'gpu/commands/basic',
+];
