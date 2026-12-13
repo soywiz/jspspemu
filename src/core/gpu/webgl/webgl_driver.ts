@@ -408,6 +408,7 @@ export class WebGlPspDrawDriver {
 		const textured = state.isTextured(vs, primType);
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
+        if (primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip) effects |= VertexEffects.Lines;
         if (primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
@@ -432,12 +433,14 @@ export class WebGlPspDrawDriver {
             const height = vs.transform2D ? 272 : Math.abs(state.viewport.height * 2);
             program.getUniform('u_pointViewport').set3f(width, height, this.getScaleRatio());
         }
-        if (effects & VertexEffects.Triangles) {
+        if (effects & (VertexEffects.Lines | VertexEffects.Triangles)) {
             const viewportWidth = vs.transform2D ? this.canvas.width : Math.abs(state.viewport.width * 2) * this.getScaleRatio();
             const viewportHeight = vs.transform2D ? this.canvas.height : Math.abs(state.viewport.height * 2) * this.getScaleRatio();
             const step = 1 / 16;
-            program.getUniform('u_triangleEdgeBias').set4f(viewportWidth > 0 ? -2 * step / viewportWidth : 0,
-                viewportHeight > 0 ? 2 * step / viewportHeight : 0, -step, step);
+            const x = effects & VertexEffects.Lines ? step : -step;
+            const y = effects & VertexEffects.Lines ? 0 : step;
+            program.getUniform('u_rasterEdgeBias').set4f(viewportWidth > 0 ? 2 * x / viewportWidth : 0,
+                viewportHeight > 0 ? 2 * y / viewportHeight : 0, x, y);
         }
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];

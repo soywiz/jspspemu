@@ -81,13 +81,13 @@ uniform int u_enableBilinear;
 
 uniform float time;
 #ifdef TRIANGLE_PRIMITIVE
-  uniform highp vec4 u_triangleEdgeBias;
+  uniform highp vec4 u_rasterEdgeBias;
 
   highp vec4 originalTriangleSample(highp vec4 value) {
     // Undo the viewport translation for interpolation using the affine value/w and 1/w planes.
     highp float reciprocalW = gl_FragCoord.w;
     highp vec4 plane = value * reciprocalW;
-    highp vec2 offset = u_triangleEdgeBias.zw;
+    highp vec2 offset = u_rasterEdgeBias.zw;
     plane += dFdx(plane) * offset.x + dFdy(plane) * offset.y;
     reciprocalW += dFdx(reciprocalW) * offset.x + dFdy(reciprocalW) * offset.y;
     return plane / reciprocalW;
@@ -204,8 +204,8 @@ uniform int u_enableSkinning;
 #ifdef POINT_PRIMITIVE
   uniform highp vec3 u_pointViewport;
 #endif
-#ifdef TRIANGLE_PRIMITIVE
-  uniform highp vec4 u_triangleEdgeBias;
+#if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE)
+  uniform highp vec4 u_rasterEdgeBias;
 #endif
 
 #define TYPE_VOID 0
@@ -498,9 +498,9 @@ void main() {
     #endif
 
     gl_Position = u_modelViewProjMatrix * pos;
-    #ifdef TRIANGLE_PRIMITIVE
-      // Move the coverage slightly toward the top left to match GE edge ties at pixel centers.
-      gl_Position.xy += gl_Position.w * u_triangleEdgeBias.xy;
+    #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE)
+      // The GE takes the top-left triangle edge and the right-hand pixel of a vertical line at a tie.
+      gl_Position.xy += gl_Position.w * u_rasterEdgeBias.xy;
     #endif
     #ifdef POINT_PRIMITIVE
       gl_PointSize = u_pointViewport.z;
