@@ -76,6 +76,7 @@ class PspGpuList {
     private offset = 0;
     private pauseSignal: number | null = null;
     private pendingSignals = new Set<InterruptHandler>();
+    private suspendedSignal: InterruptHandler | null = null;
     private pendingFinish: InterruptHandler | null = null;
     stackAddress = 0;
     valid = false;
@@ -105,6 +106,7 @@ class PspGpuList {
         this.context = null;
         for (const signal of this.pendingSignals) signal.enabled = false;
         this.pendingSignals.clear();
+        this.suspendedSignal = null;
         if (this.pendingFinish) this.pendingFinish.enabled = false;
         this.pendingFinish = null;
     }
@@ -146,7 +148,7 @@ class PspGpuList {
 			case GeSignal.Suspend:
 			case GeSignal.Continue:
 				this.current4 = current4;
-				this.notifyCallback(token, current4);
+				this.notifyCallback(token, current4, type === GeSignal.Suspend);
 				return current4;
 			case GeSignal.Pause:
 				this.pauseSignal = token;
@@ -177,10 +179,17 @@ class PspGpuList {
 		return current4;
 	}
 
-    private notifyCallback(token: number, pc4: number) {
+    private notifyCallback(token: number, pc4: number, suspend = false) {
         const handler = this.makeInterrupt(token, pc4, false);
         if (!handler.address) return;
-        handler.onExit = () => this.pendingSignals.delete(handler);
+        if (suspend) this.suspendedSignal = handler;
+        handler.onExit = () => {
+            this.pendingSignals.delete(handler);
+            if (this.suspendedSignal === handler) {
+                this.suspendedSignal = null;
+                this.runner.schedule();
+            }
+        };
         this.pendingSignals.add(handler);
         this.gpu.interrupts.enqueue(handler);
     }
@@ -211,6 +220,7 @@ class PspGpuList {
         const handler = this.makeInterrupt(token, nextPC4, true, () => { this.status = DisplayListStatus.Completed; });
         this.current4 = nextPC4;
         this.pendingFinish = handler;
+        if (!handler.address) this.status = DisplayListStatus.Completed;
         handler.onExit = () => {
             if (this.pendingFinish !== handler) return;
             this.pendingFinish = null;
@@ -221,12 +231,15 @@ class PspGpuList {
     }
 
 	get isStalled() {
-		return !this.pendingFinish && this.stall4 !== 0 && this.current4 === this.stall4;
+		return !this.pendingFinish && !this.suspendedSignal && this.stall4 !== 0 && this.current4 === this.stall4;
 	}
 
+    get busyDrawing() {
+        return !this.suspendedSignal && this.status !== DisplayListStatus.Completed && this.status !== DisplayListStatus.Paused;
+    }
 
     private get hasMoreInstructions() {
-		return this.valid && !this.completed && !this.pendingFinish && !this.isStalled && this.status !== DisplayListStatus.Paused;
+		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.isStalled && this.status !== DisplayListStatus.Paused;
 	}
 	
 	private gpuHang() {
@@ -285,7 +298,7 @@ class PspGpuList {
 					const previous = memory.lw_2(instructionPC4 - 1);
 					if ((previous >>> 24) === Op.SIGNAL) {
 						current4 = this.executeSignal(previous, p, current4);
-						if (!this.valid || this.status === DisplayListStatus.Paused) break loop;
+						if (!this.valid || this.suspendedSignal || this.status === DisplayListStatus.Paused) break loop;
 						break;
 					}
 					if ((previous >>> 24) === Op.FINISH && this.pauseSignal !== null) {
@@ -756,7 +769,7 @@ export class PspGpu implements Component {
 
 	saveContext(context: Stream | null) {
 		this.listRunner.runPending();
-		if (this.listRunner.current && this.listRunner.peek() !== DisplayListStatus.Paused) return -1;
+		if (this.listRunner.current?.busyDrawing) return -1;
 		if (!context || context.available < GpuState.contextSize) return SceKernelErrors.ERROR_INVALID_POINTER;
 		this.state.saveContext(context);
 		return 0;
@@ -764,7 +777,7 @@ export class PspGpu implements Component {
 
 	restoreContext(context: Stream | null) {
 		this.listRunner.runPending();
-		if (this.listRunner.current && this.listRunner.peek() !== DisplayListStatus.Paused) return SceKernelErrors.ERROR_BUSY;
+		if (this.listRunner.current?.busyDrawing) return SceKernelErrors.ERROR_BUSY;
 		if (!context || context.available < GpuState.contextSize) return SceKernelErrors.ERROR_INVALID_POINTER;
 		this.state.restoreContext(context);
 		return 0;
