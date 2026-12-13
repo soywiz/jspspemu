@@ -147,6 +147,7 @@ export const enabledPspAutotests: readonly string[] = [
     'hash/sha1ctx',
     'hle/check_not_used_uids',
     'intr/disablepending/disablepending',
+    'intr/delays/delays',
     'intr/enablesub',
     'intr/intr',
     'intr/kernel/intrhandler',

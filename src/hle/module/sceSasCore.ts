@@ -105,10 +105,11 @@ export class sceSasCore {
 	private mixGrain(output: Stream, leftVolume: number, rightVolume: number, thread: Thread, withMix: boolean) {
 		if (!output || output === Stream.INVALID || output.available < this.core.outputBytes) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
 		if (withMix && this.core.outputMode === OutputMode.MULTICHANNEL) return SceKernelErrors.ERROR_BAD_ARGUMENT;
-		if (!thread.manager.dispatchEnabled || (!thread.state.IC && !thread.state.insideInterrupt)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		const microseconds = this.core.estimateMixDuration();
 		this.core.mix(output, withMix, leftVolume, rightVolume);
-		return thread.state.insideInterrupt ? 0 : thread.delay(microseconds, AcceptCallbacks.NO);
+		return thread.delay(microseconds, AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0x68A46B95, 150)

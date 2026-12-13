@@ -4,7 +4,7 @@ import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
-import {HleDirectory, HleFile} from "../../manager/file";
+import {HleDirectory, HleFile, Uri} from "../../manager/file";
 import {FileMode, FileOpenFlags, VfsStat} from "../../vfs/vfs";
 import {VfsError} from "../../vfs/errors";
 import {Thread} from "../../manager/thread";
@@ -53,8 +53,13 @@ export class IoFileMgrForUser {
 	getFileById(id:number):HleFile { return this.fileUids.get(id); }
 
 	@nativeFunction(0x109F50BC, 150)
-	@I32 sceIoOpen(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode) {
+	@I32 sceIoOpen(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode, @THREAD thread: Thread) {
         if (!filename) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+        const waitError = this.waitError(thread);
+        if (waitError) {
+            const device = this.context.fileManager.cwd.append(new Uri(filename)).device.toLowerCase();
+            return device === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
+        }
         try {
             const file = this.context.fileManager.openImmediate(filename, flags, mode);
             if (file) return this.fileUids.allocate(file);

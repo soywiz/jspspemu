@@ -1,9 +1,10 @@
-﻿import {I32, nativeFunction, PTR, U32} from '../utils';
+﻿import {I32, nativeFunction, PTR, THREAD, U32} from '../utils';
 import { EmulatorContext } from '../../emu/context';
 import { PixelFormat } from '../../core/pixelformat';
 import { SceKernelErrors } from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
-import {addressToHex, ProgramExitException} from "../../global/utils";
+import {AcceptCallbacks, addressToHex} from "../../global/utils";
+import {Thread} from '../manager/thread';
 import {
     Int32,
     Int32_l,
@@ -18,9 +19,6 @@ import {
 } from "../../global/struct";
 import {Integer64} from "../../global/int64";
 
-const ENABLE = false;
-//const ENABLE = true;
-
 export class sceMpeg {
 	constructor(private context: EmulatorContext) { }
 
@@ -28,14 +26,19 @@ export class sceMpeg {
 	static MPEG_MEMSIZE = 64 * 1024;
 
 	@nativeFunction(0x682A619B, 150)
-	@U32 sceMpegInit() {
-		return ENABLE ? 0 : -1;
+	@U32 sceMpegInit(@THREAD thread: Thread) {
+		return this.finishOperation(thread, 750);
 	}
 	
 	@nativeFunction(0x874624D6, 150)
-    @U32 sceMpegFinish() {
-		//this.getMpeg(sceMpegPointer).delete();
-		return 0;
+    @U32 sceMpegFinish(@THREAD thread: Thread) {
+		this.mpegs.clear();
+		return this.finishOperation(thread, 250);
+	}
+
+	private finishOperation(thread: Thread, microseconds: number) {
+		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return 0;
+		return thread.delay(microseconds, AcceptCallbacks.NO);
 	}
 
 	_sceMpegReadField(name: string, bufferAddr: number, output: Stream, readField: (p: PmfStruct) => number) {
@@ -80,7 +83,7 @@ export class sceMpeg {
 	@nativeFunction(0xA780CF7E, 150)
     @U32 sceMpegMallocAvcEsBuf(@U32 mpegAddr: number) {
 		if (!this.isValidMpeg(mpegAddr)) return -1;
-        const mpeg = this.mpegs.get(mpegAddr)!
+		const mpeg = this.mpegs.get(this.readHandle(mpegAddr))!;
 		return mpeg.allocAvcEsBuf();
 	}
 	
@@ -104,7 +107,7 @@ export class sceMpeg {
 	@nativeFunction(0x42560F23, 150)
     @U32 sceMpegRegistStream(@U32 mpegAddr: number, @U32 streamType: StreamType, @U32 streamNum: number) {
 		if (!this.isValidMpeg(mpegAddr)) return -1;
-        const mpeg = this.mpegs.get(mpegAddr)!;
+        const mpeg = this.mpegs.get(this.readHandle(mpegAddr))!;
         return mpeg.registerStream(streamType, streamNum);
 	}
 	
@@ -114,45 +117,45 @@ export class sceMpeg {
 	}
 
 	private isValidMpeg(mpegAddr: number) {
-		return this.mpegs.has(mpegAddr);
+		return this.mpegs.has(this.readHandle(mpegAddr));
+	}
+
+	private readHandle(address: number) {
+		const memory = this.context.memory;
+		return memory.isValidAddress(address) && memory.availableAfterAddress(address) >= 4 ? memory.readUInt32(address) : 0;
 	}
 	
 	private mpegs = new Map<number, Mpeg>();
-	// @ts-ignore
-    private mpeg: Mpeg;
 
 	@nativeFunction(0xd8c5f121, 150)
-    @U32 sceMpegCreate(@U32 mpegAddr: number, @U32 dataPtr: number, @U32 size: number, @PTR ringbufferAddr: Stream, @U32 mode: number, @U32 ddrTop: number) {
-		if (!this.context.memory.isValidAddress(mpegAddr)) return -1;
+    @U32 sceMpegCreate(@U32 mpegAddr: number, @U32 dataPtr: number, @U32 size: number, @U32 ringbufferAddr: number,
+                        @U32 frameWidth: number, @U32 mode: number, @U32 ddrTop: number, @THREAD thread: Thread) {
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_MPEG_IN_INTERRUPT;
+		const memory = this.context.memory;
+		if (!memory.isValidAddress(mpegAddr) || memory.availableAfterAddress(mpegAddr) < 4) return -1;
 		if (size < sceMpeg.MPEG_MEMSIZE) return SceKernelErrors.ERROR_MPEG_NO_MEMORY;
-		if (ringbufferAddr == Stream.INVALID) {
-			const ringBuffer = RingBuffer.struct.createProxy(ringbufferAddr.clone());
-			if (ringBuffer.packetSize == 0) {
-				ringBuffer.packetsAvail = 0;
-			} else {
-				ringBuffer.packetsAvail = (ringBuffer.dataUpperBound - ringBuffer.data) / ringBuffer.packetSize;
-			}
+		if (!memory.isValidAddress(dataPtr) || memory.availableAfterAddress(dataPtr) < size) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		const data = ringbufferAddr ? memory.getPointerStream(ringbufferAddr) : null;
+		if (ringbufferAddr && (!data || data.available < RingBuffer.struct.length - 4)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		const handleAddress = dataPtr + 0x30;
+		const handle = memory.getPointerStream(handleAddress, 24)!;
+		handle.writeString('LIBMPEG\0' + '001\0');
+		handle.writeInt32(-1);
+		if (data) {
+			const ringBuffer = RingBuffer.struct.createProxy(data);
+			ringBuffer.packetsAvail = ringBuffer.packetSize ? ringBuffer.packets - (ringBuffer.dataUpperBound - ringBuffer.data) / ringBuffer.packetSize : 0;
 			ringBuffer.mpeg = mpegAddr;
+			handle.writeUInt32(ringbufferAddr).writeUInt32(ringBuffer.dataUpperBound);
 		}
-        const mpeg = this.context.memory.getPointerStream(mpegAddr)!
-
-		mpeg.writeInt32(dataPtr + 0x30);
-
-        const mpegHandle = this.context.memory.getPointerStream(dataPtr + 0x30)!
-		mpegHandle.writeString("LIBMPEG\u0000001\u0000")
-		mpegHandle.writeInt32(-1);
-		
-		this.mpegs.set(mpegAddr, this.mpeg = new Mpeg());
-		// @TODO: WIP
-		//mpegHandle.writeInt32(mpegAddr);
-		//mpegHandle.write
+		memory.writeInt32(mpegAddr, handleAddress);
+		this.mpegs.set(handleAddress, new Mpeg());
+		return this.finishOperation(thread, 29000);
 	}
 
 	@nativeFunction(0x606A4649, 150)
-    @U32 sceMpegDelete(@I32 sceMpegPointer: number) {
-		//this.getMpeg(sceMpegPointer).delete();
-
-		return 0;
+    @U32 sceMpegDelete(@U32 sceMpegPointer: number, @THREAD thread: Thread) {
+		if (!this.mpegs.delete(this.readHandle(sceMpegPointer))) return -1;
+		return this.finishOperation(thread, 40000);
 	}
 
 	@nativeFunction(0xB5F6DC87, 150)
@@ -233,7 +236,7 @@ export class sceMpeg {
 			debugger;
 		}
 		
-		this.mpeg.addData(this.context.memory.getPointerU8Array(ringbuffer.data, ringbuffer.packetSize));
+		this.mpegs.get(this.readHandle(ringbuffer.mpeg))?.addData(this.context.memory.getPointerU8Array(ringbuffer.data, ringbuffer.packetSize));
 		
 		return state.V0;
 	}
@@ -251,21 +254,10 @@ enum StreamType {
 	Audio = 15,
 }
 
-class MeStream {
-    static openData(data: Uint8Array): MeStream {
-        throw new ProgramExitException("Unimplemented MeStream")
-    }
-}
-
 class Mpeg {
-	// @ts-ignore
-    private stream: MeStream;
 	private streamIdGen: number = 1;
 	private avcEsBuf: number = 1;
 	
-	constructor() {
-		MeStream.openData(new Uint8Array(1024));
-	}
 	
 	addData(data:Uint8Array) {
 		
