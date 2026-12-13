@@ -277,6 +277,31 @@ export class ThreadManForUser {
 		return 0;
 	}
 
+    private writeSysClockParts(clock: Integer64, seconds: Stream | null, micros: Stream | null) {
+        // Divide each 32-bit word separately so the low bits survive conversion to a number.
+        const high = clock.high >>> 0;
+        const remainder = high * (0x100000000 % 1000000) + clock.lowUnsigned;
+        const carry = Math.floor(remainder / 1000000);
+        if (seconds && seconds !== Stream.INVALID) {
+            seconds.writeInt32(high * Math.floor(0x100000000 / 1000000) + carry);
+        }
+        if (micros && micros !== Stream.INVALID) micros.writeInt32(remainder - carry * 1000000);
+        return 0;
+    }
+
+    @nativeFunction(0xBA6B92E2, 150)
+    @I32 sceKernelSysClock2USec(@PTR clock: Stream | null, @PTR seconds: Stream | null, @PTR micros: Stream | null) {
+        if (!clock || clock.length < 8) return -1;
+        return this.writeSysClockParts(clock.readInt64(), seconds, micros);
+    }
+
+    @nativeFunction(0xE1619D7C, 150)
+    @I32 sceKernelSysClock2USecWide(@I64 clock: Integer64, @PTR seconds: Stream | null, @PTR micros: Stream | null) {
+        if (seconds && seconds !== Stream.INVALID) return this.writeSysClockParts(clock, seconds, micros);
+        if (micros && micros !== Stream.INVALID) micros.writeInt32(clock.low);
+        return 0;
+    }
+
 	@nativeFunction(0x369ED59D, 150)
     @U32 sceKernelGetSystemTimeLow() {
 		return this._getCurrentMicroseconds();
@@ -357,8 +382,8 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0xC8CD158C, 150)
-    @I32 sceKernelUSec2SysClockWide(@U32 microseconds: number) {
-		return microseconds;
+    @I64 sceKernelUSec2SysClockWide(@U32 microseconds: number) {
+		return Integer64.fromUnsignedInt(microseconds);
 	}
 }
 

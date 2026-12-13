@@ -35,6 +35,7 @@ export const enabledPspAutotests: readonly string[] = [
     'malloc/malloc',
     'misc/sdkver',
     'misc/testgp',
+    'misc/timeconv',
     'rtc/arithmetic',
     'rtc/lookup',
     'rtc/rtc',
