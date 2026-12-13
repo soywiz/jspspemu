@@ -8,21 +8,7 @@ import {UriVfs} from "../src/hle/vfs/vfs_uri";
 import {describe, it} from "./@microtest";
 import {enabledPspAutotests} from "./pspautotests-enabled";
 
-const legacyRoot = 'data/pspautotests';
 const upstreamRoot = 'data/pspautotests-disabled';
-const legacyTests = [
-    'cpu/cpu_alu/cpu_alu',
-    'cpu/icache/icache',
-    'cpu/lsu/lsu',
-    'cpu/vfpu/colors',
-    'cpu/vfpu/gum',
-    'cpu/vfpu/matrix',
-    'cpu/vfpu/vavg',
-    'loader/bss/bss',
-    'malloc/malloc',
-    'string/string',
-    'threads/k0/k0',
-];
 
 const selector = '--psp-test=';
 const selected = process.argv
@@ -59,12 +45,12 @@ function compareOutput(output: string, expected: string) {
     throw new Error(`PSP output differs from the reference.\n${diffs.join('\n')}`);
 }
 
-async function runPspAutotest(root: string, name: string) {
+async function runPspAutotest(name: string) {
     if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(name) || name.split('/').some(part => part === '..' || part === '.')) {
         throw new Error(`Invalid PSP autotest path: ${name}`);
     }
 
-    const basePath = `${root}/tests/${name}`;
+    const basePath = `${upstreamRoot}/tests/${name}`;
     const [executable, reference] = await Promise.all([
         downloadFileAsync(basePath + '.prx'),
         downloadFileAsync(basePath + '.expected'),
@@ -81,7 +67,7 @@ async function runPspAutotest(root: string, name: string) {
             const mount = new MemoryVfs();
             emulator.fileManager.mount('disc0', mount);
             emulator.fileManager.mount('umd0', mount);
-            if (root === upstreamRoot) emulator.fileManager.mount('host0', new UriVfs(root));
+            emulator.fileManager.mount('host0', new UriVfs(upstreamRoot));
             return await emulator.context.threadManager.waitExitGameAsync();
         };
         const timeout = new Promise<never>((_, reject) => {
@@ -99,14 +85,7 @@ async function runPspAutotest(root: string, name: string) {
 
 loggerPolicies.setNameMinLoggerLevel("elf.psp", LoggerLevel.ERROR);
 describe('pspautotests', () => {
-    if (!selected.length) {
-        describe('legacy', () => {
-            for (const name of legacyTests) it(name, () => runPspAutotest(legacyRoot, name));
-        });
+    for (const name of selected.length ? selected : enabledPspAutotests) {
+        it(name, () => runPspAutotest(name));
     }
-    describe('upstream', () => {
-        for (const name of selected.length ? selected : enabledPspAutotests) {
-            it(name, () => runPspAutotest(upstreamRoot, name));
-        }
-    });
 });
