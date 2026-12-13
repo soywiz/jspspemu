@@ -6,7 +6,9 @@ interface Timer {
 const CYCLES_PER_MICROSECOND = 222;
 
 export class KernelClock {
+    // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
     private cycles = 0;
+    private cpuCycleScale = 1;
     private timers: Timer[] = [];
     private idleStart: number | undefined;
     private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -14,11 +16,16 @@ export class KernelClock {
     constructor(private wakeScheduler: () => void) { }
 
     get microseconds() { return this.cycles / CYCLES_PER_MICROSECOND; }
-    get cyclesUntilDeadline() { return (this.timers[0]?.deadline ?? Infinity) - this.cycles; }
+    private get timeUntilDeadline() { return (this.timers[0]?.deadline ?? Infinity) - this.cycles; }
+    get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
+
+    setCpuFrequency(mhz: number) {
+        this.cpuCycleScale = CYCLES_PER_MICROSECOND / mhz;
+    }
 
     advance(cycles: number) {
-        this.cycles += cycles;
-        return this.cyclesUntilDeadline <= 0;
+        this.cycles += cycles * this.cpuCycleScale;
+        return this.timeUntilDeadline <= 0;
     }
 
     schedule(microseconds: number, run: () => void) {
@@ -32,7 +39,7 @@ export class KernelClock {
     }
 
     runDue() {
-        if (this.cyclesUntilDeadline > 0) return false;
+        if (this.timeUntilDeadline > 0) return false;
         this.timers.shift()!.run();
         return true;
     }
@@ -54,7 +61,7 @@ export class KernelClock {
         if (this.idleStart === undefined) return;
         // A host event can wake the CPU early. A late host timer cannot skip a guest deadline.
         const elapsed = (performance.now() - this.idleStart) * CYCLES_PER_MICROSECOND * 1000;
-        this.cycles += Math.max(0, Math.min(Math.floor(elapsed), this.cyclesUntilDeadline));
+        this.cycles += Math.max(0, Math.min(Math.floor(elapsed), this.timeUntilDeadline));
         if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
         this.idleStart = this.idleTimer = undefined;
     }

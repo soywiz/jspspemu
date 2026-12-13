@@ -1,8 +1,15 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
+import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
 import {F32, I32, nativeFunction, PTR, THREAD} from "../utils";
+
+const PLL_FREQUENCIES = [190.285721, 222, 266.399994, 333];
+const BUS_FREQUENCIES = [95.142860, 111, 133.199997, 166.5];
+const BUS_FREQUENCIES_DIRECT = [94.956673, 111, 132.939331, 165.848343];
+const PLL_TRANSITION_DELAYS = [15700, 150000, 16600];
+const MAX_DIVIDER_STEPS = 511;
 
 export class scePower {
     constructor(private context: EmulatorContext) { }
@@ -22,30 +29,19 @@ export class scePower {
         return this.context.memoryManager.volatileMemory.unlock(thread, mode);
     }
 
-	// 222/111
-	// 333/166
+    private pllMode = 1;
+    private cpuSteps = MAX_DIVIDER_STEPS;
+    private busFreq = BUS_FREQUENCIES[this.pllMode];
+    private get pllFreq() { return PLL_FREQUENCIES[this.pllMode]; }
 
-	private cpuMult = 511; // 222mhz
-	private pllFreq = 222;
-	private busFreq = 111; // MAX BUS: 166
+    private get cpuFreq() { return this.pllFreq * this.cpuSteps / MAX_DIVIDER_STEPS; }
 
-	_getCpuMult() {
-		return 0.43444227005871 * (this.busFreq / 111);
-	}
-
-	_getCpuFreq() {
-		return this.cpuMult * this._getCpuMult();
-	}
-
-	_setCpuFreq(cpuFreq: number) {
-		if (cpuFreq > 222) { // TODO: necessary until integer arithmetic to avoid it failing
-			// do nothing
-		} else if (cpuFreq == 222) {
-			this.cpuMult = 511;
-		} else {
-			this.cpuMult = Math.floor(cpuFreq / this._getCpuMult());
-		}
-	}
+    private setCpuFrequency(mhz: number) {
+        // The firmware floors to the next lower divider step, with exact 222 and 333 MHz settings.
+        this.cpuSteps = mhz === this.pllFreq ? MAX_DIVIDER_STEPS :
+            Math.ceil(mhz * MAX_DIVIDER_STEPS / this.pllFreq) - 1;
+        this.context.threadManager.clock.setCpuFrequency(this.cpuFreq);
+    }
 
 	@nativeFunction(0x04B7766E, 150)
 	@I32 scePowerRegisterCallback(@I32 slotIndex: number, @I32 callbackId: number) {
@@ -63,50 +59,44 @@ export class scePower {
 		return 0;
 	}
 
-	_isValidCpuFreq(freq: number) {
-		return (freq >= 1 && freq <= 222);
-	}
-
-	_isValidBusFreq(freq: number) {
-		return (freq >= 1 && freq <= 111);
-	}
-
-	_isValidPllFreq(freq: number) {
-		return (freq >= 19 && freq <= 111);
-	}
-
-	_scePowerSetClockFrequency(pllFreq: number, cpuFreq: number, busFreq: number) {
-		if (!this._isValidCpuFreq(cpuFreq)) return SceKernelErrors.ERROR_INVALID_VALUE;
-		if (!this._isValidBusFreq(busFreq)) return SceKernelErrors.ERROR_INVALID_VALUE;
-		if (!this._isValidPllFreq(pllFreq)) return SceKernelErrors.ERROR_INVALID_VALUE;
-		this.pllFreq = pllFreq;
-		this._setCpuFreq(cpuFreq);
-		this.busFreq = busFreq;
-		return 0;
-	}
+    private setClockFrequency(thread: Thread, pllFreq: number, cpuFreq: number, busFreq: number) {
+        if (pllFreq < 19 || pllFreq > 333 || cpuFreq < 1 || cpuFreq > pllFreq || busFreq < 1 || busFreq > 166) {
+            return SceKernelErrors.ERROR_INVALID_VALUE;
+        }
+        const oldMode = this.pllMode;
+        this.pllMode = PLL_FREQUENCIES.findIndex(frequency => pllFreq <= frequency);
+        if (oldMode !== this.pllMode) this.busFreq = BUS_FREQUENCIES[this.pllMode];
+        this.setCpuFrequency(cpuFreq);
+        const difference = Math.abs(oldMode - this.pllMode);
+        if (difference === 0) return 0;
+        const delay = difference === 1 ? PLL_TRANSITION_DELAYS[Math.min(oldMode, this.pllMode)] : 150000;
+        return thread.delay(delay, AcceptCallbacks.NO);
+    }
 
 	@nativeFunction(0x737486F2, 150)
-    @I32 scePowerSetClockFrequency(@I32 pllFreq: number, @I32 cpuFreq: number, @I32 busFreq: number) {
-		return this._scePowerSetClockFrequency(pllFreq, cpuFreq, busFreq);
+    @I32 scePowerSetClockFrequency(@THREAD thread: Thread, @I32 pllFreq: number, @I32 cpuFreq: number, @I32 busFreq: number) {
+		return this.setClockFrequency(thread, pllFreq, cpuFreq, busFreq);
 	}
 
 	@nativeFunction(0xEBD177D6, 150)
-    @I32 scePowerSetClockFrequency2(@I32 pllFreq: number, @I32 cpuFreq: number, @I32 busFreq: number) {
-		return this._scePowerSetClockFrequency(pllFreq, cpuFreq, busFreq);
+    @I32 scePowerSetClockFrequency2(@THREAD thread: Thread, @I32 pllFreq: number, @I32 cpuFreq: number, @I32 busFreq: number) {
+		return this.setClockFrequency(thread, pllFreq, cpuFreq, busFreq);
 	}
 
 	@nativeFunction(0x469989AD, 150)
-    @I32 scePowerSetClockFrequency3(@I32 pllFreq: number, @I32 cpuFreq: number, @I32 busFreq: number) {
-		return this._scePowerSetClockFrequency(pllFreq, cpuFreq, busFreq);
+    @I32 scePowerSetClockFrequency3(@THREAD thread: Thread, @I32 pllFreq: number, @I32 cpuFreq: number, @I32 busFreq: number) {
+		return this.setClockFrequency(thread, pllFreq, cpuFreq, busFreq);
 	}
 	
 
 	@nativeFunction(0xFEE03A2F, 150)
-    @I32 scePowerGetCpuClockFrequency() { return this._getCpuFreq(); }
+    @I32 scePowerGetCpuClockFrequency() { return this.cpuFreq; }
 	@nativeFunction(0xFDB5BFE9, 150)
-    @I32 scePowerGetCpuClockFrequencyInt() { return this._getCpuFreq(); }
+    @I32 scePowerGetCpuClockFrequencyInt() { return this.cpuFreq; }
 	@nativeFunction(0xB1A52C83, 150)
-    @F32 scePowerGetCpuClockFrequencyFloat() { return this._getCpuFreq(); }
+    @F32 scePowerGetCpuClockFrequencyFloat() {
+        return Math.fround(Math.fround(Math.fround(this.pllFreq) * this.cpuSteps) / MAX_DIVIDER_STEPS);
+    }
 
 	@nativeFunction(0x478FE6F5, 150)
     @I32 scePowerGetBusClockFrequency() { return this.busFreq; }
@@ -122,18 +112,17 @@ export class scePower {
 
 	@nativeFunction(0xB8D7B3FB, 150)
     @I32 scePowerSetBusClockFrequency(@I32 busFreq: number) {
-		if (!this._isValidBusFreq(busFreq)) return SceKernelErrors.ERROR_INVALID_VALUE;
-		//this.busFreq = busFreq;
-		this.busFreq = 111;
-		return 0;
-	}
+        if (busFreq < 1 || busFreq > 111) return SceKernelErrors.ERROR_INVALID_VALUE;
+        this.busFreq = BUS_FREQUENCIES_DIRECT[this.pllMode];
+        return 0;
+    }
 
 	@nativeFunction(0x843FBF43, 150)
     @I32 scePowerSetCpuClockFrequency(@I32 cpuFreq: number) {
-		if (!this._isValidCpuFreq(cpuFreq)) return SceKernelErrors.ERROR_INVALID_VALUE;
-		this._setCpuFreq(cpuFreq);
-		return 0;
-	}
+        if (cpuFreq < 1 || cpuFreq > this.pllFreq) return SceKernelErrors.ERROR_INVALID_VALUE;
+        this.setCpuFrequency(cpuFreq);
+        return 0;
+    }
 
 	@nativeFunction(0x2085D15D, 150)
     @I32 scePowerGetBatteryLifePercent() { return (this.context.battery.level * 100) | 0; }

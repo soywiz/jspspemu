@@ -60,6 +60,8 @@ export const enabledPspAutotests: readonly string[] = [
     'misc/sdkver',
     'misc/testgp',
     'misc/timeconv',
+    'power/cpu',
+    'power/freq',
     'power/volatile/lock',
     'power/volatile/trylock',
     'power/volatile/unlock',
