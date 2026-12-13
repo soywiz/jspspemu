@@ -36,10 +36,20 @@ const EPROTONOSUPPORT = 123;
 const EADDRNOTAVAIL = 125;
 const EISCONN = 127;
 const ENOTCONN = 128;
+const IPPROTO_IP = 0;
+const IPPROTO_TCP = 6;
+const IP_TTL = 4;
+const TCP_NODELAY = 1;
 const SOL_SOCKET = 0xffff;
-const SO_BROADCAST = 0x20;
+const SO_REUSEADDR = 0x4;
+const SO_LINGER = 0x80;
+const SO_REUSEPORT = 0x200;
+const SOCKET_FLAG_OPTIONS = new Set([0x1, SO_REUSEADDR, 0x8, 0x10, 0x20, 0x100, SO_REUSEPORT]);
 const SO_SNDBUF = 0x1001;
 const SO_RCVBUF = 0x1002;
+const SO_SNDLOWAT = 0x1003;
+const SO_RCVLOWAT = 0x1004;
+const SO_SNDTIMEO = 0x1005;
 const SO_RCVTIMEO = 0x1006;
 const SO_ERROR = 0x1007;
 const SO_TYPE = 0x1008;
@@ -79,8 +89,14 @@ interface InetSocket {
     connectPending: boolean;
     sendBuffer: number;
     receiveBuffer: number;
+    sendLowWater: number;
+    receiveLowWater: number;
+    sendTimeout: number;
     receiveTimeout: number;
-    broadcast: number;
+    lingerSeconds: number;
+    flags: number;
+    ipTtl: number;
+    tcpNoDelay: number;
     nonblocking: number;
     datagrams: Datagram[];
     queuedBytes: number;
@@ -153,8 +169,9 @@ export class sceNetInet {
 
     private createSocket(type: number): InetSocket {
         return {
-            type, datagrams: [], queuedBytes: 0, pendingError: 0, broadcast: 0, nonblocking: 0,
-            connectFailed: false, connectPending: false, receiveTimeout: 0,
+            type, datagrams: [], queuedBytes: 0, pendingError: 0, flags: 0, nonblocking: 0,
+            connectFailed: false, connectPending: false, sendTimeout: 0, receiveTimeout: 0, lingerSeconds: 0,
+            sendLowWater: 2048, receiveLowWater: 1, ipTtl: 64, tcpNoDelay: 0,
             sendBuffer: type === SOCK_DGRAM ? UDP_SEND_BUFFER : TCP_BUFFER,
             receiveBuffer: type === SOCK_DGRAM ? UDP_RECEIVE_BUFFER : TCP_BUFFER,
         };
@@ -195,17 +212,21 @@ export class sceNetInet {
         const socket = this.sockets.get(id);
         if (!socket) return this.fail(thread, EBADF);
         this.sockets.delete(id);
-        socket.endpoint?.close(reset);
+        socket.endpoint?.close(reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
         for (const waiting of socket.listener?.pending ?? []) waiting.endpoint?.close(true);
         this.wakeWaiters();
         return this.succeed(thread);
     }
 
     private matchingSocket(type: number, ip: number, port: number) {
+        let fallback: InetSocket | undefined;
         for (const socket of this.sockets.values()) {
             const address = socket.bound;
-            if (socket.type === type && address?.port === port && (!ip || !address.ip || ip === address.ip)) return socket;
+            if (socket.type !== type || address?.port !== port) continue;
+            if (ip === address.ip) return socket;
+            if (!ip || !address.ip) fallback ??= socket;
         }
+        return fallback;
     }
 
     private allocatePort(type: number, ip: number) {
@@ -224,13 +245,14 @@ export class sceNetInet {
     private canRead(socket: InetSocket) {
         const endpoint = socket.endpoint;
         return socket.datagrams.length !== 0 || socket.pendingError !== 0 ||
-            Boolean(socket.listener?.pending.length || endpoint?.buffered || endpoint?.endOfStream);
+            Boolean(socket.listener?.pending.length || endpoint?.endOfStream ||
+                (endpoint && endpoint.buffered >= Math.min(socket.receiveLowWater, socket.receiveBuffer)));
     }
 
     private canWrite(socket: InetSocket) {
         const endpoint = socket.endpoint;
         return socket.type === SOCK_DGRAM || socket.pendingError !== 0 ||
-            Boolean(endpoint && (endpoint.writableBytes !== 0 || endpoint.endOfStream));
+            Boolean(endpoint && (endpoint.endOfStream || endpoint.writableBytes >= Math.min(socket.sendLowWater, socket.sendBuffer)));
     }
 
     private isStream(socket: InetSocket) {
@@ -239,6 +261,13 @@ export class sceNetInet {
 
     private canWait(thread: Thread) {
         return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled;
+    }
+
+    private waitForSocket(thread: Thread, action: () => number | undefined, timeout: number) {
+        return this.waiters.wait(thread, action, timeout || null, AcceptCallbacks.NO, {
+            timeoutResult: -1,
+            timeout: () => { this.errno.set(thread, EAGAIN); },
+        });
     }
 
     @nativeFunction(0x1A33F9AE, 150)
@@ -250,7 +279,13 @@ export class sceNetInet {
         if (!input || input.available < length) return this.fail(thread, EFAULT);
         const address = readAddress(input);
         if (!address || (address.ip !== 0 && !this.isLoopback(address.ip))) return this.fail(thread, EADDRNOTAVAIL);
-        if (address.port && this.matchingSocket(socket.type, address.ip, address.port)) return this.fail(thread, EADDRINUSE);
+        for (const other of this.sockets.values()) {
+            const bound = other.bound;
+            if (other.type !== socket.type || bound?.port !== address.port) continue;
+            if (socket.flags & other.flags & SO_REUSEPORT) continue;
+            if (address.ip !== bound.ip && ((address.ip && bound.ip) || (socket.flags & SO_REUSEADDR))) continue;
+            return this.fail(thread, EADDRINUSE);
+        }
         if (!address.port) address.port = this.allocatePort(socket.type, address.ip);
         socket.bound = address;
         return this.succeed(thread);
@@ -327,7 +362,8 @@ export class sceNetInet {
             return candidate.listener && bound?.port === address.port &&
                 (!bound.ip || bound.ip === address.ip);
         });
-        const listener = listeners.find(candidate => candidate.type === socket.type)?.listener;
+        const matching = listeners.filter(candidate => candidate.type === socket.type);
+        const listener = (matching.find(candidate => candidate.bound?.ip === address.ip) ?? matching[0])?.listener;
         if (!listener || listener.pending.length >= listener.capacity) {
             if (socket.nonblocking) {
                 socket.connectPending = true;
@@ -389,10 +425,19 @@ export class sceNetInet {
         if (!this.hasNetworkStackSpace(thread)) return -1;
         const socket = this.sockets.get(id);
         if (!socket) return this.fail(thread, EBADF);
-        if (level !== SOL_SOCKET) return this.fail(thread, EINVAL);
         if (length < 4) return this.fail(thread, EINVAL);
         if (!value || value.available < 4) return this.fail(thread, EFAULT);
         const setting = value.readInt32();
+        if (level === IPPROTO_IP && option === IP_TTL) {
+            if (setting < 1 || setting > 255) return this.fail(thread, EINVAL);
+            socket.ipTtl = setting;
+            return this.succeed(thread);
+        }
+        if (level === IPPROTO_TCP && option === TCP_NODELAY && this.isStream(socket)) {
+            socket.tcpNoDelay = setting ? 4 : 0;
+            return this.succeed(thread);
+        }
+        if (level !== SOL_SOCKET) return this.fail(thread, EINVAL);
         switch (option) {
             case SO_SNDBUF:
             case SO_RCVBUF:
@@ -405,10 +450,20 @@ export class sceNetInet {
                     this.wakeWaiters();
                 }
                 break;
+            case SO_SNDLOWAT: socket.sendLowWater = Math.max(1, setting); break;
+            case SO_RCVLOWAT: socket.receiveLowWater = Math.max(1, setting); break;
+            case SO_SNDTIMEO: socket.sendTimeout = Math.max(0, Math.floor(setting / 10000)) * 10000; break;
             case SO_RCVTIMEO: socket.receiveTimeout = Math.max(0, Math.floor(setting / 10000)) * 10000; break;
             case SO_NBIO: socket.nonblocking = setting ? MSG_DONTWAIT : 0; break;
-            case SO_BROADCAST: socket.broadcast = setting ? SO_BROADCAST : 0; break;
-            default: return this.fail(thread, ENOPROTOOPT);
+            case SO_LINGER:
+                if (length < 8) return this.fail(thread, EINVAL);
+                if (value.available < 4) return this.fail(thread, EFAULT);
+                socket.flags = (socket.flags & ~SO_LINGER) | (setting ? SO_LINGER : 0);
+                socket.lingerSeconds = value.readInt32();
+                break;
+            default:
+                if (!SOCKET_FLAG_OPTIONS.has(option)) return this.fail(thread, ENOPROTOOPT);
+                socket.flags = (socket.flags & ~option) | (setting ? option : 0);
         }
         return this.succeed(thread);
     }
@@ -419,26 +474,35 @@ export class sceNetInet {
         if (!this.hasNetworkStackSpace(thread)) return -1;
         const socket = this.sockets.get(id);
         if (!socket) return this.fail(thread, EBADF);
-        if (level !== SOL_SOCKET) return this.fail(thread, EINVAL);
         if (!length || length.available < 4 || !value) return this.fail(thread, EFAULT);
-        const bytes = Math.min(length.slice().readUInt32(), 4);
+        const capacity = level === SOL_SOCKET && option === SO_LINGER ? 8 : 4;
+        const bytes = Math.min(length.slice().readUInt32(), capacity);
         if (value.available < bytes) return this.fail(thread, EFAULT);
         let setting: number;
-        switch (option) {
+        if (level === IPPROTO_IP && option === IP_TTL) setting = socket.ipTtl;
+        else if (level === IPPROTO_TCP && option === TCP_NODELAY && this.isStream(socket)) setting = socket.tcpNoDelay;
+        else if (level !== SOL_SOCKET) return this.fail(thread, EINVAL);
+        else switch (option) {
             case SO_SNDBUF: setting = socket.sendBuffer; break;
             case SO_RCVBUF: setting = socket.receiveBuffer; break;
+            case SO_SNDLOWAT: setting = Math.min(socket.sendLowWater, socket.sendBuffer); break;
+            case SO_RCVLOWAT: setting = Math.min(socket.receiveLowWater, socket.receiveBuffer); break;
+            case SO_SNDTIMEO: setting = socket.sendTimeout / 10000; break;
             case SO_RCVTIMEO: setting = socket.receiveTimeout / 10000; break;
             case SO_NBIO: setting = socket.nonblocking; break;
-            case SO_BROADCAST: setting = socket.broadcast; break;
+            case SO_LINGER: setting = socket.flags & SO_LINGER; break;
             case SO_TYPE: setting = socket.type; break;
             case SO_ERROR:
                 setting = socket.pendingError;
                 socket.pendingError = 0;
                 break;
-            default: return this.fail(thread, ENOPROTOOPT);
+            default:
+                if (!SOCKET_FLAG_OPTIONS.has(option)) return this.fail(thread, ENOPROTOOPT);
+                setting = socket.flags & option;
         }
-        const data = Stream.fromSize(4);
+        const data = Stream.fromSize(capacity);
         data.writeInt32(setting);
+        if (capacity === 8) data.writeInt32(socket.lingerSeconds);
         value.writeBytes(data.sliceWithLength(0, bytes).toUInt8Array());
         length.writeUInt32(bytes);
         return this.succeed(thread);
@@ -489,7 +553,7 @@ export class sceNetInet {
         const result = send();
         if (result !== undefined) return result;
         if (flags & MSG_DONTWAIT || socket.nonblocking || !this.canWait(thread)) return this.fail(thread, EAGAIN);
-        return this.waiters.wait(thread, send, null, AcceptCallbacks.NO);
+        return this.waitForSocket(thread, send, socket.sendTimeout);
     }
 
     private sendDatagram(socket: InetSocket, address: InetAddress, input: Stream | null, count: number, thread: Thread) {
@@ -533,6 +597,8 @@ export class sceNetInet {
         if (from && (!fromLength || fromLength.available < 4 ||
             from.available < Math.min(fromLength.slice().readUInt32(), SOCKADDR_SIZE))) return this.fail(thread, EFAULT);
         const peek = !!(flags & MSG_PEEK);
+        const nonblocking = Boolean(flags & MSG_DONTWAIT || socket.nonblocking || !this.canWait(thread));
+        const minimum = nonblocking ? 1 : flags & MSG_WAITALL ? count : socket.receiveLowWater;
         const read = () => {
             if (this.sockets.get(id) !== socket) return this.fail(thread, EBADF);
             if (endpoint) {
@@ -540,7 +606,7 @@ export class sceNetInet {
                     endpoint.reset = false;
                     return this.fail(thread, ECONNRESET);
                 }
-                const bytes = endpoint.read(count, peek, !!(flags & MSG_WAITALL));
+                const bytes = endpoint.read(count, peek, minimum);
                 if (!bytes) return undefined;
                 if (from) writeAddress(from, fromLength!, socket.peer!);
                 if (bytes.length) output!.writeBytes(bytes);
@@ -565,13 +631,8 @@ export class sceNetInet {
         };
         const result = read();
         if (result !== undefined) return result;
-        if (flags & MSG_DONTWAIT || socket.nonblocking || !this.canWait(thread)) {
-            return this.fail(thread, EAGAIN);
-        }
-        return this.waiters.wait(thread, read, socket.receiveTimeout || null, AcceptCallbacks.NO, {
-            timeoutResult: -1,
-            timeout: () => { this.errno.set(thread, EAGAIN); },
-        });
+        if (nonblocking) return this.fail(thread, EAGAIN);
+        return this.waitForSocket(thread, read, socket.receiveTimeout);
     }
 
     @nativeFunction(0x5BE8D595, 150)

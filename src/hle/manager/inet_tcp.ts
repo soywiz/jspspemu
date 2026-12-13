@@ -27,10 +27,10 @@ export class InetTcpEndpoint {
         }
     }
 
-    read(length: number, peek: boolean, waitAll: boolean): Uint8Array | undefined {
+    read(length: number, peek: boolean, minimum: number): Uint8Array | undefined {
         if (length === 0 || !this.receiveOpen) return new Uint8Array(0);
-        if (!this.endOfStream && (this.buffered === 0 ||
-            (waitAll && !this.keepRecords && this.buffered < Math.min(length, this.capacity)))) return undefined;
+        const threshold = this.keepRecords ? 1 : Math.min(length, this.capacity, minimum);
+        if (!this.endOfStream && this.buffered < threshold) return undefined;
         const size = Math.min(length, this.keepRecords ? this.chunks[0]?.length ?? 0 : this.buffered);
         const result = new Uint8Array(size);
         let index = 0;
