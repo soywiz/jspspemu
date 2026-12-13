@@ -40,7 +40,7 @@ export class HleFile {
 	private _asyncResult: Integer64|null = null;
 	private _asyncPromise: PromiseFast<Integer64>|null = null;
 
-	constructor(public entry: VfsEntry) {
+	constructor(public entry: VfsEntry, public flags: FileOpenFlags) {
 	}
 
 	get asyncResult() { return this._asyncResult; }
@@ -137,7 +137,13 @@ export class FileManager {
 
 	openAsync(name: string, flags: FileOpenFlags, mode: FileMode) {
         const uri = this.cwd.append(new Uri(name));
-        return this.getDevice(uri.device).openAsync(uri, flags, mode).thenFast(entry => new HleFile(entry));
+        return this.getDevice(uri.device).openAsync(uri, flags, mode).thenFast(entry => {
+            if (entry.isDirectory) {
+                entry.close();
+                throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, name);
+            }
+            return new HleFile(entry, flags);
+        });
 	}
 
 	devctlAsync(deviceName: string, command: number, input: Stream, output: Stream) {
@@ -172,6 +178,11 @@ export class FileManager {
     async removeAsync(path: string) {
         const uri = this.cwd.append(new Uri(path));
         return await this.getDevice(uri.device).vfs.deleteAsync(uri.pathWithoutDevice);
+    }
+
+    async setReadOnlyAsync(path: string, readOnly: boolean) {
+        const uri = this.cwd.append(new Uri(path));
+        return await this.getDevice(uri.device).vfs.setReadOnlyAsync(uri.pathWithoutDevice, readOnly);
     }
 
     renameAsync(from: string, to: string) {

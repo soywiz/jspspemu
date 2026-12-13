@@ -10,6 +10,7 @@ interface StorageRecord {
     date: Date;
     exists: boolean;
     directory?: boolean;
+    readOnly?: boolean;
 }
 
 interface StoragePath {
@@ -18,7 +19,7 @@ interface StoragePath {
 }
 
 interface OpenFile {
-    key?: string;
+    key: string;
     record: StorageRecord;
     handles: number;
 }
@@ -85,6 +86,9 @@ export class StorageVfs extends Vfs {
             }
 
             const record = await this.record(db, node);
+            if (record.readOnly && (flags & (FileOpenFlags.Write | FileOpenFlags.Truncate))) {
+                throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+            }
             if (record.directory) {
                 if (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)) {
                     throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
@@ -106,24 +110,25 @@ export class StorageVfs extends Vfs {
         });
     }
 
-    private write(file: OpenFile, offset: number, data: ArrayBuffer, truncate: boolean) {
+    private write(file: OpenFile, position: number | undefined, data: ArrayBuffer, truncate: boolean) {
         return this.enqueue(async () => {
             const old = file.record.content;
+            const offset = position ?? old.byteLength;
             const size = truncate ? offset + data.byteLength : Math.max(old.byteLength, offset + data.byteLength);
             const content = new Uint8Array(size);
             content.set(old.subarray(0, size));
             content.set(new Uint8Array(data), offset);
             const record = {...file.record, content, date: new Date()};
-            if (file.key !== undefined) await (await this.database()).replaceAsync([[file.key, record]], []);
+            await (await this.database()).replaceAsync([[file.key, record]], []);
             file.record = record;
-            return data.byteLength;
+            return offset + data.byteLength;
         });
     }
 
     private release(file: OpenFile) {
         // Keep the shared file record alive through any writes already queued by the handle.
         void this.enqueue(async () => {
-            if (--file.handles === 0 && file.key !== undefined) this.files.delete(file.key);
+            if (--file.handles === 0) this.files.delete(file.key);
         });
     }
 
@@ -146,6 +151,7 @@ export class StorageVfs extends Vfs {
             const db = await this.database();
             const paths = await this.paths(db);
             const name = path.replace(/^\/+|\/+$/g, '');
+            if (!name) throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
             if (paths.has(name.toLowerCase())) throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, path);
             await this.requireParent(db, paths, name);
             await db.replaceAsync([[name, makeRecord(name, true)]], []);
@@ -154,6 +160,20 @@ export class StorageVfs extends Vfs {
 
     deleteAsync(path: string) { return this.remove(path, false); }
     rmdirAsync(path: string) { return this.remove(path, true); }
+
+    setReadOnlyAsync(path: string, readOnly: boolean) {
+        return PromiseFast.fromPromise(this.enqueue(async () => {
+            const db = await this.database();
+            const name = path.replace(/^\/+|\/+$/g, '').toLowerCase();
+            const node = (await this.paths(db)).get(name);
+            if (!node) throw missing(path);
+            const key = node.key ?? node.name;
+            const record = {...await this.record(db, node), readOnly};
+            await db.replaceAsync([[key, record]], []);
+            const file = this.files.get(key);
+            if (file) file.record = record;
+        }));
+    }
 
     private remove(path: string, directory: boolean) {
         return PromiseFast.fromPromise(this.enqueue(async () => {
@@ -164,16 +184,15 @@ export class StorageVfs extends Vfs {
             if (!node) throw missing(path);
             const record = await this.record(db, node);
             if (!!record.directory !== directory) {
-                throw new VfsError(directory ? SceKernelErrors.ERROR_ERRNO_NOT_A_DIRECTORY : SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+                throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
             }
             if (directory && Array.from(paths.keys()).some(child => child.startsWith(name + '/'))) {
-                throw new VfsError(SceKernelErrors.ERROR_ERRNO_DIRECTORY_IS_NOT_EMPTY, path);
+                throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
             }
-            if (node.key === undefined) throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+            if (node.key === undefined || this.files.has(node.key)) {
+                throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path);
+            }
             await db.replaceAsync([], [node.key]);
-            const file = this.files.get(node.key);
-            if (file) file.key = undefined;
-            this.files.delete(node.key);
         }));
     }
 
@@ -235,11 +254,10 @@ function toStat(record: StorageRecord): VfsStat {
         name: record.name,
         size: record.content.byteLength,
         isDirectory: !!record.directory,
+        readOnly: record.readOnly,
         timeCreation: record.date,
         timeLastAccess: record.date,
         timeLastModification: record.date,
-        dependentData0: 0,
-        dependentData1: 0,
     };
 }
 
@@ -252,7 +270,7 @@ class StorageDirectory extends VfsEntry {
 class StorageVfsEntry extends VfsEntry {
     private closed = false;
 
-    constructor(private file: OpenFile, private write: (offset: number, data: ArrayBuffer, truncate: boolean) => Promise<number>,
+    constructor(private file: OpenFile, private write: (offset: number | undefined, data: ArrayBuffer, truncate: boolean) => Promise<number>,
         private release: () => void) { super(); }
 
     readChunkAsync(offset: number, length: number) {
@@ -260,8 +278,10 @@ class StorageVfsEntry extends VfsEntry {
     }
 
     writeChunkAsync(offset: number, data: ArrayBuffer, truncate = false) {
-        return PromiseFast.fromPromise(this.write(offset, data, truncate));
+        return PromiseFast.fromPromise(this.write(offset, data, truncate)).thenFast(() => data.byteLength);
     }
+
+    appendChunkAsync(data: ArrayBuffer) { return PromiseFast.fromPromise(this.write(undefined, data, false)); }
 
     stat() { return toStat(this.file.record); }
     close() {

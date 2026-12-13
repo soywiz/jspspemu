@@ -46,6 +46,10 @@ export class Vfs {
         return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, from));
     }
 
+    setReadOnlyAsync(path: string, readOnly: boolean): PromiseFast<void> {
+        return PromiseFast.reject(new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, path));
+    }
+
 	openDirectoryAsync(path: string) {
 		return this.openAsync(path, FileOpenFlags.Read | FileOpenFlags._InternalDirOpen, parseInt('0777', 8));
 	}
@@ -142,6 +146,10 @@ export class VfsEntry {
 	enumerateAsync(): PromiseFast<VfsStat[]> { throw (new Error("Must override enumerateAsync : " + this)); }
 	readChunkAsync(offset: number, length: number): PromiseFast<ArrayBuffer> { throw (new Error("Must override readChunkAsync : " + this)); }
 	writeChunkAsync(offset: number, data: ArrayBuffer, truncate?: boolean): PromiseFast<number> { throw (new Error("Must override writeChunkAsync : " + this)); }
+    appendChunkAsync(data: ArrayBuffer): PromiseFast<number> {
+        const offset = this.size;
+        return this.writeChunkAsync(offset, data).thenFast(written => offset + written);
+    }
 	stat(): VfsStat { throw (new Error("Must override stat")); }
 	close() { }
 }
@@ -190,6 +198,7 @@ export interface VfsStat {
 	name?: string;
 	size: number;
 	isDirectory: boolean;
+    readOnly?: boolean;
 	timeCreation: Date;
 	timeLastAccess: Date;
 	timeLastModification: Date;

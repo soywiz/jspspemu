@@ -3,7 +3,7 @@ import {Stream} from "../../../global/stream";
 import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
-import {BYTES, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
+import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {HleDirectory, HleFile} from "../../manager/file";
 import {FileMode, FileOpenFlags, VfsStat} from "../../vfs/vfs";
 import {VfsError} from "../../vfs/errors";
@@ -106,7 +106,7 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0x810C4BC3, 150)
 	@I32 sceIoClose(@I32 fileId: number) {
-		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const file = this.getFileById(fileId);
         if (file) file.close();
 		this.fileUids.remove(fileId);
@@ -114,42 +114,66 @@ export class IoFileMgrForUser {
 	}
 
 	@nativeFunction(0x42EC03AC, 150)
-	@I32 sceIoWrite(@I32 fileId: number, @BYTES input: Stream): any {
-		if (fileId < 3) {
-			// @TODO: Fixme! Create a proper file
-            const str = input.readString(input.length);
+	@I32 sceIoWrite(@I32 fileId: number, @U32 address: number, @I32 length: number) {
+        const standardOutput = fileId === IoFileMgrForUser.STDOUT_ID || fileId === IoFileMgrForUser.STDERR_ID;
+        const file = this.fileUids.has(fileId) ? this.fileUids.get(fileId) : undefined;
+        if (!standardOutput && !(file && (file.flags & FileOpenFlags.Write))) {
+            return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        }
+        const error = this.bufferError(address, length);
+        if (error) return error;
+        if (length === 0) return 0;
+        const input = this.context.memory.getPointerStream(address, length)!;
+        if (standardOutput) {
+            const str = input.readString(length);
             log.warn(`STD[${fileId}]`, str);
-			this.context.onStdout.dispatch(str);
-			//return immediateAsync().thenFast(() => 0);
-			return 0;
-		} else {
-			if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
-            const file = this.getFileById(fileId);
+            this.context.onStdout.dispatch(str);
+            return 0;
+        }
 
-            return file.entry.writeChunkAsync(file.cursor, input.toArrayBuffer()).thenFast((writtenCount: number) => {
-				log.info('sceIoWrite', 'file.cursor', file.cursor, 'input.length:', input.length, 'writtenCount:', writtenCount);
-				file.cursor += writtenCount;
-				return writtenCount;
-			}).catch(e => {
-				log.error(e);
-				return SceKernelErrors.ERROR_ERROR;
-			});
-		}
+        if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        const data = input.toArrayBuffer();
+        const offset = file.cursor;
+        const append = !!(file.flags & FileOpenFlags.Append);
+        const write = append ? file.entry.appendChunkAsync(data) :
+            file.entry.writeChunkAsync(offset, data).thenFast(written => offset + written);
+        return write.thenFast(position => {
+            file.cursor = position;
+            return append ? length : position - offset;
+        }).catch(error => this.pathError(error));
 	}
 
 	@nativeFunction(0x6A638D83, 150)
 	@I32 sceIoRead(@I32 fileId: number, @U32 outputPointer: number, @I32 outputLength: number):number | PromiseFast<number> {
-		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+        if (fileId === IoFileMgrForUser.STDIN_ID) return 0;
+		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const file = this.getFileById(fileId);
 
-        return file.entry.readChunkAsync(file.cursor, outputLength).thenFast(readedData => {
-			file.cursor += readedData.byteLength;
-			//log.log(new Uint8Array(readedData));
-			this.context.memory.writeBytes(outputPointer, readedData);
-			//log.info(sprintf('IoFileMgrForUser.sceIoRead(%d, %08X: %d) : cursor:%d ->%d', fileId, outputPointer, outputLength, file.cursor, readedData.byteLength));
-			return readedData.byteLength;
-		});
+        if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        const error = this.bufferError(outputPointer, outputLength);
+        if (error) return error;
+        if (outputLength === 0) return 0;
+        return this.read(file, outputPointer, outputLength);
 	}
+
+    private bufferError(address: number, length: number) {
+        if (length < 0 || (address & 0x80000000)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (address === 0) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(address) || length > memory.availableAfterAddress(address)) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        return 0;
+    }
+
+    private read(file: HleFile, address: number, length: number) {
+        const offset = file.cursor;
+        return file.entry.readChunkAsync(offset, length).thenFast(data => {
+            this.context.memory.writeBytes(address, data);
+            file.cursor = offset + data.byteLength;
+            return data.byteLength;
+        });
+    }
 
 	@nativeFunction(0xA0B5A7C2, 150)
 	@I32 sceIoReadAsync(@THREAD thread:Thread, @I32 fileId: number, @U32 outputPointer: number, @I32 outputLength: number) {
@@ -255,8 +279,6 @@ export class IoFileMgrForUser {
 
 	_vfsStatToSceIoStat(stat: VfsStat) {
         const stat2 = new SceIoStat();
-        //stat2.mode = <_structs.SceMode>parseInt('777', 8)
-		stat2.mode = 0;
 		stat2.size = stat.size;
 		stat2.timeCreation = ScePspDateTime.fromDate(stat.timeCreation);
 		stat2.timeLastAccess = ScePspDateTime.fromDate(stat.timeLastAccess);
@@ -264,45 +286,32 @@ export class IoFileMgrForUser {
 		stat2.deviceDependentData[0] = stat.dependentData0 || 0;
 		stat2.deviceDependentData[1] = stat.dependentData1 || 0;
 
-		stat2.attributes = 0;
-		if (stat.isDirectory) {
-			stat2.mode = 0x1000; // Directory
-			stat2.attributes |= IOFileModes.Directory;
-			stat2.attributes |= IOFileModes.CanRead;
-		} else {
-			stat2.mode = 0x2000; // File
-			stat2.attributes |= IOFileModes.File;
-			stat2.attributes |= IOFileModes.CanExecute;
-			stat2.attributes |= IOFileModes.CanRead;
-			stat2.attributes |= IOFileModes.CanWrite;
-		}
+        stat2.mode = (stat.isDirectory ? 0x1000 : 0x2000) | (stat.readOnly ? 0o555 : 0o777);
+        stat2.attributes = stat.isDirectory ? IOFileModes.Directory : IOFileModes.File;
+        if (stat.readOnly) stat2.attributes |= 1;
 		return stat2;
 	}
 
+    private writeStat(output: Stream, stat: VfsStat) {
+        const data = Stream.fromSize(SceIoStat.struct.length);
+        SceIoStat.struct.write(data, this._vfsStatToSceIoStat(stat));
+        const size = SceIoStat.struct.offsetOfField('deviceDependentData');
+        output.writeBytes(data.sliceWithLength(0, size).toUInt8Array());
+        if (stat.dependentData0 !== undefined) output.writeInt32(stat.dependentData0);
+        if (stat.dependentData1 !== undefined) {
+            output.sliceFrom(size + 4).writeInt32(stat.dependentData1);
+        }
+    }
+
 	@nativeFunction(0xACE946E8, 150)
 	@I32 sceIoGetstat(@STRING fileName: string, @PTR sceIoStatPointer: Stream): any {
-		if (sceIoStatPointer) {
-			sceIoStatPointer.position = 0;
-			SceIoStat.struct.write(sceIoStatPointer, new SceIoStat());
-		}
-
-		try {
-			return this.context.fileManager.getStatAsync(fileName)
-				.thenFast(stat => {
-                    const stat2 = this._vfsStatToSceIoStat(stat);
-                    log.info(sprintf('IoFileMgrForUser.sceIoGetstat("%s")', fileName), stat2);
-					if (sceIoStatPointer) {
-						sceIoStatPointer.position = 0;
-						SceIoStat.struct.write(sceIoStatPointer, stat2);
-					}
-					return 0;
-				})
-				.catch(error => SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND)
-			;
-		} catch (e) {
-			log.error(e);
-			return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
-		}
+        if (/^[^:]+:\/*$/.test(fileName)) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        return PromiseFast.resolve().thenFast(() => this.context.fileManager.getStatAsync(fileName))
+            .thenFast(stat => {
+                if (!sceIoStatPointer || sceIoStatPointer === Stream.INVALID) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+                this.writeStat(sceIoStatPointer, stat);
+                return 0;
+            }).catch(error => error instanceof VfsError ? error.code : SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND);
 	}
 
 	@nativeFunction(0x55F4717D, 150)
@@ -316,6 +325,17 @@ export class IoFileMgrForUser {
 			return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
 		}
 	}
+
+    @nativeFunction(0xB8A740F4, 150)
+    @I32 sceIoChstat(@STRING path: string, @PTR input: Stream, @U32 change: number) {
+        if (!input || input === Stream.INVALID || input.length < SceIoStat.struct.length) {
+            return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        }
+        if (!(change & 3)) return 0;
+        const stat = SceIoStat.struct.read(input);
+        const readOnly = change & 2 ? !!(stat.attributes & 1) : !(stat.mode & 0o222);
+        return this.pathOperation(this.context.fileManager.setReadOnlyAsync(path, readOnly));
+    }
 
 	/*
 	[HlePspFunction(NID = 0x71B19E77, FirmwareVersion = 150)]
@@ -406,17 +426,19 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0xE3EB004C, 150)
 	@I32 sceIoDread(@I32 fileId: number, @PTR hleIoDirentPtr: Stream) {
-		if (!this.directoryUids.has(fileId)) return -1;
+		if (!this.directoryUids.has(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        if (!hleIoDirentPtr || hleIoDirentPtr === Stream.INVALID) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         const directory = this.directoryUids.get(fileId);
-		if (directory.left > 0) {
-            const stat = directory.read();
-            const hleIoDirent = new HleIoDirent();
-			hleIoDirent.name = stat.name ?? '';
-			hleIoDirent.stat = this._vfsStatToSceIoStat(stat);
-			hleIoDirent.privateData = 0;
-			HleIoDirent.struct.write(hleIoDirentPtr, hleIoDirent);
-		}
-		return directory.left;
+        const remaining = directory.left;
+        const name = HleIoDirent.struct.offsetOfField('name');
+        if (remaining === 0) {
+            hleIoDirentPtr.sliceFrom(name).writeInt8(0);
+            return 0;
+        }
+        const stat = directory.read();
+        this.writeStat(hleIoDirentPtr, stat);
+        hleIoDirentPtr.sliceFrom(name).writeStringz((stat.name ?? '').slice(0, 255));
+        return remaining;
 	}
 
 	@nativeFunction(0xB293727F, 150)
@@ -425,19 +447,24 @@ export class IoFileMgrForUser {
 	}
 
 	_seek(fileId: number, offset: number, whence: number) {
-		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+		if (!this.hasFileById(fileId)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR | 0;
         const file = this.getFileById(fileId);
+        let position: number;
         switch (whence) {
 			case SeekAnchor.Set:
-				file.cursor = 0 + offset;
+				position = offset;
 				break;
 			case SeekAnchor.Cursor:
-				file.cursor = file.cursor + offset;
+				position = file.cursor + offset;
 				break;
 			case SeekAnchor.End:
-				file.cursor = file.entry.size + offset;
+				position = file.entry.size + offset;
 				break;
+            default:
+                return SceKernelErrors.ERROR_KERNEL_INVALID_SEEK_ANCHOR | 0;
 		}
+        if (position < 0 || position > 0xffffffff) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT | 0;
+        file.cursor = position;
 		return file.cursor;
 	}
 }
