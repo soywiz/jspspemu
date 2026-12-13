@@ -128,6 +128,16 @@ export class PspElfLoader implements ISymbolLookup {
         this.partition.deallocate();
     }
 
+    clearUnloadedMemory() {
+        const address = this.textAddress;
+        const textSize = this.textSize;
+        const dataSize = this.dataSize + this.bssSize;
+        if (!address || (address & 3) || !this.containsRange(address, MathUtils.nextAligned(textSize, 4)) ||
+            !this.containsRange(address + textSize, dataSize)) return;
+        this.memory.getPointerU32Array(address, MathUtils.nextAligned(textSize, 4)).fill(0x0000004d); // break 1
+        this.memory.memset(address + textSize, 0xff, dataSize);
+    }
+
     get segments() {
         return this.elfLoader.programHeaders.filter(segment => segment.type === ElfProgramHeaderType.Load)
             .map(segment => ({address: this.baseAddress + segment.virtualAddress, size: segment.memorySize}));
@@ -138,10 +148,15 @@ export class PspElfLoader implements ISymbolLookup {
         return text ? this.baseAddress + text.address : 0;
     }
 
-    get textSize() { return this.elfLoader.sectionHeadersByName['.text']?.size ?? 0; }
-    get bssSize() { return this.allocatedSectionSize(section => section.type === ElfSectionHeaderType.NoBits); }
+    get textSize() {
+        return this.allocatedSectionSize(section => section.type !== ElfSectionHeaderType.MipsAbiFlags &&
+            !(section.flags & (ElfSectionHeaderFlags.Write | ElfSectionHeaderFlags.Strings)));
+    }
+
+    get bssSize() { return this.allocatedSectionSize(section => section.name.startsWith('.bss')); }
     get dataSize() {
-        return this.allocatedSectionSize(section => section.type !== ElfSectionHeaderType.NoBits && !(section.flags & ElfSectionHeaderFlags.Execute));
+        return this.allocatedSectionSize(section => !!(section.flags & ElfSectionHeaderFlags.Write) &&
+            !(section.flags & ElfSectionHeaderFlags.ProcessorMask) && !section.name.startsWith('.bss'));
     }
 
     private allocatedSectionSize(matches: (section: ElfSectionHeader) => boolean) {

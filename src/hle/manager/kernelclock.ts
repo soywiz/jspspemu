@@ -33,6 +33,13 @@ export class KernelClock {
         this.cycles += microseconds * CYCLES_PER_MICROSECOND;
     }
 
+    advanceBusyWork(microseconds: number) {
+        const remaining = microseconds * CYCLES_PER_MICROSECOND;
+        const elapsed = Math.min(remaining, Math.max(0, this.timeUntilDeadline));
+        this.cycles += elapsed;
+        return (remaining - elapsed) / CYCLES_PER_MICROSECOND;
+    }
+
     schedule(microseconds: number, run: () => void) {
         const timer = {deadline: this.cycles + Math.ceil(microseconds * CYCLES_PER_MICROSECOND), run};
         const index = this.timers.findIndex(other => other.deadline > timer.deadline);

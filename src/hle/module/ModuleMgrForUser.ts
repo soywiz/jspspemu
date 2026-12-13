@@ -35,11 +35,13 @@ export class ModuleMgrForUser {
 			return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_REMOVE;
 		}
 		this.removeModule(id, module, thread);
-		return id;
+		// Unloading makes the caller spend about 400 microseconds in the kernel.
+		return thread.runKernelWork(400, id);
 	}
 
 	private removeModule(id: number, module: PspElfLoader, thread: Thread) {
 		this.context.moduleManager.unregisterGuestModule(id);
+		module.clearUnloadedMemory();
 		thread.state.icache.invalidateRange(module.partition.low, module.partition.high);
 		module.release();
 	}
@@ -163,8 +165,8 @@ export class ModuleMgrForUser {
 		module.state = starting ? PspModuleState.Starting : PspModuleState.Stopping;
 		const promise = new PromiseFast<number>(resolve => {
 			worker.onExit = exitStatus => {
-				const result = this.finishModuleEntry(starting, id, module, exitStatus, caller);
 				if (status && caller.isWaitingOn(worker)) memory.writeInt32(status, exitStatus);
+				const result = this.finishModuleEntry(starting, id, module, exitStatus, caller);
 				worker.delete();
 				manager.threadUids.remove(worker.id);
 				resolve(result);
@@ -183,6 +185,8 @@ export class ModuleMgrForUser {
 			this.removeModule(id, module, caller);
 			return status === 1 ? 0 : status;
 		}
+		// Account for the kernel work of starting and reaping the stop thread.
+		caller.manager.clock.advanceMicroseconds(1000);
 		module.state = status === 0 ? PspModuleState.Stopped : PspModuleState.Started;
 		return status === 1 ? SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_STOP : status;
 	}

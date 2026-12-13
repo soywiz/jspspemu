@@ -98,13 +98,16 @@ export const enum ElfSectionHeaderType {
 
 	PrxRelocation = (LOPROC | 0xA0),
 	PrxRelocation_FW5 = (LOPROC | 0xA1),
+	MipsAbiFlags = (LOPROC | 0x2A),
 }
 
 export const enum ElfSectionHeaderFlags {
 	None = 0,
 	Write = 1,
 	Allocate = 2,
-	Execute = 4
+	Execute = 4,
+	Strings = 0x20,
+	ProcessorMask = 0xf0000000,
 }
 
 export const enum ElfProgramHeaderFlags {

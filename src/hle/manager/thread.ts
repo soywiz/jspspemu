@@ -92,6 +92,7 @@ export class Thread {
 	//exitStatus: number = 0x800201a2;
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
     onExit?: (status: number) => void;
+    private busyMicroseconds = 0;
     running: boolean = false;
     suspended = false;
 	stackPartition: MemoryPartition;
@@ -361,6 +362,16 @@ export class Thread {
         return returnValue;
     }
 
+    runKernelWork(microseconds: number, result: number) {
+        if (!this.state.IC || !this.manager.dispatchEnabled || this.state.insideInterrupt) {
+            this.manager.clock.advanceMicroseconds(microseconds);
+            return result;
+        }
+        this.busyMicroseconds = microseconds;
+        this.state.V0 = result;
+        return this.state.throwEndCycles();
+    }
+
     prepareStart(size: number, source: number) {
         const memory = this.state.memory;
         const stack = this.stackPartition;
@@ -422,6 +433,7 @@ export class Thread {
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
+		this.busyMicroseconds = 0;
 		this.manager.mutexes.releaseOwnedBy(this);
 		this.manager.tlsPools.releaseOwnedBy(this);
 		this.exitWaiters.finishAll(this.exitStatus, this.priority);
@@ -438,6 +450,12 @@ export class Thread {
         if (this.manager.current !== this) this.state.clearLoadLink();
 		this.manager.current = this;
 		this.preemptionCount++;
+        if (this.busyMicroseconds) {
+            // Keep the caller ready at its current priority while timers can wake better threads.
+            this.busyMicroseconds = this.manager.clock.advanceBusyWork(this.busyMicroseconds);
+            if (!this.busyMicroseconds) this.manager.rotateReadyQueue(this, this.priority);
+            return;
+        }
         CpuExecutor.executeAtPC(this.state, performance.now() + 4)
     }
 }
