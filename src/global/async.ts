@@ -4,6 +4,7 @@ import {Microtask, PromiseFast} from "./utils";
 export interface StatInfo {
 	size: number;
 	date: Date;
+	data?: ArrayBuffer;
 }
 
 export function waitAsync(timems: number, retval?: any) {
@@ -80,7 +81,11 @@ export function downloadFileChunkAsync(url: string, from: number, count?: number
 	});
 }
 
-export async function statFileAsync(url: string): Promise<{size: number, date: Date}> {
+function fileDate(request: XMLHttpRequest): Date {
+    return new Date(request.getResponseHeader('last-modified') ?? '');
+}
+
+export async function statFileAsync(url: string): Promise<StatInfo> {
     if (isNodeJs) {
         return new PromiseFast((resolve, reject) => {
             fs.stat(url, (err: any, stats: any) => {
@@ -94,14 +99,23 @@ export async function statFileAsync(url: string): Promise<{size: number, date: D
             });
         })
     } else {
-        // Some static servers, including esbuild's development server, only serve GET.
-        const request = await _downloadFileAsync('HEAD', url)
-            .catch(() => _downloadFileAsync('GET', url, { Range: 'bytes=0-0' }));
-        const total = request.getResponseHeader('content-range')?.match(/\/(\d+)$/)?.[1];
-        const size = Number(total ?? request.getResponseHeader('content-length') ?? request.response?.byteLength ?? 0);
-        const date = new Date(Date.parse(request.getResponseHeader('last-modified') ?? ''));
+        const head = await _downloadFileAsync('HEAD', url).catch(() => undefined);
+        if (head) {
+            const size = Number(head.getResponseHeader('content-length'));
+            if (Number.isSafeInteger(size) && size > 0) return { size, date: fileDate(head) };
+        }
 
-        return { size, date };
+        // A successful HEAD can omit the size. Request one byte to discover the total.
+        const range = await _downloadFileAsync('GET', url, { Range: 'bytes=0-0' }).catch(() => undefined);
+        if (range?.status === 206) {
+            const size = Number(range.getResponseHeader('content-range')?.match(/\/(\d+)$/)?.[1]);
+            if (Number.isSafeInteger(size) && size > 0) return { size, date: fileDate(range) };
+        }
+
+        // Reuse the body if the server ignored Range and sent the entire file.
+        const full = range && range.status !== 206 ? range : await _downloadFileAsync('GET', url);
+        const data: ArrayBuffer = full.response ?? new ArrayBuffer(0);
+        return { size: data.byteLength, date: fileDate(full), data };
     }
 }
 

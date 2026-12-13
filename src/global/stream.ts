@@ -128,12 +128,14 @@ export class UrlAsyncStream extends BaseAsyncStream {
 	static async fromUrlAsync(url: string): Promise<AsyncStream> {
 		console.info('open ', url);
 		const stat = await statFileAsync(url)
-        console.info('fromUrlAsync', stat);
+        console.info('fromUrlAsync', { size: stat.size, date: stat.date });
 
         if (stat.size == 0) {
             console.error("Invalid file with size '" + stat.size + "'", stat);
             throw (new Error("Invalid file with size '" + stat.size + "'"));
         }
+
+        if (stat.data) return MemoryAsyncStream.fromArrayBuffer(stat.data);
 
         // If file is less  than 5MB, then download it completely
         if (stat.size < 5 * 1024 * 1024) {
