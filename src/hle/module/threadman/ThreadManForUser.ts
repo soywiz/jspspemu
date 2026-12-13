@@ -1,7 +1,6 @@
 ﻿import {
 	AcceptCallbacks,
 	logger,
-	PromiseFast,
 	sprintf,
 	UidCollection
 } from "../../../global/utils";
@@ -79,7 +78,6 @@ export class ThreadManForUser {
 			console.info(sprintf('sceKernelCreateThread: %d:"%s":priority=%d, currentPriority=%d, entryPC=%08X', newThread.id, newThread.name, newThread.priority, currentThread.priority, entryPoint));
 
 			return newThread.id;
-			//return PromiseFast.resolve(newThread.id);
 		} catch (e) {
 			if (e instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
 			throw(e);
@@ -143,6 +141,7 @@ export class ThreadManForUser {
         const newThread = this.getThreadById(threadId);
         if (newThread.manager.threads.has(newThread)) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
+        if (newThread.priority < currentThread.priority) newThread.priority = newThread.initialPriority;
         newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
 
 		//if (!newThread) debugger;
@@ -185,6 +184,7 @@ export class ThreadManForUser {
 		newThread.start();
 		if (newThread.priority < currentThread.priority && currentThread.manager.dispatchEnabled &&
             this.context.interruptManager.enabled && !currentThread.state.insideInterrupt) {
+			currentThread.manager.handoffToStartedThread(newThread);
 			currentThread.state.V0 = 0;
 			currentThread.state.throwEndCycles();
 		}
@@ -192,12 +192,25 @@ export class ThreadManForUser {
 	}
 
 	@nativeFunction(0x71BC9871, 150)
-    @U32 sceKernelChangeThreadPriority(@THREAD currentThread: Thread, @I32 threadId: number, @I32 priority: number): any {
-		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+    @U32 sceKernelChangeThreadPriority(@THREAD currentThread: Thread, @I32 threadId: number, @I32 priority: number) {
         const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread.active) return SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
+        if (priority === 0) priority = currentThread.priority;
+        if (priority < 0x08 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
         thread.priority = priority;
-		return PromiseFast.resolve(0);
+        if (thread.running) thread.readyOrder = thread.manager.nextReadyOrder();
+        return currentThread.rescheduleAfterWake(thread.running && !thread.suspended &&
+            (thread === currentThread || priority < currentThread.priority));
 	}
+
+    @nativeFunction(0x912354A7, 150)
+    @I32 sceKernelRotateThreadReadyQueue(@THREAD current: Thread, @I32 priority: number) {
+        if (priority === 0) priority = current.priority;
+        if (priority < 0x08 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+        current.manager.rotateReadyQueue(current, priority);
+        return current.rescheduleAfterWake(true);
+    }
 
 	@nativeFunction(0xAA73C935, 150)
     @I32 sceKernelExitThread(@I32 exitStatus: number, @THREAD currentThread: Thread) {
@@ -218,6 +231,7 @@ export class ThreadManForUser {
         const newThread = this.getThreadById(threadId);
 		newThread.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_TERMINATED;
 		newThread.stop('_sceKernelTerminateThread');
+		newThread.priority = newThread.initialPriority;
 		return 0;
 	}
 
@@ -360,6 +374,15 @@ export class ThreadManForUser {
         return current.rescheduleAfterWake(thread.running && thread.priority < current.priority);
 	}
 
+    @nativeFunction(0x2C34E053, 150)
+    @I32 sceKernelReleaseWaitThread(@THREAD current: Thread, @I32 threadId: number) {
+        if (threadId === 0 || threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
+        const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread.releaseWait()) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_WAIT;
+        return current.rescheduleAfterWake(!thread.suspended && thread.priority < current.priority);
+    }
+
 	@nativeFunction(0x17C1684E, 150)
     @I32 sceKernelReferThreadStatus(@I32 threadId: number, @PTR sceKernelThreadInfoPtr: Stream) {
 		if (!this.hasThreadById(threadId)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
@@ -397,6 +420,7 @@ export class ThreadManForUser {
 
 	@nativeFunction(0xEA748E31, 150)
     @I32 sceKernelChangeCurrentThreadAttr(@THREAD currentThread: Thread, @U32 removeAttributes: number, @U32 addAttributes: number) {
+		if ((removeAttributes | addAttributes) & ~PspThreadAttributes.Vfpu) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ATTR;
 		currentThread.attributes &= ~removeAttributes;
 		currentThread.attributes |= addAttributes;
 		return 0;

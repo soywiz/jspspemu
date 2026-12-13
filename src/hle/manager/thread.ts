@@ -139,7 +139,10 @@ export class Thread {
             this.wakeupCount--;
             return 0;
         }
-        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks, Compensate.NO);
+        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks, Compensate.NO, () => {
+            this.wakeupPromise = null;
+            this.wakeupFunc = null;
+        });
 	}
 
 	wakeup() {
@@ -160,18 +163,13 @@ export class Thread {
         return previous;
     }
 
-    private delays = new Set<() => void>();
-
     delay(microseconds: number, callbacks: AcceptCallbacks) {
         const delay = Math.max(microseconds, 200) + 10;
+        let cancel!: () => void;
         const promise = new PromiseFast<number>(resolve => {
-            const cancel = this.manager.clock.schedule(delay, () => {
-                this.delays.delete(cancel);
-                resolve(0);
-            });
-            this.delays.add(cancel);
+            cancel = this.manager.clock.schedule(delay, () => resolve(0));
         });
-        return new WaitingThreadInfo('sceKernelDelayThread', this, promise, callbacks, Compensate.NO);
+        return new WaitingThreadInfo('sceKernelDelayThread', this, promise, callbacks, Compensate.NO, cancel);
     }
 
 	accumulatedMicroseconds = 0;
@@ -273,6 +271,14 @@ export class Thread {
         return this.waitingObject === object || this.callbackFrames.some(frame => frame.object === object);
     }
 
+    releaseWait() {
+        const promise = this.waitingPromise;
+        if (!promise || !this.info) return false;
+        this.info.cancel?.();
+        this.completeWait(promise, SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
+        return true;
+    }
+
     beginCallback(address: number, args: number[], onReturn: (result: number) => void) {
         this.callbackFrames.push({
             state: this.state, running: this.running, info: this.info,
@@ -332,12 +338,13 @@ export class Thread {
     }
 
     stop(reason: string) {
-        for (const cancel of this.delays) cancel();
-        this.delays.clear();
+        this.info?.cancel?.();
+        for (const frame of this.callbackFrames) frame.info?.cancel?.();
         if (this.callbackFrames.length) this.state = this.callbackFrames[0].state;
         this.callbackFrames.length = 0;
 		this.running = false;
 		this.suspended = false;
+		this.info = null;
 		this.waitingPromise = null;
 		this.waitingName = null;
 		this.waitingObject = null;
@@ -376,8 +383,20 @@ export class ThreadManager implements Component {
 	current: Thread;
 	private rootCpuState: CpuState;
     private readyOrder = 0;
+    private startHandoff?: Thread;
 
     nextReadyOrder() { return this.readyOrder++; }
+
+    handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
+
+    rotateReadyQueue(current: Thread, priority: number) {
+        let first: Thread | undefined;
+        for (const candidate of this.threads.elements) {
+            if (candidate === current || !candidate.running || candidate.suspended || candidate.priority !== priority) continue;
+            if (!first || candidate.readyOrder < first.readyOrder) first = candidate;
+        }
+        if (first) (current.priority === priority ? current : first).readyOrder = this.nextReadyOrder();
+    }
 
 	constructor(
 	    private memory: Memory,
@@ -455,10 +474,17 @@ export class ThreadManager implements Component {
             }
             const schedulable = canDispatch ? this.threads.elements : [this.current];
             let next: Thread | undefined;
-            for (const thread of schedulable) {
-                if (!thread || thread.suspended || (!thread.running && !(canDispatch && thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread)))) continue;
-                if (!next || thread.priority < next.priority ||
-                    (thread.priority === next.priority && thread.readyOrder < next.readyOrder)) next = thread;
+            if (canDispatch && this.startHandoff) {
+                const started = this.startHandoff;
+                this.startHandoff = undefined;
+                if (started.running && !started.suspended) next = started;
+            }
+            if (!next) {
+                for (const thread of schedulable) {
+                    if (!thread || thread.suspended || (!thread.running && !(canDispatch && thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread)))) continue;
+                    if (!next || thread.priority < next.priority ||
+                        (thread.priority === next.priority && thread.readyOrder < next.readyOrder)) next = thread;
+                }
             }
             if (!next) break;
 

@@ -21,6 +21,7 @@ export class KernelWaitQueue<T> {
         // On PSP the kernel's alarm has a minimum interval and delivery latency.
         const delay = micros === undefined ? undefined : Math.max(micros, 205) + 12;
         const deadline = delay === undefined ? undefined : clock.microseconds + delay;
+        let cancelWait!: () => void;
         const promise = new PromiseFast<number>(resolve => {
             let cancelTimer: (() => void) | undefined;
             const waiter: Waiter<T> = {
@@ -43,6 +44,7 @@ export class KernelWaitQueue<T> {
                 },
             };
             this.entries.push(waiter);
+            cancelWait = () => waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED, false);
             if (delay !== undefined) {
                 cancelTimer = clock.schedule(delay + 18, () => {
                     waiter.finish(Errors.ERROR_KERNEL_WAIT_TIMEOUT);
@@ -50,7 +52,7 @@ export class KernelWaitQueue<T> {
                 });
             }
         });
-        return new WaitingThreadInfo(this.name, this.owner, promise, callbacks, Compensate.NO);
+        return new WaitingThreadInfo(this.name, this.owner, promise, callbacks, Compensate.NO, cancelWait);
     }
 
     cleanup() {
