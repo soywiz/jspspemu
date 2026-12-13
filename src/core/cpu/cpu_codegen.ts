@@ -698,22 +698,8 @@ export class InstructionAst {
 
     vdot(i: Instruction) { return this.vfpuDot(i, false); }
 	vrot(i: Instruction) {
-        const vectorSize = i.ONE_TWO;
-        const imm5 = i.IMM5;
-        const cosIndex = BitUtils.extract(imm5, 0, 2);
-        const sinIndex = BitUtils.extract(imm5, 2, 2);
-        const negateSin = BitUtils.extractBool(imm5, 4);
-        const dest = getVectorRegs(i.VD, i.ONE_TWO);
-
-        return this._vset2(i, (i, s) => {
-            let sine = <ANodeExpr>call('MathFloat.sinv1', [s[0]]);
-            const cosine = <ANodeExpr>call('MathFloat.cosv1', [s[0]]);
-            if (negateSin) sine = unop('-', sine);
-
-			if (i == cosIndex) return cosine;
-			if (i == sinIndex) return sine;
-			return (sinIndex == cosIndex) ? sine : imm32(0);
-		}, vectorSize, 1);
+		this.eatPrefixes();
+		return call_stm(`state.${CpuStateFields.vfpuRotate}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32(i.IMM5)]);
 	}
 	vmmov(i: Instruction) {
         const vectorSize = i.ONE_TWO;

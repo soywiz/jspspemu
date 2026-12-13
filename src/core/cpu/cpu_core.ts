@@ -1858,18 +1858,30 @@ export class CpuState extends Instruction {
         this.finishVfpuVector(Array.from({ length: size }, (_, lane) => lane === this.IMM7 % size ? 1 : 0), size);
     }
 
+    vfpuRotate(destination: number, source: number, size: VectorSize, immediate: number) {
+        const sourceRegister = getVectorRegs(source, VectorSize.Single)[0];
+        const original = this.vfpr_i[sourceRegister];
+        const sineInput = [original];
+        // VROT uses the immediate's sine sign. The cosine ignores the source prefix.
+        this.vpfxs.transformValues(sineInput, sineInput, true, 1 << 16);
+        const operation = immediate & 16 ? VfpuTrigOperation.NegativeSine : VfpuTrigOperation.Sine;
+        const sine = this.vpfxs.hasInvalidSwizzle(0, 1) ? 0 : vfpuTrigBits(sineInput[0], operation);
+        const cosineLane = immediate & 3;
+        const sineLane = (immediate >> 2) & 3;
+        const values = new Array<number>(size).fill(sineLane === cosineLane ? sine : 0);
+        if (sineLane < size) values[sineLane] = sine;
+        const registers = getVectorRegs(destination, size);
+        // An overlapping angle is read again after the sine and zero lanes have been formed.
+        const overlap = registers.indexOf(sourceRegister);
+        const cosine = vfpuTrigBits(overlap >= 0 ? values[overlap] : original, VfpuTrigOperation.Cosine);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, registers, values, true);
+        if (cosineLane < size) this.vfpr_i[registers[cosineLane]] = cosine;
+        this.eatPrefixes();
+    }
+
     int_vrot() {
-        this.readVfpuSource(VectorSize.Single);
-        const cosineLane = this.IMM5 & 3;
-        const sineLane = (this.IMM5 >> 2) & 3;
-        const cosine = MathFloat.cosv1(this.vector_vs[0]);
-        const sine = MathFloat.sinv1(this.vector_vs[0]) * ((this.IMM5 & 16) ? -1 : 1);
-        const size = this.ONE_TWO;
-        const values = Array.from({ length: size }, (_, lane) => {
-            if (lane === cosineLane) return cosine;
-            return lane === sineLane || cosineLane === sineLane ? sine : 0;
-        });
-        this.finishVfpuVector(values, size);
+        this.vfpuRotate(this.VD, this.VS, this.ONE_TWO, this.IMM5);
+        this.advance_pc();
     }
 
     private packVfpuColors(pack: (first: number, second: number) => number) {
