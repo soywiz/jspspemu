@@ -894,14 +894,14 @@ export class InstructionAst {
 
 	_trace_state() { return stm(ast.call(`state.${CpuStateFields._trace_state}`, [])); }
 
-	"mov.s"(i: Instruction) { return assignFpr(i.fd, fpr(i.fs)); }
-	"add.s"(i: Instruction) { return assignFpr(i.fd, binop(fpr(i.fs), '+', fpr(i.ft))); }
-	"sub.s"(i: Instruction) { return assignFpr(i.fd, binop(fpr(i.fs), '-', fpr(i.ft))); }
-	"mul.s"(i: Instruction) { return assignFpr(i.fd, binop(fpr(i.fs), '*', fpr(i.ft))); }
-	"div.s"(i: Instruction) { return assignFpr(i.fd, binop(fpr(i.fs), '/', fpr(i.ft))); }
-	"abs.s"(i: Instruction) { return assignFpr(i.fd, call('Math.abs', [fpr(i.fs)])); }
-	"sqrt.s"(i: Instruction) { return assignFpr(i.fd, call('Math.sqrt', [fpr(i.fs)])); }
-	"neg.s"(i: Instruction) { return assignFpr(i.fd, unop('-', fpr(i.fs))); }
+	"mov.s"(i: Instruction) { return assignFpr_I(i.fd, fpr_i(i.fs)); }
+	"add.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuAdd}`, [fpr(i.fs), fpr(i.ft)])); }
+	"sub.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuAdd}`, [fpr(i.fs), fpr(i.ft), imm32(1)])); }
+	"mul.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuMul}`, [fpr(i.fs), fpr(i.ft)])); }
+	"div.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuDiv}`, [fpr(i.fs), fpr(i.ft)])); }
+	"abs.s"(i: Instruction) { return assignFpr_I(i.fd, binop(fpr_i(i.fs), '&', imm32(0x7fffffff))); }
+	"sqrt.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuSqrt}`, [fpr(i.fs)])); }
+	"neg.s"(i: Instruction) { return assignFpr_I(i.fd, binop(fpr_i(i.fs), '^', imm32(0x80000000))); }
 
 	min(i: Instruction) { return assignGpr(i.rd, call(`state.${CpuStateFields.min}`, [gpr(i.rs), gpr(i.rt)])); }
 	max(i: Instruction) { return assignGpr(i.rd, call(`state.${CpuStateFields.max}`, [gpr(i.rs), gpr(i.rt)])); }
@@ -962,13 +962,19 @@ export class InstructionAst {
 	cfc1(i: Instruction) { return stm(call(`state.${CpuStateFields._cfc1_impl}`, [imm32(i.rd), imm32(i.rt)])); }
 	ctc1(i: Instruction) { return stm(call(`state.${CpuStateFields._ctc1_impl}`, [imm32(i.rd), gpr(i.rt)])); }
 
-	"trunc.w.s"(i: Instruction) { return assignFpr_I(i.fd, call('MathFloat.trunc', [fpr(i.fs)])); }
-	"round.w.s"(i: Instruction) { return assignFpr_I(i.fd, call('MathFloat.round', [fpr(i.fs)])); }
-	"ceil.w.s"(i: Instruction) { return assignFpr_I(i.fd, call('MathFloat.ceil', [fpr(i.fs)])); }
-	"floor.w.s"(i: Instruction) { return assignFpr_I(i.fd, call('MathFloat.floor', [fpr(i.fs)])); }
+	private fpuFloatToInt(i: Instruction, mode?: number) {
+		const args: ANodeExpr[] = [fpr(i.fs)];
+		if (mode !== undefined) args.push(imm32(mode));
+		return assignFpr_I(i.fd, call(`state.${CpuStateFields.fpuFloatToInt}`, args));
+	}
 
-	"cvt.s.w"(i: Instruction) { return assignFpr(i.fd, fpr_i(i.fs)); }
-	"cvt.w.s"(i: Instruction) { return assignFpr_I(i.fd, call(`state.${CpuStateFields._cvt_w_s_impl}`, [fpr(i.fs)])); }
+	"trunc.w.s"(i: Instruction) { return this.fpuFloatToInt(i, 1); }
+	"round.w.s"(i: Instruction) { return this.fpuFloatToInt(i, 0); }
+	"ceil.w.s"(i: Instruction) { return this.fpuFloatToInt(i, 2); }
+	"floor.w.s"(i: Instruction) { return this.fpuFloatToInt(i, 3); }
+
+	"cvt.s.w"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuIntToFloat}`, [fpr_i(i.fs)])); }
+	"cvt.w.s"(i: Instruction) { return this.fpuFloatToInt(i); }
 
 	///////////////////////////////////////////////////////////////////////////////
 	// MEMORY

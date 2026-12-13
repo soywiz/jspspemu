@@ -63,6 +63,17 @@ export const enum CpuSpecialAddresses {
     EXIT_INTERRUPT = 0x01337004,
 }
 
+const enum FpuException {
+    Inexact = 1,
+    Underflow = 2,
+    Overflow = 4,
+    DivideByZero = 8,
+    Invalid = 16,
+}
+
+const FPU_MIN_NORMAL = 2 ** -126;
+const FPU_MAX_FINITE = (2 - 2 ** -23) * 2 ** 127;
+
 export interface ICpuExecutable {
 	execute(state: CpuState): void;
 }
@@ -643,7 +654,8 @@ export class CpuState extends Instruction {
 		this.HI = other.HI;
 		this.insideInterrupt = other.insideInterrupt;
 		this.gpr.set(other.gpr)
-        this.fpr.set(other.fpr)
+        this.fpr_i.set(other.fpr_i)
+        this.fcr31 = other.fcr31
         this.vfpr.set(other.vfpr)
         this.vfprc.set(other.vfprc)
 		//for (let n = 0; n < 32; n++) this.setGPR(n, other.getGPR(n));
@@ -840,8 +852,7 @@ export class CpuState extends Instruction {
 	}
 
 	fcr31_rm: number = 0;
-	fcr31_2_21: number = 0;
-	fcr31_25_7: number = 0;
+	private fcr31Exceptions = 0;
 	fcr31_cc: boolean = false;
 	fcr31_fs: boolean = false;
 	fcr0 = 0x00003351;
@@ -852,21 +863,14 @@ export class CpuState extends Instruction {
 	}
 
 	get fcr31() {
-        let value = 0;
-        value = BitUtils.insert(value, 0, 2, this.fcr31_rm);
-		value = BitUtils.insert(value, 2, 21, this.fcr31_2_21);
-		value = BitUtils.insert(value, 23, 1, this.fcr31_cc ? 1 : 0);
-		value = BitUtils.insert(value, 24, 1, this.fcr31_fs ? 1 : 0);
-		value = BitUtils.insert(value, 25, 7, this.fcr31_25_7);
-		return value;
+		return this.fcr31_rm | this.fcr31Exceptions | (+this.fcr31_cc << 23) | (+this.fcr31_fs << 24);
 	}
 
 	set fcr31(value: number) {
-		this.fcr31_rm = BitUtils.extract(value, 0, 2);
-		this.fcr31_2_21 = BitUtils.extract(value, 2, 21);
-		this.fcr31_cc = (BitUtils.extract(value, 23, 1) != 0);
-		this.fcr31_fs = (BitUtils.extract(value, 24, 1) != 0);
-		this.fcr31_25_7 = BitUtils.extract(value, 25, 7);
+		this.fcr31_rm = value & 3;
+		this.fcr31Exceptions = value & 0x0001fffc;
+		this.fcr31_cc = (value & 0x00800000) !== 0;
+		this.fcr31_fs = (value & 0x01000000) !== 0;
 	}
 
 	get fcr0_rev() { return BitUtils.extract(this.fcr0, 0, 8); }
@@ -903,17 +907,111 @@ export class CpuState extends Instruction {
 		}
 	}
 
-	_cvt_w_s_impl(FS: number) {
-		//Console.WriteLine("_cvt_w_s_impl: {0}", CpuThreadState.FPR[FS]);
-		switch (this.fcr31_rm) {
-			case 0: return MathFloat.rint(FS); // rint: round nearest
-			case 1: return MathFloat.cast(FS); // round to zero
-			case 2: return MathFloat.ceil(FS); // round up (ceil)
-			case 3: return MathFloat.floor(FS); // round down (floor)
-		}
+    private setFpuExceptions(exceptions: number) {
+        const enables = (this.fcr31Exceptions >>> 7) & 31;
+        this.fcr31Exceptions = (this.fcr31Exceptions & 0xfff) | (exceptions << 12) | ((exceptions & ~enables) << 2);
+    }
 
-		throw ("RM has an invalid value!!");
-	}
+    fpuFloatToInt(value: number, mode = this.fcr31_rm) {
+        let rounded: number;
+        switch (mode) {
+            case 0: rounded = Math.rint(value); break;
+            case 1: rounded = Math.trunc(value); break;
+            case 2: rounded = Math.ceil(value); break;
+            default: rounded = Math.floor(value); break;
+        }
+        if (Number.isNaN(rounded) || rounded > 0x7fffffff) {
+            this.setFpuExceptions(FpuException.Invalid);
+            return 0x7fffffff;
+        }
+        if (rounded < -0x80000000) {
+            this.setFpuExceptions(FpuException.Invalid);
+            return -0x80000000;
+        }
+        this.setFpuExceptions(rounded === value ? 0 : FpuException.Inexact);
+        return rounded;
+    }
+
+    private finishFpuFloat(value: number, rounded: number, error: number, flush = true) {
+        if (!Number.isFinite(value)) {
+            this.setFpuExceptions(0);
+            return value;
+        }
+
+        const mode = this.fcr31_rm;
+        if ((error > 0 && (mode === 2 || (mode === 1 && value < 0))) ||
+            (error < 0 && (mode === 3 || (mode === 1 && value > 0)))) {
+            const bits = MathFloat.reinterpretFloatAsInt(rounded);
+            const next = rounded === 0 ? (error > 0 ? 1 : 0x80000001) :
+                bits + ((rounded > 0) === (error > 0) ? 1 : -1);
+            rounded = MathFloat.reinterpretIntAsFloat(next);
+        }
+
+        let exceptions = error !== 0 ? FpuException.Inexact : 0;
+        if (Math.abs(value) > FPU_MAX_FINITE) exceptions |= FpuException.Overflow | FpuException.Inexact;
+        if (Math.abs(value) < FPU_MIN_NORMAL && (value !== 0 || error !== 0)) {
+            if (flush && this.fcr31_fs && rounded !== 0) {
+                rounded = rounded < 0 ? -0 : 0;
+                exceptions |= FpuException.Inexact;
+            }
+            if (exceptions & FpuException.Inexact) exceptions |= FpuException.Underflow;
+        }
+        this.setFpuExceptions(exceptions);
+        return rounded;
+    }
+
+    private invalidFpuResult(left: number, right = 0) {
+        this.setFpuExceptions(FpuException.Invalid);
+        const operand = Number.isNaN(left) ? left : right;
+        if (!Number.isNaN(operand)) return Number.NaN;
+        return MathFloat.reinterpretIntAsFloat(MathFloat.reinterpretFloatAsInt(operand) | 0x00400000);
+    }
+
+    fpuIntToFloat(value: number) {
+        const rounded = Math.fround(value);
+        return this.finishFpuFloat(value, rounded, value - rounded);
+    }
+
+    fpuAdd(left: number, right: number, subtract = false) {
+        const rhs = subtract ? -right : right;
+        let sum = left + rhs;
+        if (Number.isNaN(sum)) return this.invalidFpuResult(left, right);
+        if (sum === 0 && this.fcr31_rm === 3 && (left !== 0 || Object.is(left, -0) || Object.is(rhs, -0))) {
+            sum = -0;
+        }
+        const rounded = Math.fround(sum);
+        // TwoSum recovers low bits lost when the input exponents are far apart.
+        const rightHigh = sum - left;
+        const low = (left - (sum - rightHigh)) + (rhs - rightHigh);
+        return this.finishFpuFloat(sum, rounded, (sum - rounded) + low, left !== 0 && rhs !== 0);
+    }
+
+    fpuMul(left: number, right: number) {
+        const product = left * right;
+        if (Number.isNaN(product)) return this.invalidFpuResult(left, right);
+        const rounded = Math.fround(product);
+        return this.finishFpuFloat(product, rounded, product - rounded);
+    }
+
+    fpuDiv(left: number, right: number) {
+        const quotient = left / right;
+        if (Number.isNaN(quotient)) return this.invalidFpuResult(left, right);
+        if (right === 0 && left !== 0 && Number.isFinite(left)) {
+            this.setFpuExceptions(FpuException.DivideByZero);
+            return quotient;
+        }
+        const rounded = Math.fround(quotient);
+        if (!Number.isFinite(right)) return this.finishFpuFloat(quotient, rounded, 0);
+        // The product of two finite float32 values fits exactly in a float64.
+        return this.finishFpuFloat(quotient, rounded, (left - rounded * right) * Math.sign(right));
+    }
+
+    fpuSqrt(value: number) {
+        const root = Math.sqrt(value);
+        if (Number.isNaN(root)) return this.invalidFpuResult(value);
+        const rounded = Math.fround(root);
+        return this.finishFpuFloat(root, rounded, value - rounded * rounded, false);
+    }
 
 	cache(rs: number, type: number, offset: number) {
 		//if (DebugOnce('state.cache', 100)) console.warn(sprintf('cache opcode! %08X+%d, type: %d', rs, offset, type));
@@ -1403,22 +1501,22 @@ export class CpuState extends Instruction {
 
     // FPU
 
-    "int_mov.s"() { this.FD = this.FS; this.advance_pc() }
-    "int_add.s"() { this.FD = this.FS + this.FT; this.advance_pc() }
-    "int_sub.s"() { this.FD = this.FS - this.FT; this.advance_pc() }
-    "int_mul.s"() { this.FD = this.FS * this.FT; this.advance_pc() }
-    "int_div.s"() { this.FD = this.FS / this.FT; this.advance_pc() }
-    "int_abs.s"() { this.FD = Math.abs(this.FS); this.advance_pc() }
-    "int_sqrt.s"() { this.FD = Math.sqrt(this.FS); this.advance_pc() }
-    "int_neg.s"() { this.FD = -this.FS; this.advance_pc() }
+    "int_mov.s"() { this.FD_I = this.FS_I; this.advance_pc() }
+    "int_add.s"() { this.FD = this.fpuAdd(this.FS, this.FT); this.advance_pc() }
+    "int_sub.s"() { this.FD = this.fpuAdd(this.FS, this.FT, true); this.advance_pc() }
+    "int_mul.s"() { this.FD = this.fpuMul(this.FS, this.FT); this.advance_pc() }
+    "int_div.s"() { this.FD = this.fpuDiv(this.FS, this.FT); this.advance_pc() }
+    "int_abs.s"() { this.FD_I = this.FS_I & 0x7fffffff; this.advance_pc() }
+    "int_sqrt.s"() { this.FD = this.fpuSqrt(this.FS); this.advance_pc() }
+    "int_neg.s"() { this.FD_I = this.FS_I ^ 0x80000000; this.advance_pc() }
 
-    "int_trunc.w.s"() { this.FD_I = MathFloat.trunc(this.FS); this.advance_pc() }
-    "int_round.w.s"() { this.FD_I = MathFloat.round(this.FS); this.advance_pc() }
-    "int_ceil.w.s"() { this.FD_I = MathFloat.ceil(this.FS); this.advance_pc() }
-    "int_floor.w.s"() { this.FD_I = MathFloat.floor(this.FS); this.advance_pc() }
+    "int_trunc.w.s"() { this.FD_I = this.fpuFloatToInt(this.FS, 1); this.advance_pc() }
+    "int_round.w.s"() { this.FD_I = this.fpuFloatToInt(this.FS, 0); this.advance_pc() }
+    "int_ceil.w.s"() { this.FD_I = this.fpuFloatToInt(this.FS, 2); this.advance_pc() }
+    "int_floor.w.s"() { this.FD_I = this.fpuFloatToInt(this.FS, 3); this.advance_pc() }
 
-    "int_cvt.s.w"() { this.FD = this.FS_I; this.advance_pc() }
-    "int_cvt.w.s"() { this.FD_I = this._cvt_w_s_impl(this.FS); this.advance_pc() }
+    "int_cvt.s.w"() { this.FD = this.fpuIntToFloat(this.FS_I); this.advance_pc() }
+    "int_cvt.w.s"() { this.FD_I = this.fpuFloatToInt(this.FS); this.advance_pc() }
 
     "int_c.f.s"() { return this.int__comp(0, 0) }
     "int_c.un.s"() { return this.int__comp(1, 0) }
