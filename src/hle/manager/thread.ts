@@ -93,6 +93,7 @@ export class Thread {
 	//exitStatus: number = 0x800201a2;
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
     onExit?: (status: number) => void;
+    kernelEntry?: () => void;
     private busyMicroseconds = 0;
     running: boolean = false;
     suspended = false;
@@ -460,6 +461,10 @@ export class Thread {
             // Keep the caller ready at its current priority while timers can wake better threads.
             this.busyMicroseconds = this.manager.clock.advanceBusyWork(this.busyMicroseconds);
             if (!this.busyMicroseconds) this.manager.rotateReadyQueue(this, this.priority);
+            return;
+        }
+        if (this.kernelEntry) {
+            this.kernelEntry();
             return;
         }
         CpuExecutor.executeAtPC(this.state, performance.now() + 4)

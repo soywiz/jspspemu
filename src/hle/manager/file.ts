@@ -1,7 +1,6 @@
 ﻿import "../../global/utils"
 import {Stream} from "../../global/stream";
 import {PromiseFast, sprintf, StringDictionary} from "../../global/utils";
-import {Integer64} from "../../global/int64";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {SceKernelErrors} from "../SceKernelErrors";
@@ -37,35 +36,7 @@ export class HleFile {
 	cursor = 0;
 	onAsyncComplete?: () => void;
 
-	private _asyncResult: Integer64|null = null;
-	private _asyncPromise: PromiseFast<Integer64>|null = null;
-
 	constructor(public entry: VfsEntry, public flags: FileOpenFlags) {
-	}
-
-	get asyncResult() { return this._asyncResult; }
-
-	get asyncOperation() {
-		return this._asyncPromise;
-	}
-
-	startAsyncOperation() {
-		this._asyncResult = null;
-	}
-
-	setAsyncOperation(operation: Integer64 | PromiseFast<Integer64> | Promise<Integer64>) {
-		this._asyncResult = null;
-		this._asyncPromise = PromiseFast.ensure(operation).thenFast((value) => {
-			this._asyncResult = value;
-			this.onAsyncComplete?.();
-			return value;
-		});
-	}
-
-	setAsyncOperationNow(value: Integer64) {
-		this._asyncResult = value;
-		this._asyncPromise = PromiseFast.resolve(value);
-		this.onAsyncComplete?.();
 	}
 
 	close() {
