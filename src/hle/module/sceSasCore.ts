@@ -11,20 +11,13 @@ import {Thread} from "../manager/thread";
 const PSP_SAS_VOL_MAX = 0x1000;
 const PSP_SAS_PITCH_BASE = 0x1000;
 const PSP_SAS_PITCH_MAX = 0x4000;
+const PSP_SAS_VOICES_MAX = 32;
+const PSP_SAS_ENVELOPE_HEIGHT_MAX = 0x40000000;
+const SAS_VOICE_SETTINGS_OFFSET = 20 + 24;
+const SAS_VOICE_STRIDE = 56;
+const SAS_ENVELOPE_SETTINGS_SIZE = 24;
 
 export class sceSasCore {
-	private static PSP_SAS_VOICES_MAX = 32;
-	private static PSP_SAS_GRAIN_SAMPLES = 256;
-	private static PSP_SAS_LOOP_MODE_OFF = 0;
-	private static PSP_SAS_LOOP_MODE_ON = 1;
-	private static PSP_SAS_NOISE_FREQ_MAX = 0x3F;
-	private static PSP_SAS_ENVELOPE_HEIGHT_MAX = 0x40000000;
-	private static PSP_SAS_ENVELOPE_FREQ_MAX = 0x7FFFFFFF;
-	private static PSP_SAS_ADSR_ATTACK = 1;
-	private static PSP_SAS_ADSR_DECAY = 2;
-	private static PSP_SAS_ADSR_SUSTAIN = 4;
-	private static PSP_SAS_ADSR_RELEASE = 8;
-
 	private core = new SasCore();
 
 	constructor(private context: EmulatorContext) {
@@ -33,7 +26,7 @@ export class sceSasCore {
 	@nativeFunction(0x42778A9F, 150)
     @U32 __sceSasInit(@I32 sasCorePointer: number, @I32 grainSamples: number, @I32 maxVoices: number, @I32 outputMode: number, @I32 sampleRate: number) {
 		if ((sasCorePointer & 0x3f) !== 0 || !this.context.memory.isValidAddress(sasCorePointer)) return SceKernelErrors.ERROR_SAS_INVALID_ADDRESS;
-		if (maxVoices < 1 || maxVoices > sceSasCore.PSP_SAS_VOICES_MAX) return SceKernelErrors.ERROR_SAS_INVALID_MAX_VOICES;
+		if (maxVoices < 1 || maxVoices > PSP_SAS_VOICES_MAX) return SceKernelErrors.ERROR_SAS_INVALID_MAX_VOICES;
 		if (!this.validGrain(grainSamples)) return SceKernelErrors.ERROR_SAS_INVALID_GRAIN;
 		if (!this.validOutputMode(outputMode)) return SceKernelErrors.ERROR_SAS_INVALID_OUTPUT_MODE;
 		if (sampleRate !== 44100) return SceKernelErrors.ERROR_SAS_INVALID_SAMPLE_RATE;
@@ -41,6 +34,7 @@ export class sceSasCore {
 		this.core = new SasCore();
 		this.core.grainSamples = grainSamples;
 		this.core.outputMode = outputMode;
+		for (const voice of this.core.voices) this.writeEnvelopeSettings(sasCorePointer, voice);
 		return 0;
 	}
 
@@ -93,33 +87,34 @@ export class sceSasCore {
 	}
 
 	@nativeFunction(0xE1CD9561, 150)
-    @U32 __sceSasSetVoicePCM(@I32 sasCorePointer: number, @I32 voiceId: number, @BYTES data: Stream, @I32 loop: number) {
+    @U32 __sceSasSetVoicePCM(@I32 sasCorePointer: number, @I32 voiceId: number, @U32 address: number, @I32 samples: number, @I32 loop: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-        const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        if (data == null) {
-			voice.unsetSource();
-		} else {
-			voice.setPCM(data, loop);
-		}
+		if (samples <= 0 || samples > 0x10000) return SceKernelErrors.ERROR_SAS_INVALID_SIZE;
+		if (loop >= samples) return SceKernelErrors.ERROR_SAS_INVALID_LOOP_POS;
+		const memory = this.context.memory;
+		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < samples * 2) return 0;
+		const stream = memory.getPointerStream(address, samples * 2);
+		if (stream && stream !== Stream.INVALID) this.getSasCoreVoice(sasCorePointer, voiceId).setSource(new PcmSoundSource(stream, loop));
 		return 0;
 	}
 
 	@nativeFunction(0x50A14DFC, 150)
     @U32 __sceSasCoreWithMix(@I32 sasCorePointer: number, @PTR sasOut: Stream, @I32 leftVolume: number, @I32 rightVolume: number, @THREAD thread: Thread) {
-		return this.mixGrain(sasCorePointer, sasOut, leftVolume, rightVolume, thread);
+		return this.mixGrain(sasOut, leftVolume, rightVolume, thread, true);
 	}
 
 	@nativeFunction(0xA3589D81, 150)
     @U32 __sceSasCore(@I32 sasCorePointer: number, @PTR sasOut: Stream, @THREAD thread: Thread) {
-		return this.mixGrain(sasCorePointer, sasOut, PSP_SAS_VOL_MAX, PSP_SAS_VOL_MAX, thread);
+		return this.mixGrain(sasOut, PSP_SAS_VOL_MAX, PSP_SAS_VOL_MAX, thread, false);
 	}
 
-	private mixGrain(sasCorePointer: number, output: Stream, leftVolume: number, rightVolume: number, thread: Thread) {
+	private mixGrain(output: Stream, leftVolume: number, rightVolume: number, thread: Thread, withMix: boolean) {
 		if (!output || output === Stream.INVALID || output.available < this.core.outputBytes) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
+		if (withMix && this.core.outputMode === OutputMode.MULTICHANNEL) return SceKernelErrors.ERROR_BAD_ARGUMENT;
 		if (!thread.manager.dispatchEnabled || (!thread.state.IC && !thread.state.insideInterrupt)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		const microseconds = this.core.estimateMixDuration();
-		const result = this.core.mix(sasCorePointer, output, leftVolume, rightVolume);
-		return thread.state.insideInterrupt ? result : thread.delay(microseconds, AcceptCallbacks.NO, result);
+		this.core.mix(output, withMix, leftVolume, rightVolume);
+		return thread.state.insideInterrupt ? 0 : thread.delay(microseconds, AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0x68A46B95, 150)
@@ -156,21 +151,26 @@ export class sceSasCore {
 	}
 
 	@nativeFunction(0x019B25EB, 150)
-    @U32 __sceSasSetADSR(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 flags: AdsrFlags, @I32 attackRate: number, @I32 decayRate: number, @I32 sustainRate: number, @I32 releaseRate: number) {
+    @U32 __sceSasSetADSR(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 flags: number, @I32 attackRate: number, @I32 decayRate: number, @I32 sustainRate: number, @I32 releaseRate: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-        const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-
-        if (flags & AdsrFlags.HasAttack) voice.envelope.attackRate = attackRate;
-		if (flags & AdsrFlags.HasDecay) voice.envelope.decayRate = decayRate;
-		if (flags & AdsrFlags.HasSustain) voice.envelope.sustainRate = sustainRate;
-		if (flags & AdsrFlags.HasRelease) voice.envelope.releaseRate = releaseRate;
-
+		const rates = [attackRate, decayRate, sustainRate, releaseRate];
+		if (rates.some((rate, index) => (flags & (1 << index)) && rate < 0)) return SceKernelErrors.ERROR_SAS_INVALID_ADSR_VAL;
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		rates.forEach((rate, index) => { if (flags & (1 << index)) voice.envelope.rates[index] = rate; });
+		this.writeEnvelopeSettings(sasCorePointer, voice);
 		return 0;
 	}
 
 	@nativeFunction(0x9EC3676A, 150)
-    @U32 __sceSasSetADSRmode(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 flags: AdsrFlags, @I32 attackCurveMode: AdsrCurveMode, @I32 decayCurveMode: AdsrCurveMode, @I32 sustainCurveMode: AdsrCurveMode, @I32 releaseCurveMode: AdsrCurveMode) {
-		console.warn('__sceSasSetADSRmode not implemented!');
+    @U32 __sceSasSetADSRmode(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 flags: number, @I32 attackCurveMode: AdsrCurveMode, @I32 decayCurveMode: AdsrCurveMode, @I32 sustainCurveMode: AdsrCurveMode, @I32 releaseCurveMode: AdsrCurveMode) {
+		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		const curves = [attackCurveMode, decayCurveMode, sustainCurveMode, releaseCurveMode].map(mode => mode & 0x7fffffff);
+		const invalid = curves.some((mode, index) => (flags & (1 << index)) !== 0 &&
+			(mode > AdsrCurveMode.DIRECT || (index !== EnvelopePhase.Sustain && (mode & 1) !== Number(index !== EnvelopePhase.Attack))));
+		if (invalid) return SceKernelErrors.ERROR_SAS_INVALID_ADSR_CURVE_MODE;
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		curves.forEach((mode, index) => { if (flags & (1 << index)) voice.envelope.curves[index] = mode; });
+		this.writeEnvelopeSettings(sasCorePointer, voice);
 		return 0;
 	}
 
@@ -178,16 +178,17 @@ export class sceSasCore {
     @U32 __sceSasSetKeyOff(@I32 sasCorePointer: number, @I32 voiceId: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
         const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        if (!voice.paused) return SceKernelErrors.ERROR_SAS_VOICE_PAUSED;
-		voice.setOn(false);
+		if (voice.paused || !voice.on) return SceKernelErrors.ERROR_SAS_VOICE_PAUSED;
+		voice.keyOff();
 		return 0;
 	}
 
 	@nativeFunction(0x76F01ACA, 150)
     @U32 __sceSasSetKeyOn(@I32 sasCorePointer: number, @I32 voiceId: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-        const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        voice.setOn(true);
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		if (voice.paused || voice.on) return SceKernelErrors.ERROR_SAS_VOICE_PAUSED;
+		voice.keyOn();
 		return 0;
 	}
 
@@ -202,7 +203,8 @@ export class sceSasCore {
     @U32 __sceSasSetSL(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 sustainLevel: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
         const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        voice.sustainLevel = sustainLevel;
+		voice.envelope.sustainLevel = sustainLevel;
+		this.writeEnvelopeSettings(sasCorePointer, voice);
 		return 0;
 	}
 
@@ -227,6 +229,7 @@ export class sceSasCore {
 
 	@nativeFunction(0x07F58C24, 150)
     @U32 __sceSasGetAllEnvelopeHeights(@I32 sasCorePointer: number, @PTR heightPtr: Stream) {
+		if (!heightPtr || heightPtr.available < this.core.voices.length * 4) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
 		this.core.voices.forEach((voice) => {
 			heightPtr.writeInt32(voice.envelope.height);
 		});
@@ -283,8 +286,22 @@ export class sceSasCore {
 	@nativeFunction(0xCBCD4F79, 150)
     @U32 __sceSasSetSimpleADSR(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 env1Bitfield: number, @I32 env2Bitfield: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
-        const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
-        return 0;
+		if (env2Bitfield & 0x2000) return SceKernelErrors.ERROR_SAS_INVALID_ADSR_CURVE_MODE;
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		voice.envelope.configureSimple(env1Bitfield, env2Bitfield);
+		this.writeEnvelopeSettings(sasCorePointer, voice);
+		return 0;
+	}
+
+	private writeEnvelopeSettings(core: number, voice: Voice) {
+		const memory = this.context.memory;
+		const address = (core + SAS_VOICE_SETTINGS_OFFSET + voice.index * SAS_VOICE_STRIDE) >>> 0;
+		if (!memory.isValidAddress(core) || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < SAS_ENVELOPE_SETTINGS_SIZE) return;
+		const output = memory.getPointerStream(address, SAS_ENVELOPE_SETTINGS_SIZE)!;
+		const envelope = voice.envelope;
+		for (const rate of envelope.rates) output.writeInt32(rate);
+		output.writeInt32(envelope.sustainLevel);
+		for (const curve of envelope.curves) output.writeInt8(curve);
 	}
 }
 
@@ -293,89 +310,59 @@ class SasCore {
 	outputMode = OutputMode.STEREO;
 	delay = 0;
 	feedback = 0;
-	endFlags = 0;
 	waveformEffectType = WaveformEffectType.OFF;
-	waveformEffectIsDry = false;
+	waveformEffectIsDry = true;
 	waveformEffectIsWet = false;
 	leftVolume = PSP_SAS_VOL_MAX;
 	rightVolume = PSP_SAS_VOL_MAX;
-	voices: Voice[] = [];
-	bufferTempArray = <Sample[]>[];
+	readonly voices = Array.from({length: PSP_SAS_VOICES_MAX}, (_, index) => new Voice(index));
+	private mixBuffer = new Int32Array(0);
 
-	constructor() {
-		while (this.voices.length < 32) this.voices.push(new Voice(this.voices.length));
-	}
+	get endFlags() { return this.voices.reduce((flags, voice) => flags | (voice.playing ? 0 : 1 << voice.index), 0); }
 
-	private get channels() { return this.outputMode === OutputMode.STEREO ? 2 : 1; }
-
-	get outputBytes() { return this.grainSamples * this.channels * 2; }
+	get outputBytes() { return this.grainSamples * (this.outputMode === OutputMode.STEREO ? 4 : 8); }
 
 	estimateMixDuration() {
 		// Media Engine timing measured by the PSP SAS grain benchmark.
 		let perSample = 0.49;
 		for (const voice of this.voices) {
-			if (!voice.onAndPlaying || voice.paused) continue;
+			if (!voice.playing || voice.paused) continue;
 			perSample += (voice.source instanceof PcmSoundSource ? 0.405 : 0.445) + 0.0675 * voice.pitch / PSP_SAS_PITCH_BASE;
 		}
 		if (this.waveformEffectType >= 0 && this.waveformEffectIsWet) perSample += 0.64;
 		return Math.floor(110 + perSample * this.grainSamples);
 	}
 
-	mix(sasCorePointer: number, sasOut: Stream, leftVolume: number, rightVolume: number) {
-		while (this.bufferTempArray.length < this.grainSamples) this.bufferTempArray.push(new Sample(0, 0));
-
-		const numberOfChannels = this.channels;
-        const numberOfSamples = this.grainSamples;
-
-		for (let n = 0; n < numberOfSamples; n++) this.bufferTempArray[n].set(0, 0);
-
-		for (let n = 0; n < this.voices.length; n++) {
-            const voice = this.voices[n];
-            if (!voice.onAndPlaying || voice.paused || voice.pitch === 0) continue;
-
-			//const sampleLeftSum = 0, sampleRightSum = 0;
-			//const sampleLeftMax = 0, sampleRightMax = 0;
-			//const sampleCount = 0;
-
-            let pos = 0;
-            let prevPosDiv = -1;
-			while (true) {
-				if ((voice.source != null) && (voice.source.hasMore)) {
-                    const posDiv = Math.floor(pos / voice.pitch);
-
-					if (posDiv >= numberOfSamples) break;
-
-					const sample = voice.source.getNextSample();
-
-					for (let m = prevPosDiv + 1; m <= posDiv; m++) {
-						//sampleLeftSum += voice.leftVolume;
-						//sampleRightSum += voice.rightVolume;
-						//
-						//sampleLeftMax = Math.max(sampleLeftMax, Math.abs(voice.leftVolume));
-						//sampleRightMax = Math.max(sampleRightMax, Math.abs(voice.rightVolume));
-						//
-						//sampleCount++;
-						this.bufferTempArray[m].addScaled(sample, voice.leftVolume / PSP_SAS_VOL_MAX, voice.rightVolume / PSP_SAS_VOL_MAX);
-					}
-
-					prevPosDiv = posDiv;
-					pos += PSP_SAS_PITCH_BASE;
-				} else {
-					voice.setPlaying(false);
-					break;
-				}
+	mix(output: Stream, withMix: boolean, leftVolume: number, rightVolume: number) {
+		const grain = this.grainSamples;
+		if (this.mixBuffer.length < grain * 4) this.mixBuffer = new Int32Array(grain * 4);
+		const buffer = this.mixBuffer;
+		buffer.fill(0, 0, grain * 4);
+		for (const voice of this.voices) {
+			if (voice.paused || !voice.playing) continue;
+			for (let i = 0; i < grain && voice.playing; i++) {
+				const sample = voice.renderSample();
+				buffer[i] += (sample * voice.leftVolume) >> 12;
+				buffer[i + grain] += (sample * voice.rightVolume) >> 12;
+				buffer[i + grain * 2] += (sample * voice.effectLeftVolume) >> 12;
+				buffer[i + grain * 3] += (sample * voice.effectRightVolume) >> 12;
 			}
 		}
-
-		for (let n = 0; n < numberOfSamples; n++) {
-            const sample = this.bufferTempArray[n];
-            sample.scale(leftVolume / PSP_SAS_VOL_MAX, rightVolume / PSP_SAS_VOL_MAX);
-
-			if (numberOfChannels >= 1) sasOut.writeInt16(MathUtils.clamp(sample.left, -32768, 32767));
-			if (numberOfChannels >= 2) sasOut.writeInt16(MathUtils.clamp(sample.right, -32768, 32767));
+		if (this.outputMode === OutputMode.MULTICHANNEL) {
+			for (let i = 0; i < grain * 4; i++) output.writeInt16(MathUtils.clamp(buffer[i], -32768, 32767));
+			return;
 		}
-
-		return 0;
+		const input = withMix ? output.clone() : undefined;
+		for (let i = 0; i < grain; i++) {
+			let left = this.waveformEffectIsDry ? buffer[i] : 0;
+			let right = this.waveformEffectIsDry ? buffer[i + grain] : 0;
+			if (input) {
+				left += Math.floor(input.readInt16() * leftVolume / PSP_SAS_VOL_MAX);
+				right += Math.floor(input.readInt16() * rightVolume / PSP_SAS_VOL_MAX);
+			}
+			output.writeInt16(MathUtils.clamp(left, -32768, 32767));
+			output.writeInt16(MathUtils.clamp(right, -32768, 32767));
+		}
 	}
 }
 
@@ -388,7 +375,6 @@ export interface SoundSource {
 
 class Voice {
 	envelope = new Envelope();
-	sustainLevel = 0;
 	on = false;
 	playing = false;
 	paused = false;
@@ -398,79 +384,184 @@ class Voice {
 	effectRightVolume = PSP_SAS_VOL_MAX;
 	pitch = PSP_SAS_PITCH_BASE;
 	source: SoundSource | null = null;
+	private keyOnDelay = 0;
+	private sampleFraction = 0;
+	private currentSample?: number;
+	private nextSample?: number;
+	private sourceReady = false;
 
 	constructor(public index: number) {
 	}
 
-	get onAndPlaying() {
-		return this.on && this.playing;
+	keyOn() {
+		this.on = this.playing = true;
+		this.envelope.keyOn();
+		this.keyOnDelay = this.source instanceof VagSoundSource ? 33 : 32;
+		this.resetSource();
 	}
 
-	setOn(set: boolean) {
-		this.on = set;
-		this.setPlaying(set);
-	}
-
-	setPlaying(set: boolean) {
-		this.playing = set;
-
-		// CHECK. Reset on change?
-		if (this.source) this.source.reset();
-	}
-
-	get ended() {
-		return !this.playing;
+	keyOff() {
+		this.on = false;
+		this.keyOnDelay = 0;
+		this.envelope.keyOff();
 	}
 
 	unsetSource() {
-		this.source = null;
+		this.setSource(null);
 	}
 
 	setAdpcm(stream: Stream, loopCount: number) {
-		this.source = new VagSoundSource(stream, loopCount);
-		this.source.reset();
+		this.setSource(new VagSoundSource(stream, loopCount));
 	}
 
-	setPCM(stream: Stream, loopCount: number) {
-		this.source = new PcmSoundSource(stream, loopCount);
-		this.source.reset();
+	setSource(source: SoundSource | null) {
+		this.source = source;
+		this.resetSource();
+	}
+
+	private resetSource() {
+		this.source?.reset();
+		this.sourceReady = false;
+		this.currentSample = this.nextSample = undefined;
+		this.sampleFraction = 0;
+	}
+
+	private readSample() {
+		if (this.source?.hasMore) return this.source.getNextSample().left;
+	}
+
+	renderSample() {
+		if (this.keyOnDelay > 0) {
+			this.keyOnDelay--;
+			return 0;
+		}
+		if (!this.sourceReady) {
+			this.currentSample = this.readSample();
+			this.nextSample = this.readSample();
+			this.sourceReady = true;
+		}
+		const value = this.currentSample ?? 0;
+		const next = this.nextSample ?? 0;
+		const sample = value - (((value - next) * this.sampleFraction) >> 12);
+		const height = (Math.max(0, this.envelope.height) + 0x4000) >> 15;
+		this.envelope.step();
+		this.sampleFraction += this.pitch;
+		while (this.sampleFraction >= PSP_SAS_PITCH_BASE) {
+			this.sampleFraction -= PSP_SAS_PITCH_BASE;
+			this.currentSample = this.nextSample;
+			this.nextSample = this.readSample();
+		}
+		if (this.envelope.ended || (this.source && this.currentSample === undefined)) {
+			this.playing = this.on = false;
+			this.envelope.end();
+		}
+		return (sample * height + 0x4000) >> 15;
 	}
 }
 
 
-export class PcmSoundSource implements SoundSource {
-    public dummySample = new Sample(0, 0)
-
-	constructor(stream: Stream, loopCount: number) {
-	}
+class PcmSoundSource implements SoundSource {
+	private sample = new Sample(0, 0);
+	constructor(private stream: Stream, private loopPosition: number) { }
 
 	reset() {
+		this.stream.position = 0;
 	}
 
 	get hasMore() {
-		return false;
+		return this.stream.available >= 2;
 	}
 
 	getNextSample(): Sample {
-		return this.dummySample;
+		const value = this.stream.readInt16();
+		if (!this.hasMore && this.loopPosition >= 0) this.stream.position = this.loopPosition * 2;
+		return this.sample.set(value, value);
 	}
 }
 
 class Envelope {
-	attackRate = 0;
-	decayRate = 0;
-	sustainRate = 0;
-	releaseRate = 0;
+	readonly rates = [0, 0, 0, 0];
+	readonly curves = [AdsrCurveMode.LINEAR_INCREASE, AdsrCurveMode.LINEAR_DECREASE,
+		AdsrCurveMode.LINEAR_INCREASE, AdsrCurveMode.LINEAR_DECREASE];
+	sustainLevel = 0;
 	height = 0;
+	private phase = EnvelopePhase.Off;
+	private readonly product = new Int32Array(2);
+
+	get ended() { return this.phase === EnvelopePhase.Off; }
+
+	keyOn() { this.height = 0; this.phase = EnvelopePhase.Attack; }
+	keyOff() { this.phase = EnvelopePhase.Release; }
+	end() { this.height = 0; this.phase = EnvelopePhase.Off; }
+
+	step() {
+		if (this.ended) return;
+		this.height = this.nextHeight(this.curves[this.phase], this.rates[this.phase]);
+		switch (this.phase) {
+			case EnvelopePhase.Attack:
+				if (this.height >= PSP_SAS_ENVELOPE_HEIGHT_MAX) this.phase = EnvelopePhase.Decay;
+				break;
+			case EnvelopePhase.Decay:
+				if (this.height < this.sustainLevel) this.phase = EnvelopePhase.Sustain;
+				break;
+			case EnvelopePhase.Sustain:
+				if (this.height <= 0) this.phase = EnvelopePhase.Release;
+				break;
+			case EnvelopePhase.Release:
+				if (this.height <= 0) this.end();
+				break;
+		}
+		this.height = MathUtils.clamp(this.height, 0, PSP_SAS_ENVELOPE_HEIGHT_MAX);
+	}
+
+	private nextHeight(curve: AdsrCurveMode, rate: number) {
+		const height = this.height;
+		switch (curve) {
+			case AdsrCurveMode.LINEAR_INCREASE: return height + rate;
+			case AdsrCurveMode.LINEAR_DECREASE: return height - rate;
+			case AdsrCurveMode.LINEAR_BENT:
+				return height + (height <= PSP_SAS_ENVELOPE_HEIGHT_MAX * 3 / 4 ? rate : rate >>> 2);
+			case AdsrCurveMode.EXPONENT_REV:
+			case AdsrCurveMode.EXPONENT: {
+				const distance = PSP_SAS_ENVELOPE_HEIGHT_MAX - height;
+				const increment = Math.umul32_64(distance, rate, this.product)[1];
+				return height + increment + (curve === AdsrCurveMode.EXPONENT_REV ? -Math.ceil(rate / 4) : 0x4000);
+			}
+			case AdsrCurveMode.DIRECT: return rate;
+		}
+	}
+
+	configureSimple(first: number, second: number) {
+		const attack = (first >>> 8) & 0x7f;
+		const decay = (first >>> 4) & 0xf;
+		const sustain = (second >>> 6) & 0x7f;
+		const release = second & 0x1f;
+		const sustainCurve = (second >>> 14) & 3;
+		const releaseCurve = (second & 0x20) ? AdsrCurveMode.EXPONENT_REV : AdsrCurveMode.LINEAR_DECREASE;
+		this.curves[EnvelopePhase.Attack] = (first & 0x8000) ? AdsrCurveMode.LINEAR_BENT : AdsrCurveMode.LINEAR_INCREASE;
+		this.curves[EnvelopePhase.Decay] = AdsrCurveMode.EXPONENT_REV;
+		this.curves[EnvelopePhase.Sustain] = sustainCurve;
+		this.curves[EnvelopePhase.Release] = releaseCurve;
+		this.rates[EnvelopePhase.Attack] = this.simpleRate(attack, 26);
+		this.rates[EnvelopePhase.Decay] = decay === 0 ? 0x7fffffff : (0x80000000 >>> decay);
+		this.rates[EnvelopePhase.Sustain] = this.simpleRate(sustain, sustainCurve === AdsrCurveMode.EXPONENT_REV ? 24 : 26);
+		this.rates[EnvelopePhase.Release] = this.simpleReleaseRate(release, releaseCurve);
+		this.sustainLevel = ((first & 0xf) + 1) << 26;
+	}
+
+	private simpleRate(value: number, shift: number) {
+		return value === 0x7f ? 0 : Math.max(1, ((7 - (value & 3)) << shift) >>> (value >>> 2));
+	}
+
+	private simpleReleaseRate(value: number, curve: AdsrCurveMode) {
+		if (value === 31) return 0;
+		if (curve === AdsrCurveMode.EXPONENT_REV) return value === 0 ? 0x7fffffff : (0x80000000 >>> value);
+		if (value === 30) return PSP_SAS_ENVELOPE_HEIGHT_MAX;
+		return Math.max(1, 0x10000000 >>> value);
+	}
 }
 
 enum OutputMode { STEREO = 0, MULTICHANNEL = 1 }
 enum WaveformEffectType { OFF = -1, ROOM = 0, UNK1 = 1, UNK2 = 2, UNK3 = 3, HALL = 4, SPACE = 5, ECHO = 6, DELAY = 7, PIPE = 8 }
 enum AdsrCurveMode { LINEAR_INCREASE = 0, LINEAR_DECREASE = 1, LINEAR_BENT = 2, EXPONENT_REV = 3, EXPONENT = 4, DIRECT = 5 }
-
-enum AdsrFlags {
-	HasAttack = (1 << 0),
-	HasDecay = (1 << 1),
-	HasSustain = (1 << 2),
-	HasRelease = (1 << 3),
-}
+enum EnvelopePhase { Attack, Decay, Sustain, Release, Off }
