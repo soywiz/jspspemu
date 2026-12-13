@@ -454,11 +454,7 @@ export class sceLibFont {
 	@I32 sceFontGetCharInfo(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null, @THREAD thread: Thread) {
 		const font = this.fonts.get(handle);
 		if (!font || !destination || destination.available < fontCharInfoSize) return FontError.InvalidParameter;
-		character &= 0xFFFF;
-		let glyph = font.font.readGlyph(character);
-		if (!glyph && character >= font.font.firstCharacter) {
-			glyph = font.font.readGlyph(this.context.memory.lhu(font.library.handle + 0x48));
-		}
+		const glyph = this.findGlyph(font, character);
 		if (!glyph) {
 			destination.writeBytes(new Uint8Array(fontCharInfoSize));
 			return 0;
@@ -490,6 +486,91 @@ export class sceLibFont {
 			else finish();
 		});
 		return caller.throwEndCycles();
+	}
+
+	private findGlyph(font: LoadedFont, character: number) {
+		character &= 0xFFFF;
+		if (character < font.font.firstCharacter) return null;
+		return font.font.readGlyph(character) ?? font.font.readGlyph(this.context.memory.lhu(font.library.handle + 0x48));
+	}
+
+	@nativeFunction(0x5C3E4A9E, 150)
+	@I32 sceFontGetCharImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
+		const font = this.fonts.get(handle);
+		if (!font || !destination || destination.available < 4) return FontError.InvalidParameter;
+		const glyph = this.findGlyph(font, character);
+		destination.writeUInt16(glyph?.width ?? 0).writeUInt16(glyph?.height ?? 0);
+		return 0;
+	}
+
+	private renderGlyph(handle: number, character: number, image: Stream | null,
+		clipX: number, clipY: number, clipWidth: number, clipHeight: number) {
+		const font = this.fonts.get(handle);
+		if (!font || !image || image.available < 24) return FontError.InvalidParameter;
+		const format = image.readUInt32();
+		if (format !== 0 && format !== 2) return 0;
+		const positionX = image.readInt32(), positionY = image.readInt32();
+		const bufferWidth = image.readUInt16(), bufferHeight = image.readUInt16();
+		const stride = image.readUInt16();
+		image.readUInt16(); // Padding before the buffer pointer.
+		const address = image.readUInt32();
+		const memory = this.context.memory;
+		const buffer = memory.getU8Array(address);
+		if (!buffer) return 0;
+		const glyph = this.findGlyph(font, character);
+		if (!glyph) return 0;
+
+		const isPacked = format === 0;
+		const x = positionX >> 6, y = positionY >> 6;
+		const fraction = positionX & 63;
+		const firstX = Math.max(x, 0, clipX);
+		const firstY = Math.max(y, 0, clipY);
+		const lastX = Math.min(x + glyph.width + (fraction ? 1 : 0), bufferWidth,
+			clipWidth < 0 ? bufferWidth : Math.max(clipX, 0) + clipWidth);
+		const lastY = Math.min(y + glyph.height, bufferHeight,
+			clipHeight < 0 ? bufferHeight : Math.max(clipY, 0) + clipHeight);
+		if (firstX >= lastX || firstY >= lastY) return 0;
+		const bitmap = font.font.decodeBitmap(glyph);
+		if (!bitmap) return 0;
+
+		const scale = isPacked ? 1 : 17;
+		let firstWrite = buffer.length, lastWrite = 0;
+		for (let row = firstY; row < lastY; row++) {
+			const start = (row - y) * glyph.width;
+			for (let column = firstX; column < lastX; column++) {
+				const offset = row * stride + (isPacked ? column >>> 1 : column);
+				if (offset >= buffer.length) break;
+				const localX = column - x;
+				const left = localX > 0 ? bitmap[start + localX - 1] * scale : 0;
+				const right = localX < glyph.width ? bitmap[start + localX] * scale : 0;
+				// Blend horizontally, using the destination format's precision.
+				const coverage = ((left * fraction) >> 6) + ((right * (64 - fraction) + 63) >> 6);
+				if (!coverage) continue;
+				if (isPacked) {
+					const shift = (column & 1) * 4;
+					const byte = buffer[offset];
+					const color = Math.min(((byte >>> shift) & 15) + coverage, 15);
+					buffer[offset] = (byte & ~(15 << shift)) | (color << shift);
+				} else {
+					buffer[offset] = Math.min(buffer[offset] + coverage, 255);
+				}
+				firstWrite = Math.min(firstWrite, offset);
+				lastWrite = Math.max(lastWrite, offset + 1);
+			}
+		}
+		if (firstWrite < lastWrite) memory.invalidateDataRange.dispatch(address + firstWrite, address + lastWrite);
+		return 0;
+	}
+
+	@nativeFunction(0x980F4895, 150)
+	@I32 sceFontGetCharGlyphImage(@U32 handle: number, @U32 character: number, @PTR image: Stream | null) {
+		return this.renderGlyph(handle, character, image, 0, 0, -1, -1);
+	}
+
+	@nativeFunction(0xCA1E6945, 150)
+	@I32 sceFontGetCharGlyphImage_Clip(@U32 handle: number, @U32 character: number, @PTR image: Stream | null,
+		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number) {
+		return this.renderGlyph(handle, character, image, x, y, width, height);
 	}
 
 	@nativeFunction(0x48293280, 150)

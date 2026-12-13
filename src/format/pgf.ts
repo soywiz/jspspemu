@@ -11,6 +11,18 @@ interface PackedTable {
 
 type MetricPair = [number, number];
 
+export interface PgfGlyph {
+    width: number;
+    height: number;
+    left: number;
+    top: number;
+    shadowFlags: number;
+    shadowId: number;
+    metrics: MetricPair[];
+    flags: number;
+    bitmapPosition: number;
+}
+
 export class PgfFont {
     readonly firstCharacter: number;
     readonly horizontalSize: number;
@@ -98,7 +110,7 @@ export class PgfFont {
         return -1;
     }
 
-    readGlyph(character: number) {
+    readGlyph(character: number): PgfGlyph | null {
         const index = this.glyphIndex(character);
         if (index < 0 || index >= this.characterPointers.count) return null;
         const pointer = this.readBits(this.characterPointers.offset * 8 + index * this.characterPointers.width, this.characterPointers.width);
@@ -116,10 +128,42 @@ export class PgfFont {
             const shadowId = read(9);
             const metrics = this.metricTables.map((table, tableIndex): MetricPair =>
                 (flags & (4 << tableIndex)) ? table[read(8)] ?? [0, 0] : [read(32) | 0, read(32) | 0]);
-            return {width, height, left, top, shadowFlags, shadowId, metrics};
+            return {width, height, left, top, shadowFlags, shadowId, metrics, flags, bitmapPosition: position};
         } catch {
             return null;
         }
+    }
+
+    decodeBitmap(glyph: PgfGlyph) {
+        const {width, height, flags} = glyph;
+        const direction = flags & 3;
+        if ((direction !== 1 && direction !== 2) || width === 0 || height === 0) return null;
+        const pixels = new Uint8Array(width * height);
+        const end = this.data.length * 8;
+        let position = glyph.bitmapPosition;
+        let index = 0;
+        const readNibble = () => {
+            const value = this.readBits(position, 4);
+            position += 4;
+            return value;
+        };
+        while (index < pixels.length && position + 8 <= end) {
+            const command = readNibble();
+            if (command < 8) {
+                const next = Math.min(index + command + 1, pixels.length);
+                pixels.fill(readNibble(), index, next);
+                index = next;
+            } else {
+                const next = Math.min(index + 16 - command, pixels.length, index + Math.floor((end - position) / 4));
+                while (index < next) pixels[index++] = readNibble();
+            }
+        }
+        if (direction === 1) return pixels;
+        const rows = new Uint8Array(pixels.length);
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) rows[y * width + x] = pixels[x * height + y];
+        }
+        return rows;
     }
 
     writeFontInfo(destination: Stream) {
