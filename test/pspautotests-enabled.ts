@@ -215,6 +215,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/reuse',
     'net/inet/socktypes',
     'net/inet/states',
+    'net/inet/stats',
     'net/inet/udp',
     'net/parseuri/edge',
     'net/parseuri/escape',

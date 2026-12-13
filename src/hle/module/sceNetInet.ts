@@ -14,6 +14,7 @@ const SOCK_STREAM = 1;
 const SOCK_STREAM_RECORDS = 10;
 const LOOPBACK = 0x7f000001;
 const SOCKADDR_SIZE = 16;
+const EINTR = 4;
 const EBADF = 9;
 const EAGAIN = 11;
 const EFAULT = 14;
@@ -105,11 +106,16 @@ interface InetSocket {
     queuedBytes: number;
 }
 
+interface InetWait {
+    check: () => number | undefined;
+    socketId?: number;
+}
+
 export class sceNetInet {
     private initialized = false;
     private errno = new WeakMap<Thread, number>();
     private readonly sockets = new Map<number, InetSocket>();
-    private readonly waiters = new KernelWaitQueue<() => number | undefined>(this, 'sceNetInet');
+    private readonly waiters = new KernelWaitQueue<InetWait>(this, 'sceNetInet');
     private nextSocket = 1;
     private nextPort = 49152;
     private wakingWaiters = false;
@@ -158,7 +164,7 @@ export class sceNetInet {
             do {
                 completed = false;
                 for (const waiter of this.waiters.entries.slice()) {
-                    const result = waiter.value();
+                    const result = waiter.value.check();
                     if (result !== undefined) {
                         waiter.finish(result);
                         completed = true;
@@ -266,8 +272,8 @@ export class sceNetInet {
         return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled;
     }
 
-    private waitForSocket(thread: Thread, action: () => number | undefined, timeout: number) {
-        return this.waiters.wait(thread, action, timeout || null, AcceptCallbacks.NO, {
+    private waitForSocket(thread: Thread, socketId: number, check: () => number | undefined, timeout: number) {
+        return this.waiters.wait(thread, {socketId, check}, timeout || null, AcceptCallbacks.NO, {
             timeoutResult: -1,
             timeout: () => { this.errno.set(thread, EAGAIN); },
         });
@@ -338,7 +344,7 @@ export class sceNetInet {
         const result = accept();
         if (result !== undefined) return result;
         if (socket.nonblocking || !this.canWait(thread)) return this.fail(thread, EAGAIN);
-        return this.waiters.wait(thread, accept, null, AcceptCallbacks.NO);
+        return this.waiters.wait(thread, {socketId: id, check: accept}, null, AcceptCallbacks.NO);
     }
 
     @nativeFunction(0x410B34AA, 150)
@@ -378,7 +384,7 @@ export class sceNetInet {
                 // Different stream types do not complete a handshake on the PSP.
                 if (!listeners.length) {
                     thread.manager.clock.schedule(500, () => {
-                        if (this.sockets.get(id) !== socket) return;
+                        if (this.sockets.get(id) !== socket || !socket.connectPending) return;
                         socket.connectPending = false;
                         socket.connectFailed = true;
                         socket.pendingError = ECONNREFUSED;
@@ -416,6 +422,62 @@ export class sceNetInet {
         socket.shutdownDirections |= how + 1;
         socket.endpoint?.shutdown(how !== 1, how !== 0);
         this.wakeWaiters();
+        return this.succeed(thread);
+    }
+
+    @nativeFunction(0x80A21ABD, 150)
+    @I32 sceNetInetSocketAbort(@I32 id: number, @THREAD thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        const socket = this.sockets.get(id);
+        if (!socket) return this.fail(thread, EBADF);
+        socket.connectPending = false;
+        this.waiters.cleanup();
+        for (const waiter of this.waiters.entries.slice()) {
+            if (waiter.value.socketId === id) waiter.finish(this.fail(waiter.thread, EINTR));
+        }
+        return this.succeed(thread);
+    }
+
+    @nativeFunction(0x39B0C7D3, 150)
+    @I32 sceNetInetGetUdpcbstat(@PTR size: Stream | null, @U32 output: number, @THREAD thread: Thread) {
+        return this.writeSocketStats(size, output, false, thread);
+    }
+
+    @nativeFunction(0xB3888AD4, 150)
+    @I32 sceNetInetGetTcpcbstat(@PTR size: Stream | null, @U32 output: number, @THREAD thread: Thread) {
+        return this.writeSocketStats(size, output, true, thread);
+    }
+
+    private writeSocketStats(size: Stream | null, output: number, tcp: boolean, thread: Thread) {
+        if (!this.hasNetworkStackSpace(thread)) return -1;
+        if (!size || size.available < 4) return this.fail(thread, EFAULT);
+        const capacity = size.slice().readInt32();
+        if (output && capacity < 0) return this.fail(thread, EINVAL);
+        const sockets = Array.from(this.sockets.values()).filter(socket =>
+            tcp ? this.isStream(socket) : socket.type === SOCK_DGRAM).reverse();
+        const entrySize = tcp ? 28 : 24;
+        const count = output ? Math.min(sockets.length, Math.floor(capacity / entrySize)) : 0;
+        if (count) {
+            const memory = this.context.memory;
+            const bytes = count * entrySize;
+            if (!memory.isValidAddress(output) || memory.availableAfterAddress(output) < bytes) return this.fail(thread, EFAULT);
+            const entries = memory.getPointerStream(output, bytes)!;
+            for (let index = 0; index < count; index++) {
+                const socket = sockets[index];
+                const endpoint = socket.endpoint;
+                entries.writeUInt32(index + 1 < count ? output + (index + 1) * entrySize : 0);
+                entries.writeUInt32(endpoint?.peer?.buffered ?? 0);
+                entries.writeUInt32(endpoint?.buffered ?? socket.queuedBytes - socket.datagrams.length * SOCKADDR_SIZE);
+                entries.writeUInt32BE(socket.bound?.ip ?? 0).writeUInt32BE(socket.peer?.ip ?? 0);
+                entries.writeUInt16BE(socket.bound?.port ?? 0).writeUInt16BE(socket.peer?.port ?? 0);
+                if (tcp) {
+                    // Closed, listening, SYN sent, established and close-wait use the BSD state numbers.
+                    const state = socket.listener ? 1 : socket.connectPending ? 2 : endpoint?.endOfStream ? 5 : endpoint ? 4 : 0;
+                    entries.writeUInt16(state).writeUInt16(0);
+                }
+            }
+        }
+        size.writeUInt32(sockets.length * entrySize);
         return this.succeed(thread);
     }
 
@@ -589,7 +651,7 @@ export class sceNetInet {
         const result = send();
         if (result !== undefined) return result;
         if (flags & MSG_DONTWAIT || socket.nonblocking || !this.canWait(thread)) return this.fail(thread, EAGAIN);
-        return this.waitForSocket(thread, send, socket.sendTimeout);
+        return this.waitForSocket(thread, id, send, socket.sendTimeout);
     }
 
     private sendDatagram(socket: InetSocket, address: InetAddress, input: Stream | null, count: number, thread: Thread) {
@@ -704,7 +766,7 @@ export class sceNetInet {
         const result = read();
         if (result !== undefined) return result;
         if (nonblocking) return this.fail(thread, EAGAIN);
-        return this.waitForSocket(thread, read, socket.receiveTimeout);
+        return this.waitForSocket(thread, id, read, socket.receiveTimeout);
     }
 
     @nativeFunction(0x5BE8D595, 150)
@@ -757,7 +819,7 @@ export class sceNetInet {
             clear();
             return this.succeed(thread);
         }
-        return this.waiters.wait(thread, check, wait, AcceptCallbacks.NO, {
+        return this.waiters.wait(thread, {check}, wait, AcceptCallbacks.NO, {
             timeoutResult: 0,
             finish: result => {
                 if (result === 0) {
@@ -797,7 +859,7 @@ export class sceNetInet {
         if (timeout === 0 || thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) {
             return this.succeed(thread);
         }
-        return this.waiters.wait(thread, check, timeout < 0 ? null : timeout * 1000, AcceptCallbacks.NO, {
+        return this.waiters.wait(thread, {check}, timeout < 0 ? null : timeout * 1000, AcceptCallbacks.NO, {
             timeoutResult: 0,
             finish: result => { if (result === 0) this.succeed(thread); },
         });
