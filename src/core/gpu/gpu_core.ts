@@ -8,7 +8,7 @@ import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, DisplayListS
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
-import {MathFloat, MathUtils} from "../../global/math";
+import {MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {Component} from "../component";
@@ -47,12 +47,25 @@ function param8(p: number, offset: number) { return (p >> offset) & 0xFF; }
 function param10(p: number, offset: number) { return (p >> offset) & 0x3FF; }
 function param16(p: number, offset: number) { return (p >> offset) & 0xFFFF; }
 function param24(p: number) { return p & 0xFFFFFF; }
-function float1(p: number) { return MathFloat.reinterpretIntAsFloat(p << 8); }
 
 let dumpFrameCommands = false;
 const dumpFrameCommandsList: string[] = [];
 const displayListIdBase = 0x35000000;
 const displayListCount = 64;
+
+const enum GeSignal {
+	Suspend = 0x01,
+	Continue = 0x02,
+	Pause = 0x03,
+	Sync = 0x08,
+	Jump = 0x10,
+	Call = 0x11,
+	Return = 0x12,
+	RelativeJump = 0x13,
+	RelativeCall = 0x14,
+	OriginJump = 0x15,
+	OriginCall = 0x16,
+}
 
 class PspGpuList {
     start4 = 0;
@@ -61,6 +74,8 @@ class PspGpuList {
 	callbackId: number = 0
     private context: Stream | null = null;
     private contextSaved = false;
+    private offset = 0;
+    private pauseSignal: number | null = null;
     stackAddress = 0;
     valid = false;
     completed = false;
@@ -89,8 +104,80 @@ class PspGpuList {
         this.context = null;
     }
 
-	callstack = new Int32Array(1024);
-	callstackIndex = 0;
+	private callstack: {return4: number, offset: number, base: number}[] = [];
+
+	get awaitingPauseFinish() { return this.pauseSignal !== null; }
+
+	getStack(index: number, destination: Stream | null) {
+		if (index >= this.callstack.length) return SceKernelErrors.ERROR_INVALID_INDEX;
+		if (index >= 0 && destination && destination.available >= 32) {
+			const entry = this.callstack[index];
+			const output = destination.slice();
+			output.writeUInt32(0).writeUInt32(entry.return4 << 2).writeUInt32(entry.offset);
+			output.position = 7 * 4;
+			output.writeUInt32((Op.BASE << 24) | entry.base);
+		}
+		return this.callstack.length;
+	}
+
+	private signalCallback(token: number) {
+		const callback = this.gpu.callbacks.get(this.callbackId);
+		if (callback?.signalFunction) {
+			this.cpuExecutor.execute(callback.cpuState, callback.signalFunction, [token, callback.signalArgument]);
+		}
+	}
+
+	private call(target4: number, return4: number) {
+		if (this.callstack.length >= 255) return return4;
+		this.callstack.push({return4, offset: this.state.baseOffset, base: this.state.data[Op.BASE]});
+		return target4;
+	}
+
+	private returnFromCall(current4: number, restoreBase: boolean) {
+		const entry = this.callstack.pop();
+		if (!entry) return current4;
+		this.state.baseOffset = entry.offset;
+		if (restoreBase) this.state.data[Op.BASE] = entry.base;
+		return entry.return4;
+	}
+
+	private executeSignal(signal: number, end: number, current4: number) {
+		const type = param8(signal, 16);
+		const token = param16(signal, 0);
+		switch (type) {
+			case GeSignal.Suspend:
+			case GeSignal.Continue:
+				this.current4 = current4;
+				this.signalCallback(token);
+				return current4;
+			case GeSignal.Pause:
+				this.pauseSignal = token;
+				return current4;
+			case GeSignal.Sync:
+				return current4;
+			case GeSignal.Return:
+				return this.returnFromCall(current4, true);
+			case GeSignal.Jump:
+			case GeSignal.Call:
+			case GeSignal.RelativeJump:
+			case GeSignal.RelativeCall:
+			case GeSignal.OriginJump:
+			case GeSignal.OriginCall: {
+				let target = ((token << 16) | param16(end, 0)) & ~3;
+				if (type === GeSignal.RelativeJump || type === GeSignal.RelativeCall) {
+					target += (current4 - 2) << 2;
+				} else if (type === GeSignal.OriginJump || type === GeSignal.OriginCall) {
+					target = this.state.getAddressRelativeToBaseOffset(param24(target));
+				}
+				if (!this.memory.isValidAddress(target)) return current4;
+				const target4 = (target & Memory.MASK) >>> 2;
+				return type === GeSignal.Call || type === GeSignal.RelativeCall || type === GeSignal.OriginCall
+					? this.call(target4, current4) : target4;
+			}
+		}
+		console.warn('Unsupported GE signal', type);
+		return current4;
+	}
 
 	primBatchPrimitiveType: number = -1;
 
@@ -112,14 +199,13 @@ class PspGpuList {
 	finish() {
 	}
 
-	private get isStalled() {
+	get isStalled() {
 		return this.stall4 !== 0 && this.current4 === this.stall4;
 	}
 
 
     private get hasMoreInstructions() {
-		return !this.completed && !this.isStalled;
-		//return !this.completed && ((this.stall == 0) || (this.current < this.stall));
+		return this.valid && !this.completed && !this.isStalled && this.status !== DisplayListStatus.Paused;
 	}
 	
 	private gpuHang() {
@@ -173,54 +259,63 @@ class PspGpuList {
 					this.finishPrimBatch();
 					this.bezier(param24(p));
 					break;
-				case Op.END:
+				case Op.END: {
 					this.finishPrimBatch();
+					const previous = memory.lw_2(instructionPC4 - 1);
+					if ((previous >>> 24) === Op.SIGNAL) {
+						current4 = this.executeSignal(previous, p, current4);
+						if (!this.valid || this.status === DisplayListStatus.Paused) break loop;
+						break;
+					}
+					if ((previous >>> 24) === Op.FINISH && this.pauseSignal !== null) {
+						const token = this.pauseSignal;
+						this.pauseSignal = null;
+						this.status = DisplayListStatus.Paused;
+						this.signalCallback(token);
+						break loop;
+					}
 					this.gpu.end();
 					this.complete();
 					break loop;
+				}
 				case Op.TFLUSH: this.gpu.textureFlush(state); this.finishPrimBatch(); break;
 				case Op.TSYNC: this.gpu.textureSync(state); break;
 				case Op.NOP: break;
 				case Op.DUMMY: break;
 				case Op.JUMP:
+					current4 = state.getAddressRelativeToBaseOffset(p & ~3) >>> 2;
+					break;
 				case Op.CALL:
-					if (op == Op.CALL) {
-						this.callstack[this.callstackIndex++] = ((instructionPC4 << 2) + 4);
-						this.callstack[this.callstackIndex++] = (((state.baseOffset >>> 2) & Memory.MASK));
-					}
-					current4 = (((this.state.baseAddress + (param24(p) & ~3))) >> 2) & Memory.MASK;
+					current4 = this.call(state.getAddressRelativeToBaseOffset(p & ~3) >>> 2, current4);
 					break;
 				case Op.RET:
-					if (this.callstackIndex > 0 && this.callstackIndex < 1024) {
-						state.baseOffset = this.callstack[--this.callstackIndex];
-						current4 = ((this.callstack[--this.callstackIndex] >>> 2) & Memory.MASK);
-					} else {
-						console.info('gpu callstack empty or overflow');
-					}
+					current4 = this.returnFromCall(current4, false);
 					break;
 				case Op.FINISH: {
 					this.finish();
+					if (this.pauseSignal !== null) break;
 					let callback = this.gpu.callbacks.get(this.callbackId);
 					if (callback && callback.cpuState && callback.finishFunction) {
 						this.cpuExecutor.execute(callback.cpuState, callback.finishFunction, [param24(p), callback.finishArgument]);
 					}
+					if (!this.valid || this.status === DisplayListStatus.Paused) break loop;
 					break;
 				}
-				case Op.SIGNAL: console.warn('Not implemented: GPU SIGNAL'); break;
+				case Op.SIGNAL: break;
 				
 				//case Op.PROJMATRIXNUMBER: console.log(state.projectionMatrix); break;
-				case Op.PROJMATRIXDATA: state.writeFloat(Op.PROJMATRIXNUMBER, Op.MAT_PROJ, float1(p)); break;
-				case Op.VIEWMATRIXDATA: state.writeFloat(Op.VIEWMATRIXNUMBER, Op.MAT_VIEW, float1(p)); break;
-				case Op.WORLDMATRIXDATA: state.writeFloat(Op.WORLDMATRIXNUMBER, Op.MAT_WORLD, float1(p)); break;
-				case Op.BONEMATRIXDATA: state.writeFloat(Op.BONEMATRIXNUMBER, Op.MAT_BONES, float1(p)); break;
-				case Op.TGENMATRIXDATA: state.writeFloat(Op.TGENMATRIXNUMBER, Op.MAT_TEXTURE, float1(p)); break;
+				case Op.PROJMATRIXDATA: state.writeMatrixValue(Op.PROJMATRIXNUMBER, Op.MAT_PROJ, 16, 0xF, p); break;
+				case Op.VIEWMATRIXDATA: state.writeMatrixValue(Op.VIEWMATRIXNUMBER, Op.MAT_VIEW, 12, 0xF, p); break;
+				case Op.WORLDMATRIXDATA: state.writeMatrixValue(Op.WORLDMATRIXNUMBER, Op.MAT_WORLD, 12, 0xF, p); break;
+				case Op.BONEMATRIXDATA: state.writeMatrixValue(Op.BONEMATRIXNUMBER, Op.MAT_BONES, 96, 0x7F, p); break;
+				case Op.TGENMATRIXDATA: state.writeMatrixValue(Op.TGENMATRIXNUMBER, Op.MAT_TEXTURE, 12, 0xF, p); break;
 				
 				// No invalidate prim
-				case Op.BASE:
-				case Op.IADDR:
-				case Op.VADDR:
-				case Op.OFFSETADDR:
-					break;
+				case Op.BASE: break;
+				case Op.IADDR: state.indexAddress = state.getAddressRelativeToBaseOffset(p); break;
+				case Op.VADDR: state.vertexAddress = state.getAddressRelativeToBaseOffset(p); break;
+				case Op.OFFSETADDR: state.baseOffset = p << 8; break;
+				case Op.ORIGIN: state.baseOffset = instructionPC4 << 2; break;
 
 				default: if (state.data[op] != p) this.finishPrimBatch(); break;
 			}
@@ -233,8 +328,12 @@ class PspGpuList {
 		this.stats.totalStalls++;
 		this.stats.primCount = localPrimCount;
 		this.stats.totalCommands += totalCommandsLocal;
-		this.status = this.completed ? DisplayListStatus.Completed :
-			this.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
+		if (!this.completed) {
+			if (this.pauseSignal !== null) this.status = DisplayListStatus.Paused;
+			else if (this.status !== DisplayListStatus.Paused) {
+				this.status = this.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
+			}
+		}
 	}
 
 	vertexInfo = new VertexInfo();
@@ -249,8 +348,8 @@ class PspGpuList {
         const stats = this.stats;
         const vertexInfo = this.vertexInfo.setState(this.state);
         const vertexSize = vertexInfo.size * vertexInfo.realMorphingVertexCount;
-        const vertexAddress = state.getAddressRelativeToBaseOffset(vertexInfo.address);
-        const indicesAddress = state.getAddressRelativeToBaseOffset(state.indexAddress);
+        const vertexAddress = state.vertexAddress;
+        const indicesAddress = state.indexAddress;
         const hasIndices = (vertexInfo.index != IndexEnum.Void);
 
         if (hasIndices) {
@@ -286,8 +385,10 @@ class PspGpuList {
                 let totalVertices = 0;
                 if (vertexInfo.index == IndexEnum.Byte) {
 					totalVertices = optimizedDrawBuffer.addVerticesIndicesList(this.memory.getPointerU8Array(indicesAddress, vertexCount));
+                    state.indexAddress += vertexCount;
 				} else {
 					totalVertices = optimizedDrawBuffer.addVerticesIndicesList(this.memory.getPointerU16Array(indicesAddress, vertexCount * 2));
+                    state.indexAddress += vertexCount * 2;
 				}
 				optimizedDrawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
 				return PrimAction.FLUSH_PRIM;
@@ -338,8 +439,7 @@ class PspGpuList {
 		if (!isSprite) {
 			_optimizedDrawBuffer.addVerticesData(vertexInput, totalVerticesSize);
 		}
-		vertexInfo.address += totalVerticesSize;
-		this.state.vertex.address = vertexInfo.address; 
+		this.state.vertexAddress += totalVerticesSize;
 		this.batchPrimCount = batchPrimCount;
 		this.current4 = current4;
 	}
@@ -398,32 +498,27 @@ class PspGpuList {
 			this.state.saveContext(this.context);
 			this.contextSaved = true;
 		}
+		this.state.baseOffset = this.offset;
 		if (!this.hasMoreInstructions) {
 			if (this.isStalled && !this.completed) this.status = DisplayListStatus.Stalling;
 			return;
 		}
 		this.status = DisplayListStatus.Drawing;
-		while (this.hasMoreInstructions) {
-			//try {
-			this.runUntilStallInner();
-			/*
-		} catch (e) {
-			console.log(e);
-			console.log(e['stack']);
-		}
-		*/
-		}
+		while (this.hasMoreInstructions) this.runUntilStallInner();
+		if (!this.completed) this.offset = this.state.baseOffset;
     }
 
     updateStall(stall: number) {
-        this.stall4 = ((stall >>> 2) & Memory.MASK);
+        this.stall4 = (stall & Memory.MASK) >>> 2;
         this.runner.schedule();
     }
 
 	start(context: Stream | null, paused: boolean) {
 		this.context = context;
 		this.contextSaved = false;
-		this.callstackIndex = 0;
+		this.offset = 0;
+		this.callstack.length = 0;
+		this.pauseSignal = null;
 		this.started = false;
 		this.status = paused ? DisplayListStatus.Paused : DisplayListStatus.Queued;
         this.valid = true;
@@ -504,7 +599,7 @@ class PspGpuListRunner {
 			while (this.runningLists.length) {
 				const list = this.runningLists[0];
 				list.runUntilStall();
-				if (!list.completed) break;
+				if (list.valid && !list.completed) break;
 			}
 		} finally {
 			this.processing = false;
@@ -548,7 +643,12 @@ class PspGpuListRunner {
 	}
 
 	waitAsync() {
-		if (!this.current) return this.gpu.finishDrawSync();
+		if (!this.current) {
+			for (const list of this.lists) {
+				if (list.completed) list.invalidate();
+			}
+			return this.gpu.finishDrawSync();
+		}
 		if (!this.drawWait) {
 			let resolve!: (status: number) => void;
 			let reject!: (error: Error) => void;
@@ -595,6 +695,10 @@ export class PspGpu implements Component {
 
 	dequeueList(id: number) { return this.listRunner.dequeue(id); }
 
+	getStack(index: number, destination: Stream | null) {
+		return this.listRunner.current?.getStack(index, destination) ?? 0;
+	}
+
 	breakLists(mode: number) {
 		this.listRunner.runPending();
 		const list = this.listRunner.current;
@@ -615,6 +719,7 @@ export class PspGpu implements Component {
 		if (list.status !== DisplayListStatus.Paused) {
 			return compiledSdkVersion >= 0x02000000 ? SceKernelErrors.ERROR_ALREADY : -1;
 		}
+		if (list.awaitingPauseFinish) return SceKernelErrors.ERROR_BUSY;
 		list.status = DisplayListStatus.Queued;
 		this.listRunner.schedule();
 		return 0;
@@ -668,7 +773,7 @@ export class PspGpu implements Component {
         if (head && runner.current && runner.current.status !== DisplayListStatus.Paused) {
             return SceKernelErrors.ERROR_INVALID_VALUE;
         }
-        const start4 = (start >>> 2) & Memory.MASK;
+        const start4 = (start & Memory.MASK) >>> 2;
         if (compiledSdkVersion >= 0x02000000 && runner.hasDuplicate(start4, stackAddress)) {
             return SceKernelErrors.ERROR_BUSY;
         }
@@ -676,7 +781,7 @@ export class PspGpu implements Component {
         const list = runner.allocate(head);
         if (!list) return SceKernelErrors.ERROR_OUT_OF_MEMORY;
         list.start4 = list.current4 = start4;
-        list.stall4 = ((stall >>> 2) & Memory.MASK);
+        list.stall4 = (stall & Memory.MASK) >>> 2;
         list.stackAddress = stackAddress;
 		list.callbackId = callbackId;
         list.start(context && context.available >= GpuState.contextSize ? context : null, head);
@@ -689,7 +794,7 @@ export class PspGpu implements Component {
         const list = this.listRunner.getById(displayListId);
         if (!list) return SceKernelErrors.ERROR_INVALID_ID;
         if (syncType !== SyncType.Peek && syncType !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
-        if (syncType === SyncType.Peek) this.listRunner.runPending();
+        this.listRunner.runPending();
         return syncType === SyncType.Peek ? list.status : list.waitAsync();
 		//return 0;
     }
@@ -790,7 +895,9 @@ export class PspGpu implements Component {
 		if (syncType !== SyncType.Peek && syncType !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
 		if (syncType === SyncType.Peek) {
 			this.listRunner.runPending();
-			return this.listRunner.peek();
+			const list = this.listRunner.current;
+			if (!list) return DisplayListStatus.Completed;
+			return list.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 		}
 		return this.listRunner.waitAsync();
 	}

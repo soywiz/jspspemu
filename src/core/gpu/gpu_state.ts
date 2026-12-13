@@ -772,8 +772,8 @@ export class GpuState {
 	saveContext(destination: Stream) {
 		const context = destination.slice();
 		context.position = 5 * 4;
-		context.writeUInt32(this.getAddressRelativeToBaseOffset(this.vertex.address));
-		context.writeUInt32(this.getAddressRelativeToBaseOffset(this.indexAddress));
+		context.writeUInt32(this.vertexAddress);
+		context.writeUInt32(this.indexAddress);
 		context.writeUInt32(this.baseOffset);
 		context.position = 17 * 4;
 		for (const [first, last] of contextCommandRanges) {
@@ -795,6 +795,10 @@ export class GpuState {
 
 	restoreContext(source: Stream) {
 		const context = source.slice();
+		context.position = 5 * 4;
+		this.vertexAddress = context.readUInt32();
+		this.indexAddress = context.readUInt32();
+		this.baseOffset = context.readUInt32();
 		context.position = 17 * 4;
 		for (const [first, last] of contextCommandRanges) {
 			for (let command = first; command <= last; command++) {
@@ -847,12 +851,9 @@ export class GpuState {
 	}
 
 	get baseAddress() { return ((param24(this.data[Op.BASE]) << 8) & 0xff000000); }
-	set baseOffset(value: number) {
-		this.data[Op.OFFSETADDR] &= ~0x00FFFFFF;
-		this.data[Op.OFFSETADDR] |= (value >>> 8) & 0x00FFFFFF;
-	}
-	get baseOffset() { return param24(this.data[Op.OFFSETADDR]) << 8; }
-	get indexAddress() { return param24(this.data[Op.IADDR]); }
+	baseOffset = 0;
+	vertexAddress = 0;
+	indexAddress = 0;
 	get shadeModel() { return <ShadingModelEnum>param16(this.data[Op.SHADEMODE], 0); }
 	get ambientModelColor() { return new Color().setRGB_A(this.data[Op.MATERIALAMBIENT], this.data[Op.MATERIALALPHA]); }
 	get diffuseModelColor() { return new Color().setRGB(this.data[Op.MATERIALDIFFUSE]); }
@@ -861,13 +862,15 @@ export class GpuState {
 	get materialUpdate() { return param3(this.data[Op.MATERIALUPDATE], 0); }
 	get drawPixelFormat() { return <PixelFormat>param4(this.data[Op.PSM], 0); } 
 
-	writeFloat(index:number, offset:number, data:number) {
-		this.dataf[offset + this.data[index]++] = data;
+	writeMatrixValue(cursor: number, offset: number, length: number, mask: number, value: number) {
+		const index = this.data[cursor] & mask;
+		this.data[cursor] = (index + 1) & mask;
+		if (index < length) this.data[offset + index] = value << 8;
 	}
 
 	getMorphWeight(index:number) { return float1(this.data[Op.MORPHWEIGHT0 + index]);  }
 	getAddressRelativeToBase(relativeAddress: number) { return (this.baseAddress | relativeAddress); }
-	getAddressRelativeToBaseOffset(relativeAddress: number) { return ((this.baseAddress | relativeAddress) + this.baseOffset); }
+	getAddressRelativeToBaseOffset(relativeAddress: number) { return ((this.baseAddress | relativeAddress) + this.baseOffset) & Memory.MASK; }
 }
 
 export class ColorTestState {

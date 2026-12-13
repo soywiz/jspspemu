@@ -50,6 +50,7 @@ export const enabledPspAutotests: readonly string[] = [
     'display/setmode',
     'display/vblankmulti',
     'dmac/dmactest',
+    'gpu/ge/break',
     'gpu/ge/context',
     'gpu/ge/edram',
     'gpu/ge/enqueueparam',

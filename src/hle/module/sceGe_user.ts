@@ -7,7 +7,6 @@ import {Thread} from "../manager/thread";
 import {PspGpuCallback} from "../../core/gpu/gpu_core";
 import {SyncType} from "../../core/gpu/gpu_state";
 import {GpuOpCodes as Op} from "../../core/gpu/gpu_opcodes";
-import {MathFloat} from "../../global/math";
 import {SceKernelErrors} from "../SceKernelErrors";
 
 export class sceGe_user {
@@ -93,8 +92,14 @@ export class sceGe_user {
 		])[type];
 		if (!matrix) return SceKernelErrors.ERROR_INVALID_INDEX;
 		if (!destination || destination.available < matrix.length * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
-		for (const value of matrix) destination.writeUInt32(MathFloat.reinterpretFloatAsInt(value) >>> 8);
+		const bits = new Uint32Array(matrix.buffer, matrix.byteOffset, matrix.length);
+		for (const value of bits) destination.writeUInt32(value >>> 8);
 		return 0;
+	}
+
+	@nativeFunction(0xE66CB92E, 150)
+	@I32 sceGeGetStack(@I32 index: number, @PTR destination: Stream | null) {
+		return this.context.gpu.getStack(index, destination);
 	}
 
 	@nativeFunction(0x03444EB4, 150)
