@@ -11,10 +11,42 @@ import {TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgl/webgl_texture";
 import {WrappedWebGLProgram} from "../src/core/gpu/webgl/webgl_utils";
+import {PspGpu} from "../src/core/gpu/gpu_core";
+import {DummyPspDisplay} from "../src/core/display";
+import {Stream} from "../src/global/stream";
+import {Microtask} from "../src/global/utils";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('keeps queued geometry together until a stalled display list completes', () => {
+        const memory = new TestMemory(1024);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, {execute() {}}, new GpuStats());
+        const start = 0x100;
+        memory.sw(start, GpuOpCodes.END << 24);
+
+        const drawBuffer = new OptimizedDrawBuffer();
+        const frame = drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles, new VertexInfo());
+        const batchCounts: number[] = [];
+        gpu.onDrawBatches.add((_buffer, batches) => batchCounts.push(batches.length));
+        gpu.register();
+        try {
+            const list = gpu.listEnqueue(start, start, 0, Stream.INVALID);
+            gpu.queueBatch(frame);
+            display.vblank.dispatch(1);
+            assert.equal(batchCounts.length, 0);
+
+            gpu.queueBatch(frame);
+            gpu.updateStallAddr(list, start + 4);
+            Microtask.execute();
+            display.vblank.dispatch(2);
+            assert.equal(batchCounts.join(','), '2');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('validates unchanged textures only once per submission', () => {
         let uploads = 0;
         const gl = {

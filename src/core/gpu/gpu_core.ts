@@ -516,7 +516,8 @@ export class PspGpu implements Component {
 	register() {
         this.vblankSubscription = this.display.vblank.add(() => {
             if (this.freezing.value) this.clearBatches();
-            else this.presentBatches();
+            // A stalled display list may contain only part of the frame.
+            else if (this.listRunner.peek() === DisplayListStatus.Completed) this.presentBatches();
         });
     }
 
