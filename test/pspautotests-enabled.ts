@@ -104,6 +104,7 @@ export const enabledPspAutotests: readonly string[] = [
     'ctrl/peekcost',
     'ctrl/sampling/sampling',
     'ctrl/sampling2/sampling2',
+    'ctrl/vblank',
     'display/display',
     'display/foreground',
     'display/hcount',

@@ -213,8 +213,9 @@ export class Emulator {
 
         this.context.init(this.interruptManager, this.display, this.controller, this.gpu, this.memoryManager, this.threadManager, this.audio, this.memory, this.fileManager, this.rtc, this.callbackManager, this.moduleManager, this.config, this.interop, this.netManager, this.battery)
 
+        // The controller refreshes after the VBlank interrupt handlers have seen the previous sample.
+        this.display.vblankEnd.add(() => this.controller.frame(clock?.microseconds ?? this.rtc.getClockMicroseconds()))
         this.display.register()
-        this.display.vblank.add(() => this.controller.frame(clock?.microseconds ?? this.rtc.getClockMicroseconds()))
         this.gpu.register()
         this.audio.register()
         this.threadManager.register()

@@ -99,6 +99,7 @@ const console = logger.named('display')
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 	private context: CanvasRenderingContext2D|null;
 	vblank = new Signal1<number>();
+    vblankEnd = new Signal1<number>();
     // @ts-ignore
 	private imageData: ImageData;
 	private enabled: boolean = true;
@@ -137,6 +138,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     private lastSlowHostFrameMs = -Infinity;
     private clockRunning = false;
     private cancelVblank?: () => void;
+    private cancelVblankEnd?: () => void;
     private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
     private lastVblankByThread = new WeakMap<ThreadWaiter, number>();
 
@@ -214,7 +216,9 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     unregister() {
         this.clockRunning = false;
         this.cancelVblank?.();
+        this.cancelVblankEnd?.();
         this.cancelVblank = undefined;
+        this.cancelVblankEnd = undefined;
         this.vblankWaiters = [];
     }
 
@@ -253,6 +257,22 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         return !this.canvas || now - this.lastSlowHostFrameMs >= PspDisplay.HOST_FRAME_BUDGET_MS * 3;
     }
 
+    private scheduleVblankEnd(frame: number) {
+        if (!this.vblankEnd.length) return;
+        this.cancelVblankEnd?.();
+        const delay = this.startTime + frame * PspDisplay.VERTICAL_SECONDS * 1000 - this.getCurrentMs();
+        const finish = () => {
+            this.cancelVblankEnd = undefined;
+            this.vblankEnd.dispatch(frame);
+        };
+        if (delay <= 0) finish();
+        else if (this.clock) this.cancelVblankEnd = this.clock.schedule(delay * 1000, finish);
+        else {
+            const timer = setTimeout(finish, Math.ceil(delay));
+            this.cancelVblankEnd = () => clearTimeout(timer);
+        }
+    }
+
     private dispatchVblank() {
         this.updateTime();
         if (this.vblankCount <= this.dispatchedVblank) return;
@@ -277,6 +297,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
             clock?.advanceMicroseconds(PspDisplay.VBLANK_WAKE_US + PspDisplay.VBLANK_EXTRA_WAITER_US * (ready.length - 1));
             for (const waiter of ready) waiter.resolve(0);
         }
+        this.scheduleVblankEnd(this.dispatchedVblank);
     }
 
     mustWaitVBlank = true;
