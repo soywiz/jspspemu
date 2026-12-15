@@ -5,7 +5,8 @@ import {F32, I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {FileOpenFlags} from "../vfs/vfs";
-import {PgfFont, PgfGlyph} from "../../format/pgf";
+import {PgfFont, PgfGlyph, PgfReadOperation, readPgfMetadata} from "../../format/pgf";
+import {MemoryPartition, OutOfMemoryError} from '../manager/memory';
 
 const enum FontError {
 	OutOfMemory = 0x80460001,
@@ -68,6 +69,16 @@ interface LoadedFont {
 	allocation: number;
 	references: number;
 	onDemand: boolean;
+	source?: UserFontFile;
+}
+
+interface UserFontFile {
+	library: FontLibrary;
+	name: string;
+	open: number;
+	close: number;
+	read: number;
+	seek: number;
 }
 
 export class sceLibFont {
@@ -292,7 +303,8 @@ export class sceLibFont {
 	}
 
 	private allocateFont(thread: Thread, slot: {handle: number, library: FontLibrary, key: string | null},
-		pgf: PgfFont, style: FontStyle | null, size: number, onDemand: boolean, error: Stream, done: (value: number) => void) {
+		pgf: PgfFont, style: FontStyle | null, size: number, onDemand: boolean, error: Stream, done: (value: number) => void,
+		source?: UserFontFile) {
 		const {handle, library, key} = slot;
 		thread.beginCallback(library.alloc, [library.userData, size], result => {
 			library.reserved.delete(handle);
@@ -307,10 +319,103 @@ export class sceLibFont {
 				thread.beginCallback(library.free, [library.userData, allocation], () => done(0));
 				return;
 			}
-			this.fonts.set(handle, {library, font: pgf, style, key, allocation, references: 1, onDemand});
+			this.fonts.set(handle, {library, font: pgf, style, key, allocation, references: 1, onDemand, source});
 			error.writeUInt32(0);
 			done(handle);
 		});
+	}
+
+	private readUserFont<T>(thread: Thread, file: UserFontFile, operations: Generator<PgfReadOperation, T, Uint8Array>,
+		callback: (status: number, value: T | undefined, complete: (value: number) => void) => void,
+		onCancel?: () => void, first?: IteratorYieldResult<PgfReadOperation>) {
+		const memory = this.context.memory;
+		const partition = this.context.memoryManager.userPartition;
+		let control: MemoryPartition;
+		try {
+			control = partition.allocateLow(file.name.length + 5, 'Font file callback', 4);
+		} catch (error) {
+			if (!(error instanceof OutOfMemoryError)) throw error;
+			let result = 0;
+			callback(FontError.OutOfMemory, undefined, value => result = value);
+			return result;
+		}
+		const errorAddress = control.low;
+		const nameAddress = control.low + 4;
+		memory.getPointerStream(nameAddress)!.writeStringz(file.name);
+		let buffer: MemoryPartition | undefined;
+		let released = false;
+		const release = () => {
+			if (released) return;
+			released = true;
+			buffer?.deallocate();
+			control.deallocate();
+		};
+		const caller = thread.state;
+		let complete!: (value: number) => void;
+		const promise = new PromiseFast<number>(resolve => complete = resolve);
+		thread.suspendUntilDone(new WaitingThreadInfo('sceFont file callback', file, promise, AcceptCallbacks.NO, Compensate.NO, () => {
+			release();
+			onCancel?.();
+		}));
+		const finish = (status: number, value?: T) => {
+			release();
+			callback(status, value, complete);
+		};
+		const userData = file.library.userData;
+		const empty = new Uint8Array(0);
+		memory.sw(errorAddress, 0);
+		thread.beginCallback(file.open, [userData, nameAddress, errorAddress], handle => {
+			if (memory.lw(errorAddress) || handle < 0) {
+				finish(FontError.FileNotFound);
+				return;
+			}
+			const close = (status: number, value?: T) => thread.beginCallback(file.close, [userData, handle], () => finish(status, value));
+			const advance = (bytes: Uint8Array) => {
+				let next: IteratorResult<PgfReadOperation, T>;
+				try {
+					next = first ?? operations.next(bytes);
+					first = undefined;
+				} catch {
+					close(FontError.InvalidFontData);
+					return;
+				}
+				if (next.done) {
+					close(0, next.value);
+					return;
+				}
+				const request = next.value;
+				if ('seek' in request) {
+					thread.beginCallback(file.seek, [userData, handle, request.seek], status => {
+						if (status) close(FontError.InvalidFontData);
+						else thread.manager.clock.schedule(100, () => {
+							if (!released) advance(empty);
+						});
+					});
+					return;
+				}
+				const size = request.size * request.count;
+				if (!buffer || buffer.size < size) {
+					buffer?.deallocate();
+					buffer = undefined;
+					try {
+						buffer = partition.allocateLow(size, 'Font file data', 4);
+					} catch (error) {
+						if (!(error instanceof OutOfMemoryError)) throw error;
+						close(FontError.OutOfMemory);
+						return;
+					}
+				}
+				const address = buffer.low;
+				memory.sw(errorAddress, 0);
+				thread.beginCallback(file.read, [userData, handle, address, request.size, request.count, errorAddress], count => {
+					if (count === request.count && !memory.lw(errorAddress)) advance(memory.readBytes(address, size).slice());
+					else if (request.optional) advance(empty);
+					else close(FontError.InvalidFontData);
+				});
+			};
+			advance(empty);
+		});
+		return caller.throwEndCycles();
 	}
 
 	private openFontFile(thread: Thread, library: FontLibrary, name: string, key: string | null,
@@ -380,11 +485,35 @@ export class sceLibFont {
 			error.writeUInt32(FontError.InvalidLibrary);
 			return 0;
 		}
-		if (!name || mode !== 1) {
+		if (!name) {
 			error.writeUInt32(FontError.InvalidParameter);
 			return 0;
 		}
-		return this.openFontFile(thread, library, name, null, null, null, false, error);
+		if (mode === 1) return this.openFontFile(thread, library, name, `file:${name}`, null, null, false, error);
+		const memory = this.context.memory;
+		const [open, close, read, seek] = memory.getPointerU32Array(handle + 20, 16);
+		if (![open, close, read, seek].every(address => address && memory.isValidAddress(address))) {
+			error.writeUInt32(FontError.InvalidParameter);
+			return 0;
+		}
+		const slot = this.reserveFont(library, `callback:${name}`, error);
+		if (typeof slot === 'number') return slot;
+		const file = {library, name, open, close, read, seek};
+		return this.readUserFont(thread, file, readPgfMetadata(), (status, bytes, done) => {
+			let pgf: PgfFont | undefined;
+			try {
+				if (bytes) pgf = new PgfFont(bytes);
+			} catch {
+				status = FontError.InvalidFontData;
+			}
+			if (!pgf || this.libraries.get(handle) !== library) {
+				library.reserved.delete(slot.handle);
+				error.writeUInt32(status || FontError.InvalidLibrary);
+				done(0);
+				return;
+			}
+			this.allocateFont(thread, slot, pgf, null, pgf.metadataSize, true, error, done, file);
+		}, () => library.reserved.delete(slot.handle));
 	}
 
 	@nativeFunction(0xBB8E7FE6, 150)
@@ -454,30 +583,41 @@ export class sceLibFont {
 	@I32 sceFontGetCharInfo(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null, @THREAD thread: Thread) {
 		const font = this.fonts.get(handle);
 		if (!font || !destination || destination.available < fontCharInfoSize) return FontError.InvalidParameter;
+		return this.loadUserGlyph(thread, font, character, false, (status, complete) => {
+			if (status) complete(status);
+			else this.getCharInfo(thread, font, character, destination, complete);
+		}) ?? this.getCharInfo(thread, font, character, destination);
+	}
+
+	private getCharInfo(thread: Thread, font: LoadedFont, character: number, destination: Stream, complete?: (value: number) => void) {
 		const glyph = this.findGlyph(font, character);
 		this.writeCharInfo(destination, glyph);
-		if (!glyph) return 0;
-		const bitmapSize = glyph.width * glyph.height;
+		const bitmapSize = glyph ? glyph.width * glyph.height : 0;
 		const library = font.library;
-		if (!font.references || !bitmapSize || (library.bitmap?.size ?? 0) >= bitmapSize) return 0;
+		if (!font.references || !bitmapSize || (library.bitmap?.size ?? 0) >= bitmapSize) {
+			complete?.(0);
+			return 0;
+		}
 
 		const caller = thread.state;
 		thread.beginCallback(library.alloc, [library.userData, bitmapSize], value => {
 			const address = value >>> 0;
 			if (!address) {
-				thread.state.V0 = FontError.OutOfMemory;
+				if (complete) complete(FontError.OutOfMemory);
+				else thread.state.V0 = FontError.OutOfMemory;
 				return;
 			}
 			const previous = library.bitmap;
 			library.bitmap = {address, size: bitmapSize};
 			const finish = () => {
-				if (font.onDemand) thread.suspendUntilDone(thread.delay(100, AcceptCallbacks.NO));
+				if (complete) thread.manager.clock.schedule(100, () => complete(0));
+				else if (font.onDemand) thread.suspendUntilDone(thread.delay(100, AcceptCallbacks.NO));
 				else thread.state.V0 = 0;
 			};
 			if (previous) thread.beginCallback(library.free, [library.userData, previous.address], finish);
 			else finish();
 		});
-		return caller.throwEndCycles();
+		return complete ? 0 : caller.throwEndCycles();
 	}
 
 	private writeCharInfo(destination: Stream, glyph: PgfGlyph | null) {
@@ -501,36 +641,62 @@ export class sceLibFont {
 			font.font.readGlyph(character) ?? font.font.readGlyph(alternate);
 	}
 
+	private loadUserGlyph(thread: Thread, font: LoadedFont, character: number, shadow: boolean,
+		ready: (status: number, complete: (value: number) => void) => void) {
+		character &= 0xFFFF;
+		if (!font.source || character < font.font.firstCharacter) return;
+		const alternate = this.context.memory.lhu(font.library.handle + 0x48);
+		const operations = font.font.loadGlyphForCharacter(character, alternate, shadow);
+		const first = operations.next();
+		if (first.done) return;
+		return this.readUserFont(thread, font.source, operations, (status, _value, complete) => {
+			ready(this.libraries.get(font.library.handle) === font.library ? status : FontError.InvalidLibrary, complete);
+		}, undefined, first);
+	}
+
 	@nativeFunction(0x5C3E4A9E, 150)
-	@I32 sceFontGetCharImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
-		return this.getImageRect(handle, character, destination, false);
+	@I32 sceFontGetCharImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null, @THREAD thread: Thread) {
+		return this.getImageRect(thread, handle, character, destination, false);
 	}
 
 	@nativeFunction(0x48B06520, 150)
-	@I32 sceFontGetShadowImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
-		return this.getImageRect(handle, character, destination, true);
+	@I32 sceFontGetShadowImageRect(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null, @THREAD thread: Thread) {
+		return this.getImageRect(thread, handle, character, destination, true);
 	}
 
 	@nativeFunction(0xAA3DE7B5, 150)
-	@I32 sceFontGetShadowInfo(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null) {
+	@I32 sceFontGetShadowInfo(@U32 handle: number, @U32 character: number, @PTR destination: Stream | null, @THREAD thread: Thread) {
 		const font = this.fonts.get(handle);
 		if (!font || !destination || destination.available < fontCharInfoSize) return FontError.InvalidParameter;
-		this.writeCharInfo(destination, this.findGlyph(font, character, true));
-		return 0;
+		const write = () => {
+			this.writeCharInfo(destination, this.findGlyph(font, character, true));
+			return 0;
+		};
+		return this.loadUserGlyph(thread, font, character, true, (status, complete) => complete(status || write())) ?? write();
 	}
 
-	private getImageRect(handle: number, character: number, destination: Stream | null, shadow: boolean) {
+	private getImageRect(thread: Thread, handle: number, character: number, destination: Stream | null, shadow: boolean) {
 		const font = this.fonts.get(handle);
 		if (!font || !destination || destination.available < 4) return FontError.InvalidParameter;
-		const glyph = this.findGlyph(font, character, shadow);
-		destination.writeUInt16(glyph?.width ?? 0).writeUInt16(glyph?.height ?? 0);
-		return 0;
+		const write = () => {
+			const glyph = this.findGlyph(font, character, shadow);
+			destination.writeUInt16(glyph?.width ?? 0).writeUInt16(glyph?.height ?? 0);
+			return 0;
+		};
+		return this.loadUserGlyph(thread, font, character, shadow, (status, complete) => complete(status || write())) ?? write();
 	}
 
-	private renderGlyph(handle: number, character: number, image: Stream | null,
+	private renderGlyph(thread: Thread, handle: number, character: number, image: Stream | null,
 		clipX: number, clipY: number, clipWidth: number, clipHeight: number, shadow = false) {
 		const font = this.fonts.get(handle);
 		if (!font || !image || image.available < 24) return FontError.InvalidParameter;
+		const draw = () => this.renderLoadedGlyph(font, this.findGlyph(font, character, shadow), image, clipX, clipY, clipWidth, clipHeight);
+		return this.loadUserGlyph(thread, font, character, shadow, (status, complete) => complete(status || draw())) ?? draw();
+	}
+
+	private renderLoadedGlyph(font: LoadedFont, glyph: PgfGlyph | null, image: Stream,
+		clipX: number, clipY: number, clipWidth: number, clipHeight: number) {
+		if (!glyph) return 0;
 		const format = image.readUInt32();
 		if (format !== 0 && format !== 2) return 0;
 		const positionX = image.readInt32(), positionY = image.readInt32();
@@ -541,8 +707,6 @@ export class sceLibFont {
 		const memory = this.context.memory;
 		const buffer = memory.getU8Array(address);
 		if (!buffer) return 0;
-		const glyph = this.findGlyph(font, character, shadow);
-		if (!glyph) return 0;
 
 		const isPacked = format === 0;
 		const x = positionX >> 6, y = positionY >> 6;
@@ -587,25 +751,25 @@ export class sceLibFont {
 	}
 
 	@nativeFunction(0x980F4895, 150)
-	@I32 sceFontGetCharGlyphImage(@U32 handle: number, @U32 character: number, @PTR image: Stream | null) {
-		return this.renderGlyph(handle, character, image, 0, 0, -1, -1);
+	@I32 sceFontGetCharGlyphImage(@U32 handle: number, @U32 character: number, @PTR image: Stream | null, @THREAD thread: Thread) {
+		return this.renderGlyph(thread, handle, character, image, 0, 0, -1, -1);
 	}
 
 	@nativeFunction(0xCA1E6945, 150)
 	@I32 sceFontGetCharGlyphImage_Clip(@U32 handle: number, @U32 character: number, @PTR image: Stream | null,
-		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number) {
-		return this.renderGlyph(handle, character, image, x, y, width, height);
+		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number, @THREAD thread: Thread) {
+		return this.renderGlyph(thread, handle, character, image, x, y, width, height);
 	}
 
 	@nativeFunction(0x568BE516, 150)
-	@I32 sceFontGetShadowGlyphImage(@U32 handle: number, @U32 character: number, @PTR image: Stream | null) {
-		return this.renderGlyph(handle, character, image, 0, 0, -1, -1, true);
+	@I32 sceFontGetShadowGlyphImage(@U32 handle: number, @U32 character: number, @PTR image: Stream | null, @THREAD thread: Thread) {
+		return this.renderGlyph(thread, handle, character, image, 0, 0, -1, -1, true);
 	}
 
 	@nativeFunction(0x5DCF6858, 150)
 	@I32 sceFontGetShadowGlyphImage_Clip(@U32 handle: number, @U32 character: number, @PTR image: Stream | null,
-		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number) {
-		return this.renderGlyph(handle, character, image, x, y, width, height, true);
+		@I32 x: number, @I32 y: number, @I32 width: number, @I32 height: number, @THREAD thread: Thread) {
+		return this.renderGlyph(thread, handle, character, image, x, y, width, height, true);
 	}
 
 	@nativeFunction(0x48293280, 150)
