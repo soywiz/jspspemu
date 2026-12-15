@@ -2,7 +2,7 @@
 import "./webgl_enums"
 import {
 GpuState, Color, ColorEnum, NumericEnum, TextureEffect, VertexInfo, PrimitiveType,
-CullingDirection, GuBlendingEquation, ShadingModelEnum, TextureMapMode,
+CullingDirection, GuBlendingEquation, ShadingModelEnum, TestFunctionEnum, TextureMapMode,
 GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
@@ -11,6 +11,7 @@ import {immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import { Texture, TextureHandler } from './webgl_texture';
 import { WebGlDepthReadback } from './webgl_depth';
+import { expandStencilBits, WebGlStencilTransfer } from './webgl_stencil';
 import { FastFloat32Buffer, WrappedWebGLProgram, WrappedWebGLAttrib } from './webgl_utils';
 import {downloadFileAsync} from "../../../global/async";
 import {Stream} from "../../../global/stream";
@@ -81,6 +82,8 @@ export class WebGlPspDrawDriver {
 		this.convertedDataBuffer = null;
 		this.depthReadback = undefined;
 		this.framebufferColor = null;
+		this.stencilTransfer = undefined;
+		this.activeStencil = false;
 		this.gl.clear(this.gl.COLOR_BUFFER_BIT);
 	}
 
@@ -142,6 +145,7 @@ export class WebGlPspDrawDriver {
 	                          framebufferFeedback: boolean) {
         const state = this.state;
         const gl = this.gl;
+		gl.colorMask(true, true, true, true);
 
         if (this.enableDisable(gl.CULL_FACE, state.culling.enabled && (primitiveType != PrimitiveType.Sprites))) {
 			gl.cullFace((state.culling.direction == CullingDirection.ClockWise) ? gl.FRONT : gl.BACK);
@@ -196,7 +200,11 @@ export class WebGlPspDrawDriver {
 
         const stencil = state.stencil;
         if (this.enableDisable(gl.STENCIL_TEST, stencil.enabled)) {
-			gl.stencilFunc(this.testConvertTable[stencil.func], stencil.funcRef, stencil.funcMask);
+			const bits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+			gl.stencilMask(bits === 0 ? 0 : ~expandStencilBits(state.data[Op.PMSKA] & 255, bits) & 255);
+			// For unconditional replacement the stored stencil uses the expanded framebuffer value.
+			const reference = stencil.func === TestFunctionEnum.Always ? expandStencilBits(stencil.funcRef, bits) : stencil.funcRef;
+			gl.stencilFunc(this.testConvertTable[stencil.func], reference, stencil.funcMask);
 			gl.stencilOp(this.opsConvertTable[stencil.fail], this.opsConvertTable[stencil.zfail], this.opsConvertTable[stencil.zpass]);
 		}
 
@@ -238,9 +246,11 @@ export class WebGlPspDrawDriver {
 		}
 
 		//calphaMask = false;
-		if (clearingFlags & ClearBufferSet.StencilBuffer) {
+		const stencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+		if ((clearingFlags & ClearBufferSet.StencilBuffer) && stencilBits) {
 			calphaMask = true;
 			gl.enable(gl.STENCIL_TEST);
+			gl.stencilMask(~expandStencilBits(state.data[Op.PMSKA] & 255, stencilBits) & 255);
 			gl.stencilFunc(gl.ALWAYS, 0x00, 0xFF);
 			gl.stencilOp(gl.REPLACE, gl.REPLACE, gl.REPLACE);
 		}
@@ -363,6 +373,8 @@ export class WebGlPspDrawDriver {
 	private uploadPixels = new Uint32Array(0);
 	private activeColorTarget?: ColorTarget;
 	private colorTargetDirty = false;
+	private activeStencil = false;
+	private stencilTransfer?: WebGlStencilTransfer;
     private depthReadback?: WebGlDepthReadback;
     private depthWriteOffset = 0;
     private depthWriteStride = 0;
@@ -464,9 +476,13 @@ export class WebGlPspDrawDriver {
         if (changed) {
             this.stageColorReadback();
             this.activeColorTarget = target;
+            this.activeStencil = false;
         }
         if (!target) return;
-        this.uploadCpuFramebuffer(target, changed);
+        const stencil = PixelConverter.framebufferStencilBits(target.format) !== 0 && (this.state.clearing
+            ? (this.clearingFlags & ClearBufferSet.StencilBuffer) !== 0 : this.state.stencil.enabled);
+        this.uploadCpuFramebuffer(target, changed, stencil && !this.activeStencil, stencil || this.activeStencil);
+        this.activeStencil ||= stencil;
         this.colorTargetDirty = true;
     }
 
@@ -524,14 +540,30 @@ export class WebGlPspDrawDriver {
         gl.activeTexture(gl.TEXTURE0);
     }
 
-    private uploadCpuFramebuffer(target: ColorTarget, restore: boolean) {
+    private clearStencilAlpha(input: Uint8Array, vertex: VertexInfo, stride: number, bits: number) {
+        if (!vertex.hasColor) return expandStencilBits(Math.round(this.state.ambientModelColor.a * 255), bits);
+        const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const format = vertex.color - ColorEnum.Color5650;
+        let stencil: number | undefined;
+        for (let offset = vertex.colorOffset; offset + vertex.colorSize <= input.length; offset += stride) {
+            const rgba = vertex.color === ColorEnum.Color8888 ? data.getUint32(offset, true) :
+                PixelConverter.unpackToRGBA(format, data.getUint16(offset, true));
+            const value = expandStencilBits(rgba >>> 24, bits);
+            if (stencil !== undefined && stencil !== value) return undefined;
+            stencil = value;
+        }
+        return stencil;
+    }
+
+    private uploadCpuFramebuffer(target: ColorTarget, restore: boolean, restoreStencil: boolean, keepStencil: boolean) {
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
-        if (!dirty && !restore) return;
+        if (!dirty && !restore && !restoreStencil) return;
         const gl = this.gl;
         const {address, stride, width, format, bytesPerPixel} = target;
         const rowBytes = stride * bytesPerPixel;
-        const firstRow = restore ? 0 : Math.floor((dirty!.start - address) / rowBytes);
-        const lastRow = restore ? target.rows - 1 : Math.floor((dirty!.end - 1 - address) / rowBytes);
+        const full = restore || restoreStencil;
+        const firstRow = full ? 0 : Math.floor((dirty!.start - address) / rowBytes);
+        const lastRow = full ? target.rows - 1 : Math.floor((dirty!.end - 1 - address) / rowBytes);
         const pixelCount = (lastRow - firstRow) * stride + width;
         const source = this.memory.getPointerU8Array(address + firstRow * rowBytes, pixelCount * bytesPerPixel);
         let pixels = source;
@@ -550,13 +582,21 @@ export class WebGlPspDrawDriver {
         gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
         gl.bindTexture(gl.TEXTURE_2D, null);
 
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.uploadFramebuffer);
-        gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.uploadTexture, 0);
-        gl.disable(gl.SCISSOR_TEST);
-        gl.blitFramebuffer(0, 0, width, lastRow - firstRow + 1, 0, Math.round((272 - firstRow) * gl.drawingBufferHeight / 272),
-            Math.round(width * gl.drawingBufferWidth / 480), Math.round((271 - lastRow) * gl.drawingBufferHeight / 272),
-            gl.COLOR_BUFFER_BIT, gl.NEAREST);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        const top = Math.round((272 - firstRow) * gl.drawingBufferHeight / 272);
+        const bottom = Math.round((271 - lastRow) * gl.drawingBufferHeight / 272);
+        const hostWidth = Math.round(width * gl.drawingBufferWidth / 480);
+        if (dirty || restore) {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.uploadFramebuffer);
+            gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.uploadTexture, 0);
+            gl.disable(gl.SCISSOR_TEST);
+            gl.blitFramebuffer(0, 0, width, lastRow - firstRow + 1, 0, top, hostWidth, bottom, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        }
+        if (keepStencil && this.uploadTexture) {
+            this.stencilTransfer ??= new WebGlStencilTransfer(gl);
+            this.stencilTransfer.restore(this.uploadTexture, 0, bottom, hostWidth, top - bottom,
+                PixelConverter.framebufferStencilBits(format));
+        }
     }
 
     private stageColorReadback() {
@@ -577,9 +617,12 @@ export class WebGlPspDrawDriver {
         gl.bufferData(gl.PIXEL_PACK_BUFFER, hostPixels * 4, gl.STREAM_READ);
         gl.readPixels(0, 0, hostWidth, hostHeight, gl.RGBA, gl.UNSIGNED_BYTE, 0);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        const readStencil = this.activeStencil && this.stencilTransfer?.capture(hostWidth, hostHeight,
+            PixelConverter.framebufferStencilBits(format));
 
         this.memory.deferVramWrite(address, size, stride * bytesPerPixel, destination => {
             try {
+                const stencil = readStencil ? readStencil(!!destination) : undefined;
                 if (!destination || gl.isContextLost()) return;
                 if (this.readbackPixels.length < hostPixels) this.readbackPixels = new Uint32Array(hostPixels);
                 gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
@@ -592,10 +635,9 @@ export class WebGlPspDrawDriver {
                 for (let y = 0; y < rows; y++) {
                     const source = (hostHeight - 1 - Math.floor((y + 0.5) * hostHeight / 272)) * hostWidth;
                     for (let x = 0; x < width; x++) {
-                        const rgb = this.readbackPixels[source + Math.floor((x + 0.5) * hostWidth / 480)];
+                        const host = source + Math.floor((x + 0.5) * hostWidth / 480);
                         const index = y * stride + x;
-                        // The PSP stores stencil bits alongside RGB. The canvas copy provides RGB only.
-                        pixels[index] = PixelConverter.packFramebufferColor(format, rgb, pixels[index]);
+                        pixels[index] = PixelConverter.packFramebufferColor(format, this.readbackPixels[host], pixels[index], stencil?.[host * 4]);
                     }
                 }
             } finally {
@@ -833,8 +875,30 @@ export class WebGlPspDrawDriver {
 		}
 
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-		if (feedback) this.drawFramebufferFeedback(batch, indices);
-		else gl.drawElements(convertPrimitiveType[primType], batch.indexCount, gl.UNSIGNED_INT, indexStart);
+		if (feedback) {
+			this.drawFramebufferFeedback(batch, indices);
+		} else {
+			const mode = convertPrimitiveType[primType];
+			const stencilBits = state.clearing && (this.clearingFlags & ClearBufferSet.StencilBuffer)
+				? PixelConverter.framebufferStencilBits(state.drawPixelFormat) : 0;
+			const clearAlpha = stencilBits ? this.clearStencilAlpha(input, vs, batch.immediate ? immediateVertexStride : vs.size, stencilBits) : 0;
+			if (stencilBits && clearAlpha !== undefined) gl.stencilFunc(gl.ALWAYS, clearAlpha, 255);
+			gl.drawElements(mode, batch.indexCount, gl.UNSIGNED_INT, indexStart);
+			if (clearAlpha === undefined) {
+				const bitUniform = program.getUniform('u_clearStencilBit');
+				gl.colorMask(false, false, false, false);
+				gl.depthMask(false);
+				for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {
+					if (state.data[Op.PMSKA] & bit) continue;
+					const expanded = expandStencilBits(bit, stencilBits);
+					gl.stencilMask(expanded);
+					gl.stencilFunc(gl.ALWAYS, expanded, 255);
+					bitUniform.set1i(bit);
+					gl.drawElements(mode, batch.indexCount, gl.UNSIGNED_INT, indexStart);
+				}
+				bitUniform.set1i(0);
+			}
+		}
 		
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();

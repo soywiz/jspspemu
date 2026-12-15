@@ -549,6 +549,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/commands/material',
     'gpu/depth/precision',
     'gpu/depth/transformprecision',
+    'gpu/dither/dither',
     'gpu/filtering/linear',
     'gpu/filtering/mipmaplinear',
     'gpu/filtering/nearest',

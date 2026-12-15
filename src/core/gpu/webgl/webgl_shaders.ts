@@ -58,6 +58,9 @@ uniform int u_enableColors;
 uniform int u_enableTextures;
 uniform int u_enableBilinear;
 uniform int u_framebufferFormat;
+#ifdef CLEAR_MODE
+  uniform int u_clearStencilBit;
+#endif
 
 #ifdef FRAMEBUFFER_FEEDBACK
   uniform highp sampler2D u_framebufferColor;
@@ -413,6 +416,9 @@ void main() {
           (alphaTestFunc == 5 && alpha > reference) ||
           (alphaTestFunc == 6 && alpha <= reference) ||
           (alphaTestFunc == 7 && alpha < reference)) discard;
+    #endif
+    #ifdef CLEAR_MODE
+      if (u_clearStencilBit != 0 && (int(round(clamp(fragColor.a, 0.0, 1.0) * 255.0)) & u_clearStencilBit) == 0) discard;
     #endif
     #ifdef FRAMEBUFFER_FEEDBACK
       highp ivec3 dest = ivec3(round(texelFetch(u_framebufferColor, ivec2(gl_FragCoord.xy), 0).rgb * 255.0));
