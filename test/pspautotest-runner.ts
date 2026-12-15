@@ -85,6 +85,17 @@ function normalizeOutput(text: string, name: string) {
             return descriptor >= first && descriptor <= 0x7fffffff ? `${label}fd +${descriptor - first}` : line;
         });
     }
+    if (name === 'net/adhoc/pair/gamemodeinfo_host') {
+        // Polling observes a different phase of each peer's receive clock. The
+        // fixture still requires frequent packets and fresh receive timestamps.
+        return output.replace(/^(  Age of the timestamp when returned)\s+n=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/m,
+            (line, title, count, minimum, median, average, maximum) => {
+                const [samples, min, med, avg, max] = [count, minimum, median, average, maximum].map(Number);
+                const valid = samples >= 80 && samples <= 200 && min <= med && med <= max && min <= avg &&
+                    avg <= max && med <= 6000 && avg <= 6000 && max <= 30000;
+                return valid ? `${title}: frequent updates with recent timestamps` : line;
+            });
+    }
     if (name === 'net/adhoc/pair/ptpconnect_host') {
         return output.replace(/^(Round \d+: listener ACCEPT) after (\d+) us, Accept ok$/gm,
             (line, title, elapsed) => Number(elapsed) <= 2000000 ? `${title} within timeout, Accept ok` : line);
