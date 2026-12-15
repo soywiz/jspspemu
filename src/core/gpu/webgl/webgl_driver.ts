@@ -243,15 +243,21 @@ export class WebGlPspDrawDriver {
 		gl.colorMask(ccolorMask, ccolorMask, ccolorMask, calphaMask);
 	}
 
-    private updateViewport(vertexInfo: VertexInfo) {
-        if (vertexInfo.transform2D) {
+    private updateViewport(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType) {
+        const viewport = this.state.viewport;
+        const ratio = this.getScaleRatio();
+        if (vertexInfo.transform2D || primitiveType === PrimitiveType.Sprites) {
             this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+            if (!vertexInfo.transform2D) {
+                // A projected sprite can extend beyond the GE viewport. Clip it at the framebuffer instead.
+                const scaleX = 2 * ratio / this.canvas.width, scaleY = 2 * ratio / this.canvas.height;
+                program.getUniform('u_spriteViewport').set4f(viewport.width * scaleX, -viewport.height * scaleY,
+                    (viewport.x - this.state.offset.x) * scaleX - 1, 1 - (viewport.y - this.state.offset.y) * scaleY);
+            }
             return;
         }
-        const viewport = this.state.viewport;
         const width = Math.abs(viewport.width * 2);
         const height = Math.abs(viewport.height * 2);
-        const ratio = this.getScaleRatio();
         const x = viewport.x - this.state.offset.x - width / 2;
         const top = viewport.y - this.state.offset.y - height / 2;
         this.gl.viewport(x * ratio, this.canvas.height - (top + height) * ratio, width * ratio, height * ratio);
@@ -278,7 +284,7 @@ export class WebGlPspDrawDriver {
 		} else {
 			this.updateNormalState(program, vertexInfo, primitiveType);
 		}
-		this.updateViewport(vertexInfo);
+		this.updateViewport(program, vertexInfo, primitiveType);
 		if (!vertexInfo.transform2D) {
 			const viewport = this.state.viewport;
 			program.getUniform('u_viewportSign').set2f(viewport.width < 0 ? -1 : 1, viewport.height > 0 ? -1 : 1);
@@ -511,7 +517,10 @@ export class WebGlPspDrawDriver {
 		if (projectedSprite || morph) {
 			let vertices: ArrayBufferView = input;
 			if (projectedSprite) {
-				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, state.viewport, bones,
+				const viewport = state.viewport;
+				const spriteViewport = {x: viewport.x - state.offset.x, y: viewport.y - state.offset.y,
+					width: viewport.width, height: viewport.height};
+				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, spriteViewport, bones,
 					lighting ? this.carriedNormal : undefined, textureProjection ? {
 						state: state.texture, carriedNormal: this.carriedNormal, carriedTexcoord: this.carriedTexcoord,
 					} : undefined);

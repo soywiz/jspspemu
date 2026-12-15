@@ -265,6 +265,7 @@ uniform mat4 u_modelViewProjMatrix;
 
 #ifdef PROJECTED_SPRITE
   in highp vec4 vPosition;
+  uniform highp vec4 u_spriteViewport;
   #ifdef LIGHTING
     in highp vec4 vSpriteSourcePosition;
   #endif
@@ -560,7 +561,7 @@ void main() {
 
   #ifdef PROJECTED_SPRITE
     gl_Position = vPosition;
-    gl_Position.xy *= u_viewportSign;
+    gl_Position.xy = vPosition.xy * u_spriteViewport.xy + u_spriteViewport.zw;
     #ifdef LIGHTING
       highp vec4 pos = vSpriteSourcePosition;
     #endif

@@ -28,7 +28,7 @@ export class ProjectedSpriteBuffer {
     private ySpan = new Float32Array(4);
 
     expand(input: Uint8Array, format: VertexInfo, matrix: Float32Array,
-           viewport: Pick<ViewPort, 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array,
+           viewport: Pick<ViewPort, 'x' | 'y' | 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array,
            texture?: SpriteTextureProjection) {
         const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const pairSize = 2 * format.size;
@@ -77,8 +77,8 @@ export class ProjectedSpriteBuffer {
             const dx = (b[0] - a[0]) * viewport.width;
             const dy = (b[1] - a[1]) * viewport.height;
             const rotateUV = dx * dy < 0;
-            alignSpriteSpan(this.xSpan, a[0], b[0], viewport.width, 6);
-            alignSpriteSpan(this.ySpan, a[1], b[1], viewport.height, dx > 0 && dy < 0 ? 6 : 7);
+            alignSpriteSpan(this.xSpan, a[0], b[0], viewport.width, viewport.x, 6);
+            alignSpriteSpan(this.ySpan, a[1], b[1], viewport.height, viewport.y, dx > 0 && dy < 0 ? 6 : 7);
 
             // Changing the covered pixels must leave UVs on the original interpolation plane.
             const x = this.xSpan, y = this.ySpan;
@@ -178,8 +178,7 @@ export class ProjectedSpriteBuffer {
     }
 }
 
-function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, startBias: number) {
-    const center = Math.abs(scale);
+function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number, startBias: number) {
     const a = Math.floor((first * scale + center) * 16);
     const b = Math.floor((second * scale + center) * 16);
     if (!scale || a === b) {

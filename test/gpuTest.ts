@@ -221,7 +221,7 @@ describe('gpu', () => {
             0, 0, 0.5, 1,
             0, 0, 0, 1,
         ]);
-        const viewport = {width: 240, height: -136};
+        const viewport = {x: 240, y: 136, width: 240, height: -136};
 
         it('builds screen-aligned corners with the depth and color of the second endpoint', () => {
             const input = new Float32Array([
@@ -246,7 +246,7 @@ describe('gpu', () => {
                 assert.equal(colors[n * stride + ProjectedSpriteBuffer.colorOffset / 4], color);
             }
 
-            sprites.expand(new Uint8Array(input.buffer), format, projection, {width: 240, height: 136});
+            sprites.expand(new Uint8Array(input.buffer), format, projection, {...viewport, height: 136});
             assert.equal(vertices.subarray(2 * stride + 3, 2 * stride + 5).join(','), '1,0');
             assert.equal(vertices.subarray(3 * stride + 3, 3 * stride + 5).join(','), '0,1');
         });
