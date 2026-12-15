@@ -53,6 +53,18 @@ function normalizeOutput(text: string, name: string) {
         // The checkpoint also measures the PSPLink logging transport.
         return output.replace(/^(\[r\] \[x\] \[x\] \[x\] \[x\] +checkpoint\(NULL\): )(10-25|25-50)us$/m, '$1within 50us');
     }
+    if (name === 'display/hcountwrap') {
+        // Each group samples 20 horizontal scan phases. The counter must
+        // wrap after one full scanline (about 58 us) regardless of phase.
+        return output.replace(/^  first read 0\n/gm, '')
+            .replace(/^( +)(\d+)us later: wrapped (\d+), not (\d+)$/gm, (line, indent, delay, wrapped, unwrapped) => {
+                const count = Number(wrapped);
+                const wait = Number(delay);
+                const valid = count + Number(unwrapped) === 20 &&
+                    (wait >= 60 ? count === 20 : Math.abs(count - 20 * wait / 58.33) <= 3);
+                return valid ? `${indent}${delay}us later: wrap within scanline timing` : line;
+            });
+    }
     if (name === 'display/vblanklen') {
         // The fixture samples many frames. Accept any observed range within the PSP measurements.
         return output
