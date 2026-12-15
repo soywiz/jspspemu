@@ -7,6 +7,7 @@ import {I32, nativeFunction, THREAD, U32} from '../utils';
 export class sceJpeg {
     private initialized = false;
     private decoderCreated = false;
+    private converted = false;
 
     constructor(private context: EmulatorContext) {
         context.jpeg = this;
@@ -15,13 +16,14 @@ export class sceJpeg {
     reset() {
         this.initialized = false;
         this.decoderCreated = false;
+        this.converted = false;
     }
 
     @nativeFunction(0xAC9E70E6, 271)
     @I32 sceJpegInitMJpeg(@THREAD thread: Thread) {
         if (this.initialized) return SceKernelErrors.ERROR_JPEG_ALREADY_INIT;
         this.initialized = true;
-        return this.delay(thread, 130);
+        return this.converted ? 0 : this.delay(thread, 130);
     }
 
     @nativeFunction(0x9D47469C, 271)
@@ -61,6 +63,46 @@ export class sceJpeg {
             memory.writeInt32(colorInfo, 0x00020202);
         }
         return this.delay(thread, 250, result);
+    }
+
+    @nativeFunction(0x67F0ED84, 271)
+    @I32 sceJpegCsc(@U32 output: number, @U32 input: number, @U32 dimensions: number, @I32 stride: number,
+                   @U32 colorInfo: number, @THREAD thread: Thread) {
+        const format = colorInfo & 0xfffff;
+        if (format !== 0x20202 && format !== 0x20201 && format !== 0x20101) return SceKernelErrors.ERROR_JPEG_INVALID_COLORSPACE;
+        const width = dimensions >>> 16, height = dimensions & 0xffff;
+        const rows = Math.max(1, height);
+        const xShift = ((format >>> 8) & 3) - 1, yShift = (format & 3) - 1;
+        const lumaSize = width * rows;
+        const chromaWidth = width >>> xShift;
+        const chromaSize = Math.floor(lumaSize / (1 << (xShift + yShift)));
+        const inputSize = lumaSize + chromaSize * 2;
+        const rowStride = Math.max(0, stride) * 4;
+        const outputSize = (rows - 1) * rowStride + width * 4;
+        const memory = this.context.memory;
+        if (!width || !memory.isValidAddress(input) || !memory.isValidAddress(output) ||
+            inputSize > memory.availableAfterAddress(input) || outputSize > memory.availableAfterAddress(output)) {
+            return SceKernelErrors.ERROR_JPEG_INVALID_VALUE;
+        }
+
+        const pixels = memory.readBytes(input, inputSize);
+        const row = new Uint8Array(width * 4);
+        const clampChannel = (value: number) => Math.max(0, Math.min(255, Math.round(value)));
+        for (let y = 0; y < rows; y++) {
+            const chromaRow = (y >>> yShift) * chromaWidth;
+            for (let x = 0; x < width; x++) {
+                const luma = pixels[y * width + x];
+                const chroma = chromaRow + (x >>> xShift);
+                const blueDifference = (pixels[lumaSize + chroma] ?? 128) - 128;
+                const redDifference = (pixels[lumaSize + chromaSize + chroma] ?? 128) - 128;
+                row[x * 4] = clampChannel(luma + 1.402 * redDifference);
+                row[x * 4 + 1] = clampChannel(luma - 0.344136 * blueDifference - 0.714136 * redDifference);
+                row[x * 4 + 2] = clampChannel(luma + 1.772 * blueDifference);
+            }
+            memory.writeUint8Array(output + y * rowStride, row);
+        }
+        this.converted = true;
+        return this.delay(thread, 60 + 6 * rows + Math.floor(width * 0.75), height === 0 ? -1 : 0);
     }
 
     private delay(thread: Thread, microseconds: number, result = 0) {
