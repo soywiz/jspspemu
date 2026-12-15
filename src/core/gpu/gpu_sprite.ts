@@ -1,3 +1,4 @@
+import {MathFloat} from '../../global/math';
 import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
 import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
 
@@ -185,8 +186,8 @@ export class ProjectedSpriteBuffer {
 
 function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number,
                          offset: number, startBias: number) {
-    const a = Math.floor((addViewportCenter(first * scale, center) - offset) * 16);
-    const b = Math.floor((addViewportCenter(second * scale, center) - offset) * 16);
+    const a = Math.floor((addViewportCenter(truncateFloat24(first) * scale, center) - offset) * 16);
+    const b = Math.floor((addViewportCenter(truncateFloat24(second) * scale, center) - offset) * 16);
     if (!scale || a === b) {
         output[0] = output[1] = first;
         output[2] = 0;
@@ -199,6 +200,10 @@ function alignSpriteSpan(output: Float32Array, first: number, second: number, sc
     output[1] = (end + offset - center) / scale;
     output[2] = (16 * start - a) / (b - a);
     output[3] = (16 * end - a) / (b - a);
+}
+
+function truncateFloat24(value: number) {
+    return MathFloat.reinterpretIntAsFloat(MathFloat.reinterpretFloatAsInt(value) & 0xFFFFFF00);
 }
 
 function addViewportCenter(position: number, center: number) {
