@@ -35,6 +35,18 @@ const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: str
 
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
+    if (name === 'net/adhoc/pair/ptpflush_client' || name === 'net/adhoc/pair/ptpsendready_client') {
+        const timeout = name.endsWith('ptpflush_client') ? 2000000 : 200000;
+        // The reference reports radio timings. Keep the sample counts and the fixture's deadlines on the relay.
+        return output.replace(/^(.*\S)\s+n=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/gm,
+            (_, title, count, minimum, median, average, maximum) => {
+                const [min, med, avg, max] = [minimum, median, average, maximum].map(Number);
+                const valid = min <= med && med <= max && min <= avg && avg <= max && max <= timeout;
+                return `${title} n=${count} ${valid ? 'within timeout' : 'invalid duration'}`;
+            })
+            .replace(/^(Blocking flush after 1024, reader late: [\da-f]+) after (\d+) us$/gm,
+                (_, result, elapsed) => `${result} ${Number(elapsed) <= timeout ? 'within timeout' : 'timed out'}`);
+    }
     if (name !== 'net/adhoc/scanstate') return output;
     // The first poll follows a printf, which takes longer under PSPLink than in the emulator.
     // Preserve the scan transition and completion times. The fixture marks its exact millisecond diagnostics as informational.
@@ -180,7 +192,10 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
             return await emulator.context.threadManager.waitExitGameAsync();
         };
         const timeout = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error(`PSP autotest timed out after ${deadlineMs / 1000}s`)), deadlineMs);
+            timer = setTimeout(() => {
+                const output = emulator.emulatorVfs?.output.slice(-4096).trim();
+                reject(new Error(`PSP autotest timed out after ${deadlineMs / 1000}s${output ? '\n' + output : ''}`));
+            }, deadlineMs);
         });
         const exitCode = await Promise.race([run(), timeout]);
         if (exitCode !== 0) throw new Error(`PSP autotest exited with code ${exitCode}`);
