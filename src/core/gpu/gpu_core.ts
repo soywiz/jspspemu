@@ -64,6 +64,10 @@ const enum GeSignal {
 	RelativeCall = 0x14,
 	OriginJump = 0x15,
 	OriginCall = 0x16,
+	FirstTextureSignal = 0x20,
+	LastTextureSignal = 0x38,
+	DebugBreak = 0xf0,
+	DebugBreakAlt = 0xff,
 }
 
 // A PRIM continuation reuses the vertices still needed by the previous primitive.
@@ -153,6 +157,7 @@ class PspGpuList {
     private offset = 0;
     private pauseSignal: number | null = null;
     private syncSignal = false;
+    private invalidSignal = false;
     private pendingSignals = new Set<InterruptHandler>();
     private suspendedSignal: InterruptHandler | null = null;
     private pendingFinish: InterruptHandler | null = null;
@@ -243,6 +248,8 @@ class PspGpuList {
 				this.pauseSignal = token;
 				return current4;
 			case GeSignal.Sync:
+			case GeSignal.DebugBreak:
+			case GeSignal.DebugBreakAlt:
 				return current4;
 			case GeSignal.Return:
 				return this.returnFromCall(current4, true);
@@ -264,6 +271,9 @@ class PspGpuList {
 					? this.call(target4, current4, true) : target4;
 			}
 		}
+		// Unknown signals leave the list busy until the firmware resets the queue.
+		// The texture and palette range encodes address updates.
+		this.invalidSignal = type < GeSignal.FirstTextureSignal || type > GeSignal.LastTextureSignal;
 		console.warn('Unsupported GE signal', type);
 		return current4;
 	}
@@ -333,7 +343,7 @@ class PspGpuList {
     }
 
 	get isStalled() {
-		return !this.pendingFinish && !this.suspendedSignal && this.stall4 !== 0 && this.current4 === this.stall4;
+		return !this.pendingFinish && !this.suspendedSignal && !this.invalidSignal && this.stall4 !== 0 && this.current4 === this.stall4;
 	}
 
     get busyDrawing() {
@@ -352,7 +362,8 @@ class PspGpuList {
 
     private get hasMoreInstructions() {
 		const atStall = this.activeStall4 !== 0 && this.current4 === this.activeStall4;
-		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !atStall && this.status !== DisplayListStatus.Paused;
+		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.invalidSignal &&
+			!atStall && this.status !== DisplayListStatus.Paused;
 	}
 	
 	private gpuHang() {
@@ -413,7 +424,7 @@ class PspGpuList {
 					const previous = memory.lw_2(instructionPC4 - 1);
 					if ((previous >>> 24) === Op.SIGNAL) {
 						current4 = this.executeSignal(previous, p, current4);
-						if (!this.valid || this.suspendedSignal || this.status === DisplayListStatus.Paused) break loop;
+						if (!this.valid || this.suspendedSignal || this.invalidSignal || this.status === DisplayListStatus.Paused) break loop;
 						stall4 = this.activeStall4;
 						break;
 					}
@@ -762,6 +773,7 @@ class PspGpuList {
 		this.callstack.length = 0;
 		this.pauseSignal = null;
 		this.syncSignal = false;
+		this.invalidSignal = false;
 		this.started = false;
 		this.interrupted = false;
 		this.transferDeadline = 0;
