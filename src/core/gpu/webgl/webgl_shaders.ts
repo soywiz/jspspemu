@@ -385,13 +385,22 @@ uniform int u_enableSkinning;
   uniform vec4 u_materialDiffuse;
   uniform vec4 u_materialSpecular;
   uniform vec4 u_materialEmissive;
-  uniform float u_specularPower;
+  uniform highp float u_specularPower;
   uniform int u_materialUpdate;
   uniform int u_separateSpecular;
   out vec3 v_Specular;
 
-  float lightPower(float base, float exponent) {
-    return exponent <= 0.0 ? 1.0 : pow(max(base, 0.0), exponent);
+  highp float lightPower(highp float base, highp float exponent) {
+    if ((floatBitsToUint(exponent) & 0x80000000u) != 0u || exponent == 0.0) return 1.0;
+    if (!(base > 0.0)) return 0.0;
+    // The GE saturates the exponent below 512 and truncates its mantissa to four bits.
+    if (exponent >= 512.0 || isnan(exponent)) exponent = 496.0;
+    highp float power = uintBitsToFloat(floatBitsToUint(exponent) & 0xfff80000u);
+    // The logarithm and its inverse are linear between powers of two.
+    highp int floatOne = 0x3f800000;
+    highp float linearLog = float(int(floatBitsToUint(min(base, 1.0))) - floatOne) / 8388608.0;
+    highp float value = linearLog * power;
+    return exp2(floor(value)) * (1.0 + fract(value));
   }
 
   void applyLighting(highp vec3 position, vec3 normal, vec3 viewDirection) {

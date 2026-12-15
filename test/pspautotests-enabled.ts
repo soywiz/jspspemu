@@ -505,6 +505,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/filtering/precisionnearest2d',
     'gpu/filtering/precisionnearest3d',
     'gpu/lighting/shademap',
+    'gpu/lighting/specular',
     'gpu/primitives/continue',
     'gpu/primitives/indices',
     'gpu/primitives/indices32',
