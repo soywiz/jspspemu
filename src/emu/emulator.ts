@@ -49,6 +49,7 @@ import {StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
 import {MemoryVfs} from "../hle/vfs/vfs_memory";
+import {TerminalVfs} from "../hle/vfs/vfs_terminal";
 import {UriDirectoryReader, UriVfs} from "../hle/vfs/vfs_uri";
 import {ZipVfs} from "../hle/vfs/vfs_zip";
 import {FileOpenFlags, ProxyVfs, Vfs} from "../hle/vfs/vfs";
@@ -205,6 +206,8 @@ export class Emulator {
         this.fileManager
             .mount('fatms0', msvfs)
             .mount('ms0', msvfs)
+            .mount('tty0', new TerminalVfs(text => this.context.onStdout.dispatch(text)))
+            .mount('tty1', new TerminalVfs(text => this.context.onStderr.dispatch(text)))
             .mount('mscmhc0', msvfs)
             .mount('msstor', msstor)
             .mount('msstor0', msstor)

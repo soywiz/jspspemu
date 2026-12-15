@@ -35,6 +35,17 @@ const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: str
 
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
+    if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
+    if (name === 'io/open/tty0') {
+        // PSPLink holds file descriptors open before running this fixture.
+        const start = /^\[x\]   Read only: ([\da-f]{8})$/m.exec(output);
+        const first = start ? parseInt(start[1], 16) : -1;
+        if (first < 3 || first > 0x7fffffff) return output;
+        return output.replace(/^(\[x\]   [^\n]+: )([\da-f]{8})$/gm, (line, label, value) => {
+            const descriptor = parseInt(value, 16);
+            return descriptor >= first && descriptor <= 0x7fffffff ? `${label}fd +${descriptor - first}` : line;
+        });
+    }
     if (name === 'net/adhoc/pair/ptpconnect_host') {
         return output.replace(/^(Round \d+: listener ACCEPT) after (\d+) us, Accept ok$/gm,
             (line, title, elapsed) => Number(elapsed) <= 2000000 ? `${title} within timeout, Accept ok` : line);

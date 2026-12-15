@@ -426,6 +426,13 @@ export class ThreadManForUser {
         return current.rescheduleAfterWake(thread.running && thread.priority < current.priority);
 	}
 
+    // Retail PSP firmware exposes no profiling register block.
+    @nativeFunction(0x64D4540E, 150)
+    @U32 sceKernelReferThreadProfiler() { return 0; }
+
+    @nativeFunction(0x8218B4DD, 150)
+    @U32 sceKernelReferGlobalProfiler() { return 0; }
+
     @nativeFunction(0x2C34E053, 150)
     @I32 sceKernelReleaseWaitThread(@THREAD current: Thread, @I32 threadId: number) {
         if (threadId === 0 || threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
