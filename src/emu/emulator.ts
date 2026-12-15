@@ -27,7 +27,7 @@ import {
     Stream,
     UrlAsyncStream
 } from "../global/stream";
-import {detectFormatAsync} from "../format/format";
+import {detectFormatAsync, detectPspExecutableFormat} from "../format/format";
 import {Cso} from "../format/cso";
 import {Pbp, PbpNames} from "../format/pbp";
 import {decrypt} from "../hle/elf_crypted_prx";
@@ -339,10 +339,12 @@ export class Emulator {
                         console.error(e)
                     }
 
-                    //const exists = await isoFs.existsAsync('PSP_GAME/SYSDIR/EBOOT.BIN');
-                    //const path = exists ? 'PSP_GAME/SYSDIR/EBOOT.BIN' : 'PSP_GAME/SYSDIR/BOOT.BIN';
-                    const exists = await isoFs.existsAsync('PSP_GAME/SYSDIR/BOOT.BIN');
-                    const path = exists ? 'PSP_GAME/SYSDIR/BOOT.BIN' : 'PSP_GAME/SYSDIR/EBOOT.BIN';
+                    // Some discs store a zero-filled placeholder in BOOT.BIN.
+                    const bootPath = 'PSP_GAME/SYSDIR/BOOT.BIN';
+                    const boot = iso.childrenByPath[bootPath];
+                    const header = boot && !boot.isDirectory && boot.size >= 4
+                        ? Stream.fromArrayBuffer(await boot.readChunkAsync(0, 4)) : undefined;
+                    const path = header && detectPspExecutableFormat(header) ? bootPath : 'PSP_GAME/SYSDIR/EBOOT.BIN';
                     const bootBinData = await isoFs.readAllAsync(path)
                     return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), `disc0:/${path}`);
                 }

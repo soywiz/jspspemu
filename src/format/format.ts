@@ -1,6 +1,14 @@
 ﻿import "../emu/global"
 import {AsyncStream, Stream} from "../global/stream";
-import {PromiseFast} from "../global/utils";
+
+export function detectPspExecutableFormat(header: Stream): 'elf' | 'psp' | undefined {
+    if (header.available < 4) return;
+    switch (header.clone().readString(4)) {
+        case '\u007FELF': return 'elf';
+        case '~PSP':
+        case '~SCE': return 'psp';
+    }
+}
 
 export async function detectFormatAsync(asyncStream: AsyncStream): Promise<string> {
 	const data = await asyncStream.readChunkAsync(0, 4)
@@ -9,6 +17,8 @@ export async function detectFormatAsync(asyncStream: AsyncStream): Promise<strin
         console.error(asyncStream);
         throw (new Error("detectFormatAsync: Buffer is too small (" + data.byteLength + ")"));
     }
+    const executableFormat = detectPspExecutableFormat(stream);
+    if (executableFormat) return executableFormat;
     const magic = stream.readString(4);
     switch (magic) {
         case 'PK\u0001\u0002':
@@ -16,9 +26,6 @@ export async function detectFormatAsync(asyncStream: AsyncStream): Promise<strin
         case 'PK\u0005\u0006':
             return 'zip';
         case '\u0000PBP': return 'pbp';
-        case '\u007FELF': return 'elf';
-        case '~PSP':
-        case '~SCE': return 'psp';
         case 'CISO': return 'ciso';
         case '\u0000\u0000\u0000\u0000':
             const data = await asyncStream.readChunkAsync(0x10 * 0x800, 6)
