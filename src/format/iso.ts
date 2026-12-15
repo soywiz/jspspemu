@@ -158,14 +158,18 @@ export interface IIsoNode {
 class IsoNode implements IIsoNode {
     childs: IsoNode[] = [];
     childsByName: StringDictionary<IsoNode> = {};
+    readonly name: string;
+    readonly versionSuffix: string;
 
     constructor(private iso: Iso, public directoryRecord: DirectoryRecord, public parent: IsoNode|null = null) {
+        const identifier = directoryRecord.name;
+        this.versionSuffix = directoryRecord.isDirectory ? '' : /;\d+$/.exec(identifier)?.[0] ?? '';
+        this.name = identifier.slice(0, identifier.length - this.versionSuffix.length);
     }
 
     get isRoot() { return this.parent == null; }
     get size() { return this.directoryRecord.size; }
     get path():string { return (this.parent && !this.parent.isRoot) ? (`${this.parent.path}/${this.name}`) : this.name; }
-    get name() { return this.directoryRecord.name;  }
     get isDirectory() { return this.directoryRecord.isDirectory; }
 	get date() { return this.directoryRecord.date.date; }
 	get extent() { return this.directoryRecord.extent; }
@@ -180,6 +184,7 @@ class IsoNode implements IIsoNode {
     addChild(child: IsoNode) {
         this.childs.push(child);
         this.childsByName[child.name] = child;
+        if (child.versionSuffix) this.childsByName[child.name + child.versionSuffix] = child;
     }
 
     toString() {
@@ -304,6 +309,7 @@ export class Iso extends BaseAsyncStream {
             parentIsoNode.addChild(child);
             this._children.push(child);
             this._childrenByPath[child.path] = child;
+            if (child.versionSuffix) this._childrenByPath[child.path + child.versionSuffix] = child;
         }
 
         for (const child of parentIsoNode.childs) {

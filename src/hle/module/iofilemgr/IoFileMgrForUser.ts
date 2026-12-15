@@ -612,7 +612,7 @@ export class IoFileMgrForUser {
                 this.writeFatDirentNames(hleIoDirentPtr.sliceFrom(privateData).readUInt32(), stat.shortName, longName);
             }
         }
-        return remaining;
+        return directory.isUmd ? 1 : remaining;
 	}
 
     private writeFatDirentNames(pointer: number, shortName: string, longName: string) {

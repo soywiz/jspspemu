@@ -47,7 +47,7 @@ export class HleFile {
 export class HleDirectory {
 	cursor = 0;
 
-	constructor(public childs: VfsStat[]) {
+	constructor(public childs: VfsStat[], readonly isUmd: boolean) {
 	}
 
 	read() {
@@ -129,10 +129,11 @@ export class FileManager {
 
 	async openDirectoryAsync(name: string) {
         const uri = this.cwd.append(new Uri(name));
-		const entry = await this.getDevice(uri.device).openDirectoryAsync(uri);
+		const device = this.getDevice(uri.device);
+		const entry = await device.openDirectoryAsync(uri);
 		try {
 			if (!entry.isDirectory) throw new FileNotFoundError(name);
-			return new HleDirectory(await entry.enumerateAsync());
+			return new HleDirectory(await entry.enumerateAsync(), /^(disc|umd)[01]$/.test(device.name));
 		} finally {
 			entry.close();
 		}

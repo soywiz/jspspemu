@@ -14,6 +14,7 @@ import {Iso} from "../src/format/iso";
 
 const upstreamRoot = 'data/pspautotests-disabled';
 const umdTestImage = upstreamRoot + '/demos/cube.iso';
+const umdDirectoryImage = 'data/fixtures/umd-directory.iso';
 
 async function readBrowserDirectory(url: string): Promise<HostDirectory> {
     const data = await downloadFileAsync(`${url}?directory`);
@@ -208,8 +209,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     ]);
     if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
-    const disc = name === 'umd/raw_access/raw_access'
-        ? await Iso.fromStreamAsync(MemoryAsyncStream.fromArrayBuffer(await downloadFileAsync(umdTestImage)))
+    const discImage = name === 'umd/raw_access/raw_access' ? umdTestImage : name === 'umd/io/umd_io' ? umdDirectoryImage : undefined;
+    const disc = discImage
+        ? await Iso.fromStreamAsync(MemoryAsyncStream.fromArrayBuffer(await downloadFileAsync(discImage)))
         : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
     // These cases repeat operations with guest waits. Nested browser timers also slow savedata polling.
