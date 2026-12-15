@@ -91,6 +91,14 @@ function normalizeOutput(text: string, name: string) {
         return output.replace(/^(\[x\]   (?:NULL dest|NULL source|Both NULL): )(?:09d40000|00000000)(,.*)$/gm, '$1$2')
             .replace(/^(\[x\]   (?:No colons|Spaces \(sets of 1\)|Spaces \(with a zero\)|NULL separators): )[\da-f]{6}([\da-f]{2},.*)$/gm, '$1$2');
     }
+    if (name === 'intr/waits') {
+        // These nonblocking outcomes depend on whether the display is already
+        // in VBlank or the earlier asynchronous seek has finished at the call.
+        return output.replace(/^(\[x\] sceDisplayWaitVblank(?:CB)?:\n\[x\]   Interrupts disabled:) (?:800201a7|00000001)\n(\[\?\]   Dispatch disabled:) (?:800201a7|00000001)$/gm,
+            '$1 valid VBlank result\n$2 valid VBlank result')
+            .replace(/^(\[x\] sceIoWaitAsyncCB:\n[^\n]+\n[^\n]+\n\[\?\]   Valid - interrupts disabled:) (?:800201a7|00000000|8002032a)\n(\[\?\]   Valid - dispatch disabled:) (?:800201a7|00000000|8002032a)$/m,
+                '$1 valid async state\n$2 valid async state');
+    }
     if (name === 'net/adhoc/pair/gamemodeinfo_host') {
         // Polling observes a different phase of each peer's receive clock. The
         // fixture still requires frequent packets and fresh receive timestamps.

@@ -210,6 +210,7 @@ export const enabledPspAutotests: readonly string[] = [
     'intr/releasesub',
     'intr/suspended',
     'intr/vblank/vblank',
+    'intr/waits',
     'io/async/async',
     'io/cwd/cwd',
     'io/directory/directory',
