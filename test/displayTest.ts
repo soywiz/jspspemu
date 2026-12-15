@@ -3,6 +3,7 @@ import {InterruptManager} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {Stream} from '../src/global/stream';
+import {KernelClock} from '../src/hle/manager/kernelclock';
 import {assert, describe, it} from './@microtest';
 
 describe('PSP vblank', () => {
@@ -43,6 +44,25 @@ describe('PSP vblank', () => {
             assert.equal(frames, 119);
             assert.equal(waits, 119);
             display.unregister();
+        }
+    });
+});
+
+describe('PSP scheduler clock', () => {
+    it('wakes for a timer scheduled while idle', async () => {
+        for (const hasLaterTimer of [false, true]) {
+            const clock = new KernelClock(() => clock.runDue());
+            if (hasLaterTimer) clock.schedule(20_000_000, () => {});
+            clock.idle();
+            let timeout: number | undefined;
+            try {
+                const fired = new Promise<true>(resolve => clock.schedule(6, () => resolve(true)));
+                const stalled = new Promise<false>(resolve => { timeout = window.setTimeout(() => resolve(false), 1000); });
+                assert.equal(await Promise.race([fired, stalled]), true);
+            } finally {
+                window.clearTimeout(timeout);
+                clock.stop();
+            }
         }
     });
 });

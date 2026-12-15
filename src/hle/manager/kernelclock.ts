@@ -41,9 +41,16 @@ export class KernelClock {
     }
 
     schedule(microseconds: number, run: () => void) {
+        // Host completions can schedule guest work after the scheduler has gone idle.
+        const wasIdle = this.idleStart !== undefined;
+        if (wasIdle) this.leaveIdle();
         const timer = {deadline: this.cycles + Math.ceil(microseconds * CYCLES_PER_MICROSECOND), run};
         const index = this.timers.findIndex(other => other.deadline > timer.deadline);
         this.timers.splice(index < 0 ? this.timers.length : index, 0, timer);
+        if (wasIdle) {
+            if (this.timeUntilDeadline <= 0) this.wakeScheduler();
+            else this.idle();
+        }
         return () => {
             const index = this.timers.indexOf(timer);
             if (index >= 0) this.timers.splice(index, 1);
