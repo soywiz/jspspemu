@@ -282,6 +282,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/states',
     'net/inet/stats',
     'net/inet/udp',
+    'net/npauth/ticketparam',
     'net/parseuri/edge',
     'net/parseuri/escape',
     'net/parseuri/parse',
