@@ -1,5 +1,5 @@
 ﻿import {Stream} from "../../global/stream";
-import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, Cancelable, Compensate, PromiseFast, Signal1, WaitingThreadInfo} from "../../global/utils";
 import {Struct, StructUInt32} from "../../global/struct";
 import {EmulatorContext} from "../../emu/context";
 import {Memory} from "../../core/memory";
@@ -104,7 +104,8 @@ export class sceGe_user {
 
 	@nativeFunction(0x03444EB4, 150)
     @U32 sceGeListSync(@I32 displayListId: number, @I32 syncType: SyncType, @THREAD thread: Thread) {
-        return this.context.gpu.listSync(displayListId, syncType, this.waitError(thread));
+        const result = this.context.gpu.listSync(displayListId, syncType, this.waitError(thread));
+        return this.waitForSync(thread, 'sceGeListSync', result, Compensate.NO);
     }
 
     @nativeFunction(0xE0D68148, 150)
@@ -119,10 +120,25 @@ export class sceGe_user {
             const error = this.waitError(thread);
             if (error) return error;
         }
-        const result = this.context.gpu.drawSync(syncType);
-		return typeof result === 'number' ? result :
-			new WaitingThreadInfo('sceGeDrawSync', this.context.gpu, result, AcceptCallbacks.NO, Compensate.YES);
+        return this.waitForSync(thread, 'sceGeDrawSync', this.context.gpu.drawSync(syncType), Compensate.YES);
 	}
+
+    private waitForSync(thread: Thread, name: string, result: number | PromiseFast<number> | Signal1<number | Error>, compensate: Compensate) {
+        if (typeof result === 'number') return result;
+        const gpu = this.context.gpu;
+        if (result instanceof PromiseFast) return new WaitingThreadInfo(name, gpu, result, AcceptCallbacks.NO, compensate);
+        let subscription!: Cancelable;
+        const start = compensate === Compensate.YES ? performance.now() : undefined;
+        const promise = new PromiseFast<number>((resolve, reject) => {
+            subscription = result.add(status => {
+                if (typeof status !== 'number') return reject(status);
+                // GE interrupts wake guest threads before the scheduler chooses another runnable thread.
+                thread.completeWait(promise, status, start);
+                resolve(status);
+            });
+        });
+        return new WaitingThreadInfo(name, gpu, promise, AcceptCallbacks.NO, Compensate.NO, () => subscription.cancel());
+    }
 
 	private waitError(thread: Thread) {
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;

@@ -168,6 +168,7 @@ export const enabledPspAutotests: readonly string[] = [
     'gpu/displaylist/alignment',
     'gpu/displaylist/state',
     'gpu/ge/break',
+    'gpu/ge/breakwait',
     'gpu/ge/callbackstate',
     'gpu/ge/context',
     'gpu/ge/edram',

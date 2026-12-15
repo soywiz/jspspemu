@@ -9,7 +9,7 @@ import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import { copyGeTransfer } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {Stream} from "../../global/stream";
-import {addressToHex, Cancelable, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
+import {addressToHex, Cancelable, Microtask, PromiseFast, Signal1, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../interrupt";
@@ -165,8 +165,7 @@ class PspGpuList {
     started = false;
 	interrupted = false;
 	status = DisplayListStatus.Paused;
-    private promise: PromiseFast<number> | null = null;
-    private promiseResolve: ((status: number) => void) | null = null;
+    private readonly completion = new Signal1<number | Error>();
 	errorCount: number = 0;
 
 	constructor(public id: number, public stats: GpuStats, public memory: Memory, private runner: PspGpuListRunner,
@@ -179,9 +178,8 @@ class PspGpuList {
         this.completed = true;
         this.status = DisplayListStatus.Completed;
 		this.runner.deallocate(this);
-        this.promiseResolve?.(0);
-        this.promise = null;
-        this.promiseResolve = null;
+        this.completion.dispatch(0);
+        this.completion.clear();
     }
 
     invalidate() {
@@ -749,10 +747,8 @@ class PspGpuList {
         this.runner.schedule();
     }
 
-    waitAsync() {
-        if (this.completed) return 0;
-        if (!this.promise) this.promise = new PromiseFast(resolve => this.promiseResolve = resolve);
-        return this.promise;
+    waitForCompletion() {
+        return this.completed ? 0 : this.completion;
     }
 }
 
@@ -761,7 +757,7 @@ class PspGpuListRunner {
 	private runningLists: PspGpuList[] = [];
 	private pausedHeadStall4 = 0;
 	private nextListIndex = 0;
-	private drawWait: {promise: PromiseFast<number>, resolve: (status: number) => void, reject: (error: Error) => void} | null = null;
+	private drawWait?: Signal1<number | Error>;
 	private scheduled = false;
 	private processing = false;
 	readonly state = new GpuState();
@@ -855,14 +851,17 @@ class PspGpuListRunner {
         this.runningLists.remove(list);
         const wait = this.drawWait;
         if (this.current || !wait) return;
-        this.drawWait = null;
+        this.drawWait = undefined;
+        const complete = (result: number | Error) => wait.dispatch(result);
+        let result: number | PromiseFast<number>;
         try {
-            const result = this.gpu.finishDrawSync();
-            if (typeof result === 'number') wait.resolve(result);
-            else result.thenFast(wait.resolve, wait.reject);
+            result = this.gpu.finishDrawSync();
         } catch (error) {
-            wait.reject(error as Error);
+            complete(error as Error);
+            return;
         }
+        if (typeof result === 'number') complete(result);
+        else result.thenFast(complete, complete);
 	}
 
 	reset() {
@@ -877,23 +876,14 @@ class PspGpuListRunner {
 		return this.current?.status ?? DisplayListStatus.Completed;
 	}
 
-	waitAsync() {
+	waitForCompletion() {
 		if (!this.current) {
 			for (const list of this.lists) {
 				if (list.completed) list.invalidate();
 			}
 			return this.gpu.finishDrawSync();
 		}
-		if (!this.drawWait) {
-			let resolve!: (status: number) => void;
-			let reject!: (error: Error) => void;
-			const promise = new PromiseFast<number>((onResolve, onReject) => {
-				resolve = onResolve;
-				reject = onReject;
-			});
-			this.drawWait = {promise, resolve, reject};
-		}
-		return this.drawWait.promise;
+		return this.drawWait ??= new Signal1<number | Error>();
     }
 }
 
@@ -1059,7 +1049,7 @@ export class PspGpu implements Component {
         if (syncType !== SyncType.Peek && syncType !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
         if (syncType === SyncType.WaitForCompletion && waitError) return waitError;
         this.listRunner.runPending();
-        return syncType === SyncType.Peek ? list.syncStatus : list.waitAsync();
+        return syncType === SyncType.Peek ? list.syncStatus : list.waitForCompletion();
 		//return 0;
     }
 
@@ -1179,7 +1169,7 @@ export class PspGpu implements Component {
 		}
 	}
 
-	drawSync(syncType: SyncType): number | PromiseFast<number> {
+	drawSync(syncType: SyncType) {
 		if (syncType !== SyncType.Peek && syncType !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
 		if (syncType === SyncType.Peek) {
 			this.listRunner.runPending();
@@ -1189,7 +1179,7 @@ export class PspGpu implements Component {
 			return this.listRunner.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 		}
 		this.listRunner.runPending();
-		return this.listRunner.waitAsync();
+		return this.listRunner.waitForCompletion();
 	}
 }
 
