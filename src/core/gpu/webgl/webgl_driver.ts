@@ -481,6 +481,7 @@ export class WebGlPspDrawDriver {
 		let vs = this.vs.setState(state);
 		const primType = batch.primType;
 		const isSprite = primType === PrimitiveType.Sprites;
+		const throughSprite = isSprite && vs.transform2D;
 		const projectedSprite = isSprite && !vs.transform2D;
 		const lighting = !vs.transform2D && state.lightning.enabled;
 		const textured = state.isTextured;
@@ -533,6 +534,7 @@ export class WebGlPspDrawDriver {
 		
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
         if (textureProjection) effects |= VertexEffects.TextureProjection;
+        if (throughSprite) effects |= VertexEffects.ThroughSprite;
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
         if (primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip) effects |= VertexEffects.Lines;
         if (primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
@@ -559,12 +561,14 @@ export class WebGlPspDrawDriver {
             const height = vs.transform2D ? 272 : Math.abs(state.viewport.height * 2);
             program.getUniform('u_pointViewport').set3f(width, height, this.getScaleRatio());
         }
-        if (effects & (VertexEffects.Lines | VertexEffects.Triangles)) {
-            const viewportWidth = vs.transform2D ? this.canvas.width : Math.abs(state.viewport.width * 2) * this.getScaleRatio();
-            const viewportHeight = vs.transform2D ? this.canvas.height : Math.abs(state.viewport.height * 2) * this.getScaleRatio();
+        if (effects & (VertexEffects.Lines | VertexEffects.Triangles | VertexEffects.ThroughSprite)) {
+            const ratio = this.getScaleRatio();
+            const viewportWidth = vs.transform2D ? this.canvas.width : Math.abs(state.viewport.width * 2) * ratio;
+            const viewportHeight = vs.transform2D ? this.canvas.height : Math.abs(state.viewport.height * 2) * ratio;
             const step = 1 / 16;
-            const x = effects & VertexEffects.Lines ? step : -step;
-            const y = effects & VertexEffects.Lines ? 0 : step;
+            const line = (effects & VertexEffects.Lines) !== 0;
+            const x = throughSprite ? 0 : line ? step : -step;
+            const y = line ? 0 : step * (throughSprite ? ratio : 1);
             program.getUniform('u_rasterEdgeBias').set4f(viewportWidth > 0 ? 2 * x / viewportWidth : 0,
                 viewportHeight > 0 ? 2 * y / viewportHeight : 0, x, y);
         }

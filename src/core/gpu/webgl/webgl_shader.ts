@@ -15,6 +15,7 @@ export const enum VertexEffects {
     Triangles = 32,
     Lines = 64,
 	TextureProjection = 128,
+	ThroughSprite = 256,
 }
 
 export class ShaderCache {
@@ -50,6 +51,7 @@ export class ShaderCache {
         if (effects & VertexEffects.Points) defines.push('POINT_PRIMITIVE 1');
         if (effects & VertexEffects.Triangles) defines.push('TRIANGLE_PRIMITIVE 1');
         if (effects & VertexEffects.Lines) defines.push('LINE_PRIMITIVE 1');
+		if (effects & VertexEffects.ThroughSprite) defines.push('THROUGH_SPRITE 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
         defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);

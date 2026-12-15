@@ -145,10 +145,10 @@ uniform int u_enableBilinear;
 #endif
 
 uniform float time;
-#ifdef TRIANGLE_PRIMITIVE
+#if defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
   uniform highp vec4 u_rasterEdgeBias;
 
-  highp vec4 originalTriangleSample(highp vec4 value) {
+  highp vec4 originalRasterSample(highp vec4 value) {
     // Undo the viewport translation for interpolation using the affine value/w and 1/w planes.
     highp float reciprocalW = gl_FragCoord.w;
     highp vec4 plane = value * reciprocalW;
@@ -201,7 +201,7 @@ void main() {
     #if defined(VERTEX_COLOR) || defined(LIGHTING)
       fragColor = v_Color;
       #ifdef TRIANGLE_PRIMITIVE
-        fragColor = originalTriangleSample(v_Color);
+        fragColor = originalRasterSample(v_Color);
       #endif
     #else
       fragColor = uniformColor;
@@ -212,8 +212,8 @@ void main() {
         #ifdef TEXTURE_PROJECTION
           highp vec3 texcoord = projectedTextureSample(v_Texcoord.xyz);
           highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * textureReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
-        #elif defined(TRIANGLE_PRIMITIVE)
-          highp vec2 uv = originalTriangleSample(v_Texcoord).xy;
+        #elif defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
+          highp vec2 uv = originalRasterSample(v_Texcoord).xy;
         #else
           highp vec2 uv = v_Texcoord.xy;
         #endif
@@ -223,7 +223,7 @@ void main() {
     #endif
     #ifdef LIGHTING
       #ifdef TRIANGLE_PRIMITIVE
-        fragColor.rgb += originalTriangleSample(vec4(v_Specular, 0.0)).rgb;
+        fragColor.rgb += originalRasterSample(vec4(v_Specular, 0.0)).rgb;
       #else
         fragColor.rgb += v_Specular;
       #endif
@@ -231,7 +231,7 @@ void main() {
     #ifdef FOG
       float fog = v_Fog;
       #ifdef TRIANGLE_PRIMITIVE
-        fog = originalTriangleSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
+        fog = originalRasterSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
       #endif
       fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(fog, 0.0, 1.0));
     #endif
@@ -276,7 +276,7 @@ uniform int u_enableSkinning;
 #ifdef POINT_PRIMITIVE
   uniform highp vec3 u_pointViewport;
 #endif
-#if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE)
+#if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)
   uniform highp vec4 u_rasterEdgeBias;
 #endif
 
@@ -597,8 +597,8 @@ void main() {
     #ifndef TRANSFORM_2D
       gl_Position.xy *= u_viewportSign;
     #endif
-    #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE)
-      // The GE takes the top-left triangle edge and the right-hand pixel of a vertical line at a tie.
+    #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)
+      // The GE includes the top edge of a triangle or rectangle and the right edge of a vertical line.
       gl_Position.xy += gl_Position.w * u_rasterEdgeBias.xy;
     #endif
     #ifdef POINT_PRIMITIVE
