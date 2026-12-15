@@ -1,6 +1,7 @@
 import {AcceptCallbacks, Cancelable} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
+import {InetTcpEndpoint} from "../manager/inet_tcp";
 import {MemoryPartition} from "../manager/memory";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {Thread} from "../manager/thread";
@@ -9,6 +10,7 @@ import {BYTES, FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 
 const PDP_PACKET_TYPE = 'sceNetAdhocPdpSend';
 const PDP_STAT_SIZE = 20;
+const PTP_STAT_SIZE = 36;
 const SOCKET_LIMIT = 255;
 
 interface PdpDatagram {
@@ -26,12 +28,34 @@ interface PdpSocket {
     listener: Cancelable;
 }
 
+const enum PtpState {
+    Closed = 0,
+    Listen = 1,
+    SynSent = 2,
+    Established = 4,
+}
+
+interface PtpSocket {
+    mac: Uint8Array;
+    port: number;
+    peerMac: Uint8Array;
+    peerPort: number;
+    capacity: number;
+    endpoint?: InetTcpEndpoint;
+    backlog: number;
+    pending?: PtpSocket[];
+    cancelConnect?: () => void;
+}
+
 export class sceNetAdhoc {
     private partition?: MemoryPartition;
     private readonly pdps = new Map<number, PdpSocket>();
-    private readonly pdpReaders = new KernelWaitQueue<{id: number; read: () => number | undefined}>(this, 'sceNetAdhocPdpRecv');
+    private readonly ptps = new Map<number, PtpSocket>();
+    private readonly socketWaiters = new KernelWaitQueue<() => number | undefined>(this, 'sceNetAdhocSocket');
+    private wakingWaiters = false;
     private nextSocketId = 1;
     private nextPdpPort = 0x1000;
+    private nextPtpPort = 0x1000;
 
     constructor(private context: EmulatorContext) { }
 
@@ -46,9 +70,12 @@ export class sceNetAdhoc {
     @I32 sceNetAdhocTerm() {
         for (const socket of this.pdps.values()) socket.listener.cancel();
         this.pdps.clear();
-        this.pdpReaders.finishAll(Errors.ERROR_NET_ADHOC_SOCKET_DELETED, 0);
+        for (const socket of this.ptps.values()) this.closePtp(socket);
+        this.ptps.clear();
+        this.socketWaiters.finishAll(Errors.ERROR_NET_ADHOC_SOCKET_DELETED, 0);
         this.nextSocketId = 1;
         this.nextPdpPort = 0x1000;
+        this.nextPtpPort = 0x1000;
         this.partition?.deallocate();
         this.partition = undefined;
         return 0;
@@ -63,7 +90,7 @@ export class sceNetAdhoc {
     @I32 sceNetAdhocPdpCreate(@PTR mac: Stream | null, @U32 port: number, @I32 bufferSize: number, @I32 flag: number) {
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         if (!mac || mac.available < 6 || flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
-        if (this.pdps.size >= SOCKET_LIMIT) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
+        if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
 
         // A failed address or port check still consumes a socket ID on the PSP.
         const id = this.nextSocketId++;
@@ -84,7 +111,7 @@ export class sceNetAdhoc {
             mac: localMac, port, capacity: Math.max(0, bufferSize), queuedBytes: 0, datagrams: [],
             listener: network.onmessage(port).add(packet => {
                 if (packet.type === PDP_PACKET_TYPE && network.adhocGroup !== undefined) {
-                    this.queuePdp(id, socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
+                    this.queuePdp(socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
                 }
             }),
         };
@@ -100,7 +127,7 @@ export class sceNetAdhoc {
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         socket.listener.cancel();
         this.pdps.delete(id);
-        this.wakePdpReaders(id);
+        this.wakeSocketWaiters();
         return 0;
     }
 
@@ -124,7 +151,7 @@ export class sceNetAdhoc {
         const network = this.context.netManager;
         if (network.isLocalMac(mac)) {
             const target = this.pdpAtPort(port);
-            if (target) this.queuePdp(target[0], target[1], {mac: source.mac, port: source.port, data: payload});
+            if (target) this.queuePdp(target, {mac: source.mac, port: source.port, data: payload});
         } else {
             // The legacy relay uses an all-zero destination for broadcast.
             network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
@@ -156,14 +183,7 @@ export class sceNetAdhoc {
             return 0;
         };
 
-        const result = read();
-        if (result !== undefined) return result;
-        if (flag || !thread.state.IC || thread.state.insideInterrupt || !thread.manager.dispatchEnabled) {
-            return Errors.ERROR_NET_ADHOC_WOULD_BLOCK;
-        }
-        return this.pdpReaders.wait(thread, {id, read}, timeout || null, AcceptCallbacks.NO, {
-            timeoutResult: Errors.ERROR_NET_ADHOC_TIMEOUT,
-        });
+        return this.pollOrWait(read, timeout, flag, thread);
     }
 
     @nativeFunction(0xC7C1FC57, 150)
@@ -195,26 +215,48 @@ export class sceNetAdhoc {
     }
 
     private pdpAtPort(port: number) {
-        for (const entry of this.pdps) if (entry[1].port === port) return entry;
+        for (const socket of this.pdps.values()) if (socket.port === port) return socket;
         return undefined;
     }
 
-    private queuePdp(id: number, socket: PdpSocket, packet: PdpDatagram) {
+    private queuePdp(socket: PdpSocket, packet: PdpDatagram) {
         if (!socket.capacity || socket.queuedBytes + packet.data.length > socket.capacity) return;
         // An empty datagram still uses a queue entry.
         if (socket.datagrams.length >= socket.capacity) return;
         socket.datagrams.push(packet);
         socket.queuedBytes += packet.data.length;
-        this.wakePdpReaders(id);
+        this.wakeSocketWaiters();
     }
 
-    private wakePdpReaders(id: number) {
-        this.pdpReaders.cleanup();
-        for (const waiter of this.pdpReaders.entries.slice()) {
-            if (waiter.value.id !== id) continue;
-            const result = waiter.value.read();
-            if (result !== undefined) waiter.finish(result);
+    private pollOrWait(check: () => number | undefined, timeout: number, flag: number, thread: Thread) {
+        const result = check();
+        if (result !== undefined) return result;
+        if (flag || !thread.state.IC || thread.state.insideInterrupt || !thread.manager.dispatchEnabled) return Errors.ERROR_NET_ADHOC_WOULD_BLOCK;
+        return this.socketWaiters.wait(thread, check, timeout || null, AcceptCallbacks.NO, {timeoutResult: Errors.ERROR_NET_ADHOC_TIMEOUT});
+    }
+
+    private wakeSocketWaiters() {
+        if (this.wakingWaiters) return;
+        this.socketWaiters.cleanup();
+        this.wakingWaiters = true;
+        try {
+            let completed: boolean;
+            do {
+                completed = false;
+                for (const waiter of this.socketWaiters.entries.slice()) {
+                    const result = waiter.value();
+                    if (result === undefined) continue;
+                    waiter.finish(result);
+                    completed = true;
+                }
+            } while (completed);
+        } finally {
+            this.wakingWaiters = false;
         }
+    }
+
+    private socketLimitReached() {
+        return this.pdps.size + this.ptps.size >= SOCKET_LIMIT;
     }
 
 	/** Create own game object type data. */
@@ -253,57 +295,230 @@ export class sceNetAdhoc {
 		throw (new Error("Not implemented sceNetAdhocGameModeDeleteReplica"));
 	}
 
-	/** Open a PTP (Peer To Peer) connection */
-	@nativeFunction(0x877F6D66, 150)
-    @I32 sceNetAdhocPtpOpen(@FBYTES(6) srcmac: Uint8Array, @I32 srcport: number, @PTR destmac: Stream, @I32 destport: number, @I32 bufsize: number, @I32 delay: number, @I32 count: number, @I32 unk1: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpOpen"));
-	}
+    @nativeFunction(0x877F6D66, 150)
+    @I32 sceNetAdhocPtpOpen(@PTR local: Stream | null, @U32 localPort: number, @PTR remote: Stream | null,
+        @U32 remotePort: number, @I32 bufferSize: number, @U32 retryInterval: number, @I32 retries: number, @I32 flag: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (!local || local.available < 6 || !remote || remote.available < 6 || flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
+        const id = this.nextSocketId++;
+        const network = this.context.netManager;
+        const mac = local.readBytes(6).slice();
+        const peerMac = remote.readBytes(6).slice();
+        if (network.adhocGroup === undefined || !network.isLocalMac(mac) || peerMac.every(byte => byte === 0)) {
+            return Errors.ERROR_NET_ADHOC_INVALID_ADDRESS;
+        }
+        localPort &= 0xFFFF;
+        remotePort &= 0xFFFF;
+        if (!remotePort || remotePort === 0xFFFF || localPort === 0xFFFF) return Errors.ERROR_NET_ADHOC_INVALID_PORT;
+        const port = localPort || this.allocatePtpPort();
+        if (Array.from(this.ptps.values()).some(socket => socket.port === port &&
+            (socket.pending || (socket.peerPort === remotePort && socket.peerMac.every((byte, index) => byte === peerMac[index]))))) {
+            return Errors.ERROR_NET_ADHOC_PORT_IN_USE;
+        }
 
-	/** Wait for an incoming PTP connection */
-	@nativeFunction(0xE08BDAC1, 150)
-    @I32 sceNetAdhocPtpListen(@FBYTES(6) srcmac: Uint8Array, @I32 srcport: number, @I32 bufsize: number, @I32 delay: number, @I32 count: number, @I32 queue: number, @I32 unk1: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpListen"));
-	}
+        const capacity = bufferSize > 0 ? bufferSize : 4096;
+        const socket: PtpSocket = {mac, port, peerMac, peerPort: remotePort, capacity, backlog: 0};
+        this.ptps.set(id, socket);
+        if (network.isLocalMac(peerMac)) {
+            const listener = Array.from(this.ptps.values()).find(other => other.port === remotePort && other.pending);
+            if (listener?.pending && listener.pending.length < listener.backlog) {
+                socket.endpoint = new InetTcpEndpoint(capacity, false);
+                const endpoint = new InetTcpEndpoint(listener.capacity, false);
+                endpoint.peer = socket.endpoint;
+                socket.endpoint.peer = endpoint;
+                listener.pending.push({
+                    mac: listener.mac, port: listener.port, peerMac: mac, peerPort: port,
+                    capacity: listener.capacity, backlog: 0, endpoint,
+                });
+                this.wakeSocketWaiters();
+            }
+        } else {
+            const wait = Math.min(0x7FFFFFFF, Math.max(1000, retryInterval) * Math.max(1, retries));
+            socket.cancelConnect = this.context.threadManager.clock.schedule(wait, () => {
+                socket.cancelConnect = undefined;
+                this.wakeSocketWaiters();
+            });
+        }
+        return id;
+    }
 
-	/** Wait for connection created by sceNetAdhocPtpOpen */
-	@nativeFunction(0xFC6FC07B, 150)
-    @I32 sceNetAdhocPtpConnect(@I32 id: number, @I32 timeout: number, @I32 nonblock: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpConnect"));
-	}
+    @nativeFunction(0xE08BDAC1, 150)
+    @I32 sceNetAdhocPtpListen(@PTR local: Stream | null, @U32 localPort: number, @I32 bufferSize: number,
+        @U32 _retryInterval: number, @I32 _retries: number, @I32 backlog: number, @I32 flag: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (!local || local.available < 6 || flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
+        const id = this.nextSocketId++;
+        const network = this.context.netManager;
+        const mac = local.readBytes(6).slice();
+        if (network.adhocGroup === undefined || !network.isLocalMac(mac)) return Errors.ERROR_NET_ADHOC_INVALID_ADDRESS;
+        localPort &= 0xFFFF;
+        if (localPort === 0xFFFF) return Errors.ERROR_NET_ADHOC_INVALID_PORT;
+        const port = localPort || this.allocatePtpPort();
+        if (Array.from(this.ptps.values()).some(socket => socket.port === port)) return Errors.ERROR_NET_ADHOC_PORT_IN_USE;
 
-	/** Accept an incoming PTP connection */
-	@nativeFunction(0x9DF81198, 150)
-    @I32 sceNetAdhocPtpAccept(@I32 id: number, @PTR data: Stream, @PTR datasize: Stream, @I32 timeout: number, @I32 nonblock: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpAccept"));
-	}
+        this.ptps.set(id, {
+            mac, port, peerMac: new Uint8Array(6), peerPort: 0, capacity: bufferSize > 0 ? bufferSize : 4096,
+            backlog: Math.max(1, backlog), pending: [],
+        });
+        return id;
+    }
 
-	/** Send data */
-	@nativeFunction(0x4DA4C788, 150)
-    @I32 sceNetAdhocPtpSend(@I32 id: number, @PTR data: Stream, @PTR datasize: Stream, @I32 timeout: number, @I32 nonblock: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpSend"));
-	}
-	
-	/** Receive data */
-	@nativeFunction(0x8BEA2B3E, 150)
-    @I32 sceNetAdhocPtpRecv(@I32 id: number, @PTR data: Stream, @PTR datasize: Stream, @I32 timeout: number, @I32 nonblock: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpRecv"));
-	}
+    @nativeFunction(0xFC6FC07B, 150)
+    @I32 sceNetAdhocPtpConnect(@I32 id: number, @U32 timeout: number, @I32 flag: number, @THREAD thread: Thread) {
+        if ((flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        if (socket.pending) return Errors.ERROR_NET_ADHOC_NOT_OPENED;
+        return this.pollOrWait(() => {
+            if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (socket.endpoint?.peer) return 0;
+            if (socket.endpoint) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            return socket.cancelConnect ? undefined : Errors.ERROR_NET_ADHOC_CONNECTION_REFUSED;
+        }, timeout, flag, thread);
+    }
 
-	/** Wait for data in the buffer to be sent */
-	@nativeFunction(0x9AC2EEAC, 150)
-    @I32 sceNetAdhocPtpFlush(@I32 id: number, @I32 timeout: number, @I32 nonblock: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpFlush"));
-	}
+    @nativeFunction(0x9DF81198, 150)
+    @I32 sceNetAdhocPtpAccept(@I32 id: number, @PTR mac: Stream | null, @PTR port: Stream | null, @U32 timeout: number,
+        @I32 flag: number, @THREAD thread: Thread) {
+        if ((flag & ~1) !== 0 || (mac && mac.available < 6) || (port && port.available < 2)) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const listener = this.ptps.get(id);
+        if (!listener) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        const pending = listener.pending;
+        if (!pending) return Errors.ERROR_NET_ADHOC_NOT_LISTENING;
+        return this.pollOrWait(() => {
+            if (this.ptps.get(id) !== listener) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (!pending.length) return undefined;
+            if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
+            const socket = pending.shift()!;
+            const acceptedId = this.nextSocketId++;
+            this.ptps.set(acceptedId, socket);
+            mac?.writeBytes(socket.peerMac);
+            port?.writeUInt16(socket.peerPort);
+            return acceptedId;
+        }, timeout, flag, thread);
+    }
 
-	/** Close a socket */
-	@nativeFunction(0x157E6225, 150)
-    @I32 sceNetAdhocPtpClose(@I32 id: number, @I32 unk1: number) {
-		throw (new Error("Not implemented sceNetAdhocPtpClose"));
-	}
+    @nativeFunction(0x4DA4C788, 150)
+    @I32 sceNetAdhocPtpSend(@I32 id: number, @PTR data: Stream | null, @PTR length: Stream | null,
+        @U32 timeout: number, @I32 flag: number, @THREAD thread: Thread) {
+        if (!length || length.available < 4 || (flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        const endpoint = socket.endpoint;
+        if (!endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
+        const requested = length.slice().readInt32();
+        if (!data || requested < 0 || requested > data.available) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
+        return this.pollOrWait(() => {
+            if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            const sent = Math.min(requested, endpoint.writableBytes);
+            if (requested && !sent) return undefined;
+            endpoint.write(data.readBytes(sent).slice().buffer);
+            length.writeInt32(sent);
+            this.wakeSocketWaiters();
+            return 0;
+        }, timeout, flag, thread);
+    }
 
-	/** Get the status of all PTP objects */
-	@nativeFunction(0xB9685118, 150)
-    @I32 sceNetAdhocGetPtpStat(@PTR size: Stream, @PTR stat: Stream) {
-		throw (new Error("Not implemented sceNetAdhocGetPtpStat"));
-	}
+    @nativeFunction(0x8BEA2B3E, 150)
+    @I32 sceNetAdhocPtpRecv(@I32 id: number, @PTR data: Stream | null, @PTR length: Stream | null,
+        @U32 timeout: number, @I32 flag: number, @THREAD thread: Thread) {
+        if (!data || !length || length.available < 4 || (flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        const endpoint = socket.endpoint;
+        if (!endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
+        const count = Math.min(length.slice().readInt32(), data.available);
+        if (count < 0) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
+        return this.pollOrWait(() => {
+            if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (!endpoint.peer && !endpoint.buffered) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            const received = endpoint.read(count, false, 1);
+            if (!received) return undefined;
+            data.writeBytes(received);
+            length.writeInt32(received.length);
+            this.wakeSocketWaiters();
+            return 0;
+        }, timeout, flag, thread);
+    }
+
+    @nativeFunction(0x9AC2EEAC, 150)
+    @I32 sceNetAdhocPtpFlush(@I32 id: number, @U32 _timeout: number, @I32 flag: number) {
+        if ((flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        if (!socket.endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
+        return socket.endpoint.peer ? 0 : Errors.ERROR_NET_ADHOC_DISCONNECTED;
+    }
+
+    @nativeFunction(0x157E6225, 150)
+    @I32 sceNetAdhocPtpClose(@I32 id: number, @I32 flag: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        const socket = this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        this.ptps.delete(id);
+        this.closePtp(socket);
+        this.wakeSocketWaiters();
+        return 0;
+    }
+
+    @nativeFunction(0xB9685118, 150)
+    @I32 sceNetAdhocGetPtpStat(@PTR size: Stream | null, @U32 output: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (!size || size.available < 4) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        const sockets = [...this.ptps];
+        for (const socket of this.ptps.values()) {
+            for (const pending of socket.pending ?? []) sockets.push([-1, pending]);
+        }
+        if (!output) {
+            size.writeInt32(sockets.length * PTP_STAT_SIZE);
+            return 0;
+        }
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(output)) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        const space = Math.min(size.slice().readInt32(), memory.availableAfterAddress(output));
+        const count = Math.max(0, Math.min(sockets.length, Math.floor(space / PTP_STAT_SIZE)));
+        size.writeInt32(count * PTP_STAT_SIZE);
+        if (!count) return 0;
+
+        const entries = memory.getPointerStream(output, count * PTP_STAT_SIZE)!;
+        for (let index = 0; index < count; index++) {
+            const [id, socket] = sockets[index];
+            const state = socket.pending ? PtpState.Listen : socket.endpoint?.peer ? PtpState.Established :
+                socket.cancelConnect ? PtpState.SynSent : PtpState.Closed;
+            entries.writeUInt32(index + 1 < count ? output + (index + 1) * PTP_STAT_SIZE : 0);
+            entries.writeInt32(id);
+            entries.writeBytes(socket.mac);
+            entries.writeBytes(socket.peerMac);
+            entries.writeUInt16(socket.port);
+            entries.writeUInt16(socket.peerPort);
+            entries.writeUInt32(0); // Loopback delivery does not leave any bytes waiting to be transmitted.
+            entries.writeUInt32(socket.endpoint?.buffered ?? 0);
+            entries.writeInt32(state);
+        }
+        return 0;
+    }
+
+    private allocatePtpPort() {
+        let port: number;
+        do {
+            port = this.nextPtpPort;
+            this.nextPtpPort = port === 0x7FFF ? 0x1000 : port + 1;
+        } while (Array.from(this.ptps.values()).some(socket => socket.port === port));
+        return port;
+    }
+
+    private closePtp(socket: PtpSocket) {
+        socket.cancelConnect?.();
+        socket.endpoint?.close(false);
+        for (const pending of socket.pending ?? []) pending.endpoint?.close(false);
+    }
 }
