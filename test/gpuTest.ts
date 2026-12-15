@@ -221,7 +221,7 @@ describe('gpu', () => {
             0, 0, 0.5, 1,
             0, 0, 0, 1,
         ]);
-        const viewport = {x: 240, y: 136, width: 240, height: -136};
+        const viewport = {x: 2048, y: 2048, width: 240, height: -136, offsetX: 1808, offsetY: 1912};
 
         it('builds screen-aligned corners with the depth and color of the second endpoint', () => {
             const input = new Float32Array([

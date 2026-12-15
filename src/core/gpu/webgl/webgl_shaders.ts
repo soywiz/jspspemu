@@ -61,6 +61,7 @@ uniform int u_enableBilinear;
 #ifdef VERTEX_TEXTURE
   uniform sampler2D uSampler;
   uniform vec2 textureSize;
+  uniform highp vec2 u_textureCoordinateScale;
   uniform vec2 pixelSize;
   uniform vec2 u_geFilter;
   uniform vec2 u_geWrap;
@@ -81,7 +82,7 @@ uniform int u_enableBilinear;
   }
 
   vec4 sampleTexture(highp vec2 uv) {
-    highp vec2 texel = uv * textureSize;
+    highp vec2 texel = uv * u_textureCoordinateScale;
     bool linear = u_geFilter.x != 0.0 && u_geFilter.y != 0.0;
     if (u_geFilter.x != u_geFilter.y) {
       bool minifying = max(length(dFdx(texel)), length(dFdy(texel))) > 1.0;

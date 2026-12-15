@@ -529,6 +529,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/texmtx/source',
     'gpu/texmtx/uvs',
     'gpu/textures/rotate',
+    'gpu/textures/size',
     'gpu/vertices/carry',
     'gpu/vertices/colors',
     'gpu/vertices/morph',

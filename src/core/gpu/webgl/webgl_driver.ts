@@ -518,8 +518,8 @@ export class WebGlPspDrawDriver {
 			let vertices: ArrayBufferView = input;
 			if (projectedSprite) {
 				const viewport = state.viewport;
-				const spriteViewport = {x: viewport.x - state.offset.x, y: viewport.y - state.offset.y,
-					width: viewport.width, height: viewport.height};
+				const spriteViewport = {x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height,
+					offsetX: state.offset.x, offsetY: state.offset.y};
 				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, spriteViewport, bones,
 					lighting ? this.carriedNormal : undefined, textureProjection ? {
 						state: state.texture, carriedNormal: this.carriedNormal, carriedTexcoord: this.carriedTexcoord,

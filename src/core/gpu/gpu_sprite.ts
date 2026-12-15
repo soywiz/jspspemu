@@ -7,6 +7,11 @@ interface SpriteTextureProjection {
     carriedTexcoord: Float32Array;
 }
 
+interface SpriteViewport extends Pick<ViewPort, 'x' | 'y' | 'width' | 'height'> {
+    offsetX: number;
+    offsetY: number;
+}
+
 // Interleaved XYZ, UVQ, and packed color for WebGL. Each rectangle has the
 // same corner order as OptimizedDrawBuffer.addVerticesIndicesSprite.
 export class ProjectedSpriteBuffer {
@@ -28,7 +33,7 @@ export class ProjectedSpriteBuffer {
     private ySpan = new Float32Array(4);
 
     expand(input: Uint8Array, format: VertexInfo, matrix: Float32Array,
-           viewport: Pick<ViewPort, 'x' | 'y' | 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array,
+           viewport: SpriteViewport, bones?: Float32Array[], lightingNormal?: Float32Array,
            texture?: SpriteTextureProjection) {
         const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const pairSize = 2 * format.size;
@@ -77,8 +82,8 @@ export class ProjectedSpriteBuffer {
             const dx = (b[0] - a[0]) * viewport.width;
             const dy = (b[1] - a[1]) * viewport.height;
             const rotateUV = dx * dy < 0;
-            alignSpriteSpan(this.xSpan, a[0], b[0], viewport.width, viewport.x, 6);
-            alignSpriteSpan(this.ySpan, a[1], b[1], viewport.height, viewport.y, dx > 0 && dy < 0 ? 6 : 7);
+            alignSpriteSpan(this.xSpan, a[0], b[0], viewport.width, viewport.x, viewport.offsetX, 6);
+            alignSpriteSpan(this.ySpan, a[1], b[1], viewport.height, viewport.y, viewport.offsetY, dx > 0 && dy < 0 ? 6 : 7);
 
             // Changing the covered pixels must leave UVs on the original interpolation plane.
             const x = this.xSpan, y = this.ySpan;
@@ -178,9 +183,10 @@ export class ProjectedSpriteBuffer {
     }
 }
 
-function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number, startBias: number) {
-    const a = Math.floor((first * scale + center) * 16);
-    const b = Math.floor((second * scale + center) * 16);
+function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number,
+                         offset: number, startBias: number) {
+    const a = Math.floor((addViewportCenter(first * scale, center) - offset) * 16);
+    const b = Math.floor((addViewportCenter(second * scale, center) - offset) * 16);
     if (!scale || a === b) {
         output[0] = output[1] = first;
         output[2] = 0;
@@ -189,8 +195,15 @@ function alignSpriteSpan(output: Float32Array, first: number, second: number, sc
     }
     const start = Math.floor((a + (a < b ? startBias : 7)) / 16);
     const end = Math.floor((b + (a < b ? 7 : startBias)) / 16);
-    output[0] = (start - center) / scale;
-    output[1] = (end - center) / scale;
+    output[0] = (start + offset - center) / scale;
+    output[1] = (end + offset - center) / scale;
     output[2] = (16 * start - a) / (b - a);
     output[3] = (16 * end - a) / (b - a);
+}
+
+function addViewportCenter(position: number, center: number) {
+    if (!position || !center) return position + center;
+    // The GE aligns both terms to the larger exponent's 15 fractional bits before adding.
+    const scale = 2 ** (15 - Math.floor(Math.log2(Math.max(Math.abs(position), Math.abs(center)))));
+    return (Math.trunc(position * scale) + Math.trunc(center * scale)) / scale;
 }

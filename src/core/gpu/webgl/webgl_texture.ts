@@ -50,9 +50,9 @@ export class Texture {
 		const clutState = state.texture.clut;
 		const mipmap = textureState.mipmaps[0];
 
-        const height = mipmap.textureHeight;
+        const height = mipmap.sampledHeight;
         const bufferWidth = mipmap.bufferWidth;
-        const width = Math.min(mipmap.textureWidth, bufferWidth);
+        const width = mipmap.sampledWidth;
 
         const format = textureState.pixelFormat;
         const compressed = dxtBlockSize(format) !== 0;
@@ -236,6 +236,7 @@ export class TextureHandler {
 		//texture.bind(0, gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE);
 
 		prog.getUniform('textureSize').set2f(texture.width, texture.height);
+		prog.getUniform('u_textureCoordinateScale').set2f(Math.min(mipmap.textureWidth, mipmap.bufferWidth), mipmap.textureHeight);
 		prog.getUniform('pixelSize').set2f(1.0 / texture.width, 1.0 / texture.height);
 		prog.getUniform('u_geFilter').set2f(Number(enableBilinear && textureState.filterMinification === TextureFilter.Linear),
 			Number(enableBilinear && textureState.filterMagnification === TextureFilter.Linear));

@@ -382,11 +382,14 @@ export class MipmapState {
 	get addressEnd() { return this.address + this.sizeInBytes; }
 	get textureWidth() { return 1 << param4(this.data[Op.TSIZE0 + this.index], 0); } 
 	get textureHeight() { return 1 << param4(this.data[Op.TSIZE0 + this.index], 8); }
-	get size() { return this.bufferWidth * this.textureHeight; }
+	// The dimensions still scale coordinates, but the GE addresses nine bits per texel axis.
+	get sampledWidth() { return Math.min(this.textureWidth, this.bufferWidth, 512); }
+	get sampledHeight() { return Math.min(this.textureHeight, 512); }
+	get size() { return this.bufferWidth * this.sampledHeight; }
 	get sizeInBytes() {
 		const format = this.texture.pixelFormat;
 		const block = dxtBlockSize(format);
-		if (block) return Math.ceil(this.bufferWidth / 4) * Math.ceil(this.textureHeight / 4) * block;
+		if (block) return Math.ceil(this.bufferWidth / 4) * Math.ceil(this.sampledHeight / 4) * block;
 		return PixelConverter.getSizeInBytes(format, this.size);
 	}
 }
