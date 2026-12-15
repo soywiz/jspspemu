@@ -21,6 +21,15 @@ function randomMac() {
     return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(':');
 }
 
+function announcePeers(room) {
+    const peers = [...room.peers.values()];
+    for (const {socket, address} of peers) {
+        if (socket.readyState !== WebSocket.OPEN) continue;
+        const payload = peers.filter(peer => peer.address !== address).map(({address, nickname}) => ({address, nickname}));
+        socket.send(JSON.stringify({from: serverMac, type: 'peers', payload}));
+    }
+}
+
 function connectToServer(server) {
     const relay = new WebSocketServer({
         server,
@@ -29,24 +38,52 @@ function connectToServer(server) {
         verifyClient: allowedOrigin,
         handleProtocols: protocols => protocols.has('adhoc') ? 'adhoc' : false,
     });
-    const groups = new Map();
+    const rooms = new Map();
 
     relay.on('connection', (socket, request) => {
+        socket.on('error', () => socket.terminate());
         const url = new URL(request.url, 'http://localhost');
+        const product = url.searchParams.get('product') ?? '';
+        if (!/^[0-9a-f]{0,32}$/.test(product)) {
+            socket.close(1008, 'Invalid product');
+            return;
+        }
+        if (url.searchParams.get('scan') === '1') {
+            const networks = [...rooms.values()].filter(room => room.product === product && room.network.group).map(room => room.network);
+            socket.send(JSON.stringify({from: serverMac, type: 'scan', payload: networks}));
+            socket.close();
+            return;
+        }
+
         const group = url.searchParams.get('group') ?? '';
+        const key = product + ':' + group;
         const wanted = url.searchParams.get('mac');
-        const peers = groups.get(group) ?? new Map();
+        const existing = rooms.get(key);
         if (!/^[a-zA-Z0-9]{0,8}$/.test(group) ||
-            (wanted !== null && (!macPattern.test(wanted) || (parseInt(wanted.slice(0, 2), 16) & 3) !== 2 || peers.has(wanted)))) {
+            (wanted !== null && (!macPattern.test(wanted) || (parseInt(wanted.slice(0, 2), 16) & 3) !== 2 || existing?.peers.has(wanted)))) {
             socket.close(1008, 'Invalid group or address');
             return;
         }
 
         let address = wanted ?? randomMac();
-        while (peers.has(address)) address = randomMac();
-        groups.set(group, peers);
-        peers.set(address, socket);
+        while (existing?.peers.has(address)) address = randomMac();
+        const channel = Number(url.searchParams.get('channel'));
+        const room = existing ?? {
+            product,
+            peers: new Map(),
+            network: {
+                group,
+                channel: [1, 6, 11].includes(channel) ? channel : 1,
+                bssid: address.slice(0, -2) + (parseInt(address.slice(-2), 16) ^ 0x80).toString(16).padStart(2, '0'),
+            },
+        };
+        const nickname = (url.searchParams.get('nickname') ?? '').slice(0, 127);
+        const peers = room.peers;
+        rooms.set(key, room);
+        peers.set(address, {socket, address, nickname});
         socket.send(JSON.stringify({from: serverMac, port: 0, type: 'setid', payload: address}));
+        socket.send(JSON.stringify({from: serverMac, type: 'network', payload: room.network}));
+        announcePeers(room);
 
         socket.on('message', (bytes, binary) => {
             if (binary) return;
@@ -64,19 +101,19 @@ function connectToServer(server) {
             const sourcePort = Number.isInteger(message.sourcePort) ? message.sourcePort & 0xFFFF : undefined;
             const packet = JSON.stringify({from: address, port, sourcePort, type, payload});
             if (message.to === broadcast) {
-                for (const peer of peers.values()) {
+                for (const {socket: peer} of peers.values()) {
                     if (peer !== socket && peer.readyState === WebSocket.OPEN) peer.send(packet);
                 }
             } else {
-                const peer = peers.get(message.to);
+                const peer = peers.get(message.to)?.socket;
                 if (peer?.readyState === WebSocket.OPEN) peer.send(packet);
             }
         });
 
-        socket.on('error', () => socket.terminate());
         socket.on('close', () => {
             peers.delete(address);
-            if (!peers.size) groups.delete(group);
+            if (peers.size) announcePeers(room);
+            else rooms.delete(key);
         });
     });
     return relay;

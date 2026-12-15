@@ -9,8 +9,24 @@ export interface NetPacket {
 	payload: Uint8Array;
 }
 
+export interface AdhocNetwork {
+	group: string;
+	channel: number;
+	bssid: Uint8Array;
+}
+
+export interface AdhocPeer {
+	mac: Uint8Array;
+	nickname: string;
+}
+
 export class NetManager {
 	adhocGroup?: string;
+	adhocNetwork?: AdhocNetwork;
+	adhocPeers: AdhocPeer[] = [];
+	private adhocProduct = '';
+	private adhocNickname = '';
+	private adhocChannel = 1;
 	private ws: WebSocket|null = null;
 	private reconnectTimer?: number;
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
@@ -21,32 +37,65 @@ export class NetManager {
 		return address.length === 6 && [this.mac, this.initialMac].some(mac => address.every((byte, index) => byte === mac[index]));
 	}
 
+	configureAdhoc(product: Uint8Array, nickname: string, channel: number) {
+		this.adhocProduct = Array.from(product, byte => byte.toString(16).padStart(2, '0')).join('');
+		this.adhocNickname = nickname;
+		this.adhocChannel = channel || 1;
+	}
+
+	scanAdhocNetworks(receive: (networks: AdhocNetwork[]) => void) {
+		const socket = this.openRelay(new URLSearchParams({scan: '1', product: this.adhocProduct}));
+		if (!socket) return;
+		socket.onmessage = ({data}) => {
+			const message = JSON.parse(data);
+			if (message.from !== 'ff:ff:ff:ff:ff:ff' || message.type !== 'scan' || !Array.isArray(message.payload)) return;
+			const networks: unknown[] = message.payload;
+			receive(networks.map(readAdhocNetwork).filter(network => network !== undefined));
+		};
+		return () => {
+			socket.onmessage = null;
+			socket.close();
+		};
+	}
+
 	onmessage(port: number) {
 		if (!this._onmessageSignals[port]) this._onmessageSignals[port] = new Signal1<NetPacket>();
 		return this._onmessageSignals[port];
 	}
 
 	connectOnce() {
-		if (this.adhocGroup === undefined || this.ws || this.reconnectTimer !== undefined ||
-			typeof location === 'undefined' || !location.host || typeof WebSocket === 'undefined') return;
-		const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-		const params = new URLSearchParams({group: this.adhocGroup, mac: mac2string(this.mac)});
-		this.ws = new WebSocket(`${protocol}//${location.host}/adhoc?${params}`, 'adhoc');
+		if (this.adhocGroup === undefined || this.ws || this.reconnectTimer !== undefined) return;
+		const params = new URLSearchParams({
+			group: this.adhocGroup, mac: mac2string(this.mac), product: this.adhocProduct,
+			nickname: this.adhocNickname, channel: String(this.adhocChannel),
+		});
+		const socket = this.openRelay(params);
+		if (!socket) return;
+		this.ws = socket;
 
-		this.ws.onclose = () => {
+		socket.onclose = () => {
 			this.ws = null;
+			this.adhocPeers = [];
 			this.reconnectTimer = window.setTimeout(() => {
 				this.reconnectTimer = undefined;
 				this.connectOnce();
 			}, 5000);
 		};
-		this.ws.onmessage = (e) => {
+		socket.onmessage = (e) => {
             const info = JSON.parse(e.data);
             if (info.from == 'ff:ff:ff:ff:ff:ff') {
 				console.info('NetManager: from_server:', info);
 				switch (info.type) {
 					case 'setid':
 						if (validMac(info.payload)) this.mac = string2mac(info.payload);
+						break;
+					case 'network':
+						this.adhocNetwork = readAdhocNetwork(info.payload) ?? this.adhocNetwork;
+						break;
+					case 'peers':
+						if (!Array.isArray(info.payload)) break;
+						const peers: unknown[] = info.payload;
+						this.adhocPeers = peers.map(readAdhocPeer).filter(peer => peer !== undefined);
 						break;
 				}
             } else if (validMac(info.from)) {
@@ -63,8 +112,16 @@ export class NetManager {
 		};
 	}
 
+	private openRelay(params: URLSearchParams) {
+		if (typeof location === 'undefined' || !location.host || typeof WebSocket === 'undefined') return;
+		const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+		return new WebSocket(`${protocol}//${location.host}/adhoc?${params}`, 'adhoc');
+	}
+
 	leaveAdhocGroup() {
 		this.adhocGroup = undefined;
+		this.adhocNetwork = undefined;
+		this.adhocPeers = [];
 		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = undefined;
 		const ws = this.ws;
@@ -85,4 +142,19 @@ export class NetManager {
 
 function validMac(value: unknown): value is string {
 	return typeof value === 'string' && /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value);
+}
+
+function readAdhocNetwork(value: unknown): AdhocNetwork | undefined {
+	if (!value || typeof value !== 'object') return;
+	const {group, channel, bssid} = value as {group?: unknown; channel?: unknown; bssid?: unknown};
+	if (typeof group !== 'string' || !/^[a-zA-Z0-9]{0,8}$/.test(group) ||
+		typeof channel !== 'number' || ![1, 6, 11].includes(channel) || !validMac(bssid)) return;
+	return {group, channel, bssid: string2mac(bssid)};
+}
+
+function readAdhocPeer(value: unknown): AdhocPeer | undefined {
+	if (!value || typeof value !== 'object') return;
+	const {address, nickname} = value as {address?: unknown; nickname?: unknown};
+	if (!validMac(address) || typeof nickname !== 'string') return;
+	return {mac: string2mac(address), nickname};
 }

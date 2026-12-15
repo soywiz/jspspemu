@@ -5,6 +5,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const esbuild = require('esbuild');
+const {connectToServer} = require('./adhoc_server');
 
 async function directoryStats(directory) {
     const stat = async file => {
@@ -109,6 +110,7 @@ async function main() {
             else response.writeHead(500).end();
         }
     });
+    const relay = (!cases.length || cases.some(name => name.startsWith('net/adhoc/pair/'))) ? connectToServer(server) : undefined;
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
 
@@ -133,6 +135,10 @@ async function main() {
         clearTimeout(watchdog);
         browser.kill();
         await closed.catch(() => {});
+        if (relay) {
+            for (const socket of relay.clients) socket.terminate();
+            relay.close();
+        }
         await new Promise(resolve => server.close(resolve));
         await fs.rm(profile, {recursive: true, force: true});
     }

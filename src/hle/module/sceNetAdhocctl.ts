@@ -1,7 +1,12 @@
 import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
+import {mac2string} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {AdhocNetwork, AdhocPeer} from "../manager/net";
 import {I32, nativeFunction, PTR, STRING, U32} from "../utils";
+
+const SCAN_INFO_SIZE = 28;
+const PEER_INFO_SIZE = 152;
 
 const enum State {
     Disconnected = 0,
@@ -22,6 +27,8 @@ export class sceNetAdhocctl {
     private authInitialized = false;
     private cancelPending?: () => void;
     private cancelIdleDisconnect?: () => void;
+    private cancelScan?: () => void;
+    private scannedNetworks: AdhocNetwork[] = [];
     private readonly handlers = new Map<number, {callback: number; argument: number}>();
 
     constructor(private context: EmulatorContext) { }
@@ -41,6 +48,8 @@ export class sceNetAdhocctl {
         product.position -= 4;
         this.product = product.readBytes(16).slice();
         this.authInitialized = true;
+        const config = this.context.config;
+        this.context.netManager.configureAdhoc(this.product.subarray(0, 13), config.nickname, config.adhocChannel);
         return 0;
     }
 
@@ -54,6 +63,9 @@ export class sceNetAdhocctl {
     private clearSession() {
         this.cancelTransition();
         this.clearIdleDisconnect();
+        this.cancelScan?.();
+        this.cancelScan = undefined;
+        this.scannedNetworks = [];
         this.product = undefined;
         this.handlers.clear();
         this.state = State.Disconnected;
@@ -70,15 +82,35 @@ export class sceNetAdhocctl {
         return this.connect(group, 4100000);
     }
 
-    private connect(group: string | null, delay: number) {
+    @nativeFunction(0x5E7F79C9, 150)
+    @I32 sceNetAdhocctlJoin(@PTR output: Stream | null) {
+        if (!output || output.available < SCAN_INFO_SIZE) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        output.readUInt32(); // Next entry pointer.
+        const channel = output.readInt32();
+        const group = output.readString(8).split('\0', 1)[0];
+        const bssid = output.readBytes(6).slice();
+        if (![1, 6, 11].includes(channel)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        return this.connect(group, 1200000, {group, channel, bssid});
+    }
+
+    private connect(group: string | null, delay: number, target?: AdhocNetwork) {
         group ??= "";
         const error = this.requestError();
         if (error !== undefined) return error;
         if (!/^[a-zA-Z0-9]{0,8}$/.test(group)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         this.clearIdleDisconnect();
         this.scheduleTransition(delay, () => {
-            this.context.netManager.adhocGroup = group;
-            this.context.netManager.connectOnce();
+            const network = this.context.netManager;
+            network.adhocGroup = group;
+            if (target) {
+                network.adhocNetwork = target;
+            } else {
+                const bssid = network.mac.slice();
+                bssid[0] = (bssid[0] & 0xFC) | 2;
+                bssid[5] ^= 0x80;
+                network.adhocNetwork = {group, channel: this.context.config.adhocChannel || 1, bssid};
+            }
+            network.connectOnce();
             this.state = State.Connected;
             this.notify(Event.Connected);
         });
@@ -88,12 +120,18 @@ export class sceNetAdhocctl {
     @nativeFunction(0x08FFF7A0, 150)
     @I32 sceNetAdhocctlScan() {
         const error = this.requestError();
+        if (error === undefined || error === 0) this.scannedNetworks = [];
         if (error !== undefined) return error;
         this.clearIdleDisconnect();
         const scanDuration = this.context.config.adhocChannel ? 772000 : 992000;
         this.scheduleTransition(1000, () => {
             this.state = State.Scan;
+            this.cancelScan = this.context.netManager.scanAdhocNetworks(networks => {
+                this.scannedNetworks = networks;
+            });
             this.scheduleTransition(scanDuration - 1000, () => {
+                this.cancelScan?.();
+                this.cancelScan = undefined;
                 this.state = State.Disconnected;
                 this.notify(Event.Scan);
             });
@@ -157,46 +195,89 @@ export class sceNetAdhocctl {
     @nativeFunction(0xDED9D28E, 150)
     @I32 sceNetAdhocctlGetParameter(@PTR output: Stream | null) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
-        const group = this.context.netManager.adhocGroup;
-        if (group === undefined) return SceKernelErrors.ERROR_NET_ADHOCCTL_DISCONNECTED;
+        const network = this.context.netManager.adhocNetwork;
+        if (!network) return SceKernelErrors.ERROR_NET_ADHOCCTL_DISCONNECTED;
         if (!output || output.available < 148) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
 
         const parameter = new Uint8Array(148);
-        const config = this.context.config;
-        const bssid = this.context.netManager.mac.slice();
-        bssid[0] = (bssid[0] & 0xFC) | 2;
-        bssid[5] ^= 0x80;
-        new DataView(parameter.buffer).setInt32(0, config.adhocChannel || 1, true);
+        new DataView(parameter.buffer).setInt32(0, network.channel, true);
         const encoder = new TextEncoder();
-        parameter.set(encoder.encode(group), 4);
-        encoder.encodeInto(config.nickname, parameter.subarray(12, 139));
-        parameter.set(bssid, 140);
+        parameter.set(encoder.encode(network.group), 4);
+        encoder.encodeInto(this.context.config.nickname, parameter.subarray(12, 139));
+        parameter.set(network.bssid, 140);
         output.writeBytes(parameter);
         return 0;
     }
 
     @nativeFunction(0x8DB83FDC, 150)
-    @I32 sceNetAdhocctlGetPeerInfo(@U32 _mac: number, @I32 size: number, @PTR output: Stream | null) {
+    @I32 sceNetAdhocctlGetPeerInfo(@PTR mac: Stream | null, @I32 size: number, @PTR output: Stream | null) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
-        if (!output || output.available < 152) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
-        if (size < 152) return SceKernelErrors.ERROR_NET_ADHOC_INVALID_BUFFER_LENGTH;
-        return SceKernelErrors.ERROR_NET_ADHOC_NO_ENTRY;
+        if (!mac || mac.available < 6 || !output || output.available < PEER_INFO_SIZE) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        if (size < PEER_INFO_SIZE) return SceKernelErrors.ERROR_NET_ADHOC_INVALID_BUFFER_LENGTH;
+        const address = mac2string(mac.readBytes(6));
+        const peer = this.context.netManager.adhocPeers.find(peer => mac2string(peer.mac) === address);
+        if (!peer) return SceKernelErrors.ERROR_NET_ADHOC_NO_ENTRY;
+        this.writePeer(output, 0, peer);
+        return 0;
     }
 
     @nativeFunction(0xE162CB14, 150)
-    @I32 sceNetAdhocctlGetPeerList(@PTR size: Stream | null, @U32 _output: number) {
+    @I32 sceNetAdhocctlGetPeerList(@PTR size: Stream | null, @U32 output: number) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!size || size.available < 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
-        size.writeInt32(0);
-        return this.state === State.Connected ? 0 : SceKernelErrors.ERROR_NET_ADHOC_NOT_IN_GROUP;
+        if (this.state !== State.Connected) {
+            size.writeInt32(0);
+            return SceKernelErrors.ERROR_NET_ADHOC_NOT_IN_GROUP;
+        }
+        if (output && size.slice().readInt32() < 0) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        return this.writeList(this.context.netManager.adhocPeers, PEER_INFO_SIZE, size, output,
+            (stream, next, peer) => this.writePeer(stream, next, peer));
     }
 
     @nativeFunction(0x81AEE1BE, 150)
-    @I32 sceNetAdhocctlGetScanInfo(@PTR size: Stream | null, @U32 _output: number) {
+    @I32 sceNetAdhocctlGetScanInfo(@PTR size: Stream | null, @U32 output: number) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!size || size.available < 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
-        size.writeInt32(0);
+        return this.writeList(this.scannedNetworks, SCAN_INFO_SIZE, size, output, (stream, next, network) => {
+            const record = Stream.fromSize(SCAN_INFO_SIZE);
+            record.writeUInt32(next);
+            record.writeInt32(network.channel);
+            record.writeString(network.group);
+            record.position = 16;
+            record.writeBytes(network.bssid);
+            stream.writeBytes(record.toUInt8Array());
+        });
+    }
+
+    private writeList<T>(entries: readonly T[], recordSize: number, size: Stream, output: number,
+        write: (stream: Stream, next: number, entry: T) => void) {
+        if (!output) {
+            size.writeInt32(entries.length * recordSize);
+            return 0;
+        }
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(output)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        const available = Math.min(size.slice().readInt32(), memory.availableAfterAddress(output));
+        const count = Math.max(0, Math.min(entries.length, Math.floor(available / recordSize)));
+        size.writeInt32(count * recordSize);
+        if (!count) return 0;
+        const stream = memory.getPointerStream(output, count * recordSize)!;
+        for (let index = 0; index < count; index++) {
+            write(stream, index + 1 === count ? 0 : output + (index + 1) * recordSize, entries[index]);
+        }
         return 0;
+    }
+
+    private writePeer(stream: Stream, next: number, peer: AdhocPeer) {
+        const bytes = new Uint8Array(PEER_INFO_SIZE);
+        const record = new DataView(bytes.buffer);
+        const now = this.context.threadManager.clock.microseconds;
+        record.setUint32(0, next, true);
+        new TextEncoder().encodeInto(peer.nickname, bytes.subarray(4, 131));
+        bytes.set(peer.mac, 132);
+        record.setUint32(144, now, true);
+        record.setUint32(148, now / 0x100000000, true);
+        stream.writeBytes(bytes);
     }
 
     private requestError() {

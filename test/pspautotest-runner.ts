@@ -137,7 +137,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     // Validate the full VRAM mirrors at each of the five translation widths.
     if (name === 'gpu/ge/edramswizzle') deadlineMs = 60000;
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
-    const emulator = new Emulator(undefined, `psp_autotest_${++storageId}`);
+    const emulator = new Emulator(undefined, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`);
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;
