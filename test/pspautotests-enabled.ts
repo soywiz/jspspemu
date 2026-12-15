@@ -163,6 +163,7 @@ export const enabledPspAutotests: readonly string[] = [
     'gpu/bounding/planes',
     'gpu/bounding/vertexaddr',
     'gpu/bounding/viewport',
+    'gpu/callstack/depth',
     'gpu/callbacks/ge_callbacks',
     'gpu/commands/blocktransfer',
     'gpu/displaylist/alignment',

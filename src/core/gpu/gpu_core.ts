@@ -195,7 +195,7 @@ class PspGpuList {
         this.transferFinishTimer = undefined;
     }
 
-	private callstack: {return4: number, offset: number, base: number}[] = [];
+	private callstack: {return4: number, offset: number, base: number, signal: boolean}[] = [];
 
 	get awaitingPauseFinish() { return this.pauseSignal !== null; }
 
@@ -211,9 +211,12 @@ class PspGpuList {
 		return this.callstack.length;
 	}
 
-	private call(target4: number, return4: number) {
-		if (this.callstack.length >= 255) return return4;
-		this.callstack.push({return4, offset: this.state.baseOffset, base: this.state.data[Op.BASE]});
+	private call(target4: number, return4: number, signal = false) {
+		const depth = this.callstack.length;
+		if (depth >= 255) return return4;
+		// A signal CALL saves the two hardware return slots before starting its sublist.
+		if (!signal && depth >= 2 && !this.callstack[depth - 1].signal && !this.callstack[depth - 2].signal) return return4;
+		this.callstack.push({return4, offset: this.state.baseOffset, base: this.state.data[Op.BASE], signal});
 		return target4;
 	}
 
@@ -257,7 +260,7 @@ class PspGpuList {
 				if (!this.memory.isValidAddress(target)) return current4;
 				const target4 = (target & Memory.MASK) >>> 2;
 				return type === GeSignal.Call || type === GeSignal.RelativeCall || type === GeSignal.OriginCall
-					? this.call(target4, current4) : target4;
+					? this.call(target4, current4, true) : target4;
 			}
 		}
 		console.warn('Unsupported GE signal', type);
