@@ -419,7 +419,7 @@ export class sceNetAdhoc {
                 this.wakeSocketWaiters();
             }
         } else {
-            const wait = Math.min(0x7FFFFFFF, Math.max(1000, retryInterval) * Math.max(1, retries));
+            const wait = Math.min(0x7FFFFFFF, Math.max(1000, retryInterval) * (1 + Math.max(0, retries)));
             socket.cancelConnect = this.context.threadManager.clock.schedule(wait, () => {
                 socket.cancelConnect = undefined;
                 this.wakeSocketWaiters();

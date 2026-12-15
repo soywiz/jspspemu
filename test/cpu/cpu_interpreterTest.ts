@@ -3,9 +3,10 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
-import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from "../../src/core/cpu/cpu_core";
+import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
 import {CpuBreakException} from "../../src/global/utils";
+import {Int32} from "../../src/global/struct";
 import {assert, before, after, it, describe} from "../@microtest";
 
 describe("cpu_interpreter", () => {
@@ -17,6 +18,20 @@ describe("cpu_interpreter", () => {
     const state = new CpuState(mem, syscalls, cpuConfig)
     interpretCpuInstruction(state)
     assert.equal(state.getGPR(1), 1000)
+
+    it('reads additional syscall arguments from consecutive stack words', () => {
+        const memory = new TestMemory(1024);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+        for (let index = 0; index < 8; index++) state.setGPR(4 + index, index + 1);
+        state.SP = 0x100;
+        memory.sw(state.SP, 9);
+        memory.sw(state.SP + 4, 10);
+        let received: number[] = [];
+        const syscall = createNativeFunction(0, 150, undefined, Array(10).fill(Int32), undefined,
+            (...args: number[]) => { received = args; });
+        syscall.call({}, state);
+        assert.equal(received.join(','), '1,2,3,4,5,6,7,8,9,10');
+    });
 
     it('loads signed VFPU immediates and consumes the destination prefix', () => {
         const memory = new TestMemory(1024);

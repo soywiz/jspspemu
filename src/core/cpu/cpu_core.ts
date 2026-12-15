@@ -2799,14 +2799,11 @@ export function createNativeFunction(
     let fprindex = 12;
 
 	function _readGpr32() {
-		if (gprindex >= maxGprIndex) {
-			//return ast.MemoryGetValue(Type, PspMemory, ast.GPR_u(29) + ((MaxGprIndex - Index) * 4));
-
-			let gpr_29 = CpuState.GPR_access('state', 29);
-			return `memory.lw(${gpr_29} + ` + ((maxGprIndex - gprindex++) * 4) + ')';
-		} else {
-			return CpuState.GPR_access('state', gprindex++);
-		}
+		const register = gprindex++;
+		if (register < maxGprIndex) return CpuState.GPR_access('state', register);
+		const stackPointer = CpuState.GPR_access('state', 29);
+		const offset = (register - maxGprIndex) * 4;
+		return `state.${CpuStateFields.memory}.lw(${stackPointer} + ${offset})`;
 	}
 
 	function readFpr32() { return `state.${CpuStateFields.fpr}[${fprindex++}]`; }
