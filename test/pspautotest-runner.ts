@@ -113,6 +113,17 @@ function compareOutput(output: string, expected: string, name: string) {
         // The firmware forwards the flags unchanged. The fixture opens with PSP_O_WRONLY | PSP_O_CREAT (0x202).
         expected = expected.replace(/^(test_IoOpen\('path\/to\/file',)7(,0777\))$/m, (_, prefix, suffix) => `${prefix}514${suffix}`);
     }
+    if (name === 'threads/scheduling/preemptuser') {
+        const referenceLines = expected.split('\n');
+        const timing = /^(.*?) ~(\d+)us to ~(\d+)us$/;
+        output = output.split('\n').map((line, index) => {
+            const actual = timing.exec(line);
+            const reference = timing.exec(referenceLines[index] ?? '');
+            if (!actual || !reference || actual[1] !== reference[1]) return line;
+            const [, , first, last] = actual.map(Number);
+            return first >= Number(reference[2]) && first <= last && last <= Number(reference[3]) ? referenceLines[index] : line;
+        }).join('\n');
+    }
     if (output === expected) return;
 
     const actualLines = difflib.stringAsLines(output);

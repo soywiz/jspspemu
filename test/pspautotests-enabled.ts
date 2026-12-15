@@ -392,6 +392,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/scheduling/dispatchwake',
     'threads/scheduling/handoff',
     'threads/scheduling/mutexhandoff',
+    'threads/scheduling/preemptuser',
     'threads/scheduling/readyqueue',
     'threads/scheduling/vblankwake',
     'threads/scheduling/waittimeouts',
