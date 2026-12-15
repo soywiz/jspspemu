@@ -484,6 +484,7 @@ export const enabledPspAutotests: readonly string[] = [
     'video/mpeg/cscavc',
     'video/mpeg/cscmirror',
     'video/mpeg/cscvme',
+    'video/mpeg/decodeend',
     'video/mpeg/decoderepeat',
     'video/mpeg/ringbuffer/avail',
     'video/mpeg/ringbuffer/construct',

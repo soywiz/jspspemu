@@ -49,6 +49,13 @@ export interface PsmfPacket {
     substreamId?: number;
     payload: Uint8Array<ArrayBuffer>;
     pts?: number;
+    dts?: number;
+}
+
+export interface PsmfAccessUnit {
+    bytes: Uint8Array;
+    pts?: number;
+    dts?: number;
 }
 
 function append(first: Uint8Array<ArrayBuffer>, second: Uint8Array<ArrayBuffer>) {
@@ -63,19 +70,30 @@ function append(first: Uint8Array<ArrayBuffer>, second: Uint8Array<ArrayBuffer>)
 export class PsmfVideoReader {
     private elementary = new Uint8Array(0);
     private elementaryPosition = 0;
+    private unitOffset = 0;
+    private readonly timestamps: {offset: number; pts: number; dts?: number}[] = [];
     private hasSlice = false;
     private eof = false;
 
     constructor(private program: PsmfProgramReader, private streamId: number) { }
 
     async nextUnit(): Promise<Uint8Array | undefined> {
+        return (await this.nextFrame())?.bytes;
+    }
+
+    async nextFrame(): Promise<PsmfAccessUnit | undefined> {
         while (!this.eof) {
             const boundary = this.nextBoundary();
             if (boundary > 0) return this.takeUnit(boundary);
             if (this.elementary.length > MAX_AVC_UNIT_SIZE) throw new Error('PSMF AVC access unit is too large');
             const packet = await this.program.nextPacket();
             if (!packet) this.eof = true;
-            else if (packet.streamId === this.streamId) this.elementary = append(this.elementary, packet.payload);
+            else if (packet.streamId === this.streamId) {
+                if (packet.pts !== undefined) {
+                    this.timestamps.push({offset: this.unitOffset + this.elementary.length, pts: packet.pts, dts: packet.dts});
+                }
+                this.elementary = append(this.elementary, packet.payload);
+            }
         }
         const boundary = this.nextBoundary();
         if (boundary > 0) return this.takeUnit(boundary);
@@ -83,7 +101,12 @@ export class PsmfVideoReader {
     }
 
     private takeUnit(end: number) {
-        const unit = this.elementary.subarray(0, end);
+        let timestamp: typeof this.timestamps[number] | undefined;
+        // sceMpeg exposes a timestamp when the PES payload begins on the access unit boundary.
+        while (this.timestamps.length && this.timestamps[0].offset <= this.unitOffset) timestamp = this.timestamps.shift();
+        if (timestamp?.offset !== this.unitOffset) timestamp = undefined;
+        const unit = {bytes: this.elementary.subarray(0, end), pts: timestamp?.pts, dts: timestamp?.dts};
+        this.unitOffset += end;
         this.elementary = this.elementary.subarray(end);
         this.elementaryPosition = 0;
         this.hasSlice = false;
@@ -119,7 +142,7 @@ export class PsmfAtracReader {
 
     constructor(private program: PsmfProgramReader, private substreamId: number) { }
 
-    async nextFrame(): Promise<{bytes: Uint8Array; pts: number | undefined} | undefined> {
+    async nextFrame(): Promise<PsmfAccessUnit | undefined> {
         while (true) {
             let sync = 0;
             while (sync + 1 < this.bytes.length && (this.bytes[sync] !== 0x0f || this.bytes[sync + 1] !== 0xd0)) sync++;
@@ -193,8 +216,9 @@ export class PsmfProgramReader {
             if (payloadStart >= this.position) continue;
             const payload = this.program.subarray(payloadStart, this.position);
             const hasPts = (this.program[head + 7] & 0x80) !== 0 && this.program[head + 8] >= 5;
+            const hasDts = (this.program[head + 7] & 0xc0) === 0xc0 && this.program[head + 8] >= 10;
             const packet = {streamId: code, substreamId: code === PRIVATE_STREAM ? payload[0] : undefined, payload,
-                pts: hasPts ? this.readPts(head + 9) : undefined};
+                pts: hasPts ? this.readPts(head + 9) : undefined, dts: hasDts ? this.readPts(head + 14) : undefined};
             this.onPacket?.(packet);
             return packet;
         }

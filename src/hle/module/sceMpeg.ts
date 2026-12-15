@@ -5,7 +5,8 @@ import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import type {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoPixels} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
-import {PSMF_AUDIO_DURATION, PSMF_FRAME_DURATION, PsmfAtracReader, PsmfProgramReader, PsmfVideoReader} from '../../format/psmf';
+import {PSMF_AUDIO_DURATION, PsmfAtracReader, PsmfProgramReader, PsmfVideoReader} from '../../format/psmf';
+import type {PsmfAccessUnit} from '../../format/psmf';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {Atrac3plusConstants} from '../../me/atrac3plus/Atrac3plusConstants';
 import { SceKernelErrors } from '../SceKernelErrors';
@@ -290,7 +291,7 @@ export class sceMpeg {
 		if (!track || track.video !== video || !track.reader) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const unit = mpeg.getAu(track, auAddr);
 		if (!unit) return this.finishOperation(thread, 100, SceKernelErrors.ERROR_MPEG_NO_DATA);
-		writeAuTimestamps(au, unit.pts, video ? unit.pts - PSMF_FRAME_DURATION : unit.pts);
+		writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
 		au.sliceFrom(20).writeUInt32(unit.bytes.length);
 		if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video));
 		return this.finishOperation(thread, 100);
@@ -389,7 +390,7 @@ enum StreamType {
 
 class Mpeg {
 	readonly streams = new Map<number, MpegTrack>();
-	readonly units = new Map<number, {track: MpegTrack; unit: MpegAu}>();
+	readonly units = new Map<number, {track: MpegTrack; unit: PsmfAccessUnit}>();
 	readonly avcBuffers = new Set<number>();
 	pixelFormat = PixelFormat.RGBA_8888;
 	startPts = 90000;
@@ -532,17 +533,12 @@ class Mpeg {
 	}
 }
 
-interface MpegAu {
-	bytes: Uint8Array;
-	pts: number;
-}
-
 class MpegTrack {
 	active = true;
 	get video() { return this.type === StreamType.Avc; }
 	reader?: PsmfVideoReader | PsmfAtracReader;
 	audio?: Atrac3plusDecoder;
-	next?: MpegAu;
+	next?: PsmfAccessUnit;
 	private reading = false;
 	private ended = false;
 
@@ -551,16 +547,16 @@ class MpegTrack {
 	prefetch() {
 		if (!this.reader || !this.active || this.reading || this.ended || this.next) return;
 		this.reading = true;
-		const read = this.reader instanceof PsmfVideoReader
-			? this.reader.nextUnit().then(bytes => bytes && {bytes, pts: undefined})
-			: this.reader.nextFrame();
-		void read.then(frame => {
+		void this.reader.nextFrame().then(frame => {
 			if (!this.active) return;
 			this.ended = !frame;
 			if (!frame) return;
-			const pts = frame.pts ?? this.nextPts;
-			this.nextPts = pts + (this.video ? PSMF_FRAME_DURATION : PSMF_AUDIO_DURATION);
-			this.next = {bytes: frame.bytes, pts};
+			if (!this.video) {
+				frame.pts ??= this.nextPts;
+				frame.dts = frame.pts;
+				this.nextPts = frame.pts + PSMF_AUDIO_DURATION;
+			}
+			this.next = frame;
 		}, () => { this.ended = true; }).finally(() => { this.reading = false; });
 	}
 }
