@@ -224,10 +224,12 @@ export class Thread {
         return previous;
     }
 
-    delay(microseconds: number, callbacks: AcceptCallbacks, result = 0) {
+	delay(microseconds: number, callbacks: AcceptCallbacks): WaitingThreadInfo<number>;
+	delay<T extends number | Integer64>(microseconds: number, callbacks: AcceptCallbacks, result: T): WaitingThreadInfo<T>;
+	delay(microseconds: number, callbacks: AcceptCallbacks, result: number | Integer64 = 0) {
         const delay = Math.max(microseconds, 200) + 10;
         let cancel!: () => void;
-        const promise = new PromiseFast<number>(resolve => {
+        const promise = new PromiseFast<number | Integer64>(resolve => {
             cancel = this.manager.clock.schedule(delay, () => {
                 this.completeWait(promise, result);
                 resolve(result);

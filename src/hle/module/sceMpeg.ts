@@ -11,7 +11,7 @@ import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {Atrac3plusConstants} from '../../me/atrac3plus/Atrac3plusConstants';
 import { SceKernelErrors } from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
-import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {Thread} from '../manager/thread';
 import {Struct, StructInt32, StructInt32_l, StructUInt32_l} from "../../global/struct";
 
@@ -162,7 +162,7 @@ export class sceMpeg {
 		}
 		memory.writeInt32(mpegAddr, handleAddress);
 		this.mpegs.get(handleAddress)?.close();
-		this.mpegs.set(handleAddress, new Mpeg(memory, frameWidth, ringBuffer));
+		this.mpegs.set(handleAddress, new Mpeg(memory, handleAddress, frameWidth, ringBuffer));
 		return this.finishOperation(thread, 29000);
 	}
 
@@ -262,7 +262,7 @@ export class sceMpeg {
 				const packets = Math.min(result, count);
 				total += packets;
 				mpeg.addPackets(packets);
-				if (packets < count || total === requested) finish(0);
+				if (total === requested) finish(0);
 				else put();
 			});
 			thread.state.GP = gp;
@@ -289,12 +289,26 @@ export class sceMpeg {
 		if (!mpeg || !au || au.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const track = mpeg.streams.get(streamId);
 		if (!track || track.video !== video || !track.reader) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const write = (unit: PsmfAccessUnit) => {
+			writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
+			au.sliceFrom(20).writeUInt32(unit.bytes.length);
+			if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video));
+			return 0;
+		};
 		const unit = mpeg.getAu(track, auAddr);
-		if (!unit) return this.finishOperation(thread, 100, SceKernelErrors.ERROR_MPEG_NO_DATA);
-		writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
-		au.sliceFrom(20).writeUInt32(unit.bytes.length);
-		if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video));
-		return this.finishOperation(thread, 100);
+		if (unit) return this.finishOperation(thread, 100, write(unit));
+		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_MPEG_NO_DATA;
+		// Demultiplexing can finish during the syscall's wait when the ring already contains the next AU.
+		const wait = thread.delay(100, AcceptCallbacks.NO);
+		let cancelled = false;
+		const result = PromiseFast.ensure(wait.promise).thenFast(() => {
+			const next = !cancelled && track.active ? mpeg.getAu(track, auAddr) : undefined;
+			return next ? write(next) : SceKernelErrors.ERROR_MPEG_NO_DATA;
+		});
+		return new WaitingThreadInfo('sceMpegGetAu', mpeg, result, AcceptCallbacks.NO, Compensate.NO, () => {
+			cancelled = true;
+			wait.cancel?.();
+		});
 	}
 
 	@nativeFunction(0x0E3C2E9D, 150)
@@ -388,6 +402,14 @@ enum StreamType {
 	Audio = 15,
 }
 
+const mpegStreamLayouts: Partial<Record<StreamType, {offset: number; channels: number}>> = {
+	[StreamType.Avc]: {offset: 0x12c0, channels: 16},
+	[StreamType.Atrac]: {offset: 0x1700, channels: 32},
+	[StreamType.Pcm]: {offset: 0x1f80, channels: 16},
+	[StreamType.Data]: {offset: 0x23c0, channels: 16},
+	[StreamType.Audio]: {offset: 0x1700, channels: 32},
+};
+
 class Mpeg {
 	readonly streams = new Map<number, MpegTrack>();
 	readonly units = new Map<number, {track: MpegTrack; unit: PsmfAccessUnit}>();
@@ -400,15 +422,17 @@ class Mpeg {
 	putting = false;
 	decoder?: OpenH264Decoder;
 	private opening?: Promise<OpenH264Decoder>;
-	private nextStreamId = 1;
 	private bytesWritten = 0;
 	private readonly readers = new Set<() => void>();
 
-	constructor(private memory: Memory, readonly frameWidth: number, readonly ring?: RingBuffer) { }
+	constructor(private memory: Memory, private handle: number, readonly frameWidth: number, readonly ring?: RingBuffer) { }
 
 	registerStream(type: StreamType, num: number) {
-		const id = this.nextStreamId++;
-		this.streams.set(id, this.openTrack(type, num));
+		// The guest handle is the address of the channel's stream descriptor in the MPEG work area.
+		const layout = mpegStreamLayouts[type];
+		if (!layout || num >= layout.channels) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const id = this.handle + layout.offset + num * 0x44;
+		if (!this.streams.has(id)) this.streams.set(id, this.openTrack(type, num));
 		return id;
 	}
 

@@ -525,10 +525,11 @@ export class IoFileMgrForUser {
 	}
 
 	@nativeFunction(0x27EB27B8, 150)
-	@I64 sceIoLseek(@I32 fileId: number, @I64 offset: Integer64, @I32 whence: number) {
-        const result = this._seek(fileId, offset.getNumber(), whence);
-        //log.info(sprintf('IoFileMgrForUser.sceIoLseek(%d, %d, %d): %d', fileId, offset, whence, result));
-		return Integer64.fromNumber(result);
+	@I64 sceIoLseek(@I32 fileId: number, @I64 offset: Integer64, @I32 whence: number, @THREAD thread: Thread) {
+		const position = this._seek(fileId, offset.getNumber(), whence);
+		const result = Integer64.fromNumber(position);
+		if (position < 0 || thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return result;
+		return thread.delay(100, AcceptCallbacks.NO, result);
 	}
 
 	@nativeFunction(0x68963324, 150)
