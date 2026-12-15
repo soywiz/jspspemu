@@ -277,6 +277,10 @@ export class WebGlPspDrawDriver {
 			this.updateNormalState(program, vertexInfo, primitiveType);
 		}
 		this.updateViewport(vertexInfo);
+		if (!vertexInfo.transform2D) {
+			const viewport = this.state.viewport;
+			program.getUniform('u_viewportSign').set2f(viewport.width < 0 ? -1 : 1, viewport.height > 0 ? -1 : 1);
+		}
 	}
 
 	getScaleRatio() {

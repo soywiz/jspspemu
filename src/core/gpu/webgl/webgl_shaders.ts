@@ -192,6 +192,9 @@ export const shader_vert = `
 precision mediump float;
 
 uniform mat4 u_modelViewProjMatrix;
+#ifndef TRANSFORM_2D
+  uniform vec2 u_viewportSign;
+#endif
 
 #ifdef PROJECTED_SPRITE
   in highp vec4 vPosition;
@@ -473,6 +476,7 @@ void main() {
 
   #ifdef PROJECTED_SPRITE
     gl_Position = vPosition;
+    gl_Position.xy *= u_viewportSign;
     #ifdef LIGHTING
       highp vec4 pos = vSpriteSourcePosition;
     #endif
@@ -503,6 +507,9 @@ void main() {
     #endif
 
     gl_Position = u_modelViewProjMatrix * pos;
+    #ifndef TRANSFORM_2D
+      gl_Position.xy *= u_viewportSign;
+    #endif
     #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE)
       // The GE takes the top-left triangle edge and the right-hand pixel of a vertical line at a tie.
       gl_Position.xy += gl_Position.w * u_rasterEdgeBias.xy;

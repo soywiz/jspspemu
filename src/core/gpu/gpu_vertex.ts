@@ -32,6 +32,8 @@ export class SpriteExpander {
 	
 	static readAllCode(vi: VertexInfo) {
         let code = `"use strict";`;
+        const rotateTexture = vi.transform2D && vi.hasTexture &&
+            (vi.position === NumericEnum.Short || vi.position === NumericEnum.Float);
 
         code += `const i8  = new Uint8Array(input.buffer, input.byteOffset);\n`;
 		if (vi.align >= 4) {
@@ -44,14 +46,15 @@ export class SpriteExpander {
 				code += `const o32 = new Uint32Array(output.buffer, output.byteOffset);\n`;
 			}
 		}
+		if (rotateTexture) code += `const positions = new DataView(output.buffer, output.byteOffset);\n`;
 		code += `let i = 0, o = 0;\n`;
 		code += `for (let n = 0; n < count; n++) {\n`;
-		code += this.readOneCode(vi);
+		code += this.readOneCode(vi, rotateTexture);
 		code += `}\n`;
 		return code;
 	}
 	
-	private static readOneCode(vi: VertexInfo) {
+	private static readOneCode(vi: VertexInfo, rotateTexture: boolean) {
         let code = '';
         const vsize = vi.size;
 
@@ -101,6 +104,15 @@ export class SpriteExpander {
 		code += copyY(SpriteVID.TR, TL);
 		code += copyX(SpriteVID.BL, TL);
 		code += copyY(SpriteVID.BL, BR);	
+		if (rotateTexture) {
+			const read = vi.position === NumericEnum.Short ? 'getInt16' : 'getFloat32';
+			const position = (vertex: SpriteVID, axis: number) =>
+				`positions.${read}(o + ${vsize * vertex + vi.positionOffset + axis * vi.positionSize}, true)`;
+			// The GE exchanges the mixed UV corners when the screen axes run in opposite directions.
+			code += `if ((${position(BR, 0)} - ${position(TL, 0)}) * (${position(BR, 1)} - ${position(TL, 1)}) < 0) {\n`;
+			code += `${getT_(SpriteVID.TR, 0)} = ${getT_(TL, 0)}; ${getT_(SpriteVID.TR, 1)} = ${getT_(BR, 1)};\n`;
+			code += `${getT_(SpriteVID.BL, 0)} = ${getT_(BR, 0)}; ${getT_(SpriteVID.BL, 1)} = ${getT_(TL, 1)};\n}\n`;
+		}
 		code += copyColor(SpriteVID.TL, BR);
 		code += copyColor(SpriteVID.TR, BR);
 		code += copyColor(SpriteVID.BL, BR);
