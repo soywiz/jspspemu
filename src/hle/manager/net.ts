@@ -1,4 +1,4 @@
-﻿import {mac2string, NumberDictionary, Signal0, Signal1, string2mac} from "../../global/utils";
+﻿import {mac2string, NumberDictionary, Signal1, string2mac} from "../../global/utils";
 import {Stream} from "../../global/stream";
 
 export interface NetPacket {
@@ -9,12 +9,11 @@ export interface NetPacket {
 }
 
 export class NetManager {
-	connected = false;
+	adhocGroup?: string;
 	private ws: WebSocket|null = null;
+	private reconnectTimer?: number;
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
-	onopen = new Signal0();
-	onclose = new Signal0();
-	mac = new Uint8Array(6);
+	mac = Uint8Array.of(0x02, ...Array.from({length: 5}, () => Math.floor(Math.random() * 256)));
 
 	onmessage(port: number) {
 		if (!this._onmessageSignals[port]) this._onmessageSignals[port] = new Signal1<NetPacket>();
@@ -22,16 +21,14 @@ export class NetManager {
 	}
 
 	connectOnce() {
-		if (this.ws) return;
-		this.ws = new WebSocket(`ws://${location.host}/adhoc`, 'adhoc');
+		if (this.ws || this.reconnectTimer !== undefined || typeof location === 'undefined' || typeof WebSocket === 'undefined') return;
+		const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+		this.ws = new WebSocket(`${protocol}//${location.host}/adhoc`, 'adhoc');
 
-		this.ws.onopen = (e) => {
-		};
-		this.ws.onclose = (e) => {
-			this.connected = false;
-			this.onclose.dispatch();
-			setTimeout(() => {
-				this.ws = null;
+		this.ws.onclose = () => {
+			this.ws = null;
+			this.reconnectTimer = window.setTimeout(() => {
+				this.reconnectTimer = undefined;
 				this.connectOnce();
 			}, 5000);
 		};
@@ -42,8 +39,6 @@ export class NetManager {
 				switch (info.type) {
 					case 'setid':
 						this.mac = string2mac(info.payload);
-						this.connected = true;
-						this.onopen.dispatch();
 						break;
 				}
 			} else {
@@ -57,19 +52,24 @@ export class NetManager {
 				this.onmessage(info.port).dispatch(packet);
 			}
 		};
-		this.ws.onerror = (e) => {
-			this.connected = false;
-			console.error(e);
-			setTimeout(() => {
-				this.connectOnce();
-				this.ws = null;
-			}, 10000);
-		};
+	}
+
+	leaveAdhocGroup() {
+		this.adhocGroup = undefined;
+		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);
+		this.reconnectTimer = undefined;
+		const ws = this.ws;
+		if (!ws) return;
+		this.ws = null;
+		ws.onclose = null;
+		ws.onmessage = null;
+		ws.close();
 	}
 
 	send(port: number, type: string, toMac: Uint8Array, data: Uint8Array) {
 		this.connectOnce();
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 		//console.info('NetManager: send:', { type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toStringAll() });
-		this.ws!.send(JSON.stringify({ type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
+		this.ws.send(JSON.stringify({ type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
 	}
 }

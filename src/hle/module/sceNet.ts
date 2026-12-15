@@ -1,6 +1,5 @@
 ﻿import {mac2string, string2mac} from "../../global/utils";
 import {Stream} from "../../global/stream";
-import {xrange} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {FBYTES, I32, nativeFunction, PTR, STRING} from "../utils";
@@ -16,8 +15,6 @@ export class sceNet {
         @I32 netintrprio: number,
         @I32 netintrstack: number
     ) {
-		this.context.container['mac'] = new Uint8Array(xrange(0, 6).map(index => Math.random() * 255));
-
 		return 0;
 	}
 
@@ -53,8 +50,7 @@ export class sceNet {
 	/** Retrieve the local Mac address **/
 	@nativeFunction(0x0BF0A3AE, 150)
 	@I32 sceNetGetLocalEtherAddr(@FBYTES(6) macOut: Uint8Array) {
-		if (!this.context.netManager.connected) return SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
-		console.info("sceNetGetLocalEtherAddr: ", mac2string(this.context.netManager.mac));
+		if (this.context.netManager.adhocGroup === undefined) return SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
 		macOut.set(this.context.netManager.mac);
 		return 0;
 	}

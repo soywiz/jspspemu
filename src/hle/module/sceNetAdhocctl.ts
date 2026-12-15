@@ -1,123 +1,179 @@
-﻿import { SceKernelErrors } from '../SceKernelErrors';
-import {Stream} from "../../global/stream";
-import {Cancelable, UidCollection} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, PTR, STRING} from "../utils";
+import {Stream} from "../../global/stream";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {I32, nativeFunction, PTR, STRING, U32} from "../utils";
+
+const enum State {
+    Disconnected = 0,
+    Connected = 1,
+    Scan = 2,
+}
+
+const enum Event {
+    Error = 0,
+    Connected = 1,
+    Disconnected = 2,
+    Scan = 3,
+}
 
 export class sceNetAdhocctl {
-	constructor(private context: EmulatorContext) { }
+    private state = State.Disconnected;
+    private product?: Uint8Array;
+    private cancelPending?: () => void;
+    private readonly handlers = new Map<number, {callback: number; argument: number}>();
 
-	private currentState = State.Disconnected;
-	private currentName = "noname";
+    constructor(private context: EmulatorContext) { }
 
-	public ws?: WebSocket;
+    @nativeFunction(0xE26F226E, 150)
+    @I32 sceNetAdhocctlInit(@I32 stackSize: number, @I32 priority: number, @PTR product: Stream | null) {
+        if (this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_INITIALIZED;
+        if (stackSize < 0xC00) return SceKernelErrors.ERROR_NET_ADHOCCTL_STACK_TOO_SHORT;
+        if (priority < 0x08 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+        if (!product || product.available < 16 || product.readUInt32() > 2) {
+            return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        }
+        product.position -= 4;
+        this.product = product.readBytes(16).slice();
+        return 0;
+    }
 
-	/** Initialise the Adhoc control library */
-	@nativeFunction(0xE26F226E, 150)
-	@I32 sceNetAdhocctlInit(@I32 stacksize: number, @I32 priority: number, @PTR product: Stream) {
-		this.currentState = State.Disconnected;
-		return 0;
-	}
-
-	/** Terminate the Adhoc control library */
-	@nativeFunction(0x9D689E13, 150)
+    @nativeFunction(0x9D689E13, 150)
     @I32 sceNetAdhocctlTerm() {
-		return 0;
-	}
+        this.cancelTransition();
+        this.product = undefined;
+        this.handlers.clear();
+        this.state = State.Disconnected;
+        this.context.netManager.leaveAdhocGroup();
+        return 0;
+    }
 
-	private connectHandlers = <Cancelable[]>[];
+    @nativeFunction(0xEC0635C1, 150)
+    @I32 sceNetAdhocctlCreate(@STRING group: string | null) {
+        return this.connect(group);
+    }
 
-	/** Connect to the Adhoc control */
-	@nativeFunction(0x0AD043ED, 150)
-	@I32 sceNetAdhocctlConnect(@STRING name: string) {
-		this.currentName = name;
+    @nativeFunction(0x0AD043ED, 150)
+    @I32 sceNetAdhocctlConnect(@STRING group: string | null) {
+        return this.connect(group);
+    }
 
-		this.connectHandlers.push(this.context.netManager.onopen.add(() => {
-			this.currentState = State.Connected;
-			this._notifyAdhocctlHandler(Event.Connected);
-		}));
-		this.connectHandlers.push(this.context.netManager.onclose.add(() => {
-			this.currentState = State.Disconnected;
-			this._notifyAdhocctlHandler(Event.Disconnected);
-		}));
-		if (this.context.netManager.connected) {
-			this.currentState = State.Connected;
-			this._notifyAdhocctlHandler(Event.Connected);
-		}
-		this.context.netManager.connectOnce();
-		return 0;
-	}
+    private connect(group: string | null) {
+        group ??= "";
+        const error = this.requestError();
+        if (error !== undefined) return error;
+        if (!/^[a-zA-Z0-9]{0,8}$/.test(group)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        this.context.netManager.connectOnce();
+        this.scheduleTransition(1200000, () => {
+            this.context.netManager.adhocGroup = group;
+            this.state = State.Connected;
+            this.notify(Event.Connected);
+        });
+        return 0;
+    }
 
-	/** Disconnect from the Adhoc control */
-	@nativeFunction(0x34401D65, 150)
-	@I32 sceNetAdhocctlDisconnect() {
-		while (this.connectHandlers.length) this.connectHandlers.shift()!.cancel();
-		return 0;
-	}
+    @nativeFunction(0x08FFF7A0, 150)
+    @I32 sceNetAdhocctlScan() {
+        const error = this.requestError();
+        if (error !== undefined) return error;
+        this.scheduleTransition(1000, () => {
+            this.state = State.Scan;
+            this.scheduleTransition(771000, () => {
+                this.state = State.Disconnected;
+                this.notify(Event.Scan);
+            });
+        });
+        return 0;
+    }
 
-	private handlers = new UidCollection<HandlerCallback>(1);
+    @nativeFunction(0x34401D65, 150)
+    @I32 sceNetAdhocctlDisconnect() {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        this.cancelTransition();
+        this.scheduleTransition(140000, () => {
+            this.context.netManager.leaveAdhocGroup();
+            this.state = State.Disconnected;
+            this.notify(Event.Disconnected);
+        });
+        return 0;
+    }
 
-	@nativeFunction(0x20B317A0, 150)
-	@I32 sceNetAdhocctlAddHandler(@I32 callback: number, @I32 parameter: number) {
-		return this.handlers.allocate(new HandlerCallback(callback, parameter));
-	}
+    @nativeFunction(0x20B317A0, 150)
+    @I32 sceNetAdhocctlAddHandler(@U32 callback: number, @U32 argument: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!this.context.memory.isValidAddress(callback)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        if (this.handlers.size >= 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_TOO_MANY_HANDLERS;
+        let id = 0;
+        while (this.handlers.has(id)) id++;
+        this.handlers.set(id, {callback, argument});
+        return id;
+    }
 
-	@nativeFunction(0x6402490B, 150)
-	@I32 sceNetAdhocctlDelHandler(@I32 handler: number) {
-		this.handlers.remove(handler);
-		return 0;
-	}
+    @nativeFunction(0x6402490B, 150)
+    @I32 sceNetAdhocctlDelHandler(@I32 handler: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        return this.handlers.delete(handler) ? 0 : SceKernelErrors.ERROR_NET_ADHOCCTL_HANDLER_NOT_FOUND;
+    }
 
-	@nativeFunction(0x75ECD386, 150)
-	@I32 sceNetAdhocctlGetState(@PTR stateOut: Stream) {
-		stateOut.writeInt32(this.currentState);
-		return 0;
-	}
+    @nativeFunction(0x75ECD386, 150)
+    @I32 sceNetAdhocctlGetState(@PTR output: Stream | null) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!output || output.available < 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        output.writeInt32(this.state);
+        return 0;
+    }
 
-	private _notifyAdhocctlHandler(event: Event, error = <SceKernelErrors>0) {
-		this.handlers.list().forEach(callback => {
-			this.context.callbackManager.executeLater(callback.callback, [event, error, callback.argument]);
-			//this.context.interop.execute(this.context.threadManager.current.state, callback.callback, [event, error, callback.argument]);
-		});
-	}
+    @nativeFunction(0x362CBE8F, 150)
+    @I32 sceNetAdhocctlGetAdhocId(@PTR output: Stream | null) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!output || output.available < this.product.length) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        output.writeBytes(this.product);
+        return 0;
+    }
+
+    @nativeFunction(0xE162CB14, 150)
+    @I32 sceNetAdhocctlGetPeerList(@PTR size: Stream | null, @U32 _output: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!size || size.available < 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        size.writeInt32(0);
+        return this.state === State.Connected ? 0 : SceKernelErrors.ERROR_NET_ADHOC_NOT_IN_GROUP;
+    }
+
+    @nativeFunction(0x81AEE1BE, 150)
+    @I32 sceNetAdhocctlGetScanInfo(@PTR size: Stream | null, @U32 _output: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!size || size.available < 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        size.writeInt32(0);
+        return 0;
+    }
+
+    private requestError() {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (this.cancelPending) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
+        if (this.state === State.Connected) {
+            const session = this.product;
+            this.context.threadManager.clock.schedule(1000, () => {
+                if (this.product === session) this.notify(Event.Error, SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_CONNECTED);
+            });
+            return 0;
+        }
+        return undefined;
+    }
+
+    private scheduleTransition(microseconds: number, complete: () => void) {
+        this.cancelPending = this.context.threadManager.clock.schedule(microseconds, () => {
+            this.cancelPending = undefined;
+            complete();
+        });
+    }
+
+    private cancelTransition() {
+        this.cancelPending?.();
+        this.cancelPending = undefined;
+    }
+
+    private notify(event: Event, error = 0) {
+        for (const {callback, argument} of this.handlers.values()) {
+            this.context.callbackManager.executeLater(callback, [event, error, argument]);
+        }
+    }
 }
-
-class HandlerCallback {
-	constructor(public callback: number, public argument: number) {
-	}
-}
-
-
-enum State {
-	Disconnected = 0,
-	Connected = 1,
-	Scan = 2,
-	Game = 3,
-	Discover = 4,
-	Wol = 5,
-}
-
-enum Mode {
-	Normal = 0,
-	GameMode = 1,
-	None = -1,
-}
-
-
-enum Event {
-	Error = 0,
-	Connected = 1,
-	Disconnected = 2,
-	Scan = 3,
-	Game = 4,
-	Discover = 5,
-	Wol = 6,
-	WolInterrupted = 7,
-}
-
-
-const NICK_NAME_LENGTH = 128;
-const GROUP_NAME_LENGTH = 8;
-const IBSS_NAME_LENGTH = 6;
-const ADHOC_ID_LENGTH = 9;
-const MAX_GAME_MODE_MACS = 16;

@@ -127,6 +127,7 @@ export class Emulator {
         this.gpu.unregister()
         this.audio.unregister()
         this.threadManager.unregister()
+        this.netManager.leaveAdhocGroup()
 	}
 
     private frameRequest: number | undefined
