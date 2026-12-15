@@ -620,6 +620,8 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/matching_host',
     'net/adhoc/pair/matching2_client',
     'net/adhoc/pair/matching2_host',
+    'net/adhoc/pair/matchingaccept_client',
+    'net/adhoc/pair/matchingaccept_host',
     'net/adhoc/pair/matching3_client',
     'net/adhoc/pair/matching3_host',
     'net/adhoc/pair/matchingjoin_client',

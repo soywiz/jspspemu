@@ -140,6 +140,21 @@ function normalizeOutput(text: string, name: string) {
             game.length < 7 || game[0] < 10 || game[0] > 14 || game[game.length - 1] < 18 || game[game.length - 1] > 23) return output;
         return output.slice(0, start + header.length) + '  Normal group then Game Mode group within their scan windows';
     }
+    if (name === 'net/adhoc/pair/matchingaccept_host') {
+        // The lower-priority PSP event thread sometimes waits through a
+        // retransmission. Both cases must signal after the call returns.
+        let belowCaller = false;
+        return output.replace(/^Event thread (above|below) the caller's priority[^\n]+$|^(  Round \d+: SelectTarget 00000000 in under 1 ms, ESTABLISHED before it returned: no,) (.+) after the call$/gm,
+            (line, priority, round, elapsed) => {
+                if (priority) {
+                    belowCaller = priority === 'below';
+                    return line;
+                }
+                const valid = /^(under 1|1-10|10-20) ms$/.test(elapsed) ||
+                    (belowCaller && /^(20-50|50-100|100-200) ms$|^200 ms or more$/.test(elapsed));
+                return valid ? `${round} callback delivered within the wait` : line;
+            });
+    }
     if (name === 'net/adhoc/pair/ptpconnect_host') {
         return output.replace(/^(Round \d+: listener ACCEPT) after (\d+) us, Accept ok$/gm,
             (line, title, elapsed) => Number(elapsed) <= 2000000 ? `${title} within timeout, Accept ok` : line);

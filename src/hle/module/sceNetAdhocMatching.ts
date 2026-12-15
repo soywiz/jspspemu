@@ -2,6 +2,8 @@
 import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
+import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
+import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, U32} from "../utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 
@@ -144,21 +146,21 @@ export class sceNetAdhocMatching {
 	/** Start a matching object */
 	@nativeFunction(0x93EF3843, 150)
     @I32 sceNetAdhocMatchingStart(
-        @I32 matchingId: number, @I32 _evthPri: number, @I32 evthStack: number,
+        @I32 matchingId: number, @I32 evthPri: number, @I32 evthStack: number,
         @I32 _inthPri: number, @I32 inthStack: number, @I32 optLen: number, @PTR optData: Stream | null
     ) {
-        return this.start(matchingId, evthStack, 2, inthStack, 2, optLen, optData);
+        return this.start(matchingId, evthPri, evthStack, 2, inthStack, 2, optLen, optData);
 	}
 
 	@nativeFunction(0xE8454C65, 150)
 	@I32 sceNetAdhocMatchingStart2(
-		@I32 matchingId: number, @I32 _evthPri: number, @I32 evthStack: number, @I32 evthPartition: number,
+		@I32 matchingId: number, @I32 evthPri: number, @I32 evthStack: number, @I32 evthPartition: number,
 		@I32 _inthPri: number, @I32 inthStack: number, @I32 inthPartition: number, @I32 optLen: number, @PTR optData: Stream | null
 	) {
-		return this.start(matchingId, evthStack, evthPartition, inthStack, inthPartition, optLen, optData);
+		return this.start(matchingId, evthPri, evthStack, evthPartition, inthStack, inthPartition, optLen, optData);
 	}
 
-	private start(matchingId: number, evthStack: number, evthPartition: number, inthStack: number, inthPartition: number,
+	private start(matchingId: number, evthPri: number, evthStack: number, evthPartition: number, inthStack: number, inthPartition: number,
 		optLen: number, optData: Stream | null) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
@@ -167,8 +169,7 @@ export class sceNetAdhocMatching {
 		if (evthPartition < 1 || evthPartition > 6 || inthPartition < 1 || inthPartition > 6) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (optLen < 0 || optLen > (optData?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		matching.hello = optLen ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
-		matching.start();
-		return 0;
+		return matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition]);
 	}
 
 	@nativeFunction(0xB5D96C2A, 150)
@@ -292,6 +293,9 @@ export class Matching {
 	private cancelPing?: () => void;
 	private parentFirstAt = Infinity;
 	private onMessageCancelable: Cancelable | null = null;
+	private eventThread?: Thread;
+	private readonly callbackBuffers = new Map<Thread, MemoryPartition>();
+	private readonly pendingCallbacks: Array<{event: Event, mac: Uint8Array, data: Uint8Array}> = [];
 	private state = State.START;
 
 	get running() { return this.onMessageCancelable !== null; }
@@ -334,7 +338,28 @@ export class Matching {
 		return this.members.delete(address);
 	}
 
-	start() {
+	start(eventPriority: number, stackSize: number, partition: MemoryPartition) {
+		if (this.callback) {
+			const manager = this.context.threadManager;
+			const attributes = partition === manager.memoryManager.kernelPartition ? PspThreadAttributes.Kernel : 0;
+			try {
+				this.eventThread = manager.create('SceNetAdhocMatchingEvent', 0, eventPriority, Math.max(stackSize, 0x200), attributes, partition);
+			} catch (error) {
+				if (error instanceof OutOfMemoryError) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+				throw error;
+			}
+			const thread = this.eventThread;
+			thread.prepareStart(0, 0);
+			thread.onExit = () => {
+				this.releaseCallbackBuffer(thread);
+				if (this.eventThread === thread) {
+					this.eventThread = undefined;
+					this.pendingCallbacks.length = 0;
+				}
+			};
+			thread.kernelEntry = () => this.dispatchCallback(thread);
+			thread.start();
+		}
 		this.state = State.START;
 		this.onMessageCancelable = this.context.netManager.onmessage(this.port).add(packet => {
 			const event = Event[packet.type as keyof typeof Event];
@@ -342,6 +367,7 @@ export class Matching {
 		});
 		if (this.mode !== Mode.Client) this.sendHello();
 		this.schedulePing();
+		return 0;
 	}
 
 	stop() {
@@ -361,6 +387,43 @@ export class Matching {
 			this.onMessageCancelable.cancel();
 			this.onMessageCancelable = null;
 		}
+		this.pendingCallbacks.length = 0;
+		const thread = this.eventThread;
+		this.eventThread = undefined;
+		if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopEventThread(thread);
+	}
+
+	private stopEventThread(thread: Thread) {
+		thread.stop('Matching event thread stopped');
+		thread.delete();
+	}
+
+	private releaseCallbackBuffer(thread: Thread) {
+		const args = this.callbackBuffers.get(thread);
+		if (!args) return;
+		this.callbackBuffers.delete(thread);
+		args.deallocate();
+	}
+
+	private dispatchCallback(thread: Thread) {
+		const callback = this.pendingCallbacks.shift();
+		if (!callback) {
+			thread.suspend();
+			return;
+		}
+		const {event, mac, data} = callback;
+		const memory = this.context.memory;
+		const args = this.context.memoryManager.kernelPartition.allocateLow(8 + MathUtils.nextAligned(data.length, 8), 'Matching callback');
+		this.callbackBuffers.set(thread, args);
+		memory.memset(args.low, 0, args.size);
+		memory.writeUint8Array(args.low, mac);
+		if (data.length) memory.writeUint8Array(args.low + 8, data);
+		thread.kernelEntry = undefined;
+		thread.beginCallback(this.callback, [this.id, event, args.low, data.length, data.length ? args.low + 8 : 0], () => {
+			this.releaseCallbackBuffer(thread);
+			if (this.eventThread !== thread) this.stopEventThread(thread);
+			else thread.kernelEntry = () => this.dispatchCallback(thread);
+		});
 	}
 
 	knows(mac: Uint8Array) {
@@ -473,14 +536,10 @@ export class Matching {
 				break;
 		}
 
-		if (this.callback) {
-			const args = this.context.memoryManager.kernelPartition.allocateLow(8 + MathUtils.nextAligned(data.length, 8), 'Matching callback');
-			this.context.memory.memset(args.low, 0, args.size);
-			this.context.memory.writeUint8Array(args.low, frommac);
-			if (data.length) this.context.memory.writeUint8Array(args.low + 8, data);
-			this.context.callbackManager.executeLater(this.callback, [
-				this.id, event, args.low, data.length, data.length ? args.low + 8 : 0,
-			], () => args.deallocate());
+		const thread = this.eventThread;
+		if (thread) {
+			this.pendingCallbacks.push({event, mac: frommac, data});
+			if (!thread.inCallback) thread.resume();
 		}
 	}
 }
