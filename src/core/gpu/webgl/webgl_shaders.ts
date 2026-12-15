@@ -8,12 +8,12 @@ const geReciprocalShader = `
 
   highp float geReciprocal(highp float q) {
     highp uint bits = floatBitsToUint(q);
-    highp int exponent = int(bits >> 23);
+    highp int exponent = int((bits >> 23u) & 255u);
     if (exponent == 0 || exponent == 255) return 1.0 / q;
     highp uint mantissa = (bits >> 8u) & 32767u;
     highp ivec2 segment = reciprocalSegment[mantissa >> 8u];
     highp int value = (64 * segment.x + 63 + segment.y * int(mantissa & 255u)) >> 7;
-    return (float(value) / 65536.0) * exp2(float(127 - exponent));
+    return sign(q) * (float(value) / 65536.0) * exp2(float(127 - exponent));
   }
 `;
 
@@ -441,6 +441,8 @@ precision mediump float;
 uniform highp mat4 u_modelViewProjMatrix;
 #ifndef TRANSFORM_2D
   uniform vec2 u_viewportSign;
+  uniform highp vec4 u_geFramebufferViewport;
+  uniform int u_geDepthClamp;
 #endif
 
 #ifdef PROJECTED_SPRITE
@@ -926,6 +928,7 @@ void main() {
 
     gl_Position = u_modelViewProjMatrix * pos;
     #ifndef TRANSFORM_2D
+      if (u_geDepthClamp == 1 && gl_Position.w < 0.0 && gl_Position.z == -gl_Position.w) gl_Position *= -1.0;
       gl_Position.xy *= u_viewportSign;
       #ifdef TRIANGLE_PRIMITIVE
         if (gl_Position.w > 0.0) gl_Position.xy = geTrianglePosition(pos, gl_Position.xy / gl_Position.w) * gl_Position.w;
@@ -948,6 +951,15 @@ void main() {
       #endif
     #endif
 
+  #endif
+  #ifndef TRANSFORM_2D
+    #ifndef PROJECTED_SPRITE
+      gl_Position.xy = gl_Position.xy * u_geFramebufferViewport.xy + gl_Position.w * u_geFramebufferViewport.zw;
+    #endif
+    // Preserve the near-plane intersection while leaving far-depth handling to the GE depth calculation.
+    if (u_geDepthClamp >= 0) {
+      gl_Position.z = u_geDepthClamp == 1 ? (gl_Position.z + gl_Position.w) / 256.0 - gl_Position.w : 0.0;
+    }
   #endif
   #ifdef GE_DEPTH
     #ifdef TRANSFORM_2D

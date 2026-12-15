@@ -74,5 +74,5 @@ export function geReciprocal(value: number) {
     const mantissa = (bits >>> 8) & 32767;
     const [base, slope] = geReciprocalTable[mantissa >>> 8];
     const reciprocal = (64 * base + 63 + slope * (mantissa & 255)) >> 7;
-    return reciprocal * 2 ** (111 - exponent);
+    return Math.sign(value) * reciprocal * 2 ** (111 - exponent);
 }

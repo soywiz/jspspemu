@@ -22,6 +22,7 @@ import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
+import {clipPrimitives} from '../gpu_clipping';
 import {addViewportCenter, geMatrixDot, geReciprocal, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -286,9 +287,18 @@ export class WebGlPspDrawDriver {
         }
         const width = Math.abs(viewport.width * 2);
         const height = Math.abs(viewport.height * 2);
-        const x = viewport.x - this.state.offset.x - width / 2;
-        const top = viewport.y - this.state.offset.y - height / 2;
-        this.gl.viewport(x * ratio, this.canvas.height - (top + height) * ratio, width * ratio, height * ratio);
+        if (vertexInfo.hasWeight || !width || !height) {
+            const x = viewport.x - this.state.offset.x - width / 2;
+            const top = viewport.y - this.state.offset.y - height / 2;
+            this.gl.viewport(x * ratio, this.canvas.height - (top + height) * ratio, width * ratio, height * ratio);
+            program.getUniform('u_geFramebufferViewport').set4f(1, 1, 0, 0);
+            return;
+        }
+        // GE primitives can extend beyond the viewport and still cover pixels in the framebuffer.
+        this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        const scaleX = ratio / this.canvas.width, scaleY = ratio / this.canvas.height;
+        program.getUniform('u_geFramebufferViewport').set4f(width * scaleX, height * scaleY,
+            (viewport.x - this.state.offset.x) * 2 * scaleX - 1, 1 - (viewport.y - this.state.offset.y) * 2 * scaleY);
     }
 
 	private updateState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType, framebufferFeedback: boolean) {
@@ -317,6 +327,7 @@ export class WebGlPspDrawDriver {
 		if (!vertexInfo.transform2D) {
 			const viewport = this.state.viewport;
 			program.getUniform('u_viewportSign').set2f(viewport.width < 0 ? -1 : 1, viewport.height > 0 ? -1 : 1);
+			program.getUniform('u_geDepthClamp').set1i(vertexInfo.hasWeight ? -1 : Number(this.state.clipPlane.enabled));
 		}
 	}
 
@@ -526,15 +537,14 @@ export class WebGlPspDrawDriver {
         }
     }
 
-    private drawIndexedPrimitives(batch: OptimizedBatchTransfer, indices: Uint32Array,
+    private drawIndexedPrimitives(type: PrimitiveType, indices: Uint32Array, firstIndex: number, endIndex: number,
                                   draw: (mode: number, count: number, offset: number) => void) {
         const gl = this.gl;
-        const type = batch.primType;
         const triangleStrip = type === PrimitiveType.TriangleStrip;
         const triangleFan = type === PrimitiveType.TriangleFan;
         const connectedTriangles = triangleStrip || triangleFan;
         let mode = convertPrimitiveType[type];
-        let first = batch.indexLow, end = batch.indexHigh;
+        let first = firstIndex, end = endIndex;
         if (connectedTriangles) {
             const triangles = new Uint32Array(Math.max(0, end - first - 2) * 3);
             for (let i = first, dst = 0; i + 2 < end; i++, dst += 3) {
@@ -807,6 +817,9 @@ export class WebGlPspDrawDriver {
 			}
 		}
 		if (!vs.hasPosition) return;
+		const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
+		const clipped = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices);
+		if (clipped && !clipped.indices.length) return;
 		if (syncFramebuffer && depth && (state.clearing || state.depthTest.mask === 0)) this.trackDepthWrite();
 		if (projectedSprite || morph) {
 			let vertices: ArrayBufferView = input;
@@ -834,7 +847,10 @@ export class WebGlPspDrawDriver {
 		const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
 		const textureOffset = projectedSprite ? ProjectedSpriteBuffer.textureOffset : vs.textureOffset;
 		const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
-        const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
+		const firstIndex = clipped ? 0 : batch.indexLow;
+		const endIndex = clipped ? clipped.indices.length : batch.indexHigh;
+		const drawPrimitive = clipped?.primitive ?? primType;
+		const indexStart = firstIndex * Uint32Array.BYTES_PER_ELEMENT;
 		
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
 		if (batch.immediate) effects |= VertexEffects.Immediate;
@@ -854,7 +870,7 @@ export class WebGlPspDrawDriver {
 		const plane = batch.immediate ? batch.immediateColorPlane :
 			batch.indexCount === 3 && (effects & VertexEffects.Triangles) && !(effects & VertexEffects.FlatShading) &&
 			vs.hasColor && !vs.hasWeight && !lighting && !(vs.transform2D && vs.position === NumericEnum.Byte)
-				? this.triangleColorPlane(input, vs, indices.subarray(batch.indexLow, batch.indexHigh)) : undefined;
+				? this.triangleColorPlane(input, vs, drawIndices) : undefined;
 		if (plane) effects |= VertexEffects.ColorPlane;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
@@ -989,7 +1005,14 @@ export class WebGlPspDrawDriver {
 			program.getUniform('u_texMatrix').setMat4(this.texMat);
 		}
 
-		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
+		if (clipped) {
+			this.feedbackIndexBuffer ??= gl.createBuffer();
+			indexbuffer = this.feedbackIndexBuffer!;
+			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
+			gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, clipped.indices, gl.STREAM_DRAW);
+		} else {
+			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
+		}
 		const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
 		if (stencilStep && framebufferStencilBits === 1) {
 			// Adding or subtracting one saturates a one-bit stencil to a constant.
@@ -1006,7 +1029,7 @@ export class WebGlPspDrawDriver {
 			const copyWidth = Math.max(0, Math.min(width, left + scissorWidth) - x);
 			const copyHeight = Math.max(0, Math.min(height, bottom + scissorHeight) - y);
 			let stencilTextureReady = false;
-			this.drawIndexedPrimitives(batch, indices, (mode, count, offset) => {
+			this.drawIndexedPrimitives(drawPrimitive, clipped?.indices ?? indices, firstIndex, endIndex, (mode, count, offset) => {
 				if (blendReadsStencil && (!stencilTextureReady || state.stencil.enabled)) {
 					this.stencilTransfer ??= new WebGlStencilTransfer(gl);
 					const stencilTexture = this.stencilTransfer.copyToTexture(width, height, framebufferStencilBits);
@@ -1022,12 +1045,12 @@ export class WebGlPspDrawDriver {
 			});
 			if (feedback) gl.activeTexture(gl.TEXTURE0);
 		} else {
-			const mode = convertPrimitiveType[primType];
+			const mode = convertPrimitiveType[drawPrimitive];
 			const stencilBits = state.clearing && (this.clearingFlags & ClearBufferSet.StencilBuffer)
 				? framebufferStencilBits : 0;
 			const clearAlpha = stencilBits ? this.clearStencilAlpha(input, vs, batch.immediate ? immediateVertexStride : vs.size, stencilBits) : 0;
 			if (stencilBits && clearAlpha !== undefined) gl.stencilFunc(gl.ALWAYS, clearAlpha, 255);
-			gl.drawElements(mode, batch.indexCount, gl.UNSIGNED_INT, indexStart);
+			gl.drawElements(mode, endIndex - firstIndex, gl.UNSIGNED_INT, indexStart);
 			if (clearAlpha === undefined) {
 				const bitUniform = program.getUniform('u_clearStencilBit');
 				gl.colorMask(false, false, false, false);
@@ -1038,7 +1061,7 @@ export class WebGlPspDrawDriver {
 					gl.stencilMask(expanded);
 					gl.stencilFunc(gl.ALWAYS, expanded, 255);
 					bitUniform.set1i(bit);
-					gl.drawElements(mode, batch.indexCount, gl.UNSIGNED_INT, indexStart);
+					gl.drawElements(mode, endIndex - firstIndex, gl.UNSIGNED_INT, indexStart);
 				}
 				bitUniform.set1i(0);
 			}
