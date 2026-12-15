@@ -24,6 +24,7 @@ interface PdpSocket {
     port: number;
     capacity: number;
     queuedBytes: number;
+    alerts: number;
     datagrams: PdpDatagram[];
     listener: Cancelable;
 }
@@ -41,10 +42,31 @@ interface PtpSocket {
     peerMac: Uint8Array;
     peerPort: number;
     capacity: number;
+    alerts: number;
     endpoint?: InetTcpEndpoint;
     backlog: number;
     pending?: PtpSocket[];
     cancelConnect?: () => void;
+}
+
+const enum PollEvent {
+    Send = 0x001,
+    Receive = 0x002,
+    Connect = 0x004,
+    Accept = 0x008,
+    Flush = 0x010,
+    Invalid = 0x100,
+    Alert = 0x400,
+    Disconnect = 0x800,
+}
+
+const enum SocketAlert {
+    Send = 0x010,
+    Receive = 0x020,
+    Poll = 0x040,
+    Connect = 0x080,
+    Accept = 0x100,
+    Mask = 0x3F0,
 }
 
 export class sceNetAdhoc {
@@ -82,8 +104,69 @@ export class sceNetAdhoc {
     }
 
     @nativeFunction(0x7A662D6B, 150)
-    @I32 sceNetAdhocPollSocket(@I32 socketAddress: number, @I32 int: number, @I32 timeout: number, @I32 nonblock: number) {
-        throw new Error("Not implemented sceNetAdhocPollSocket");
+    @I32 sceNetAdhocPollSocket(@PTR output: Stream | null, @I32 count: number, @U32 timeout: number,
+        @I32 flag: number, @THREAD thread: Thread) {
+        if ((flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (!output || count <= 0 || count * 12 > output.available) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        const descriptors = Array.from({length: count}, (_, index) => {
+            const entry = output.sliceWithLength(index * 12, 12);
+            return {id: entry.readInt32(), events: entry.readInt32(), output: entry};
+        });
+
+        return this.pollOrWait(() => {
+            if (descriptors.some(({id}) => !this.pdps.has(id) && !this.ptps.has(id))) {
+                descriptors[0].output.sliceWithLength(8, 4).writeInt32(PollEvent.Invalid);
+                return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+            }
+            let ready = 0;
+            let exception = false;
+            for (const descriptor of descriptors) {
+                const events = this.socketEvents(descriptor.id, descriptor.events);
+                descriptor.output.sliceWithLength(8, 4).writeInt32(events);
+                if (events !== 0) ready++;
+                if (events & (PollEvent.Alert | PollEvent.Disconnect)) exception = true;
+            }
+            if (exception) return Errors.ERROR_NET_ADHOC_EXCEPTION_EVENT;
+            return ready || (flag ? 0 : undefined);
+        }, timeout, flag, thread);
+    }
+
+    @nativeFunction(0x73BFD52D, 150)
+    @I32 sceNetAdhocSetSocketAlert(@I32 id: number, @I32 flags: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.pdps.get(id) ?? this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        socket.alerts = flags & SocketAlert.Mask;
+        this.wakeSocketWaiters();
+        return 0;
+    }
+
+    @nativeFunction(0x4D2CE199, 150)
+    @I32 sceNetAdhocGetSocketAlert(@I32 id: number, @PTR output: Stream | null) {
+        if (!output || output.available < 4) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.pdps.get(id) ?? this.ptps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        output.writeInt32(socket.alerts);
+        return 0;
+    }
+
+    private socketEvents(id: number, requested: number) {
+        const pdp = this.pdps.get(id);
+        if (pdp) {
+            if (pdp.alerts & SocketAlert.Poll) return PollEvent.Alert;
+            return requested & (PollEvent.Send | (pdp.datagrams.length ? PollEvent.Receive : 0));
+        }
+        const socket = this.ptps.get(id)!;
+        if (socket.alerts & SocketAlert.Poll) return PollEvent.Alert;
+        if (socket.pending) {
+            return requested & (PollEvent.Send | PollEvent.Flush | (socket.pending.length ? PollEvent.Accept : 0));
+        }
+        if (socket.cancelConnect) return 0;
+        if (!socket.endpoint?.peer) return PollEvent.Disconnect;
+        const send = socket.endpoint.writableBytes > 0 ? PollEvent.Send : 0;
+        return requested & (send | PollEvent.Connect | PollEvent.Flush | (socket.endpoint.buffered ? PollEvent.Receive : 0));
     }
 
     @nativeFunction(0x6F92741B, 150)
@@ -108,7 +191,7 @@ export class sceNetAdhoc {
         if (this.pdpAtPort(port)) return Errors.ERROR_NET_ADHOC_PORT_IN_USE;
 
         const socket: PdpSocket = {
-            mac: localMac, port, capacity: Math.max(0, bufferSize), queuedBytes: 0, datagrams: [],
+            mac: localMac, port, capacity: Math.max(0, bufferSize), queuedBytes: 0, alerts: 0, datagrams: [],
             listener: network.onmessage(port).add(packet => {
                 if (packet.type === PDP_PACKET_TYPE && network.adhocGroup !== undefined) {
                     this.queuePdp(socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
@@ -138,6 +221,7 @@ export class sceNetAdhoc {
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         const source = this.pdps.get(id);
         if (!source) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        if (source.alerts & SocketAlert.Send) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
 
         const mac = destination.readBytes(6);
         const broadcast = mac.every(byte => byte === 0xFF);
@@ -170,6 +254,7 @@ export class sceNetAdhoc {
 
         const read = () => {
             if (this.pdps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (socket.alerts & SocketAlert.Receive) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             const packet = socket.datagrams[0];
             if (!packet) return undefined;
             const capacity = Math.min(length.slice().readInt32(), data.available);
@@ -318,7 +403,7 @@ export class sceNetAdhoc {
         }
 
         const capacity = bufferSize > 0 ? bufferSize : 4096;
-        const socket: PtpSocket = {mac, port, peerMac, peerPort: remotePort, capacity, backlog: 0};
+        const socket: PtpSocket = {mac, port, peerMac, peerPort: remotePort, capacity, alerts: 0, backlog: 0};
         this.ptps.set(id, socket);
         if (network.isLocalMac(peerMac)) {
             const listener = Array.from(this.ptps.values()).find(other => other.port === remotePort && other.pending);
@@ -329,7 +414,7 @@ export class sceNetAdhoc {
                 socket.endpoint.peer = endpoint;
                 listener.pending.push({
                     mac: listener.mac, port: listener.port, peerMac: mac, peerPort: port,
-                    capacity: listener.capacity, backlog: 0, endpoint,
+                    capacity: listener.capacity, alerts: 0, backlog: 0, endpoint,
                 });
                 this.wakeSocketWaiters();
             }
@@ -360,7 +445,7 @@ export class sceNetAdhoc {
 
         this.ptps.set(id, {
             mac, port, peerMac: new Uint8Array(6), peerPort: 0, capacity: bufferSize > 0 ? bufferSize : 4096,
-            backlog: Math.max(1, backlog), pending: [],
+            alerts: 0, backlog: Math.max(1, backlog), pending: [],
         });
         return id;
     }
@@ -376,6 +461,7 @@ export class sceNetAdhoc {
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (socket.endpoint?.peer) return 0;
             if (socket.endpoint) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            if (socket.alerts & SocketAlert.Connect) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             return socket.cancelConnect ? undefined : Errors.ERROR_NET_ADHOC_CONNECTION_REFUSED;
         }, timeout, flag, thread);
     }
@@ -391,6 +477,7 @@ export class sceNetAdhoc {
         if (!pending) return Errors.ERROR_NET_ADHOC_NOT_LISTENING;
         return this.pollOrWait(() => {
             if (this.ptps.get(id) !== listener) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (listener.alerts & SocketAlert.Accept) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             if (!pending.length) return undefined;
             if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
             const socket = pending.shift()!;
@@ -415,6 +502,7 @@ export class sceNetAdhoc {
         if (!data || requested < 0 || requested > data.available) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
         return this.pollOrWait(() => {
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (socket.alerts & SocketAlert.Send) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
             const sent = Math.min(requested, endpoint.writableBytes);
             if (requested && !sent) return undefined;
@@ -438,6 +526,7 @@ export class sceNetAdhoc {
         if (count < 0) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
         return this.pollOrWait(() => {
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (socket.alerts & SocketAlert.Receive) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             if (!endpoint.peer && !endpoint.buffered) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
             const received = endpoint.read(count, false, 1);
             if (!received) return undefined;
