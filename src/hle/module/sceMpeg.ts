@@ -92,7 +92,7 @@ export class sceMpeg {
 	@nativeFunction(0x167AFD9E, 150)
     @U32 sceMpegInitAu(@U32 mpegAddr: number, @U32 bufferAddr: number, @PTR auPointer: Stream) {
 		if (!this.getMpeg(mpegAddr) || !auPointer || auPointer.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		auPointer.slice().writeInt32(-1).writeInt32(-1).writeInt32(-1).writeInt32(-1).writeUInt32(bufferAddr).writeUInt32(0);
+		auPointer.slice().writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(bufferAddr).writeUInt32(0);
 		return 0;
 	}
 
@@ -292,11 +292,12 @@ export class sceMpeg {
 		const write = (unit: PsmfAccessUnit) => {
 			writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
 			au.sliceFrom(20).writeUInt32(unit.bytes.length);
-			if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video));
+			if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video && !unit.endsPacket));
 			return 0;
 		};
 		const unit = mpeg.getAu(track, auAddr);
 		if (unit) return this.finishOperation(thread, 100, write(unit));
+		if (!video) return SceKernelErrors.ERROR_MPEG_NO_DATA;
 		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_MPEG_NO_DATA;
 		// Demultiplexing can finish during the syscall's wait when the ring already contains the next AU.
 		const wait = thread.delay(100, AcceptCallbacks.NO);
@@ -345,11 +346,12 @@ export class sceMpeg {
 	}
 
 	@nativeFunction(0x4571CC64, 150)
-	@U32 sceMpegAvcDecodeFlush(@U32 mpegAddr: number) {
+	@U32 sceMpegAvcDecodeFlush(@U32 mpegAddr: number, @THREAD thread: Thread) {
 		const mpeg = this.getMpeg(mpegAddr);
 		if (!mpeg) return -1;
+		const decoding = !!mpeg.decoder;
 		mpeg.resetVideo();
-		return 0;
+		return decoding ? this.finishOperation(thread, 1000) : 0;
 	}
 
 	@nativeFunction(0x740FCCD1, 150)
@@ -379,8 +381,9 @@ export class sceMpeg {
 		const mpeg = this.getMpeg(mpegAddr);
 		const prepared = mpeg?.units.get(auAddr);
 		const size = Atrac3plusConstants.ATRAC3P_FRAME_SAMPLES * 4;
-		if (!mpeg || !buffer || buffer.available < size) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		if (!prepared || prepared.track.video) return SceKernelErrors.ERROR_MPEG_NO_DATA;
+		if (!mpeg) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		if (!prepared || prepared.track.video) return this.finishOperation(thread, 2300, SceKernelErrors.ERROR_AVCODEC_INVALID_DATA);
+		if (!buffer || buffer.available < size) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		mpeg.units.delete(auAddr);
 		const {bytes} = prepared.unit;
 		const {track} = prepared;
@@ -439,9 +442,14 @@ class Mpeg {
 	private openTrack(type: StreamType, num: number) {
 		const offset = Math.max(0, this.bytesWritten - (this.ring?.packetsAvail ?? 0) * sceMpeg.RING_BUFFER_PACKET_SIZE);
 		const track = new MpegTrack(type, num, offset, this.startPts);
+		const streamId = 0xe0 | num;
+		let foundTrack = false;
 		const program = new PsmfProgramReader(Math.max(0, this.streamSize - offset), (position, size) =>
-			this.read(track, offset + position, size));
-		if (track.video) track.reader = new PsmfVideoReader(program, 0xe0 | num);
+			this.read(track, offset + position, size), packet => {
+				if (track.video ? packet.streamId === streamId : packet.substreamId === num) foundTrack = true;
+				if (!foundTrack) this.consumeThrough(track, packet.payloadOffset + packet.payload.length);
+			});
+		if (track.video) track.reader = new PsmfVideoReader(program, streamId);
 		else if (type === StreamType.Atrac || type === StreamType.Audio) track.reader = new PsmfAtracReader(program, num);
 		return track;
 	}
@@ -513,9 +521,15 @@ class Mpeg {
 		if (unit) {
 			track.next = undefined;
 			this.units.set(address, {track, unit});
+			this.consumeThrough(track, unit.endOffset);
 		}
 		track.prefetch();
 		return unit;
+	}
+
+	private consumeThrough(track: MpegTrack, offset: number) {
+		track.readOffset = track.startOffset + offset;
+		this.updateAvailablePackets();
 	}
 
 	addPackets(count: number) {
@@ -550,10 +564,7 @@ class Mpeg {
 		const capacity = ring.packets * sceMpeg.RING_BUFFER_PACKET_SIZE;
 		const position = offset % capacity;
 		const count = Math.min(size, this.bytesWritten - offset, this.streamSize - offset, capacity - position);
-		const data = this.memory.readArrayBuffer(ring.data + position, count);
-		track.readOffset = offset + count;
-		this.updateAvailablePackets();
-		return data;
+		return this.memory.readArrayBuffer(ring.data + position, count);
 	}
 }
 
@@ -566,7 +577,11 @@ class MpegTrack {
 	private reading = false;
 	private ended = false;
 
-	constructor(readonly type: StreamType, readonly num: number, public readOffset: number, private nextPts: number) { }
+	readOffset: number;
+
+	constructor(readonly type: StreamType, readonly num: number, readonly startOffset: number, private nextPts: number) {
+		this.readOffset = startOffset;
+	}
 
 	prefetch() {
 		if (!this.reader || !this.active || this.reading || this.ended || this.next) return;

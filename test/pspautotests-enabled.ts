@@ -516,6 +516,7 @@ export const enabledPspAutotests: readonly string[] = [
     'utility/savedata/shutdownstatus',
     'utility/savedata/sizes',
     'utility/systemparam/systemparam',
+    'video/mpeg/basic',
     'video/mpeg/cscavc',
     'video/mpeg/cscmirror',
     'video/mpeg/cscvme',

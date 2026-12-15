@@ -48,14 +48,34 @@ export interface PsmfPacket {
     streamId: number;
     substreamId?: number;
     payload: Uint8Array<ArrayBuffer>;
+    payloadOffset: number;
     pts?: number;
     dts?: number;
 }
 
 export interface PsmfAccessUnit {
     bytes: Uint8Array;
+    endOffset: number;
+    endsPacket: boolean;
     pts?: number;
     dts?: number;
+}
+
+class PsmfPayloadOffsets {
+    private readonly offsets: {elementary: number; program: number; size: number}[] = [];
+
+    add(elementary: number, program: number, size: number) {
+        this.offsets.push({elementary, program, size});
+    }
+
+    consume(end: number) {
+        while (this.offsets.length > 1 && this.offsets[1].elementary < end) this.offsets.shift();
+        const start = this.offsets[0];
+        const endsPacket = end === start.elementary + start.size;
+        // Headers and padding up to the next payload are no longer needed at a PES boundary.
+        const next = endsPacket ? this.offsets[1] : undefined;
+        return {endOffset: next?.program ?? start.program + end - start.elementary, endsPacket};
+    }
 }
 
 function append(first: Uint8Array<ArrayBuffer>, second: Uint8Array<ArrayBuffer>) {
@@ -72,6 +92,7 @@ export class PsmfVideoReader {
     private elementaryPosition = 0;
     private unitOffset = 0;
     private readonly timestamps: {offset: number; pts: number; dts?: number}[] = [];
+    private readonly payloads = new PsmfPayloadOffsets();
     private hasSlice = false;
     private eof = false;
 
@@ -89,6 +110,7 @@ export class PsmfVideoReader {
             const packet = await this.program.nextPacket();
             if (!packet) this.eof = true;
             else if (packet.streamId === this.streamId) {
+                this.payloads.add(this.unitOffset + this.elementary.length, packet.payloadOffset, packet.payload.length);
                 if (packet.pts !== undefined) {
                     this.timestamps.push({offset: this.unitOffset + this.elementary.length, pts: packet.pts, dts: packet.dts});
                 }
@@ -105,7 +127,8 @@ export class PsmfVideoReader {
         // sceMpeg exposes a timestamp when the PES payload begins on the access unit boundary.
         while (this.timestamps.length && this.timestamps[0].offset <= this.unitOffset) timestamp = this.timestamps.shift();
         if (timestamp?.offset !== this.unitOffset) timestamp = undefined;
-        const unit = {bytes: this.elementary.subarray(0, end), pts: timestamp?.pts, dts: timestamp?.dts};
+        const unit = {bytes: this.elementary.subarray(0, end), ...this.payloads.consume(this.unitOffset + end),
+            pts: timestamp?.pts, dts: timestamp?.dts};
         this.unitOffset += end;
         this.elementary = this.elementary.subarray(end);
         this.elementaryPosition = 0;
@@ -137,6 +160,7 @@ export class PsmfVideoReader {
 export class PsmfAtracReader {
     private bytes = new Uint8Array(0);
     private offset = 0;
+    private readonly payloads = new PsmfPayloadOffsets();
     private timestamp?: number;
     private markers: {offset: number; pts: number}[] = [];
 
@@ -151,7 +175,7 @@ export class PsmfAtracReader {
                 const payloadSize = (((this.bytes[2] & 3) << 8) | this.bytes[3]) * 8 + 8;
                 const size = 8 + payloadSize;
                 if (size <= this.bytes.length) {
-                    const frame = {bytes: this.bytes.subarray(8, size), pts: this.timestamp};
+                    const frame = {bytes: this.bytes.subarray(8, size), ...this.payloads.consume(this.offset + size), pts: this.timestamp};
                     this.timestamp = undefined;
                     this.discard(size);
                     return frame;
@@ -160,6 +184,7 @@ export class PsmfAtracReader {
             const packet = await this.program.nextPacket();
             if (!packet) return;
             if (packet.substreamId !== this.substreamId || packet.payload.length <= 4) continue;
+            this.payloads.add(this.offset + this.bytes.length, packet.payloadOffset + 4, packet.payload.length - 4);
             if (packet.pts !== undefined) this.markers.push({offset: this.offset + this.bytes.length, pts: packet.pts});
             this.bytes = append(this.bytes, packet.payload.subarray(4));
         }
@@ -218,6 +243,7 @@ export class PsmfProgramReader {
             const hasPts = (this.program[head + 7] & 0x80) !== 0 && this.program[head + 8] >= 5;
             const hasDts = (this.program[head + 7] & 0xc0) === 0xc0 && this.program[head + 8] >= 10;
             const packet = {streamId: code, substreamId: code === PRIVATE_STREAM ? payload[0] : undefined, payload,
+                payloadOffset: this.offset - this.program.length + payloadStart,
                 pts: hasPts ? this.readPts(head + 9) : undefined, dts: hasDts ? this.readPts(head + 14) : undefined};
             this.onPacket?.(packet);
             return packet;

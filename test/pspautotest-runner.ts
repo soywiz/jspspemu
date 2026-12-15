@@ -47,6 +47,10 @@ function gameModeTimingSamples(line: string) {
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
+    if (name === 'video/mpeg/basic') {
+        // An already buffered AVC unit can complete on either side of the decoder's wake.
+        return output.replace(/^\[[rx]\](   sceMpegGetAvcAu: 00000000 \(00000001\))$/gm, '$1');
+    }
     if (name === 'video/psmfplayer/playmode') {
         // The display starts a few frames apart across runs. Require the measured cadence and
         // verify that the PTS delta accounts for every observed frame transition.
