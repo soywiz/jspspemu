@@ -32,6 +32,21 @@ function textureReciprocalTable() {
 }
 
 //language=glsl
+const geReciprocalShader = `
+  const highp ivec2 reciprocalSegment[128] = ivec2[](${textureReciprocalTable()});
+
+  highp float geReciprocal(highp float q) {
+    highp uint bits = floatBitsToUint(q);
+    highp int exponent = int(bits >> 23);
+    if (exponent == 0 || exponent == 255) return 1.0 / q;
+    highp uint mantissa = (bits >> 8u) & 32767u;
+    highp ivec2 segment = reciprocalSegment[mantissa >> 8u];
+    highp int value = (64 * segment.x + 63 + segment.y * int(mantissa & 255u)) >> 7;
+    return (float(value) / 65536.0) * exp2(float(127 - exponent));
+  }
+`;
+
+//language=glsl
 export const shader_frag = `
 precision mediump float;
 
@@ -56,6 +71,11 @@ uniform int u_enableBilinear;
 #ifdef FOG
   in highp float v_Fog;
   uniform vec4 u_fogColor;
+#endif
+
+#ifdef GE_DEPTH
+  in highp float v_geDepth;
+  uniform highp vec2 u_geDepthLimit;
 #endif
 
 #ifdef VERTEX_TEXTURE
@@ -190,7 +210,7 @@ uniform int u_enableBilinear;
 #endif
 
 uniform float time;
-#if defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
+#if defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE) || (defined(GE_DEPTH) && defined(LINE_PRIMITIVE))
   uniform highp vec4 u_rasterEdgeBias;
 
   highp vec4 originalRasterSample(highp vec4 value) {
@@ -205,7 +225,7 @@ uniform float time;
 #endif
 
 #ifdef TEXTURE_PROJECTION
-  const highp ivec2 reciprocalSegment[128] = ivec2[](${textureReciprocalTable()});
+  ${geReciprocalShader}
 
   highp vec3 projectedTextureSample(highp vec3 value) {
     #ifdef TRIANGLE_PRIMITIVE
@@ -223,18 +243,19 @@ uniform float time;
     #endif
   }
 
-  highp float textureReciprocal(highp float q) {
-    highp uint bits = floatBitsToUint(q);
-    highp int exponent = int(bits >> 23);
-    if (exponent == 0 || exponent == 255) return 1.0 / q;
-    highp uint mantissa = (bits >> 8u) & 32767u;
-    highp ivec2 segment = reciprocalSegment[mantissa >> 8u];
-    highp int value = (64 * segment.x + 63 + segment.y * int(mantissa & 255u)) >> 7;
-    return (float(value) / 65536.0) * exp2(float(127 - exponent));
-  }
 #endif
 
 void main() {
+  #ifdef GE_DEPTH
+    // Multiplying by the fragment's reciprocal W restores screen-linear depth interpolation.
+    highp float depth = v_geDepth * gl_FragCoord.w;
+    #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)
+      depth += dFdx(depth) * u_rasterEdgeBias.z + dFdy(depth) * u_rasterEdgeBias.w;
+    #endif
+    depth = floor(depth);
+    if (!(depth >= u_geDepthLimit.x && depth <= u_geDepthLimit.y)) discard;
+    gl_FragDepth = depth / 65535.0;
+  #endif
   #ifdef DEBUG
     #ifdef VERTEX_TEXTURE
       fragColor = vec4(v_Texcoord.s, v_Texcoord.t, 0.0, 1.0);
@@ -261,7 +282,7 @@ void main() {
       if (u_enableTextures != 0) {
         #ifdef TEXTURE_PROJECTION
           highp vec3 texcoord = projectedTextureSample(v_Texcoord.xyz);
-          highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * textureReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
+          highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
         #elif defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
           highp vec2 uv = originalRasterSample(v_Texcoord).xy;
         #else
@@ -309,7 +330,7 @@ export const shader_vert = `
 
 precision mediump float;
 
-uniform mat4 u_modelViewProjMatrix;
+uniform highp mat4 u_modelViewProjMatrix;
 #ifndef TRANSFORM_2D
   uniform vec2 u_viewportSign;
 #endif
@@ -317,11 +338,52 @@ uniform mat4 u_modelViewProjMatrix;
 #ifdef PROJECTED_SPRITE
   in highp vec4 vPosition;
   uniform highp vec4 u_spriteViewport;
-  #ifdef LIGHTING
+  #if defined(LIGHTING) || defined(GE_DEPTH)
     in highp vec4 vSpriteSourcePosition;
   #endif
 #else
-  in vec4 vPosition;
+  in highp vec4 vPosition;
+#endif
+
+#ifdef GE_DEPTH
+  out highp float v_geDepth;
+  #ifndef TRANSFORM_2D
+    uniform highp vec2 u_geDepthViewport;
+    ${geReciprocalShader}
+
+    highp float depthFloat24(highp float value) {
+      return uintBitsToFloat(floatBitsToUint(value) & 0xffffff00u);
+    }
+
+    highp vec4 depthExponent(highp vec4 value) {
+      return vec4((floatBitsToUint(value) >> 23u) & uvec4(255u)) - 127.0;
+    }
+
+    highp float depthDot(highp vec4 position, highp vec4 row) {
+      highp vec4 exponent = depthExponent(position) + depthExponent(row);
+      exponent = mix(vec4(-256.0), exponent, notEqual(position * row, vec4(0.0)));
+      highp float largest = max(max(exponent.x, exponent.y), max(exponent.z, exponent.w));
+      highp float weight = exp2(largest - 15.0);
+      if (weight == 0.0 || isinf(weight)) return depthFloat24(dot(position, row));
+      highp vec4 left = uintBitsToFloat(floatBitsToUint(position) & uvec4(0xffffff00u));
+      highp vec4 right = uintBitsToFloat(floatBitsToUint(row) & uvec4(0xffffff00u));
+      highp vec4 terms = trunc(left * right / weight);
+      return depthFloat24((terms.x + terms.y + terms.z + terms.w) * weight);
+    }
+
+    highp float transformedDepth(highp vec4 position) {
+      highp mat4 rows = transpose(u_modelViewProjMatrix);
+      highp float w = depthDot(position, rows[3]);
+      highp float z = depthDot(position, rows[2]);
+      highp float scaled = depthFloat24(depthFloat24(z * geReciprocal(w)) * u_geDepthViewport.x);
+      highp float center = u_geDepthViewport.y;
+      highp float largest = max(abs(scaled), abs(center));
+      if (largest == 0.0 || isinf(largest)) return scaled + center;
+      highp float weight = exp2(float(int((floatBitsToUint(largest) >> 23u) & 255u) - 142));
+      if (weight == 0.0) return scaled + center;
+      return floor((trunc(scaled / weight) + trunc(center / weight)) * weight);
+    }
+  #endif
 #endif
 
 uniform int u_enableSkinning;
@@ -689,7 +751,7 @@ void main() {
   #ifdef PROJECTED_SPRITE
     gl_Position = vPosition;
     gl_Position.xy = vPosition.xy * u_spriteViewport.xy + u_spriteViewport.zw;
-    #ifdef LIGHTING
+    #if defined(LIGHTING) || defined(GE_DEPTH)
       highp vec4 pos = vSpriteSourcePosition;
     #endif
   #else
@@ -742,6 +804,13 @@ void main() {
       #endif
     #endif
 
+  #endif
+  #ifdef GE_DEPTH
+    #ifdef TRANSFORM_2D
+      v_geDepth = pos.z;
+    #else
+      v_geDepth = transformedDepth(pos) * gl_Position.w;
+    #endif
   #endif
   #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(FOG)
     highp vec4 worldPosition = u_worldMatrix * pos;

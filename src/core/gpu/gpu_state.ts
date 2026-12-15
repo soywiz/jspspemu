@@ -550,8 +550,8 @@ export class DepthTestState {
 	get func() { return param8(this.data[Op.ZTST], 0); }
 	get mask() { return param16(this.data[Op.ZMSK], 0); }
 	
-	get rangeNear() { return (this.data[Op.MAXZ] & 0xFFFF) / 65536; }
-	get rangeFar() { return (this.data[Op.MINZ] & 0xFFFF) / 65536; }
+	get maxZ() { return param16(this.data[Op.MAXZ], 0); }
+	get minZ() { return param16(this.data[Op.MINZ], 0); }
 }
 
 export const enum ShadingModelEnum {

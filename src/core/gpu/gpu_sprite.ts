@@ -20,8 +20,9 @@ export class ProjectedSpriteBuffer {
     static readonly textureOffset = 12;
     static readonly colorOffset = 24;
     static readonly stride = 28;
-    static readonly lightPositionOffset = 28;
+    static readonly sourcePositionOffset = 28;
     static readonly lightNormalOffset = 40;
+    static readonly withSourceStride = 40;
     static readonly litStride = 52;
     private vertices = new Float32Array(0);
     private colors = new Uint32Array(this.vertices.buffer);
@@ -35,10 +36,11 @@ export class ProjectedSpriteBuffer {
 
     expand(input: Uint8Array, format: VertexInfo, matrix: Float32Array,
            viewport: SpriteViewport, bones?: Float32Array[], lightingNormal?: Float32Array,
-           texture?: SpriteTextureProjection) {
+           texture?: SpriteTextureProjection, includeSourcePosition = false) {
         const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const pairSize = 2 * format.size;
-        const stride = lightingNormal ? ProjectedSpriteBuffer.litStride : ProjectedSpriteBuffer.stride;
+        const stride = lightingNormal ? ProjectedSpriteBuffer.litStride :
+            includeSourcePosition ? ProjectedSpriteBuffer.withSourceStride : ProjectedSpriteBuffer.stride;
         const wordsPerVertex = stride / Float32Array.BYTES_PER_ELEMENT;
         const wordsPerSprite = 4 * wordsPerVertex;
         const length = pairSize ? Math.floor(input.byteLength / pairSize) * wordsPerSprite : 0;
@@ -102,7 +104,7 @@ export class ProjectedSpriteBuffer {
             this.writeCorner(out + wordsPerVertex, x[1], y[1], b[2], uB, vB, qB, color);
             this.writeCorner(out + 2 * wordsPerVertex, x[1], y[0], b[2], rotateUV ? uA : uB, rotateUV ? vB : vA, rotateUV ? qA : qB, color);
             this.writeCorner(out + 3 * wordsPerVertex, x[0], y[1], b[2], rotateUV ? uB : uA, rotateUV ? vA : vB, rotateUV ? qB : qA, color);
-            if (lightingNormal) this.writeLighting(out, wordsPerVertex, lightingNormal);
+            if (lightingNormal || includeSourcePosition) this.writeSource(out, wordsPerVertex, lightingNormal);
         }
         return this.vertices.subarray(0, length);
     }
@@ -164,12 +166,12 @@ export class ProjectedSpriteBuffer {
         for (let i = 0; i < 3; i++) out[i] = matrix[i] * x + matrix[i + 3] * y + matrix[i + 6] * z + matrix[i + 9];
     }
 
-    private writeLighting(offset: number, stride: number, normal: Float32Array) {
-        // Lighting, like color, is constant across the rectangle and comes from the second endpoint.
+    private writeSource(offset: number, stride: number, normal?: Float32Array) {
+        // The second endpoint supplies the rectangle's depth and lighting inputs.
         const source = this.second.subarray(3);
         for (let vertex = 0; vertex < 4; vertex++, offset += stride) {
             this.vertices.set(source, offset + 7);
-            this.vertices.set(normal, offset + 10);
+            if (normal) this.vertices.set(normal, offset + 10);
         }
     }
 
