@@ -195,13 +195,18 @@ export class OptimizedDrawBufferTransfer {
 			indices: allocData(odbIndices), indicesCount: odbIndices.length,
 		}
 
-        const memorySegments = new Map<number, number>();
+        const memorySegments = new Map<ArrayBufferLike, Map<number, {size: number; offset: number}>>();
         const paletteSegments = new Map<Uint8Array, number>();
 
         function allocMemoryData(data: Uint8Array|null) {
 			if (data == null) return 0;
-			if (!memorySegments.has(data.byteOffset)) memorySegments.set(data.byteOffset, allocData(data));
-			return memorySegments.get(data.byteOffset);
+			let segments = memorySegments.get(data.buffer);
+			if (!segments) memorySegments.set(data.buffer, segments = new Map());
+			const previous = segments.get(data.byteOffset);
+			if (previous?.size === data.byteLength) return previous.offset;
+			const offset = allocData(data);
+			segments.set(data.byteOffset, {size: data.byteLength, offset});
+			return offset;
 		}
 		
 		for (let batch of batches2) {
@@ -376,7 +381,7 @@ export class OptimizedBatch {
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const mipmap = state.texture.mipmaps[0];
-            this.textureData = memory.getPointerU8Array(mipmap.address, mipmap.sizeInBytes);
+            this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.hasClut) {
                 this.clutData = state.texture.clut.snapshot;
 			}

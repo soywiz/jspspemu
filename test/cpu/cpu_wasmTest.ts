@@ -50,9 +50,10 @@ describe('Wasm CPU loops', () => {
         assert.equal(hostStores, 0);
     });
 
-    it('synchronizes VRAM reads from a compiled Wasm loop', async () => {
+    it('synchronizes mirrored VRAM reads from a compiled Wasm loop', async () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x20;
-        const memory = new TestMemory(address + 0x100);
+        const mirror = address + 2 * Memory.EDRAM_SIZE;
+        const memory = new TestMemory(mirror + 0x100);
         const entry = 0x100;
         const program = [
             0x24010001, // addiu r1, r0, 1
@@ -69,7 +70,7 @@ describe('Wasm CPU loops', () => {
         const state = new CpuState(memory, new SyscallManager({}), config);
         function execute() {
             state.setPC(entry);
-            state.setGPR(3, address | 0x40000000);
+            state.setGPR(3, mirror | 0x40000000);
             state.RA = 0x300;
             state.getFunction(entry).execute(state);
             return state.getGPR(4);

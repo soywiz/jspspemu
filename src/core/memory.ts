@@ -115,11 +115,53 @@ export abstract class Memory {
 
 	static DEFAULT_FRAME_ADDRESS: number = 0x04000000;
 	static readonly EDRAM_SIZE = 2 * 1024 * 1024;
+	static readonly VRAM_WINDOW_SIZE = Memory.EDRAM_SIZE * 4;
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
 
     private readonly pendingVramWrites = new Map<number, PendingVramWrite>();
     private cpuVramWrites: VramRange[] = [];
+    private edramTranslation = 0x400;
+    private edramBankXor = 0x2040;
+    private edramRotateMask = 0x3E0;
+    private edramRotateShift = 4;
+
+    static isVramAddress(address: number) {
+        return (((address & MASK) - Memory.DEFAULT_FRAME_ADDRESS) >>> 0) < Memory.VRAM_WINDOW_SIZE;
+    }
+
+    setEdramTranslation(size: number) {
+        const previous = this.edramTranslation;
+        this.edramTranslation = size;
+        this.edramBankXor = size === 0 ? 0x600 : (size << 3) | 0x40;
+        this.edramRotateMask = size === 0 ? 0x600 : (size - 1) & ~31;
+        this.edramRotateShift = size === 0 ? 1 : Math.log2(size) - 6;
+        return previous;
+    }
+
+    mapVramAddress(address: number) {
+        let offset = address & (Memory.EDRAM_SIZE - 1);
+        if (address & Memory.EDRAM_SIZE) {
+            // Mirrors 1 and 3 change the bank bits. Mirror 3 also permutes the bits above the 32-byte run.
+            if (address & (Memory.EDRAM_SIZE * 2)) {
+                const bank = offset & this.edramRotateMask;
+                const rotated = (bank << 1) | (bank >>> this.edramRotateShift);
+                offset = (offset & ~this.edramRotateMask) | (rotated & this.edramRotateMask);
+            }
+            offset ^= this.edramBankXor;
+        }
+        return Memory.DEFAULT_FRAME_ADDRESS + offset;
+    }
+
+    protected backingAddress(address: number) {
+        return Memory.isVramAddress(address) ? this.mapVramAddress(address) : address & MASK;
+    }
+
+    vramContiguousBytes(address: number, size: number) {
+        if (!Memory.isVramAddress(address)) return size;
+        const span = (address & Memory.EDRAM_SIZE) ? 32 : Memory.EDRAM_SIZE;
+        return Math.min(size, span - (address & (span - 1)));
+    }
 
     private markVramWrite(start: number, size: number) {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
@@ -187,11 +229,13 @@ export abstract class Memory {
         for (const write of this.pendingVramWrites.values()) write.finish();
         this.pendingVramWrites.clear();
         this.cpuVramWrites.length = 0;
+        this.setEdramTranslation(0x400);
     }
 
     protected accessAddress(address: number, size: number, writing = false) {
-        const aligned = (address & MASK) & ~(size - 1);
-        if (aligned >= Memory.DEFAULT_FRAME_ADDRESS && aligned < Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) {
+        let aligned = (address & MASK) & ~(size - 1);
+        if (Memory.isVramAddress(aligned)) {
+            aligned = this.mapVramAddress(aligned);
             this.resolveVramWrites(aligned, size);
             if (writing) this.markVramWrite(aligned, size);
         }
@@ -209,9 +253,8 @@ export abstract class Memory {
 	isValidAddress(address: number) {
 		address &= FastMemory.MASK;
 		if ((address & 0x3E000000) == 0x08000000) return true;
-		if ((address & 0x3F800000) == 0x04000000) return true;
+		if (Memory.isVramAddress(address)) return true;
 		if ((address & 0xBFFF0000) == 0x00010000) return true;
-		if (this.isAddressInRange(address, FastMemory.DEFAULT_FRAME_ADDRESS, FastMemory.DEFAULT_FRAME_ADDRESS + FastMemory.EDRAM_SIZE)) return true;
 		if (this.isAddressInRange(address, 0x08000000, 0x08000000 + 0x04000000)) return true;
 		return false;
 	}
@@ -229,6 +272,7 @@ export abstract class Memory {
 	}
 
 	getPointerDataView(address: number, size: number = this.availableAfterAddress(address)) {
+		address = this.backingAddress(address);
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
         this.resolveVramWrites(address & MASK, size);
         return new DataView(buffer, offset, size);
@@ -239,18 +283,21 @@ export abstract class Memory {
 	}
 
 	getPointerU8Array(address: number, size: number = this.availableAfterAddress(address)): Uint8Array {
+		address = this.backingAddress(address);
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
         this.resolveVramWrites(address & MASK, size);
         return new Uint8Array(buffer, offset, size);
 	}
 
 	getPointerU16Array(address: number, size: number = this.availableAfterAddress(address)) {
+		address = this.backingAddress(address);
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
         this.resolveVramWrites(address & MASK, size);
         return new Uint16Array(buffer, offset, size / 2);
 	}
 
 	getPointerU32Array(address: number, size: number = this.availableAfterAddress(address)) {
+		address = this.backingAddress(address);
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
         this.resolveVramWrites(address & MASK, size);
         return new Uint32Array(buffer, offset, size / 4);
@@ -346,9 +393,21 @@ export abstract class Memory {
 	}
 	*/
 
+    readBytes(address: number, length: number) {
+        // A typed view can only span contiguous backing storage. Gather runs for logical VRAM reads.
+        if (this.vramContiguousBytes(address, length) === length) return this.getPointerU8Array(address, length);
+        const out = new Uint8Array(length);
+        for (let offset = 0; offset < length;) {
+            const size = this.vramContiguousBytes(address + offset, length - offset);
+            out.set(this.getPointerU8Array(address + offset, size), offset);
+            offset += size;
+        }
+        return out;
+    }
+
 	readArrayBuffer(address: number, length: number) {
 		const out = new Uint8Array(length);
-		out.set(this.getPointerU8Array(address, length));
+		out.set(this.readBytes(address, length));
 		return out.buffer;
 	}
 
@@ -364,35 +423,33 @@ export abstract class Memory {
 
 	copy(from: number, to: number, length: number) {
 		if (length <= 0) return;
-		//console.warn('copy:', from, to, length);
-		this.getPointerU8Array(to, length).set(this.getPointerU8Array(from, length));
-		this.markVramWrite(to & MASK, length);
-		//this._checkWriteBreakpoints(to, to + length);
+		this.writeUint8Array(to, this.readBytes(from, length));
 	}
 
 	memset(address: number, value: number, length: number) {
-		if (length === 0) return;
-		let buffer = this.getPointerU8Array(address, length);
-        let value8 = value & 0xFF;
-		if (typeof buffer.fill != 'undefined') {
-			buffer.fill(value8);
-		} else {
-			for (let n = 0; n < buffer.length; n++) buffer[n] = value8;
+		for (let offset = 0; offset < length;) {
+			const start = address + offset;
+			const size = this.vramContiguousBytes(start, length - offset);
+			this.getPointerU8Array(start, size).fill(value & 0xFF);
+			this.markVramWrite(this.backingAddress(start), size);
+			offset += size;
 		}
-		this.markVramWrite(address & MASK, length);
-		//this._checkWriteBreakpoints(address, address + length);
 	}
 
 	writeBytes(address: number, data: ArrayBuffer) {
-		this.getPointerU8Array(address, data.byteLength).set(new Uint8Array(data));
-		this.markVramWrite(address & MASK, data.byteLength);
-		//this._checkWriteBreakpoints(address, address + data.byteLength);
+		this.writeUint8Array(address, new Uint8Array(data));
 	}
 
 	writeUint8Array(address: number, data: Uint8Array) {
-		this.getPointerU8Array(address, data.length).set(data);
-		this.markVramWrite(address & MASK, data.length);
-		//this._checkWriteBreakpoints(address, address + data.length);
+		// The input can alias the destination. Preserve memmove semantics across noncontiguous runs.
+		const source = this.vramContiguousBytes(address, data.length) < data.length ? data.slice() : data;
+		for (let offset = 0; offset < source.length;) {
+			const start = address + offset;
+			const size = this.vramContiguousBytes(start, source.length - offset);
+			this.getPointerU8Array(start, size).set(size === source.length ? source : source.subarray(offset, offset + size));
+			this.markVramWrite(this.backingAddress(start), size);
+			offset += size;
+		}
 	}
 
 	writeStream(address: number, stream: Stream) {
@@ -405,7 +462,7 @@ export abstract class Memory {
         let endAddress = address;
         while (this.lbu(endAddress) != 0) endAddress++;
         const length = endAddress - address
-        const data = this.getPointerU8Array(address, length)
+		const data = this.readBytes(address, length)
 		// @ts-ignore
         return String.fromUint8Array(data);
 	}
@@ -537,7 +594,7 @@ class FastMemory extends Memory {
 	lwu(address: number) { return this.u32[this.accessAddress(address, 4) >> 2]; }
 	lwc1(address: number) { return this.f32[this.accessAddress(address, 4) >> 2]; }
 	lw_2(address: number) {
-        this.resolveVramWrites(address * 4, 4);
+        if (Memory.isVramAddress(address * 4)) return this.lwu(address * 4);
         return this.u32[address];
     }
 
@@ -545,6 +602,10 @@ class FastMemory extends Memory {
 	protected getOffsetInBuffer(address: number):number { return this.guestBase + (address & MASK); }
 
 	availableAfterAddress(address: number): number {
+		if (Memory.isVramAddress(address)) {
+            const remaining = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_WINDOW_SIZE - (address & MASK);
+            return Math.min(remaining, this.size - this.mapVramAddress(address));
+        }
 		return this.size - (address & MASK);
 	}
 }
@@ -638,24 +699,58 @@ class LowMemory extends Memory {
 		}
 	}
 
-	sb(address: number, value: number) { this.getMemRange(this.accessAddress(address, 1, true))!.sb(address, value); }
-	sh(address: number, value: number) { this.getMemRange(this.accessAddress(address, 2, true))!.sh(address, value); }
-	sw(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4, true))!.sw(address, value); }
-	swc1(address: number, value: number) { this.getMemRange(this.accessAddress(address, 4, true))!.swc1(address, value); }
-	lb(address: number) { return this.getMemRange(this.accessAddress(address, 1))!.lb(address); }
-	lbu(address: number) { return this.getMemRange(this.accessAddress(address, 1))!.lbu(address); }
-	lh(address: number) { return this.getMemRange(this.accessAddress(address, 2))!.lh(address); }
-	lhu(address: number) { return this.getMemRange(this.accessAddress(address, 2))!.lhu(address); }
-	lw(address: number) { return this.getMemRange(this.accessAddress(address, 4))!.lw(address); }
-	lwu(address: number) { return this.getMemRange(this.accessAddress(address, 4))!.lwu(address); }
-	lwc1(address: number) { return this.getMemRange(this.accessAddress(address, 4))!.lwc1(address); }
+	sb(address: number, value: number) {
+		const offset = this.accessAddress(address, 1, true);
+		return this.getMemRange(offset)!.sb(offset, value);
+	}
+	sh(address: number, value: number) {
+		const offset = this.accessAddress(address, 2, true);
+		return this.getMemRange(offset)!.sh(offset, value);
+	}
+	sw(address: number, value: number) {
+		const offset = this.accessAddress(address, 4, true);
+		return this.getMemRange(offset)!.sw(offset, value);
+	}
+	swc1(address: number, value: number) {
+		const offset = this.accessAddress(address, 4, true);
+		return this.getMemRange(offset)!.swc1(offset, value);
+	}
+	lb(address: number) {
+		const offset = this.accessAddress(address, 1);
+		return this.getMemRange(offset)!.lb(offset);
+	}
+	lbu(address: number) {
+		const offset = this.accessAddress(address, 1);
+		return this.getMemRange(offset)!.lbu(offset);
+	}
+	lh(address: number) {
+		const offset = this.accessAddress(address, 2);
+		return this.getMemRange(offset)!.lh(offset);
+	}
+	lhu(address: number) {
+		const offset = this.accessAddress(address, 2);
+		return this.getMemRange(offset)!.lhu(offset);
+	}
+	lw(address: number) {
+		const offset = this.accessAddress(address, 4);
+		return this.getMemRange(offset)!.lw(offset);
+	}
+	lwu(address: number) {
+		const offset = this.accessAddress(address, 4);
+		return this.getMemRange(offset)!.lwu(offset);
+	}
+	lwc1(address: number) {
+		const offset = this.accessAddress(address, 4);
+		return this.getMemRange(offset)!.lwc1(offset);
+	}
 	lw_2(address4: number) { return this.lw(address4 * 4); }
 
 	protected getBuffer(address: number):ArrayBuffer { return this.getMemRange(address)!.getBuffer(address); }
 	protected getOffsetInBuffer(address: number):number { return this.getMemRange(address)!.getOffsetInBuffer(address); }
 
 	availableAfterAddress(address: number): number {
-		return this.getMemRange(address)!.availableAfterAddress(address);
+		const physical = this.backingAddress(address);
+        return this.getMemRange(physical)!.availableAfterAddress(physical);
 	}
 }
 

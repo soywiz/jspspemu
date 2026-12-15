@@ -78,10 +78,10 @@ const directStores = [[Op.Store8, 1], [Op.Store16, 2], [Op.Store, 4]];
 
 function canAccessMemoryDirectly(address: number[], width: number, layout: WasmMemoryLayout) {
     const mask = Memory.MASK & ~(width - 1);
-    // VRAM accesses can synchronize with the renderer before touching the shared buffer.
+    // VRAM accesses can remap an alias or synchronize with the renderer.
     return [
         ...address, ...constant(mask), Op.And, Op.LocalTee, 2, ...constant(layout.guestSize), Op.LtU,
-        Op.LocalGet, 2, ...constant(Memory.DEFAULT_FRAME_ADDRESS), Op.Sub, ...constant(Memory.EDRAM_SIZE), Op.GeU,
+        Op.LocalGet, 2, ...constant(Memory.DEFAULT_FRAME_ADDRESS), Op.Sub, ...constant(Memory.VRAM_WINDOW_SIZE), Op.GeU,
         Op.And,
     ];
 }

@@ -7,7 +7,8 @@ function transferRegion(address: number, strideAndAddress: number, position: num
     const rowBytes = stride > 0x400 ? 0 : stride * pixelSize;
     const x = (position & 0x3FF) * pixelSize;
     const y = (position >> 10) & 0x3FF;
-    return {start: base + y * rowBytes + x, rowBytes};
+    const vram = base >= Memory.DEFAULT_FRAME_ADDRESS && base < Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_WINDOW_SIZE * 2;
+    return {start: base + y * rowBytes + x, rowBytes, vram};
 }
 
 function validRange(memory: Memory, start: number, bytes: number) {
@@ -15,7 +16,8 @@ function validRange(memory: Memory, start: number, bytes: number) {
         memory.availableAfterAddress(start) >= bytes;
 }
 
-function copyOverlappingRow(memory: Memory, source: number, destination: number, length: number) {
+function copyTransferRow(memory: Memory, source: number, destination: number, length: number,
+                         sourceVram: boolean, destinationVram: boolean) {
     // The GE reads four 16-byte blocks at a time. Writes to live blocks can feed a later read.
     const slotSize = 16;
     const slots = new Uint8Array(64);
@@ -35,7 +37,8 @@ function copyOverlappingRow(memory: Memory, source: number, destination: number,
     for (let group = source & ~15; group < endBlock; group += loaded.length) {
         const groupLength = Math.min(loaded.length, endBlock - group);
         for (let offset = 0; offset < groupLength; offset += slotSize) {
-            const block = group + offset;
+            const address = group + offset;
+            const block = sourceVram ? memory.mapVramAddress(address) : address;
             const slot = (block >> 4) & 3;
             const bytes = blocks[slot] === block && masks[slot]
                 ? slots.subarray(slot * slotSize, (slot + 1) * slotSize)
@@ -45,7 +48,8 @@ function copyOverlappingRow(memory: Memory, source: number, destination: number,
         for (let offset = 0; offset < groupLength; offset++) {
             const address = group + offset;
             const target = destination + address - source;
-            const block = target & ~15;
+            const blockStart = target & ~15;
+            const block = destinationVram ? memory.mapVramAddress(blockStart) : blockStart;
             const slot = (block >> 4) & 3;
             const byte = target & 15;
             if (block !== blocks[slot]) {
@@ -60,6 +64,17 @@ function copyOverlappingRow(memory: Memory, source: number, destination: number,
     for (let slot = 0; slot < blocks.length; slot++) flush(slot);
 }
 
+function rowAddress(region: ReturnType<typeof transferRegion>, row: number) {
+    const address = region.start + row * region.rowBytes;
+    // The GE wraps its VRAM window, including rows that start beyond its end.
+    return region.vram ? Memory.DEFAULT_FRAME_ADDRESS + (address & (Memory.VRAM_WINDOW_SIZE - 1)) : address;
+}
+
+function contiguousAddress(memory: Memory, address: number, bytes: number, vram: boolean) {
+    if (vram) return memory.vramContiguousBytes(address, bytes) === bytes ? memory.mapVramAddress(address) : -1;
+    return validRange(memory, address, bytes) ? address : -1;
+}
+
 export function copyGeTransfer(memory: Memory, data: Uint32Array, command: number) {
     const pixelSize = (command & 1) ? 4 : 2;
     const size = data[Op.TRXSIZE];
@@ -69,24 +84,34 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
     const destination = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
     const bytes = widthBytes * height;
 
-    if (source.rowBytes === widthBytes && destination.rowBytes === widthBytes &&
-        Math.abs(source.start - destination.start) >= bytes &&
-        validRange(memory, source.start, bytes) && validRange(memory, destination.start, bytes)) {
-        memory.copy(source.start, destination.start, bytes);
-        memory.invalidateDataRange.dispatch(destination.start, destination.start + bytes);
-        return;
+    if (source.rowBytes === widthBytes && destination.rowBytes === widthBytes) {
+        const src = contiguousAddress(memory, rowAddress(source, 0), bytes, source.vram);
+        const dst = contiguousAddress(memory, rowAddress(destination, 0), bytes, destination.vram);
+        if (src >= 0 && dst >= 0 && Math.abs(src - dst) >= bytes) {
+            memory.copy(src, dst, bytes);
+            memory.invalidateDataRange.dispatch(dst, dst + bytes);
+            return;
+        }
     }
 
     for (let y = 0; y < height; y++) {
-        const src = source.start + y * source.rowBytes;
-        const dst = destination.start + y * destination.rowBytes;
+        const src = rowAddress(source, y);
+        const dst = rowAddress(destination, y);
         if (src === dst) continue;
-        if (!validRange(memory, src, widthBytes) || !validRange(memory, dst, widthBytes)) continue;
-        if (Math.abs(src - dst) < widthBytes) {
-            copyOverlappingRow(memory, src, dst, widthBytes);
+        const physicalSrc = contiguousAddress(memory, src, widthBytes, source.vram);
+        const physicalDst = contiguousAddress(memory, dst, widthBytes, destination.vram);
+        if ((!source.vram && physicalSrc < 0) || (!destination.vram && physicalDst < 0)) continue;
+        if (physicalSrc >= 0 && physicalDst >= 0) {
+            if (physicalSrc === physicalDst) continue;
+            if (Math.abs(physicalSrc - physicalDst) < widthBytes) {
+                copyTransferRow(memory, physicalSrc, physicalDst, widthBytes, false, false);
+            } else {
+                memory.copy(physicalSrc, physicalDst, widthBytes);
+            }
+            memory.invalidateDataRange.dispatch(physicalDst, physicalDst + widthBytes);
         } else {
-            memory.copy(src, dst, widthBytes);
+            copyTransferRow(memory, src, dst, widthBytes, source.vram, destination.vram);
+            memory.invalidateDataRange.dispatch(dst, dst + widthBytes);
         }
-        memory.invalidateDataRange.dispatch(dst, dst + widthBytes);
     }
 }

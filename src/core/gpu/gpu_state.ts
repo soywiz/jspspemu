@@ -422,7 +422,7 @@ export class ClutState {
         if (memory.isValidAddress(address)) {
             let bytes = Math.min(size, memory.availableAfterAddress(address));
             while (bytes > 0 && !memory.isValidAddress(address + bytes - 1)) bytes = Math.max(0, bytes - 16);
-            if (bytes > 0) palette.set(memory.getPointerU8Array(address, bytes));
+            if (bytes > 0) palette.set(memory.readBytes(address, bytes));
         }
         this.palette = palette;
     }

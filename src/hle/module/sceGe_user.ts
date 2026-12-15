@@ -14,16 +14,12 @@ export class sceGe_user {
     constructor(private context: EmulatorContext) {
 	}
 
-	private eDRAMMemoryWidth = 0x400;
-
 	@nativeFunction(0xB77905EA, 150)
     @U32 sceGeEdramSetAddrTranslation(@I32 size: number) {
         if (size !== 0 && size !== 0x200 && size !== 0x400 && size !== 0x800 && size !== 0x1000) {
             return SceKernelErrors.ERROR_INVALID_VALUE;
         }
-        const previous = this.eDRAMMemoryWidth;
-        this.eDRAMMemoryWidth = size;
-        return previous;
+        return this.context.memory.setEdramTranslation(size);
 	}
 
 	@nativeFunction(0xA4FC06A4, 150)

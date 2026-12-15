@@ -125,6 +125,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (name === 'audio/sascore/adsrcurve' || name === 'audio/reverb/volume') deadlineMs = browser ? 150000 : 60000;
     // The DXT5 sweep draws and reads the framebuffer thousands of times.
     if (name === 'gpu/texcolors/dxt5' && browser) deadlineMs = 180000;
+    // Validate the full VRAM mirrors at each of the five translation widths.
+    if (name === 'gpu/ge/edramswizzle') deadlineMs = 60000;
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
     const emulator = new Emulator(undefined, `psp_autotest_${++storageId}`);
     emulator.cpuConfig.backend = backend;
