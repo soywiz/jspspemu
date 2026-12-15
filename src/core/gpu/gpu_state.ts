@@ -568,6 +568,10 @@ export const enum GuBlendingFactor {
 	GU_ONE_MINUS_SRC_ALPHA           = 3,// = 0x0303,
 	GU_DST_ALPHA                     = 4,// = 0x0304,
 	GU_ONE_MINUS_DST_ALPHA           = 5,// = 0x0305,
+	GU_DOUBLE_SRC_ALPHA              = 6,
+	GU_ONE_MINUS_DOUBLE_SRC_ALPHA    = 7,
+	GU_DOUBLE_DST_ALPHA              = 8,
+	GU_ONE_MINUS_DOUBLE_DST_ALPHA    = 9,
 	GU_FIX = 10,
 }
 	

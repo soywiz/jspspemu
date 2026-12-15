@@ -16,7 +16,7 @@ export function expandStencilBits(value: number, bits: number) {
 export class WebGlStencilTransfer {
     private readonly snapshots: StencilSnapshot[] = [];
     private readonly framebuffer = this.gl.createFramebuffer()!;
-    private readonly color = this.gl.createRenderbuffer()!;
+    private readonly color = this.gl.createTexture()!;
     private colorWidth = 0;
     private colorHeight = 0;
     private packProgram?: WrappedWebGLProgram;
@@ -26,10 +26,35 @@ export class WebGlStencilTransfer {
     constructor(private readonly gl: WebGL2RenderingContext) {}
 
     capture(width: number, height: number, bits: number) {
+        const snapshot = this.copyStencil(width, height);
+        return (download: boolean) => {
+            try {
+                if (download && !this.gl.isContextLost()) {
+                    this.packStencil(snapshot, bits, true);
+                    return this.pixels;
+                }
+            } finally {
+                this.snapshots.push(snapshot);
+            }
+            return undefined;
+        };
+    }
+
+    copyToTexture(width: number, height: number, bits: number) {
+        const snapshot = this.copyStencil(width, height);
+        try {
+            this.packStencil(snapshot, bits, false);
+            return this.color;
+        } finally {
+            this.snapshots.push(snapshot);
+        }
+    }
+
+    private copyStencil(width: number, height: number) {
         const gl = this.gl;
         const snapshot = this.snapshots.pop() ?? {stencil: gl.createRenderbuffer()!, width: 0, height: 0};
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.framebuffer);
-        gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, null);
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
         if (snapshot.width !== width || snapshot.height !== height) {
             gl.bindRenderbuffer(gl.RENDERBUFFER, snapshot.stencil);
             gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH24_STENCIL8, width, height);
@@ -43,30 +68,25 @@ export class WebGlStencilTransfer {
         gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.STENCIL_BUFFER_BIT, gl.NEAREST);
         if (scissor) gl.enable(gl.SCISSOR_TEST);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-
-        return (download: boolean) => {
-            try {
-                if (download && !gl.isContextLost()) return this.download(snapshot, bits);
-            } finally {
-                this.snapshots.push(snapshot);
-            }
-            return undefined;
-        };
+        return snapshot;
     }
 
-    private download(snapshot: StencilSnapshot, bits: number) {
+    private packStencil(snapshot: StencilSnapshot, bits: number, download: boolean) {
         const gl = this.gl;
         const {width, height} = snapshot;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, snapshot.stencil);
         if (width !== this.colorWidth || height !== this.colorHeight) {
-            gl.bindRenderbuffer(gl.RENDERBUFFER, this.color);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
-            gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+            const boundTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+            gl.bindTexture(gl.TEXTURE_2D, this.color);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.bindTexture(gl.TEXTURE_2D, boundTexture);
             this.colorWidth = width;
             this.colorHeight = height;
         }
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.color);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.color, 0);
         const viewport = gl.getParameter(gl.VIEWPORT) as Int32Array;
         const program = gl.getParameter(gl.CURRENT_PROGRAM);
         const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array;
@@ -96,8 +116,10 @@ export class WebGlStencilTransfer {
             this.packProgram.getUniform('u_bit').set1f(bit / 255);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         }
-        if (this.pixels.length < width * height * 4) this.pixels = new Uint8Array(width * height * 4);
-        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+        if (download) {
+            if (this.pixels.length < width * height * 4) this.pixels = new Uint8Array(width * height * 4);
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+        }
         gl.disable(gl.BLEND);
         gl.disable(gl.STENCIL_TEST);
         for (const cap of enabled) gl.enable(cap);
@@ -110,7 +132,6 @@ export class WebGlStencilTransfer {
         gl.stencilOp(stencilFail, stencilDepthFail, stencilPass);
         gl.useProgram(program);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        return this.pixels;
     }
 
     restore(source: WebGLTexture, x: number, y: number, width: number, height: number, bits: number) {

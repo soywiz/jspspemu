@@ -473,7 +473,7 @@ export class WebGlPspDrawDriver {
             size: (stride * (rows - 1) + width) * bytesPerPixel};
     }
 
-    private selectColorTarget() {
+    private selectColorTarget(readStencil: boolean) {
         const target = this.colorTarget();
         const previous = this.activeColorTarget;
         const changed = target?.address !== previous?.address || target?.format !== previous?.format || target?.stride !== previous?.stride;
@@ -483,8 +483,8 @@ export class WebGlPspDrawDriver {
             this.activeStencil = false;
         }
         if (!target) return;
-        const stencil = PixelConverter.framebufferStencilBits(target.format) !== 0 && (this.state.clearing
-            ? (this.clearingFlags & ClearBufferSet.StencilBuffer) !== 0 : this.state.stencil.enabled);
+        const stencil = PixelConverter.framebufferStencilBits(target.format) !== 0 && (readStencil || (this.state.clearing
+            ? (this.clearingFlags & ClearBufferSet.StencilBuffer) !== 0 : this.state.stencil.enabled));
         this.uploadCpuFramebuffer(target, changed, stencil && !this.activeStencil, stencil || this.activeStencil);
         this.activeStencil ||= stencil;
         this.colorTargetDirty = true;
@@ -701,7 +701,6 @@ export class WebGlPspDrawDriver {
 	                      syncFramebuffer: boolean): void {
 		this.state.writeData(new Uint32Array(data, batch.stateOffset, 512));
 		this.beforeDraw(this.state);
-		if (syncFramebuffer) this.selectColorTarget();
         const state = this.state;
         let gl = this.gl;
 		
@@ -722,8 +721,16 @@ export class WebGlPspDrawDriver {
 		const textured = state.isTextured;
 		const colorMask = state.data[Op.PMSKC] & 0xffffff;
 		const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
-		const blendFramebuffer = !state.clearing && state.blending.enabled && state.drawPixelFormat === PixelFormat.RGBA_5650;
+		const blend = state.blending;
+		const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+		const blendFramebuffer = !state.clearing && blend.enabled && (isSprite || state.drawPixelFormat === PixelFormat.RGBA_5650);
+		const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
+			factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
+			factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
+		const blendReadsStencil = blendFramebuffer && framebufferStencilBits > 0 && blend.equation <= GuBlendingEquation.ReverseSubstract &&
+			(usesDestAlpha(blend.functionSource) || usesDestAlpha(blend.functionDestination));
 		const feedback = blendFramebuffer || (!state.clearing && !state.blending.enabled && (colorMask !== 0 || logicOp !== 3));
+		if (syncFramebuffer) this.selectColorTarget(blendReadsStencil);
 		const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
 		const morph = vs.realMorphingVertexCount > 1;
 		let input = verticesData.subarray(batch.dataLow, batch.dataHigh);
@@ -802,9 +809,10 @@ export class WebGlPspDrawDriver {
 		program.getUniform('u_framebufferFormat').set1i(state.clearing || !state.blending.enabled || blendFramebuffer
 			? state.drawPixelFormat : PixelFormat.RGBA_8888);
 		if (feedback) {
-			const blend = state.blending;
 			const rgb = (name: string, value: number) => program.getUniform(name).set3i(value & 255, (value >>> 8) & 255, (value >>> 16) & 255);
 			program.getUniform('u_framebufferColor').set1i(3);
+			program.getUniform('u_framebufferStencil').set1i(blendReadsStencil ? 2 : 3);
+			program.getUniform('u_blendReadsStencil').set1i(Number(blendReadsStencil));
 			program.getUniform('u_blendMode').set3i(blend.functionSource, blend.functionDestination, blendFramebuffer ? blend.equation : -1);
 			program.getUniform('u_logicOp').set1i(logicOp);
 			rgb('u_blendFixSource', state.data[Op.SFIX]);
@@ -924,7 +932,6 @@ export class WebGlPspDrawDriver {
 		}
 
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-		const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
 		const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
 		if (stencilStep && framebufferStencilBits === 1) {
 			// Adding or subtracting one saturates a one-bit stencil to a constant.
@@ -934,9 +941,24 @@ export class WebGlPspDrawDriver {
 		const stencilNibbleStep = framebufferStencilBits === 4 ? stencilStep : 0;
 		if (feedback || stencilNibbleStep) {
 			if (feedback) this.bindFramebufferColor();
+			const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+			const [left, bottom, scissorWidth, scissorHeight] = feedback && gl.isEnabled(gl.SCISSOR_TEST)
+				? gl.getParameter(gl.SCISSOR_BOX) as Int32Array : [0, 0, width, height];
+			const x = Math.max(0, left), y = Math.max(0, bottom);
+			const copyWidth = Math.max(0, Math.min(width, left + scissorWidth) - x);
+			const copyHeight = Math.max(0, Math.min(height, bottom + scissorHeight) - y);
+			let stencilTextureReady = false;
 			this.drawIndexedPrimitives(batch, indices, (mode, count, offset) => {
+				if (blendReadsStencil && (!stencilTextureReady || state.stencil.enabled)) {
+					this.stencilTransfer ??= new WebGlStencilTransfer(gl);
+					const stencilTexture = this.stencilTransfer.copyToTexture(width, height, framebufferStencilBits);
+					gl.activeTexture(gl.TEXTURE2);
+					gl.bindTexture(gl.TEXTURE_2D, stencilTexture);
+					gl.activeTexture(gl.TEXTURE3);
+					stencilTextureReady = true;
+				}
 				// A primitive reads the colors written by the previous primitive in the same GE draw.
-				if (feedback) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+				if (feedback && copyWidth && copyHeight) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, x, y, x, y, copyWidth, copyHeight);
 				if (stencilNibbleStep) this.drawStencilNibbleStep(stencilNibbleStep, () => gl.drawElements(mode, count, gl.UNSIGNED_INT, offset));
 				else gl.drawElements(mode, count, gl.UNSIGNED_INT, offset);
 			});
