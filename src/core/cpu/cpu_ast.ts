@@ -310,9 +310,6 @@ export class MipsAstBuilder extends AstBuilder {
 	hi() { return new ANodeExprLValueVar('state.HI'); }
 	ic() { return new ANodeExprLValueVar('state.IC'); }
 	pc() { return new ANodeExprLValueVar('state.PC'); }
-	VCC(index: number) {
-		return new ANodeExprLValueSetGet('state.setVfrCc($0, #)', 'state.getVfrCc($0)', [this.imm32(index)]);
-	}
 	ra() { return new ANodeExprLValueVar(CpuState.GPR_access('state', 31)); }
 	branchflag() { return new ANodeExprLValueVar('BRANCHFLAG'); }
 	branchpc() { return new ANodeExprLValueVar('BRANCHPC'); }

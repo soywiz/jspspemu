@@ -538,8 +538,7 @@ export class InstructionAst {
 	vscmp(i: Instruction) { return this.vfpuSetCompare(i, VfpuCompareOperation.ThreeWay); }
 
 	private _bvtf(i: Instruction, cond: boolean) {
-        const reg = i.IMM3;
-        let branchExpr = <ANodeExpr>ast.VCC(reg);
+        let branchExpr: ANodeExpr = call(`state.${CpuStateFields.getVfrCc}`, [imm32(i.IMM3), imm32(i.PC)]);
         if (!cond) branchExpr = unop("!", branchExpr);
 		return this._branch(i, branchExpr);
 	}
@@ -553,21 +552,23 @@ export class InstructionAst {
 	mtv(i: Instruction) { return assign_stm(vfpr_i(i.VD), gpr(i.rt)); }
 	mfv(i: Instruction) { return assignGpr(i.rt, vfpr_i(i.VD)); }
 
-	private writeVfpuControl(index: number, value: ANodeExpr) {
+	private writeVfpuControl(index: number, value: ANodeExpr, cpuPc?: number) {
 		switch (index) {
 			case 0: this._vpfxs.setUnknown(); break;
 			case 1: this._vpfxt.setUnknown(); break;
 			case 2: this._vpfxd.setUnknown(); break;
 		}
-		return call_stm(`state.${CpuStateFields.writeVfpuControl}`, [imm32(index), value]);
+		const args = [imm32(index), value];
+		if (cpuPc !== undefined) args.push(imm32(cpuPc));
+		return call_stm(`state.${CpuStateFields.writeVfpuControl}`, args);
 	}
 
-    mtvc(i: Instruction) { return this.writeVfpuControl(i.IMM7, gpr(i.rt)); }
+    mtvc(i: Instruction) { return this.writeVfpuControl(i.IMM7, gpr(i.rt), i.PC); }
     vmtvc(i: Instruction) { return this.writeVfpuControl(i.IMM7, vfpr_i(i.VS)); }
 
 	mfvc(i: Instruction) {
 		if (i.IMM7 >= VFPU_CTRL.MAX) return ast.stm();
-        return assignGpr(i.rt, call(`state.${CpuStateFields.readVfpuControl}`, [imm32(i.IMM7)]));
+        return assignGpr(i.rt, call(`state.${CpuStateFields.readVfpuControl}`, [imm32(i.IMM7), imm32(i.PC)]));
 	}
 
     vmfvc(i: Instruction) {
@@ -593,6 +594,7 @@ export class InstructionAst {
             imm32(i.IMM4),
             ast.array(readVector_f(i.VS, i.ONE_TWO)),
             ast.array(readVector_f(i.VT, i.ONE_TWO)),
+            imm32(i.PC),
         ]);
     }
 

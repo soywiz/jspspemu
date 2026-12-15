@@ -347,6 +347,10 @@ export class CpuState extends Instruction {
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
 	vfprc = new Int32Array(initialVfpuControl);
     private readonly vfpuSourceLatch = new Int32Array(4);
+    private vfpuBranchPreviousCc = 0;
+    private vfpuBranchWritePc = -1;
+    private vfpuReadPreviousCc = 0;
+    private vfpuReadHazardPc = -1;
 
     resetThreadRegisters() {
         // The kernel supplies GP, SP, FP, and RA separately when it starts the thread.
@@ -354,20 +358,13 @@ export class CpuState extends Instruction {
         this.fpr_i.fill(uninitializedFloatRegister);
         this.vfpr_i.fill(uninitializedFloatRegister);
         this.vfprc.set(initialVfpuControl);
+        this.vfpuBranchWritePc = this.vfpuReadHazardPc = -1;
         this.vfpuSourceLatch.fill(0);
         this.vpfxs.enabled = this.vpfxt.enabled = this.vpfxd.enabled = false;
         this.HI = this.LO = uninitializedThreadRegister;
         this.fcr31 = 0x00000e00;
         this.clearLoadLink();
     }
-	setVfrCc(index: number, value: boolean) {
-		if (value) {
-			this.vfprc[VFPU_CTRL.CC] |= (1 << index);
-		} else {
-			this.vfprc[VFPU_CTRL.CC] &= ~(1 << index);
-		}
-	}
-
     seedVfpuRandom(source: number) {
         const seed = this.readVfpuBits(source, VectorSize.Single)[0];
         for (let i = 0; i < 8; i++) {
@@ -419,9 +416,18 @@ export class CpuState extends Instruction {
     int_vrndf1() { this.generateVfpuRandom(this.VD, this.ONE_TWO, 0x3f800000); this.advance_pc(); }
     int_vrndf2() { this.generateVfpuRandom(this.VD, this.ONE_TWO, 0x40000000); this.advance_pc(); }
 
-	getVfrCc(index: number) {
-		return ((this.vfprc[VFPU_CTRL.CC] & (1 << index)) != 0);
+	getVfrCc(index: number, pc: number) {
+		return (this.readVfpuBranchCc(pc) & (1 << index)) !== 0;
 	}
+
+    private isVfpuBranchHazard(pc: number) {
+        const distance = pc - this.vfpuBranchWritePc;
+        return this.vfpuBranchWritePc !== -1 && distance > 0 && distance <= 12;
+    }
+
+    private readVfpuBranchCc(pc: number) {
+        return this.isVfpuBranchHazard(pc) ? this.vfpuBranchPreviousCc : this.vfprc[VFPU_CTRL.CC];
+    }
 
     vcmovtf(register: number, whenTrue: boolean, destination: number, source: number, size: VectorSize) {
         const values = this.readVfpuBits(source, size);
@@ -451,14 +457,26 @@ export class CpuState extends Instruction {
 	setVpfxs(value: number) { this.vpfxs.setInfo(value & 0x000fffff); }
 	setVpfxd(value: number) { this.vpfxd.setInfo(value & 0x00000fff); }
 
-    readVfpuControl(index: number) { return this.vfprc[index] ?? 0; }
+    readVfpuControl(index: number, cpuPc?: number) {
+        if (index === VFPU_CTRL.CC && cpuPc === this.vfpuReadHazardPc) return this.vfpuReadPreviousCc;
+        return this.vfprc[index] ?? 0;
+    }
 
-    writeVfpuControl(index: number, value: number) {
+    writeVfpuControl(index: number, value: number, cpuPc?: number) {
         switch (index) {
             case VFPU_CTRL.SPREFIX: this.setVpfxs(value); break;
             case VFPU_CTRL.TPREFIX: this.setVpfxt(value); break;
             case VFPU_CTRL.DPREFIX: this.setVpfxd(value); break;
-            case VFPU_CTRL.CC: this.vfprc[index] = value & 0x3f; break;
+            case VFPU_CTRL.CC:
+                // mtvc bypasses mfvc but takes several instructions to reach the VFPU branch unit.
+                if (cpuPc !== undefined) {
+                    this.vfpuBranchPreviousCc = this.isVfpuBranchHazard(cpuPc) ? this.vfpuBranchPreviousCc
+                        : this.readVfpuControl(index, cpuPc);
+                }
+                this.vfpuBranchWritePc = cpuPc ?? -1;
+                this.vfpuReadHazardPc = -1;
+                this.vfprc[index] = value & 0x3f;
+                break;
             case VFPU_CTRL.INF4: this.vfprc[index] = value; break;
             default:
                 if (index >= VFPU_CTRL.RCX0 && index < VFPU_CTRL.MAX) this.vfprc[index] = 0x3f800000 | (value & 0x000fffff);
@@ -611,7 +629,7 @@ export class CpuState extends Instruction {
 		throw new Error("Not implemented vfpuSetMatrix!");
 	}
 	
-    vcmp(cond: VCondition, vsValues: number[], vtValues: number[]) {
+    vcmp(cond: VCondition, vsValues: number[], vtValues: number[], pc: number) {
         const vectorSize = vsValues.length;
         this.loadVs_prefixed(vsValues);
         this.loadVt_prefixed(vtValues);
@@ -652,7 +670,11 @@ export class CpuState extends Instruction {
             affected_bits |= 1 << i;
         }
 
-        this.vfprc[VFPU_CTRL.CC] = (this.vfprc[VFPU_CTRL.CC] & ~affected_bits) | ((cc | (or_val << 4) | (and_val << 5)) & affected_bits);
+        // vcmp forwards its result to branches immediately. A following mfvc reads the pre-compare value.
+        this.vfpuReadPreviousCc = this.vfprc[VFPU_CTRL.CC];
+        this.vfpuReadHazardPc = pc + 4;
+        this.vfpuBranchWritePc = -1;
+        this.vfprc[VFPU_CTRL.CC] = (this.vfpuReadPreviousCc & ~affected_bits) | ((cc | (or_val << 4) | (and_val << 5)) & affected_bits);
         this.eatPrefixes();
     }
 
@@ -709,6 +731,7 @@ export class CpuState extends Instruction {
         this.nPC = pc + 4
         this.delaySlot = DelaySlot.None;
         this.fpuCompareNextPC = -1;
+        this.vfpuBranchWritePc = this.vfpuReadHazardPc = -1;
     }
 
     get RD(): number { return this.getGPR(this.rd) }
@@ -786,6 +809,7 @@ export class CpuState extends Instruction {
         this.vfpr.set(other.vfpr)
         this.vfprc.set(other.vfprc)
         this.vfpuSourceLatch.set(other.vfpuSourceLatch);
+        this.vfpuBranchWritePc = this.vfpuReadHazardPc = -1;
         this.vpfxs.enabled = other.vpfxs.enabled;
         this.vpfxt.enabled = other.vpfxt.enabled;
         this.vpfxd.enabled = other.vpfxd.enabled;
@@ -1280,6 +1304,8 @@ export class CpuState extends Instruction {
 	
 	checkCycles(cycles: number) {
 		if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
+		if (this.vfpuReadHazardPc !== -1 && this.vfpuReadHazardPc !== this.PC) this.vfpuReadHazardPc = -1;
+		if (this.vfpuBranchWritePc !== -1 && !this.isVfpuBranchHazard(this.PC)) this.vfpuBranchWritePc = -1;
 		const timerDue = this.kernelClock?.advance(cycles);
 		if (this.insideInterrupt || this.executionDeadline === Infinity) return;
 		this.cycles += Math.max(cycles, 1);
@@ -1536,10 +1562,10 @@ export class CpuState extends Instruction {
     int_mfv() { this.RT = this.vfpr_i[this.VD]; this.advance_pc() }
     int_mtv() { this.vfpr_i[this.VD] = this.RT; this.advance_pc(); }
     int_mfvc() {
-        if (this.IMM7 < VFPU_CTRL.MAX) this.RT = this.readVfpuControl(this.IMM7);
+        if (this.IMM7 < VFPU_CTRL.MAX) this.RT = this.readVfpuControl(this.IMM7, this.PC);
         this.advance_pc();
     }
-    int_mtvc() { this.writeVfpuControl(this.IMM7, this.RT); this.advance_pc(); }
+    int_mtvc() { this.writeVfpuControl(this.IMM7, this.RT, this.PC); this.advance_pc(); }
     int_vmfvc() { this.vfpr_i[this.VD] = this.readVfpuControl((this.IDATA >>> 8) & 127); this.advance_pc(); }
     int_vmtvc() { this.writeVfpuControl(this.IMM7, this.vfpr_i[this.VS]); this.advance_pc(); }
     int_vnop() { this.advance_pc(); }
@@ -1551,7 +1577,7 @@ export class CpuState extends Instruction {
         const size = this.ONE_TWO;
         const source = getVectorRegs(this.VS, size).map(register => this.vfpr[register]);
         const target = getVectorRegs(this.VT, size).map(register => this.vfpr[register]);
-        this.vcmp(this.IMM4, source, target);
+        this.vcmp(this.IMM4, source, target, this.PC);
         this.advance_pc();
     }
 
@@ -2220,10 +2246,10 @@ export class CpuState extends Instruction {
     int_bc1f() { this.int__branchN(!this.readFpuBranchCondition(this.PC)) }
     int_bc1tl() { this.int__branchN_likely(this.readFpuBranchCondition(this.PC)) }
     int_bc1fl() { this.int__branchN_likely(!this.readFpuBranchCondition(this.PC)) }
-    int_bvt() { this.int__branchN(this.getVfrCc(this.IMM3)); }
-    int_bvf() { this.int__branchN(!this.getVfrCc(this.IMM3)); }
-    int_bvtl() { this.int__branchN_likely(this.getVfrCc(this.IMM3)); }
-    int_bvfl() { this.int__branchN_likely(!this.getVfrCc(this.IMM3)); }
+    int_bvt() { this.int__branchN(this.getVfrCc(this.IMM3, this.PC)); }
+    int_bvf() { this.int__branchN(!this.getVfrCc(this.IMM3, this.PC)); }
+    int_bvtl() { this.int__branchN_likely(this.getVfrCc(this.IMM3, this.PC)); }
+    int_bvfl() { this.int__branchN_likely(!this.getVfrCc(this.IMM3, this.PC)); }
 
     int_mfc1() { this.RT = this.FS_I; this.advance_pc() }
     int_mtc1() { this.FS_I = this.RT; this.advance_pc() }
