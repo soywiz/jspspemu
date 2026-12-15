@@ -16,6 +16,8 @@ const atracContextSize = 256;
 const atracContextInfoOffset = 128;
 const atracContextStateOffset = atracContextInfoOffset + 21;
 
+function decoderDelay(codec: number) { return codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69; }
+
 const enum AtracBufferState {
     NoData = 1, Loaded = 2, Halfway = 3, Streaming = 4, StreamingLoop = 5, StreamingLoopWithTrailer = 6, LowLevel = 8, Sas = 16,
 }
@@ -127,6 +129,13 @@ export class sceAtrac3plus {
         const info = new AtracFileInfo();
         const codec = Atrac3PlusUtil.analyzeRiffFile(stream.clone(), 0, length, info);
         if (codec < 0) return codec;
+        const samplesPerFrame = this.getMaxSamples(codec as CodecType);
+        const declaredSamples = Math.floor(info.inputDataSize / info.atracBytesPerFrame) * samplesPerFrame;
+        const start = info.atracSampleOffset || samplesPerFrame;
+        if (info.atracBytesPerFrame === 0 || (info.atracEndSample >= 0 &&
+            info.atracEndSample + 1 + start + decoderDelay(codec) > declaredSamples)) {
+            return SceKernelErrors.ATRAC_ERROR_BAD_CODEC_PARAMS;
+        }
         const offset = info.inputFileDataOffset;
         const stored = Math.max(0, Math.min(info.inputDataSize, length - offset));
         const data = stream.sliceWithLength(offset, stored).readBytes(stored);
@@ -691,7 +700,7 @@ class AtracID {
     streamed = false;
 
     get frameSamples() { return this.getMaxSamples(this.codec); }
-    get decoderDelay() { return this.codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69; }
+    get decoderDelay() { return decoderDelay(this.codec); }
     get firstValidSample() { return Math.max(0, this.info.atracSampleOffset + this.decoderDelay); }
     get fileReadOffset() { return this.readAddr - this.loopByteOffset; }
     get loopEndOffset() {
