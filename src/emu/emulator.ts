@@ -116,7 +116,7 @@ export class Emulator {
 	get interpreted() { return this.cpuConfig.interpreted }
     set interpreted(value: boolean) { this.cpuConfig.interpreted = value }
 
-	constructor(memory?: Memory, private readonly storageKey = 'psp_storage') {
+	constructor(memory?: Memory, private readonly storageKey = 'psp_storage', private readonly followHostTime = false) {
 		if (!memory) memory = getMemoryInstance();
 		this.memory = memory;
 	}
@@ -246,7 +246,7 @@ export class Emulator {
         this.interop = new Interop()
         this.callbackManager = new CallbackManager(this.interop, this.context.kernelObjects)
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager,
-            this.syscallManager, this.cpuConfig, !!this.canvas)
+            this.syscallManager, this.cpuConfig, this.followHostTime || !!this.canvas)
         if (previous) {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
             this.threadManager.exitResolve = previous.threadManager.exitResolve;

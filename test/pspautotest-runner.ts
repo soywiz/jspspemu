@@ -140,6 +140,19 @@ function normalizeOutput(text: string, name: string) {
             game.length < 7 || game[0] < 10 || game[0] > 14 || game[game.length - 1] < 18 || game[game.length - 1] > 23) return output;
         return output.slice(0, start + header.length) + '  Normal group then Game Mode group within their scan windows';
     }
+    if (name.startsWith('net/adhoc/pair/gamemodetiming_')) {
+        const client = name.endsWith('_client');
+        return output.replace(/^(Round \d+, the client joining (\d+) ms after the host:[\s\S]*?\n  GAMEMODE) (\d+) ms after the sync, (\d+) ms after the call$/gm,
+            (line, title, joinDelay, sinceSync, sinceCall) => {
+                const join = Number(joinDelay);
+                const expected = Math.max(3000, join) + 1350;
+                const valid = Math.abs(Number(sinceSync) - expected) <= 300 &&
+                    Math.abs(Number(sinceSync) - Number(sinceCall) - (client ? join : 0)) <= 2;
+                return valid ? `${title} within the join and synchronization window` : line;
+            })
+            .replace(/^(  Event 2) (\d+) ms after ExitGameMode$/gm, (line, title, elapsed) =>
+                Number(elapsed) >= 620 && Number(elapsed) <= 680 ? `${title} within the Game Mode exit window` : line);
+    }
     if (name === 'net/adhoc/pair/matchingaccept_host') {
         // The lower-priority PSP event thread sometimes waits through a
         // retransmission. Both cases must signal after the call returns.
@@ -315,7 +328,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     // Validate the full VRAM mirrors at each of the five translation widths.
     if (name === 'gpu/ge/edramswizzle') deadlineMs = 60000;
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
-    const emulator = new Emulator(undefined, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`);
+    // A paired test exchanges packets in real time across two browser frames.
+    const paired = browser && name.startsWith('net/adhoc/pair/');
+    const emulator = new Emulator(undefined, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired);
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;

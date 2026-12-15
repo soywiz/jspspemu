@@ -14,7 +14,7 @@ interface Replica {
 }
 
 export class AdhocGameModeData {
-    private master?: {buffer: Stream, size: number, snapshot: Uint8Array};
+    private master?: {buffer: Stream, snapshot: Uint8Array, pending?: Uint8Array};
     private readonly replicas = new Map<number, Replica>();
     private memberIds = new Map<string, number>();
     private listener?: Cancelable;
@@ -48,7 +48,7 @@ export class AdhocGameModeData {
         if (!size) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
         if (!buffer || size < 0 || buffer.available < size) return Errors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         if (this.master) return Errors.ERROR_NET_ADHOC_GAME_MODE_ALREADY_CREATED;
-        this.master = {buffer, size, snapshot: buffer.slice().readBytes(size).slice()};
+        this.master = {buffer, snapshot: buffer.slice().readBytes(size).slice()};
         this.scheduleSend();
         return 0;
     }
@@ -56,8 +56,8 @@ export class AdhocGameModeData {
     updateMaster() {
         if (!this.listener) return Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
         if (!this.master) return Errors.ERROR_NET_ADHOC_GAME_MODE_NOT_CREATED;
-        const {buffer, size, snapshot} = this.master;
-        snapshot.set(buffer.slice().readBytes(size));
+        const {buffer, snapshot} = this.master;
+        snapshot.set(buffer.slice().readBytes(snapshot.length));
         return 0;
     }
 
@@ -72,8 +72,16 @@ export class AdhocGameModeData {
     private scheduleSend() {
         this.cancelSend = this.context.threadManager.clock.schedule(gameModeUpdateInterval, () => {
             this.cancelSend = undefined;
-            if (!this.master) return;
-            this.context.netManager.send(ADHOC_GAME_MODE_PORT, 'GameModeData', broadcast, this.master.snapshot);
+            const master = this.master;
+            if (!master) return;
+            // The packet sampled for this radio slot goes out on the next slot.
+            // Each peer's echo therefore crosses a queue in both directions.
+            if (master.pending) {
+                this.context.netManager.send(ADHOC_GAME_MODE_PORT, 'GameModeData', broadcast, master.pending);
+                master.pending.set(master.snapshot);
+            } else {
+                master.pending = master.snapshot.slice();
+            }
             this.scheduleSend();
         });
     }
