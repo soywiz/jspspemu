@@ -214,6 +214,7 @@ export class scePsmfPlayer {
         if (!this.isPlayer(input) || !playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
         const finish = playback.ended && playback.status === PLAYING && playback.updates >= 1;
         playback.updates++;
+        playback.updateSerial++;
         if (!finish || this.finishWorker) return 0;
         if (this.loop) {
             playback.loopRestartAt ??= thread.manager.clock.microseconds + LOOP_RESTART_US;
@@ -387,8 +388,10 @@ export class scePsmfPlayer {
             if (stride < frame.width) return SceKernelErrors.ERROR_INVALID_VALUE;
             const size = PixelConverter.getSizeInBytes(this.pixelFormat, (frame.height - 1) * stride + frame.width);
             if (size > memory.availableAfterAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
-            writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, this.pixelFormat);
-            memory.invalidateDataRange.dispatch(address, address + size);
+            if (playback.needsFrameCopy(frame, address, stride, this.pixelFormat)) {
+                writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, this.pixelFormat);
+                memory.invalidateDataRange.dispatch(address, address + size);
+            }
             output.writeUInt32(playback.pts);
             return 0;
         };
@@ -521,6 +524,7 @@ class PsmfPlayback {
     pts = -PSMF_FRAME_DURATION;
     warmup = 0;
     updates = 0;
+    updateSerial = 0;
     ended = false;
     loopRestartAt?: number;
     reading = false;
@@ -531,6 +535,7 @@ class PsmfPlayback {
     private audio?: PsmfAudioPlayback;
     private audioStartPts = 0;
     private stepPending = false;
+    private lastCopy?: {frame: AvcFrame; address: number; stride: number; format: PixelFormat; remaining: number; update: number};
     private decodedPts = -PSMF_FRAME_DURATION;
     private skipThroughPts = -PSMF_FRAME_DURATION;
 
@@ -540,8 +545,23 @@ class PsmfPlayback {
     }
 
     changeMode(mode: number) {
+        if (this.mode !== mode) this.lastCopy = undefined;
+        // Switching out of normal playback leaves one queued picture to present.
+        this.stepPending = mode === STEP_FRAME || (mode === PAUSE && this.mode !== PAUSE);
         this.mode = mode;
-        this.stepPending = mode === STEP_FRAME;
+    }
+
+    needsFrameCopy(frame: AvcFrame, address: number, stride: number, format: PixelFormat) {
+        if (this.lastCopy?.frame !== frame || this.lastCopy.address !== address ||
+            this.lastCopy.stride !== stride || this.lastCopy.format !== format) {
+            const copies = this.mode === SLOW_MOTION || this.mode === STEP_FRAME ? 2 : 1;
+            this.lastCopy = {frame, address, stride, format, remaining: copies, update: -1};
+        }
+        // Direct reads without an intervening update can redraw the current picture.
+        const copy = this.lastCopy.remaining > 0 || this.status !== PLAYING || this.lastCopy.update === this.updateSerial;
+        this.lastCopy.update = this.updateSerial;
+        if (this.lastCopy.remaining > 0) this.lastCopy.remaining--;
+        return copy;
     }
 
     get visibleFrame() {
@@ -591,7 +611,8 @@ class PsmfPlayback {
             case PLAY: return this.audio?.pts === undefined || this.audio.ended ? this.updates >= 2 :
                 this.pts + PSMF_FRAME_DURATION <= this.audio.pts;
             case SLOW_MOTION: return this.updates >= 6;
-            case STEP_FRAME: return this.stepPending;
+            case STEP_FRAME:
+            case PAUSE: return this.stepPending && this.updates >= 2;
             default: return false;
         }
     }

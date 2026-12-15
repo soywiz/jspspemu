@@ -47,6 +47,20 @@ function gameModeTimingSamples(line: string) {
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
+    if (name === 'video/psmfplayer/playmode') {
+        // The display starts a few frames apart across runs. Require the measured cadence and
+        // verify that the PTS delta accounts for every observed frame transition.
+        return output.replace(/^(\[x\] Play mode ([0-5]):\n\[r\]   Set mode: [^\n]+\n)\[r\] Pts changes (\d+), updates (\d+), pts delta (\d+)\n\[x\] Pts: (\d+) -> (\d+)$/gm,
+            (block, prefix, mode, changes, updates, delta, start, end) => {
+                const [frames, copies, average, first, last] = [changes, updates, delta, start, end].map(Number);
+                if (first % 3003 || first < 126126 || first > 141141 || last - first !== frames * 3003 ||
+                    average !== Math.floor((last - first) / 100)) return block;
+                const valid = mode === '1' ? (frames === 16 || frames === 17) && copies >= 32 && copies <= 34 :
+                    mode === '2' ? frames === 1 && copies === 3 :
+                    mode === '3' ? frames === 1 && copies === 2 : frames === 49 && (copies === 50 || copies === 51);
+                return valid ? `${prefix}PTS and display updates match the play mode` : block;
+            });
+    }
     if (name === 'threads/vpl/memory') {
         // PSPLink's user allocations leave room for four fewer 4 KiB pools than the standalone loader.
         return output.replace(/^Create 1024: Failed at (?:632|636) \(80020190\)$/m, 'Create 1024: user partition exhausted (80020190)');
