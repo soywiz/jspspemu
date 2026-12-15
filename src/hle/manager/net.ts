@@ -1,5 +1,6 @@
 ﻿import {mac2string, NumberDictionary, Signal1, string2mac} from "../../global/utils";
 import {Stream} from "../../global/stream";
+import type {KernelClock} from "./kernelclock";
 
 export interface NetPacket {
 	port: number;
@@ -31,12 +32,24 @@ export class NetManager {
 	private adhocChannel = 1;
 	private ws: WebSocket|null = null;
 	private reconnectTimer?: number;
+	private cancelDiscovery?: () => void;
+	private pendingPeers?: AdhocPeer[];
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
 	private readonly initialMac = Uint8Array.of(0x02, ...Array.from({length: 5}, () => Math.floor(Math.random() * 256)));
 	mac = this.initialMac;
 
 	isLocalMac(address: Uint8Array) {
 		return address.length === 6 && [this.mac, this.initialMac].some(mac => address.every((byte, index) => byte === mac[index]));
+	}
+
+	waitForAdhocDiscovery(clock: KernelClock) {
+		// The connect callback can reach the game before the first peer beacons are visible.
+		this.cancelDiscovery?.();
+		this.cancelDiscovery = clock.schedule(50000, () => {
+			this.cancelDiscovery = undefined;
+			if (this.pendingPeers) this.setPeers(this.pendingPeers);
+			this.pendingPeers = undefined;
+		});
 	}
 
 	configureAdhoc(product: Uint8Array, nickname: string, channel: number) {
@@ -101,11 +114,13 @@ export class NetManager {
 						break;
 				}
             } else if (validMac(info.from)) {
+				const mac = string2mac(info.from);
+				if (!this.adhocPeers.some(peer => peer.mac.every((byte, index) => byte === mac[index]))) return;
                 const packet = {
                     port: info.port,
                     sourcePort: Number.isInteger(info.sourcePort) ? info.sourcePort & 0xFFFF : undefined,
                     type: info.type,
-                    mac: string2mac(info.from),
+                    mac,
                     payload: Stream.fromBase64(info.payload).toUInt8Array(),
                 };
                 //console.info('NetManager: from_user:', { port: info.port, type: info.type, mac: info.from, payload: Stream.fromBase64(info.payload).toStringAll() });
@@ -124,6 +139,9 @@ export class NetManager {
 	leaveAdhocGroup() {
 		this.adhocGroup = undefined;
 		this.adhocNetwork = undefined;
+		this.cancelDiscovery?.();
+		this.cancelDiscovery = undefined;
+		this.pendingPeers = undefined;
 		this.setPeers([]);
 		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = undefined;
@@ -136,6 +154,10 @@ export class NetManager {
 	}
 
 	private setPeers(peers: AdhocPeer[]) {
+		if (this.cancelDiscovery) {
+			this.pendingPeers = peers;
+			return;
+		}
 		this.adhocPeers = peers;
 		this.onAdhocPeersChanged.dispatch(peers);
 	}

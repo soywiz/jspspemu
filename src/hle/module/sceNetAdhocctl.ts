@@ -104,6 +104,7 @@ export class sceNetAdhocctl {
             network.adhocGroup = group;
             if (target) {
                 network.adhocNetwork = target;
+                network.waitForAdhocDiscovery(this.context.threadManager.clock);
             } else {
                 const bssid = network.mac.slice();
                 bssid[0] = (bssid[0] & 0xFC) | 2;
