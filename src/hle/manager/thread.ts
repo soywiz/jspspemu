@@ -508,6 +508,7 @@ export class Thread {
     }
 
     exit(status: number, reason: string): never {
+        this.manager.clock.advance(3300);
         this.finish(status, reason);
         return this.state.throwEndCycles();
     }
@@ -548,7 +549,10 @@ export class Thread {
     }
 
 	runStep() {
-        if (this.manager.current !== this) this.state.clearLoadLink();
+        if (this.manager.current !== this) {
+            if (this.manager.current) this.manager.clock.advance(1150);
+            this.state.clearLoadLink();
+        }
 		this.manager.current = this;
 		this.preemptionCount++;
         if (this.busyMicroseconds) {

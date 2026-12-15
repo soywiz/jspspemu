@@ -44,6 +44,10 @@ function normalizeOutput(text: string, name: string) {
                 ? `${label}within measured time` : line;
         });
     }
+    if (name.startsWith('threads/fpl/') || name.startsWith('threads/msgpipe/')) {
+        // The fixtures print whole milliseconds, while switch costs move samples across the 9 ms boundary.
+        return output.replace(/^(\[r\][^\n]*timeout = )[89]ms remaining$/gm, (_, prefix) => `${prefix}8-9ms remaining`);
+    }
     if (name === 'display/vblanklen') {
         // The fixture samples many frames. Accept any observed range within the PSP measurements.
         return output

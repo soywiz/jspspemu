@@ -231,6 +231,7 @@ export class ThreadManForUser {
 		newThread.start();
 		currentThread.manager.dispatchEnabled = true;
 		if (newThread.priority < currentThread.priority && this.context.interruptManager.enabled) {
+			currentThread.manager.clock.advance(6500);
 			currentThread.manager.handoffToStartedThread(newThread);
 			currentThread.state.V0 = 0;
 			currentThread.state.throwEndCycles();

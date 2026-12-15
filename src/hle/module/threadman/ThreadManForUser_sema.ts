@@ -31,6 +31,7 @@ export class ThreadManForUser {
             return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         }
         const pending = callbacks === AcceptCallbacks.YES && this.context.callbackManager.hasPendingFor(thread);
+        thread.manager.clock.advance(1000);
         return this.semaphores.wait(thread, id, count, timeout, callbacks, pending);
     }
 
@@ -51,6 +52,7 @@ export class ThreadManForUser {
 
     @nativeFunction(0x3F53E640, 150)
     @I32 sceKernelSignalSema(@THREAD thread: Thread, @I32 id: number, @I32 count: number) {
+        thread.manager.clock.advance(1000);
         return thread.rescheduleAfterWake(this.semaphores.signal(id, count, thread.priority));
     }
 
