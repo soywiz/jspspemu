@@ -17,7 +17,7 @@ export class Callback {
 export class CallbackManager {
     private readonly uids: KernelObjectCollection<Callback>;
     private readonly callbacksByThread = new Map<Thread, Set<Callback>>();
-    private readonly normalCallbacks: Array<{callback: number, args: number[]}> = [];
+    private readonly normalCallbacks: Array<{callback: number, args: number[], release?: () => void}> = [];
     readonly onAdded = new Signal1<number>();
 
     constructor(private interop: Interop, registry: KernelObjects) {
@@ -109,14 +109,18 @@ export class CallbackManager {
         })) caller.throwEndCycles();
     }
 
-    executeLater(callback: number, args: number[]) {
-        this.normalCallbacks.push({callback, args});
+    executeLater(callback: number, args: number[], release?: () => void) {
+        this.normalCallbacks.push({callback, args, release});
     }
 
     executeLaterPendingWithinThread(thread: Thread) {
         while (this.normalCallbacks.length > 0) {
-            const {callback, args} = this.normalCallbacks.shift()!;
-            this.interop.execute(thread.state, callback, args);
+            const {callback, args, release} = this.normalCallbacks.shift()!;
+            try {
+                this.interop.execute(thread.state, callback, args);
+            } finally {
+                release?.();
+            }
         }
     }
 }

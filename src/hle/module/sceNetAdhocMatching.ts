@@ -6,6 +6,7 @@ import {I32, nativeFunction, PTR, U32} from "../utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 
 const MATCHING_LIMIT = 15;
+const MEMBER_SIZE = 12;
 
 export class sceNetAdhocMatching {
 	constructor(private context: EmulatorContext) {
@@ -95,23 +96,28 @@ export class sceNetAdhocMatching {
 	/** Select a matching target */
 	@nativeFunction(0x5E3D4B79, 150)
     @I32 sceNetAdhocMatchingSelectTarget(
-        @I32 matchingId: number, @PTR macStream:Stream,
-        @I32 dataLength: number, @PTR dataPointer: Stream
+        @I32 matchingId: number, @PTR macStream: Stream | null,
+        @I32 dataLength: number, @PTR dataPointer: Stream | null
     ) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
-        const mac = macStream.readBytes(6);
-        matching.selectTarget(mac, (dataPointer && dataLength) ? dataPointer.readBytes(dataLength) : null);
-		return 0;
+		if (!macStream || macStream.available < 6) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		if (dataLength < 0 || dataLength > (dataPointer?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
+		const mac = macStream.readBytes(6);
+		if (!matching.knows(mac)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
+		return matching.selectTarget(mac, dataLength ? dataPointer!.readBytes(dataLength) : null);
 	}
 
 	@nativeFunction(0xEA3C6108, 150)
-    @I32 sceNetAdhocMatchingCancelTarget(@I32 matchingId: number, @PTR mac: Stream) {
+    @I32 sceNetAdhocMatchingCancelTarget(@I32 matchingId: number, @PTR mac: Stream | null) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
-        matching.cancelTarget(mac.readBytes(6));
+		if (!mac || mac.available < 6) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		const address = mac.readBytes(6);
+		if (!matching.knows(address)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
+		matching.cancelTarget(address);
 		return 0;
 	}
 
@@ -128,17 +134,102 @@ export class sceNetAdhocMatching {
 	/** Start a matching object */
 	@nativeFunction(0x93EF3843, 150)
     @I32 sceNetAdhocMatchingStart(
-        @I32 matchingId: number, @I32 evthPri: number, @I32 evthStack: number,
-        @I32 inthPri: number, @I32 inthStack: number, @I32 optLen: number,
-        @PTR optData: Stream | null
+        @I32 matchingId: number, @I32 _evthPri: number, @I32 evthStack: number,
+        @I32 _inthPri: number, @I32 inthStack: number, @I32 optLen: number, @PTR optData: Stream | null
     ) {
+        return this.start(matchingId, evthStack, 2, inthStack, 2, optLen, optData);
+	}
+
+	@nativeFunction(0xE8454C65, 150)
+	@I32 sceNetAdhocMatchingStart2(
+		@I32 matchingId: number, @I32 _evthPri: number, @I32 evthStack: number, @I32 evthPartition: number,
+		@I32 _inthPri: number, @I32 inthStack: number, @I32 inthPartition: number, @I32 optLen: number, @PTR optData: Stream | null
+	) {
+		return this.start(matchingId, evthStack, evthPartition, inthStack, inthPartition, optLen, optData);
+	}
+
+	private start(matchingId: number, evthStack: number, evthPartition: number, inthStack: number, inthPartition: number,
+		optLen: number, optData: Stream | null) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) return Errors.ERROR_NET_MATCHING_RUNNING;
-		if (optLen < 0 || optLen > (optData?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		if (evthStack < 0x100 || inthStack < 0x100) return Errors.ERROR_NET_MATCHING_STACK_TOO_SHORT;
+		if (evthPartition < 1 || evthPartition > 6 || inthPartition < 1 || inthPartition > 6) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (optLen < 0 || optLen > (optData?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		matching.hello = optLen ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
 		matching.start();
 		return 0;
+	}
+
+	@nativeFunction(0xB5D96C2A, 150)
+	@I32 sceNetAdhocMatchingGetHelloOpt(@I32 matchingId: number, @PTR length: Stream | null, @PTR output: Stream | null) {
+		const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
+		if (!length || length.available < 4) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		const hello = matching.hello;
+		const optionSize = hello.length ? hello.length + 16 : 0;
+		if (!output) {
+			length.writeInt32(optionSize);
+			return 0;
+		}
+		const capacity = length.readInt32();
+		if (capacity < 0) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
+		const size = Math.min(optionSize, capacity, output.available);
+		const options = new Uint8Array(size);
+		options.set(hello.subarray(0, size));
+		if (size > hello.length) options[hello.length] = 1;
+		output.writeBytes(options);
+		return 0;
+	}
+
+	@nativeFunction(0xB58E61B7, 150)
+	@I32 sceNetAdhocMatchingSetHelloOpt(@I32 matchingId: number, @I32 length: number, @PTR data: Stream | null) {
+		const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
+		if (matching.mode === Mode.Client) return Errors.ERROR_NET_MATCHING_INVALID_MODE;
+		if (length < 0 || length > (data?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
+		matching.hello = length ? data!.readBytes(length).slice() : new Uint8Array(0);
+		return 0;
+	}
+
+	@nativeFunction(0xC58BCD9E, 150)
+	@I32 sceNetAdhocMatchingGetMembers(@I32 matchingId: number, @PTR size: Stream | null, @U32 address: number) {
+		const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
+		if (!size || size.available < 4) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		const members = [this.context.netManager.mac, ...matching.members.values()];
+		if (!address) {
+			size.writeInt32(members.length * MEMBER_SIZE);
+			return 0;
+		}
+		const memory = this.context.memory;
+		if (!memory.isValidAddress(address)) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		const capacity = Math.min(size.slice().readInt32(), memory.availableAfterAddress(address));
+		const count = Math.min(members.length, Math.max(0, Math.floor(capacity / MEMBER_SIZE)));
+		size.writeInt32(count * MEMBER_SIZE);
+		if (!count) return 0;
+		const output = memory.getPointerStream(address, count * MEMBER_SIZE)!;
+		for (let index = 0; index < count; index++) {
+			output.writeUInt32(index + 1 < count ? address + (index + 1) * MEMBER_SIZE : 0);
+			output.writeBytes(members[index]);
+			output.writeUInt16(0);
+		}
+		return 0;
+	}
+
+	@nativeFunction(0xF79472D7, 150)
+	@I32 sceNetAdhocMatchingSendData(@I32 matchingId: number, @PTR mac: Stream | null, @I32 length: number, @PTR data: Stream | null) {
+		const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
+		if (!mac || mac.available < 6) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		if (!data || length <= 0 || length > data.available) return Errors.ERROR_NET_MATCHING_INVALID_DATA_LENGTH;
+		const peer = mac.readBytes(6);
+		if (!matching.knows(peer)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
+		return matching.sendData(peer, data.readBytes(length));
 	}
 
 	/** Stop a matching object */
@@ -153,7 +244,8 @@ export class sceNetAdhocMatching {
 
 export const enum State {
 	START,
-	JOIN_WAIT_RESPONSE,
+	JOIN_REQUESTED,
+	JOIN_RECEIVED,
 	JOIN_WAIT_COMPLETE,
 	COMPLETED,
 }
@@ -170,6 +262,9 @@ export class Matching {
 
 	public mac = new Uint8Array([1, 2, 3, 4, 5, 6]);
 	public hello = new Uint8Array(0);
+	private readonly candidates = new Set<string>();
+	readonly members = new Map<string, Uint8Array>();
+	private readonly sending = new Map<string, () => void>();
 	private cancelHello?: () => void;
 	private onMessageCancelable: Cancelable | null = null;
 	private state = State.START;
@@ -191,8 +286,13 @@ export class Matching {
 	}
 
 	stop() {
+		if (this.running) this.sendMessage(Event.Disconnect, Matching.MAC_ALL, null);
 		this.cancelHello?.();
 		this.cancelHello = undefined;
+		this.candidates.clear();
+		this.members.clear();
+		for (const cancel of this.sending.values()) cancel();
+		this.sending.clear();
 
 		if (this.onMessageCancelable) {
 			this.onMessageCancelable.cancel();
@@ -200,95 +300,111 @@ export class Matching {
 		}
 	}
 
+	knows(mac: Uint8Array) {
+		const address = mac2string(mac);
+		return this.candidates.has(address) || this.members.has(address);
+	}
+
+	sendData(mac: Uint8Array, data: Uint8Array) {
+		const address = mac2string(mac);
+		if (!this.members.has(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
+		if (this.sending.has(address)) return Errors.ERROR_NET_MATCHING_DATA_BUSY;
+		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
+		this.sending.set(address, this.context.threadManager.clock.schedule(timeout, () => {
+			this.sending.delete(address);
+			this.notify(Event.DataTimeout, mac, new Uint8Array(0));
+		}));
+		this.sendMessage(Event.Data, mac, data);
+		return 0;
+	}
+
+	private finishData(address: string) {
+		this.sending.get(address)?.();
+		this.sending.delete(address);
+	}
+
 	selectTarget(mac: Uint8Array, data: Uint8Array | null) {
-        const macstr = mac2string(mac);
-        console.info("net.adhoc: selectTarget", macstr);
-		// Accept
-		if ((this.state == State.JOIN_WAIT_RESPONSE) && (macstr == this.joinMac)) {
+		const address = mac2string(mac);
+		if (this.members.has(address)) return Errors.ERROR_NET_MATCHING_ALREADY_ESTABLISHED;
+		if (this.state === State.JOIN_REQUESTED || this.state === State.JOIN_WAIT_COMPLETE) {
+			return Errors.ERROR_NET_MATCHING_REQUEST_IN_PROGRESS;
+		}
+		if (this.state === State.JOIN_RECEIVED && address === this.joinMac) {
 			this.state = State.JOIN_WAIT_COMPLETE;
 			this.sendMessage(Event.Accept, mac, data);
-		}
-		// Send a Join request
-		else {
-			this.state = State.JOIN_WAIT_RESPONSE;
+		} else {
+			this.joinMac = address;
+			this.state = State.JOIN_REQUESTED;
 			this.sendMessage(Event.Join, mac, data);
 		}
+		return 0;
 	}
 
 	cancelTarget(mac: Uint8Array) {
-		// Cancel
-        const macstr = mac2string(mac);
-        console.info("net.adhoc: cancelTarget", macstr);
+		const address = mac2string(mac);
+		const event = this.members.delete(address) ? Event.Left : this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
+		this.finishData(address);
 		this.state = State.START;
-		this.sendMessage(Event.Cancel, mac, null as any);
+		this.sendMessage(event, mac, null);
 	}
 
-	//private messageQueue = [];
-
-	sendMessage(event: Event, tomac: Uint8Array, data: Uint8Array | null) {
-		//this.messageQueue.push({ event: event, tomac: ArrayBufferUtils.cloneBytes(tomac), data: ArrayBufferUtils.cloneBytes(data) });
-		if (!data) data = new Uint8Array(0);
-		if (event != Event.Hello) {
-			console.info("net.adhoc: send ->", Event[event], event, ':', mac2string(tomac), ':', Stream.fromUint8Array(data).readString(data.length));
-		}
-
-		this.context.netManager.send(this.port, Event[event], tomac, data);
+	private sendMessage(event: Event, mac: Uint8Array, data: Uint8Array | null) {
+		this.context.netManager.send(this.port, Event[event], mac, data ?? new Uint8Array(0));
 	}
 
-	notify(event: Event, frommac: Uint8Array, data: Uint8Array) {
-		if (!data) data = new Uint8Array(0);
-
-		if (event != Event.Hello) {
-			console.info("net.adhoc: received <-", Event[event], event, ':', mac2string(frommac), ':', Stream.fromUint8Array(data).readString(data.length));
-		}
+	private notify(event: Event, frommac: Uint8Array, data: Uint8Array) {
+		const address = mac2string(frommac);
 
 		switch (event) {
-			case Event.Join:
-				this.state = State.JOIN_WAIT_RESPONSE;
-				this.joinMac = mac2string(frommac);
+			case Event.Hello:
+				if (this.mode === Mode.Host || this.state !== State.START) return;
+				this.candidates.add(address);
 				break;
-		}
-
-        const macPartition = this.context.memoryManager.kernelPartition.allocateLow(8, 'Matching.mac');
-        this.context.memory.memset(macPartition.low, 0, macPartition.size);
-		this.context.memory.writeUint8Array(macPartition.low, frommac);
-
-        const dataPartition = this.context.memoryManager.kernelPartition.allocateLow(Math.max(8, MathUtils.nextAligned(data.length, 8)), 'Matching.data');
-        this.context.memory.memset(dataPartition.low, 0, dataPartition.size);
-		this.context.memory.writeUint8Array(dataPartition.low, data);
-
-		//// @TODO: Enqueue callback instead of executing now?
-
-		this.context.callbackManager.executeLater(this.callback, [
-			this.id, event, macPartition.low, data.length, data.length ? dataPartition.low : 0
-		]);
-		//this.context.interop.execute(this.thread.state, this.callback, [
-		//	this.id, event, macPartition.low, data.length, data.length ? dataPartition.low : 0
-		//]);
-
-		dataPartition.deallocate();
-		macPartition.deallocate();
-
-		switch (event) {
+			case Event.Join:
+				if (this.mode === Mode.Client) return;
+				this.state = State.JOIN_RECEIVED;
+				this.joinMac = address;
+				this.candidates.add(address);
+				break;
 			case Event.Accept:
-				this.sendMessage(Event.Complete, frommac, data);
+				if (this.state !== State.JOIN_REQUESTED || this.joinMac !== address) return;
 				this.state = State.JOIN_WAIT_COMPLETE;
+				this.sendMessage(Event.Complete, frommac, null);
 				break;
 			case Event.Complete:
-				if (this.state == State.JOIN_WAIT_COMPLETE) {
-					this.sendMessage(Event.Complete, frommac, data);
-					this.state = State.COMPLETED;
-				}
+				if (this.state !== State.JOIN_WAIT_COMPLETE || this.joinMac !== address) return;
+				this.members.set(address, frommac);
+				this.state = State.COMPLETED;
+				if (this.mode !== Mode.Client) this.sendMessage(Event.Complete, frommac, null);
 				break;
 			case Event.Data:
-				this.sendMessage(Event.DataConfirm, frommac, null as any);
+				if (!this.members.has(address)) return;
+				this.sendMessage(Event.DataConfirm, frommac, null);
 				break;
+			case Event.DataConfirm:
+				if (!this.sending.has(address)) return;
+				this.finishData(address);
+				break;
+			case Event.Reject:
+			case Event.Cancel:
 			case Event.Disconnect:
 			case Event.Left:
+				if (!this.knows(frommac)) return;
+				this.members.delete(address);
+				this.finishData(address);
 				this.state = State.START;
 				break;
 		}
 
+		if (this.callback) {
+			const args = this.context.memoryManager.kernelPartition.allocateLow(8 + MathUtils.nextAligned(data.length, 8), 'Matching callback');
+			this.context.memory.memset(args.low, 0, args.size);
+			this.context.memory.writeUint8Array(args.low, frommac);
+			if (data.length) this.context.memory.writeUint8Array(args.low + 8, data);
+			this.context.callbackManager.executeLater(this.callback, [
+				this.id, event, args.low, data.length, data.length ? args.low + 8 : 0,
+			], () => args.deallocate());
+		}
 	}
 }
 
