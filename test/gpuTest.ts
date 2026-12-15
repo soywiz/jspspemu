@@ -21,6 +21,59 @@ import {PixelFormat} from "../src/core/pixelformat";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('draws consecutive Bézier patches with generated UVs and advances VADDR', () => {
+        const memory = new TestMemory(0x11000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const list = 0x10000;
+        const vertices = 0x10100;
+        const source = memory.getPointerDataView(vertices, 32 * 12);
+        for (let patch = 0; patch < 2; patch++) {
+            for (let point = 0; point < 16; point++) {
+                const offset = (patch * 16 + point) * 12;
+                source.setFloat32(offset, patch * 100 + (point % 4) * 4, true);
+                source.setFloat32(offset + 4, Math.floor(point / 4) * 4, true);
+            }
+        }
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const commands = [
+            command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
+            command(GpuOpCodes.VADDR, vertices),
+            command(GpuOpCodes.PATCHDIVISION, 0x0202),
+            command(GpuOpCodes.BEZIER, 0x0404),
+            command(GpuOpCodes.BEZIER, 0x0404),
+            command(GpuOpCodes.END),
+        ];
+        commands.forEach((value, index) => memory.sw(list + index * 4, value));
+
+        const centers: number[] = [];
+        gpu.onDrawBatches.add((buffer, batches) => {
+            const data = new DataView(buffer.getData().buffer);
+            for (const batch of batches) {
+                const state = new GpuState();
+                state.writeData(batch.stateData);
+                const format = new VertexInfo().setState(state);
+                const middle = batch.dataLow + 4 * format.size;
+                assert.equal(batch.primType, PrimitiveType.Triangles);
+                assert.equal(batch.indexCount, 24);
+                assert.equal(format.texture, NumericEnum.Float);
+                assert.equal(data.getFloat32(middle + format.textureOffset, true), 0.5);
+                assert.equal(data.getFloat32(middle + format.textureOffset + 4, true), 0.5);
+                assert.equal(data.getFloat32(middle + format.positionOffset + 4, true), 6);
+                centers.push(data.getFloat32(middle + format.positionOffset, true));
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(centers.join(','), '6,106');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('keeps queued geometry together until a stalled display list completes', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();

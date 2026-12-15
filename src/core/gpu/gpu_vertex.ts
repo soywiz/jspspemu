@@ -305,8 +305,14 @@ export class OptimizedDrawBuffer {
 	}
 
 	addVerticesData(vertices:Uint8Array, verticesSize:number) {
+		const end = this.dataOffset + verticesSize;
+		if (end > this.data.length) {
+			const data = new Uint8Array(Math.max(end, this.data.length * 2));
+			data.set(this.getData());
+			this.data = data;
+		}
 		ArrayBufferUtils.copy(vertices, 0, this.data, this.dataOffset, verticesSize);
-		this.dataOffset += verticesSize;
+		this.dataOffset = end;
 	}
 
 	addVerticesIndices(vertexCount:number) {
@@ -361,6 +367,12 @@ export class OptimizedDrawBuffer {
 	addVerticesIndicesList(indices:Uint8Array | Uint16Array) {
         let max = 0;
         const ioffset = this.indexOffset;
+        const end = ioffset + indices.length;
+        if (end > this.indices.length) {
+            const buffer = new Uint32Array(Math.max(end, this.indices.length * 2));
+            buffer.set(this.getIndices());
+            this.indices = buffer;
+        }
         for (let n = 0; n < indices.length; n++) {
             const v = indices[n];
             this.indices[ioffset + n] = v;
@@ -368,7 +380,7 @@ export class OptimizedDrawBuffer {
 		}
 		max++;
 		this.vertexIndex = max;
-		this.indexOffset += indices.length;
+        this.indexOffset = end;
 		return max;
 	}
 	

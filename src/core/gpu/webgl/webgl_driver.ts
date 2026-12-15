@@ -2,7 +2,7 @@
 import "./webgl_enums"
 import {
 GpuState, Color, ColorEnum, NumericEnum, TextureEffect, VertexInfo, PrimitiveType,
-CullingDirection, GuBlendingEquation, TextureMapMode,
+CullingDirection, GuBlendingEquation, ShadingModelEnum, TextureMapMode,
 GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
@@ -573,6 +573,9 @@ export class WebGlPspDrawDriver {
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
         if (primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip) effects |= VertexEffects.Lines;
         if (primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
+        if ((effects & (VertexEffects.Lines | VertexEffects.Triangles)) && state.shadeModel === ShadingModelEnum.Flat) {
+            effects |= VertexEffects.FlatShading;
+        }
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (state.fog.enabled) effects |= VertexEffects.Fog;
@@ -764,15 +767,18 @@ export class WebGlPspDrawDriver {
 			mat4.scale(this.texMat, this.texMat, t);
 		} else {
 			switch (texture.textureMapMode) {
-				case TextureMapMode.GU_TEXTURE_COORDS:
-					t[0] = texture.offsetU; t[1] = texture.offsetV; t[2] = 0.0; mat4.translate(this.texMat, this.texMat, t);
-					t[0] = texture.scaleU; t[1] = texture.scaleV; t[2] = 1.0; mat4.scale(this.texMat, this.texMat, t);
+				case TextureMapMode.GU_TEXTURE_COORDS: {
+					// GE normalized U uses the declared width. WebGL only receives the columns in the row buffer.
+					const uRatio = mipmap.textureWidth / Math.min(mipmap.textureWidth, mipmap.bufferWidth);
+					t[0] = texture.offsetU * uRatio; t[1] = texture.offsetV; t[2] = 0.0; mat4.translate(this.texMat, this.texMat, t);
+					t[0] = texture.scaleU * uRatio; t[1] = texture.scaleV; t[2] = 1.0; mat4.scale(this.texMat, this.texMat, t);
 
 					//switch (vertexState.textureSize) {
 					//	case 1: t[0] = 0x80; t[1] = 0x80; t[2] = 1.0; mat4.scale(this.texMat, this.texMat, t); break;
 					//	case 2: t[0] = 0x8000; t[1] = 0x8000; t[2] = 1.0; mat4.scale(this.texMat, this.texMat, t); break;
 					//}
 					break;
+				}
 				default:
 					break;
 			}

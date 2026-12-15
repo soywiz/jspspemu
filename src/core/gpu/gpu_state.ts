@@ -710,8 +710,12 @@ export class StencilState {
 
 export class PatchState {
 	constructor(private data:Uint32Array) { }
-	get divs() { return param8(this.data[Op.PATCHDIVISION], 0); }
-	get divt() { return param8(this.data[Op.PATCHDIVISION], 8); }
+	get divs() { return this.data[Op.PATCHDIVISION] & 0x7f; }
+	get divt() { return (this.data[Op.PATCHDIVISION] >>> 8) & 0x7f; }
+	get primitive() {
+		const type = this.data[Op.PATCHPRIMITIVE] & 3;
+		return type === 0 ? PrimitiveType.Triangles : type === 1 ? PrimitiveType.Lines : PrimitiveType.Points;
+	}
 }
 
 export class Fog {

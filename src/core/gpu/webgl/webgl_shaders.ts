@@ -59,12 +59,18 @@ uniform int u_enableTextures;
 uniform int u_enableBilinear;
 
 #if defined(VERTEX_COLOR) || defined(LIGHTING)
+  #ifdef FLAT_SHADING
+  flat
+  #endif
   in highp vec4 v_Color;
 #else
   uniform vec4 uniformColor;
 #endif
 
 #ifdef LIGHTING
+  #ifdef FLAT_SHADING
+  flat
+  #endif
   in highp vec3 v_Specular;
 #endif
 
@@ -266,7 +272,7 @@ void main() {
   #else
     #if defined(VERTEX_COLOR) || defined(LIGHTING)
       fragColor = v_Color;
-      #ifdef TRIANGLE_PRIMITIVE
+      #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
         highp vec4 color = originalRasterSample(v_Color);
         #ifdef LIGHTING
           // The GE truncates interpolated lighting to whole color channels.
@@ -293,7 +299,7 @@ void main() {
       }
     #endif
     #ifdef LIGHTING
-      #ifdef TRIANGLE_PRIMITIVE
+      #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
         highp vec3 specular = originalRasterSample(vec4(v_Specular, 0.0)).rgb;
         fragColor.rgb += floor(specular * 255.0 + 1.0 / 65536.0) / 255.0;
       #else
@@ -410,6 +416,9 @@ uniform int u_enableSkinning;
 #endif
 
 #if defined(VERTEX_COLOR) || defined(LIGHTING)
+  #ifdef FLAT_SHADING
+  flat
+  #endif
   out highp vec4 v_Color;
 #endif
 
@@ -456,6 +465,9 @@ uniform int u_enableSkinning;
   uniform highp float u_specularPower;
   uniform int u_materialUpdate;
   uniform int u_separateSpecular;
+  #ifdef FLAT_SHADING
+  flat
+  #endif
   out highp vec3 v_Specular;
 
   highp float lightPower(highp float base, highp float exponent) {

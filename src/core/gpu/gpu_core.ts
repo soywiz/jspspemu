@@ -8,6 +8,7 @@ import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum,
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import { copyGeTransfer } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
+import {BezierPatchBuffer} from './gpu_bezier';
 import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal1, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
@@ -413,6 +414,7 @@ class PspGpuList {
 				}
 				case Op.BEZIER:
 					this.finishPrimBatch();
+					localPrimCount++;
 					this.bezier(param24(p));
 					break;
 				case Op.BOUNDINGBOX:
@@ -687,51 +689,42 @@ class PspGpuList {
 		this.current4 = current4;
 	}
 
-	vertexInfo2: VertexInfo = new VertexInfo();
+	private bezierPatches?: BezierPatchBuffer;
+
 	private bezier(p: number) {
-		/*
-		let state = this.state;
+		const uCount = param8(p, 0), vCount = param8(p, 8);
+		const count = uCount * vCount;
+		const state = this.state;
+		const format = this.vertexInfo.setState(state);
+		const vertexAddress = state.vertexAddress;
+		if (!format.hasPosition || !this.memory.isValidAddress(vertexAddress)) return;
 
-		let ucount = param8(p, 0);
-		let vcount = param8(p, 8);
-		let divs = state.patch.divs;
-		let divt = state.patch.divt;
-		let vertexState = state.vertex;
-		let vertexInfo2 = this.vertexInfo2.setState(state);
-		let vertexAddress = state.getAddressRelativeToBaseOffset(state.vertex.address);
-		let vertexInput8 = this.memory.getPointerU8Array(vertexAddress);
+		let indices: Uint8Array | Uint16Array | undefined;
+		let vertexCount = count;
+		if (format.hasIndex) {
+			const indexAddress = state.indexAddress;
+			if (!this.memory.isValidAddress(indexAddress) ||
+				this.memory.availableAfterAddress(indexAddress) < count * (1 << (format.index - 1))) return;
+			indices = this.readPrimitiveIndices(format.index, count);
+			vertexCount = 0;
+			for (const index of indices) vertexCount = Math.max(vertexCount, index + 1);
+		}
+		if (uCount < 4 || vCount < 4) return;
+		const vertexBytes = vertexCount * format.size * format.realMorphingVertexCount;
+		if (this.memory.availableAfterAddress(vertexAddress) < vertexBytes) return;
+		const input = this.memory.getPointerU8Array(vertexAddress, vertexBytes);
+		if (!indices) state.vertexAddress += vertexBytes;
 
-		vertexInfo2.texture = _state.NumericEnum.Float;
-
-		let getBezierControlPoints = (ucount: number, vcount: number) => {
-			let controlPoints = ArrayUtils.create2D<_state.Vertex>(ucount, vcount);
-
-			let mipmap = state.texture.mipmaps[0];
-			let scale = mipmap.textureWidth / mipmap.bufferWidth;
-			for (let u = 0; u < ucount; u++) {
-				for (let v = 0; v < vcount; v++) {
-					let vertex = vertexReader.readOne(vertexInput8, null, v * ucount + u);;
-					controlPoints[u][v] = vertex;
-					vertex.tx = (u / (ucount - 1)) * scale;
-					vertex.ty = (v / (vcount - 1));
-					//Console.WriteLine("getControlPoints({0}, {1}) : {2}", u, v, controlPoints[u, v]);
-				}
-			}
-			return controlPoints;
-		};
-
-		let controlPoints = getBezierControlPoints(ucount, vcount);
-		let vertices2: _state.Vertex[] = [];
-		vertices2.push(controlPoints[0][0]);
-		vertices2.push(controlPoints[ucount - 1][0]);
-		vertices2.push(controlPoints[0][vcount - 1]);
-
-		vertices2.push(controlPoints[ucount - 1][0]);
-		vertices2.push(controlPoints[ucount - 1][vcount - 1]);
-		vertices2.push(controlPoints[0][vcount - 1]);
-
-		this.drawDriver.queueBatch(new _vertex.UnoptimizedBatch(state, _state.PrimitiveType.Triangles, vertices2, vertexInfo2));
-		*/
+		this.bezierPatches ??= new BezierPatchBuffer();
+		const patch = this.bezierPatches.tessellate(state, format, input, uCount, vCount, indices);
+		optimizedDrawBuffer.addVerticesData(patch.vertices, patch.vertices.length);
+		optimizedDrawBuffer.addVerticesIndicesList(patch.elements);
+		const batch = optimizedDrawBuffer.createBatch(state, patch.primitive);
+		batch.stateData[Op.VERTEXTYPE] = patch.vertexType;
+		this.gpu.queueBatch(batch);
+		if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
+		this.stats.vertexCount += count;
+		this.stats.batchCount++;
 	}
 
 	runUntilStall() {

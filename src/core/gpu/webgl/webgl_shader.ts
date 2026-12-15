@@ -18,6 +18,7 @@ export const enum VertexEffects {
 	ThroughSprite = 256,
 	Mipmaps = 512,
 	Depth = 1024,
+	FlatShading = 2048,
 }
 
 export class ShaderCache {
@@ -56,6 +57,7 @@ export class ShaderCache {
 		if (effects & VertexEffects.ThroughSprite) defines.push('THROUGH_SPRITE 1');
 		if (effects & VertexEffects.Mipmaps) defines.push('MIPMAPS 1');
 		if (effects & VertexEffects.Depth) defines.push('GE_DEPTH 1');
+		if (effects & VertexEffects.FlatShading) defines.push('FLAT_SHADING 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
         defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);
