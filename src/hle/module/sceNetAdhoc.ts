@@ -1,119 +1,221 @@
-﻿import {Cancelable, PromiseFast, Signal0, UidCollection} from "../../global/utils";
+import {AcceptCallbacks, Cancelable} from "../../global/utils";
 import {Stream} from "../../global/stream";
-import {
-    Int8, Struct,
-    StructInt16,
-    StructInt32,
-    StructStructArray,
-    StructUInt32
-} from "../../global/struct";
-import {xrange} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {MemoryPartition} from "../manager/memory";
-import {BYTES, FBYTES, I32, nativeFunction, PTR, U32} from "../utils";
-import {NetPacket} from "../manager/net";
+import {KernelWaitQueue} from "../manager/waitqueue";
+import {Thread} from "../manager/thread";
+import {SceKernelErrors as Errors} from "../SceKernelErrors";
+import {BYTES, FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+
+const PDP_PACKET_TYPE = 'sceNetAdhocPdpSend';
+const PDP_STAT_SIZE = 20;
+const SOCKET_LIMIT = 255;
+
+interface PdpDatagram {
+    mac: Uint8Array;
+    port: number;
+    data: Uint8Array;
+}
+
+interface PdpSocket {
+    mac: Uint8Array;
+    port: number;
+    capacity: number;
+    queuedBytes: number;
+    datagrams: PdpDatagram[];
+    listener: Cancelable;
+}
 
 export class sceNetAdhoc {
-	constructor(private context: EmulatorContext) {
-	}
+    private partition?: MemoryPartition;
+    private readonly pdps = new Map<number, PdpSocket>();
+    private readonly pdpReaders = new KernelWaitQueue<{id: number; read: () => number | undefined}>(this, 'sceNetAdhocPdpRecv');
+    private nextSocketId = 1;
+    private nextPdpPort = 0x1000;
 
-	// @ts-ignore
-    private partition: MemoryPartition;
+    constructor(private context: EmulatorContext) { }
 
-	/** Initialise the adhoc library. */
-	@nativeFunction(0xE1D621D7, 150)
-	@I32 sceNetAdhocInit() {
-		this.partition = this.context.memoryManager.kernelPartition.allocateLow(0x4000);
-		return 0;
-	}
+    @nativeFunction(0xE1D621D7, 150)
+    @I32 sceNetAdhocInit() {
+        if (this.partition) return Errors.ERROR_NET_ADHOC_ALREADY_INITIALIZED;
+        this.partition = this.context.memoryManager.kernelPartition.allocateLow(0x4000);
+        return 0;
+    }
 
-	/** Terminate the adhoc library */
-	@nativeFunction(0xA62C6F57, 150)
+    @nativeFunction(0xA62C6F57, 150)
     @I32 sceNetAdhocTerm() {
-		this.partition.deallocate();
-		return 0;
-	}
+        for (const socket of this.pdps.values()) socket.listener.cancel();
+        this.pdps.clear();
+        this.pdpReaders.finishAll(Errors.ERROR_NET_ADHOC_SOCKET_DELETED, 0);
+        this.nextSocketId = 1;
+        this.nextPdpPort = 0x1000;
+        this.partition?.deallocate();
+        this.partition = undefined;
+        return 0;
+    }
 
-	/** */
-	@nativeFunction(0x7A662D6B, 150)
+    @nativeFunction(0x7A662D6B, 150)
     @I32 sceNetAdhocPollSocket(@I32 socketAddress: number, @I32 int: number, @I32 timeout: number, @I32 nonblock: number) {
-		throw new Error("Not implemented sceNetAdhocPollSocket");
-	}
+        throw new Error("Not implemented sceNetAdhocPollSocket");
+    }
 
-	private pdps = new UidCollection<Pdp>(1);
+    @nativeFunction(0x6F92741B, 150)
+    @I32 sceNetAdhocPdpCreate(@PTR mac: Stream | null, @U32 port: number, @I32 bufferSize: number, @I32 flag: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (!mac || mac.available < 6 || flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (this.pdps.size >= SOCKET_LIMIT) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
 
-	/** Create a PDP object. */
-	@nativeFunction(0x6F92741B, 150)
-    @I32 sceNetAdhocPdpCreate(@FBYTES(6) mac: Uint8Array, @I32 port: number, @U32 bufsize: number, @I32 unk1: number) {
-        const pdp = new Pdp(this.context, mac, port, bufsize);
-		pdp.id = this.pdps.allocate(pdp);
-		return pdp.id;
-	}
+        // A failed address or port check still consumes a socket ID on the PSP.
+        const id = this.nextSocketId++;
+        const network = this.context.netManager;
+        const localMac = mac.readBytes(6).slice();
+        if (network.adhocGroup === undefined || !network.isLocalMac(localMac)) return Errors.ERROR_NET_ADHOC_INVALID_ADDRESS;
+        port &= 0xFFFF;
+        if (port === 0xFFFF) return Errors.ERROR_NET_ADHOC_INVALID_PORT;
+        if (!port) {
+            do {
+                port = this.nextPdpPort;
+                this.nextPdpPort = port === 0x7FFF ? 0x1000 : port + 1;
+            } while (this.pdpAtPort(port));
+        }
+        if (this.pdpAtPort(port)) return Errors.ERROR_NET_ADHOC_PORT_IN_USE;
 
-	/** Delete a PDP object. */
-	@nativeFunction(0x7F27BB5E, 150)
-    @I32 sceNetAdhocPdpDelete(@I32 pdpId: number, @I32 unk1: number) {
-        const pdp = this.pdps.get(pdpId);
-		pdp.dispose();
-		this.pdps.remove(pdpId);
-		return 0;
-	}
+        const socket: PdpSocket = {
+            mac: localMac, port, capacity: Math.max(0, bufferSize), queuedBytes: 0, datagrams: [],
+            listener: network.onmessage(port).add(packet => {
+                if (packet.type === PDP_PACKET_TYPE && network.adhocGroup !== undefined) {
+                    this.queuePdp(id, socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
+                }
+            }),
+        };
+        this.pdps.set(id, socket);
+        return id;
+    }
 
-	/** Send a PDP packet to a destination. */
-	@nativeFunction(0xABED3790, 150)
-    @I32 sceNetAdhocPdpSend(@I32 pdpId: number, @FBYTES(6) destMac: Uint8Array, @I32 port: number, @FBYTES(6) dataStream: Stream, @I32 timeout: number, @I32 nonblock: number) {
-		//debugger;
-        const pdp = this.pdps.get(pdpId);
-        const data = dataStream.readBytes(dataStream.length);
-		pdp.send(port, destMac, data);
+    @nativeFunction(0x7F27BB5E, 150)
+    @I32 sceNetAdhocPdpDelete(@I32 id: number, @I32 flag: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        const socket = this.pdps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        socket.listener.cancel();
+        this.pdps.delete(id);
+        this.wakePdpReaders(id);
+        return 0;
+    }
 
-		return 0;
-	}
+    @nativeFunction(0xABED3790, 150)
+    @I32 sceNetAdhocPdpSend(@I32 id: number, @PTR destination: Stream | null, @U32 port: number,
+        @PTR data: Stream | null, @I32 length: number, @U32 _timeout: number, @I32 flag: number) {
+        if (!destination || destination.available < 6 || (flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const source = this.pdps.get(id);
+        if (!source) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
 
-	/** Receive a PDP packet */
-	@nativeFunction(0xDFE53E03, 150)
-    @I32 async sceNetAdhocPdpRecv(@I32 pdpId: number, @FBYTES(6) srcMac: Uint8Array, @PTR portPtr: Stream, @PTR data: Stream, @PTR dataLengthPtr: Stream, @I32 timeout: number, @I32 nonblock: number) {
-        const block = !nonblock;
-        const pdp = this.pdps.get(pdpId);
-		const recvOne = (chunk: NetPacket) => {
-			srcMac.set(chunk.mac);
-			data.writeBytes(chunk.payload);
-			portPtr.writeInt16(pdp.port);
-			dataLengthPtr.writeInt32(chunk.payload.length);
-			return 0;
-		};
+        const mac = destination.readBytes(6);
+        const broadcast = mac.every(byte => byte === 0xFF);
+        if (mac.every(byte => byte === 0) || ((mac[0] & 1) !== 0 && !broadcast)) return Errors.ERROR_NET_ADHOC_INVALID_ADDRESS;
+        port &= 0xFFFF;
+        if (!port || port === 0xFFFF) return Errors.ERROR_NET_ADHOC_INVALID_PORT;
+        if (length < 0 || length > 65523 || length > (data?.available ?? 0)) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
+        if (this.context.netManager.adhocGroup === undefined) return Errors.ERROR_NET_ADHOC_INVALID_ADDRESS;
 
-		// block
-		if (block) {
-            const data = await pdp.recvOneAsync()
-			return recvOne(data)
-		} else {
-			if (pdp.chunks.length <= 0) return 0x80410709; // ERROR_NET_ADHOC_NO_DATA_AVAILABLE
-			return recvOne(pdp.chunks.shift()!);
-		}
-	}
+        const payload = length ? data!.readBytes(length).slice() : new Uint8Array(0);
+        const network = this.context.netManager;
+        if (network.isLocalMac(mac)) {
+            const target = this.pdpAtPort(port);
+            if (target) this.queuePdp(target[0], target[1], {mac: source.mac, port: source.port, data: payload});
+        } else {
+            // The legacy relay uses an all-zero destination for broadcast.
+            network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
+        }
+        return 0;
+    }
 
-	/** Get the status of all PDP objects */
-	@nativeFunction(0xC7C1FC57, 150)
-    @I32 sceNetAdhocGetPdpStat(@PTR sizeStream: Stream, @PTR pdpStatStruct: Stream) {
-        const maxSize = sizeStream.sliceWithLength(0).readInt32();
-        const pdps = this.pdps.list();
-        const totalSize = pdps.length * PdpStatStruct.struct.length;
-        sizeStream.sliceWithLength(0).writeInt32(totalSize);
-		//const outStream = this.context.memory.getPointerStream(this.partition.low, this.partition.size);
-        const pos = 0;
-        pdps.forEach(pdp => {
-            const stat = new PdpStatStruct();
-            stat.nextPointer = 0;
-			stat.pdpId = pdp.id;
-			stat.port = pdp.port;
-			stat.mac = xrange(0, 6).map(index => pdp.mac[index]);
-			stat.rcvdData = pdp.getDataLength();
-			//console.log("sceNetAdhocGetPdpStat:", stat);
-			PdpStatStruct.struct.write(pdpStatStruct, stat);
-		});
-		return 0;
-	}
+    @nativeFunction(0xDFE53E03, 150)
+    @I32 sceNetAdhocPdpRecv(@I32 id: number, @PTR mac: Stream | null, @PTR port: Stream | null, @PTR data: Stream | null,
+        @PTR length: Stream | null, @U32 timeout: number, @I32 flag: number, @THREAD thread: Thread) {
+        if (!data || !length || length.available < 4 || (flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const socket = this.pdps.get(id);
+        if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        if ((mac && mac.available < 6) || (port && port.available < 2)) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+
+        const read = () => {
+            if (this.pdps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            const packet = socket.datagrams[0];
+            if (!packet) return undefined;
+            const capacity = Math.min(length.slice().readInt32(), data.available);
+            mac?.writeBytes(packet.mac);
+            port?.writeUInt16(packet.port);
+            length.writeInt32(packet.data.length);
+            if (packet.data.length > capacity) return Errors.ERROR_NET_ADHOC_NOT_ENOUGH_SPACE;
+            data.writeBytes(packet.data);
+            socket.datagrams.shift();
+            socket.queuedBytes -= packet.data.length;
+            return 0;
+        };
+
+        const result = read();
+        if (result !== undefined) return result;
+        if (flag || !thread.state.IC || thread.state.insideInterrupt || !thread.manager.dispatchEnabled) {
+            return Errors.ERROR_NET_ADHOC_WOULD_BLOCK;
+        }
+        return this.pdpReaders.wait(thread, {id, read}, timeout || null, AcceptCallbacks.NO, {
+            timeoutResult: Errors.ERROR_NET_ADHOC_TIMEOUT,
+        });
+    }
+
+    @nativeFunction(0xC7C1FC57, 150)
+    @I32 sceNetAdhocGetPdpStat(@PTR size: Stream | null, @U32 output: number) {
+        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        if (!size || size.available < 4) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!output) {
+            size.writeInt32(this.pdps.size * PDP_STAT_SIZE);
+            return 0;
+        }
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(output)) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        const space = Math.min(size.slice().readInt32(), memory.availableAfterAddress(output));
+        const count = Math.max(0, Math.min(this.pdps.size, Math.floor(space / PDP_STAT_SIZE)));
+        size.writeInt32(count * PDP_STAT_SIZE);
+        if (!count) return 0;
+
+        const entries = memory.getPointerStream(output, count * PDP_STAT_SIZE)!;
+        let index = 0;
+        for (const [id, socket] of this.pdps) {
+            if (++index > count) break;
+            entries.writeUInt32(index < count ? output + index * PDP_STAT_SIZE : 0);
+            entries.writeInt32(id);
+            entries.writeBytes(socket.mac);
+            entries.writeUInt16(socket.port);
+            entries.writeUInt32(socket.queuedBytes);
+        }
+        return 0;
+    }
+
+    private pdpAtPort(port: number) {
+        for (const entry of this.pdps) if (entry[1].port === port) return entry;
+        return undefined;
+    }
+
+    private queuePdp(id: number, socket: PdpSocket, packet: PdpDatagram) {
+        if (!socket.capacity || socket.queuedBytes + packet.data.length > socket.capacity) return;
+        // An empty datagram still uses a queue entry.
+        if (socket.datagrams.length >= socket.capacity) return;
+        socket.datagrams.push(packet);
+        socket.queuedBytes += packet.data.length;
+        this.wakePdpReaders(id);
+    }
+
+    private wakePdpReaders(id: number) {
+        this.pdpReaders.cleanup();
+        for (const waiter of this.pdpReaders.entries.slice()) {
+            if (waiter.value.id !== id) continue;
+            const result = waiter.value.read();
+            if (result !== undefined) waiter.finish(result);
+        }
+    }
 
 	/** Create own game object type data. */
 	@nativeFunction(0x7F75C338, 150)
@@ -205,70 +307,3 @@ export class sceNetAdhoc {
 		throw (new Error("Not implemented sceNetAdhocGetPtpStat"));
 	}
 }
-
-
-
-class PdpRecv {
-	port = 0;
-	mac = new Uint8Array(6);
-	data = new Uint8Array(0);
-}
-
-export class Pdp {
-	id: number = 0
-	onMessageCancel: Cancelable | null;
-	chunks = <NetPacket[]>[];
-	onChunkRecv = new Signal0();
-
-	constructor(private context: EmulatorContext, public mac: Uint8Array, public port: number, public bufsize: number) {
-		this.onMessageCancel = this.context.netManager.onmessage(port).add(packet => {
-			this.chunks.push(packet);
-			this.onChunkRecv.dispatch();
-		})
-	}
-
-	recvOneAsync() {
-		return new PromiseFast<NetPacket>((resolve, reject) => {
-			this.onChunkRecv.once(() => {
-				resolve(this.chunks.shift());
-			});
-		});
-	}
-
-	send(port: number, destMac: Uint8Array, data: Uint8Array) {
-		this.context.netManager.send(port, 'sceNetAdhocPdpSend', destMac, data);
-	}
-
-	getDataLength() {
-		return this.chunks.sum(chunk => chunk.payload.length);
-	}
-
-	dispose() {
-		if (this.onMessageCancel) {
-			this.onMessageCancel.cancel();
-			this.onMessageCancel = null;
-		}
-	}
-}
-
-class PdpStatStruct extends Struct {
-	@StructUInt32 nextPointer = 0
-    @StructInt32 pdpId = 0
-	@StructStructArray(Int8, 6) mac = [0, 0, 0, 0, 0, 0]
-	@StructInt16 port = 0
-    @StructUInt32 rcvdData = 0
-}
-
-/*
-class ptpStatStruct { // PTP status structure
-	public uint NextAddress; // Pointer to next PTP structure in list (ptpStatStruct *next;)
-	public int ptpId; // ptp ID
-	public fixed byte mac[6]; // MAC address
-	public fixed byte peermac[6]; // Peer MAC address
-	public ushort port; // Port
-	public ushort peerport; // Peer Port
-	public uint sentData; // Bytes sent
-	public uint rcvdData; // Bytes received
-	public int unk1; // Unknown
-}
-*/

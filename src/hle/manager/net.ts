@@ -3,6 +3,7 @@ import {Stream} from "../../global/stream";
 
 export interface NetPacket {
 	port: number;
+	sourcePort?: number;
 	type: string;
 	mac: Uint8Array;
 	payload: Uint8Array;
@@ -13,7 +14,12 @@ export class NetManager {
 	private ws: WebSocket|null = null;
 	private reconnectTimer?: number;
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
-	mac = Uint8Array.of(0x02, ...Array.from({length: 5}, () => Math.floor(Math.random() * 256)));
+	private readonly initialMac = Uint8Array.of(0x02, ...Array.from({length: 5}, () => Math.floor(Math.random() * 256)));
+	mac = this.initialMac;
+
+	isLocalMac(address: Uint8Array) {
+		return address.length === 6 && [this.mac, this.initialMac].some(mac => address.every((byte, index) => byte === mac[index]));
+	}
 
 	onmessage(port: number) {
 		if (!this._onmessageSignals[port]) this._onmessageSignals[port] = new Signal1<NetPacket>();
@@ -21,7 +27,8 @@ export class NetManager {
 	}
 
 	connectOnce() {
-		if (this.ws || this.reconnectTimer !== undefined || typeof location === 'undefined' || typeof WebSocket === 'undefined') return;
+		if (this.ws || this.reconnectTimer !== undefined || typeof location === 'undefined' || !location.host ||
+			typeof WebSocket === 'undefined') return;
 		const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 		this.ws = new WebSocket(`${protocol}//${location.host}/adhoc`, 'adhoc');
 
@@ -38,12 +45,13 @@ export class NetManager {
 				console.info('NetManager: from_server:', info);
 				switch (info.type) {
 					case 'setid':
-						this.mac = string2mac(info.payload);
+						if (validMac(info.payload)) this.mac = string2mac(info.payload);
 						break;
 				}
-			} else {
+            } else if (validMac(info.from)) {
                 const packet = {
                     port: info.port,
+                    sourcePort: Number.isInteger(info.sourcePort) ? info.sourcePort & 0xFFFF : undefined,
                     type: info.type,
                     mac: string2mac(info.from),
                     payload: Stream.fromBase64(info.payload).toUInt8Array(),
@@ -66,10 +74,14 @@ export class NetManager {
 		ws.close();
 	}
 
-	send(port: number, type: string, toMac: Uint8Array, data: Uint8Array) {
+	send(port: number, type: string, toMac: Uint8Array, data: Uint8Array, sourcePort?: number) {
 		this.connectOnce();
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 		//console.info('NetManager: send:', { type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toStringAll() });
-		this.ws.send(JSON.stringify({ type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
+		this.ws.send(JSON.stringify({ type, port, sourcePort, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
 	}
+}
+
+function validMac(value: unknown): value is string {
+	return typeof value === 'string' && /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value);
 }
