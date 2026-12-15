@@ -218,7 +218,7 @@ export class IoFileMgrForUser {
         } catch (error) {
             return this.pathError(error);
         }
-        const file = new HleFile(new VfsEntry(), flags);
+        const file = new HleFile(new VfsEntry(), flags, uri.device.toLowerCase());
         const id = this.asyncIo.register(file);
         const result = this.asyncIo.start(id, file, thread, 500, operation => PromiseFast.resolve()
             .thenFast(() => files.openAsync(uri.path, flags, mode))
@@ -268,7 +268,11 @@ export class IoFileMgrForUser {
                 return result;
             });
         }
-        return this.asyncIo.close(fileId, file, thread);
+        const result = this.asyncIo.close(fileId, file, thread);
+        if (result === 0 && file.device === 'host0' && !this.waitError(thread)) {
+            return thread.delay(100, AcceptCallbacks.NO);
+        }
+        return result;
 	}
 
 	@nativeFunction(0x42EC03AC, 150)
@@ -322,7 +326,7 @@ export class IoFileMgrForUser {
         if (this.asyncIo.busy(file)) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const waitError = this.waitError(thread);
-        if (waitError) return waitError;
+        if (waitError) return file.device === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
         const error = this.bufferError(outputPointer, outputLength);
         // The driver rejects a null buffer after rescheduling the caller, even for an empty read.
         if (error === SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT) {

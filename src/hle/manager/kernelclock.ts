@@ -20,6 +20,8 @@ export class KernelClock {
     private get timeUntilDeadline() { return (this.timers[0]?.deadline ?? Infinity) - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
 
+    cyclesToMicroseconds(cycles: number) { return cycles * this.cpuCycleScale / CYCLES_PER_MICROSECOND; }
+
     setCpuFrequency(mhz: number) {
         this.cpuCycleScale = CYCLES_PER_MICROSECOND / mhz;
     }

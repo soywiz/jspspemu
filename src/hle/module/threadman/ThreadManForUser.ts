@@ -106,7 +106,12 @@ export class ThreadManForUser {
 
 			console.info(sprintf('sceKernelCreateThread: %d:"%s":priority=%d, currentPriority=%d, entryPC=%08X', newThread.id, newThread.name, newThread.priority, currentThread.priority, entryPoint));
 
-			return newThread.id;
+			const manager = currentThread.manager;
+			manager.dispatchEnabled = true;
+			// Kernel setup is followed by interruptible stack initialization on PSP.
+			manager.clock.advance(35000);
+			const fillCycles = attributes & PspThreadAttributes.NoFillStack ? 0 : stackSize - Math.floor(stackSize / 64);
+			return currentThread.runKernelWork(manager.clock.cyclesToMicroseconds(fillCycles), newThread.id, false);
 		} catch (e) {
 			if (e instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
 			throw(e);
@@ -236,6 +241,7 @@ export class ThreadManForUser {
 			currentThread.state.V0 = 0;
 			currentThread.state.throwEndCycles();
 		}
+		currentThread.manager.clock.advance(3000);
 		return 0;
 	}
 
@@ -310,6 +316,7 @@ export class ThreadManForUser {
         if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         if (thread.active) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
         this.deleteThread(thread);
+        current.manager.clock.advance(14000);
         return 0;
     }
 

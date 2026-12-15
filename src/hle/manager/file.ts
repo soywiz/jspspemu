@@ -36,7 +36,7 @@ export class HleFile {
 	cursor = 0;
 	onAsyncComplete?: () => void;
 
-	constructor(public entry: VfsEntry, public flags: FileOpenFlags) {
+	constructor(public entry: VfsEntry, public flags: FileOpenFlags, readonly device = '') {
 	}
 
 	close() {
@@ -109,7 +109,7 @@ export class FileManager {
     openImmediate(name: string, flags: FileOpenFlags, mode: FileMode): HleFile | undefined {
         const uri = this.cwd.append(new Uri(name));
         const entry = this.getDevice(uri.device).vfs.openImmediate(uri.pathWithoutDevice, flags, mode);
-        if (entry) return new HleFile(entry, flags);
+        if (entry) return new HleFile(entry, flags, uri.device.toLowerCase());
     }
 
 	openAsync(name: string, flags: FileOpenFlags, mode: FileMode) {
@@ -119,7 +119,7 @@ export class FileManager {
                 entry.close();
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, name);
             }
-            return new HleFile(entry, flags);
+            return new HleFile(entry, flags, uri.device.toLowerCase());
         });
 	}
 

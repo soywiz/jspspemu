@@ -48,6 +48,10 @@ function normalizeOutput(text: string, name: string) {
         // The fixtures print whole milliseconds, while switch costs move samples across the 9 ms boundary.
         return output.replace(/^(\[r\][^\n]*timeout = )[89]ms remaining$/gm, (_, prefix) => `${prefix}8-9ms remaining`);
     }
+    if (name === 'threads/scheduling/costs') {
+        // The checkpoint also measures the PSPLink logging transport.
+        return output.replace(/^(\[r\] \[x\] \[x\] \[x\] \[x\] +checkpoint\(NULL\): )(10-25|25-50)us$/m, '$1within 50us');
+    }
     if (name === 'display/vblanklen') {
         // The fixture samples many frames. Accept any observed range within the PSP measurements.
         return output
@@ -122,6 +126,17 @@ function compareOutput(output: string, expected: string, name: string) {
             if (!actual || !reference || actual[1] !== reference[1]) return line;
             const [, , first, last] = actual.map(Number);
             return first >= Number(reference[2]) && first <= last && last <= Number(reference[3]) ? referenceLines[index] : line;
+        }).join('\n');
+    }
+    if (name === 'threads/scheduling/preemptsyscall') {
+        const referenceLines = expected.split('\n');
+        const timing = /^(  sceKernelCreateThread: ~)(\d+)us(, the (?:better|worse) thread ran during it: .*)$/;
+        output = output.split('\n').map((line, index) => {
+            const actual = timing.exec(line);
+            const reference = timing.exec(referenceLines[index] ?? '');
+            // Allow one 200us wake interval while preserving the competing threads' results.
+            return actual && reference && actual[3] === reference[3] && Math.abs(Number(actual[2]) - Number(reference[2])) <= 200
+                ? referenceLines[index] : line;
         }).join('\n');
     }
     if (output === expected) return;
@@ -238,8 +253,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     try {
         const run = async () => {
             const directoryReader = browser ? readBrowserDirectory : undefined;
-            // This test measures a stack offset after the SDK copies its PSPLink command line onto the stack.
-            const guestPath = name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
+            // These fixtures depend on PSPLink's command line or open paths relative to its host directory.
+            const usesHostDirectory = ['threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
+            const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
             if (disc) emulator.mountDisc(disc);
@@ -248,6 +264,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 emulator.fileManager.mount('disc0', mount).mount('umd0', mount);
             }
             emulator.fileManager.mount('host0', new UriVfs(upstreamRoot, false, directoryReader));
+            if (usesHostDirectory) emulator.fileManager.chdir(`host0:/tests/${name.slice(0, name.lastIndexOf('/'))}`);
             // These fixtures load the ATRAC sample from their parent directory.
             if (atracParentSample) {
                 const memoryStick = emulator.fileManager.getDevice('ms0').vfs;

@@ -109,7 +109,7 @@ export class Thread {
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
     onExit?: (status: number) => void;
     kernelEntry?: () => void;
-    private busyMicroseconds = 0;
+    private busyWork?: {remaining: number, rotateWhenDone: boolean};
     running: boolean = false;
     suspended = false;
     hasWaited = false;
@@ -410,12 +410,12 @@ export class Thread {
         return returnValue;
     }
 
-    runKernelWork(microseconds: number, result: number) {
+    runKernelWork(microseconds: number, result: number, rotateWhenDone = true) {
         if (!this.state.IC || !this.manager.dispatchEnabled || this.state.insideInterrupt) {
             this.manager.clock.advanceMicroseconds(microseconds);
             return result;
         }
-        this.busyMicroseconds = microseconds;
+        this.busyWork = {remaining: microseconds, rotateWhenDone};
         this.state.V0 = result;
         return this.state.throwEndCycles();
     }
@@ -535,7 +535,7 @@ export class Thread {
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
-		this.busyMicroseconds = 0;
+		this.busyWork = undefined;
 		this.manager.mutexes.releaseOwnedBy(this);
 		this.manager.tlsPools.releaseOwnedBy(this);
 		this.exitWaiters.finishAll(this.exitStatus, this.priority);
@@ -555,10 +555,14 @@ export class Thread {
         }
 		this.manager.current = this;
 		this.preemptionCount++;
-        if (this.busyMicroseconds) {
+        const work = this.busyWork;
+        if (work) {
             // Keep the caller ready at its current priority while timers can wake better threads.
-            this.busyMicroseconds = this.manager.clock.advanceBusyWork(this.busyMicroseconds);
-            if (!this.busyMicroseconds) this.manager.rotateReadyQueue(this, this.priority);
+            work.remaining = this.manager.clock.advanceBusyWork(work.remaining);
+            if (work.remaining === 0) {
+                this.busyWork = undefined;
+                if (work.rotateWhenDone) this.manager.rotateReadyQueue(this, this.priority);
+            }
             return;
         }
         if (this.kernelEntry) {
