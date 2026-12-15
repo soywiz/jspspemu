@@ -20,6 +20,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      jpeg-js:
+        specifier: 0.4.4
+        version: 0.4.4
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -319,6 +322,9 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
+  jpeg-js@0.4.4:
+    resolution: {integrity: sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg==}
+
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
     engines: {node: '>=16.20.0'}
@@ -510,6 +516,8 @@ snapshots:
       '@esbuild/win32-arm64': 0.28.2
       '@esbuild/win32-ia32': 0.28.2
       '@esbuild/win32-x64': 0.28.2
+
+  jpeg-js@0.4.4: {}
 
   typescript@7.0.2:
     optionalDependencies:
