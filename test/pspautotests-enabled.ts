@@ -248,6 +248,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/adhoc/adhocctl',
     'net/adhoc/apctlinit',
     'net/adhoc/ctlinit',
+    'net/adhoc/loopback',
     'net/adhoc/pdp',
     'net/adhoc/scanstate',
     'net/inet/addr',
