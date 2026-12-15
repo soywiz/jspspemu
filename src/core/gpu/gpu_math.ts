@@ -102,6 +102,16 @@ function textureReciprocalTable() {
 
 export const geReciprocalTable = textureReciprocalTable();
 
+export const geReciprocalSqrtTable = Array.from({length: 256}, (_, index) => {
+    const parity = index >>> 7;
+    const start = 1 + (index & 127) / 128;
+    const midpoint = start + 1 / 256;
+    const normalizer = Math.sqrt(1 << parity);
+    // Fit the start value and the midpoint derivative separately for even and odd exponents.
+    return [Math.floor(131072 / (normalizer * Math.sqrt(start))),
+        -Math.floor(128 / (normalizer * midpoint ** 1.5))];
+});
+
 export function geReciprocal(value: number) {
     const bits = MathFloat.reinterpretFloatAsInt(value);
     const exponent = (bits >>> 23) & 255;

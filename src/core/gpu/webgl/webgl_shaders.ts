@@ -1,6 +1,6 @@
 // https://plugins.jetbrains.com/plugin/6993-glsl-support
 
-import {geReciprocalTable} from '../gpu_math';
+import {geReciprocalSqrtTable, geReciprocalTable} from '../gpu_math';
 
 //language=glsl
 const geReciprocalShader = `
@@ -470,31 +470,31 @@ uniform highp mat4 u_modelViewProjMatrix;
 #ifdef GE_DEPTH
   out highp float v_geDepth;
 #endif
-#if !defined(TRANSFORM_2D) && (defined(GE_DEPTH) || defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE))
+#if !defined(TRANSFORM_2D) && (defined(GE_DEPTH) || defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE) || defined(LIGHTING))
     ${geReciprocalShader}
 
-    highp float depthFloat24(highp float value) {
+    highp float truncateFloat24(highp float value) {
       return uintBitsToFloat(floatBitsToUint(value) & 0xffffff00u);
     }
 
-    highp vec4 depthExponent(highp vec4 value) {
+    highp vec4 floatExponent(highp vec4 value) {
       return vec4((floatBitsToUint(value) >> 23u) & uvec4(255u)) - 127.0;
     }
 
-    highp float depthDot(highp vec4 position, highp vec4 row) {
-      highp vec4 exponent = depthExponent(position) + depthExponent(row);
+    highp float geMatrixRow(highp vec4 position, highp vec4 row) {
+      highp vec4 exponent = floatExponent(position) + floatExponent(row);
       exponent = mix(vec4(-256.0), exponent, notEqual(position * row, vec4(0.0)));
       highp float largest = max(max(exponent.x, exponent.y), max(exponent.z, exponent.w));
       highp float weight = exp2(largest - 15.0);
-      if (weight == 0.0 || isinf(weight)) return depthFloat24(dot(position, row));
+      if (weight == 0.0 || isinf(weight)) return truncateFloat24(dot(position, row));
       highp vec4 left = uintBitsToFloat(floatBitsToUint(position) & uvec4(0xffffff00u));
       highp vec4 right = uintBitsToFloat(floatBitsToUint(row) & uvec4(0xffffff00u));
       highp vec4 terms = trunc(left * right / weight);
-      return depthFloat24((terms.x + terms.y + terms.z + terms.w) * weight);
+      return truncateFloat24((terms.x + terms.y + terms.z + terms.w) * weight);
     }
 
     highp float geViewportCoordinate(highp float coordinate, highp float reciprocalW, highp float scale, highp float center) {
-      highp float scaled = depthFloat24(depthFloat24(coordinate * reciprocalW) * scale);
+      highp float scaled = truncateFloat24(truncateFloat24(coordinate * reciprocalW) * scale);
       highp float largest = max(abs(scaled), abs(center));
       if (largest == 0.0 || isinf(largest)) return scaled + center;
       highp float weight = exp2(float(int((floatBitsToUint(largest) >> 23u) & 255u) - 142));
@@ -505,8 +505,8 @@ uniform highp mat4 u_modelViewProjMatrix;
     uniform highp vec2 u_geDepthViewport;
     highp float transformedDepth(highp vec4 position) {
       highp mat4 rows = transpose(u_modelViewProjMatrix);
-      highp float w = depthDot(position, rows[3]);
-      highp float z = depthDot(position, rows[2]);
+      highp float w = geMatrixRow(position, rows[3]);
+      highp float z = geMatrixRow(position, rows[2]);
       return floor(geViewportCoordinate(z, geReciprocal(w), u_geDepthViewport.x, u_geDepthViewport.y));
     }
   #endif
@@ -514,13 +514,13 @@ uniform highp mat4 u_modelViewProjMatrix;
     uniform highp vec4 u_geVertexViewport;
     highp vec2 geVertexPosition(highp vec4 position, highp vec2 fallback) {
       highp mat4 rows = transpose(u_modelViewProjMatrix);
-      highp float w = depthDot(position, rows[3]);
+      highp float w = geMatrixRow(position, rows[3]);
       highp vec2 scale = u_geVertexViewport.xy;
       if (!(w > 0.0) || any(equal(scale, vec2(0.0)))) return fallback;
       highp float reciprocalW = geReciprocal(w);
       highp vec2 center = u_geVertexViewport.zw;
-      highp vec2 screen = vec2(geViewportCoordinate(depthDot(position, rows[0]), reciprocalW, scale.x, center.x),
-                              geViewportCoordinate(depthDot(position, rows[1]), reciprocalW, scale.y, center.y));
+      highp vec2 screen = vec2(geViewportCoordinate(geMatrixRow(position, rows[0]), reciprocalW, scale.x, center.x),
+                              geViewportCoordinate(geMatrixRow(position, rows[1]), reciprocalW, scale.y, center.y));
       screen = floor(screen * 16.0) / 16.0;
       return (screen - center) * vec2(1.0, -1.0) / abs(scale);
     }
@@ -600,6 +600,18 @@ uniform int u_enableSkinning;
 #endif
 
 #ifdef LIGHTING
+  const highp ivec2 reciprocalSqrtSegment[256] = ivec2[](${geReciprocalSqrtTable.map(([base, slope]) => `ivec2(${base}, ${slope})`).join(', ')});
+
+  highp float geReciprocalSqrt(highp float value) {
+    highp uint bits = floatBitsToUint(value);
+    highp int exponent = int((bits >> 23u) & 255u) - 127;
+    if (exponent == -127 || exponent == 128) return inversesqrt(value);
+    highp uint mantissa = (bits >> 8u) & 32767u;
+    highp ivec2 segment = reciprocalSqrtSegment[((exponent & 1) << 7) | int(mantissa >> 8u)];
+    highp int reciprocal = (64 * segment.x + 63 + segment.y * int(mantissa & 255u)) >> 7;
+    return float(reciprocal) * exp2(float(-16 - (exponent >> 1)));
+  }
+
   uniform vec4 u_globalAmbient;
   uniform vec4 u_materialAmbient;
   uniform vec4 u_materialDiffuse;
@@ -679,6 +691,18 @@ uniform int u_enableSkinning;
     return distance;
   }
 
+  highp vec3 lightOffset(highp vec3 position, highp vec3 lightPosition) {
+    // Subtract the translation before multiplying the vertex by the linear part of the world matrix.
+    highp vec3 translation = u_worldMatrix[3].xyz;
+    highp vec3 exponent = max(floatExponent(vec4(lightPosition, 0.0)), floatExponent(vec4(translation, 0.0))).xyz;
+    highp vec3 weight = exp2(max(vec3(-126.0), exponent - 15.0));
+    highp vec3 offset = geFloat24((trunc(lightPosition / weight) - trunc(translation / weight)) * weight);
+    highp mat4 rows = transpose(u_worldMatrix);
+    highp vec4 source = vec4(position, 1.0);
+    return vec3(geMatrixRow(source, vec4(-rows[0].xyz, offset.x)), geMatrixRow(source, vec4(-rows[1].xyz, offset.y)),
+      geMatrixRow(source, vec4(-rows[2].xyz, offset.z)));
+  }
+
   void applyLighting(highp vec3 position, highp vec3 normal, highp vec3 viewDirection) {
     vec4 vertexColor = u_materialAmbient;
     #ifdef VERTEX_COLOR
@@ -694,7 +718,7 @@ uniform int u_enableSkinning;
       Light light = u_lights[i];
       if (light.ambient.w == 0.0) continue;
       float type = light.position.w;
-      highp vec3 delta = type == 0.0 ? light.position.xyz : light.position.xyz - position;
+      highp vec3 delta = type == 0.0 ? light.position.xyz : lightOffset(position, light.position.xyz);
       highp vec3 direction = unitVector(delta);
       highp float attenuation = 1.0;
       highp float spot = 1.0;
@@ -705,12 +729,12 @@ uniform int u_enableSkinning;
         highp float distance = lightDistance(squaredLength);
         highp float factor = dot(light.attenuation.xyz, vec3(1.0, distance, squaredDistance));
         attenuation = factor > 0.0 ? min(1.0, 1.0 / factor) : 0.0;
-        direction = squaredLength > 0.0 ? geFloat24(delta * inversesqrt(squaredLength)) : vec3(0.0, 0.0, 1.0);
+        direction = squaredLength > 0.0 ? geFloat24(delta * geReciprocalSqrt(squaredLength)) : vec3(0.0, 0.0, 1.0);
       }
       if (type >= 2.0) {
         highp vec3 spotVec = spotDirection(light.spotDirection.xyz);
         highp float spotLength = lightDot(spotVec, spotVec);
-        highp float cosine = spotLength > 0.0 ? lightDot(direction, spotVec) * inversesqrt(spotLength) : 0.0;
+        highp float cosine = spotLength > 0.0 ? truncateFloat24(lightDot(direction, spotVec) * geReciprocalSqrt(spotLength)) : 0.0;
         highp float cutoff = light.spotDirection.w;
         if (isnan(cutoff) && (floatBitsToUint(cutoff) & 0x80000000u) != 0u) cutoff = 0.0;
         spot = cosine >= cutoff ? lightPower(cosine, light.attenuation.w) : 0.0;
@@ -1033,7 +1057,7 @@ void main() {
     vec3 viewDirection = unitVector(vec3(u_viewMatrix[0].z, u_viewMatrix[1].z, u_viewMatrix[2].z));
 
     #ifdef LIGHTING
-      applyLighting(worldPosition.xyz, normal, viewDirection);
+      applyLighting(pos.xyz, normal, viewDirection);
     #endif
     #ifdef ENVIRONMENT_MAP
       v_Texcoord = vec4(shadeCoordinate(u_shadeU, worldPosition.xyz, normal, viewDirection),
@@ -1041,7 +1065,7 @@ void main() {
     #endif
   #endif
   #if defined(VERTEX_TEXTURE) && defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D) && !defined(TEXTURE_PROJECTION)
-    highp float clipW = depthDot(pos, transpose(u_modelViewProjMatrix)[3]);
+    highp float clipW = geMatrixRow(pos, transpose(u_modelViewProjMatrix)[3]);
     highp float q = geReciprocal(clipW);
     highp vec2 uv = uintBitsToFloat(floatBitsToUint(v_Texcoord.xy) & uvec2(0xffffff00u));
     highp vec2 st = uintBitsToFloat(floatBitsToUint(uv * q) & uvec2(0xffffff00u));
