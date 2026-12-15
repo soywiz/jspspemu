@@ -1,5 +1,5 @@
 import type {EmulatorContext} from '../../emu/context';
-import {OpenH264Decoder} from '../../core/openh264';
+import {OpenH264Decoder, writeVideoPixels} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import {PSMF_AUDIO_DURATION, PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader,
@@ -685,30 +685,6 @@ class PsmfAudioPlayback {
             if (!this.closed) console.warn('PSMF audio decode failed', error);
         } finally {
             this.reading = false;
-        }
-    }
-}
-
-function writeVideoPixels(output: Uint8Array, frame: AvcFrame, stride: number, format: PixelFormat) {
-    const {rgba, width, height} = frame;
-    if (format === PixelFormat.RGBA_8888) {
-        for (let row = 0; row < height; row++) {
-            const start = row * width * 4;
-            output.set(rgba.subarray(start, start + width * 4), row * stride * 4);
-        }
-        return;
-    }
-
-    const redBits = format === PixelFormat.RGBA_4444 ? 4 : 5;
-    const greenBits = format === PixelFormat.RGBA_5650 ? 6 : redBits;
-    for (let row = 0, src = 0; row < height; row++) {
-        for (let x = 0, dst = row * stride * 2; x < width; x++, src += 4) {
-            const red = rgba[src] >> (8 - redBits);
-            const green = rgba[src + 1] >> (8 - greenBits);
-            const blue = rgba[src + 2] >> (8 - redBits);
-            const pixel = red | (green << redBits) | (blue << (redBits + greenBits));
-            output[dst++] = pixel;
-            output[dst++] = pixel >> 8;
         }
     }
 }

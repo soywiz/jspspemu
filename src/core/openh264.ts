@@ -1,4 +1,5 @@
 import {downloadFileAsync} from '../global/async';
+import {PixelFormat} from './pixelformat';
 
 interface DecoderExports {
     memory: WebAssembly.Memory;
@@ -128,5 +129,29 @@ export class OpenH264Decoder {
             }
         }
         return {width, height, rgba: new Uint8Array(rgba.buffer)};
+    }
+}
+
+export function writeVideoPixels(output: Uint8Array, frame: AvcFrame, stride: number, format: PixelFormat) {
+    const {rgba, width, height} = frame;
+    if (format === PixelFormat.RGBA_8888) {
+        for (let row = 0; row < height; row++) {
+            const start = row * width * 4;
+            output.set(rgba.subarray(start, start + width * 4), row * stride * 4);
+        }
+        return;
+    }
+
+    const redBits = format === PixelFormat.RGBA_4444 ? 4 : 5;
+    const greenBits = format === PixelFormat.RGBA_5650 ? 6 : redBits;
+    for (let row = 0, src = 0; row < height; row++) {
+        for (let x = 0, dst = row * stride * 2; x < width; x++, src += 4) {
+            const red = rgba[src] >> (8 - redBits);
+            const green = rgba[src + 1] >> (8 - greenBits);
+            const blue = rgba[src + 2] >> (8 - redBits);
+            const pixel = red | (green << redBits) | (blue << (redBits + greenBits));
+            output[dst++] = pixel;
+            output[dst++] = pixel >> 8;
+        }
     }
 }

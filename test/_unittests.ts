@@ -17,6 +17,7 @@ import './format/zipTest';
 import './format/vagTest';
 import './hle/atracTest';
 import './hle/memorymanagerTest';
+import './hle/mpegTest';
 import './hle/vfsTest';
 import './hle/savedataTest';
 import './util/utilsTest';
