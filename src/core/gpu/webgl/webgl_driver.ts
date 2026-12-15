@@ -141,7 +141,19 @@ export class WebGlPspDrawDriver {
 	private equationTranslate: number[] = [GL.FUNC_ADD, GL.FUNC_SUBTRACT, GL.FUNC_REVERSE_SUBTRACT, GL.FUNC_ADD, GL.FUNC_ADD, GL.FUNC_ADD]; // Add, Subtract, ReverseSubtract, Min, Max, Abs
 	private opsConvertTable: number[] = [GL.KEEP, GL.ZERO, GL.REPLACE, GL.INVERT, GL.INCR, GL.DECR];
 	private testConvertTable: number[] = [GL.NEVER, GL.ALWAYS, GL.EQUAL, GL.NOTEQUAL, GL.LESS, GL.LEQUAL, GL.GREATER, GL.GEQUAL];
-	private updateNormalState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType,
+	private updateScissor() {
+		const gl = this.gl;
+		const state = this.state;
+		if (this.enableDisable(gl.SCISSOR_TEST, !!(state.data[Op.SCISSOR1] || state.data[Op.SCISSOR2]) || state.clipPlane.enabled)) {
+			const rect = state.clipPlane.scissor;
+			const ratio = this.getScaleRatio();
+			// GE scissor bounds include the last pixel and count rows from the top.
+			gl.scissor(rect.left * ratio, this.canvas.height - (rect.bottom + 1) * ratio,
+				Math.max(0, rect.width + 1) * ratio, Math.max(0, rect.height + 1) * ratio);
+		}
+	}
+
+    private updateNormalState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType,
 	                          framebufferFeedback: boolean) {
         const state = this.state;
         const gl = this.gl;
@@ -149,14 +161,6 @@ export class WebGlPspDrawDriver {
 
         if (this.enableDisable(gl.CULL_FACE, state.culling.enabled && (primitiveType != PrimitiveType.Sprites))) {
 			gl.cullFace((state.culling.direction == CullingDirection.ClockWise) ? gl.FRONT : gl.BACK);
-		}
-
-		if (this.enableDisable(gl.SCISSOR_TEST, state.clipPlane.enabled)) {
-            const rect = state.clipPlane.scissor;
-            const ratio = this.getScaleRatio();
-            // GE scissor bounds include the last pixel and count rows from the top.
-            gl.scissor(rect.left * ratio, this.canvas.height - (rect.bottom + 1) * ratio,
-                Math.max(0, rect.width + 1) * ratio, Math.max(0, rect.height + 1) * ratio);
 		}
 
         const blending = state.blending;
@@ -234,7 +238,6 @@ export class WebGlPspDrawDriver {
         let ccolorMask = false, calphaMask = false;
         const clearingFlags = this.clearingFlags;
         //gl.disable(gl.TEXTURE_2D);
-		gl.disable(gl.SCISSOR_TEST);
 		gl.disable(gl.BLEND);
 		gl.disable(gl.DEPTH_TEST);
 		gl.disable(gl.STENCIL_TEST);
@@ -306,6 +309,7 @@ export class WebGlPspDrawDriver {
 		} else {
 			this.updateNormalState(program, vertexInfo, primitiveType, framebufferFeedback);
 		}
+		this.updateScissor();
 		this.updateViewport(program, vertexInfo, primitiveType);
 		if (!vertexInfo.transform2D) {
 			const viewport = this.state.viewport;
@@ -713,6 +717,8 @@ export class WebGlPspDrawDriver {
 		const projectedSprite = isSprite && !vs.transform2D;
 		const lighting = !vs.transform2D && state.lightning.enabled;
 		const depth = state.clearing ? (this.clearingFlags & ClearBufferSet.DepthBuffer) !== 0 : state.depthTest.enabled;
+		const fog = state.fog.enabled && !state.clearing && (batch.immediate || !vs.transform2D);
+		const spriteSource = depth || fog;
 		const textured = state.isTextured;
 		const colorMask = state.data[Op.PMSKC] & 0xffffff;
 		const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
@@ -751,7 +757,7 @@ export class WebGlPspDrawDriver {
 				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, spriteViewport, bones,
 					lighting ? this.carriedNormal : undefined, textureProjection ? {
 						state: state.texture, carriedNormal: this.carriedNormal, carriedTexcoord: this.carriedTexcoord,
-					} : undefined, depth);
+					} : undefined, spriteSource);
 			} else if (isSprite) {
 				const sprites = new Uint8Array(input.byteLength * 2);
 				SpriteExpander.forVertexInfo(vs)(input, sprites, input.byteLength / (2 * vs.size));
@@ -764,17 +770,15 @@ export class WebGlPspDrawDriver {
 		}
 		const baseOffset = projectedSprite || morph ? 0 : batch.dataLow;
 		const stride = batch.immediate ? immediateVertexStride : !projectedSprite ? vs.size : lighting ? ProjectedSpriteBuffer.litStride :
-			depth ? ProjectedSpriteBuffer.withSourceStride : ProjectedSpriteBuffer.stride;
+			spriteSource ? ProjectedSpriteBuffer.withSourceStride : ProjectedSpriteBuffer.stride;
 		const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
 		const textureOffset = projectedSprite ? ProjectedSpriteBuffer.textureOffset : vs.textureOffset;
 		const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
         const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
-		if (batch.immediate) {
-			effects |= VertexEffects.Immediate;
-			if (state.fog.enabled && !state.clearing) effects |= VertexEffects.Fog;
-		}
+		if (batch.immediate) effects |= VertexEffects.Immediate;
+		if (fog) effects |= VertexEffects.Fog;
 		if (state.dithering.enabled) effects |= VertexEffects.Dithering;
 		if (feedback) effects |= VertexEffects.FramebufferFeedback;
         if (textured && state.texture.mipmapMaxLevel) effects |= VertexEffects.Mipmaps;
@@ -789,7 +793,6 @@ export class WebGlPspDrawDriver {
         }
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
-			if (state.fog.enabled) effects |= VertexEffects.Fog;
 			if (textured && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
 				effects |= VertexEffects.EnvironmentMap;
 			}
@@ -879,7 +882,7 @@ export class WebGlPspDrawDriver {
 			}
 		}
 
-		if (projectedSprite && (lighting || depth)) {
+		if (projectedSprite && (lighting || spriteSource)) {
 			this.setAttribute(databuffer, program.getAttrib('vSpriteSourcePosition'), 3, GL.FLOAT, stride, ProjectedSpriteBuffer.sourcePositionOffset);
 		}
 		if (projectedSprite && lighting) {

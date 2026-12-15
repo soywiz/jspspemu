@@ -393,18 +393,14 @@ void main() {
       #endif
     #endif
     #ifdef FOG
-      float fog = v_Fog;
+      highp float fog = v_Fog;
       #ifdef TRIANGLE_PRIMITIVE
         fog = originalRasterSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
       #endif
-      #ifdef IMMEDIATE
-        int factor = int(round(clamp(fog, 0.0, 1.0) * 255.0));
-        ivec3 lit = ivec3(round(clamp(fragColor.rgb, 0.0, 1.0) * 255.0));
-        ivec3 fogColor = ivec3(round(u_fogColor.rgb * 255.0));
-        fragColor.rgb = vec3((lit * factor + fogColor * (255 - factor) + 255) >> 8) / 255.0;
-      #else
-        fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(fog, 0.0, 1.0));
-      #endif
+      int factor = int(round(clamp(fog * gl_FragCoord.w, 0.0, 1.0) * 255.0));
+      highp ivec3 lit = ivec3(round(clamp(fragColor.rgb, 0.0, 1.0) * 255.0));
+      highp ivec3 fogColor = ivec3(round(u_fogColor.rgb * 255.0));
+      fragColor.rgb = vec3((lit * factor + fogColor * (255 - factor) + 255) >> 8) / 255.0;
     #endif
     #ifdef ALPHATEST
       int alpha = int(round(clamp(fragColor.a, 0.0, 1.0) * 255.0)) & alphaTestMask;
@@ -469,7 +465,7 @@ uniform highp mat4 u_modelViewProjMatrix;
 #ifdef PROJECTED_SPRITE
   in highp vec4 vPosition;
   uniform highp vec4 u_spriteViewport;
-  #if defined(LIGHTING) || defined(GE_DEPTH)
+  #if defined(LIGHTING) || defined(GE_DEPTH) || defined(FOG)
     in highp vec4 vSpriteSourcePosition;
   #endif
 #else
@@ -896,7 +892,7 @@ void main() {
   #ifdef PROJECTED_SPRITE
     gl_Position = vPosition;
     gl_Position.xy = vPosition.xy * u_spriteViewport.xy + u_spriteViewport.zw;
-    #if defined(LIGHTING) || defined(GE_DEPTH)
+    #if defined(LIGHTING) || defined(GE_DEPTH) || defined(FOG)
       highp vec4 pos = vSpriteSourcePosition;
     #endif
   #else
@@ -965,8 +961,15 @@ void main() {
       v_Fog = vImmediateColorFog.a / 255.0;
     #else
       highp float viewZ = (u_viewMatrix * worldPosition).z;
-      v_Fog = (viewZ + u_fog.x) * u_fog.y;
+      highp float fogDepth = uintBitsToFloat(floatBitsToUint(viewZ + u_fog.x) & 0xffffff00u);
+      highp float fog = (fogDepth == 0.0 || u_fog.y == 0.0) ? 0.0 : fogDepth * u_fog.y;
+      highp uint fogBits = floatBitsToUint(fog);
+      highp float factor = (fogBits & 0x80000000u) != 0u ? 0.0 :
+        (fogBits >= 0x3f800000u ? 255.0 : min(255.0, floor(256.0 * fog)));
+      v_Fog = factor / 255.0;
     #endif
+    // Cancel WebGL's perspective correction so the GE factor interpolates in screen coordinates.
+    v_Fog *= gl_Position.w;
   #endif
   #ifdef IMMEDIATE
     v_Specular = vImmediateColorFog.rgb / 255.0;

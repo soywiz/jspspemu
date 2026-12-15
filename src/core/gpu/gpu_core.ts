@@ -1266,15 +1266,35 @@ export class PspGpu implements Component {
 		return true;
 	}
 
+	private drawSyncDelay() {
+		let pixels = 0;
+		for (const {stateData, indexCount, primType} of this.batches) {
+			// A small, untextured color draw can finish during sceGeDrawSync's entry overhead.
+			if (!(stateData[Op.SCISSOR1] || stateData[Op.SCISSOR2]) || (stateData[Op.CLEAR] & 1) ||
+				stateData[Op.TEXTUREMAPENABLE] || stateData[Op.ALPHABLENDENABLE] ||
+				stateData[Op.ZTESTENABLE] || stateData[Op.STENCILTESTENABLE]) return PspGpu.DRAW_SYNC_US;
+			const first = stateData[Op.SCISSOR1], last = stateData[Op.SCISSOR2];
+			const width = Math.max(0, (last & 1023) - (first & 1023) + 1);
+			const height = Math.max(0, ((last >>> 10) & 1023) - ((first >>> 10) & 1023) + 1);
+			const primitives = primType === PrimitiveType.Sprites ? indexCount / 6 : indexCount;
+			pixels += width * height * primitives;
+			if (pixels > 128) return PspGpu.DRAW_SYNC_US;
+		}
+		return 0;
+	}
+
 	finishDrawSync(): number | PromiseFast<number> {
 		try {
+			const drawDelay = this.drawSyncDelay();
 			const presented = this.presentBatches();
 			if (presented || this.remainingBoundingWork > 0) {
 				const clock = this.clock;
-				if (!clock && this.wv.value && !this.freezing.value) return 0;
+				if (this.wv.value && !this.freezing.value && (!clock || (!drawDelay && this.remainingBoundingWork <= 0))) {
+					return this.drawCompletion ?? 0;
+				}
 				const ready = presented ? this.wv.waitUntilValueAsync(true) : PromiseFast.resolve();
 				const completion = ready.thenFast(() => {
-					const delay = Math.max(presented ? PspGpu.DRAW_SYNC_US : 0, this.remainingBoundingWork);
+					const delay = Math.max(drawDelay, this.remainingBoundingWork);
 					return clock && delay > 0 ? new PromiseFast<void>(resolve => clock.schedule(delay, resolve)) : PromiseFast.resolve();
 				}).thenFast(() => this.freezing.waitUntilValueAsync(false)).thenFast(() => 0);
 				this.drawCompletion = completion;
