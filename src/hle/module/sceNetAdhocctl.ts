@@ -19,6 +19,7 @@ const enum Event {
 export class sceNetAdhocctl {
     private state = State.Disconnected;
     private product?: Uint8Array;
+    private authInitialized = false;
     private cancelPending?: () => void;
     private readonly handlers = new Map<number, {callback: number; argument: number}>();
 
@@ -26,7 +27,11 @@ export class sceNetAdhocctl {
 
     @nativeFunction(0xE26F226E, 150)
     @I32 sceNetAdhocctlInit(@I32 stackSize: number, @I32 priority: number, @PTR product: Stream | null) {
-        if (this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_INITIALIZED;
+        if (this.product) {
+            this.clearSession();
+            return SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_INITIALIZED;
+        }
+        if (this.authInitialized) return SceKernelErrors.ERROR_NET_ADHOC_AUTH_ALREADY_INITIALIZED;
         if (stackSize < 0xC00) return SceKernelErrors.ERROR_NET_ADHOCCTL_STACK_TOO_SHORT;
         if (priority < 0x08 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
         if (!product || product.available < 16 || product.readUInt32() > 2) {
@@ -34,17 +39,23 @@ export class sceNetAdhocctl {
         }
         product.position -= 4;
         this.product = product.readBytes(16).slice();
+        this.authInitialized = true;
         return 0;
     }
 
     @nativeFunction(0x9D689E13, 150)
     @I32 sceNetAdhocctlTerm() {
+        this.clearSession();
+        this.authInitialized = false;
+        return 0;
+    }
+
+    private clearSession() {
         this.cancelTransition();
         this.product = undefined;
         this.handlers.clear();
         this.state = State.Disconnected;
         this.context.netManager.leaveAdhocGroup();
-        return 0;
     }
 
     @nativeFunction(0xEC0635C1, 150)
@@ -89,6 +100,10 @@ export class sceNetAdhocctl {
     @I32 sceNetAdhocctlDisconnect() {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         this.cancelTransition();
+        if (this.state === State.Disconnected) {
+            this.notifyLater(Event.Disconnected, 140000);
+            return 0;
+        }
         this.scheduleTransition(140000, () => {
             this.context.netManager.leaveAdhocGroup();
             this.state = State.Disconnected;
@@ -130,6 +145,35 @@ export class sceNetAdhocctl {
         return 0;
     }
 
+    @nativeFunction(0xDED9D28E, 150)
+    @I32 sceNetAdhocctlGetParameter(@PTR output: Stream | null) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        const group = this.context.netManager.adhocGroup;
+        if (group === undefined) return SceKernelErrors.ERROR_NET_ADHOCCTL_DISCONNECTED;
+        if (!output || output.available < 148) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+
+        const parameter = new Uint8Array(148);
+        const config = this.context.config;
+        const bssid = this.context.netManager.mac.slice();
+        bssid[0] = (bssid[0] & 0xFC) | 2;
+        bssid[5] ^= 0x80;
+        new DataView(parameter.buffer).setInt32(0, config.adhocChannel || 1, true);
+        const encoder = new TextEncoder();
+        parameter.set(encoder.encode(group), 4);
+        encoder.encodeInto(config.nickname, parameter.subarray(12, 139));
+        parameter.set(bssid, 140);
+        output.writeBytes(parameter);
+        return 0;
+    }
+
+    @nativeFunction(0x8DB83FDC, 150)
+    @I32 sceNetAdhocctlGetPeerInfo(@U32 _mac: number, @I32 size: number, @PTR output: Stream | null) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!output || output.available < 152) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        if (size < 152) return SceKernelErrors.ERROR_NET_ADHOC_INVALID_BUFFER_LENGTH;
+        return SceKernelErrors.ERROR_NET_ADHOC_NO_ENTRY;
+    }
+
     @nativeFunction(0xE162CB14, 150)
     @I32 sceNetAdhocctlGetPeerList(@PTR size: Stream | null, @U32 _output: number) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
@@ -150,10 +194,7 @@ export class sceNetAdhocctl {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (this.cancelPending) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         if (this.state === State.Connected) {
-            const session = this.product;
-            this.context.threadManager.clock.schedule(1000, () => {
-                if (this.product === session) this.notify(Event.Error, SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_CONNECTED);
-            });
+            this.notifyLater(Event.Error, 1000, SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_CONNECTED);
             return 0;
         }
         return undefined;
@@ -169,6 +210,13 @@ export class sceNetAdhocctl {
     private cancelTransition() {
         this.cancelPending?.();
         this.cancelPending = undefined;
+    }
+
+    private notifyLater(event: Event, microseconds: number, error = 0) {
+        const session = this.product;
+        this.context.threadManager.clock.schedule(microseconds, () => {
+            if (this.product === session) this.notify(event, error);
+        });
     }
 
     private notify(event: Event, error = 0) {
