@@ -274,10 +274,8 @@ void main() {
       fragColor = v_Color;
       #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
         highp vec4 color = originalRasterSample(v_Color);
-        #ifdef LIGHTING
-          // The GE truncates interpolated lighting to whole color channels.
-          color = floor(color * 255.0 + 1.0 / 65536.0) / 255.0;
-        #endif
+        // The GE truncates interpolated colors to whole channels before texturing or blending.
+        color = floor(color * 255.0 + 1.0 / 65536.0) / 255.0;
         fragColor = color;
       #endif
     #else

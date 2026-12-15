@@ -8,7 +8,7 @@ import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum,
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import { copyGeTransfer } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
-import {BezierPatchBuffer} from './gpu_bezier';
+import {PatchBuffer} from './gpu_bezier';
 import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal1, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
@@ -425,9 +425,10 @@ class PspGpuList {
 					break;
 				}
 				case Op.BEZIER:
+				case Op.SPLINE:
 					this.finishPrimBatch();
 					localPrimCount++;
-					this.bezier(param24(p));
+					this.drawPatch(p, op === Op.SPLINE);
 					break;
 				case Op.BOUNDINGBOX:
 					this.finishPrimBatch();
@@ -701,9 +702,9 @@ class PspGpuList {
 		this.current4 = current4;
 	}
 
-	private bezierPatches?: BezierPatchBuffer;
+	private patches?: PatchBuffer;
 
-	private bezier(p: number) {
+	private drawPatch(p: number, spline: boolean) {
 		const uCount = param8(p, 0), vCount = param8(p, 8);
 		const count = uCount * vCount;
 		const state = this.state;
@@ -727,8 +728,9 @@ class PspGpuList {
 		const input = this.memory.getPointerU8Array(vertexAddress, vertexBytes);
 		if (!indices) state.vertexAddress += vertexBytes;
 
-		this.bezierPatches ??= new BezierPatchBuffer();
-		const patch = this.bezierPatches.tessellate(state, format, input, uCount, vCount, indices);
+		this.patches ??= new PatchBuffer();
+		const edges = spline ? {uEdges: (p >>> 16) & 3, vEdges: (p >>> 18) & 3} : undefined;
+		const patch = this.patches.tessellate(state, format, input, uCount, vCount, indices, edges);
 		optimizedDrawBuffer.addVerticesData(patch.vertices, patch.vertices.length);
 		optimizedDrawBuffer.addVerticesIndicesList(patch.elements);
 		const batch = optimizedDrawBuffer.createBatch(state, patch.primitive);

@@ -28,18 +28,53 @@ function lerpPosition(a: number, b: number, t: number) {
     return lerpFixed(Math.trunc(a / grid), Math.trunc(b / grid), t) * grid;
 }
 
-function cubic(points: Float32Array, start: number, stride: number, t: number,
+interface PatchSample {
+    start: number;
+    uv: number;
+    weights: readonly number[];
+}
+
+function splineSamples(patches: number, divisions: number, edgeFlags: number) {
+    const knot = (index: number) => {
+        if ((edgeFlags & 1) && index < 0) return 0;
+        if ((edgeFlags & 2) && index > patches) return patches;
+        return index;
+    };
+    return Array.from({length: patches * divisions + 1}, (_, index): PatchSample => {
+        const start = Math.min(patches - 1, Math.floor(index / divisions));
+        const offset = patchParameter(index - start * divisions, divisions);
+        const blend = (from: number, to: number) => {
+            const left = knot(start + from), right = knot(start + to);
+            const span = right - left;
+            const distance = (start - left) * 256 + offset;
+            if (!span) return 0;
+            return distance * 2 <= span * 256 ? Math.floor(distance / span) : 256 - Math.floor((span * 256 - distance) / span);
+        };
+        // Each stage of the de Boor evaluation uses its own pair of knots.
+        return {start, uv: start + offset / 256,
+            weights: [blend(-2, 1), blend(-1, 2), blend(0, 3), blend(-1, 1), blend(0, 2), blend(0, 1)]};
+    });
+}
+
+function bezierSamples(patches: number, divisions: number) {
+    return Array.from({length: patches}, (_, patch) => Array.from({length: divisions + 1}, (_, step): PatchSample => {
+        const weight = patchParameter(step, divisions);
+        return {start: patch * 3, uv: patch + weight / 256, weights: [weight, weight, weight, weight, weight, weight]};
+    }));
+}
+
+function cubic(points: Float32Array, start: number, stride: number, weights: readonly number[],
                lerp: (a: number, b: number, t: number) => number, middle?: Float32Array, offset = 0) {
-    const a = lerp(points[start], points[start + stride], t);
-    const b = lerp(points[start + stride], points[start + 2 * stride], t);
-    const c = lerp(points[start + 2 * stride], points[start + 3 * stride], t);
-    const left = lerp(a, b, t);
-    const right = lerp(b, c, t);
+    const a = lerp(points[start], points[start + stride], weights[0]);
+    const b = lerp(points[start + stride], points[start + 2 * stride], weights[1]);
+    const c = lerp(points[start + 2 * stride], points[start + 3 * stride], weights[2]);
+    const left = lerp(a, b, weights[3]);
+    const right = lerp(b, c, weights[4]);
     if (middle) {
         middle[offset] = left;
         middle[offset + 1] = right;
     }
-    return lerp(left, right, t);
+    return lerp(left, right, weights[5]);
 }
 
 function componentScale(type: NumericEnum) {
@@ -93,23 +128,24 @@ function readControlPoints(state: GpuState, source: VertexInfo, input: Uint8Arra
     return points;
 }
 
-export class BezierPatchBuffer {
+export class PatchBuffer {
     private morph?: MorphVertexBuffer;
 
     tessellate(state: GpuState, source: VertexInfo, input: Uint8Array, uCount: number, vCount: number,
-               indices?: Uint8Array | Uint16Array) {
+               indices?: Uint8Array | Uint16Array, spline?: {uEdges: number, vEdges: number}) {
         if (source.realMorphingVertexCount > 1) {
             this.morph ??= new MorphVertexBuffer();
             input = this.morph.blend(input, source, state);
             source = this.morph.format;
         }
 
-        const patchesU = Math.floor((uCount - 1) / 3);
-        const patchesV = Math.floor((vCount - 1) / 3);
-        const patchCount = patchesU * patchesV;
+        const patchesU = spline ? uCount - 3 : Math.floor((uCount - 1) / 3);
+        const patchesV = spline ? vCount - 3 : Math.floor((vCount - 1) / 3);
+        const gridCount = spline ? 1 : patchesU * patchesV;
+        const columnsPerGrid = (divisions: number, patches: number) => (spline ? divisions * patches : divisions) + 1;
         let divU = Math.max(1, state.patch.divs);
         let divV = Math.max(1, state.patch.divt);
-        while (patchCount * (divU + 1) * (divV + 1) > maxPatchVertices) {
+        while (gridCount * columnsPerGrid(divU, patchesU) * columnsPerGrid(divV, patchesV) > maxPatchVertices) {
             if (divU >= divV) divU--;
             else divV--;
         }
@@ -126,58 +162,64 @@ export class BezierPatchBuffer {
             (format.normal << 5) | (format.position << 7);
         format.updateSizeAndPositions();
 
-        const verticesPerPatch = (divU + 1) * (divV + 1);
-        const indicesPerPatch = primitive === PrimitiveType.Lines ? (4 * divU + 2) * divV : 6 * divU * divV;
-        const vertices = new Uint8Array(patchCount * verticesPerPatch * format.size);
-        const elements = new Uint16Array(patchCount * indicesPerPatch);
+        const rowStride = columnsPerGrid(divU, patchesU);
+        const rows = columnsPerGrid(divV, patchesV);
+        const columns = rowStride - 1;
+        const strips = rows - 1;
+        const indicesPerGrid = primitive === PrimitiveType.Lines ? (4 * columns + 2 * columns / divU) * strips : 6 * columns * strips;
+        const vertices = new Uint8Array(gridCount * rowStride * rows * format.size);
+        const elements = new Uint16Array(gridCount * indicesPerGrid);
         const output = new DataView(vertices.buffer);
         const points = readControlPoints(state, source, input, uCount * vCount, indices);
-        const parametersU = Array.from({length: divU + 1}, (_, step) => patchParameter(step, divU));
-        const parametersV = Array.from({length: divV + 1}, (_, step) => patchParameter(step, divV));
-        const columns = new Float32Array(4 * controlPointSize);
-        const columnTangents = hasNormals ? new Float32Array(4 * 3 * 2) : undefined;
+        const gridsU = spline ? [splineSamples(patchesU, divU, spline.uEdges)] : bezierSamples(patchesU, divU);
+        const gridsV = spline ? [splineSamples(patchesV, divV, spline.vEdges)] : bezierSamples(patchesV, divV);
+        const intermediate = new Float32Array(uCount * controlPointSize);
+        const columnTangents = hasNormals ? new Float32Array(uCount * 3 * 2) : undefined;
         const rowTangents = hasNormals ? new Float32Array(3 * 2) : undefined;
         const tangentU = new Float32Array(3), tangentV = new Float32Array(3);
         const facing = state.patchCullingState.faceFlag ? -1 : 1;
         const components = source.colorSize ? controlPointSize : 5;
-        const rowStride = divU + 1;
         let vertex = 0, index = 0;
-        for (let patchU = 0; patchU < patchesU; patchU++) {
-            for (let patchV = 0; patchV < patchesV; patchV++) {
-                const start = (patchV * 3 * uCount + patchU * 3) * controlPointSize;
+        for (const parametersU of gridsU) {
+            const firstColumn = parametersU[0].start;
+            const endColumn = parametersU[parametersU.length - 1].start + 4;
+            for (const parametersV of gridsV) {
                 const firstVertex = vertex;
                 for (const v of parametersV) {
                     // The GE evaluates the control columns along V before interpolating each row along U.
-                    for (let col = 0; col < 4; col++) {
+                    const start = v.start * uCount * controlPointSize;
+                    for (let col = firstColumn; col < endColumn; col++) {
                         for (let component = 0; component < components; component++) {
                             const point = col * controlPointSize + component;
-                            columns[point] = cubic(points, start + point, uCount * controlPointSize, v,
+                            intermediate[point] = cubic(points, start + point, uCount * controlPointSize, v.weights,
                                 component < 5 ? lerpPosition : lerpFixed,
                                 component < 3 ? columnTangents : undefined, (col * 3 + component) * 2);
                         }
                     }
                     for (const u of parametersU) {
                         const base = vertex++ * format.size;
+                        const first = u.start * controlPointSize;
                         for (let axis = 0; axis < 3; axis++) {
                             output.setFloat32(base + format.positionOffset + axis * 4,
-                                cubic(columns, axis, controlPointSize, u, lerpPosition, rowTangents, axis * 2), true);
+                                cubic(intermediate, first + axis, controlPointSize, u.weights, lerpPosition, rowTangents, axis * 2), true);
                         }
                         for (let axis = 0; axis < 2; axis++) {
-                            const uv = source.hasTexture ? cubic(columns, 3 + axis, controlPointSize, u, lerpPosition) :
-                                axis === 0 ? patchU + u / 256 : patchV + v / 256;
+                            const uv = source.hasTexture ? cubic(intermediate, first + 3 + axis, controlPointSize, u.weights, lerpPosition) :
+                                axis === 0 ? u.uv : v.uv;
                             output.setFloat32(base + format.textureOffset + axis * 4, uv, true);
                         }
                         if (source.colorSize) {
                             for (let channel = 0; channel < 4; channel++) {
                                 output.setUint8(base + format.colorOffset + channel,
-                                    cubic(columns, 5 + channel, controlPointSize, u, lerpFixed) >> 7);
+                                    cubic(intermediate, first + 5 + channel, controlPointSize, u.weights, lerpFixed) >> 7);
                             }
                         }
                         if (columnTangents && rowTangents) {
                             for (let axis = 0; axis < 3; axis++) {
                                 tangentU[axis] = rowTangents[axis * 2 + 1] - rowTangents[axis * 2];
-                                tangentV[axis] = cubic(columnTangents, axis * 2 + 1, 6, u, lerpPosition) -
-                                    cubic(columnTangents, axis * 2, 6, u, lerpPosition);
+                                const control = u.start * 6 + axis * 2;
+                                tangentV[axis] = cubic(columnTangents, control + 1, 6, u.weights, lerpPosition) -
+                                    cubic(columnTangents, control, 6, u.weights, lerpPosition);
                             }
                             for (let axis = 0; axis < 3; axis++) {
                                 const a = (axis + 1) % 3, b = (axis + 2) % 3;
@@ -187,8 +229,8 @@ export class BezierPatchBuffer {
                         }
                     }
                 }
-                for (let y = 0; y < divV; y++) {
-                    for (let x = 0; x < divU; x++) {
+                for (let y = 0; y < strips; y++) {
+                    for (let x = 0; x < columns; x++) {
                         const topLeft = firstVertex + y * rowStride + x;
                         const bottomLeft = topLeft + rowStride;
                         const topRight = topLeft + 1, bottomRight = bottomLeft + 1;
@@ -197,7 +239,7 @@ export class BezierPatchBuffer {
                         if (primitive === PrimitiveType.Lines) {
                             elements[index++] = bottomLeft;
                             elements[index++] = topRight;
-                            if (x === divU - 1) {
+                            if ((x + 1) % divU === 0) {
                                 elements[index++] = topRight;
                                 elements[index++] = bottomRight;
                             }
