@@ -49,6 +49,8 @@ interface PtpSocket {
     backlog: number;
     pending?: PtpSocket[];
     cancelConnect?: () => void;
+    retryTimeout: number;
+    cancelPeerTimeout?: () => void;
     remoteSession?: number;
     remoteConnection?: RemotePtpConnection;
 }
@@ -177,7 +179,8 @@ export class sceNetAdhoc {
         }
         if (socket.cancelConnect) return 0;
         if (!socket.endpoint?.peer) return PollEvent.Disconnect;
-        const send = socket.endpoint.writableBytes > 0 ? PollEvent.Send : 0;
+        const writable = socket.remoteConnection?.writableBytes ?? socket.endpoint.writableBytes;
+        const send = writable > 0 ? PollEvent.Send : 0;
         const flush = socket.remoteConnection?.inFlight ? 0 : PollEvent.Flush;
         return requested & (send | PollEvent.Connect | flush | (socket.endpoint.buffered ? PollEvent.Receive : 0));
     }
@@ -413,8 +416,9 @@ export class sceNetAdhoc {
             return Errors.ERROR_NET_ADHOC_PORT_IN_USE;
         }
 
-        const capacity = bufferSize > 0 ? bufferSize : 4096;
-        const socket: PtpSocket = {mac, port, peerMac, peerPort: remotePort, capacity, alerts: 0, backlog: 0};
+        const capacity = Math.max(0, bufferSize);
+        const socket: PtpSocket = {mac, port, peerMac, peerPort: remotePort, capacity, alerts: 0, backlog: 0,
+            retryTimeout: this.ptpRetryTimeout(retryInterval, retries)};
         this.ptps.set(id, socket);
         if (network.isLocalMac(peerMac)) {
             const listener = Array.from(this.ptps.values()).find(other => other.port === remotePort && other.pending);
@@ -425,7 +429,7 @@ export class sceNetAdhoc {
                 socket.endpoint.peer = endpoint;
                 listener.pending.push({
                     mac: listener.mac, port: listener.port, peerMac: mac, peerPort: port,
-                    capacity: listener.capacity, alerts: 0, backlog: 0, endpoint,
+                    capacity: listener.capacity, alerts: 0, backlog: 0, endpoint, retryTimeout: listener.retryTimeout,
                 });
                 this.wakeSocketWaiters();
             }
@@ -437,7 +441,7 @@ export class sceNetAdhoc {
 
     @nativeFunction(0xE08BDAC1, 150)
     @I32 sceNetAdhocPtpListen(@PTR local: Stream | null, @U32 localPort: number, @I32 bufferSize: number,
-        @U32 _retryInterval: number, @I32 _retries: number, @I32 backlog: number, @I32 flag: number) {
+        @U32 retryInterval: number, @I32 retries: number, @I32 backlog: number, @I32 flag: number) {
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         if (!local || local.available < 6 || flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
@@ -451,8 +455,8 @@ export class sceNetAdhoc {
         if (Array.from(this.ptps.values()).some(socket => socket.port === port)) return Errors.ERROR_NET_ADHOC_PORT_IN_USE;
 
         this.ptps.set(id, {
-            mac, port, peerMac: new Uint8Array(6), peerPort: 0, capacity: bufferSize > 0 ? bufferSize : 4096,
-            alerts: 0, backlog: Math.max(1, backlog), pending: [],
+            mac, port, peerMac: new Uint8Array(6), peerPort: 0, capacity: Math.max(0, bufferSize),
+            alerts: 0, backlog: Math.max(1, backlog), pending: [], retryTimeout: this.ptpRetryTimeout(retryInterval, retries),
         });
         return id;
     }
@@ -507,18 +511,28 @@ export class sceNetAdhoc {
         if (!endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
         const requested = length.slice().readInt32();
         if (!data || requested < 0 || requested > data.available) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
+        let sent = 0;
         return this.pollOrWait(() => {
+            length.slice().writeInt32(sent);
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (socket.alerts & SocketAlert.Send) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
-            if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
-            const sent = Math.min(requested, endpoint.writableBytes);
-            if (requested && !sent) return undefined;
-            const bytes = data.readBytes(sent).slice();
-            if (socket.remoteConnection) socket.remoteConnection.write(bytes);
-            else endpoint.write(bytes.buffer);
-            length.writeInt32(sent);
+            if (!endpoint.peer || (socket.remoteConnection && this.context.netManager.adhocGroup === undefined)) {
+                return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            }
+            const writable = socket.remoteConnection?.writableBytes ?? endpoint.writableBytes;
+            const count = Math.min(requested - sent, writable);
+            if (requested && !count) return undefined;
+            const bytes = data.readBytes(count).slice();
+            if (socket.remoteConnection) {
+                socket.remoteConnection.write(bytes);
+                this.updatePtpPeer(socket, this.context.netManager.adhocPeers);
+            } else {
+                endpoint.write(bytes.buffer);
+            }
+            sent += count;
+            length.slice().writeInt32(sent);
             this.wakeSocketWaiters();
-            return 0;
+            return sent === requested ? 0 : undefined;
         }, timeout, flag, thread);
     }
 
@@ -537,6 +551,7 @@ export class sceNetAdhoc {
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (socket.alerts & SocketAlert.Receive) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             if (!endpoint.peer && !endpoint.buffered) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            if (count && !endpoint.buffered) return undefined;
             const received = endpoint.read(count, false, 1);
             if (!received) return undefined;
             data.writeBytes(received);
@@ -639,6 +654,10 @@ export class sceNetAdhoc {
         attempt();
     }
 
+    private ptpRetryTimeout(interval: number, retries: number) {
+        return Math.min(0x7FFFFFFF, Math.max(1000, interval) * (1 + Math.max(0, retries)));
+    }
+
     private sendPtpPacket(socket: Pick<PtpSocket, 'port' | 'peerPort' | 'peerMac' | 'remoteSession'>, message: PtpMessage,
         payload: number | Uint8Array = 0) {
         if (socket.remoteSession === undefined) return;
@@ -658,7 +677,7 @@ export class sceNetAdhoc {
         if (!socket) return;
         switch (info.message) {
             case PtpMessage.Accept:
-                if (socket.cancelConnect && info.value > 0 && info.value <= 0x7FFFFFFF) {
+                if (socket.cancelConnect && info.value <= 0x7FFFFFFF) {
                     this.finishPtpConnection(socket);
                     this.attachRemotePtp(socket, info.value);
                 }
@@ -700,14 +719,15 @@ export class sceNetAdhoc {
             return;
         }
         const listener = Array.from(this.ptps.values()).find(socket => socket.port === port && socket.pending);
-        if (!listener?.pending || capacity <= 0 || capacity > 0x7FFFFFFF) {
+        if (!listener?.pending || capacity > 0x7FFFFFFF) {
             this.sendPtpPacket({port, peerPort, peerMac, remoteSession: session}, PtpMessage.Refuse);
             return;
         }
         // A full backlog leaves the caller retrying until a slot opens or its retries expire.
         if (listener.pending.length >= listener.backlog) return;
         const socket: PtpSocket = {
-            mac: listener.mac, port, peerMac, peerPort, capacity: listener.capacity, alerts: 0, backlog: 0, remoteSession: session,
+            mac: listener.mac, port, peerMac, peerPort, capacity: listener.capacity, alerts: 0, backlog: 0,
+            retryTimeout: listener.retryTimeout, remoteSession: session,
         };
         this.attachRemotePtp(socket, capacity);
         listener.pending.push(socket);
@@ -723,15 +743,25 @@ export class sceNetAdhoc {
     }
 
     private updatePtpPeers(peers: AdhocPeer[]) {
-        const addresses = new Set(peers.map(peer => mac2string(peer.mac)));
-        const disconnect = (socket: PtpSocket) => {
-            if (socket.remoteConnection && !addresses.has(mac2string(socket.peerMac))) this.finishPtpConnection(socket);
-        };
         for (const socket of this.ptps.values()) {
-            disconnect(socket);
-            for (const pending of socket.pending ?? []) disconnect(pending);
+            this.updatePtpPeer(socket, peers);
+            for (const pending of socket.pending ?? []) this.updatePtpPeer(pending, peers);
         }
         this.wakeSocketWaiters();
+    }
+
+    private updatePtpPeer(socket: PtpSocket, peers: AdhocPeer[]) {
+        // Peer discovery and transport lifetime are independent. Silence alone does not close an idle PTP socket.
+        if (!socket.remoteConnection?.inFlight || this.context.netManager.adhocGroup === undefined ||
+            peers.some(peer => peer.mac.every((byte, index) => byte === socket.peerMac[index]))) {
+            socket.cancelPeerTimeout?.();
+            socket.cancelPeerTimeout = undefined;
+        } else if (!socket.cancelPeerTimeout) {
+            socket.cancelPeerTimeout = this.context.threadManager.clock.schedule(socket.retryTimeout, () => {
+                this.finishPtpConnection(socket);
+                this.wakeSocketWaiters();
+            });
+        }
     }
 
     private closePtp(socket: PtpSocket) {
@@ -743,6 +773,8 @@ export class sceNetAdhoc {
     private finishPtpConnection(socket: PtpSocket) {
         socket.cancelConnect?.();
         socket.cancelConnect = undefined;
+        socket.cancelPeerTimeout?.();
+        socket.cancelPeerTimeout = undefined;
         if (socket.remoteConnection) socket.remoteConnection.close();
         else socket.endpoint?.close(false);
     }

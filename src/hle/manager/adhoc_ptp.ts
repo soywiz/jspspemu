@@ -49,22 +49,39 @@ export function decodePtp(bytes: Uint8Array): PtpPacket | undefined {
 
 export class RemotePtpConnection {
     readonly endpoint: InetTcpEndpoint;
-    // Mirror the peer's receive queue so writes stop when the PSP socket on the other side is full.
     private readonly remote: InetTcpEndpoint;
-    inFlight = 0;
+    private readonly outgoing: Uint8Array[] = [];
+    private receiveCredit: number;
+    private unacknowledged = 0;
+    private sendBuffered = 0;
 
     constructor(capacity: number, remoteCapacity: number, private send: (message: PtpMessage, payload: number | Uint8Array) => void) {
         this.endpoint = new InetTcpEndpoint(capacity, false);
         this.remote = new InetTcpEndpoint(remoteCapacity, false);
         this.endpoint.peer = this.remote;
         this.remote.peer = this.endpoint;
+        this.receiveCredit = remoteCapacity;
     }
 
-    write(data: Uint8Array<ArrayBuffer>) {
-        this.endpoint.write(data.buffer);
-        this.inFlight += data.length;
-        for (let offset = 0; offset < data.length; offset += maxDataSize) {
-            this.send(PtpMessage.Data, data.subarray(offset, offset + maxDataSize));
+    get inFlight() { return this.sendBuffered; }
+    get writableBytes() { return this.endpoint.capacity - this.sendBuffered; }
+
+    write(data: Uint8Array) {
+        if (!data.length) return;
+        this.sendBuffered += data.length;
+        this.outgoing.push(data);
+        this.transmit();
+    }
+
+    private transmit() {
+        while (this.receiveCredit > 0 && this.outgoing.length) {
+            const data = this.outgoing[0];
+            const size = Math.min(data.length, this.receiveCredit, maxDataSize);
+            this.receiveCredit -= size;
+            this.unacknowledged += size;
+            this.send(PtpMessage.Data, data.subarray(0, size));
+            if (size === data.length) this.outgoing.shift();
+            else this.outgoing[0] = data.subarray(size);
         }
     }
 
@@ -75,7 +92,9 @@ export class RemotePtpConnection {
     }
 
     acknowledge(size: number) {
-        this.inFlight = Math.max(0, this.inFlight - size);
+        const acknowledged = Math.min(size, this.unacknowledged);
+        this.unacknowledged -= acknowledged;
+        this.sendBuffered -= acknowledged;
     }
 
     read(size: number) {
@@ -83,11 +102,13 @@ export class RemotePtpConnection {
     }
 
     releaseRemoteBuffer(size: number) {
-        this.remote.read(size, false, 1);
+        this.receiveCredit = Math.min(this.remote.capacity, this.receiveCredit + size);
+        this.transmit();
     }
 
     close() {
-        this.inFlight = 0;
+        this.unacknowledged = this.sendBuffered = 0;
+        this.outgoing.length = 0;
         this.remote.close(false);
     }
 }
