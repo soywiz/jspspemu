@@ -23,6 +23,7 @@ export interface AdhocPeer {
 }
 
 export class NetManager {
+	infrastructureActive = false;
 	adhocGroup?: string;
 	adhocNetwork?: AdhocNetwork;
 	adhocPeers: AdhocPeer[] = [];

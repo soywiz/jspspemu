@@ -1,33 +1,312 @@
 ﻿import {EmulatorContext} from "../../emu/context";
-import {SceKernelErrors} from "../SceKernelErrors";
-import {I32, nativeFunction, U32} from "../utils";
+import {Stream} from "../../global/stream";
+import {SceKernelErrors as Errors} from "../SceKernelErrors";
+import type {WlanAccessPoint} from "../config";
+import {OutOfMemoryError} from "../manager/memory";
+import {PspThreadAttributes, Thread} from "../manager/thread";
+import {I32, nativeFunction, PTR, STRING, U32} from "../utils";
+
+const enum State { Disconnected, Scanning, Joining, GettingIp }
+const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, Disconnect = 5, Error, ScanSsidComplete = 11 }
+
+const accessPointLimit = 19;
+const scanDuration = 1600000;
 
 export class sceNetApctl {
     private initialized = false;
+    private state = State.Disconnected;
+    private cancelOperation?: () => void;
+    private connected?: WlanAccessPoint;
+    private eventThread?: Thread;
+    private readonly pendingCallbacks: Array<{address: number, args: number[]}> = [];
+    private readonly handlers = new Map<number, {address: number, argument: number}>();
+    private scanningBySsid = false;
+    private scanQueued = false;
+    private scanResults: WlanAccessPoint[] = [];
+    private ssidResults: WlanAccessPoint[] = [];
 
     constructor(private context: EmulatorContext) { }
 
     @nativeFunction(0xE2F91F9B, 150)
     @I32 sceNetApctlInit(@I32 stackSize: number, @I32 priority: number) {
-        if (this.initialized) return SceKernelErrors.ERROR_NET_APCTL_ALREADY_INITIALIZED;
+        if (this.initialized) return Errors.ERROR_NET_APCTL_ALREADY_INITIALIZED;
+        const manager = this.context.threadManager;
+        try {
+            const thread = manager.create('SceNetApctl', 0, priority, Math.max(0x200, stackSize), PspThreadAttributes.Kernel,
+                manager.memoryManager.kernelPartition);
+            thread.prepareStart(0, 0);
+            thread.kernelEntry = () => this.dispatchCallback(thread);
+            this.eventThread = thread;
+            thread.start();
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return Errors.ERROR_NET_NO_SPACE;
+            throw error;
+        }
         this.initialized = true;
         return 0;
     }
 
     @nativeFunction(0xB3EDD0EC, 150)
     @I32 sceNetApctlTerm() {
+        this.cancelOperation?.();
+        this.cancelOperation = undefined;
+        this.scanningBySsid = this.scanQueued = false;
+        this.scanResults = [];
+        this.ssidResults = [];
+        this.handlers.clear();
+        this.pendingCallbacks.length = 0;
+        const thread = this.eventThread;
+        this.eventThread = undefined;
+        if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopThread(thread);
+        this.connected = undefined;
+        this.context.netManager.infrastructureActive = false;
+        this.state = State.Disconnected;
         this.initialized = false;
         return 0;
     }
 
     @nativeFunction(0x5DEAC81B, 150)
     @I32 sceNetApctlGetState(@U32 address: number) {
-        if (!this.initialized) return SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         const memory = this.context.memory;
         if ((address & 3) !== 0 || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < 4) {
-            return SceKernelErrors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+            return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
         }
-        memory.sw(address, 0); // PSP_NET_APCTL_STATE_DISCONNECTED
+        memory.sw(address, this.state);
         return 0;
+    }
+
+    @nativeFunction(0xCFB957C6, 150)
+    @I32 sceNetApctlConnect(@I32 profile: number) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (profile < 0) return Errors.ERROR_NETPARAM_BAD_CONFIG_ID;
+        const config = this.context.config;
+        const ssid = config.wlanProfiles[profile];
+        if (ssid === undefined) return Errors.ERROR_NETPARAM_BAD_NETCONF;
+        if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
+        this.notify(State.Joining, Event.ConnectRequest);
+        this.schedule(350000, () => {
+            const network = this.context.netManager;
+            const accessPoint = config.wlanAccessPoints.find(entry => entry.ssid === ssid);
+            if (network.adhocGroup !== undefined || !accessPoint) {
+                this.notify(State.Disconnected, Event.Error, network.adhocGroup !== undefined
+                    ? Errors.ERROR_WLAN_ALREADY_IN_USE : 0x80410a07);
+                return;
+            }
+            this.connected = accessPoint;
+            network.infrastructureActive = true;
+            this.notify(State.GettingIp, Event.Established);
+        });
+        return 0;
+    }
+
+    @nativeFunction(0x24FE91A1, 150)
+    @I32 sceNetApctlDisconnect() {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        this.cancelOperation?.();
+        this.cancelOperation = undefined;
+        this.scanQueued = this.scanningBySsid = false;
+        if (this.state !== State.Disconnected) {
+            this.schedule(60000, () => {
+                this.connected = undefined;
+                this.context.netManager.infrastructureActive = false;
+                this.notify(State.Disconnected, Event.Disconnect);
+            });
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x2BEFDF23, 150)
+    @I32 sceNetApctlGetInfo(@I32 code: number, @PTR output: Stream | null) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        const entry = this.connected;
+        if (!entry) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
+        if (code >= 8 && code <= 12) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
+        const size = [64, 6, 32, 4, 4, 1, 1, 1][code];
+        if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
+        if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+        switch (code) {
+            case 0:
+            case 2: {
+                const name = new Uint8Array(size);
+                new TextEncoder().encodeInto(entry.ssid, name);
+                output.writeBytes(name);
+                break;
+            }
+            case 1: output.writeBytes(entry.bssid); break;
+            case 3: output.writeInt32(new TextEncoder().encode(entry.ssid).subarray(0, 32).length); break;
+            case 4: output.writeInt32(entry.security); break;
+            case 5: output.writeUInt8(entry.strength); break;
+            case 6: output.writeUInt8(entry.channel); break;
+            case 7: output.writeUInt8(Number(this.context.config.wlanPowerSave)); break;
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x8ABADD51, 150)
+    @I32 sceNetApctlAddHandler(@U32 address: number, @U32 argument: number) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (this.handlers.size === 2 || !this.context.memory.isValidAddress(address)) return Errors.ERROR_NET_APCTL_TOO_MANY_HANDLERS;
+        const id = this.handlers.has(0) ? 1 : 0;
+        this.handlers.set(id, {address, argument});
+        return id;
+    }
+
+    @nativeFunction(0x5963991B, 150)
+    @I32 sceNetApctlDelHandler(@I32 id: number) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (id < 0 || id > 1) return Errors.ERROR_NET_APCTL_INVALID_INDEX;
+        return this.handlers.delete(id) ? 0 : Errors.ERROR_NET_APCTL_NO_ENTRY;
+    }
+
+    @nativeFunction(0xE9B2E5E6, 150)
+    @I32 sceNetApctlScanUser() {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (this.scanningBySsid && !this.scanQueued) {
+            this.scanQueued = true;
+            return 0;
+        }
+        if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
+        this.startScan();
+        return 0;
+    }
+
+    private startScan() {
+        this.scanResults = [];
+        this.schedule(1000, () => {
+            this.notify(State.Scanning, Event.ScanRequest);
+            this.schedule(scanDuration, () => {
+                this.scanResults = this.findAccessPoints(null);
+                this.notify(State.Disconnected, Event.ScanComplete);
+            });
+        });
+    }
+
+    @nativeFunction(0xA3E77E13, 150)
+    @I32 sceNetApctlScanSSID2(@STRING ssid: string | null) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (ssid !== null && new TextEncoder().encode(ssid).length > 32) return Errors.ERROR_NET_APCTL_INVALID_SSID;
+        if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
+        this.scanningBySsid = true;
+        this.ssidResults = [];
+        this.schedule(scanDuration, () => {
+            this.ssidResults = this.findAccessPoints(ssid);
+            this.scanningBySsid = false;
+            this.notify(State.Disconnected, Event.ScanSsidComplete);
+            if (this.scanQueued) {
+                this.scanQueued = false;
+                this.startScan();
+            }
+        });
+        return 0;
+    }
+
+    private findAccessPoints(ssid: string | null) {
+        return this.context.config.wlanAccessPoints.filter(entry => ssid === null || entry.ssid === ssid)
+            .sort((a, b) => b.strength - a.strength).slice(0, accessPointLimit);
+    }
+
+    @nativeFunction(0x6BDDCB8C, 150)
+    @I32 sceNetApctlGetBSSDescIDListUser(@PTR size: Stream | null, @U32 output: number) {
+        return this.writeScanList(this.scanResults, size, output);
+    }
+
+    @nativeFunction(0xF25A5006, 150)
+    @I32 sceNetApctlGetBSSDescIDList2(@PTR size: Stream | null, @U32 output: number) {
+        return this.writeScanList(this.ssidResults, size, output);
+    }
+
+    private writeScanList(entries: WlanAccessPoint[], size: Stream | null, address: number) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (!size || size.available < 4) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+        if (!address) {
+            size.writeInt32(entries.length * 8);
+            return 0;
+        }
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(address)) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+        const capacity = Math.min(size.slice().readInt32(), memory.availableAfterAddress(address));
+        const count = Math.max(0, Math.min(entries.length, Math.floor(capacity / 8)));
+        const list = memory.getPointerStream(address, count * 8)!;
+        size.writeInt32(count * 8);
+        for (let id = 1; id <= count; id++) {
+            list.writeUInt32(id === count ? 0 : address + id * 8).writeInt32(id);
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x04776994, 150)
+    @I32 sceNetApctlGetBSSDescEntryUser(@I32 id: number, @I32 code: number, @PTR output: Stream | null) {
+        return this.getScanEntry(this.scanResults, id, code, output);
+    }
+
+    @nativeFunction(0x2935C45B, 150)
+    @I32 sceNetApctlGetBSSDescEntry2(@I32 id: number, @I32 code: number, @PTR output: Stream | null) {
+        return this.getScanEntry(this.ssidResults, id, code, output);
+    }
+
+    private getScanEntry(entries: WlanAccessPoint[], id: number, code: number, output: Stream | null) {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (!output) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+        if (id < 0 || id > accessPointLimit) return Errors.ERROR_NET_APCTL_INVALID_INDEX;
+        const entry = entries[Math.max(0, id - 1)];
+        if (!entry) return Errors.ERROR_NET_APCTL_NO_ENTRY;
+        return this.writeDescriptor(entry, code, output);
+    }
+
+    private writeDescriptor(entry: WlanAccessPoint, code: number, output: Stream | null) {
+        const size = [6, 33, 4, 1, 1, 4][code];
+        if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
+        if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+        const ssid = new TextEncoder().encode(entry.ssid).subarray(0, 32);
+        switch (code) {
+            case 0: output.writeBytes(entry.bssid); break;
+            case 1: {
+                const name = new Uint8Array(33);
+                name.set(ssid);
+                output.writeBytes(name);
+                break;
+            }
+            case 2: output.writeInt32(ssid.length); break;
+            case 3: output.writeUInt8(entry.channel); break;
+            case 4: output.writeUInt8(entry.strength); break;
+            case 5: output.writeInt32(entry.security); break;
+        }
+        return 0;
+    }
+
+    private schedule(delay: number, action: () => void) {
+        this.cancelOperation = this.context.threadManager.clock.schedule(delay, () => {
+            this.cancelOperation = undefined;
+            action();
+        });
+    }
+
+    private notify(next: State, event: Event, error = 0) {
+        const previous = this.state;
+        this.state = next;
+        for (const {address, argument} of this.handlers.values()) {
+            this.pendingCallbacks.push({address, args: [previous, next, event, error, argument]});
+        }
+        const thread = this.eventThread;
+        if (this.pendingCallbacks.length && thread && !thread.inCallback) thread.resume();
+    }
+
+    private dispatchCallback(thread: Thread) {
+        const callback = this.pendingCallbacks.shift();
+        if (!callback) {
+            thread.suspend();
+            return;
+        }
+        thread.kernelEntry = undefined;
+        thread.beginCallback(callback.address, callback.args, () => {
+            if (this.eventThread === thread) thread.kernelEntry = () => this.dispatchCallback(thread);
+            else this.stopThread(thread);
+        });
+    }
+
+    private stopThread(thread: Thread) {
+        thread.stop('Access point control terminated');
+        thread.delete();
     }
 }

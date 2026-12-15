@@ -144,6 +144,10 @@ export class sceNetAdhocctl {
         this.clearIdleDisconnect();
         this.scheduleTransition(delay, () => {
             const network = this.context.netManager;
+            if (network.infrastructureActive) {
+                this.notify(Event.Error, SceKernelErrors.ERROR_WLAN_ALREADY_IN_USE);
+                return;
+            }
             if (target) network.waitForAdhocDiscovery(this.context.threadManager.clock);
             network.joinAdhocGroup(group, target, joinByName);
             this.state = State.Connected;
@@ -198,6 +202,10 @@ export class sceNetAdhocctl {
     private beginGameMode(group: string, host: Uint8Array, timeout: number, members?: Uint8Array[]) {
         this.clearIdleDisconnect();
         const network = this.context.netManager;
+        if (network.infrastructureActive) {
+            this.notifyLater(Event.Error, 1000, SceKernelErrors.ERROR_WLAN_ALREADY_IN_USE);
+            return;
+        }
         const clock = this.context.threadManager.clock;
         const start = clock.microseconds;
         const hostAddress = mac2string(host);
@@ -237,6 +245,11 @@ export class sceNetAdhocctl {
                 if (roster.some(mac => network.isLocalMac(mac))) enter(roster);
             });
         const cancelConnect = clock.schedule(members ? 1800000 : 1000, () => {
+            if (network.infrastructureActive) {
+                this.clearGameMode();
+                this.notify(Event.Error, SceKernelErrors.ERROR_WLAN_ALREADY_IN_USE);
+                return;
+            }
             network.joinAdhocGroup(group, {
                 group, bssid: host, channel: scanned?.channel ?? (this.context.config.adhocChannel || 1), mode: 1,
             }, false);

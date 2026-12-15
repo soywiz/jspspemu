@@ -106,6 +106,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceNetAdhocDiscover);
 	manager.registerModule(sceNetAdhocMatching);
 	manager.registerModule(sceNetApctl);
+	manager.registerAlias('sceNetApctl_internal_user', 'sceNetApctl');
 	manager.registerModule(sceNetInet);
 	manager.registerModule(sceNetResolver);
 	manager.registerModule(sceNp);

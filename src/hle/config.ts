@@ -9,12 +9,22 @@ export const enum PspDateFormat {
 	DDMMYYYY = 2,
 }
 
+export interface WlanAccessPoint {
+	ssid: string;
+	bssid: Uint8Array;
+	channel: number;
+	strength: number;
+	security: number;
+}
+
 export class Config {
 	language = PspLanguages.ENGLISH;
 	buttonPreference = ButtonPreference.NA;
 	nickname = "USERNAME";
 	adhocChannel = 0;
 	wlanPowerSave = true;
+	wlanAccessPoints: WlanAccessPoint[] = [];
+	wlanProfiles: Record<number, string> = {};
 	dateFormat = PspDateFormat.YYYYMMDD;
 	use12HourClock = false;
 	timezoneMinutes = -5 * 60;
