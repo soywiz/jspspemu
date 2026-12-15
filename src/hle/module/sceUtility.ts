@@ -241,7 +241,7 @@ export class sceUtility {
                 }
                 try {
                     let data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
-                    const encrypted = crypto && params.fileName ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
+                    const encrypted = crypto && fileName.length !== 0 ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
                     const sfo = this.createSavedataSfo(params, encrypted?.hash);
                     if (encrypted && crypto) {
                         data = encrypted.data.buffer as ArrayBuffer;
@@ -253,7 +253,7 @@ export class sceUtility {
                     } catch (error) {
                         if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
                     }
-                    if (params.fileName) await this.writeSaveFile(filePath, data);
+                    if (fileName.length !== 0) await this.writeSaveFile(filePath, data);
                     await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
                     return 0;
                 } catch {
@@ -748,7 +748,7 @@ export class sceUtility {
         if (params.utilityDataAddr) {
             const required = this.savedataGuestBuffer(params.utilityDataAddr, usedInfoSize);
             if (!required) return SceKernelErrors.ERROR_SAVEDATA_SIZES_BAD_PARAMS;
-            const contentSizes = [params.fileName ? params.dataSize + 16 : 0, params.icon0FileData.size,
+            const contentSizes = [params.fileName.length !== 0 ? params.dataSize + 16 : 0, params.icon0FileData.size,
                 params.icon1FileData.size, params.pic1FileData.size, params.snd0FileData.size];
             const clusters = contentSizes.reduce((sum, size) => sum + Math.ceil(Math.max(0, size) / memoryStickClusterBytes), 2);
             this.writeSavedataUsedSpace(required, clusters);

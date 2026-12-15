@@ -746,7 +746,7 @@ export class ThreadManager implements Component {
 			//debugger;
 			if (CpuBreakException.is(e)) return e.resumeCurrentThread;
             if (ProgramExitException.is(e)) throw e
-            const estack = e['stack'] || e;
+            const estack = e instanceof Error ? e.stack ?? e.message : String(e);
             EmulatorUI.openMessageAsync(estack)
 			thread.stop(`thread.stop.error:${estack}`)
 			throw e

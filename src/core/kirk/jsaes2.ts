@@ -202,7 +202,7 @@ function swap32(v:number) {
 	return ((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >> 8) & 0xFF00) | ((v >> 24) & 0xFF);
 }
 
-function uint8array_to_words(bytes: Uint8Array): Uint32Array {
+function uint8array_to_words(bytes: Uint8Array) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const words = new Uint32Array(bytes.length / 4);
     for (let n = 0; n < words.length; n++) words[n] = view.getUint32(n * 4);

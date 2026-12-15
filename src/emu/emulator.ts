@@ -401,7 +401,7 @@ export class Emulator {
             return this.emulatorVfs.output;
         } catch (e) {
             console.error(e);
-            console.error(e.stack);
+            if (e instanceof Error && e.stack) console.error(e.stack);
             throw(e);
         }
 	}
@@ -436,7 +436,7 @@ export class Emulator {
             return await this._loadAndExecuteAsync(asyncStream, guestPath);
         } catch (e) {
 			console.error(e);
-			console.error(e.stack);
+			if (e instanceof Error && e.stack) console.error(e.stack);
 			throw (e);
 		}
 	}

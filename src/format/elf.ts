@@ -17,8 +17,8 @@ export class ElfHeader extends Struct {
 	@StructInt8 data: number = 0
 	@StructInt8 idVersion: number = 0
 	@StructStructArray(Int8, 9) _padding: number[] = []
-	@StructUInt16 type: ElfType = 0
-	@StructInt16 machine: ElfMachine = 0
+	@StructUInt16 type: ElfType = ElfType.None
+	@StructInt16 machine: ElfMachine = ElfMachine.None
 	@StructInt32 version: number = 0
 	@StructUInt32 entryPoint: number = 0
 	@StructInt32 programHeaderOffset: number = 0
@@ -118,11 +118,13 @@ export const enum ElfProgramHeaderFlags {
 }
 
 export const enum ElfType {
+	None = 0,
 	Executable = 0x0002,
 	Prx = 0xFFA0,
 }
 
 export const enum ElfMachine {
+	None = 0,
 	ALLEGREX = 8,
 }
 

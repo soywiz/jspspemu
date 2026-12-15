@@ -101,7 +101,7 @@ export class AsyncClient {
 		return await this.initPromise;
 	}
 
-	async writeFileAsync(fullpath: string, content: ArrayBuffer) {
+	async writeFileAsync(fullpath: string, content: ArrayBuffer | Uint8Array<ArrayBuffer>) {
         await this.initOnceAsync()
         const canonicalPath = getCanonicalPath(fullpath)
 	    const path = new PathInfo(canonicalPath)
@@ -209,7 +209,7 @@ export class DropboxVfsEntry extends VfsEntry {
 	}
 
 	static async fromPathAsync(path: string, flags: FileOpenFlags, mode: FileMode): Promise<DropboxVfsEntry> {
-		async function readedErrorAsync(e: Error) {
+		async function readedErrorAsync(e: unknown) {
 			if (flags & FileOpenFlags.Create) {
 				//console.log('creating file!');
                 const entry = new DropboxVfsEntry(path, path.split('/').pop()!, 0, true, new Date());

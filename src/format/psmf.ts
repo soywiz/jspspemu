@@ -47,11 +47,11 @@ const PRIVATE_STREAM = 0xbd;
 export interface PsmfPacket {
     streamId: number;
     substreamId?: number;
-    payload: Uint8Array;
+    payload: Uint8Array<ArrayBuffer>;
     pts?: number;
 }
 
-function append(first: Uint8Array, second: Uint8Array) {
+function append(first: Uint8Array<ArrayBuffer>, second: Uint8Array<ArrayBuffer>) {
     if (first.length === 0) return second;
     const bytes = new Uint8Array(first.length + second.length);
     bytes.set(first);

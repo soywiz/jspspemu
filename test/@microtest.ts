@@ -36,7 +36,8 @@ class ItNode {
             console.log(...params)
         }
         if (error) {
-            const exception = (error.stack || error).toString().replace(/.*at.*@microtest\.ts.*/gm, '###').replace(/###(\n|$)/g, '')
+            const detail = error instanceof Error ? error.stack ?? error.message : String(error)
+            const exception = detail.replace(/.*at.*@microtest\.ts.*/gm, '###').replace(/###(\n|$)/g, '')
             context.exceptions.push(exception)
             console.error(exception)
         }

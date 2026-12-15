@@ -34,7 +34,7 @@ export class WebGlPspDrawDriver {
 	constructor(private canvas: HTMLCanvasElement, public stats: GpuStats) {
 		globalDriver = this;
 		this.createCanvas(false);
-		this.transformMatrix2d = mat4.ortho(mat4.create(), 0, 480, 272, 0, 0, -0xFFFF);
+		mat4.ortho(this.transformMatrix2d, 0, 480, 272, 0, 0, -0xFFFF);
 	}
 	
 	set antialiasing(value:boolean) {
@@ -90,7 +90,7 @@ export class WebGlPspDrawDriver {
     }
 
 	private clearing: boolean = false
-	private clearingFlags: ClearBufferSet = 0
+	private clearingFlags: ClearBufferSet = ClearBufferSet.None
 
 	setClearMode(clearing: boolean, flags: number) {
 		this.clearing = clearing;

@@ -577,7 +577,7 @@ export class ArrayBufferUtils {
 	}
 	
 	static fromUInt8Array(input: Uint8Array) {
-		return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+		return ArrayBufferUtils.copyUint8ToArrayBuffer(input);
 	}
 
 	static uint16ToUint8(input: Uint16Array) {
@@ -1008,7 +1008,8 @@ export const enum LoggerLevel {
     LOG = 1,
     INFO = 2,
     WARN = 3,
-    ERROR = 4
+    ERROR = 4,
+    GROUP = 5
 }
 
 export class Logger {
@@ -1033,8 +1034,8 @@ export class Logger {
 	warn(...args: any[]) { this._log('warn', LoggerLevel.WARN, args); }
 	error(...args: any[]) { this._log('error', LoggerLevel.ERROR, args); }
 
-	groupCollapsed(...args: any[]) { this._log('groupCollapsed', 5, args); }
-	groupEnd(...args: any[]) { this._log('groupEnd', 5, args); }
+	groupCollapsed(...args: any[]) { this._log('groupCollapsed', LoggerLevel.GROUP, args); }
+	groupEnd(...args: any[]) { this._log('groupEnd', LoggerLevel.GROUP, args); }
 
 	isEnabled(level: LoggerLevel): boolean { return loggerPolicies.canLog(this.name, level) }
     get isTraceEnabled(): boolean { return this.isEnabled(LoggerLevel.DEBUG) }
@@ -1284,14 +1285,14 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 		});
 	}
 
-	constructor(callback: (resolve: (value?: T) => void, reject: (error: Error) => void) => void) {
+	constructor(callback: (resolve: (value?: T) => void, reject: (error: unknown) => void) => void) {
         // @ts-ignore
 		callback(this._resolve.bind(this), this._reject.bind(this));
 	}
 
 	private _promise?: Promise<T>
 	private _resolvedValue: T|null = null;
-	private _rejectedValue: Error|null = null;
+	private _rejectedValue: unknown = null;
 	private _solved: boolean = false;
 	private _resolvedCallbacks: any[] = [];
 	private _rejectedCallbacks: any[] = [];
@@ -1304,7 +1305,7 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 		this._queueCheck();
 	}
 
-	private _reject(error: Error) {
+	private _reject(error: unknown) {
 		if (this._solved) return;
 		this._rejectedValue = error;
 		this._solved = true;

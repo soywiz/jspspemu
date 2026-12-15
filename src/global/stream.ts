@@ -180,14 +180,14 @@ export class FileAsyncStream extends BaseAsyncStream {
 export class Stream {
 	static INVALID = Stream.fromArray([]);
 
-	constructor(protected data: DataView, protected offset: number = 0) {
+	constructor(protected data: DataView<ArrayBuffer>, protected offset: number = 0) {
 	}
 
 	static fromArrayBuffer(data: ArrayBuffer) {
 		return new Stream(new DataView(data));
 	}
 
-	static fromDataView(data: DataView, offset: number = 0) {
+	static fromDataView(data: DataView<ArrayBuffer>, offset: number = 0) {
 		return new Stream(data);
 	}
 
@@ -430,18 +430,18 @@ export class Stream {
 		this.skip(data.length);
 	}
 
-	readBytes(count: number):Uint8Array {
+	readBytes(count: number) {
 		return this.skip(count, new Uint8Array(this.data.buffer, this.data.byteOffset + this.offset, count));
 	}
 
-    readBytesCloned(count: number):Uint8Array {
+    readBytesCloned(count: number) {
 	    const inp = this.readBytes(count)
         const out = new Uint8Array(inp.length)
         out.set(inp)
         return out
     }
 
-	readAllBytes():Uint8Array {
+	readAllBytes() {
 		return this.readBytes(this.available);
 	}
 
@@ -487,7 +487,7 @@ export class Stream {
 }
 
 export class GrowableStream extends Stream {
-    constructor(data: DataView = new DataView(new ArrayBuffer(7)), offset: number = 0) {
+    constructor(data = new DataView(new ArrayBuffer(7)), offset: number = 0) {
         super(data, offset);
     }
 

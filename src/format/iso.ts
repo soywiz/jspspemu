@@ -68,6 +68,7 @@ class VolumeDescriptorHeader extends Struct {
 }
 
 enum DirectoryRecordFlags {// : byte
+    None = 0,
     Unknown1 = 1 << 0,
     Directory = 1 << 1,
     Unknown2 = 1 << 2,
@@ -219,7 +220,7 @@ export class Iso extends BaseAsyncStream {
             const dr = new DirectoryRecord();
             dr.extent = lba;
             dr.size = Math.min(size, this.size - offset);
-            dr.flags = 0;
+            dr.flags = DirectoryRecordFlags.None;
             return new IsoNode(this, dr);
 		}
 

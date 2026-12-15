@@ -1,6 +1,6 @@
 ﻿
 import {assert, before, after, it, describe} from "./@microtest";
-import {addressToHex, addressToHex2, StringDictionary} from "../src/global/utils";
+import {addressToHex, addressToHex2, CpuBreakException, StringDictionary} from "../src/global/utils";
 import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
 import {TestMemory} from "../src/core/memory";
 import {CpuConfig, CpuState, SyscallManager} from "../src/core/cpu/cpu_core";
@@ -39,7 +39,7 @@ function executeProgram(gprInitial: StringDictionary<number>, program: string[])
     try {
         CpuExecutor.executeAtPC(state)
     } catch (e) {
-        if (e.message != 'CpuBreakException') throw e;
+        if (!CpuBreakException.is(e)) throw e;
     }
     return state;
 }

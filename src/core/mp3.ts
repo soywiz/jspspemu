@@ -1,7 +1,6 @@
 import {Stream} from "../global/stream";
 
-// TypeScript 4.2 reads the declarations directly for this package's exported subpath.
-const native = require('@swf2es/native/mp3') as typeof import('@swf2es/native/dist/mp3/index');
+const native = require('@swf2es/native/mp3') as typeof import('@swf2es/native/mp3');
 
 export const prepareMp3 = native.prepareMp3;
 export const mp3Available = native.mp3Available;

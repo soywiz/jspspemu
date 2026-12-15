@@ -165,7 +165,7 @@ export class WasmLoop {
     private module?: WebAssembly.Module;
     private runners = new WeakMap<CpuState, ((budget: number) => number) | null>();
 
-    constructor(readonly start: number, readonly end: number, bytes: Uint8Array,
+    constructor(readonly start: number, readonly end: number, bytes: Uint8Array<ArrayBuffer>,
                 private instructions: [number, string][], private stats: CpuCompilationStats) {
         const submitted = performance.now();
         void WebAssembly.compile(bytes).then(module => {

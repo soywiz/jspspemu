@@ -88,7 +88,7 @@ export class ANodeFunction extends ANodeStmList {
         const split = () => { blocks.push(block = new ABlock(blocks.length)); };
         for (const child of this.childs) {
             if (child instanceof ANodeStmLabel) {
-                if (block.code) split();
+                if (block.code.length !== 0) split();
                 blocksByLabel[child.address] = block;
             } else if (child instanceof ANodeStmStaticJump) {
                 block.jump = child;

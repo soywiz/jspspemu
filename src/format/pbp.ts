@@ -3,11 +3,12 @@ import {Int32, Struct, StructArray, StructClass, StructInt32, StructStructArray}
 import {Stream} from "../global/stream";
 
 enum PbpMagic {
+    Uninitialized = 0,
     expected = 0x50425000,
 }
 
 class PbpHeader extends Struct {
-    @StructInt32 magic: PbpMagic = 0
+    @StructInt32 magic: PbpMagic = PbpMagic.Uninitialized
     @StructInt32 version: number = 0
     @StructStructArray(Int32, 8) offsets: number[] = []
 }

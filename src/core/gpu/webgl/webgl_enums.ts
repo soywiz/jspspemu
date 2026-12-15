@@ -73,6 +73,7 @@ export const enum GL {
 }
 
 export enum ClearBufferSet {
+	None = 0,
 	ColorBuffer = 1,
 	StencilBuffer = 2,
 	DepthBuffer = 4,
