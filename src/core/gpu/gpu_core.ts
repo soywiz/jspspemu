@@ -146,6 +146,7 @@ class PspGpuList {
     compiledSdkVersion = 0;
     current4: number = 0
     stall4: number = 0
+    private activeStall4 = 0;
 	callbackId: number = 0
     private context: Stream | null = null;
     private contextSaved = false;
@@ -340,13 +341,18 @@ class PspGpuList {
     }
 
 	get syncStatus() {
-		if (this.suspendedSignal && this.compiledSdkVersion <= 0x02000010) return DisplayListStatus.Paused;
+		if (this.suspendedForOldSdk) return DisplayListStatus.Paused;
 		// A list displaced by a head enqueue still reports its break until the GE resumes it.
 		return this.interrupted && this.status === DisplayListStatus.Queued ? DisplayListStatus.Paused : this.status;
 	}
 
+	private get suspendedForOldSdk() {
+		return this.suspendedSignal !== null && this.compiledSdkVersion <= 0x02000010;
+	}
+
     private get hasMoreInstructions() {
-		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.isStalled && this.status !== DisplayListStatus.Paused;
+		const atStall = this.activeStall4 !== 0 && this.current4 === this.activeStall4;
+		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !atStall && this.status !== DisplayListStatus.Paused;
 	}
 	
 	private gpuHang() {
@@ -357,7 +363,7 @@ class PspGpuList {
 	private runUntilStallInner() {
 		let memory = this.memory;
 		//let showOpcodes = this.showOpcodes;
-		let stall4 = this.stall4;
+		let stall4 = this.activeStall4;
 		let state = this.state;
 		let totalCommandsLocal = 0;
 		let current4 = this.current4;
@@ -408,6 +414,7 @@ class PspGpuList {
 					if ((previous >>> 24) === Op.SIGNAL) {
 						current4 = this.executeSignal(previous, p, current4);
 						if (!this.valid || this.suspendedSignal || this.status === DisplayListStatus.Paused) break loop;
+						stall4 = this.activeStall4;
 						break;
 					}
 					if ((previous >>> 24) === Op.FINISH && this.pauseSignal !== null) {
@@ -740,6 +747,8 @@ class PspGpuList {
 
     updateStall(stall: number) {
         this.stall4 = (stall & Memory.MASK) >>> 2;
+        // While a legacy SUSPEND handler runs, the firmware updates only its saved stall address.
+        if (!this.suspendedForOldSdk) this.activeStall4 = this.stall4;
         this.runner.schedule();
     }
 
@@ -749,6 +758,7 @@ class PspGpuList {
 		this.context = context;
 		this.contextSaved = false;
 		this.offset = 0;
+		this.activeStall4 = this.stall4;
 		this.callstack.length = 0;
 		this.pauseSignal = null;
 		this.syncSignal = false;
@@ -970,7 +980,7 @@ export class PspGpu implements Component {
 			this.listRunner.reset();
 			return 0;
 		}
-		if (list.status === DisplayListStatus.Paused) return SceKernelErrors.ERROR_BUSY;
+		if (list.syncStatus === DisplayListStatus.Paused) return SceKernelErrors.ERROR_BUSY;
 		list.start4 = list.current4;
 		list.interrupted = true;
 		list.status = DisplayListStatus.Paused;
