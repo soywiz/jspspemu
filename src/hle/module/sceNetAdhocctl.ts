@@ -73,9 +73,9 @@ export class sceNetAdhocctl {
         const error = this.requestError();
         if (error !== undefined) return error;
         if (!/^[a-zA-Z0-9]{0,8}$/.test(group)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
-        this.context.netManager.connectOnce();
         this.scheduleTransition(1200000, () => {
             this.context.netManager.adhocGroup = group;
+            this.context.netManager.connectOnce();
             this.state = State.Connected;
             this.notify(Event.Connected);
         });

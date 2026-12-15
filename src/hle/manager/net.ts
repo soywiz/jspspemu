@@ -27,10 +27,11 @@ export class NetManager {
 	}
 
 	connectOnce() {
-		if (this.ws || this.reconnectTimer !== undefined || typeof location === 'undefined' || !location.host ||
-			typeof WebSocket === 'undefined') return;
+		if (this.adhocGroup === undefined || this.ws || this.reconnectTimer !== undefined ||
+			typeof location === 'undefined' || !location.host || typeof WebSocket === 'undefined') return;
 		const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-		this.ws = new WebSocket(`${protocol}//${location.host}/adhoc`, 'adhoc');
+		const params = new URLSearchParams({group: this.adhocGroup, mac: mac2string(this.mac)});
+		this.ws = new WebSocket(`${protocol}//${location.host}/adhoc?${params}`, 'adhoc');
 
 		this.ws.onclose = () => {
 			this.ws = null;

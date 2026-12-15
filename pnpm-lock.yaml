@@ -23,6 +23,9 @@ importers:
       typescript:
         specifier: 7.0.2
         version: 7.0.2
+      ws:
+        specifier: 8.23.2
+        version: 8.23.2
 
 packages:
 
@@ -321,6 +324,18 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
 snapshots:
 
   '@enaium/openh264-kmp@1.0.1-fixed.2.7.0': {}
@@ -518,3 +533,5 @@ snapshots:
       '@typescript/typescript-sunos-x64': 7.0.2
       '@typescript/typescript-win32-arm64': 7.0.2
       '@typescript/typescript-win32-x64': 7.0.2
+
+  ws@8.23.2: {}

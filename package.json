@@ -25,7 +25,8 @@
     "@swf2es/native": "0.1.55",
     "@types/node": "14.14.35",
     "esbuild": "0.28.2",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "ws": "8.23.2"
   },
   "homepage": "https://github.com/jspspemu/jspspemu",
   "keywords": [],
