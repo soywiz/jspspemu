@@ -5,6 +5,7 @@ import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {HleDirectory, HleFile, Uri} from "../../manager/file";
+import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
 import {FileMode, FileOpenFlags, VfsEntry, VfsStat} from "../../vfs/vfs";
 import {VfsError} from "../../vfs/errors";
 import {Thread} from "../../manager/thread";
@@ -14,8 +15,120 @@ import {AsyncIo} from './async_io';
 //const console = logger.named('module.IoFileMgrForUser');
 const log = logger.named('module.IoFileMgrForUser');
 
+const enum DriverFunction { Init, Exit, Open, Close, Read, Write }
+
+interface GuestIoDriver {
+    argument: MemoryPartition;
+    functions: number;
+    type: number;
+    gp: number;
+    users: number;
+}
+
+class GuestIoFile extends VfsEntry {
+    busy = false;
+
+    constructor(readonly driver: GuestIoDriver, readonly argument: MemoryPartition) { super(); }
+}
+
 export class IoFileMgrForUser {
 	constructor(private context: EmulatorContext) { }
+
+    private readonly guestDrivers = new Map<string, GuestIoDriver>();
+
+    @nativeFunction(0x8E982A74, 150)
+    @I32 sceIoAddDrv(@U32 address: number, @THREAD thread: Thread) {
+        const memory = this.context.memory;
+        if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < 20) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const nameAddress = memory.readUInt32(address);
+        if (!memory.isValidAddress(nameAddress)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const nameLength = Math.min(32, memory.availableAfterAddress(nameAddress));
+        const name = memory.getPointerStream(nameAddress, nameLength)!.readStringz(nameLength).toLowerCase();
+        const functions = memory.readUInt32(address + 16);
+        if (!name || !memory.isValidAddress(functions) || memory.availableAfterAddress(functions) < 24) {
+            return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        }
+        if (this.guestDrivers.has(name)) return SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS;
+        const argument = this.allocateDriverArg(12);
+        if (!argument) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+        memory.writeInt32(argument.low, address);
+        const driver = {argument, functions, type: memory.readUInt32(address + 4), gp: thread.state.GP, users: 1};
+        this.guestDrivers.set(name, driver);
+        return this.callDriver(thread, driver, DriverFunction.Init, [argument.low], () => {
+            driver.users--;
+            return 0;
+        });
+    }
+
+    @nativeFunction(0xC7F35804, 150)
+    @I32 sceIoDelDrv(@STRING name: string | null, @THREAD thread: Thread) {
+        const key = name?.toLowerCase() ?? '';
+        const driver = this.guestDrivers.get(key);
+        if (!driver) return SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE;
+        if (driver.users) return SceKernelErrors.ERROR_ERRNO_DEVICE_BUSY;
+        this.guestDrivers.delete(key);
+        return this.callDriver(thread, driver, DriverFunction.Exit, [driver.argument.low], () => {
+            driver.argument.deallocate();
+            return 0;
+        });
+    }
+
+    private allocateDriverArg(size: number) {
+        try {
+            const argument = this.context.memoryManager.kernelPartition.allocateLow(size, 'I/O driver argument', 8);
+            this.context.memory.memset(argument.low, 0, argument.size);
+            return argument;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return;
+            throw error;
+        }
+    }
+
+    private callDriver(thread: Thread, driver: GuestIoDriver, operation: DriverFunction, args: number[], finish = (result: number) => result) {
+        const memory = this.context.memory;
+        const callback = memory.readUInt32(driver.functions + operation * 4);
+        if (!callback || !memory.isValidAddress(callback)) return finish(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION | 0);
+        return thread.state.continueAfterSyscall(() => {
+            thread.beginCallback(callback, args, result => { thread.state.V0 = finish(result); });
+            thread.state.GP = driver.gp;
+        });
+    }
+
+    private callGuestFile(thread: Thread, entry: GuestIoFile, operation: DriverFunction, args: number[], finish = (result: number) => result) {
+        if (entry.busy) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
+        entry.busy = true;
+        return this.callDriver(thread, entry.driver, operation, [entry.argument.low, ...args], result => {
+            entry.busy = false;
+            return finish(result);
+        });
+    }
+
+    private openGuestDriver(thread: Thread, uri: Uri, flags: FileOpenFlags, mode: FileMode) {
+        const device = /^(.+?)(\d*)$/.exec(uri.device.toLowerCase());
+        const driver = device && this.guestDrivers.get(device[1]);
+        if (!driver) return;
+        const memory = this.context.memory;
+        const path = uri.pathWithoutDevice.replace(/^\//, '');
+        const fileArgSize = 32;
+        const argument = this.allocateDriverArg(fileArgSize + path.length + 1);
+        if (!argument) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+        // The path is passed through the RAM alias accessible to the driver caller.
+        const pathAddress = (argument.low + fileArgSize) & 0x1FFFFFFF;
+        memory.getPointerStream(argument.low, fileArgSize)!.writeUInt32(flags).writeUInt32(Number(device[2]))
+            .writeUInt32(driver.argument.low).writeUInt32(driver.type);
+        memory.getPointerStream(pathAddress, path.length + 1)!.writeStringz(path);
+        driver.users++;
+        return this.callDriver(thread, driver, DriverFunction.Open, [argument.low, pathAddress, flags, mode], result => {
+            if (result < 0) {
+                driver.users--;
+                argument.deallocate();
+                return result;
+            }
+            const count = driver.argument.low + 8;
+            memory.writeInt32(count, memory.readUInt32(count) + 1);
+            return this.asyncIo.register(new HleFile(new GuestIoFile(driver, argument), flags));
+        });
+    }
 
 	@nativeFunction(0x54F5FB11, 150)
 	@U32 sceIoDevctl(@STRING deviceName: string, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number, @U32 outputPointer: number, @I32 outputLength: number) {
@@ -64,6 +177,8 @@ export class IoFileMgrForUser {
             const device = this.context.fileManager.cwd.append(new Uri(filename)).device.toLowerCase();
             return device === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
         }
+        const guest = this.openGuestDriver(thread, this.context.fileManager.cwd.append(new Uri(filename)), flags, mode);
+        if (guest !== undefined) return guest;
         try {
             const file = this.context.fileManager.openImmediate(filename, flags, mode);
             if (file) return this.asyncIo.register(file);
@@ -123,6 +238,7 @@ export class IoFileMgrForUser {
 	@I32 sceIoCloseAsync(@I32 fileId: number, @THREAD thread: Thread) {
         const file = this.getFileById(fileId);
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        if (file.entry instanceof GuestIoFile) return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION;
         return this.asyncIo.start(fileId, file, thread, 0, () => Integer64.ZERO, true);
 	}
 
@@ -139,6 +255,19 @@ export class IoFileMgrForUser {
         if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         const file = this.getFileById(fileId);
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        if (file.entry instanceof GuestIoFile) {
+            const {driver, argument} = file.entry;
+            return this.callGuestFile(thread, file.entry, DriverFunction.Close, [], result => {
+                if (result < 0) return result;
+                this.fileUids.remove(fileId);
+                const memory = this.context.memory;
+                const count = driver.argument.low + 8;
+                memory.writeInt32(count, memory.readUInt32(count) - 1);
+                driver.users--;
+                argument.deallocate();
+                return result;
+            });
+        }
         return this.asyncIo.close(fileId, file, thread);
 	}
 
@@ -166,6 +295,9 @@ export class IoFileMgrForUser {
         }
 
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        if (file.entry instanceof GuestIoFile) {
+            return this.callGuestFile(thread, file.entry, DriverFunction.Write, [address, length]);
+        }
         return this.write(file, input.toArrayBuffer());
 	}
 
@@ -198,6 +330,9 @@ export class IoFileMgrForUser {
         }
         if (error) return error;
         if (outputLength === 0) return 0;
+        if (file.entry instanceof GuestIoFile) {
+            return this.callGuestFile(thread, file.entry, DriverFunction.Read, [outputPointer, outputLength]);
+        }
         return this.read(file, outputPointer, outputLength);
 	}
 

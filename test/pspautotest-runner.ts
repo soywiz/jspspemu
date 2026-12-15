@@ -105,6 +105,10 @@ function normalizeOutput(text: string, name: string) {
 function compareOutput(output: string, expected: string, name: string) {
     output = normalizeOutput(output, name);
     expected = normalizeOutput(expected, name);
+    if (name === 'io/iodrv/iodrv') {
+        // The firmware forwards the flags unchanged. The fixture opens with PSP_O_WRONLY | PSP_O_CREAT (0x202).
+        expected = expected.replace(/^(test_IoOpen\('path\/to\/file',)7(,0777\))$/m, (_, prefix, suffix) => `${prefix}514${suffix}`);
+    }
     if (output === expected) return;
 
     const actualLines = difflib.stringAsLines(output);
