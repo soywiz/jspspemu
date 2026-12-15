@@ -260,6 +260,8 @@ export const enabledPspAutotests: readonly string[] = [
     'net/adhoc/self',
     'net/adhoc/socketids',
     'net/adhoc/term',
+    'net/http/http',
+    'net/http/ids',
     'net/inet/addr',
     'net/inet/bind',
     'net/inet/blocking',
