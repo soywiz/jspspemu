@@ -573,6 +573,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/primitives/trianglestrip',
     'gpu/rendertarget/copy',
     'gpu/rendertarget/depal',
+    'gpu/stencil/writemask',
     'gpu/texcolors/dxt1',
     'gpu/texcolors/dxt3',
     'gpu/texcolors/dxt5',

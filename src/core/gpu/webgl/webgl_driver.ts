@@ -2,7 +2,7 @@
 import "./webgl_enums"
 import {
 GpuState, Color, ColorEnum, NumericEnum, TextureEffect, VertexInfo, PrimitiveType,
-CullingDirection, GuBlendingEquation, ShadingModelEnum, TestFunctionEnum, TextureMapMode,
+CullingDirection, GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureMapMode,
 GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
@@ -491,11 +491,10 @@ export class WebGlPspDrawDriver {
     private framebufferColorHeight = 0;
     private feedbackIndexBuffer: WebGLBuffer | null = null;
 
-    private drawFramebufferFeedback(batch: OptimizedBatchTransfer, indices: Uint32Array) {
+    private bindFramebufferColor() {
         const gl = this.gl;
         const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
-        const unit = gl.TEXTURE3;
-        gl.activeTexture(unit);
+        gl.activeTexture(gl.TEXTURE3);
         if (!this.framebufferColor || this.framebufferColorWidth !== width || this.framebufferColorHeight !== height) {
             gl.deleteTexture(this.framebufferColor);
             this.framebufferColor = gl.createTexture();
@@ -508,8 +507,11 @@ export class WebGlPspDrawDriver {
         } else {
             gl.bindTexture(gl.TEXTURE_2D, this.framebufferColor);
         }
+    }
 
-        // Each primitive sees the color left by the previous primitive, including within a GE draw.
+    private drawIndexedPrimitives(batch: OptimizedBatchTransfer, indices: Uint32Array,
+                                  draw: (mode: number, count: number, offset: number) => void) {
+        const gl = this.gl;
         const type = batch.primType;
         const triangleStrip = type === PrimitiveType.TriangleStrip;
         const triangleFan = type === PrimitiveType.TriangleFan;
@@ -534,10 +536,54 @@ export class WebGlPspDrawDriver {
         const count = type === PrimitiveType.Sprites ? 6 : mode === gl.TRIANGLES ? 3 : mode === gl.POINTS ? 1 : 2;
         const step = type === PrimitiveType.LineStrip ? 1 : count;
         for (let start = first; start + count <= end; start += step) {
-            gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
-            gl.drawElements(mode, count, gl.UNSIGNED_INT, start * Uint32Array.BYTES_PER_ELEMENT);
+            draw(mode, count, start * Uint32Array.BYTES_PER_ELEMENT);
         }
-        gl.activeTexture(gl.TEXTURE0);
+    }
+
+    private unconditionalStencilStep(): number {
+        const {stencil, depthTest, clearing} = this.state;
+        if (clearing || !stencil.enabled || stencil.func !== TestFunctionEnum.Always) return 0;
+        if (depthTest.enabled && stencil.zfail !== stencil.zpass) return 0;
+        if (stencil.zpass === StencilOperationEnum.Increment) return 1;
+        if (stencil.zpass === StencilOperationEnum.Decrement) return -1;
+        return 0;
+    }
+
+    private drawStencilNibbleStep(step: number, draw: () => void) {
+        const gl = this.gl;
+        const {depthTest} = this.state;
+        const writeMask = (~this.state.data[Op.PMSKA] >>> 4) & 15;
+        gl.stencilFunc(gl.ALWAYS, 0, 255);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+        draw();
+        if (!writeMask) return;
+
+        // RGBA4444 stores a nibble. Keep its low copy for comparisons while updating the high copy.
+        gl.colorMask(false, false, false, false);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+        for (let old = 0; old < 16; old++) {
+            const next = Math.max(0, Math.min(15, old + step));
+            const changed = (old ^ next) & writeMask;
+            if (!changed) continue;
+            gl.stencilFunc(gl.EQUAL, old, 15);
+            gl.stencilMask(changed << 4);
+            draw();
+        }
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+        for (let bit = 1; bit < 16; bit <<= 1) {
+            if (!(writeMask & bit)) continue;
+            gl.stencilMask(bit);
+            gl.stencilFunc(gl.EQUAL, 0, bit << 4);
+            draw();
+            gl.stencilFunc(gl.EQUAL, (bit << 4) | bit, bit << 4);
+            draw();
+        }
+        gl.stencilMask(expandStencilBits(writeMask << 4, 4));
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(depthTest.mask === 0);
+        if (depthTest.enabled) gl.enable(gl.DEPTH_TEST);
     }
 
     private clearStencilAlpha(input: Uint8Array, vertex: VertexInfo, stride: number, bits: number) {
@@ -875,12 +921,27 @@ export class WebGlPspDrawDriver {
 		}
 
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-		if (feedback) {
-			this.drawFramebufferFeedback(batch, indices);
+		const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+		const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
+		if (stencilStep && framebufferStencilBits === 1) {
+			// Adding or subtracting one saturates a one-bit stencil to a constant.
+			gl.stencilFunc(gl.ALWAYS, stencilStep > 0 ? 255 : 0, 255);
+			gl.stencilOp(gl.KEEP, gl.REPLACE, gl.REPLACE);
+		}
+		const stencilNibbleStep = framebufferStencilBits === 4 ? stencilStep : 0;
+		if (feedback || stencilNibbleStep) {
+			if (feedback) this.bindFramebufferColor();
+			this.drawIndexedPrimitives(batch, indices, (mode, count, offset) => {
+				// A primitive reads the colors written by the previous primitive in the same GE draw.
+				if (feedback) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+				if (stencilNibbleStep) this.drawStencilNibbleStep(stencilNibbleStep, () => gl.drawElements(mode, count, gl.UNSIGNED_INT, offset));
+				else gl.drawElements(mode, count, gl.UNSIGNED_INT, offset);
+			});
+			if (feedback) gl.activeTexture(gl.TEXTURE0);
 		} else {
 			const mode = convertPrimitiveType[primType];
 			const stencilBits = state.clearing && (this.clearingFlags & ClearBufferSet.StencilBuffer)
-				? PixelConverter.framebufferStencilBits(state.drawPixelFormat) : 0;
+				? framebufferStencilBits : 0;
 			const clearAlpha = stencilBits ? this.clearStencilAlpha(input, vs, batch.immediate ? immediateVertexStride : vs.size, stencilBits) : 0;
 			if (stencilBits && clearAlpha !== undefined) gl.stencilFunc(gl.ALWAYS, clearAlpha, 255);
 			gl.drawElements(mode, batch.indexCount, gl.UNSIGNED_INT, indexStart);
