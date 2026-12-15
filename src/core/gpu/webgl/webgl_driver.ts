@@ -37,6 +37,9 @@ interface ColorTarget {
     format: PixelFormat;
 }
 
+const displayWidth = 480;
+const drawWidth = 512;
+
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
     private gl!: WebGL2RenderingContext;
@@ -49,8 +52,9 @@ export class WebGlPspDrawDriver {
 
 	constructor(private canvas: HTMLCanvasElement, public stats: GpuStats) {
 		globalDriver = this;
+		this.setFramebufferSize(canvas.width, canvas.height);
 		this.createCanvas(false);
-		mat4.ortho(this.transformMatrix2d, 0, 480, 272, 0, 0, -0xFFFF);
+		mat4.ortho(this.transformMatrix2d, 0, drawWidth, 272, 0, 0, -0xFFFF);
 	}
 	
 	set antialiasing(value:boolean) {
@@ -332,7 +336,7 @@ export class WebGlPspDrawDriver {
 	}
 
 	getScaleRatio() {
-		return this.canvas.width / 480;
+		return this.canvas.width / drawWidth;
 	}
 
 	private beforeDraw(state: GpuState) {
@@ -367,17 +371,17 @@ export class WebGlPspDrawDriver {
 	enableSkinning: boolean = true;
 	enableBilinear: boolean = true;
 	
-	private frameBufferWidth = 480;
-	private frameBufferHeight = 272;
+	private visibleWidth = displayWidth;
 	protected state = new GpuState();
 	
 	setFramebufferSize(width:number, height:number) {
-		this.canvas.setAttribute('width', `${width}`);
+		this.visibleWidth = width;
+		this.canvas.width = Math.round(width * drawWidth / displayWidth);
 		this.canvas.setAttribute('height', `${height}`);
 	}
 
 	getFramebufferSize() {
-		return { width: +this.canvas.getAttribute('width')!, height: +this.canvas.getAttribute('height')! }
+		return {width: this.visibleWidth, height: this.canvas.height};
 	}
 	
 	public drawRatio: number = 1.0;
@@ -401,7 +405,7 @@ export class WebGlPspDrawDriver {
         const target = this.activeColorTarget;
         if (target) this.uploadCpuFramebuffer(target, false, false, this.activeStencil);
         const gl = this.gl;
-        const {drawingBufferWidth: width, drawingBufferHeight: height} = gl;
+        const width = this.visibleWidth, height = gl.drawingBufferHeight;
         const pixels = new Uint8Array(width * height * 4);
         gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
         return pixels;
@@ -469,7 +473,7 @@ export class WebGlPspDrawDriver {
 
     private stageDepthReadback() {
         if (!this.depthWriteStride) return;
-        this.depthReadback ??= new WebGlDepthReadback(this.gl);
+        this.depthReadback ??= new WebGlDepthReadback(this.gl, drawWidth);
         this.depthReadback.stage(this.memory, this.depthWriteOffset, this.depthWriteStride);
         this.depthWriteStride = 0;
     }
@@ -490,7 +494,7 @@ export class WebGlPspDrawDriver {
         const bytesPerPixel = PixelConverter.getSizeInBytes(format, 1);
         const stride = this.state.frameBuffer.width & 0x7FC;
         const offset = this.state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
-        const width = Math.min(480, stride);
+        const width = Math.min(drawWidth, stride);
         const rows = Math.min(272, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytesPerPixel)));
         if (!width || !rows) return;
         return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytesPerPixel,
@@ -697,7 +701,7 @@ export class WebGlPspDrawDriver {
 
         const top = Math.round((272 - firstRow) * gl.drawingBufferHeight / 272);
         const bottom = Math.round((271 - lastRow) * gl.drawingBufferHeight / 272);
-        const hostWidth = Math.round(width * gl.drawingBufferWidth / 480);
+        const hostWidth = Math.round(width * gl.drawingBufferWidth / drawWidth);
         if (dirty || restore) {
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.uploadFramebuffer);
             gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.uploadTexture, 0);
@@ -748,7 +752,7 @@ export class WebGlPspDrawDriver {
                 for (let y = 0; y < rows; y++) {
                     const source = (hostHeight - 1 - Math.floor((y + 0.5) * hostHeight / 272)) * hostWidth;
                     for (let x = 0; x < width; x++) {
-                        const host = source + Math.floor((x + 0.5) * hostWidth / 480);
+                        const host = source + Math.floor((x + 0.5) * hostWidth / drawWidth);
                         const index = y * stride + x;
                         pixels[index] = PixelConverter.packFramebufferColor(format, this.readbackPixels[host], pixels[index], stencil?.[host * 4]);
                     }
@@ -920,7 +924,7 @@ export class WebGlPspDrawDriver {
 			}
         }
         if (effects & VertexEffects.Points) {
-            const width = vs.transform2D ? 480 : Math.abs(state.viewport.width * 2);
+            const width = vs.transform2D ? drawWidth : Math.abs(state.viewport.width * 2);
             const height = vs.transform2D ? 272 : Math.abs(state.viewport.height * 2);
             program.getUniform('u_pointViewport').set3f(width, height, this.getScaleRatio());
         }

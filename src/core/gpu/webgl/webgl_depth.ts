@@ -18,7 +18,7 @@ export class WebGlDepthReadback {
     private packFramebuffer?: WebGLFramebuffer;
     private packPixels = new Uint8Array(0);
 
-    constructor(private readonly gl: WebGL2RenderingContext) {
+    constructor(private readonly gl: WebGL2RenderingContext, private readonly guestWidth: number) {
         this.depthFramebuffer = gl.createFramebuffer()!;
         const depthBits = gl.getParameter(gl.DEPTH_BITS);
         const stencil = gl.getParameter(gl.STENCIL_BITS) > 0;
@@ -29,7 +29,7 @@ export class WebGlDepthReadback {
 
     stage(memory: Memory, offset: number, stride: number) {
         const gl = this.gl;
-        const width = Math.min(480, stride);
+        const width = Math.min(this.guestWidth, stride);
         const rows = Math.min(272, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * 2)));
         const hostWidth = gl.drawingBufferWidth, hostHeight = gl.drawingBufferHeight;
         if (!width || !rows || !hostWidth || !hostHeight) return;
@@ -96,7 +96,7 @@ export class WebGlDepthReadback {
             this.packFramebuffer = gl.createFramebuffer()!;
             const packTexture = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, packTexture);
-            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 480, 272);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, this.guestWidth, 272);
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.packFramebuffer);
             gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, packTexture, 0);
         } else {
@@ -104,6 +104,7 @@ export class WebGlDepthReadback {
         }
         this.packProgram ??= ShaderCache.shaderProgram(gl, packDepthVertex, packDepthFragment);
         this.packProgram.use();
+        this.packProgram.getUniform('u_guestWidth').set1f(this.guestWidth);
         gl.bindTexture(gl.TEXTURE_2D, texture);
         for (const cap of disable) gl.disable(cap);
         gl.colorMask(true, true, true, true);
@@ -135,10 +136,11 @@ const packDepthFragment = `#version 300 es
 precision highp float;
 precision highp int;
 uniform highp sampler2D u_depth;
+uniform highp float u_guestWidth;
 out vec4 color;
 void main() {
     vec2 guest = vec2(gl_FragCoord.x, 272.0 - gl_FragCoord.y);
-    ivec2 pixel = ivec2(guest * vec2(textureSize(u_depth, 0)) / vec2(480.0, 272.0));
+    ivec2 pixel = ivec2(guest * vec2(textureSize(u_depth, 0)) / vec2(u_guestWidth, 272.0));
     uint depth = uint(round(texelFetch(u_depth, pixel, 0).r * 65535.0));
     color = vec4(float(depth & 255u), float(depth >> 8u), 0.0, 255.0) / 255.0;
 }

@@ -557,6 +557,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/clut/offset',
     'gpu/clut/shifts',
     'gpu/clipping/guardband',
+    'gpu/clipping/homogeneous',
     'gpu/clipping/xycull',
     'gpu/commands/basic',
     'gpu/commands/cull',
