@@ -8,6 +8,7 @@ GuBlendingFactor
 import { GpuStats } from '../gpu_stats'
 import { ShaderCache, VertexEffects } from './webgl_shader';
 import { Texture, TextureHandler } from './webgl_texture';
+import { WebGlDepthReadback } from './webgl_depth';
 import { FastFloat32Buffer, WrappedWebGLProgram, WrappedWebGLAttrib } from './webgl_utils';
 import {downloadFileAsync} from "../../../global/async";
 import {Stream} from "../../../global/stream";
@@ -66,6 +67,7 @@ export class WebGlPspDrawDriver {
 		if (this.cache) this.cache.invalidateWithGl(this.gl);
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
 		this.convertedDataBuffer = null;
+		this.depthReadback = undefined;
 		this.gl.clear(this.gl.COLOR_BUFFER_BIT);
 	}
 
@@ -344,6 +346,9 @@ export class WebGlPspDrawDriver {
 	private readbackPixels = new Uint32Array(0);
 	private uploadFramebuffer: WebGLFramebuffer | null = null;
 	private uploadTexture: WebGLTexture | null = null;
+    private depthReadback?: WebGlDepthReadback;
+    private depthWriteOffset = 0;
+    private depthWriteStride = 0;
 	
 	redrawLastTransfer(): void {
 		if (!this.lastTransfer) return;
@@ -382,8 +387,28 @@ export class WebGlPspDrawDriver {
 			this.drawOptimized(buffer, batch, verticesData, indicesData, syncVram);
 		}
 		this.textureHandler.endFrame();
-		if (syncVram && batches.length) this.stageColorReadback();
+		if (syncVram && batches.length) {
+            this.stageColorReadback();
+            this.stageDepthReadback();
+        }
 	}
+
+    private stageDepthReadback() {
+        if (!this.depthWriteStride) return;
+        this.depthReadback ??= new WebGlDepthReadback(this.gl);
+        this.depthReadback.stage(this.memory, this.depthWriteOffset, this.depthWriteStride);
+        this.depthWriteStride = 0;
+    }
+
+    private trackDepthWrite() {
+        const depth = this.state.depthTest;
+        const offset = depth.bufferOffset & (Memory.EDRAM_SIZE - 16);
+        const stride = depth.bufferStride;
+        if (offset === this.depthWriteOffset && stride === this.depthWriteStride) return;
+        this.stageDepthReadback();
+        this.depthWriteOffset = offset;
+        this.depthWriteStride = stride;
+    }
 
     private colorTarget() {
         if (this.state.drawPixelFormat !== PixelFormat.RGBA_8888) return null;
@@ -511,6 +536,7 @@ export class WebGlPspDrawDriver {
 			}
 		}
 		if (!vs.hasPosition) return;
+		if (syncFramebuffer && depth && (state.clearing || state.depthTest.mask === 0)) this.trackDepthWrite();
 		if (projectedSprite || morph) {
 			let vertices: ArrayBufferView = input;
 			if (projectedSprite) {

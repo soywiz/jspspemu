@@ -40,6 +40,7 @@ export interface WasmMemoryLayout {
 interface PendingVramWrite {
     end: number;
     rowBytes: number;
+    sourceAddress: number;
     finish: (destination?: Uint8Array) => void;
 }
 
@@ -132,6 +133,7 @@ export abstract class Memory {
 
     setEdramTranslation(size: number) {
         const previous = this.edramTranslation;
+        if (previous !== size) this.resolveVramWrites(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
         this.edramTranslation = size;
         this.edramBankXor = size === 0 ? 0x600 : (size << 3) | 0x40;
         this.edramRotateMask = size === 0 ? 0x600 : (size - 1) & ~31;
@@ -161,6 +163,15 @@ export abstract class Memory {
         if (!Memory.isVramAddress(address)) return size;
         const span = (address & Memory.EDRAM_SIZE) ? 32 : Memory.EDRAM_SIZE;
         return Math.min(size, span - (address & (span - 1)));
+    }
+
+    vramMappedRange(address: number, size: number) {
+        const bankBits = this.edramBankXor | this.edramRotateMask;
+        const mask = (address & Memory.EDRAM_SIZE) ? (2 ** (32 - Math.clz32(bankBits)) - 1) : 0;
+        const offset = address & (Memory.EDRAM_SIZE - 1);
+        const start = offset & ~mask;
+        const end = ((offset + size - 1) | mask) + 1;
+        return {start: Memory.DEFAULT_FRAME_ADDRESS + start, size: end - start};
     }
 
     private markVramWrite(start: number, size: number) {
@@ -202,17 +213,17 @@ export abstract class Memory {
         return {start: dirtyStart, end: dirtyEnd};
     }
 
-    deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish']) {
+    deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start) {
         const end = start + size;
         const previous = this.pendingVramWrites.get(start);
-        if (previous?.end === end && previous.rowBytes === rowBytes) {
+        if (previous?.end === end && previous.rowBytes === rowBytes && previous.sourceAddress === sourceAddress) {
             // A newer snapshot of the same pixels supersedes the older one on the GPU.
             this.pendingVramWrites.delete(start);
             previous.finish();
         } else {
             this.resolveVramWrites(start, size);
         }
-        this.pendingVramWrites.set(start, {end, rowBytes, finish});
+        this.pendingVramWrites.set(start, {end, rowBytes, sourceAddress, finish});
     }
 
     protected resolveVramWrites(start: number, size: number) {

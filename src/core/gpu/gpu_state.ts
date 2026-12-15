@@ -549,6 +549,8 @@ export class DepthTestState {
 	get enabled() { return bool1(this.data[Op.ZTESTENABLE]); }
 	get func() { return param8(this.data[Op.ZTST], 0); }
 	get mask() { return param16(this.data[Op.ZMSK], 0); }
+	get bufferOffset() { return param24(this.data[Op.ZBUFPTR]); }
+	get bufferStride() { return this.data[Op.ZBUFWIDTH] & 0x7FC; }
 	
 	get maxZ() { return param16(this.data[Op.MAXZ], 0); }
 	get minZ() { return param16(this.data[Op.MINZ], 0); }
