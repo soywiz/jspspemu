@@ -496,6 +496,8 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/clut/shifts',
     'gpu/commands/basic',
     'gpu/commands/cull',
+    'gpu/commands/material',
+    'gpu/lighting/shademap',
     'gpu/primitives/continue',
     'gpu/primitives/indices',
     'gpu/primitives/indices32',
