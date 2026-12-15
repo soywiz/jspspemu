@@ -1,45 +1,95 @@
-﻿import {Cancelable, mac2string, UidCollection} from "../../global/utils";
+﻿import {Cancelable, mac2string} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
-import {Thread} from "../manager/thread";
+import {I32, nativeFunction, PTR, U32} from "../utils";
+import {SceKernelErrors as Errors} from "../SceKernelErrors";
+
+const MATCHING_LIMIT = 15;
 
 export class sceNetAdhocMatching {
 	constructor(private context: EmulatorContext) {
 	}
 
-	private poolStat = { size: 0, maxsize: 0, freesize: 0 };
+	private poolSize?: number;
+	private readonly matchings = new Map<number, Matching>();
+	private nextId = 1;
+	private nextPort = 0x1000;
 
 	/** Initialise the Adhoc matching library */
 	@nativeFunction(0x2A2A1E07, 150)
 	@I32 sceNetAdhocMatchingInit(@I32 memSize: number) {
-		//stateOut.writeInt32(this.currentState);
-		this.poolStat.size = memSize;
-		this.poolStat.maxsize = memSize;
-		this.poolStat.freesize = memSize;
+		if (this.poolSize !== undefined) return Errors.ERROR_NET_MATCHING_ALREADY_INITIALIZED;
+		if (memSize < 0x20) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+		this.poolSize = memSize - 0x20;
 		return 0;
 	}
 
 	/** Terminate the Adhoc matching library */
 	@nativeFunction(0x7945ECDA, 150)
     @I32 sceNetAdhocMatchingTerm() {
+		for (const matching of this.matchings.values()) matching.stop();
+		this.matchings.clear();
+		this.poolSize = undefined;
+		this.nextId = 1;
+		this.nextPort = 0x1000;
 		return 0;
 	}
 
-	private matchings = new UidCollection<Matching>(1);
+	@nativeFunction(0x40F8F435, 150)
+	@I32 sceNetAdhocMatchingGetPoolMaxAlloc() {
+		if (this.poolSize === undefined) return Errors.ERROR_NET_MATCHING_NOT_INITIALIZED;
+		return 0;
+	}
+
+	@nativeFunction(0x9C5CFB7D, 150)
+	@I32 sceNetAdhocMatchingGetPoolStat(@PTR output: Stream | null) {
+		if (this.poolSize === undefined) return Errors.ERROR_NET_MATCHING_NOT_INITIALIZED;
+		if (!output || output.available < 12) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		output.writeInt32(this.poolSize);
+		output.writeInt32(0);
+		output.writeInt32(this.poolSize);
+		return 0;
+	}
 
 	/** Create an Adhoc matching object */
 	@nativeFunction(0xCA5EDA6F, 150)
     @I32 sceNetAdhocMatchingCreate(
-        @THREAD thread: Thread, @I32 mode: Mode,
+        @I32 mode: Mode,
         @I32 maxPeers: number, @I32 port: number, @I32 bufSize: number,
         @I32 helloDelay: number, @I32 pingDelay: number, @I32 initCount: number,
         @I32 msgDelay: number, @U32 callback: number
     ) {
-        const matching = new Matching(this.context, thread, mode, maxPeers, port, bufSize, helloDelay, pingDelay, initCount, msgDelay, callback);
-        matching.id = this.matchings.allocate(matching);
+		if (this.poolSize === undefined) return Errors.ERROR_NET_MATCHING_NOT_INITIALIZED;
+		if (mode < 1 || mode > 3) return Errors.ERROR_NET_MATCHING_INVALID_MODE;
+		if (maxPeers < 2 || maxPeers > 16) return Errors.ERROR_NET_MATCHING_INVALID_MAX_PEERS;
+		if (bufSize < 4 + maxPeers * 6) return Errors.ERROR_NET_MATCHING_RECEIVE_BUFFER_TOO_SHORT;
+		if ((mode !== Mode.Client && (helloDelay <= 0 || pingDelay <= 0)) || initCount < 0 || msgDelay <= 0) {
+			return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		}
+		if (this.matchings.size >= MATCHING_LIMIT) return Errors.ERROR_NET_MATCHING_NO_IDS;
+		port &= 0xFFFF;
+		if (!port) {
+			do {
+				port = this.nextPort;
+				this.nextPort = port === 0x7FFF ? 0x1000 : port + 1;
+			} while (this.portInUse(port));
+		}
+		if (this.portInUse(port)) return Errors.ERROR_NET_MATCHING_PORT_IN_USE;
+		let id: number;
+		do {
+			id = this.nextId;
+			this.nextId = id === MATCHING_LIMIT ? 1 : id + 1;
+		} while (this.matchings.has(id));
+		const matching = new Matching(this.context, mode, maxPeers, port, bufSize, helloDelay, pingDelay, initCount, msgDelay, callback);
+		matching.id = id;
+		this.matchings.set(id, matching);
 		return matching.id;
+	}
+
+	private portInUse(port: number) {
+		for (const matching of this.matchings.values()) if (matching.port === port) return true;
+		return false;
 	}
 
 	/** Select a matching target */
@@ -49,6 +99,8 @@ export class sceNetAdhocMatching {
         @I32 dataLength: number, @PTR dataPointer: Stream
     ) {
         const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
         const mac = macStream.readBytes(6);
         matching.selectTarget(mac, (dataPointer && dataLength) ? dataPointer.readBytes(dataLength) : null);
 		return 0;
@@ -57,6 +109,8 @@ export class sceNetAdhocMatching {
 	@nativeFunction(0xEA3C6108, 150)
     @I32 sceNetAdhocMatchingCancelTarget(@I32 matchingId: number, @PTR mac: Stream) {
         const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
         matching.cancelTarget(mac.readBytes(6));
 		return 0;
 	}
@@ -64,7 +118,10 @@ export class sceNetAdhocMatching {
 	/** Delete an Adhoc matching object */
 	@nativeFunction(0xF16EAF4F, 150)
     @I32 sceNetAdhocMatchingDelete(@I32 matchingId: number) {
-		this.matchings.remove(matchingId);
+		const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (matching.running) return Errors.ERROR_NET_MATCHING_RUNNING;
+		this.matchings.delete(matchingId);
 		return 0;
 	}
 
@@ -73,11 +130,13 @@ export class sceNetAdhocMatching {
     @I32 sceNetAdhocMatchingStart(
         @I32 matchingId: number, @I32 evthPri: number, @I32 evthStack: number,
         @I32 inthPri: number, @I32 inthStack: number, @I32 optLen: number,
-        @PTR optData: Stream
+        @PTR optData: Stream | null
     ) {
-		//throw (new Error("sceNetAdhocMatchingStart"));
         const matching = this.matchings.get(matchingId);
-        matching.hello = optData.readBytes(optLen);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (matching.running) return Errors.ERROR_NET_MATCHING_RUNNING;
+		if (optLen < 0 || optLen > (optData?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		matching.hello = optLen ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
 		matching.start();
 		return 0;
 	}
@@ -86,6 +145,7 @@ export class sceNetAdhocMatching {
 	@nativeFunction(0x32B156B3, 150)
     @I32 sceNetAdhocMatchingStop(@I32 matchingId: number) {
         const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
         matching.stop();
 		return 0;
 	}
@@ -103,38 +163,36 @@ export class Matching {
 
 	joinMac = '00:00:00:00:00:00';
 
-	constructor(private context: EmulatorContext, private thread: Thread, public mode: number, public maxPeers: number, public port: number, public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number, public msgDelay: number, public callback: number) {
+	constructor(private context: EmulatorContext, public mode: number, public maxPeers: number, public port: number, public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number, public msgDelay: number, public callback: number) {
 	}
 
 	private static MAC_ALL = new Uint8Array([0, 0, 0, 0, 0, 0]);
 
 	public mac = new Uint8Array([1, 2, 3, 4, 5, 6]);
 	public hello = new Uint8Array(0);
-	private helloTimer = -1;
-	private dataTimer = -1;
+	private cancelHello?: () => void;
 	private onMessageCancelable: Cancelable | null = null;
 	private state = State.START;
 
+	get running() { return this.onMessageCancelable !== null; }
+
 	private sendHello() {
-		if (this.state != State.START) return;
-		this.sendMessage(Event.Hello, Matching.MAC_ALL, this.hello);
+		if (this.state === State.START) this.sendMessage(Event.Hello, Matching.MAC_ALL, this.hello);
+		this.cancelHello = this.context.threadManager.clock.schedule(this.helloDelay, () => this.sendHello());
 	}
 
 	start() {
+		this.state = State.START;
 		this.onMessageCancelable = this.context.netManager.onmessage(this.port).add(packet => {
-			this.notify((<any>Event)[packet.type], packet.mac, packet.payload);
-		})
-
-		this.helloTimer = setInterval(() => { this.sendHello(); }, this.helloDelay / 1000) as any;
-		this.sendHello();
-
-		this.dataTimer = setInterval(() => {
-		}, this.msgDelay / 1000) as any;
+			const event = Event[packet.type as keyof typeof Event];
+			if (typeof event === 'number') this.notify(event, packet.mac, packet.payload);
+		});
+		if (this.mode !== Mode.Client) this.sendHello();
 	}
 
 	stop() {
-		clearInterval(this.helloTimer);
-		clearInterval(this.dataTimer);
+		this.cancelHello?.();
+		this.cancelHello = undefined;
 
 		if (this.onMessageCancelable) {
 			this.onMessageCancelable.cancel();
