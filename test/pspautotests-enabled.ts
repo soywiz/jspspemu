@@ -602,6 +602,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/textures/mipunset',
     'gpu/textures/rotate',
     'gpu/textures/size',
+    'gpu/triangle/triangle',
     'gpu/vertices/carry',
     'gpu/vertices/colors',
     'gpu/vertices/morph',

@@ -35,7 +35,7 @@ export interface ImmediateColorPlane {
     dy: ColorComponents;
 }
 
-function immediateColorPlane(vertices: ImmediateVertex[]): ImmediateColorPlane | undefined {
+export function geColorPlane(vertices: readonly Pick<ImmediateVertex, 'x' | 'y' | 'color'>[]): ImmediateColorPlane | undefined {
     const points = vertices.map(({x, y, color}) => ({x: x * 16, y: y * 16, color}));
     const [a, b, c] = points;
     const bx = b.x - a.x, by = b.y - a.y;
@@ -155,7 +155,7 @@ export class ImmediateVertices {
             this.data.setUint32(offset + immediateColorFogOffset, vertex.secondary | (vertex.fog << 24), true);
         });
         const colorPlane = primitive === PrimitiveType.Triangles && (flags & ImmediateFlags.Gouraud)
-            ? immediateColorPlane(vertices) : undefined;
+            ? geColorPlane(vertices) : undefined;
         return {bytes: this.packed.subarray(0, vertices.length * immediateVertexStride), count: vertices.length, primitive, flags, colorPlane};
     }
 }

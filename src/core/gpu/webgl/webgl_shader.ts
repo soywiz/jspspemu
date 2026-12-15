@@ -22,6 +22,7 @@ export const enum VertexEffects {
 	Immediate = 4096,
 	Dithering = 8192,
 	FramebufferFeedback = 16384,
+	ColorPlane = 32768,
 }
 
 export class ShaderCache {
@@ -64,6 +65,7 @@ export class ShaderCache {
 		if (effects & VertexEffects.Immediate) defines.push('IMMEDIATE 1');
 		if (effects & VertexEffects.Dithering) defines.push('DITHERING 1');
 		if (effects & VertexEffects.FramebufferFeedback) defines.push('FRAMEBUFFER_FEEDBACK 1');
+		if (effects & VertexEffects.ColorPlane) defines.push('COLOR_PLANE 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
         defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);

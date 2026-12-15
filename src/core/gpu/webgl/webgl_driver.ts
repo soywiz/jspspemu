@@ -7,7 +7,7 @@ GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
 import { ShaderCache, VertexEffects } from './webgl_shader';
-import {immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
+import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import { Texture, TextureHandler } from './webgl_texture';
 import { WebGlDepthReadback } from './webgl_depth';
@@ -17,11 +17,12 @@ import {downloadFileAsync} from "../../../global/async";
 import {Stream} from "../../../global/stream";
 import {PromiseFast, Signal1} from "../../../global/utils";
 import {ClearBufferSet, GL} from "./webgl_enums";
-import {mat4} from "../../../global/math";
+import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
+import {addViewportCenter, geMatrixDot, geReciprocal, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 
@@ -119,18 +120,20 @@ export class WebGlPspDrawDriver {
 	projectionMatrix = mat4.create();
 	viewMatrix = mat4.create();
 	worldMatrix = mat4.create();
+	private worldViewMatrix = mat4.create();
 	transformMatrix = mat4.create();
 	transformMatrix2d = mat4.create();
 
 	setMatrices(projectionMatrix: Float32Array, viewMatrix: Float32Array, worldMatrix: Float32Array) {
+		if (projectionMatrix.every((value, index) => value === this.projectionMatrix[index]) &&
+			viewMatrix.every((value, index) => value === this.viewMatrix[MAT4_3_IDX[index]]) &&
+			worldMatrix.every((value, index) => value === this.worldMatrix[MAT4_3_IDX[index]])) return;
 		mat4.from4x4(this.projectionMatrix, projectionMatrix);
 		mat4.from4x3(this.viewMatrix, viewMatrix);
 		mat4.from4x3(this.worldMatrix, worldMatrix);
 
-		mat4.identity(this.transformMatrix);
-		mat4.multiply(this.transformMatrix, this.transformMatrix, this.projectionMatrix);
-		mat4.multiply(this.transformMatrix, this.transformMatrix, this.viewMatrix);
-		mat4.multiply(this.transformMatrix, this.transformMatrix, this.worldMatrix);
+		multiplyGeMatrices(this.worldViewMatrix, this.viewMatrix, this.worldMatrix);
+		multiplyGeMatrices(this.transformMatrix, this.projectionMatrix, this.worldViewMatrix);
 	}
 
 	private enableDisable(type: number, enable: boolean) {
@@ -383,6 +386,16 @@ export class WebGlPspDrawDriver {
     private depthWriteOffset = 0;
     private depthWriteStride = 0;
 
+    readFramebuffer() {
+        const target = this.activeColorTarget;
+        if (target) this.uploadCpuFramebuffer(target, false, false, this.activeStencil);
+        const gl = this.gl;
+        const {drawingBufferWidth: width, drawingBufferHeight: height} = gl;
+        const pixels = new Uint8Array(width * height * 4);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        return pixels;
+    }
+
     captureFrame() {
         const transfer = this.lastTransfer;
         const normal = this.carriedNormal.slice();
@@ -605,6 +618,46 @@ export class WebGlPspDrawDriver {
         return stencil;
     }
 
+    private triangleColorPlane(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const matrix = this.transformMatrix;
+        const viewport = this.state.viewport;
+        const offset = this.state.offset;
+        const positionType = vertex.position;
+        const scale = vertex.transform2D ? 1 : positionType === NumericEnum.Byte ? 128 : positionType === NumericEnum.Short ? 32768 : 1;
+        const points: {x: number; y: number; color: number}[] = [];
+        for (const index of indices) {
+            const base = index * vertex.size;
+            if (base + vertex.size > input.length) return;
+            const position = base + vertex.positionOffset;
+            let x = readVertexComponent(view, position, positionType) / scale;
+            let y = readVertexComponent(view, position + vertex.positionSize, positionType) / scale;
+            if (!vertex.transform2D) {
+                const z = truncateFloat24(readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale);
+                x = truncateFloat24(x);
+                y = truncateFloat24(y);
+                const w = geMatrixDot(matrix, 3, x, y, z, 1);
+                if (!(w > 0) || !Number.isFinite(w)) return;
+                const reciprocalW = geReciprocal(w);
+                const ndcX = geMatrixDot(matrix, 0, x, y, z, 1) * reciprocalW;
+                const ndcY = geMatrixDot(matrix, 1, x, y, z, 1) * reciprocalW;
+                const screenX = addViewportCenter(truncateFloat24(truncateFloat24(ndcX) * viewport.width), viewport.x);
+                const screenY = addViewportCenter(truncateFloat24(truncateFloat24(ndcY) * viewport.height), viewport.y);
+                x = Math.floor(screenX * 16) / 16 - offset.x;
+                y = Math.floor(screenY * 16) / 16 - offset.y;
+            } else {
+                x = Math.trunc(x * 16) / 16;
+                y = Math.trunc(y * 16) / 16;
+            }
+            const colorOffset = base + vertex.colorOffset;
+            const color = vertex.color === ColorEnum.Color8888 ? view.getUint32(colorOffset, true) :
+                PixelConverter.unpackToRGBA(vertex.color - ColorEnum.Color5650, view.getUint16(colorOffset, true));
+            points.push({x, y, color});
+        }
+        if (points.every(point => point.color === points[0].color)) return;
+        return geColorPlane(points);
+    }
+
     private uploadCpuFramebuffer(target: ColorTarget, restore: boolean, restoreStencil: boolean, keepStencil: boolean) {
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
         if (!dirty && !restore && !restoreStencil) return;
@@ -798,6 +851,11 @@ export class WebGlPspDrawDriver {
         if ((effects & (VertexEffects.Lines | VertexEffects.Triangles)) && state.shadeModel === ShadingModelEnum.Flat) {
             effects |= VertexEffects.FlatShading;
         }
+		const plane = batch.immediate ? batch.immediateColorPlane :
+			batch.indexCount === 3 && (effects & VertexEffects.Triangles) && !(effects & VertexEffects.FlatShading) &&
+			vs.hasColor && !vs.hasWeight && !lighting && !(vs.transform2D && vs.position === NumericEnum.Byte)
+				? this.triangleColorPlane(input, vs, indices.subarray(batch.indexLow, batch.indexHigh)) : undefined;
+		if (plane) effects |= VertexEffects.ColorPlane;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (textured && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
@@ -819,21 +877,17 @@ export class WebGlPspDrawDriver {
 			rgb('u_blendFixDestination', state.data[Op.DFIX]);
 			rgb('u_colorWriteMask', colorMask);
 		}
-		if (effects & (VertexEffects.Immediate | VertexEffects.Dithering)) {
+		if (effects & (VertexEffects.ColorPlane | VertexEffects.Dithering)) {
 			program.getUniform('u_gePixelCoordinates').set2f(this.getScaleRatio(), this.canvas.height);
 		}
 		if (effects & VertexEffects.Dithering) {
 			const data = state.data;
 			program.getUniform('u_geDitherMatrix').set4i(data[Op.DTH0], data[Op.DTH1], data[Op.DTH2], data[Op.DTH3]);
 		}
-		if (batch.immediate) {
-			const plane = batch.immediateColorPlane;
-			program.getUniform('u_immediateColorPlane').set1i(Number(!!plane));
-			if (plane) {
-				program.getUniform('u_immediateColorBase').set4i(...plane.base);
-				program.getUniform('u_immediateColorDx').set4i(...plane.dx);
-				program.getUniform('u_immediateColorDy').set4i(...plane.dy);
-			}
+		if (plane) {
+			program.getUniform('u_geColorBase').set4i(...plane.base);
+			program.getUniform('u_geColorDx').set4i(...plane.dx);
+			program.getUniform('u_geColorDy').set4i(...plane.dy);
 		}
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);

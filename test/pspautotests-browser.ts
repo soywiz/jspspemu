@@ -23,11 +23,7 @@ function createRenderer(emulator: Emulator) {
     });
 
     return {
-        capture() {
-            const pixels = new Uint8Array(canvas.width * canvas.height * 4);
-            gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-            return pixels;
-        },
+        capture: () => driver.readFramebuffer(),
         dispose() { gl.getExtension('WEBGL_lose_context')?.loseContext(); },
     };
 }

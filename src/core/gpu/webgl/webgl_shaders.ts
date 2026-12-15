@@ -1,39 +1,10 @@
 // https://plugins.jetbrains.com/plugin/6993-glsl-support
 
-function textureReciprocalTable() {
-    // Fit each segment to the reciprocal over its 256 input mantissas, minimizing the
-    // largest error after the GE's rounding step. Keep exact powers of two exact.
-    const segments: string[] = [];
-    for (let segment = 0; segment < 128; segment++) {
-        const start = 1 + segment / 128;
-        const end = start + 1 / 128;
-        const intercept = Math.floor(131072 / start);
-        const slope = Math.round(32768 * (1 / end - 1 / start));
-        const exact = Float64Array.from({length: 256}, (_, step) => 65536 / (start + step / 32768));
-        const minIntercept = segment === 0 ? intercept : intercept - 3;
-        const maxIntercept = segment === 0 ? intercept : intercept + 2;
-        let bestIntercept = intercept, bestSlope = slope, bestError = Infinity;
-        for (let b = minIntercept; b <= maxIntercept; b++) {
-            for (let m = slope - 2; m <= slope + 2; m++) {
-                let error = 0;
-                for (let step = 0; step < exact.length && error < bestError; step++) {
-                    error = Math.max(error, Math.abs(((64 * b + 63 + m * step) >> 7) - exact[step]));
-                }
-                if (error < bestError) {
-                    bestError = error;
-                    bestIntercept = b;
-                    bestSlope = m;
-                }
-            }
-        }
-        segments.push(`ivec2(${bestIntercept}, ${bestSlope})`);
-    }
-    return segments.join(', ');
-}
+import {geReciprocalTable} from '../gpu_math';
 
 //language=glsl
 const geReciprocalShader = `
-  const highp ivec2 reciprocalSegment[128] = ivec2[](${textureReciprocalTable()});
+  const highp ivec2 reciprocalSegment[128] = ivec2[](${geReciprocalTable.map(([base, slope]) => `ivec2(${base}, ${slope})`).join(', ')});
 
   highp float geReciprocal(highp float q) {
     highp uint bits = floatBitsToUint(q);
@@ -147,16 +118,15 @@ uniform int u_framebufferFormat;
   uniform vec4 u_fogColor;
 #endif
 
-#ifdef IMMEDIATE
-  uniform highp int u_immediateColorPlane;
-  uniform highp ivec4 u_immediateColorBase;
-  uniform highp ivec4 u_immediateColorDx;
-  uniform highp ivec4 u_immediateColorDy;
+#ifdef COLOR_PLANE
+  uniform highp ivec4 u_geColorBase;
+  uniform highp ivec4 u_geColorDx;
+  uniform highp ivec4 u_geColorDy;
 #endif
 #ifdef DITHERING
   uniform highp ivec4 u_geDitherMatrix;
 #endif
-#if defined(IMMEDIATE) || defined(DITHERING)
+#if defined(COLOR_PLANE) || defined(DITHERING)
   uniform highp vec2 u_gePixelCoordinates;
   highp vec2 gePixelPosition() {
     return vec2(gl_FragCoord.x, u_gePixelCoordinates.y - gl_FragCoord.y) / u_gePixelCoordinates.x;
@@ -362,12 +332,10 @@ void main() {
         color = floor(color * 255.0 + 1.0 / 65536.0) / 255.0;
         fragColor = color;
       #endif
-      #ifdef IMMEDIATE
-        if (u_immediateColorPlane != 0) {
-          highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
-          highp ivec4 color = (u_immediateColorBase + subpixel.x * u_immediateColorDx + subpixel.y * u_immediateColorDy) >> 14;
-          fragColor = vec4(clamp(color, ivec4(0), ivec4(255))) / 255.0;
-        }
+      #ifdef COLOR_PLANE
+        highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
+        highp ivec4 geColor = (u_geColorBase + subpixel.x * u_geColorDx + subpixel.y * u_geColorDy) >> 14;
+        fragColor = vec4(clamp(geColor, ivec4(0), ivec4(255))) / 255.0;
       #endif
     #else
       fragColor = uniformColor;

@@ -1,4 +1,4 @@
-import {MathFloat} from '../../global/math';
+import {addViewportCenter, truncateFloat24} from './gpu_math';
 import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
 import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
 
@@ -202,15 +202,4 @@ function alignSpriteSpan(output: Float32Array, first: number, second: number, sc
     output[1] = (end + offset - center) / scale;
     output[2] = (16 * start - a) / (b - a);
     output[3] = (16 * end - a) / (b - a);
-}
-
-function truncateFloat24(value: number) {
-    return MathFloat.reinterpretIntAsFloat(MathFloat.reinterpretFloatAsInt(value) & 0xFFFFFF00);
-}
-
-function addViewportCenter(position: number, center: number) {
-    if (!position || !center) return position + center;
-    // The GE aligns both terms to the larger exponent's 15 fractional bits before adding.
-    const scale = 2 ** (15 - Math.floor(Math.log2(Math.max(Math.abs(position), Math.abs(center)))));
-    return (Math.trunc(position * scale) + Math.trunc(center * scale)) / scale;
 }
