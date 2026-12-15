@@ -44,13 +44,13 @@ uniform int u_enableTextures;
 uniform int u_enableBilinear;
 
 #if defined(VERTEX_COLOR) || defined(LIGHTING)
-  in vec4 v_Color;
+  in highp vec4 v_Color;
 #else
   uniform vec4 uniformColor;
 #endif
 
 #ifdef LIGHTING
-  in vec3 v_Specular;
+  in highp vec3 v_Specular;
 #endif
 
 #ifdef FOG
@@ -246,7 +246,12 @@ void main() {
     #if defined(VERTEX_COLOR) || defined(LIGHTING)
       fragColor = v_Color;
       #ifdef TRIANGLE_PRIMITIVE
-        fragColor = originalRasterSample(v_Color);
+        highp vec4 color = originalRasterSample(v_Color);
+        #ifdef LIGHTING
+          // The GE truncates interpolated lighting to whole color channels.
+          color = floor(color * 255.0 + 1.0 / 65536.0) / 255.0;
+        #endif
+        fragColor = color;
       #endif
     #else
       fragColor = uniformColor;
@@ -268,7 +273,8 @@ void main() {
     #endif
     #ifdef LIGHTING
       #ifdef TRIANGLE_PRIMITIVE
-        fragColor.rgb += originalRasterSample(vec4(v_Specular, 0.0)).rgb;
+        highp vec3 specular = originalRasterSample(vec4(v_Specular, 0.0)).rgb;
+        fragColor.rgb += floor(specular * 255.0 + 1.0 / 65536.0) / 255.0;
       #else
         fragColor.rgb += v_Specular;
       #endif
@@ -342,7 +348,7 @@ uniform int u_enableSkinning;
 #endif
 
 #if defined(VERTEX_COLOR) || defined(LIGHTING)
-  out vec4 v_Color;
+  out highp vec4 v_Color;
 #endif
 
 #ifdef FOG
@@ -388,7 +394,7 @@ uniform int u_enableSkinning;
   uniform highp float u_specularPower;
   uniform int u_materialUpdate;
   uniform int u_separateSpecular;
-  out vec3 v_Specular;
+  out highp vec3 v_Specular;
 
   highp float lightPower(highp float base, highp float exponent) {
     if ((floatBitsToUint(exponent) & 0x80000000u) != 0u || exponent == 0.0) return 1.0;
@@ -403,44 +409,111 @@ uniform int u_enableSkinning;
     return exp2(floor(value)) * (1.0 + fract(value));
   }
 
-  void applyLighting(highp vec3 position, vec3 normal, vec3 viewDirection) {
+  highp ivec4 lightColorProduct(vec4 light, vec4 material) {
+    highp ivec4 lightBytes = ivec4(round(light * 255.0));
+    highp ivec4 materialBytes = ivec4(round(material * 255.0));
+    return ((2 * lightBytes + 1) * (2 * materialBytes + 1)) >> 10;
+  }
+
+  highp ivec3 scaleLight(highp ivec3 color, highp float factor) {
+    // The light intensity, distance attenuation, and spot factor each round separately.
+    highp int light = int(clamp(factor, 0.0, 1.0) * 256.0);
+    return ((2 * color + 1) * (2 * light + 1)) >> 10;
+  }
+
+  highp vec3 spotDirection(highp vec3 direction) {
+    highp uvec3 bits = floatBitsToUint(direction);
+    bvec3 saturated = equal(bits & uvec3(0x7f800000u), uvec3(0x7f800000u));
+    if (any(saturated)) {
+      // Infinite or NaN components dominate the normalized direction with their original sign.
+      highp vec3 signs = uintBitsToFloat((bits & uvec3(0x80000000u)) | uvec3(0x3f800000u));
+      direction = mix(vec3(0.0), signs, saturated);
+    }
+    return direction;
+  }
+
+  highp vec3 geFloat24(highp vec3 value) {
+    return uintBitsToFloat(floatBitsToUint(value) & uvec3(0xffffff00u));
+  }
+
+  highp float lightDot(highp vec3 left, highp vec3 right) {
+    highp ivec3 leftExponents = ivec3((floatBitsToUint(left) >> 23u) & uvec3(255u));
+    highp ivec3 rightExponents = ivec3((floatBitsToUint(right) >> 23u) & uvec3(255u));
+    highp vec3 exponents = mix(vec3(-256.0), vec3(leftExponents + rightExponents - 254),
+        greaterThan(min(leftExponents, rightExponents), ivec3(0)));
+    highp float exponent = max(exponents.x, max(exponents.y, exponents.z));
+    // The GE aligns the component products to the precision of the largest term.
+    highp float weight = exp2(exponent - 15.0);
+    if (!(weight > 0.0) || isinf(weight)) return dot(left, right);
+    highp vec3 terms = trunc(geFloat24(left) * geFloat24(right) / weight);
+    highp float sum = (terms.x + terms.y + terms.z) * weight;
+    return uintBitsToFloat(floatBitsToUint(sum) & 0xffffff00u);
+  }
+
+  highp float lightDistance(highp float squaredLength) {
+    highp uint bits = floatBitsToUint(sqrt(squaredLength)) & 0xffffff00u;
+    highp float distance = uintBitsToFloat(bits);
+    highp float leading = uintBitsToFloat(bits & 0x7f800000u);
+    highp float remainder = distance - leading;
+    // Test the remainder separately so float32 rounding cannot advance a 24-bit distance across its boundary.
+    if (squaredLength - leading * leading < remainder * (2.0 * leading + remainder)) {
+      distance = uintBitsToFloat(bits - 256u);
+    }
+    return distance;
+  }
+
+  void applyLighting(highp vec3 position, highp vec3 normal, highp vec3 viewDirection) {
     vec4 vertexColor = u_materialAmbient;
     #ifdef VERTEX_COLOR
       vertexColor = v_Color;
     #endif
     vec4 ambient = (u_materialUpdate & 1) != 0 ? vertexColor : u_materialAmbient;
-    vec3 diffuse = ((u_materialUpdate & 2) != 0 ? vertexColor : u_materialDiffuse).rgb;
-    vec3 specular = ((u_materialUpdate & 4) != 0 ? vertexColor : u_materialSpecular).rgb;
-    vec3 primary = u_globalAmbient.rgb * ambient.rgb + u_materialEmissive.rgb;
-    vec3 secondary = vec3(0.0);
+    vec4 diffuse = (u_materialUpdate & 2) != 0 ? vertexColor : u_materialDiffuse;
+    vec4 specular = (u_materialUpdate & 4) != 0 ? vertexColor : u_materialSpecular;
+    highp ivec4 primary = lightColorProduct(u_globalAmbient, ambient);
+    primary.rgb += ivec3(round(u_materialEmissive.rgb * 255.0));
+    highp ivec3 secondary = ivec3(0);
     for (int i = 0; i < 4; i++) {
       Light light = u_lights[i];
       if (light.ambient.w == 0.0) continue;
       float type = light.position.w;
       highp vec3 delta = type == 0.0 ? light.position.xyz : light.position.xyz - position;
-      vec3 direction = unitVector(delta);
-      highp float distanceToLight = length(delta);
-      float scale = 1.0;
+      highp vec3 direction = unitVector(delta);
+      highp float attenuation = 1.0;
+      highp float spot = 1.0;
       if (type != 0.0) {
-        highp float factor = dot(light.attenuation.xyz, vec3(1.0, distanceToLight, distanceToLight * distanceToLight));
-        scale = factor == 0.0 ? 1.0 : clamp(1.0 / factor, 0.0, 1.0);
+        delta = geFloat24(delta);
+        highp float squaredDistance = dot(delta, delta);
+        highp float squaredLength = lightDot(delta, delta);
+        highp float distance = lightDistance(squaredLength);
+        highp float factor = dot(light.attenuation.xyz, vec3(1.0, distance, squaredDistance));
+        attenuation = factor > 0.0 ? min(1.0, 1.0 / factor) : 0.0;
+        direction = squaredLength > 0.0 ? geFloat24(delta * inversesqrt(squaredLength)) : vec3(0.0, 0.0, 1.0);
       }
       if (type >= 2.0) {
-        float cosine = dot(direction, unitVector(light.spotDirection.xyz));
-        scale *= cosine < light.spotDirection.w ? 0.0 : lightPower(cosine, light.attenuation.w);
+        highp vec3 spotVec = spotDirection(light.spotDirection.xyz);
+        highp float spotLength = lightDot(spotVec, spotVec);
+        highp float cosine = spotLength > 0.0 ? lightDot(direction, spotVec) * inversesqrt(spotLength) : 0.0;
+        highp float cutoff = light.spotDirection.w;
+        if (isnan(cutoff) && (floatBitsToUint(cutoff) & 0x80000000u) != 0u) cutoff = 0.0;
+        spot = cosine >= cutoff ? lightPower(cosine, light.attenuation.w) : 0.0;
       }
-      float facing = dot(normal, direction);
-      float lambert = max(0.0, facing);
+      highp float facing = dot(normal, direction);
+      highp float lambert = max(0.0, facing);
       if (light.diffuse.w == 2.0) lambert = lightPower(lambert, u_specularPower);
-      primary += scale * (light.ambient.rgb * ambient.rgb + lambert * light.diffuse.rgb * diffuse);
+      highp ivec3 ambientColor = lightColorProduct(light.ambient, ambient).rgb;
+      highp ivec3 diffuseColor = scaleLight(lightColorProduct(light.diffuse, diffuse).rgb, lambert);
+      primary.rgb += scaleLight(scaleLight(ambientColor, attenuation), spot);
+      primary.rgb += scaleLight(scaleLight(diffuseColor, attenuation), spot);
       if (light.diffuse.w == 1.0 && facing >= 0.0) {
-        float highlight = dot(normal, unitVector(direction + viewDirection));
-        if (highlight > 0.0) secondary += scale * lightPower(highlight, u_specularPower) * light.specular.rgb * specular;
+        highp float highlight = dot(normal, unitVector(direction + viewDirection));
+        highp ivec3 specularColor = scaleLight(lightColorProduct(light.specular, specular).rgb, lightPower(highlight, u_specularPower));
+        secondary += scaleLight(scaleLight(specularColor, attenuation), spot);
       }
     }
-    if (u_separateSpecular == 0) primary += secondary;
-    v_Color = clamp(vec4(primary, u_globalAmbient.a * ambient.a), 0.0, 1.0);
-    v_Specular = u_separateSpecular == 0 ? vec3(0.0) : clamp(secondary, 0.0, 1.0);
+    if (u_separateSpecular == 0) primary.rgb += secondary;
+    v_Color = vec4(clamp(primary, ivec4(0), ivec4(255))) / 255.0;
+    v_Specular = u_separateSpecular == 0 ? vec3(0.0) : vec3(clamp(secondary, ivec3(0), ivec3(255))) / 255.0;
   }
 #endif
 
