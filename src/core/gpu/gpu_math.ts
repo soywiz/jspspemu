@@ -34,6 +34,28 @@ export function multiplyGeMatrices(out: Float32Array, left: Float32Array, right:
     }
 }
 
+export function geTrianglePlane(vertices: readonly {x: number; y: number}[]) {
+    const points = vertices.map(({x, y}, index) => ({x: x * 16, y: y * 16, index}));
+    const [a, b, c] = points;
+    const bx = b.x - a.x, by = b.y - a.y;
+    const cx = c.x - a.x, cy = c.y - a.y;
+    const determinant = bx * cy - cx * by;
+    if (!Number.isFinite(determinant) || !determinant) return;
+    const [top, middle, bottom] = points.slice().sort((left, right) => left.y - right.y || left.x - right.x);
+    const edge = (bottom.x - top.x) * (middle.y - top.y) - (bottom.y - top.y) * (middle.x - top.x);
+    const rightEdge = edge > 0 && top.y < middle.y && middle.y < bottom.y;
+    const [anchor] = points.sort((left, right) => (rightEdge ? right.x - left.x : left.x - right.x) || left.y - right.y);
+    return (values: readonly number[]) => {
+        const ba = values[1] - values[0], ca = values[2] - values[0];
+        // The GE steps the fixed-point plane in 1/16-pixel increments.
+        const dx = Math.floor((ba * cy - ca * by) * 16384 / determinant);
+        const dy = Math.floor((ca * bx - ba * cx) * 16384 / determinant);
+        const base = values[anchor.index] * 16384 - dx * anchor.x - dy * anchor.y;
+        const limit = Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy);
+        if (limit < 0x80000000) return {base, dx, dy};
+    };
+}
+
 function textureReciprocalTable() {
     // Fit each segment to the reciprocal over its 256 input mantissas, minimizing the
     // largest error after the GE's rounding step. Keep exact powers of two exact.

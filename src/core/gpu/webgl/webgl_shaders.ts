@@ -126,7 +126,13 @@ uniform int u_framebufferFormat;
 #ifdef DITHERING
   uniform highp ivec4 u_geDitherMatrix;
 #endif
-#if defined(COLOR_PLANE) || defined(DITHERING)
+#ifdef TEXTURE_PLANE
+  uniform highp ivec3 u_geTextureBase;
+  uniform highp ivec3 u_geTextureDx;
+  uniform highp ivec3 u_geTextureDy;
+  uniform highp vec3 u_geTextureScale;
+#endif
+#if defined(COLOR_PLANE) || defined(TEXTURE_PLANE) || defined(DITHERING)
   uniform highp vec2 u_gePixelCoordinates;
   highp vec2 gePixelPosition() {
     return vec2(gl_FragCoord.x, u_gePixelCoordinates.y - gl_FragCoord.y) / u_gePixelCoordinates.x;
@@ -344,7 +350,13 @@ void main() {
     #ifdef VERTEX_TEXTURE
       if (u_enableTextures != 0) {
         #ifdef TEXTURE_PROJECTION
-          highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);
+          #ifdef TEXTURE_PLANE
+            highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
+            highp ivec3 stq = (u_geTextureBase + subpixel.x * u_geTextureDx + subpixel.y * u_geTextureDy) >> 14;
+            highp vec3 texcoord = uintBitsToFloat(floatBitsToUint(vec3(stq) * u_geTextureScale) & uvec3(0xffffff00u));
+          #else
+            highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);
+          #endif
           highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
         #elif defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D)
           highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);

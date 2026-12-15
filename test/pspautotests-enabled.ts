@@ -606,6 +606,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/texfunc/modulate',
     'gpu/texfunc/replace',
     'gpu/texmtx/negq',
+    'gpu/texmtx/normals',
     'gpu/texmtx/prims',
     'gpu/texmtx/source',
     'gpu/texmtx/uvs',

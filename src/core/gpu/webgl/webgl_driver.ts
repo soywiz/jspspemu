@@ -2,7 +2,7 @@
 import "./webgl_enums"
 import {
 GpuState, Color, ColorEnum, NumericEnum, TextureEffect, VertexInfo, PrimitiveType,
-CullingDirection, GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureMapMode,
+CullingDirection, GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureMapMode, TextureProjectionMapMode,
 GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
@@ -23,7 +23,7 @@ import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertex
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {clipPrimitives} from '../gpu_clipping';
-import {addViewportCenter, geMatrixDot, geReciprocal, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {addViewportCenter, geMatrixDot, geReciprocal, geTrianglePlane, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 
@@ -39,6 +39,14 @@ interface ColorTarget {
 
 const displayWidth = 480;
 const drawWidth = 512;
+
+function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
+    const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
+    const swap = type === PrimitiveType.TriangleStrip && (triangle & 1) !== 0;
+    output[offset] = indices[type === PrimitiveType.TriangleFan ? start : first + Number(swap)];
+    output[offset + 1] = indices[first + Number(!swap)];
+    output[offset + 2] = indices[first + 2];
+}
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
@@ -551,11 +559,8 @@ export class WebGlPspDrawDriver {
         let first = firstIndex, end = endIndex;
         if (connectedTriangles) {
             const triangles = new Uint32Array(Math.max(0, end - first - 2) * 3);
-            for (let i = first, dst = 0; i + 2 < end; i++, dst += 3) {
-                const swap = triangleStrip && ((i - first) & 1) !== 0;
-                triangles[dst] = indices[triangleFan ? first : i + Number(swap)];
-                triangles[dst + 1] = indices[i + Number(!swap)];
-                triangles[dst + 2] = indices[i + 2];
+            for (let triangle = 0; triangle * 3 < triangles.length; triangle++) {
+                writeTriangleIndices(triangles, triangle * 3, indices, type, first, triangle);
             }
             this.feedbackIndexBuffer ??= gl.createBuffer();
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.feedbackIndexBuffer);
@@ -632,44 +637,82 @@ export class WebGlPspDrawDriver {
         return stencil;
     }
 
-    private triangleColorPlane(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
-        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    private trianglePosition(view: DataView, vertex: VertexInfo, index: number) {
+        const base = index * vertex.size;
+        if (base + vertex.size > view.byteLength) return;
         const matrix = this.transformMatrix;
-        const viewport = this.state.viewport;
-        const offset = this.state.offset;
+        const {viewport, offset} = this.state;
+        const position = base + vertex.positionOffset;
         const positionType = vertex.position;
         const scale = vertex.transform2D ? 1 : positionType === NumericEnum.Byte ? 128 : positionType === NumericEnum.Short ? 32768 : 1;
+        const x = readVertexComponent(view, position, positionType) / scale;
+        const y = readVertexComponent(view, position + vertex.positionSize, positionType) / scale;
+        if (vertex.transform2D) return {x: Math.trunc(x * 16) / 16, y: Math.trunc(y * 16) / 16, reciprocalW: 1};
+        const z = truncateFloat24(readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale);
+        const tx = truncateFloat24(x), ty = truncateFloat24(y);
+        const w = geMatrixDot(matrix, 3, tx, ty, z, 1);
+        if (!(w > 0) || !Number.isFinite(w)) return;
+        const reciprocalW = geReciprocal(w);
+        const ndcX = truncateFloat24(geMatrixDot(matrix, 0, tx, ty, z, 1) * reciprocalW);
+        const ndcY = truncateFloat24(geMatrixDot(matrix, 1, tx, ty, z, 1) * reciprocalW);
+        const screenX = addViewportCenter(truncateFloat24(ndcX * viewport.width), viewport.x);
+        const screenY = addViewportCenter(truncateFloat24(ndcY * viewport.height), viewport.y);
+        return {x: Math.floor(screenX * 16) / 16 - offset.x, y: Math.floor(screenY * 16) / 16 - offset.y, reciprocalW};
+    }
+
+    private triangleColorPlane(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const points: {x: number; y: number; color: number}[] = [];
         for (const index of indices) {
-            const base = index * vertex.size;
-            if (base + vertex.size > input.length) return;
-            const position = base + vertex.positionOffset;
-            let x = readVertexComponent(view, position, positionType) / scale;
-            let y = readVertexComponent(view, position + vertex.positionSize, positionType) / scale;
-            if (!vertex.transform2D) {
-                const z = truncateFloat24(readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale);
-                x = truncateFloat24(x);
-                y = truncateFloat24(y);
-                const w = geMatrixDot(matrix, 3, x, y, z, 1);
-                if (!(w > 0) || !Number.isFinite(w)) return;
-                const reciprocalW = geReciprocal(w);
-                const ndcX = geMatrixDot(matrix, 0, x, y, z, 1) * reciprocalW;
-                const ndcY = geMatrixDot(matrix, 1, x, y, z, 1) * reciprocalW;
-                const screenX = addViewportCenter(truncateFloat24(truncateFloat24(ndcX) * viewport.width), viewport.x);
-                const screenY = addViewportCenter(truncateFloat24(truncateFloat24(ndcY) * viewport.height), viewport.y);
-                x = Math.floor(screenX * 16) / 16 - offset.x;
-                y = Math.floor(screenY * 16) / 16 - offset.y;
-            } else {
-                x = Math.trunc(x * 16) / 16;
-                y = Math.trunc(y * 16) / 16;
-            }
-            const colorOffset = base + vertex.colorOffset;
+            const point = this.trianglePosition(view, vertex, index);
+            if (!point) return;
+            const colorOffset = index * vertex.size + vertex.colorOffset;
             const color = vertex.color === ColorEnum.Color8888 ? view.getUint32(colorOffset, true) :
                 PixelConverter.unpackToRGBA(vertex.color - ColorEnum.Color5650, view.getUint16(colorOffset, true));
-            points.push({x, y, color});
+            points.push({...point, color});
         }
         if (points.every(point => point.color === points[0].color)) return;
         return geColorPlane(points);
+    }
+
+    private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType) {
+        const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
+        const count = connected ? indices.length - 2 : Math.floor(indices.length / 3);
+        // Keep larger meshes batched in WebGL rather than submitting a draw per triangle.
+        if (count < 1 || count > 2) return;
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const matrix = new Float32Array(16);
+        mat4.from4x3(matrix, this.state.texture.matrix);
+        const normal = new Float32Array(3);
+        const triangleIndices = new Uint32Array(3);
+        const planes = [];
+        for (let triangle = 0; triangle < count; triangle++) {
+            writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
+            const points = [];
+            for (const index of triangleIndices) {
+                const point = this.trianglePosition(view, vertex, index);
+                if (!point) return;
+                readVertexNormal(normal, view, index * vertex.size, vertex);
+                const scale = (vertex.reversedNormal ? -1 : 1) / (Math.hypot(normal[0], normal[1], normal[2]) || 1);
+                const [x, y, z] = normal;
+                const stq = [0, 1, 2].map(row => truncateFloat24(geMatrixDot(matrix, row, x * scale, y * scale, z * scale, 1) * point.reciprocalW));
+                points.push({...point, stq});
+            }
+            const plane = geTrianglePlane(points);
+            if (!plane) return;
+            const components = [];
+            for (let axis = 0; axis < 3; axis++) {
+                const values = points.map(point => point.stq[axis]);
+                const largest = Math.max(...values.map(Math.abs));
+                // Each perspective component shares its largest vertex exponent across the triangle.
+                const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
+                const coefficients = plane(values.map(value => Math.trunc(value * scale)));
+                if (!coefficients) return;
+                components.push({...coefficients, scale: 1 / scale});
+            }
+            planes.push(components);
+        }
+        return planes;
     }
 
     private uploadCpuFramebuffer(target: ColorTarget, restore: boolean, restoreStencil: boolean, keepStencil: boolean) {
@@ -876,6 +919,10 @@ export class WebGlPspDrawDriver {
 			vs.hasColor && !vs.hasWeight && !lighting && !(vs.transform2D && vs.position === NumericEnum.Byte)
 				? this.triangleColorPlane(input, vs, drawIndices) : undefined;
 		if (plane) effects |= VertexEffects.ColorPlane;
+		const texturePlanes = textureProjection && (effects & VertexEffects.Triangles) && vs.hasNormal && !vs.hasWeight &&
+			state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL
+				? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive) : undefined;
+		if (texturePlanes) effects |= VertexEffects.TexturePlane;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (textured && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
@@ -897,7 +944,7 @@ export class WebGlPspDrawDriver {
 			rgb('u_blendFixDestination', state.data[Op.DFIX]);
 			rgb('u_colorWriteMask', colorMask);
 		}
-		if (effects & (VertexEffects.ColorPlane | VertexEffects.Dithering)) {
+		if (effects & (VertexEffects.ColorPlane | VertexEffects.TexturePlane | VertexEffects.Dithering)) {
 			program.getUniform('u_gePixelCoordinates').set2f(this.getScaleRatio(), this.canvas.height);
 		}
 		if (effects & VertexEffects.Dithering) {
@@ -1024,7 +1071,7 @@ export class WebGlPspDrawDriver {
 			gl.stencilOp(gl.KEEP, gl.REPLACE, gl.REPLACE);
 		}
 		const stencilNibbleStep = framebufferStencilBits === 4 ? stencilStep : 0;
-		if (feedback || stencilNibbleStep) {
+		if (feedback || stencilNibbleStep || texturePlanes) {
 			if (feedback) this.bindFramebufferColor();
 			const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
 			const [left, bottom, scissorWidth, scissorHeight] = feedback && gl.isEnabled(gl.SCISSOR_TEST)
@@ -1033,7 +1080,15 @@ export class WebGlPspDrawDriver {
 			const copyWidth = Math.max(0, Math.min(width, left + scissorWidth) - x);
 			const copyHeight = Math.max(0, Math.min(height, bottom + scissorHeight) - y);
 			let stencilTextureReady = false;
+			let primitiveIndex = 0;
 			this.drawIndexedPrimitives(drawPrimitive, clipped?.indices ?? indices, firstIndex, endIndex, (mode, count, offset) => {
+				if (texturePlanes) {
+					const [s, t, q] = texturePlanes[primitiveIndex++];
+					program.getUniform('u_geTextureBase').set3i(s.base, t.base, q.base);
+					program.getUniform('u_geTextureDx').set3i(s.dx, t.dx, q.dx);
+					program.getUniform('u_geTextureDy').set3i(s.dy, t.dy, q.dy);
+					program.getUniform('u_geTextureScale').set3f(s.scale, t.scale, q.scale);
+				}
 				if (blendReadsStencil && (!stencilTextureReady || state.stencil.enabled)) {
 					this.stencilTransfer ??= new WebGlStencilTransfer(gl);
 					const stencilTexture = this.stencilTransfer.copyToTexture(width, height, framebufferStencilBits);

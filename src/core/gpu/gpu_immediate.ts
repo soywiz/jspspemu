@@ -1,4 +1,5 @@
 import {MathFloat} from '../../global/math';
+import {geTrianglePlane} from './gpu_math';
 import {GpuOpCodes as Op} from './gpu_opcodes';
 import {ColorEnum, GpuState, LightModelEnum, NumericEnum, PrimitiveType} from './gpu_state';
 
@@ -36,27 +37,17 @@ export interface ImmediateColorPlane {
 }
 
 export function geColorPlane(vertices: readonly Pick<ImmediateVertex, 'x' | 'y' | 'color'>[]): ImmediateColorPlane | undefined {
-    const points = vertices.map(({x, y, color}) => ({x: x * 16, y: y * 16, color}));
-    const [a, b, c] = points;
-    const bx = b.x - a.x, by = b.y - a.y;
-    const cx = c.x - a.x, cy = c.y - a.y;
-    const determinant = bx * cy - cx * by;
-    if (!determinant) return;
-    const [top, middle, bottom] = points.slice().sort((left, right) => left.y - right.y || left.x - right.x);
-    const edge = (bottom.x - top.x) * (middle.y - top.y) - (bottom.y - top.y) * (middle.x - top.x);
-    const rightEdge = edge > 0 && top.y < middle.y && middle.y < bottom.y;
-    const [anchor] = points.slice().sort((left, right) => (rightEdge ? right.x - left.x : left.x - right.x) || left.y - right.y);
+    const plane = geTrianglePlane(vertices);
+    if (!plane) return;
     const base: ColorComponents = [0, 0, 0, 0];
     const dx: ColorComponents = [0, 0, 0, 0];
     const dy: ColorComponents = [0, 0, 0, 0];
     for (let channel = 0; channel < 4; channel++) {
-        const byte = (vertex: typeof a) => (vertex.color >>> (channel * 8)) & 0xff;
-        const ba = byte(b) - byte(a), ca = byte(c) - byte(a);
-        // The GE steps a fixed-point plane in subpixels and floors its color at each pixel.
-        dx[channel] = Math.floor((ba * cy - ca * by) * 16384 / determinant);
-        dy[channel] = Math.floor((ca * bx - ba * cx) * 16384 / determinant);
-        base[channel] = byte(anchor) * 16384 - dx[channel] * anchor.x - dy[channel] * anchor.y;
-        if (Math.abs(base[channel]) + 480 * 16 * Math.abs(dx[channel]) + 272 * 16 * Math.abs(dy[channel]) >= 0x80000000) return;
+        const component = plane(vertices.map(vertex => (vertex.color >>> (channel * 8)) & 0xff));
+        if (!component) return;
+        base[channel] = component.base;
+        dx[channel] = component.dx;
+        dy[channel] = component.dy;
     }
     return {base, dx, dy};
 }
