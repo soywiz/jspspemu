@@ -137,6 +137,7 @@ export const enabledPspAutotests: readonly string[] = [
     'display/pointers',
     'display/setframebuf',
     'display/setmode',
+    'display/vblanklen',
     'display/vblankmulti',
     'display/vblankphase',
     'display/waitcontext',

@@ -36,6 +36,16 @@ const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: str
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
+    if (name === 'display/vblanklen') {
+        // The fixture samples many frames. Accept any observed range within the PSP measurements.
+        return output
+            .replace(/^(  Length after wait returns: )(\d+)-(\d+)us$/m, (line, label, first, last) =>
+                Number(first) >= 730 && Number(first) <= Number(last) && Number(last) <= 740 ? `${label}730-740us` : line)
+            .replace(/^(  Hcount at start: 1-1, last seen in vblank: )(1[34])-(1[34])$/m, (line, label, first, last) =>
+                first <= last ? `${label}13-14` : line)
+            .replace(/^(  Frame: )(\d+)-(\d+)us$/m, (line, label, first, last) =>
+                Number(first) >= 16680 && Number(first) <= Number(last) && Number(last) <= 16690 ? `${label}16680-16690us` : line);
+    }
     if (name === 'io/open/tty0') {
         // PSPLink holds file descriptors open before running this fixture.
         const start = /^\[x\]   Read only: ([\da-f]{8})$/m.exec(output);
