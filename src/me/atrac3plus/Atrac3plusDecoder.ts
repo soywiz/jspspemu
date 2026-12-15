@@ -69,7 +69,6 @@ export class Atrac3plusDecoder {
             return Atrac3plusConstants.AT3P_ERROR
         }
 
-        let chBlock = 0;
         let channelsToProcess = 0;
         while (this.ctx!!.br!!.bitsLeft >= 2) {
             const chUnitId = this.ctx!!.br!!.read(2)
@@ -81,17 +80,13 @@ export class Atrac3plusDecoder {
                 return Atrac3plusConstants.AT3P_ERROR
             }
 
-            if (chBlock >= this.ctx!!.channelUnits.length) {
+            // A mono or stereo frame has one channel unit. A second unit would write another frame of PCM.
+            if (channelsToProcess !== 0) {
                 log.error(`Too many channel blocks`)
                 return Atrac3plusConstants.AT3P_ERROR
             }
 
-            if (this.ctx!!.channelUnits[chBlock] == null) {
-                log.warn(`Null channelUnits block: ${chBlock}`)
-                break
-            }
-
-            const channelUnit = this.ctx!!.channelUnits[chBlock]!!
+            const channelUnit = this.ctx!!.channelUnits[0]
             channelUnit.setBitReader(this.ctx!!.br!!)
 
             channelUnit.ctx.unitType = chUnitId
@@ -105,12 +100,11 @@ export class Atrac3plusDecoder {
 
             channelUnit.decodeResidualSpectrum(this.ctx!!.samples)
             channelUnit.reconstructFrame(this.ctx!!)
-
-            CodecUtils.writeOutput(this.ctx!!.outpBuf, output, Atrac3plusConstants.ATRAC3P_FRAME_SAMPLES, channelsToProcess, this.ctx!!.outputChannels)
-
-            chBlock++
         }
 
+        if (channelsToProcess !== 0) {
+            CodecUtils.writeOutput(this.ctx!!.outpBuf, output, Atrac3plusConstants.ATRAC3P_FRAME_SAMPLES, channelsToProcess, this.ctx!!.outputChannels)
+        }
         if (log.isTraceEnabled) {
             log.trace("Bytes read 0x%X".format(this.ctx.br.bytesRead))
         }

@@ -129,7 +129,7 @@ export class sceAtrac3plus {
         if (codec < 0) return codec;
         const offset = info.inputFileDataOffset;
         const stored = Math.max(0, Math.min(info.inputDataSize, length - offset));
-        const data = stream.sliceWithLength(offset, stored).readBytesCloned(stored);
+        const data = stream.sliceWithLength(offset, stored).readBytes(stored);
         return {codec: codec as CodecType, info, data, capacity: capacity < 0 ? available : Math.min(capacity, available)};
     }
 
@@ -139,11 +139,12 @@ export class sceAtrac3plus {
         id.guestCapacity = capacity;
         id.guestReadOffset = info.inputFileDataOffset;
         id.streamed = capacity < info.inputFileDataOffset + info.inputDataSize;
-        if (data.length < info.inputDataSize) {
+        if (id.streamed) {
             id.data = new Uint8Array(Math.min(capacity, info.inputDataSize));
             id.data.set(data);
         } else {
-            id.data = data;
+            // A game can fill a linear ATRAC buffer asynchronously after registering it.
+            id.data = this.context.memory.getPointerU8Array(address + info.inputFileDataOffset, info.inputDataSize);
         }
         id.dataMem = new Uint8ArrayMem(id.data);
         id.startAddr = id.readAddr = id.currentFrame = 0;
@@ -448,7 +449,7 @@ export class sceAtrac3plus {
             return SceKernelErrors.ERROR_INVALID_POINTER;
         }
         const input = memory.getPointerU8Array(address, bytesToAdd);
-        this.copyStreamBytes(atrac, atrac.endAddr, input);
+        if (atrac.streamed) this.copyStreamBytes(atrac, atrac.endAddr, input);
         atrac.endAddr += bytesToAdd;
         atrac.includeSecondBuffer();
         if (atrac.context && !atrac.streamed && atrac.endAddr >= atrac.info.inputDataSize) {
@@ -534,7 +535,6 @@ export class sceAtrac3plus {
             }
             id.includeSecondBuffer();
         } else if (firstBytes) {
-            this.copyStreamBytes(id, id.endAddr, memory.getPointerU8Array(reset.writeAddress, firstBytes));
             id.endAddr += firstBytes;
             if (id.context && id.endAddr >= id.info.inputDataSize) {
                 memory.writeInt8(id.context.low + atracContextStateOffset, AtracBufferState.Loaded);
@@ -673,7 +673,7 @@ class AtracID {
     secondBufferAddress = 0;
     secondBufferCapacity = 0;
     secondPlaybackEnd = 0;
-    data = new Uint8Array(0)
+    data: Uint8Array = new Uint8Array(0)
     // @ts-ignore
     dataMem: IMemory
     startAddr: Int = 0
