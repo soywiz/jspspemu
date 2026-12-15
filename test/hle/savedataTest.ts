@@ -11,6 +11,31 @@ import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {StorageVfs} from "../../src/hle/vfs/vfs_storage";
 import {assert, describe, it} from "../@microtest";
 
+describe('savedata updates', () => {
+    it('completes a savedata update started from a VBlank interrupt', async () => {
+        const context = new EmulatorContext();
+        context.config = new Config();
+        context.config.memoryStickInserted = false;
+        const clock = new KernelClock(() => {});
+        const manager = {clock, dispatchEnabled: true} as Thread['manager'];
+        context.threadManager = manager;
+        const thread = {state: {insideInterrupt: true, IC: false}, manager} as unknown as Thread;
+        const utility = new sceUtility(context);
+        const params = Stream.fromSize(1480);
+        params.slice().writeInt32(params.length);
+
+        assert.equal(utility.sceUtilitySavedataInitStart(params), 0);
+        clock.advanceMicroseconds(100000);
+        assert.ok(clock.runDue());
+        assert.equal(utility.sceUtilitySavedataUpdate(1, thread), 0);
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 2);
+
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
+        assert.equal(params.sliceFrom(0x1c).readUInt32(), SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_MEMSTICK);
+    });
+});
+
 describe('savedata writes', () => {
     it('updates signed files together with their metadata', async () => {
         const context = new EmulatorContext();

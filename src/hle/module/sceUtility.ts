@@ -184,15 +184,22 @@ export class sceUtility {
         if (!dialog || dialog.status !== DialogStepEnum.PROCESSING || dialog.updating) {
             return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         }
-        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
-        if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const insideInterrupt = thread.state.insideInterrupt;
+        if (!insideInterrupt && (!thread.state.IC || !thread.manager.dispatchEnabled)) {
+            return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        }
 
         dialog.updating = true;
-        return this.finishSavedataUpdate(dialog);
+        // Games can start a savedata update in a VBlank handler without waiting for I/O there.
+        const update = this.finishSavedataUpdate(dialog);
+        return insideInterrupt ? 0 : update;
     }
 
     private async finishSavedataUpdate(dialog: SavedataDialog) {
-        const result = await this.runSavedata(dialog.params);
+        const result = await this.runSavedata(dialog.params).catch(error => {
+            console.error('Savedata update failed', error);
+            return SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
+        });
         const resultOffset = PspUtilityDialogCommon.struct.offsetOfField('result');
         dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
