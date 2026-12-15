@@ -1,0 +1,167 @@
+import type {Memory} from '../../core/memory';
+import {writeVideoPixels} from '../../core/openh264';
+import {PixelFormat} from '../../core/pixelformat';
+import {EmulatorContext} from '../../emu/context';
+import {Stream} from '../../global/stream';
+import {SceKernelErrors as Errors} from '../SceKernelErrors';
+import {I32, nativeFunction, PTR, U32} from '../utils';
+
+const formats = [PixelFormat.RGBA_8888, PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444];
+
+export class sceMpegbase {
+    private stride = 0;
+    private format = PixelFormat.RGBA_8888;
+
+    constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x492B5E4B, 150)
+    @I32 sceMpegBaseCscInit(@I32 stride: number) {
+        if (stride < 0 || stride > 2048) return Errors.ERROR_INVALID_SIZE;
+        this.stride = stride;
+        this.format = PixelFormat.RGBA_8888;
+        return 0;
+    }
+
+    @nativeFunction(0x0530BE4E, 150)
+    @I32 sceMpegBaseCscSetPixelMode(@I32 mode: number) {
+        const format = formats[mode];
+        if (format === undefined) return Errors.ERROR_MPEG_INVALID_VALUE;
+        this.format = format;
+        return 0;
+    }
+
+    @nativeFunction(0xBE45C284, 150)
+    @I32 sceMpegBaseYCrCbCopyVme(@PTR destination: Stream | null, @PTR source: Stream | null, @I32 flags: number) {
+        if (!destination || destination.available < 40 || !source || source.available < 40) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const height = source.readInt32();
+        const width = source.readInt32();
+        if (width <= 0 || height <= 0 || width > 720 || height > 512) return Errors.ERROR_INVALID_SIZE;
+        // The Media Engine DMA adds two macroblocks of padding, with an extra one at this alignment.
+        const paddedWidth = width + ((width & 0x7F) === 0x50 ? 48 : 32);
+        const lumaSize = paddedWidth * (height >> 1);
+        const from = source.sliceFrom(16);
+        const to = destination.sliceFrom(16);
+        const memory = this.context.memory;
+        const copies = [];
+        for (let plane = 0; plane < 6; plane++) {
+            const sourceAddress = from.readUInt32();
+            const destinationAddress = to.readUInt32();
+            const field = plane < 2 ? plane : (plane - 2) >> 1;
+            if (!(flags & (1 << field))) continue;
+            const size = plane < 2 ? lumaSize : lumaSize >> 2;
+            if (!validRange(memory, sourceAddress, size) || !validRange(memory, destinationAddress, size)) return Errors.ERROR_MPEG_INVALID_ADDR;
+            copies.push({from: sourceAddress, to: destinationAddress, size});
+        }
+        for (const copy of copies) memory.copy(copy.from, copy.to, copy.size);
+        return 0;
+    }
+
+    @nativeFunction(0xCE8EB837, 150)
+    @I32 sceMpegBaseCscVme(@U32 first: number, @U32 second: number, @I32 stride: number, @PTR descriptor: Stream | null) {
+        if (!descriptor || descriptor.available < 40) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const height = descriptor.readInt32() * 16;
+        const width = descriptor.readInt32() * 16;
+        if (!validDimensions(width, height)) return Errors.ERROR_INVALID_SIZE;
+        const size = width * (height >> 1);
+        const readSecond = first !== second;
+        const planes = this.readPlanes(descriptor.sliceFrom(16), [size, readSecond ? size : 0, size >> 2, size >> 2,
+            readSecond ? size >> 2 : 0, readSecond ? size >> 2 : 0]);
+        if (!planes) return Errors.ERROR_MPEG_INVALID_ADDR;
+        return this.writeFields(first, second, width, height, stride, PixelFormat.RGBA_8888, readSecond, (field, row, output) => {
+            const luma = planes[field];
+            const cb = planes[2 + field * 2];
+            const cr = planes[3 + field * 2];
+            const yOffset = row * width;
+            const chromaOffset = (row >> 1) * (width >> 1);
+            for (let x = 0; x < width; x++) {
+                const uv = chromaOffset + (x >> 1);
+                writeColor(output, x, luma[yOffset + x], cb[uv], cr[uv]);
+            }
+        });
+    }
+
+    @nativeFunction(0x91929A21, 150)
+    @I32 sceMpegBaseCscAvc(@U32 first: number, @U32 second: number, @I32 stride: number, @PTR descriptor: Stream | null) {
+        if (!descriptor || descriptor.available < 48) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const height = descriptor.readInt32() * 16;
+        const width = descriptor.readInt32() * 16;
+        const firstFieldOnly = descriptor.readInt32() !== 0 || first === second;
+        if (!validDimensions(width, height)) return Errors.ERROR_INVALID_SIZE;
+        const fieldHeight = height >> 1;
+        const firstLumaSize = Math.ceil(width / 32) * fieldHeight * 16;
+        const secondLumaSize = Math.floor(width / 32) * fieldHeight * 16;
+        const planes = this.readPlanes(descriptor.sliceFrom(16), [firstLumaSize, secondLumaSize,
+            firstFieldOnly ? 0 : firstLumaSize, firstFieldOnly ? 0 : secondLumaSize,
+            firstLumaSize >> 1, firstLumaSize >> 1, secondLumaSize >> 1, secondLumaSize >> 1]);
+        if (!planes) return Errors.ERROR_MPEG_INVALID_ADDR;
+        return this.writeFields(first, second, width, height, stride, this.format, !firstFieldOnly, (field, row, output) => {
+            // The AVC descriptor separates even and odd rows, and alternates 16-pixel columns between buffers.
+            for (let x = 0; x < width; x++) {
+                const tile = x >> 5;
+                const column = (x >> 4) & 1;
+                const y = planes[field * 2 + column][(tile * fieldHeight + row) * 16 + (x & 15)];
+                const chroma = planes[4 + column * 2 + (row & 1)];
+                const uv = (tile * (fieldHeight >> 1) + (row >> 1)) * 16 + (x & 14);
+                writeColor(output, x, y, chroma[uv], chroma[uv + 1]);
+            }
+        });
+    }
+
+    private readPlanes(descriptor: Stream, sizes: number[]) {
+        const memory = this.context.memory;
+        const planes: Uint8Array[] = [];
+        for (const size of sizes) {
+            const address = descriptor.readUInt32();
+            if (size && !validRange(memory, address, size)) return;
+            planes.push(size ? memory.readBytes(address, size) : new Uint8Array(0));
+        }
+        return planes;
+    }
+
+    private writeFields(first: number, second: number, width: number, height: number, stride: number, format: PixelFormat,
+        writeSecond: boolean, convertRow: (field: number, row: number, output: Uint8ClampedArray) => void) {
+        stride ||= this.stride || width;
+        if (stride < width || stride > 2048) return Errors.ERROR_INVALID_SIZE;
+        const memory = this.context.memory;
+        const fieldHeight = height >> 1;
+        const bytesPerPixel = format === PixelFormat.RGBA_8888 ? 4 : 2;
+        const pitch = stride * bytesPerPixel;
+        const fieldPitch = second ? pitch : pitch * 2;
+        const starts = writeSecond ? [first, second || first + pitch] : [first];
+        const size = (fieldHeight - 1) * fieldPitch + width * bytesPerPixel;
+        if (starts.some(address => !validRange(memory, address, size))) return Errors.ERROR_MPEG_INVALID_ADDR;
+
+        const rgba = new Uint8ClampedArray(width * 4);
+        const bytes = new Uint8Array(rgba.buffer);
+        const rowFrame = {width, height: 1, rgba: bytes};
+        const pixels = format === PixelFormat.RGBA_8888 ? bytes : new Uint8Array(width * bytesPerPixel);
+        for (let field = starts.length - 1; field >= 0; field--) {
+            const start = starts[field];
+            for (let row = 0; row < fieldHeight; row++) {
+                convertRow(field, row, rgba);
+                if (pixels !== bytes) writeVideoPixels(pixels, rowFrame, width, format);
+                memory.writeUint8Array(start + row * fieldPitch, pixels);
+            }
+            memory.invalidateDataRange.dispatch(start, start + size);
+        }
+        return 0;
+    }
+}
+
+function validDimensions(width: number, height: number) {
+    return width > 0 && width <= 720 && height > 0 && height <= 512;
+}
+
+function validRange(memory: Memory, address: number, size: number) {
+    return memory.isValidAddress(address) && size <= memory.availableAfterAddress(address);
+}
+
+function writeColor(output: Uint8ClampedArray, pixel: number, y: number, cb: number, cr: number) {
+    const luma = 149 * (y - 16) + 64;
+    const u = cb - 128;
+    const v = cr - 128;
+    const index = pixel * 4;
+    output[index] = (luma + 204 * v) >> 7;
+    output[index + 1] = (luma - 50 * u - 104 * v) >> 7;
+    output[index + 2] = (luma + 258 * u) >> 7;
+}

@@ -21,6 +21,7 @@ import * as sceJpeg from './module/sceJpeg';
 import * as sceLibFont from './module/sceLibFont';
 import * as sceMp3 from './module/sceMp3';
 import * as sceMpeg from './module/sceMpeg';
+import * as sceMpegbase from './module/sceMpegbase';
 import * as sceNet from './module/sceNet';
 import * as sceNetAdhoc from './module/sceNetAdhoc';
 import * as sceNetAdhocctl from './module/sceNetAdhocctl';
@@ -96,6 +97,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceLibFont);
 	manager.registerModule(sceMp3);
 	manager.registerModule(sceMpeg);
+	manager.registerModule(sceMpegbase);
+	manager.registerAlias('sceMpegbase_driver', 'sceMpegbase');
 	manager.registerModule(sceNet);
 	manager.registerModule(sceNetAdhoc);
 	manager.registerModule(sceNetAdhocctl);

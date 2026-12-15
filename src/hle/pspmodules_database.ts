@@ -73,6 +73,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0xDBA273FA": "sceVideocodecDecode"
     },
     "sceMpegbase": {
+        "0x0530BE4E": "sceMpegBaseCscSetPixelMode",
         "0x304882E1": "sceMpegBaseCscAvcRange",
         "0x492B5E4B": "sceMpegBaseCscInit",
         "0x7AC0321A": "sceMpegBaseYCrCbCopy",
@@ -81,6 +82,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0xCE8EB837": "sceMpegBaseCscVme"
     },
     "sceMpegbase_driver": {
+        "0x0530BE4E": "sceMpegBaseCscSetPixelMode",
         "0x27A2982F": "sceMpegBaseInit",
         "0x304882E1": "sceMpegBaseCscAvcRange",
         "0x492B5E4B": "sceMpegBaseCscInit",
