@@ -28,7 +28,8 @@ async function main() {
     const longTextureTest = cases.length === 0 || cases.includes('gpu/texcolors/dxt5');
     // Secureversion opens and shuts down hundreds of PSP utility dialogs.
     const watchdogMs = cases.includes('utility/savedata/secureversion') ? 250000 :
-        longTextureTest ? 190000 : longAudioTest ? 160000 : cases.includes('utility/savedata/loaddata') ? 130000 :
+        longTextureTest ? 190000 : longAudioTest ? 160000 :
+        cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :
         cases.includes('utility/savedata/deletebroken') ? 100000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
