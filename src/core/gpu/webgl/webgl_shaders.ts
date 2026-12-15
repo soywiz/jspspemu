@@ -67,7 +67,7 @@ uniform int u_enableBilinear;
   uniform vec4 uniformColor;
 #endif
 
-#ifdef LIGHTING
+#if defined(LIGHTING) || defined(IMMEDIATE)
   #ifdef FLAT_SHADING
   flat
   #endif
@@ -77,6 +77,20 @@ uniform int u_enableBilinear;
 #ifdef FOG
   in highp float v_Fog;
   uniform vec4 u_fogColor;
+#endif
+
+#ifdef IMMEDIATE
+  uniform highp vec2 u_gePixelCoordinates;
+  uniform highp int u_immediateColorPlane;
+  uniform highp ivec4 u_immediateColorBase;
+  uniform highp ivec4 u_immediateColorDx;
+  uniform highp ivec4 u_immediateColorDy;
+  #ifdef DITHERING
+    uniform highp ivec4 u_geDitherMatrix;
+  #endif
+  highp vec2 gePixelPosition() {
+    return vec2(gl_FragCoord.x, u_gePixelCoordinates.y - gl_FragCoord.y) / u_gePixelCoordinates.x;
+  }
 #endif
 
 #ifdef GE_DEPTH
@@ -278,6 +292,13 @@ void main() {
         color = floor(color * 255.0 + 1.0 / 65536.0) / 255.0;
         fragColor = color;
       #endif
+      #ifdef IMMEDIATE
+        if (u_immediateColorPlane != 0) {
+          highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
+          highp ivec4 color = (u_immediateColorBase + subpixel.x * u_immediateColorDx + subpixel.y * u_immediateColorDy) >> 14;
+          fragColor = vec4(clamp(color, ivec4(0), ivec4(255))) / 255.0;
+        }
+      #endif
     #else
       fragColor = uniformColor;
     #endif
@@ -296,7 +317,7 @@ void main() {
         fragColor = u_enableColors != 0 ? combineTexture(fragColor, texel) : texel;
       }
     #endif
-    #ifdef LIGHTING
+    #if defined(LIGHTING) || defined(IMMEDIATE)
       #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
         highp vec3 specular = originalRasterSample(vec4(v_Specular, 0.0)).rgb;
         fragColor.rgb += floor(specular * 255.0 + 1.0 / 65536.0) / 255.0;
@@ -309,7 +330,14 @@ void main() {
       #ifdef TRIANGLE_PRIMITIVE
         fog = originalRasterSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
       #endif
-      fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(fog, 0.0, 1.0));
+      #ifdef IMMEDIATE
+        int factor = int(round(clamp(fog, 0.0, 1.0) * 255.0));
+        ivec3 lit = ivec3(round(clamp(fragColor.rgb, 0.0, 1.0) * 255.0));
+        ivec3 fogColor = ivec3(round(u_fogColor.rgb * 255.0));
+        fragColor.rgb = vec3((lit * factor + fogColor * (255 - factor) + 255) >> 8) / 255.0;
+      #else
+        fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(fog, 0.0, 1.0));
+      #endif
     #endif
     #ifdef ALPHATEST
       int alpha = int(round(clamp(fragColor.a, 0.0, 1.0) * 255.0)) & alphaTestMask;
@@ -321,6 +349,12 @@ void main() {
           (alphaTestFunc == 5 && alpha > reference) ||
           (alphaTestFunc == 6 && alpha <= reference) ||
           (alphaTestFunc == 7 && alpha < reference)) discard;
+    #endif
+    #ifdef DITHERING
+      highp ivec2 cell = ivec2(floor(gePixelPosition())) & 3;
+      int nibble = (u_geDitherMatrix[cell.y] >> (cell.x * 4)) & 15;
+      int dither = nibble < 8 ? nibble : nibble - 16;
+      fragColor.rgb += float(dither) / 255.0;
     #endif
   #endif
 }
@@ -411,6 +445,14 @@ uniform int u_enableSkinning;
 
 #ifdef VERTEX_COLOR
   in highp vec4 vColor;
+#endif
+
+#ifdef IMMEDIATE
+  in highp vec4 vImmediateColorFog;
+  #ifdef FLAT_SHADING
+    flat
+  #endif
+  out highp vec3 v_Specular;
 #endif
 
 #if defined(VERTEX_COLOR) || defined(LIGHTING)
@@ -826,8 +868,15 @@ void main() {
     highp vec4 worldPosition = u_worldMatrix * pos;
   #endif
   #ifdef FOG
-    highp float viewZ = (u_viewMatrix * worldPosition).z;
-    v_Fog = (viewZ + u_fog.x) * u_fog.y;
+    #ifdef IMMEDIATE
+      v_Fog = vImmediateColorFog.a / 255.0;
+    #else
+      highp float viewZ = (u_viewMatrix * worldPosition).z;
+      v_Fog = (viewZ + u_fog.x) * u_fog.y;
+    #endif
+  #endif
+  #ifdef IMMEDIATE
+    v_Specular = vImmediateColorFog.rgb / 255.0;
   #endif
   #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || (defined(TEXTURE_PROJECTION) && !defined(PROJECTED_SPRITE))
     #ifdef PROJECTED_SPRITE

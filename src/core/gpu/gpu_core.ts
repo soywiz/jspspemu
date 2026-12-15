@@ -9,6 +9,7 @@ import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import { copyGeTransfer } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
+import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
 import {Stream} from "../../global/stream";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal1, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
@@ -164,6 +165,7 @@ class PspGpuList {
     private transferDeadline = 0;
     private transferFinishTimer?: () => void;
     private readonly continuation = new PrimitiveContinuation();
+    private readonly immediate = new ImmediateVertices();
     private boundingBox?: GpuBoundingBox;
     private boundsVisible = false;
     stackAddress = 0;
@@ -423,6 +425,13 @@ class PspGpuList {
 					//stats.primCount++;
 					break;
 				}
+				case Op.VAP:
+					this.finishPrimBatch();
+					localPrimCount += this.drawImmediate(p);
+					break;
+				case Op.VSCX: case Op.VSCY: case Op.VSCZ:
+				case Op.VTCS: case Op.VTCT: case Op.VTCQ: case Op.VCV: case Op.VFC: case Op.VSCV:
+					break;
 				case Op.BEZIER:
 				case Op.SPLINE:
 					this.finishPrimBatch();
@@ -703,6 +712,40 @@ class PspGpuList {
 
 	private patches?: PatchBuffer;
 
+	private drawImmediate(parameter: number) {
+		const state = this.state;
+		const draw = this.immediate.add(state, parameter);
+		if (!draw) return 0;
+		const {primitive, flags, bytes, count} = draw;
+		const overrides: Array<[Op, number]> = [
+			[Op.VERTEXTYPE, immediateVertexType],
+			[Op.ANTIALIASENABLE, Number((flags & ImmediateFlags.Antialias) !== 0)],
+			[Op.SHADEMODE, Number((flags & ImmediateFlags.Gouraud) !== 0)],
+			[Op.CULLFACEENABLE, Number((flags & ImmediateFlags.Cull) !== 0)],
+			[Op.CULL, Number((flags & ImmediateFlags.CullFace) !== 0)],
+			[Op.TEXTUREMAPENABLE, Number((flags & ImmediateFlags.Texture) !== 0)],
+			[Op.FOGENABLE, Number((flags & ImmediateFlags.Fog) !== 0)],
+			[Op.DITHERENABLE, Number((flags & ImmediateFlags.Dither) !== 0)],
+		];
+		const buffer = this.gpu.drawBuffer;
+		buffer.addVerticesData(bytes, bytes.length);
+		if (primitive === PrimitiveType.Sprites) buffer.addVerticesIndicesSprite(2);
+		else buffer.addVerticesIndices(count);
+		const previous = overrides.map(([op]) => state.data[op]);
+		try {
+			for (const [op, value] of overrides) state.data[op] = value;
+			const batch = buffer.createBatch(state, primitive);
+			batch.immediate = true;
+			batch.immediateColorPlane = draw.colorPlane;
+			this.gpu.queueBatch(batch);
+		} finally {
+			overrides.forEach(([op], index) => { state.data[op] = previous[index]; });
+		}
+		this.stats.vertexCount += count;
+		this.stats.batchCount++;
+		return 1;
+	}
+
 	private drawPatch(p: number, spline: boolean) {
 		const uCount = param8(p, 0), vCount = param8(p, 8);
 		const count = uCount * vCount;
@@ -771,6 +814,7 @@ class PspGpuList {
 
 	start(context: Stream | null, paused: boolean) {
 		this.continuation.reset();
+		this.immediate.reset();
 		this.boundsVisible = false;
 		this.context = context;
 		this.contextSaved = false;

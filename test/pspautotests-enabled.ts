@@ -558,6 +558,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/lighting/shademap',
     'gpu/lighting/specular',
     'gpu/primitives/continue',
+    'gpu/primitives/immediate',
     'gpu/primitives/indices',
     'gpu/primitives/indices32',
     'gpu/primitives/invalidprim',

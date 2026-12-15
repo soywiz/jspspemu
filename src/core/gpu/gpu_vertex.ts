@@ -3,6 +3,7 @@ import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance} from "../memory";
 import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from "./gpu_state";
+import type {ImmediateColorPlane} from "./gpu_immediate";
 
 const memory = getMemoryInstance();
 
@@ -169,6 +170,8 @@ export interface OptimizedDrawBufferDataTransfer {
 
 export interface OptimizedBatchTransfer {
 	stateOffset: number;
+	immediate?: boolean;
+	immediateColorPlane?: ImmediateColorPlane;
 	primType: PrimitiveType;
 	dataLow: number, dataHigh: number,
 	indexLow: number, indexHigh: number,
@@ -229,6 +232,8 @@ export class OptimizedDrawBufferTransfer {
 			const bcl = palette ? paletteSegments.get(palette)! : 0;
 			batches.push({
 				stateOffset: allocData(batch.stateData),
+				immediate: batch.immediate,
+				immediateColorPlane: batch.immediateColorPlane,
 				primType: batch.primType,
 				dataLow: batch.dataLow,
 				dataHigh: batch.dataHigh,
@@ -392,6 +397,8 @@ export class OptimizedDrawBuffer {
 
 export class OptimizedBatch {
 	public stateData:Uint32Array;
+	public immediate?: boolean;
+	public immediateColorPlane?: ImmediateColorPlane;
 	public textureData:Uint8Array|null = null;
 	public mipmapData?: (Uint8Array | null)[];
 	public clutData: Uint8Array|null = null;

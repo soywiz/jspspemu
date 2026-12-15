@@ -7,6 +7,8 @@ GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
 import { ShaderCache, VertexEffects } from './webgl_shader';
+import {immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
+import {GpuOpCodes as Op} from '../gpu_opcodes';
 import { Texture, TextureHandler } from './webgl_texture';
 import { WebGlDepthReadback } from './webgl_depth';
 import { FastFloat32Buffer, WrappedWebGLProgram, WrappedWebGLAttrib } from './webgl_utils';
@@ -538,7 +540,7 @@ export class WebGlPspDrawDriver {
 			vs = this.morphVertices.format;
 		}
 		const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
-		if ((vs.hasNormal || vs.hasTexture) && input.length >= vs.size) {
+		if (!batch.immediate && (vs.hasNormal || vs.hasTexture) && input.length >= vs.size) {
 			const last = isSprite ? input.length / vs.size - (projectedSprite || morph ? 1 : 3) : indices[batch.indexHigh - 1];
 			if (last * vs.size < input.length && last >= 0) {
 				const vertices = new DataView(input.buffer, input.byteOffset, input.byteLength);
@@ -575,7 +577,7 @@ export class WebGlPspDrawDriver {
 			gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 		}
 		const baseOffset = projectedSprite || morph ? 0 : batch.dataLow;
-		const stride = !projectedSprite ? vs.size : lighting ? ProjectedSpriteBuffer.litStride :
+		const stride = batch.immediate ? immediateVertexStride : !projectedSprite ? vs.size : lighting ? ProjectedSpriteBuffer.litStride :
 			depth ? ProjectedSpriteBuffer.withSourceStride : ProjectedSpriteBuffer.stride;
 		const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
 		const textureOffset = projectedSprite ? ProjectedSpriteBuffer.textureOffset : vs.textureOffset;
@@ -583,6 +585,11 @@ export class WebGlPspDrawDriver {
         const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
+		if (batch.immediate) {
+			effects |= VertexEffects.Immediate;
+			if (state.fog.enabled && !state.clearing) effects |= VertexEffects.Fog;
+			if (state.dithering.enabled && !state.clearing) effects |= VertexEffects.Dithering;
+		}
         if (textured && state.texture.mipmapMaxLevel) effects |= VertexEffects.Mipmaps;
         if (depth) effects |= VertexEffects.Depth;
         if (textureProjection) effects |= VertexEffects.TextureProjection;
@@ -602,6 +609,20 @@ export class WebGlPspDrawDriver {
 		}
         const program = this.cache.getProgram(vs, state, true, projectedSprite, effects);
         program.use();
+		if (batch.immediate) {
+			program.getUniform('u_gePixelCoordinates').set2f(this.getScaleRatio(), this.canvas.height);
+			const plane = batch.immediateColorPlane;
+			program.getUniform('u_immediateColorPlane').set1i(Number(!!plane));
+			if (plane) {
+				program.getUniform('u_immediateColorBase').set4i(...plane.base);
+				program.getUniform('u_immediateColorDx').set4i(...plane.dx);
+				program.getUniform('u_immediateColorDy').set4i(...plane.dy);
+			}
+			if (effects & VertexEffects.Dithering) {
+				const data = state.data;
+				program.getUniform('u_geDitherMatrix').set4i(data[Op.DTH0], data[Op.DTH1], data[Op.DTH2], data[Op.DTH3]);
+			}
+		}
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
 		if (depth) {
@@ -635,6 +656,10 @@ export class WebGlPspDrawDriver {
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
 			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, type, stride, positionOffset + baseOffset);
+		}
+		if (batch.immediate) {
+			this.setAttribute(databuffer, program.getAttrib('vImmediateColorFog'), 4, GL.UNSIGNED_BYTE, stride,
+				immediateColorFogOffset + baseOffset);
 		}
 		const hasTextureAttribute = textured && (vs.hasTexture || (projectedSprite && textureProjection));
 		if (hasTextureAttribute) {
@@ -699,6 +724,7 @@ export class WebGlPspDrawDriver {
 		
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();
+		if (batch.immediate) program.getAttrib('vImmediateColorFog').disable();
 		if (hasTextureAttribute) program.vTexcoord.disable();
 		if (projectedSprite && (lighting || depth)) program.getAttrib('vSpriteSourcePosition').disable();
 		if (projectedSprite ? lighting : vs.hasNormal) program.vNormal.disable();
