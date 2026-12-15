@@ -14,6 +14,7 @@ export const enum VertexEffects {
     Points = 16,
     Triangles = 32,
     Lines = 64,
+	TextureProjection = 128,
 }
 
 export class ShaderCache {
@@ -45,6 +46,7 @@ export class ShaderCache {
 		if (effects & VertexEffects.Lighting) defines.push('LIGHTING 1');
 		if (effects & VertexEffects.Fog) defines.push('FOG 1');
 		if (effects & VertexEffects.EnvironmentMap) defines.push('ENVIRONMENT_MAP 1');
+		if (effects & VertexEffects.TextureProjection) defines.push('TEXTURE_PROJECTION 1');
         if (effects & VertexEffects.Points) defines.push('POINT_PRIMITIVE 1');
         if (effects & VertexEffects.Triangles) defines.push('TRIANGLE_PRIMITIVE 1');
         if (effects & VertexEffects.Lines) defines.push('LINE_PRIMITIVE 1');

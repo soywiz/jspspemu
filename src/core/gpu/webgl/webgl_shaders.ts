@@ -1,5 +1,36 @@
 // https://plugins.jetbrains.com/plugin/6993-glsl-support
 
+function textureReciprocalTable() {
+    // Fit each segment to the reciprocal over its 256 input mantissas, minimizing the
+    // largest error after the GE's rounding step. Keep exact powers of two exact.
+    const segments: string[] = [];
+    for (let segment = 0; segment < 128; segment++) {
+        const start = 1 + segment / 128;
+        const end = start + 1 / 128;
+        const intercept = Math.floor(131072 / start);
+        const slope = Math.round(32768 * (1 / end - 1 / start));
+        const exact = Float64Array.from({length: 256}, (_, step) => 65536 / (start + step / 32768));
+        const minIntercept = segment === 0 ? intercept : intercept - 3;
+        const maxIntercept = segment === 0 ? intercept : intercept + 2;
+        let bestIntercept = intercept, bestSlope = slope, bestError = Infinity;
+        for (let b = minIntercept; b <= maxIntercept; b++) {
+            for (let m = slope - 2; m <= slope + 2; m++) {
+                let error = 0;
+                for (let step = 0; step < exact.length && error < bestError; step++) {
+                    error = Math.max(error, Math.abs(((64 * b + 63 + m * step) >> 7) - exact[step]));
+                }
+                if (error < bestError) {
+                    bestError = error;
+                    bestIntercept = b;
+                    bestSlope = m;
+                }
+            }
+        }
+        segments.push(`ivec2(${bestIntercept}, ${bestSlope})`);
+    }
+    return segments.join(', ');
+}
+
 //language=glsl
 export const shader_frag = `
 precision mediump float;
@@ -126,6 +157,20 @@ uniform float time;
   }
 #endif
 
+#ifdef TEXTURE_PROJECTION
+  const highp ivec2 reciprocalSegment[128] = ivec2[](${textureReciprocalTable()});
+
+  highp float textureReciprocal(highp float q) {
+    highp uint bits = floatBitsToUint(q);
+    highp int exponent = int(bits >> 23);
+    if (exponent == 0 || exponent == 255) return 1.0 / q;
+    highp uint mantissa = (bits >> 8u) & 32767u;
+    highp ivec2 segment = reciprocalSegment[mantissa >> 8u];
+    highp int value = (64 * segment.x + 63 + segment.y * int(mantissa & 255u)) >> 7;
+    return (float(value) / 65536.0) * exp2(float(127 - exponent));
+  }
+#endif
+
 void main() {
   #ifdef DEBUG
     #ifdef VERTEX_TEXTURE
@@ -146,9 +191,13 @@ void main() {
 
     #ifdef VERTEX_TEXTURE
       if (u_enableTextures != 0) {
-        highp vec2 uv = v_Texcoord.st;
+        highp vec4 texcoord = v_Texcoord;
         #ifdef TRIANGLE_PRIMITIVE
-          uv = originalTriangleSample(v_Texcoord).st;
+          texcoord = originalTriangleSample(v_Texcoord);
+        #endif
+        highp vec2 uv = texcoord.xy;
+        #ifdef TEXTURE_PROJECTION
+          uv = texcoord.z > 0.0 ? uv * textureReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
         #endif
         vec4 texel = sampleTexture(uv);
         fragColor = u_enableColors != 0 ? combineTexture(fragColor, texel) : texel;
@@ -252,6 +301,9 @@ uniform int u_enableSkinning;
     vec4 specular;
   };
   uniform Light u_lights[4];
+#endif
+
+#if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || defined(TEXTURE_PROJECTION)
   uniform int u_reverseNormal;
   #if !defined(PROJECTED_SPRITE) && !defined(VERTEX_NORMAL)
     uniform highp vec3 u_carriedNormal;
@@ -331,9 +383,17 @@ uniform int u_enableSkinning;
 #endif
 
 #ifdef VERTEX_TEXTURE
-  uniform mat4 u_texMatrix;
+  #ifdef TEXTURE_PROJECTION
+    uniform highp mat4 u_texMatrix;
+  #else
+    uniform mat4 u_texMatrix;
+  #endif
   in highp vec4 vTexcoord;
   out highp vec4 v_Texcoord;
+#endif
+
+#ifdef TEXTURE_PROJECTION
+  uniform int u_textureProjectionMode;
 #endif
 
 #if defined(VERTEX_NORMAL) || (defined(PROJECTED_SPRITE) && defined(LIGHTING))
@@ -464,6 +524,9 @@ void main() {
   #endif
   
   #ifdef VERTEX_TEXTURE
+    #if defined(PROJECTED_SPRITE) && defined(TEXTURE_PROJECTION)
+    v_Texcoord = vTexcoord;
+    #else
     highp vec4 tcoord = vTexcoord;
     tcoord.xy = mix(tcoord.xy, vec2(0.0), bvec2(isnan(tcoord.x) || isinf(tcoord.x), isnan(tcoord.y) || isinf(tcoord.y)));
     #if VERTEX_TEXTURE == TYPE_BYTE
@@ -471,7 +534,10 @@ void main() {
     #elif VERTEX_TEXTURE == TYPE_SHORT && !defined(TRANSFORM_2D)
       tcoord.xy /= vec2(32768.0);
     #endif
-    v_Texcoord = u_texMatrix * tcoord;
+    #ifndef TEXTURE_PROJECTION
+      v_Texcoord = u_texMatrix * tcoord;
+    #endif
+    #endif
   #endif
 
   #ifdef PROJECTED_SPRITE
@@ -488,6 +554,9 @@ void main() {
       #elif VERTEX_POSITION == TYPE_SHORT
       // The PSP treats only Z as unsigned in a through-mode short position.
       if (pos.z < 0.0) pos.z += 65536.0;
+      #elif VERTEX_POSITION == TYPE_FLOAT
+      // Through-mode float depth is truncated and clamped to the unsigned depth buffer.
+      pos.z = pos.z > 0.0 ? trunc(min(pos.z, 65535.0)) : 0.0;
       #endif
       #ifdef POINT_PRIMITIVE
       pos.xy = floor(pos.xy) + 0.5;
@@ -535,7 +604,7 @@ void main() {
     highp float viewZ = (u_viewMatrix * worldPosition).z;
     v_Fog = (viewZ + u_fog.x) * u_fog.y;
   #endif
-  #if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
+  #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || (defined(TEXTURE_PROJECTION) && !defined(PROJECTED_SPRITE))
     #ifdef PROJECTED_SPRITE
       vec3 normal = vNormal.xyz;
     #elif defined(VERTEX_NORMAL)
@@ -552,6 +621,15 @@ void main() {
       vec3 normal = u_carriedNormal;
     #endif
     if (u_reverseNormal != 0) normal = -normal;
+  #endif
+  #if defined(TEXTURE_PROJECTION) && !defined(PROJECTED_SPRITE)
+    highp vec3 texSource = pos.xyz;
+    if (u_textureProjectionMode == 1) texSource = vec3(tcoord.xy, 0.0);
+    else if (u_textureProjectionMode == 2) texSource = unitVector(normal);
+    else if (u_textureProjectionMode == 3) texSource = normal;
+    v_Texcoord = u_texMatrix * vec4(texSource, 1.0);
+  #endif
+  #if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
     normal = unitVector(mat3(u_worldMatrix) * normal);
     vec3 viewDirection = unitVector(vec3(u_viewMatrix[0].z, u_viewMatrix[1].z, u_viewMatrix[2].z));
 

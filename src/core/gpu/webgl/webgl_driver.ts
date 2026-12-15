@@ -483,6 +483,8 @@ export class WebGlPspDrawDriver {
 		const isSprite = primType === PrimitiveType.Sprites;
 		const projectedSprite = isSprite && !vs.transform2D;
 		const lighting = !vs.transform2D && state.lightning.enabled;
+		const textured = state.isTextured;
+		const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
 		const morph = vs.realMorphingVertexCount > 1;
 		let input = verticesData.subarray(batch.dataLow, batch.dataHigh);
 		if (morph) {
@@ -509,7 +511,9 @@ export class WebGlPspDrawDriver {
 			let vertices: ArrayBufferView = input;
 			if (projectedSprite) {
 				vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, state.viewport, bones,
-					lighting ? this.carriedNormal : undefined);
+					lighting ? this.carriedNormal : undefined, textureProjection ? {
+						state: state.texture, carriedNormal: this.carriedNormal, carriedTexcoord: this.carriedTexcoord,
+					} : undefined);
 			} else if (isSprite) {
 				const sprites = new Uint8Array(input.byteLength * 2);
 				SpriteExpander.forVertexInfo(vs)(input, sprites, input.byteLength / (2 * vs.size));
@@ -527,8 +531,8 @@ export class WebGlPspDrawDriver {
 		const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
         const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
-		const textured = state.isTextured;
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
+        if (textureProjection) effects |= VertexEffects.TextureProjection;
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
         if (primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip) effects |= VertexEffects.Lines;
         if (primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
@@ -543,7 +547,7 @@ export class WebGlPspDrawDriver {
         program.use();
 		program.getUniform('time').set1f(performance.now() / 1000.0);
 		program.getUniform('u_modelViewProjMatrix').setMat4(vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
-        if (effects & (VertexEffects.Lighting | VertexEffects.Fog | VertexEffects.EnvironmentMap)) {
+        if (effects & (VertexEffects.Lighting | VertexEffects.Fog | VertexEffects.EnvironmentMap | VertexEffects.TextureProjection)) {
             this.updateVertexEffects(program, vs, effects);
 			if (!projectedSprite && !vs.hasNormal) {
 				const normal = this.carriedNormal;
@@ -568,9 +572,10 @@ export class WebGlPspDrawDriver {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
 			this.setAttribute(databuffer, program.vPosition, vs.positionComponents, type, stride, positionOffset + baseOffset);
 		}
-		if (textured && vs.hasTexture) {
+		const hasTextureAttribute = textured && (vs.hasTexture || (projectedSprite && textureProjection));
+		if (hasTextureAttribute) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericUnsignedEnum[vs.texture];
-			const components = projectedSprite ? 2 : vs.textureComponents;
+			const components = projectedSprite && textureProjection ? 3 : vs.textureComponents;
 			this.setAttribute(databuffer, program.vTexcoord, components, type, stride, textureOffset + baseOffset);
 		} else if (textured && program.vTexcoord.location >= 0) {
 			gl.vertexAttrib4f(program.vTexcoord.location, this.carriedTexcoord[0], this.carriedTexcoord[1], 0, 1);
@@ -615,7 +620,10 @@ export class WebGlPspDrawDriver {
 		// jspspemu.js:14054 [0, 1, 2, 3, 4, 5, 6, 7, 6, 7]
 		this.prepareTexture(program, textured, data, batch);
 		
-		if (textured) {
+		if (textureProjection && !projectedSprite) {
+			program.getUniform('u_textureProjectionMode').set1i(state.texture.textureProjectionMapMode);
+			program.getUniform('u_texMatrix').setMat4x3(state.texture.matrix);
+		} else if (textured && !textureProjection) {
 			this.calcTexMatrix(vs);
 			program.getUniform('u_texMatrix').setMat4(this.texMat);
 		}
@@ -625,7 +633,7 @@ export class WebGlPspDrawDriver {
 		
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();
-		if (textured && vs.hasTexture) program.vTexcoord.disable();
+		if (hasTextureAttribute) program.vTexcoord.disable();
 		if (projectedSprite && lighting) program.getAttrib('vSpriteSourcePosition').disable();
 		if (projectedSprite ? lighting : vs.hasNormal) program.vNormal.disable();
 		
@@ -674,8 +682,10 @@ export class WebGlPspDrawDriver {
 			program.getUniform('u_shadeU').set1i(state.texture.shadeU);
 			program.getUniform('u_shadeV').set1i(state.texture.shadeV);
 		}
-		if (effects & (VertexEffects.Lighting | VertexEffects.EnvironmentMap)) {
+		if (effects & (VertexEffects.Lighting | VertexEffects.EnvironmentMap | VertexEffects.TextureProjection)) {
 			program.getUniform('u_reverseNormal').set1i(vertex.reversedNormal ? 1 : 0);
+		}
+		if (effects & (VertexEffects.Lighting | VertexEffects.EnvironmentMap)) {
 			for (const light of state.lightning.lights) {
 				const name = `u_lights[${light.index}]`;
 				program.getUniform(name + '.position').set4f(light.px, light.py, light.pz, light.type);

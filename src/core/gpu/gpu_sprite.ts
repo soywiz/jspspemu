@@ -1,25 +1,35 @@
-import {NumericEnum, VertexInfo, ViewPort} from './gpu_state';
+import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
 import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
 
-// Interleaved XYZ, UV, and packed color for WebGL. Each rectangle has the
+interface SpriteTextureProjection {
+    state: TextureState;
+    carriedNormal: Float32Array;
+    carriedTexcoord: Float32Array;
+}
+
+// Interleaved XYZ, UVQ, and packed color for WebGL. Each rectangle has the
 // same corner order as OptimizedDrawBuffer.addVerticesIndicesSprite.
 export class ProjectedSpriteBuffer {
     static readonly positionOffset = 0;
     static readonly textureOffset = 12;
-    static readonly colorOffset = 20;
-    static readonly stride = 24;
-    static readonly lightPositionOffset = 24;
-    static readonly lightNormalOffset = 36;
-    static readonly litStride = 48;
+    static readonly colorOffset = 24;
+    static readonly stride = 28;
+    static readonly lightPositionOffset = 28;
+    static readonly lightNormalOffset = 40;
+    static readonly litStride = 52;
     private vertices = new Float32Array(0);
     private colors = new Uint32Array(this.vertices.buffer);
-    private first = new Float32Array(3);
+    private first = new Float32Array(6);
     private second = new Float32Array(6);
+    private firstTexture = new Float32Array(3);
+    private secondTexture = new Float32Array(3);
+    private normal = new Float32Array(3);
     private xSpan = new Float32Array(4);
     private ySpan = new Float32Array(4);
 
     expand(input: Uint8Array, format: VertexInfo, matrix: Float32Array,
-           viewport: Pick<ViewPort, 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array) {
+           viewport: Pick<ViewPort, 'width' | 'height'>, bones?: Float32Array[], lightingNormal?: Float32Array,
+           texture?: SpriteTextureProjection) {
         const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const pairSize = 2 * format.size;
         const stride = lightingNormal ? ProjectedSpriteBuffer.litStride : ProjectedSpriteBuffer.stride;
@@ -51,6 +61,14 @@ export class ProjectedSpriteBuffer {
             let vA = readComponent(data, textureA + format.textureSize, format.texture, true);
             let uB = readComponent(data, textureB, format.texture, true);
             let vB = readComponent(data, textureB + format.textureSize, format.texture, true);
+            let qA = 1, qB = 1;
+            if (texture) {
+                const ta = this.firstTexture, tb = this.secondTexture;
+                this.projectTexture(ta, a, uA, vA, data, offset, format, texture, bones);
+                this.projectTexture(tb, b, uB, vB, data, second, format, texture, bones);
+                [uA, vA, qA] = ta;
+                [uB, vB, qB] = tb;
+            }
             const colorOffset = second + format.colorOffset;
             const color = format.colorSize === 4 ? data.getUint32(colorOffset, true) :
                 format.colorSize === 2 ? data.getUint16(colorOffset, true) : 0;
@@ -66,15 +84,18 @@ export class ProjectedSpriteBuffer {
             const x = this.xSpan, y = this.ySpan;
             const uSpan = rotateUV ? y : x;
             const vSpan = rotateUV ? x : y;
-            const du = uB - uA, dv = vB - vA;
+            // Q follows the same pair of edges as U when the mixed corners are swapped.
+            const du = uB - uA, dv = vB - vA, dq = qB - qA;
             uB = uA + uSpan[3] * du;
             vB = vA + vSpan[3] * dv;
+            qB = qA + uSpan[3] * dq;
             uA += uSpan[2] * du;
             vA += vSpan[2] * dv;
-            this.writeCorner(out, x[0], y[0], b[2], uA, vA, color);
-            this.writeCorner(out + wordsPerVertex, x[1], y[1], b[2], uB, vB, color);
-            this.writeCorner(out + 2 * wordsPerVertex, x[1], y[0], b[2], rotateUV ? uA : uB, rotateUV ? vB : vA, color);
-            this.writeCorner(out + 3 * wordsPerVertex, x[0], y[1], b[2], rotateUV ? uB : uA, rotateUV ? vA : vB, color);
+            qA += uSpan[2] * dq;
+            this.writeCorner(out, x[0], y[0], b[2], uA, vA, qA, color);
+            this.writeCorner(out + wordsPerVertex, x[1], y[1], b[2], uB, vB, qB, color);
+            this.writeCorner(out + 2 * wordsPerVertex, x[1], y[0], b[2], rotateUV ? uA : uB, rotateUV ? vB : vA, rotateUV ? qA : qB, color);
+            this.writeCorner(out + 3 * wordsPerVertex, x[0], y[1], b[2], rotateUV ? uB : uA, rotateUV ? vA : vB, rotateUV ? qB : qA, color);
             if (lightingNormal) this.writeLighting(out, wordsPerVertex, lightingNormal);
         }
         return this.vertices.subarray(0, length);
@@ -108,33 +129,52 @@ export class ProjectedSpriteBuffer {
         out[0] = (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w;
         out[1] = (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w;
         out[2] = (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) / w;
-        if (out === this.second) {
-            out[3] = x;
-            out[4] = y;
-            out[5] = z;
-        }
+        out[3] = x;
+        out[4] = y;
+        out[5] = z;
         return Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]);
+    }
+
+    private projectTexture(out: Float32Array, position: Float32Array, u: number, v: number, data: DataView,
+                           offset: number, format: VertexInfo, texture: SpriteTextureProjection,
+                           bones?: Float32Array[]) {
+        const mode = texture.state.textureProjectionMapMode;
+        let x = position[3], y = position[4], z = position[5];
+        if (mode === TextureProjectionMapMode.GU_UV) {
+            const scale = format.texture === NumericEnum.Byte ? 128 : format.texture === NumericEnum.Short ? 32768 : 1;
+            x = format.hasTexture ? (Number.isFinite(u) ? u / scale : 0) : texture.carriedTexcoord[0];
+            y = format.hasTexture ? (Number.isFinite(v) ? v / scale : 0) : texture.carriedTexcoord[1];
+            z = 0;
+        } else if (mode !== TextureProjectionMapMode.GU_POSITION) {
+            const normal = format.hasNormal ? this.normal : texture.carriedNormal;
+            if (format.hasNormal) readVertexNormal(normal, data, offset, format, bones);
+            const magnitude = mode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL ? Math.hypot(normal[0], normal[1], normal[2]) || 1 : 1;
+            const scale = (format.reversedNormal ? -1 : 1) / magnitude;
+            x = normal[0] * scale;
+            y = normal[1] * scale;
+            z = normal[2] * scale;
+        }
+        const matrix = texture.state.matrix;
+        for (let i = 0; i < 3; i++) out[i] = matrix[i] * x + matrix[i + 3] * y + matrix[i + 6] * z + matrix[i + 9];
     }
 
     private writeLighting(offset: number, stride: number, normal: Float32Array) {
         // Lighting, like color, is constant across the rectangle and comes from the second endpoint.
+        const source = this.second.subarray(3);
         for (let vertex = 0; vertex < 4; vertex++, offset += stride) {
-            this.vertices[offset + 6] = this.second[3];
-            this.vertices[offset + 7] = this.second[4];
-            this.vertices[offset + 8] = this.second[5];
-            this.vertices[offset + 9] = normal[0];
-            this.vertices[offset + 10] = normal[1];
-            this.vertices[offset + 11] = normal[2];
+            this.vertices.set(source, offset + 7);
+            this.vertices.set(normal, offset + 10);
         }
     }
 
-    private writeCorner(offset: number, x: number, y: number, z: number, u: number, v: number, color: number) {
+    private writeCorner(offset: number, x: number, y: number, z: number, u: number, v: number, q: number, color: number) {
         this.vertices[offset] = x;
         this.vertices[offset + 1] = y;
         this.vertices[offset + 2] = z;
         this.vertices[offset + 3] = u;
         this.vertices[offset + 4] = v;
-        this.colors[offset + 5] = color;
+        this.vertices[offset + 5] = q;
+        this.colors[offset + 6] = color;
     }
 }
 

@@ -211,7 +211,6 @@ describe('gpu', () => {
     describe('projected sprites', () => {
         const format = new VertexInfo();
         format.texture = NumericEnum.Float;
-        format.textureComponentsCount = 2;
         format.color = ColorEnum.Color8888;
         format.position = NumericEnum.Float;
         format.updateSizeAndPositions();
@@ -240,15 +239,16 @@ describe('gpu', () => {
                 [0.25, -1, 0.25, 0, 1],
                 [0, 0.5, 0.25, 1, 0],
             ];
-            assert.equal(vertices.length, 24);
+            const stride = ProjectedSpriteBuffer.stride / 4;
+            assert.equal(vertices.length, 4 * stride);
             for (let n = 0; n < expected.length; n++) {
-                assert.equal(vertices.subarray(n * 6, n * 6 + 5).join(','), expected[n].join(','));
-                assert.equal(colors[n * 6 + 5], color);
+                assert.equal(vertices.subarray(n * stride, n * stride + 5).join(','), expected[n].join(','));
+                assert.equal(colors[n * stride + ProjectedSpriteBuffer.colorOffset / 4], color);
             }
 
             sprites.expand(new Uint8Array(input.buffer), format, projection, {width: 240, height: 136});
-            assert.equal(vertices.subarray(15, 17).join(','), '1,0');
-            assert.equal(vertices.subarray(21, 23).join(','), '0,1');
+            assert.equal(vertices.subarray(2 * stride + 3, 2 * stride + 5).join(','), '1,0');
+            assert.equal(vertices.subarray(3 * stride + 3, 3 * stride + 5).join(','), '0,1');
         });
 
         it('discards the whole rectangle when either endpoint is behind the camera', () => {
@@ -280,7 +280,6 @@ describe('gpu', () => {
 			vertexInfo.weightCount = 1
 			vertexInfo.morphingVertexCount = 1
 			vertexInfo.transform2D = true
-			vertexInfo.textureComponentsCount = 2
             vertexInfo.updateSizeAndPositions()
 
             const vertexReader = VertexReaderFactory.get(vertexInfo);

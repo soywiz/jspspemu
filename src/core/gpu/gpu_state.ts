@@ -82,7 +82,6 @@ export class VertexInfo {
 	colorOffset:number = 0
 	normalOffset:number = 0
 	positionOffset:number = 0
-	textureComponentsCount:number = 0
 	align: number = 0
 	size: number = 0
 
@@ -110,7 +109,7 @@ export class VertexInfo {
 	normalSize:number = 0
 
 	describe() {
-	    return `vertexInfo_${this.value >>> 0}_${this.textureComponentsCount}`
+	    return `vertexInfo_${this.value >>> 0}`
     }
 	
 	clone() {
@@ -123,7 +122,6 @@ export class VertexInfo {
 		this.colorOffset = that.colorOffset
 		this.normalOffset = that.normalOffset;
 		this.positionOffset = that.positionOffset
-		this.textureComponentsCount = that.textureComponentsCount
 		this.value = that.value
 		this.size = that.size
 		this.reversedNormal = that.reversedNormal
@@ -150,8 +148,7 @@ export class VertexInfo {
 		let vstate = state.vertex;
 		this.address = vstate.address;
 	
-		if ((this.value != vstate.value) || (this.textureComponentsCount != state.texture.textureComponentsCount) || (this.reversedNormal != vstate.reversedNormal)) {
-			this.textureComponentsCount = state.texture.textureComponentsCount
+		if (this.value !== vstate.value || this.reversedNormal !== vstate.reversedNormal) {
 			this.reversedNormal = vstate.reversedNormal
 			this.value = vstate.value
 			this.texture = vstate.texture
@@ -184,7 +181,7 @@ export class VertexInfo {
 
 		this.size = MathUtils.nextAligned(this.size, this.textureSize);
 		this.textureOffset = this.size;
-		this.size += this.textureComponentsCount * this.textureSize;
+		this.size += this.textureComponents * this.textureSize;
 
 		this.size = MathUtils.nextAligned(this.size, this.colorSize);
 		this.colorOffset = this.size;
@@ -220,8 +217,8 @@ export class VertexInfo {
 	get positionComponents() { return 3; }
 	get normalComponents() { return 3; }
 	get colorComponents() { return 4; }
-	get textureComponents() { return this.textureComponentsCount; }
-	get hash() { return (this.value + (this.textureComponentsCount * Math.pow(2, 24))) | 0; }
+	get textureComponents() { return 2; }
+	get hash() { return this.value | 0; }
 
 	read(memory: Memory, count: number) {
 		//console.log(`read vertices ${count}`);
@@ -429,10 +426,10 @@ export class ClutState {
 }
 
 export const enum TextureProjectionMapMode {
-	GU_POSITION = 0, // TMAP_TEXTURE_PROJECTION_MODE_POSITION - 3 texture components
-	GU_UV = 1, // TMAP_TEXTURE_PROJECTION_MODE_TEXTURE_COORDINATES - 2 texture components
-	GU_NORMALIZED_NORMAL = 2, // TMAP_TEXTURE_PROJECTION_MODE_NORMALIZED_NORMAL - 3 texture components
-	GU_NORMAL = 3, // TMAP_TEXTURE_PROJECTION_MODE_NORMAL - 3 texture components
+	GU_POSITION = 0,
+	GU_UV = 1,
+	GU_NORMALIZED_NORMAL = 2,
+	GU_NORMAL = 3,
 }
 
 export const enum TextureMapMode {
@@ -448,7 +445,7 @@ export class TextureState {
 	constructor(private data:Uint32Array) {
 	}
 	
-	matrix = createMatrix4x4(this.data, Op.MAT_TEXTURE);
+	matrix = createMatrix4x3(this.data, Op.MAT_TEXTURE);
 
 	clut = new ClutState(this.data);
 	
@@ -509,28 +506,12 @@ export class TextureState {
 	get enabled() { return bool1(this.data[Op.TEXTUREMAPENABLE]); }
 	
 	get textureMapMode() { return <TextureMapMode>param8(this.data[Op.TMAP], 0); }
-	get textureProjectionMapMode() { return <TextureProjectionMapMode>param8(this.data[Op.TMAP], 8); }
+	get textureProjectionMapMode() { return <TextureProjectionMapMode>param2(this.data[Op.TMAP], 8); }
 
 	get tmode() { return this.data[Op.TMODE]; }
 	
 	getPixelsSize(size:number) {
 		return PixelConverter.getSizeInBytes(this.pixelFormat, size);
-	}
-
-	get textureComponentsCount() {
-		switch (this.textureMapMode) {
-			default: throw(new Error("Invalid textureMapMode"));
-			case TextureMapMode.GU_TEXTURE_COORDS: return 2;
-			case TextureMapMode.GU_TEXTURE_MATRIX:
-				switch (this.textureProjectionMapMode) {
-					case TextureProjectionMapMode.GU_NORMAL: return 3;
-					case TextureProjectionMapMode.GU_NORMALIZED_NORMAL: return 3;
-					case TextureProjectionMapMode.GU_POSITION: return 3;
-					case TextureProjectionMapMode.GU_UV: return 2; 
-				}
-				return 2;
-			case TextureMapMode.GU_ENVIRONMENT_MAP: return 2;
-		}
 	}
 }
 
