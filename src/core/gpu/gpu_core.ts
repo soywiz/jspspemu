@@ -161,6 +161,7 @@ class PspGpuList {
     valid = false;
     completed = false;
     started = false;
+	interrupted = false;
 	status = DisplayListStatus.Paused;
     private promise: PromiseFast<number> | null = null;
     private promiseResolve: ((status: number) => void) | null = null;
@@ -316,6 +317,11 @@ class PspGpuList {
     get busyDrawing() {
         return !this.suspendedSignal && this.status !== DisplayListStatus.Completed && this.status !== DisplayListStatus.Paused;
     }
+
+	get syncStatus() {
+		// A list displaced by a head enqueue still reports its break until the GE resumes it.
+		return this.interrupted && this.status === DisplayListStatus.Queued ? DisplayListStatus.Paused : this.status;
+	}
 
     private get hasMoreInstructions() {
 		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.isStalled && this.status !== DisplayListStatus.Paused;
@@ -679,8 +685,8 @@ class PspGpuList {
 	}
 
 	runUntilStall() {
-		if (this.status === DisplayListStatus.Paused) return;
 		this.started = true;
+		this.interrupted = false;
 		if (this.context && !this.contextSaved) {
 			this.state.saveContext(this.context);
 			this.contextSaved = true;
@@ -709,6 +715,7 @@ class PspGpuList {
 		this.callstack.length = 0;
 		this.pauseSignal = null;
 		this.started = false;
+		this.interrupted = false;
 		this.status = paused ? DisplayListStatus.Paused : DisplayListStatus.Queued;
         this.valid = true;
         this.completed = false;
@@ -726,6 +733,7 @@ class PspGpuList {
 class PspGpuListRunner {
     private lists: PspGpuList[] = [];
 	private runningLists: PspGpuList[] = [];
+	private pausedHeadStall4 = 0;
 	private nextListIndex = 0;
 	private drawWait: {promise: PromiseFast<number>, resolve: (status: number) => void, reject: (error: Error) => void} | null = null;
 	private scheduled = false;
@@ -738,7 +746,7 @@ class PspGpuListRunner {
         }
     }
 	
-    allocate(head: boolean) {
+    allocate(head: boolean, stall4: number) {
         let list: PspGpuList | undefined;
         for (let offset = 0; offset < displayListCount; offset++) {
             const candidate = this.lists[(this.nextListIndex + offset) % displayListCount];
@@ -753,6 +761,8 @@ class PspGpuListRunner {
         if (head) {
             const previous = this.current;
             if (previous) previous.status = DisplayListStatus.Queued;
+            // Inserting another paused head without a stall address leaves the GE stall register in place.
+            if (stall4 !== 0) this.pausedHeadStall4 = stall4;
             this.runningLists.unshift(list);
         } else {
             this.runningLists.push(list);
@@ -767,6 +777,12 @@ class PspGpuListRunner {
 
 	get current() { return this.runningLists[0]; }
 	get hasQueuedLists() { return this.runningLists.length > 1; }
+
+	get isStalled() {
+		const list = this.current;
+		return list && !list.interrupted && (list.isStalled ||
+			(list.status === DisplayListStatus.Paused && this.pausedHeadStall4 !== 0 && list.current4 === this.pausedHeadStall4));
+	}
 
 	hasDuplicate(start4: number, stackAddress: number) {
 		return this.runningLists.some(list => list.start4 === start4 ||
@@ -788,6 +804,8 @@ class PspGpuListRunner {
 		try {
 			while (this.runningLists.length) {
 				const list = this.runningLists[0];
+				if (list.status === DisplayListStatus.Paused) break;
+				this.pausedHeadStall4 = 0;
 				list.runUntilStall();
 				if (list.valid && !list.completed) break;
 			}
@@ -825,6 +843,7 @@ class PspGpuListRunner {
 		for (const list of this.lists) list.invalidate();
 		// GE waiters survive a break and are released when the queue or slot completes again.
 		this.runningLists.length = 0;
+		this.pausedHeadStall4 = 0;
 		this.nextListIndex = 0;
 	}
 
@@ -922,6 +941,7 @@ export class PspGpu implements Component {
 		}
 		if (list.status === DisplayListStatus.Paused) return SceKernelErrors.ERROR_BUSY;
 		list.start4 = list.current4;
+		list.interrupted = true;
 		list.status = DisplayListStatus.Paused;
 		return list.id;
 	}
@@ -982,7 +1002,8 @@ export class PspGpu implements Component {
             if (args.readUInt32() >= 256) return SceKernelErrors.ERROR_INVALID_SIZE;
             stackAddress = args.readUInt32();
         }
-        if (head || compiledSdkVersion >= 0x02000000) runner.runPending();
+        // A running list with no stall can reach its callbacks before another list is queued.
+        if (head || compiledSdkVersion >= 0x02000000 || runner.current?.stall4 === 0) runner.runPending();
         if (head && runner.current && runner.current.status !== DisplayListStatus.Paused) {
             return SceKernelErrors.ERROR_INVALID_VALUE;
         }
@@ -991,11 +1012,12 @@ export class PspGpu implements Component {
             return SceKernelErrors.ERROR_BUSY;
         }
         const context = this.memory.getPointerStream(contextAddress);
-        const list = runner.allocate(head);
+        const stall4 = (stall & Memory.MASK) >>> 2;
+        const list = runner.allocate(head, stall4);
         if (!list) return SceKernelErrors.ERROR_OUT_OF_MEMORY;
         list.start4 = list.current4 = start4;
         list.compiledSdkVersion = compiledSdkVersion;
-        list.stall4 = (stall & Memory.MASK) >>> 2;
+        list.stall4 = stall4;
         list.stackAddress = stackAddress;
 		list.callbackId = callbackId;
         list.start(context && context.available >= GpuState.contextSize ? context : null, head);
@@ -1010,7 +1032,7 @@ export class PspGpu implements Component {
         if (syncType !== SyncType.Peek && syncType !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
         if (syncType === SyncType.WaitForCompletion && waitError) return waitError;
         this.listRunner.runPending();
-        return syncType === SyncType.Peek ? list.status : list.waitAsync();
+        return syncType === SyncType.Peek ? list.syncStatus : list.waitAsync();
 		//return 0;
     }
 
@@ -1137,7 +1159,7 @@ export class PspGpu implements Component {
 			const list = this.listRunner.current;
 			if (!list) return this.remainingBoundingWork > 0 ? DisplayListStatus.Drawing : DisplayListStatus.Completed;
             if (list.status === DisplayListStatus.Completed && !this.listRunner.hasQueuedLists) return DisplayListStatus.Completed;
-			return list.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
+			return this.listRunner.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 		}
 		return this.listRunner.waitAsync();
 	}
