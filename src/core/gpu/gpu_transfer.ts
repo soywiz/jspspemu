@@ -90,7 +90,7 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
         if (src >= 0 && dst >= 0 && Math.abs(src - dst) >= bytes) {
             memory.copy(src, dst, bytes);
             memory.invalidateDataRange.dispatch(dst, dst + bytes);
-            return;
+            return bytes;
         }
     }
 
@@ -114,4 +114,5 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
             memory.invalidateDataRange.dispatch(dst, dst + widthBytes);
         }
     }
+    return bytes;
 }

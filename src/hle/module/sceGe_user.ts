@@ -36,9 +36,12 @@ export class sceGe_user {
 	}
 
 	@nativeFunction(0xAB49E76A, 150)
-    @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream | null) {
+    @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream | null, @THREAD thread: Thread) {
 		if (!this.context.memory.isValidAddress(start)) return SceKernelErrors.ERROR_INVALID_POINTER;
-		return this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr, false, this.context.compiledSdkVersion);
+		const result = this.context.gpu.listEnqueue(start, stall, callbackId, argsPtr, false, this.context.compiledSdkVersion);
+		// The GE can make progress while the kernel returns from the enqueue syscall.
+		thread.manager.clock.advance(490);
+		return result;
     }
 
 	@nativeFunction(0x1C0D95A6, 150)
