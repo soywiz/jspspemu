@@ -245,6 +245,7 @@ export const enabledPspAutotests: readonly string[] = [
     'modules/unloadfill/unloadfill',
     'modules/unresolved/unresolved',
     'mstick/mstick',
+    'net/adhoc/apctlinit',
     'net/inet/addr',
     'net/inet/bind',
     'net/inet/blocking',
