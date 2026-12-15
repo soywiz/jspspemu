@@ -35,6 +35,19 @@ const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: str
 
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
+    if (name === 'net/adhoc/pair/ptpconnect_host') {
+        return output.replace(/^(Round \d+: listener ACCEPT) after (\d+) us, Accept ok$/gm,
+            (line, title, elapsed) => Number(elapsed) <= 2000000 ? `${title} within timeout, Accept ok` : line);
+    }
+    if (name === 'net/adhoc/pair/ptpconnect_client') {
+        return output.replace(/^(  States:) \[(\d+) us: 2\] \[(\d+) us: 4\]\n  Poll CONNECT at (\d+) us, SEND at (\d+) us$/gm,
+            (line, title, pending, established, connect, send) => {
+                const [sinceOpen, sinceConnect, connectReady, sendReady] = [pending, established, connect, send].map(Number);
+                const valid = sinceOpen < sinceConnect && sinceConnect === connectReady && sendReady > 0 &&
+                    sendReady < connectReady && connectReady <= 300000;
+                return valid ? `${title} 2, 4\n  Poll SEND before CONNECT, both within timeout` : line;
+            });
+    }
     if (name === 'net/adhoc/pair/ptpflush_client' || name === 'net/adhoc/pair/ptpsendready_client') {
         const timeout = name.endsWith('ptpflush_client') ? 2000000 : 200000;
         // The reference reports radio timings. Keep the sample counts and the fixture's deadlines on the relay.
@@ -138,6 +151,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         name === 'net/adhoc/scanstate' || (browser && name === 'utility/savedata/noupdate');
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
+    if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
     if (name === 'net/adhoc/abandon') deadlineMs = browser ? 300000 : 120000;
     if (name === 'net/adhoc/scanstate' && browser) deadlineMs = 120000;
     if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;

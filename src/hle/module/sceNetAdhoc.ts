@@ -177,7 +177,7 @@ export class sceNetAdhoc {
         if (socket.pending) {
             return requested & (PollEvent.Send | PollEvent.Flush | (socket.pending.length ? PollEvent.Accept : 0));
         }
-        if (socket.cancelConnect) return 0;
+        if (socket.cancelConnect) return socket.capacity > 0 ? requested & PollEvent.Send : 0;
         if (!socket.endpoint?.peer) return PollEvent.Disconnect;
         const writable = socket.remoteConnection?.writableBytes ?? socket.endpoint.writableBytes;
         const send = writable > 0 ? PollEvent.Send : 0;
