@@ -599,6 +599,8 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/matching3_host',
     'net/adhoc/pair/matchingjoin_client',
     'net/adhoc/pair/matchingjoin_host',
+    'net/adhoc/pair/matchingorder_client',
+    'net/adhoc/pair/matchingorder_host',
     'net/adhoc/pair/matchingp2p_client',
     'net/adhoc/pair/matchingp2p_host',
     'net/adhoc/pair/pdpleave_client',
@@ -623,4 +625,6 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/ptpsendready_host',
     'net/adhoc/pair/scaninfo_client',
     'net/adhoc/pair/scaninfo_host',
+    'net/adhoc/pair/vanish_client',
+    'net/adhoc/pair/vanish_host',
 ];

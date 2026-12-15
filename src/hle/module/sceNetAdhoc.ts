@@ -516,9 +516,7 @@ export class sceNetAdhoc {
             length.slice().writeInt32(sent);
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (socket.alerts & SocketAlert.Send) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
-            if (!endpoint.peer || (socket.remoteConnection && this.context.netManager.adhocGroup === undefined)) {
-                return Errors.ERROR_NET_ADHOC_DISCONNECTED;
-            }
+            if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
             const writable = socket.remoteConnection?.writableBytes ?? endpoint.writableBytes;
             const count = Math.min(requested - sent, writable);
             if (requested && !count) return undefined;
@@ -756,7 +754,7 @@ export class sceNetAdhoc {
 
     private updatePtpPeer(socket: PtpSocket, peers: AdhocPeer[]) {
         // Peer discovery and transport lifetime are independent. Silence alone does not close an idle PTP socket.
-        if (!socket.remoteConnection?.inFlight || this.context.netManager.adhocGroup === undefined ||
+        if (!socket.remoteConnection?.inFlight ||
             peers.some(peer => peer.mac.every((byte, index) => byte === socket.peerMac[index]))) {
             socket.cancelPeerTimeout?.();
             socket.cancelPeerTimeout = undefined;

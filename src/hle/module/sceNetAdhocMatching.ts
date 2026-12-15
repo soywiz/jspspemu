@@ -210,7 +210,7 @@ export class sceNetAdhocMatching {
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
 		if (!size || size.available < 4) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
-		const members = [this.context.netManager.mac, ...matching.members.values()];
+		const members = matching.getMembers();
 		if (!address) {
 			size.writeInt32(members.length * MEMBER_SIZE);
 			return 0;
@@ -285,18 +285,53 @@ export class Matching {
 	public mac = new Uint8Array([1, 2, 3, 4, 5, 6]);
 	public hello = new Uint8Array(0);
 	private readonly candidates = new Set<string>();
-	readonly members = new Map<string, Uint8Array>();
+	private readonly members = new Map<string, {mac: Uint8Array, cancelTimeout: () => void}>();
 	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
 	private nextDataId = 0;
 	private cancelHello?: () => void;
+	private cancelPing?: () => void;
+	private parentFirstAt = Infinity;
 	private onMessageCancelable: Cancelable | null = null;
 	private state = State.START;
 
 	get running() { return this.onMessageCancelable !== null; }
+	private get keepaliveInterval() { return this.pingDelay > 0 ? this.pingDelay : 2000000; }
+
+	getMembers() {
+		const local = this.context.netManager.mac;
+		const peers = Array.from(this.members.values(), member => member.mac);
+		return this.mode === Mode.Client && this.context.threadManager.clock.microseconds >= this.parentFirstAt
+			? [...peers, local] : [local, ...peers];
+	}
 
 	private sendHello() {
 		if (this.state === State.START) this.sendMessage(Event.Hello, Matching.MAC_ALL, this.hello);
 		this.cancelHello = this.context.threadManager.clock.schedule(this.helloDelay, () => this.sendHello());
+	}
+
+	private schedulePing() {
+		this.cancelPing = this.context.threadManager.clock.schedule(this.keepaliveInterval, () => {
+			for (const member of this.members.values()) this.sendMessage(Event.InternalPing, member.mac, null);
+			this.schedulePing();
+		});
+	}
+
+	private refreshMember(address: string, mac: Uint8Array) {
+		this.members.get(address)?.cancelTimeout();
+		const timeout = this.keepaliveInterval * Math.max(1, this.initCount);
+		const cancelTimeout = this.context.threadManager.clock.schedule(timeout, () => {
+			this.removeMember(address);
+			this.candidates.delete(address);
+			this.state = State.START;
+			this.notify(Event.Timeout, mac, new Uint8Array(0));
+		});
+		this.members.set(address, {mac, cancelTimeout});
+	}
+
+	private removeMember(address: string) {
+		this.finishData(address);
+		this.members.get(address)?.cancelTimeout();
+		return this.members.delete(address);
 	}
 
 	start() {
@@ -306,13 +341,18 @@ export class Matching {
 			if (typeof event === 'number') this.notify(event, packet.mac, packet.payload);
 		});
 		if (this.mode !== Mode.Client) this.sendHello();
+		this.schedulePing();
 	}
 
 	stop() {
 		if (this.running) this.sendMessage(Event.Disconnect, Matching.MAC_ALL, null);
 		this.cancelHello?.();
 		this.cancelHello = undefined;
+		this.cancelPing?.();
+		this.cancelPing = undefined;
+		this.parentFirstAt = Infinity;
 		this.candidates.clear();
+		for (const member of this.members.values()) member.cancelTimeout();
 		this.members.clear();
 		for (const send of this.sending.values()) send.cancel();
 		this.sending.clear();
@@ -375,8 +415,7 @@ export class Matching {
 
 	cancelTarget(mac: Uint8Array, data: Uint8Array | null) {
 		const address = mac2string(mac);
-		const event = this.members.delete(address) ? Event.Left : this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
-		this.finishData(address);
+		const event = this.removeMember(address) ? Event.Left : this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
 		this.state = State.START;
 		this.sendMessage(event, mac, data);
 	}
@@ -389,6 +428,9 @@ export class Matching {
 		const address = mac2string(frommac);
 
 		switch (event) {
+			case Event.InternalPing:
+				if (this.members.has(address)) this.refreshMember(address, frommac);
+				return;
 			case Event.Hello:
 				if (this.mode === Mode.Host || this.state !== State.START) return;
 				this.candidates.add(address);
@@ -406,7 +448,8 @@ export class Matching {
 				break;
 			case Event.Complete:
 				if (this.state !== State.JOIN_WAIT_COMPLETE || this.joinMac !== address) return;
-				this.members.set(address, frommac);
+				this.refreshMember(address, frommac);
+				this.parentFirstAt = this.context.threadManager.clock.microseconds + this.keepaliveInterval;
 				this.state = State.COMPLETED;
 				if (this.mode !== Mode.Client) this.sendMessage(Event.Complete, frommac, null);
 				break;
@@ -425,8 +468,7 @@ export class Matching {
 			case Event.Disconnect:
 			case Event.Left:
 				if (!this.knows(frommac)) return;
-				this.members.delete(address);
-				this.finishData(address);
+				this.removeMember(address);
 				this.state = State.START;
 				break;
 		}
@@ -457,7 +499,7 @@ export enum Event {
 	Data = 11, // Data received event. optdata contains data if optlen > 0.
 	DataConfirm = 12, // Data acknowledged event.
 	DataTimeout = 13, // Data timeout event.
-	//InternalPing = 100, // Internal ping message.
+	InternalPing = 100,
 }
 
 export const enum Mode {
