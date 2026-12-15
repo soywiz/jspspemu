@@ -120,7 +120,7 @@ export class sceNetInet {
     private nextPort = 49152;
     private wakingWaiters = false;
 
-    constructor(private context: EmulatorContext) { }
+    constructor(private context: EmulatorContext) { context.netManager.inet = this; }
 
     @nativeFunction(0x17943399, 150)
     @I32 sceNetInetInit() {
@@ -154,6 +154,15 @@ export class sceNetInet {
         this.errno.set(thread, 0);
         return result;
     }
+
+    abortThread(thread: Thread) {
+        this.waiters.cleanup();
+        for (const waiter of this.waiters.entries.slice()) {
+            if (waiter.thread === thread) waiter.finish(this.fail(thread, EINTR));
+        }
+    }
+
+    freeThreadInfo(thread: Thread) { this.errno.delete(thread); }
 
     private wakeWaiters() {
         if (this.wakingWaiters) return;

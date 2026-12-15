@@ -10,6 +10,9 @@ export class sceWlanDrv {
 		return true;
 	}
 
+	@nativeFunction(0x93440B11, 150)
+	@BOOL sceWlanDevIsPowerOn() { return this.sceWlanGetSwitchState(); }
+
 	@nativeFunction(0x0C622081, 150)
 	@I32 sceWlanGetEtherAddr(@U32 address: number) {
 		const memory = this.context.memory;

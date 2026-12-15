@@ -1,6 +1,7 @@
 ﻿import {mac2string, NumberDictionary, Signal1, string2mac} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import type {KernelClock} from "./kernelclock";
+import type {sceNetInet} from "../module/sceNetInet";
 
 export interface NetPacket {
 	port: number;
@@ -23,6 +24,7 @@ export interface AdhocPeer {
 }
 
 export class NetManager {
+	inet?: sceNetInet;
 	infrastructureActive = false;
 	adhocGroup?: string;
 	adhocNetwork?: AdhocNetwork;

@@ -166,6 +166,13 @@ export class sceNetApctl {
             this.scanQueued = true;
             return 0;
         }
+        if (this.cancelOperation && !this.scanningBySsid && this.state === State.Disconnected) {
+            // The request is busy and has reached the radio worker even if
+            // the public scan state was still idle on the caller's last poll.
+            this.cancelOperation();
+            this.beginScan();
+            return Errors.ERROR_NET_APCTL_BUSY;
+        }
         if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
         this.startScan();
         return 0;
@@ -173,12 +180,14 @@ export class sceNetApctl {
 
     private startScan() {
         this.scanResults = [];
-        this.schedule(1000, () => {
-            this.notify(State.Scanning, Event.ScanRequest);
-            this.schedule(scanDuration, () => {
-                this.scanResults = this.findAccessPoints(null);
-                this.notify(State.Disconnected, Event.ScanComplete);
-            });
+        this.schedule(1000, () => this.beginScan());
+    }
+
+    private beginScan() {
+        this.notify(State.Scanning, Event.ScanRequest);
+        this.schedule(scanDuration, () => {
+            this.scanResults = this.findAccessPoints(null);
+            this.notify(State.Disconnected, Event.ScanComplete);
         });
     }
 

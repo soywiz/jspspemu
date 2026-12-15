@@ -281,6 +281,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/errors',
     'net/inet/limits',
     'net/inet/msg',
+    'net/inet/offline',
     'net/inet/options',
     'net/inet/poll',
     'net/inet/polledge',

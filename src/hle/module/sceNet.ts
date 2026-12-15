@@ -5,6 +5,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {FBYTES, I32, nativeFunction, PTR} from "../utils";
 
 export class sceNet {
+	private poolSize = 0;
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0x39AF39A6, 150)
@@ -15,22 +16,32 @@ export class sceNet {
         @I32 netintrprio: number,
         @I32 netintrstack: number
     ) {
+		if (memoryPoolSize <= 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE;
+		if (calloutprio < 8 || calloutprio > 0x77 || netintrprio < 8 || netintrprio > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+		this.poolSize = Math.max(0, memoryPoolSize - 0x20);
 		return 0;
 	}
 
 	@nativeFunction(0x281928A9, 150)
 	@I32 sceNetTerm() {
+		this.poolSize = 0;
 		return 0;
 	}
 
 	@nativeFunction(0x50647530, 150)
 	@I32 sceNetFreeThreadinfo(@I32 threadId: number) {
-		throw new Error("Not implemented");
+		const thread = this.context.threadManager.threadUids.get(threadId);
+		if (!thread) return SceKernelErrors.ERROR_NET_INVALID_THREAD;
+		this.context.netManager.inet?.freeThreadInfo(thread);
+		return 0;
 	}
 
 	@nativeFunction(0xAD6844c6, 150)
 	@I32 sceNetThreadAbort(@I32 threadId: number) {
-		throw new Error("Not implemented");
+		const thread = this.context.threadManager.threadUids.get(threadId);
+		if (!thread) return SceKernelErrors.ERROR_NET_INVALID_THREAD;
+		this.context.netManager.inet?.abortThread(thread);
+		return 0;
 	}
 
 	/** Convert string to a Mac address **/
@@ -73,7 +84,9 @@ export class sceNet {
 	}
 
 	@nativeFunction(0xCC393E48, 150)
-	@I32 sceNetGetMallocStat(@PTR statPtr: Stream) {
-		throw new Error("Not implemented");
+	@I32 sceNetGetMallocStat(@PTR stat: Stream | null) {
+		if (!stat || stat.available < 12) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+		stat.writeUInt32(this.poolSize).writeUInt32(this.poolSize).writeUInt32(this.poolSize);
+		return 0;
 	}
 }

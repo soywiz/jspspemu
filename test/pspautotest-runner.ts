@@ -368,7 +368,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     emulator.config.nickname = 'shadow';
     emulator.config.wlanPowerSave = false;
     if (name === 'net/adhoc/scanstate') emulator.config.adhocChannel = 1;
-    if (name === 'net/adhoc/apctl' || ['net/inet/apscan', 'net/inet/apscan2'].includes(name)) {
+    if (name === 'net/adhoc/apctl' || ['net/inet/apscan', 'net/inet/apscan2', 'net/inet/offline'].includes(name)) {
         emulator.config.wlanAccessPoints = [
             {ssid: 'PSP Test', bssid: Uint8Array.of(2, 0, 0, 0, 0, 1), channel: 6, strength: 90, security: 0},
             {ssid: 'PSP Test 2', bssid: Uint8Array.of(2, 0, 0, 0, 0, 2), channel: 11, strength: 65, security: 0},
