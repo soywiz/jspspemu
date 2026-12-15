@@ -470,7 +470,7 @@ uniform highp mat4 u_modelViewProjMatrix;
 #ifdef GE_DEPTH
   out highp float v_geDepth;
 #endif
-#if !defined(TRANSFORM_2D) && (defined(GE_DEPTH) || defined(TRIANGLE_PRIMITIVE))
+#if !defined(TRANSFORM_2D) && (defined(GE_DEPTH) || defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE))
     ${geReciprocalShader}
 
     highp float depthFloat24(highp float value) {
@@ -510,15 +510,15 @@ uniform highp mat4 u_modelViewProjMatrix;
       return floor(geViewportCoordinate(z, geReciprocal(w), u_geDepthViewport.x, u_geDepthViewport.y));
     }
   #endif
-  #ifdef TRIANGLE_PRIMITIVE
-    uniform highp vec4 u_geTriangleViewport;
-    highp vec2 geTrianglePosition(highp vec4 position, highp vec2 fallback) {
+  #if defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE)
+    uniform highp vec4 u_geVertexViewport;
+    highp vec2 geVertexPosition(highp vec4 position, highp vec2 fallback) {
       highp mat4 rows = transpose(u_modelViewProjMatrix);
       highp float w = depthDot(position, rows[3]);
-      highp vec2 scale = u_geTriangleViewport.xy;
+      highp vec2 scale = u_geVertexViewport.xy;
       if (!(w > 0.0) || any(equal(scale, vec2(0.0)))) return fallback;
       highp float reciprocalW = geReciprocal(w);
-      highp vec2 center = u_geTriangleViewport.zw;
+      highp vec2 center = u_geVertexViewport.zw;
       highp vec2 screen = vec2(geViewportCoordinate(depthDot(position, rows[0]), reciprocalW, scale.x, center.x),
                               geViewportCoordinate(depthDot(position, rows[1]), reciprocalW, scale.y, center.y));
       screen = floor(screen * 16.0) / 16.0;
@@ -923,6 +923,8 @@ void main() {
       #endif
       #ifdef POINT_PRIMITIVE
       pos.xy = floor(pos.xy) + 0.5;
+      #elif VERTEX_POSITION == TYPE_FLOAT
+      pos.xy = trunc(pos.xy * 16.0) / 16.0;
       #endif
     #else
       #if VERTEX_POSITION == TYPE_BYTE
@@ -942,8 +944,8 @@ void main() {
     #ifndef TRANSFORM_2D
       if (u_geDepthClamp == 1 && gl_Position.w < 0.0 && gl_Position.z == -gl_Position.w) gl_Position *= -1.0;
       gl_Position.xy *= u_viewportSign;
-      #ifdef TRIANGLE_PRIMITIVE
-        if (gl_Position.w > 0.0) gl_Position.xy = geTrianglePosition(pos, gl_Position.xy / gl_Position.w) * gl_Position.w;
+      #if defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE)
+        if (gl_Position.w > 0.0) gl_Position.xy = geVertexPosition(pos, gl_Position.xy / gl_Position.w) * gl_Position.w;
       #endif
     #endif
     #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)

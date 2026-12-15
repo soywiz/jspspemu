@@ -985,10 +985,10 @@ export class WebGlPspDrawDriver {
             const y = line ? 0 : step * (throughSprite ? ratio : 1);
             program.getUniform('u_rasterEdgeBias').set4f(viewportWidth > 0 ? 2 * x / viewportWidth : 0,
                 viewportHeight > 0 ? 2 * y / viewportHeight : 0, x, y);
-            if (!vs.transform2D && (effects & VertexEffects.Triangles)) {
-                const viewport = state.viewport;
-                program.getUniform('u_geTriangleViewport').set4f(viewport.width, viewport.height, viewport.x, viewport.y);
-            }
+        }
+        if (!vs.transform2D && (effects & (VertexEffects.Triangles | VertexEffects.Points))) {
+            const viewport = state.viewport;
+            program.getUniform('u_geVertexViewport').set4f(viewport.width, viewport.height, viewport.x, viewport.y);
         }
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];

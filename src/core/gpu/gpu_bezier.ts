@@ -1,7 +1,9 @@
 import {MathFloat} from '../../global/math';
 import {PixelConverter, PixelFormat} from '../pixelformat';
+import {GpuOpCodes as Op} from './gpu_opcodes';
+import {rasterizeThroughPatchLines, rasterizeThroughPatchTriangles} from './gpu_patch_raster';
 import {MorphVertexBuffer} from './gpu_morph';
-import {ColorEnum, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from './gpu_state';
+import {ColorEnum, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, TextureMapMode, VertexInfo} from './gpu_state';
 import {readVertexComponent} from './gpu_vertex';
 
 const controlPointSize = 9; // XYZ, UV, RGBA
@@ -130,6 +132,8 @@ function readControlPoints(state: GpuState, source: VertexInfo, input: Uint8Arra
 
 export class PatchBuffer {
     private morph?: MorphVertexBuffer;
+    private pixels = new Uint8Array(0);
+    private pixelIndices?: Uint16Array;
 
     tessellate(state: GpuState, source: VertexInfo, input: Uint8Array, uCount: number, vCount: number,
                indices?: Uint8Array | Uint16Array, spline?: {uEdges: number, vEdges: number}) {
@@ -251,6 +255,26 @@ export class PatchBuffer {
                         }
                     }
                 }
+            }
+        }
+        // Submit generated pixels as points for through-mode patches that need no per-primitive framebuffer copy.
+        const framebufferFeedback = state.blending.enabled ? state.drawPixelFormat === PixelFormat.RGBA_5650 :
+            (state.data[Op.PMSKC] & 0xffffff) !== 0 || (state.logicOp.enabled && (state.data[Op.LOP] & 15) !== 3);
+        if (primitive !== PrimitiveType.Points && format.transform2D && format.colorSize && !state.isTextured &&
+            !state.clearing && !framebufferFeedback && !state.stencil.enabled && (!state.culling.enabled || primitive === PrimitiveType.Lines)) {
+            if (this.pixels.length < maxPatchVertices * format.size) this.pixels = new Uint8Array(maxPatchVertices * format.size);
+            const rasterize = primitive === PrimitiveType.Lines ? rasterizeThroughPatchLines : rasterizeThroughPatchTriangles;
+            const pixels = rasterize(vertices, elements, format, state.shadeModel !== ShadingModelEnum.Flat, this.pixels);
+            if (pixels?.length) {
+                const last = elements[elements.length - 1] * format.size;
+                const dest = pixels.length - format.size;
+                // Preserve the last vertex's texture coordinates and normal for a later draw that omits them.
+                for (const [offset, size] of [[format.textureOffset, 2 * format.textureSize], [format.normalOffset, 3 * format.normalSize]]) {
+                    pixels.set(vertices.subarray(last + offset, last + offset + size), dest + offset);
+                }
+                this.pixelIndices ??= Uint16Array.from({length: maxPatchVertices}, (_, index) => index);
+                const points = this.pixelIndices.subarray(0, pixels.length / format.size);
+                return {vertices: pixels, elements: points, primitive: PrimitiveType.Points, vertexType: format.value};
             }
         }
         return {vertices, elements, primitive, vertexType: format.value};

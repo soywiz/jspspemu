@@ -34,6 +34,18 @@ export function multiplyGeMatrices(out: Float32Array, left: Float32Array, right:
     }
 }
 
+export function geInterpolationScale(divisor: number) {
+    const exponent = Math.floor(Math.log2(divisor));
+    const fraction = Math.floor(divisor * 2 ** (16 - exponent)) - 65536;
+    const segment = fraction >>> 8;
+    const significand = 1 + segment / 256;
+    // The rasterizer uses a piecewise linear reciprocal of a 17-bit significand.
+    const intercept = segment ? 16 * Math.floor(524288 / significand) : 8388608 + 127;
+    const slope = segment ? Math.floor(256 / (significand * significand)) : 257;
+    const reciprocal = (2 * intercept - slope * (fraction & 255)) >> 8;
+    return reciprocal * 2 ** (-exponent - 2);
+}
+
 export function geTrianglePlane(vertices: readonly {x: number; y: number}[]) {
     const points = vertices.map(({x, y}, index) => ({x: x * 16, y: y * 16, index}));
     const [a, b, c] = points;
@@ -41,6 +53,7 @@ export function geTrianglePlane(vertices: readonly {x: number; y: number}[]) {
     const cx = c.x - a.x, cy = c.y - a.y;
     const determinant = bx * cy - cx * by;
     if (!Number.isFinite(determinant) || !determinant) return;
+    const scale = Math.sign(determinant) * geInterpolationScale(Math.abs(determinant));
     const [top, middle, bottom] = points.slice().sort((left, right) => left.y - right.y || left.x - right.x);
     const edge = (bottom.x - top.x) * (middle.y - top.y) - (bottom.y - top.y) * (middle.x - top.x);
     const rightEdge = edge > 0 && top.y < middle.y && middle.y < bottom.y;
@@ -48,8 +61,8 @@ export function geTrianglePlane(vertices: readonly {x: number; y: number}[]) {
     return (values: readonly number[]) => {
         const ba = values[1] - values[0], ca = values[2] - values[0];
         // The GE steps the fixed-point plane in 1/16-pixel increments.
-        const dx = Math.floor((ba * cy - ca * by) * 16384 / determinant);
-        const dy = Math.floor((ca * bx - ba * cx) * 16384 / determinant);
+        const dx = Math.floor((ba * cy - ca * by) * scale);
+        const dy = Math.floor((ca * bx - ba * cx) * scale);
         const base = values[anchor.index] * 16384 - dx * anchor.x - dy * anchor.y;
         const limit = Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy);
         if (limit < 0x80000000) return {base, dx, dy};

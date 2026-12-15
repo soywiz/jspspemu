@@ -1,0 +1,161 @@
+import {geColorPlane} from './gpu_immediate';
+import {geInterpolationScale, geTrianglePlane} from './gpu_math';
+import {VertexInfo} from './gpu_state';
+
+const rasterWidth = 512;
+const rasterHeight = 272;
+
+function clamp(value: number, max: number) {
+    return Math.max(0, Math.min(max, value));
+}
+
+function readDepth(input: DataView, position: number) {
+    return clamp(Math.trunc(input.getFloat32(position + 8, true)) || 0, 65535);
+}
+
+function writePosition(output: DataView, position: number, x: number, y: number, z: number) {
+    output.setFloat32(position, x, true);
+    output.setFloat32(position + 4, y, true);
+    output.setFloat32(position + 8, z, true);
+}
+
+function coversPixel(u: number, v: number, du: number, dv: number) {
+    // Rotating the axes turns the pixel's diamond into the square [-8, 8] × [-8, 8].
+    let enter = 0, exit = 1;
+    if (du) {
+        const first = (-8 - u) / du, last = (8 - u) / du;
+        enter = Math.max(enter, Math.min(first, last));
+        exit = Math.min(exit, Math.max(first, last));
+    } else if (Math.abs(u) > 8) return false;
+    if (dv) {
+        const first = (-8 - v) / dv, last = (8 - v) / dv;
+        enter = Math.max(enter, Math.min(first, last));
+        exit = Math.min(exit, Math.max(first, last));
+    } else if (Math.abs(v) > 8) return false;
+    if (enter > exit) return false;
+
+    const endU = u + du, endV = v + dv;
+    const endDistance = Math.max(Math.abs(endU), Math.abs(endV));
+    // A line does not draw the diamond containing its final endpoint. On an edge,
+    // the top half is closed and the bottom half is open in the line's major-axis coordinates.
+    if (endDistance < 8 || (endDistance === 8 && endU < endV)) return false;
+    const middle = (enter + exit) * 0.5;
+    const midU = u + middle * du, midV = v + middle * dv;
+    return Math.max(Math.abs(midU), Math.abs(midV)) < 8 || midU < midV;
+}
+
+export function rasterizeThroughPatchLines(vertices: Uint8Array, indices: Uint16Array, format: VertexInfo,
+                                           smooth: boolean, buffer: Uint8Array) {
+    const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+    const output = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    const {size, positionOffset, colorOffset} = format;
+    let dest = 0;
+    for (let index = 0; index < indices.length; index += 2) {
+        const first = indices[index] * size, last = indices[index + 1] * size;
+        const x = Math.trunc(input.getFloat32(first + positionOffset, true) * 16);
+        const y = Math.trunc(input.getFloat32(first + positionOffset + 4, true) * 16);
+        const endX = Math.trunc(input.getFloat32(last + positionOffset, true) * 16);
+        const endY = Math.trunc(input.getFloat32(last + positionOffset + 4, true) * 16);
+        if (!(Math.max(Math.abs(x), Math.abs(y), Math.abs(endX), Math.abs(endY)) <= 524288)) return;
+        const dx = endX - x, dy = endY - y;
+        if (!dx && !dy) continue;
+
+        const across = Math.abs(dx) > Math.abs(dy);
+        const start = across ? x : y, otherStart = across ? y : x;
+        const along = across ? dx : dy, otherDelta = across ? dy : dx;
+        const end = start + along;
+        const from = Math.max(0, Math.floor(Math.min(start, end) / 16) - 1);
+        const until = Math.min((across ? rasterWidth : rasterHeight) - 1, Math.floor(Math.max(start, end) / 16) + 1);
+        const minorLimit = (across ? rasterHeight : rasterWidth) - 1;
+        const direction = Math.sign(along);
+        const scale = geInterpolationScale(Math.abs(along));
+        const z = readDepth(input, first + positionOffset);
+        const endZ = readDepth(input, last + positionOffset);
+        const dz = Math.floor((endZ - z) * scale);
+        const firstColor = input.getUint32((smooth ? first : last) + colorOffset, true);
+        const lastColor = input.getUint32(last + colorOffset, true);
+        const rgba = [0, 8, 16, 24].map(shift => (firstColor >>> shift) & 255);
+        const gradient = rgba.map((channel, i) => Math.floor((((lastColor >>> (8 * i)) & 255) - channel) * scale));
+
+        for (let major = from; major <= until; major++) {
+            const center = major * 16 + 8;
+            const distance = center - start;
+            const minor = Math.floor((otherStart + distance * otherDelta / along) / 16);
+            const walk = distance * direction;
+            for (let candidate = Math.max(0, minor - 1); candidate <= Math.min(minorLimit, minor + 1); candidate++) {
+                const offset = otherStart - (candidate * 16 + 8);
+                if (!coversPixel(offset - distance, -offset - distance, along + otherDelta, along - otherDelta)) continue;
+                if (dest + size > buffer.byteLength) return;
+                writePosition(output, dest + positionOffset, across ? major : candidate, across ? candidate : major,
+                    clamp(z + Math.floor(dz * walk / 16384), 65535));
+                for (let channel = 0; channel < 4; channel++) {
+                    output.setUint8(dest + colorOffset + channel, clamp(rgba[channel] + Math.floor(gradient[channel] * walk / 16384), 255));
+                }
+                dest += size;
+            }
+        }
+    }
+    return buffer.subarray(0, dest);
+}
+
+export function rasterizeThroughPatchTriangles(vertices: Uint8Array, indices: Uint16Array, format: VertexInfo,
+                                               smooth: boolean, buffer: Uint8Array) {
+    const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+    const output = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    const {size, positionOffset, colorOffset} = format;
+    let dest = 0, samples = 0;
+    for (let index = 0; index < indices.length; index += 3) {
+        const points = [0, 1, 2].map(corner => {
+            const base = indices[index + corner] * size;
+            const position = base + positionOffset;
+            return {
+                x: Math.trunc(input.getFloat32(position, true) * 16) / 16,
+                y: Math.trunc(input.getFloat32(position + 4, true) * 16) / 16,
+                z: readDepth(input, position),
+                color: input.getUint32(base + colorOffset, true),
+            };
+        });
+        const [a, b, c] = points;
+        const orientation = Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+        if (!orientation) continue;
+        const left = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x) - 0.5));
+        const top = Math.max(0, Math.ceil(Math.min(a.y, b.y, c.y) - 0.5));
+        const right = Math.min(rasterWidth - 1, Math.floor(Math.max(a.x, b.x, c.x) - 0.5));
+        const bottom = Math.min(rasterHeight - 1, Math.floor(Math.max(a.y, b.y, c.y) - 0.5));
+        if (right < left || bottom < top) continue;
+        samples += (right - left + 1) * (bottom - top + 1);
+        if (samples > rasterWidth * rasterHeight * 2) return;
+
+        const [edge0, edge1, edge2] = points.map((p, edge) => {
+            const q = points[(edge + 1) % 3], opposite = points[(edge + 2) % 3];
+            const dx = (q.x - p.x) * 16, dy = (q.y - p.y) * 16;
+            const exclusive = dy ? Math.sign(dy) === orientation : opposite.y < p.y;
+            return {x: -orientation * dy, y: orientation * dx, base: orientation * (dy * p.x - dx * p.y) * 16 - Number(exclusive)};
+        });
+        const variedColor = smooth && (a.color !== c.color || b.color !== c.color);
+        const variedDepth = a.z !== c.z || b.z !== c.z;
+        const color = variedColor ? geColorPlane(points) : undefined;
+        const z = variedDepth ? geTrianglePlane(points)?.([a.z, b.z, c.z]) : undefined;
+        if ((variedColor && !color) || (variedDepth && !z)) return;
+        for (let y = top; y <= bottom; y++) {
+            const sy = y * 16 + 8;
+            const start0 = edge0.base + edge0.y * sy, start1 = edge1.base + edge1.y * sy, start2 = edge2.base + edge2.y * sy;
+            for (let x = left; x <= right; x++) {
+                const sx = x * 16 + 8;
+                if (start0 + edge0.x * sx < 0 || start1 + edge1.x * sx < 0 || start2 + edge2.x * sx < 0) continue;
+                if (dest + size > buffer.byteLength) return;
+                const depth = z ? clamp(Math.floor((z.base + z.dx * sx + z.dy * sy) / 16384), 65535) : c.z;
+                writePosition(output, dest + positionOffset, x, y, depth);
+                output.setUint32(dest + colorOffset, c.color, true);
+                if (color) {
+                    for (let channel = 0; channel < 4; channel++) {
+                        const value = (color.base[channel] + color.dx[channel] * sx + color.dy[channel] * sy) >> 14;
+                        output.setUint8(dest + colorOffset + channel, clamp(value, 255));
+                    }
+                }
+                dest += size;
+            }
+        }
+    }
+    return buffer.subarray(0, dest);
+}
