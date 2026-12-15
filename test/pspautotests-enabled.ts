@@ -431,6 +431,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/threads/threads',
     'threads/tls/allocate',
     'threads/tls/create',
+    'threads/tls/delete',
     'threads/tls/free',
     'threads/tls/get',
     'threads/tls/kernel/partition',
