@@ -32,6 +32,7 @@ const MAX_WORKER_PRIORITY = 0x6d;
 const PLAYER_INIT_US = 20000;
 const VIDEO_DECODE_US = 3000;
 const AUDIO_DECODE_US = 2300;
+const LOOP_RESTART_US = 300000;
 const AUDIO_OUTPUT_SIZE = 8192; // 2048 stereo 16-bit samples
 const WARMUP_CALLS = 3;
 const PLAYER_RING_SIZE = 500 * PSMF_HEADER_SIZE;
@@ -215,6 +216,8 @@ export class scePsmfPlayer {
         playback.updates++;
         if (!finish || this.finishWorker) return 0;
         if (this.loop) {
+            playback.loopRestartAt ??= thread.manager.clock.microseconds + LOOP_RESTART_US;
+            if (thread.manager.clock.microseconds < playback.loopRestartAt) return 0;
             this.closePlayback();
             this.playback = playback.repeat();
             return 0;
@@ -317,6 +320,7 @@ export class scePsmfPlayer {
                 if (value !== 0 && value !== 1) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
                 this.loop = value === 0;
                 if (this.loop) this.cancelFinish();
+                else if (this.playback) this.playback.loopRestartAt = undefined;
                 return 0;
             case 1:
                 if (value < -1 || value > PixelFormat.RGBA_8888) return SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM;
@@ -518,6 +522,7 @@ class PsmfPlayback {
     warmup = 0;
     updates = 0;
     ended = false;
+    loopRestartAt?: number;
     reading = false;
     private closed = false;
     private decoder?: OpenH264Decoder;
