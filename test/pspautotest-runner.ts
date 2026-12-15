@@ -44,6 +44,15 @@ function gameModeTimingSamples(line: string) {
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
+    if (name === 'threads/vpl/memory') {
+        // PSPLink's user allocations leave room for four fewer 4 KiB pools than the standalone loader.
+        return output.replace(/^Create 1024: Failed at (?:632|636) \(80020190\)$/m, 'Create 1024: user partition exhausted (80020190)');
+    }
+    if (name === 'sysmem/partition') {
+        // The two top-of-partition probes depend on fragmentation around the loader's allocations.
+        return output.replace(/^  Type 1: OK \((?:high|middle)\)$/m, '  Type 1: allocated near the top')
+            .replace(/^  Near high: (?:OK \(middle\)|Failed \(800200D9\))$/m, '  Near high: result depends on free range');
+    }
     if (name === 'threads/scheduling/delaylen') {
         // The PSP reports the shortest observed duration to the nearest 10 microseconds.
         return output.replace(/^( +([1-9]\d*): )~(\d+)us, CB ~(\d+)us$/gm, (line, label, delay, plain, callback) => {
