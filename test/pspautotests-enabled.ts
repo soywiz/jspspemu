@@ -289,6 +289,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/parseuri/edge',
     'net/parseuri/escape',
     'net/parseuri/parse',
+    'net/primary/ether',
     'power/cpu',
     'power/freq',
     'power/power',

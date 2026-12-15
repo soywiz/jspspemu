@@ -1,8 +1,8 @@
-﻿import {mac2string, string2mac} from "../../global/utils";
+﻿import {mac2string} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {FBYTES, I32, nativeFunction, PTR, STRING} from "../utils";
+import {FBYTES, I32, nativeFunction, PTR} from "../utils";
 
 export class sceNet {
 	constructor(private context: EmulatorContext) { }
@@ -35,16 +35,33 @@ export class sceNet {
 
 	/** Convert string to a Mac address **/
 	@nativeFunction(0xD27961C9, 150)
-	@I32 sceNetEtherStrton(@STRING string: string, @FBYTES(6) mac: Uint8Array) {
-		mac.set(string2mac(string));
-		return 0;
+	@I32 sceNetEtherStrton(@PTR text: Stream | null, @PTR mac: Stream | null) {
+		if (!text || !mac || mac.available < 6) return 0;
+		const bytes = text.readBytes(Math.min(text.available, 17));
+		let digit = 0;
+		// The PSP samples six pairs at fixed offsets, including after embedded
+		// NUL bytes. Keep those reads within the mapped guest memory.
+		for (let offset = 0; offset < 17; offset += 3) {
+			digit = this.macDigit(bytes[offset] ?? 0) * 16 + this.macDigit(bytes[offset + 1] ?? 0);
+			mac.writeUInt8(digit);
+		}
+		return digit;
+	}
+
+	private macDigit(byte: number) {
+		if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+		const upper = byte & ~0x20;
+		if (upper >= 0x41 && upper <= 0x5A) return upper - 0x41 + 10;
+		return 0x7F;
 	}
 
 	/** Convert Mac address to a string **/
 	@nativeFunction(0x89360950, 150)
-	@I32 sceNetEtherNtostr(@FBYTES(6) mac: Uint8Array, @PTR outputAddress: Stream) {
-		outputAddress.writeStringz(mac2string(mac));
-		return 0;
+	@I32 sceNetEtherNtostr(@PTR mac: Stream | null, @PTR output: Stream | null) {
+		if (!mac || mac.available < 6 || !output || output.available < 18) return 0;
+		const text = mac2string(mac.readBytes(6));
+		output.writeStringz(text);
+		return text.length;
 	}
 
 	/** Retrieve the local Mac address **/
