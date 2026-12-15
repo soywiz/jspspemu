@@ -598,6 +598,8 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/gamemode_host',
     'net/adhoc/pair/gamemodeinfo_client',
     'net/adhoc/pair/gamemodeinfo_host',
+    'net/adhoc/pair/gamemodescan_client',
+    'net/adhoc/pair/gamemodescan_host',
     'net/adhoc/pair/joindata_client',
     'net/adhoc/pair/joindata_host',
     'net/adhoc/pair/joinptp_client',

@@ -96,6 +96,36 @@ function normalizeOutput(text: string, name: string) {
                 return valid ? `${title}: frequent updates with recent timestamps` : line;
             });
     }
+    if (name === 'net/adhoc/pair/gamemodescan_client') {
+        // Scan windows can straddle a broadcast starting or ending. Check
+        // the order, mode and lifetime of both groups across the full scan.
+        const header = 'Scans (second: what it saw):\n';
+        const start = output.indexOf(header);
+        if (start === -1) return output;
+        const scans = output.slice(start + header.length).trimEnd().split('\n').map(line =>
+            /^ +(\d+): (nothing|GMSCAN1 \(mode 0\)|GMSCAN2 \(mode 1\))$/.exec(line));
+        let lastSecond = 0;
+        const sequence: string[] = [];
+        const visibility = new Map<string, number[]>();
+        for (const record of scans) {
+            if (!record) return output;
+            const second = Number(record[1]);
+            if (second < lastSecond || second - lastSecond > 2) return output;
+            lastSecond = second;
+            const seen = record[2];
+            if (sequence[sequence.length - 1] !== seen) sequence.push(seen);
+            const seconds = visibility.get(seen) ?? [];
+            seconds.push(second);
+            visibility.set(seen, seconds);
+        }
+        const normal = visibility.get('GMSCAN1 (mode 0)') ?? [];
+        const game = visibility.get('GMSCAN2 (mode 1)') ?? [];
+        if (lastSecond !== 23 || scans[0]?.[1] !== '0' ||
+            sequence.join(',') !== 'nothing,GMSCAN1 (mode 0),nothing,GMSCAN2 (mode 1),nothing' ||
+            normal.length < 4 || normal[0] < 1 || normal[0] > 3 || normal[normal.length - 1] < 5 || normal[normal.length - 1] > 9 ||
+            game.length < 7 || game[0] < 10 || game[0] > 14 || game[game.length - 1] < 18 || game[game.length - 1] > 23) return output;
+        return output.slice(0, start + header.length) + '  Normal group then Game Mode group within their scan windows';
+    }
     if (name === 'net/adhoc/pair/ptpconnect_host') {
         return output.replace(/^(Round \d+: listener ACCEPT) after (\d+) us, Accept ok$/gm,
             (line, title, elapsed) => Number(elapsed) <= 2000000 ? `${title} within timeout, Accept ok` : line);

@@ -10,6 +10,7 @@ const SCAN_INFO_SIZE = 28;
 const PEER_INFO_SIZE = 152;
 const GAME_MODE_MEMBER_LIMIT = 16;
 const GAME_MODE_READY_PACKET = 'GameModeMembers';
+const GAME_MODE_JOIN_WINDOW_US = 3000000;
 const BROADCAST_MAC = new Uint8Array(6);
 
 const enum State {
@@ -218,7 +219,7 @@ export class sceNetAdhocctl {
             }
             if (cancelReady) return;
             // A host holds its initial join window open before synchronizing with the participants.
-            const delay = Math.max(0, 3000000 - (clock.microseconds - start)) + 1350000;
+            const delay = Math.max(0, GAME_MODE_JOIN_WINDOW_US - (clock.microseconds - start)) + 1350000;
             cancelReady = clock.schedule(delay, () => {
                 const bytes = new Uint8Array(members.length * 6);
                 members.forEach((mac, index) => bytes.set(mac, index * 6));
@@ -243,7 +244,11 @@ export class sceNetAdhocctl {
         const cancelTimeout = timeout ? clock.schedule(timeout, () => {
             this.clearGameMode();
             network.leaveAdhocGroup();
-            this.notify(Event.Error, SceKernelErrors.ERROR_NET_ADHOCCTL_TIMEOUT);
+            // A host that finished bringing up the group can time out waiting
+            // for the radio handshake. Earlier timeouts come from Adhocctl.
+            const error = members && timeout > GAME_MODE_JOIN_WINDOW_US
+                ? SceKernelErrors.ERROR_NET_ADHOC_TIMEOUT : SceKernelErrors.ERROR_NET_ADHOCCTL_TIMEOUT;
+            this.notify(Event.Error, error);
         }) : undefined;
         this.cancelGameModeJoin = () => {
             this.cancelGameModeJoin = undefined;
