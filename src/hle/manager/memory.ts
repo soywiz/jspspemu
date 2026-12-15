@@ -1,4 +1,5 @@
 ﻿import {NumberDictionary, sprintf} from "../../global/utils";
+import {Memory} from "../../core/memory";
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
 import {VolatileMemory} from "./volatilememory";
@@ -198,7 +199,7 @@ export class MemoryManager {
 
     readonly volatileMemory: VolatileMemory;
 
-    constructor(readonly kernelObjects = new KernelObjects()) {
+    constructor(readonly kernelObjects = new KernelObjects(), private readonly mainRamSize = Memory.STANDARD_RAM_SIZE) {
         this.init();
         this.volatileMemory = new VolatileMemory(this.memoryPartitionsUid[MemoryPartitions.VolatilePartition]);
     }
@@ -206,7 +207,7 @@ export class MemoryManager {
     private init() {
         this.memoryPartitionsUid[MemoryPartitions.Kernel0] = new MemoryPartition("Kernel Partition 1", 0x88000000, 0x88300000, false);
         for (const id of [1, 3, 4]) this.memoryPartitionsUid[id] = this.kernelPartition;
-        this.memoryPartitionsUid[MemoryPartitions.User] = new MemoryPartition("User Partition", 0x08800000, 0x08800000 + 0x100000 * 24, false);
+        this.memoryPartitionsUid[MemoryPartitions.User] = new MemoryPartition("User Partition", 0x08800000, Memory.MAIN_OFFSET + this.mainRamSize, false);
         this.memoryPartitionsUid[MemoryPartitions.UserStacks] = this.memoryPartitionsUid[MemoryPartitions.User];
         this.memoryPartitionsUid[MemoryPartitions.VolatilePartition] = new MemoryPartition("Volatile Partition", 0x08400000, 0x08800000, false);
 	}

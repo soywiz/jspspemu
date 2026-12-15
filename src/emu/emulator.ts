@@ -239,7 +239,7 @@ export class Emulator {
             this.context.onStdout = previous.onStdout;
             this.context.onStderr = previous.onStderr;
         }
-        this.memoryManager = new MemoryManager(this.context.kernelObjects)
+        this.memoryManager = new MemoryManager(this.context.kernelObjects, this.memory.mainRamSize)
         this.interruptManager = new InterruptManager()
         this.syscallManager = new SyscallManager(this.context)
         this.fileManager = previous?.fileManager ?? new FileManager()

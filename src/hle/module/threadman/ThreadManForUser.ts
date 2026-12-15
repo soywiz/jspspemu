@@ -10,7 +10,6 @@ import {
     StructStructStringz,
     StructUInt32
 } from "../../../global/struct";
-import {MathUtils} from "../../../global/math";
 import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
@@ -71,7 +70,7 @@ export class ThreadManForUser {
 	@nativeFunction(0x446D8DE6, 150)
     @I32 sceKernelCreateThread(
         @STRING name: string,
-        @U32 entryPoint: number, @I32 initPriority: number, @I32 stackSize: number,
+        @U32 entryPoint: number, @I32 initPriority: number, @U32 stackSize: number,
         @I32 attributes: PspThreadAttributes, @I32 optionPtr: number,
         @THREAD currentThread: Thread
     ) {
@@ -80,22 +79,17 @@ export class ThreadManForUser {
 		const kernel = currentThread.isKernelMode;
 		if (initPriority < (kernel ? 1 : 8) || initPriority > (kernel ? 0x7e : 0x77)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
 
-		if (!this.context.memory.isValidAddress(entryPoint) || entryPoint == 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD_ENTRY_ADDR;
+		if (entryPoint && !this.context.memory.isValidAddress(entryPoint)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (name.length > 31) name = name.substr(0, 31);
-		if (stackSize > 2 * 1024 * 1024) return -3;
-		const validAttributes = PspThreadAttributes.ValidMask | (kernel ? PspThreadAttributes.Kernel : 0);
-		if ((attributes & ~validAttributes) != 0) {
-			//console.log(sprintf('Invalid mask %08X, %08X, %08X', attributes, PspThreadAttributes.ValidMask, (attributes & (~PspThreadAttributes.ValidMask))));
-			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ATTR;
-		}
+		if (!kernel && (attributes & ~PspThreadAttributes.UserMask)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ATTR;
+		attributes &= ~PspThreadAttributes.UserErase;
 
 		const kernelThread = kernel && !(attributes & PspThreadAttributes.User);
 		attributes |= kernelThread ? PspThreadAttributes.Kernel : PspThreadAttributes.User;
 		attributes |= PspThreadAttributes.LowFF;
 
 		try {
-			stackSize = Math.max(stackSize, 0x200); // 512 byte min. (required for interrupts)
-			stackSize = MathUtils.nextAligned(stackSize, 0x100); // Aligned to 256 bytes.
+			stackSize = Math.ceil(stackSize / 0x100) * 0x100;
 
             const memory = this.context.memoryManager;
             const stackPartition = kernelThread ? memory.kernelPartition : memory.stackPartition;

@@ -423,6 +423,7 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/semaphores/signal',
     'threads/semaphores/wait',
     'threads/threads/change',
+    'threads/threads/create',
     'threads/threads/exitstatus',
     'threads/threads/extend',
     'threads/threads/kernel/priority',

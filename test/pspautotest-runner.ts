@@ -4,6 +4,7 @@ import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 import {difflib} from "../src/util/difflib";
 import {Emulator} from "../src/emu/emulator";
 import {CpuBackend} from "../src/core/cpu/cpu_core";
+import {create as createMemory} from "../src/core/memory";
 import {PspDateFormat} from "../src/hle/config";
 import {PspLanguages} from "../src/hle/structs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
@@ -49,6 +50,12 @@ function normalizeOutput(text: string, name: string) {
     if (name === 'threads/vpl/memory') {
         // PSPLink's user allocations leave room for four fewer 4 KiB pools than the standalone loader.
         return output.replace(/^Create 1024: Failed at (?:632|636) \(80020190\)$/m, 'Create 1024: user partition exhausted (80020190)');
+    }
+    if (name === 'threads/threads/create') {
+        // The one-microsecond semaphore timeout can expire before or just after thread creation returns.
+        // Stack exhaustion also depends on the memory already occupied by the loader and the C runtime.
+        return output.replace(/^(Priority 0x(?:70|08): A1B1C2E)[12](D1F2 \(thread=800201B5, main=00000001\))$/gm, '$1$2')
+            .replace(/^Create 1024: Failed at (?:29|34) \(80020190\)$/m, 'Create 1024: stack partition exhausted (80020190)');
     }
     if (name === 'sysmem/partition') {
         // The two top-of-partition probes depend on fragmentation around the loader's allocations.
@@ -383,7 +390,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
     // A paired test exchanges packets in real time across two browser frames.
     const paired = browser && name.startsWith('net/adhoc/pair/');
-    const emulator = new Emulator(undefined, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired);
+    const memory = name === 'threads/threads/create' ? createMemory(64 * 1024 * 1024) : undefined;
+    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired);
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;

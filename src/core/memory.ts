@@ -119,6 +119,9 @@ export abstract class Memory {
 	static readonly VRAM_WINDOW_SIZE = Memory.EDRAM_SIZE * 4;
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
+	static readonly STANDARD_RAM_SIZE = 32 * 1024 * 1024;
+
+	get mainRamSize() { return Memory.STANDARD_RAM_SIZE; }
 
     private readonly pendingVramWrites = new Map<number, PendingVramWrite>();
     private cpuVramWrites: VramRange[] = [];
@@ -267,11 +270,9 @@ export abstract class Memory {
 
 	isValidAddress(address: number) {
 		address &= FastMemory.MASK;
-		if ((address & 0x3E000000) == 0x08000000) return true;
 		if (Memory.isVramAddress(address)) return true;
 		if ((address & 0xBFFF0000) == 0x00010000) return true;
-		if (this.isAddressInRange(address, 0x08000000, 0x08000000 + 0x04000000)) return true;
-		return false;
+		return this.isAddressInRange(address, Memory.MAIN_OFFSET, Memory.MAIN_OFFSET + this.mainRamSize);
 	}
 
 	invalidateDataRange = new Signal2<number, number>();
@@ -552,7 +553,9 @@ class FastMemory extends Memory {
     private guestBase = 0;
     private triedWasmMemory = false;
 
-	constructor(private size: number = 0x0a000000 + 4) {
+	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
+
+	constructor(private size: number) {
 		super();
 		this.setBuffer(new ArrayBuffer(size), 0);
 	}
@@ -682,14 +685,15 @@ class LowMemory extends Memory {
 	private videomem: LowMemorySegment;
 	private mainmem: LowMemorySegment;
 
-	constructor() {
+	get mainRamSize() { return this.mainmem.size; }
+
+	constructor(mainRamSize: number) {
 		super();
 		//this.scratchpad = new LowMemorySegment('scatchpad', 0x00010000, new ArrayBuffer(16 * 1024));
 		this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(16 * 1024 + 0x00010000));
 		//this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(0x00010000 + 16 * 1024));
 		this.videomem = new LowMemorySegment('videomem', Memory.DEFAULT_FRAME_ADDRESS, new ArrayBuffer(Memory.EDRAM_SIZE));
-		this.mainmem = new LowMemorySegment('mainmem', 0x08000000, new ArrayBuffer(32 * 1024 * 1024));
-		//this.mainmem = new LowMemorySegment('mainmem', 0x08000000, new ArrayBuffer(64 * 1024 * 1024));
+		this.mainmem = new LowMemorySegment('mainmem', Memory.MAIN_OFFSET, new ArrayBuffer(mainRamSize));
 	}
 
     reset() {
@@ -795,11 +799,11 @@ function supportFastMemory() {
 	return true;
 }
 
-export function create(): Memory {
+export function create(mainRamSize = Memory.STANDARD_RAM_SIZE): Memory {
 	if (supportFastMemory()) {
-		return new FastMemory();
+		return new FastMemory(Memory.MAIN_OFFSET + mainRamSize + 4);
 	} else {
-		return new LowMemory();
+		return new LowMemory(mainRamSize);
 	}
 }
 
