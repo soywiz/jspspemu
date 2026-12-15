@@ -314,6 +314,18 @@ class PspGpuList {
 		}
 	}
 
+	private writeMatrixValue(cursor: number, offset: number, length: number, mask: number, value: number) {
+		const data = this.state.data;
+		const index = data[cursor] & mask;
+		const bits = (value << 8) >>> 0;
+		if (index < length && data[offset + index] !== bits) {
+			// Snapshot queued geometry before changing the matrix used to draw it.
+			this.finishPrimBatch();
+			data[offset + index] = bits;
+		}
+		data[cursor] = (index + 1) & mask;
+	}
+
 	batchPrimCount = 0;
 	//private showOpcodes = true;
 	private showOpcodes = false;
@@ -481,11 +493,11 @@ class PspGpuList {
 				case Op.SIGNAL: break;
 				
 				//case Op.PROJMATRIXNUMBER: console.log(state.projectionMatrix); break;
-				case Op.PROJMATRIXDATA: state.writeMatrixValue(Op.PROJMATRIXNUMBER, Op.MAT_PROJ, 16, 0xF, p); break;
-				case Op.VIEWMATRIXDATA: state.writeMatrixValue(Op.VIEWMATRIXNUMBER, Op.MAT_VIEW, 12, 0xF, p); break;
-				case Op.WORLDMATRIXDATA: state.writeMatrixValue(Op.WORLDMATRIXNUMBER, Op.MAT_WORLD, 12, 0xF, p); break;
-				case Op.BONEMATRIXDATA: state.writeMatrixValue(Op.BONEMATRIXNUMBER, Op.MAT_BONES, 96, 0x7F, p); break;
-				case Op.TGENMATRIXDATA: state.writeMatrixValue(Op.TGENMATRIXNUMBER, Op.MAT_TEXTURE, 12, 0xF, p); break;
+				case Op.PROJMATRIXDATA: this.writeMatrixValue(Op.PROJMATRIXNUMBER, Op.MAT_PROJ, 16, 0xF, p); break;
+				case Op.VIEWMATRIXDATA: this.writeMatrixValue(Op.VIEWMATRIXNUMBER, Op.MAT_VIEW, 12, 0xF, p); break;
+				case Op.WORLDMATRIXDATA: this.writeMatrixValue(Op.WORLDMATRIXNUMBER, Op.MAT_WORLD, 12, 0xF, p); break;
+				case Op.BONEMATRIXDATA: this.writeMatrixValue(Op.BONEMATRIXNUMBER, Op.MAT_BONES, 96, 0x7F, p); break;
+				case Op.TGENMATRIXDATA: this.writeMatrixValue(Op.TGENMATRIXNUMBER, Op.MAT_TEXTURE, 12, 0xF, p); break;
 				
 				// No invalidate prim
 				case Op.BASE: break;

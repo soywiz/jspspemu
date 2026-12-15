@@ -864,12 +864,6 @@ export class GpuState {
 	get materialUpdate() { return param3(this.data[Op.MATERIALUPDATE], 0); }
 	get drawPixelFormat() { return <PixelFormat>param4(this.data[Op.PSM], 0); } 
 
-	writeMatrixValue(cursor: number, offset: number, length: number, mask: number, value: number) {
-		const index = this.data[cursor] & mask;
-		this.data[cursor] = (index + 1) & mask;
-		if (index < length) this.data[offset + index] = value << 8;
-	}
-
 	getMorphWeight(index:number) { return float1(this.data[Op.MORPHWEIGHT0 + index]);  }
 	getAddressRelativeToBase(relativeAddress: number) { return (this.baseAddress | relativeAddress); }
 	getAddressRelativeToBaseOffset(relativeAddress: number) { return ((this.baseAddress | relativeAddress) + this.baseOffset) & Memory.MASK; }

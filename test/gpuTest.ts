@@ -21,6 +21,45 @@ import {PixelFormat} from "../src/core/pixelformat";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('keeps queued primitives on the matrix they were submitted with', () => {
+        const memory = new TestMemory(1024);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const list = 0x100;
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const draw = command(GpuOpCodes.PRIM, (PrimitiveType.Triangles << 16) | 3);
+        const matrixValue = (value: number) => command(GpuOpCodes.PROJMATRIXDATA, MathFloat.reinterpretFloatAsInt(value) >>> 8);
+        const commands = [
+            command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
+            command(GpuOpCodes.VADDR, 0x200),
+            matrixValue(1),
+            draw,
+            matrixValue(0),
+            draw,
+            matrixValue(-1),
+            draw,
+            command(GpuOpCodes.END),
+        ];
+        commands.forEach((value, index) => memory.sw(list + index * 4, value));
+
+        const snapshots: string[] = [];
+        gpu.onDrawBatches.add((_buffer, batches) => {
+            for (const batch of batches) {
+                const state = new GpuState().writeData(batch.stateData);
+                snapshots.push([batch.indexCount, ...state.projectionMatrix.subarray(0, 3)].join(','));
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(snapshots.join(';'), '6,1,0,0;3,1,0,-1');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('draws consecutive Bézier patches with generated UVs and advances VADDR', () => {
         const memory = new TestMemory(0x11000);
         const display = new DummyPspDisplay();
