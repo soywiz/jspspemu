@@ -995,7 +995,7 @@ export class PspGpu implements Component {
 		}
 		if (list.awaitingPauseFinish) return SceKernelErrors.ERROR_BUSY;
 		list.status = DisplayListStatus.Queued;
-		this.listRunner.schedule();
+		this.listRunner.runPending();
 		return 0;
 	}
 

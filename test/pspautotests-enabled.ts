@@ -183,6 +183,8 @@ export const enabledPspAutotests: readonly string[] = [
     'gpu/signals/continue',
     'gpu/signals/handlercalls',
     'gpu/signals/jumps',
+    'gpu/signals/pause',
+    'gpu/signals/pause2',
     'gpu/signals/suspend',
     'gpu/signals/sync',
     'gpu/transfer/invalid',
