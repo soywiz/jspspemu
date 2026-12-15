@@ -57,6 +57,68 @@ out vec4 fragColor;
 uniform int u_enableColors;
 uniform int u_enableTextures;
 uniform int u_enableBilinear;
+uniform int u_framebufferFormat;
+
+#ifdef FRAMEBUFFER_FEEDBACK
+  uniform highp sampler2D u_framebufferColor;
+  uniform highp ivec3 u_blendMode;
+  uniform highp ivec3 u_blendFixSource;
+  uniform highp ivec3 u_blendFixDestination;
+  uniform highp ivec3 u_colorWriteMask;
+  uniform int u_logicOp;
+
+  highp ivec3 blendFactor(int mode, ivec3 other, int sourceAlpha, ivec3 fixedColor) {
+    // RGB565 has no destination stencil bits, so its destination alpha is zero.
+    if (mode == 0) return other;
+    if (mode == 1) return 255 - other;
+    if (mode == 2) return ivec3(sourceAlpha);
+    if (mode == 3) return ivec3(255 - sourceAlpha);
+    if (mode == 4 || mode == 8) return ivec3(0);
+    if (mode == 5 || mode == 9) return ivec3(255);
+    if (mode == 6) return ivec3(sourceAlpha * 2);
+    if (mode == 7) return ivec3(255 - sourceAlpha * 2);
+    return fixedColor;
+  }
+
+  highp ivec3 blendTerm(highp ivec3 color, highp ivec3 factor) {
+    // The GE truncates each product before combining the source and destination.
+    return sign(factor) * (((color * 2 + 1) * (abs(factor) * 2 + 1)) >> 10);
+  }
+
+  highp ivec3 blendFramebuffer(highp ivec4 source, highp ivec3 dest) {
+    int equation = u_blendMode.z;
+    if (equation == 3) return min(source.rgb, dest);
+    if (equation == 4) return max(source.rgb, dest);
+    if (equation == 5) return abs(source.rgb - dest);
+    highp ivec3 lhs = blendTerm(source.rgb, blendFactor(u_blendMode.x, dest, source.a, u_blendFixSource));
+    highp ivec3 rhs = blendTerm(dest, blendFactor(u_blendMode.y, source.rgb, source.a, u_blendFixDestination));
+    if (equation == 1) return lhs - rhs;
+    if (equation == 2) return rhs - lhs;
+    return lhs + rhs;
+  }
+
+  highp ivec3 logicColor(highp ivec3 source, highp ivec3 dest) {
+    switch (u_logicOp) {
+      case 0: return ivec3(0);
+      case 1: return source & dest;
+      case 2: return source & ~dest;
+      case 3: return source;
+      case 4: return ~source & dest;
+      case 5: return dest;
+      case 6: return source ^ dest;
+      case 7: return source | dest;
+      case 8: return ~(source | dest);
+      case 9: return ~(source ^ dest);
+      case 10: return ~dest;
+      case 11: return source | ~dest;
+      case 12: return ~source;
+      case 13: return ~source | dest;
+      case 14: return ~(source & dest);
+      case 15: return ivec3(255);
+    }
+    return source;
+  }
+#endif
 
 #if defined(VERTEX_COLOR) || defined(LIGHTING)
   #ifdef FLAT_SHADING
@@ -80,14 +142,16 @@ uniform int u_enableBilinear;
 #endif
 
 #ifdef IMMEDIATE
-  uniform highp vec2 u_gePixelCoordinates;
   uniform highp int u_immediateColorPlane;
   uniform highp ivec4 u_immediateColorBase;
   uniform highp ivec4 u_immediateColorDx;
   uniform highp ivec4 u_immediateColorDy;
-  #ifdef DITHERING
-    uniform highp ivec4 u_geDitherMatrix;
-  #endif
+#endif
+#ifdef DITHERING
+  uniform highp ivec4 u_geDitherMatrix;
+#endif
+#if defined(IMMEDIATE) || defined(DITHERING)
+  uniform highp vec2 u_gePixelCoordinates;
   highp vec2 gePixelPosition() {
     return vec2(gl_FragCoord.x, u_gePixelCoordinates.y - gl_FragCoord.y) / u_gePixelCoordinates.x;
   }
@@ -350,12 +414,35 @@ void main() {
           (alphaTestFunc == 6 && alpha <= reference) ||
           (alphaTestFunc == 7 && alpha < reference)) discard;
     #endif
+    #ifdef FRAMEBUFFER_FEEDBACK
+      highp ivec3 dest = ivec3(round(texelFetch(u_framebufferColor, ivec2(gl_FragCoord.xy), 0).rgb * 255.0));
+      highp ivec4 source = ivec4(round(clamp(fragColor, 0.0, 1.0) * 255.0));
+      highp ivec3 rgb = u_blendMode.z < 0 ? source.rgb : blendFramebuffer(source, dest);
+    #endif
     #ifdef DITHERING
       highp ivec2 cell = ivec2(floor(gePixelPosition())) & 3;
       int nibble = (u_geDitherMatrix[cell.y] >> (cell.x * 4)) & 15;
       int dither = nibble < 8 ? nibble : nibble - 16;
-      fragColor.rgb += float(dither) / 255.0;
+      #ifdef FRAMEBUFFER_FEEDBACK
+        rgb += dither;
+      #else
+        fragColor.rgb += float(dither) / 255.0;
+      #endif
     #endif
+    #ifdef FRAMEBUFFER_FEEDBACK
+      rgb = logicColor(clamp(rgb, ivec3(0), ivec3(255)), dest);
+      fragColor.rgb = vec3(((rgb & ~u_colorWriteMask) | (dest & u_colorWriteMask)) & 255) / 255.0;
+    #endif
+    if (u_framebufferFormat < 3) {
+      highp ivec3 rgb = ivec3(round(clamp(fragColor.rgb, 0.0, 1.0) * 255.0));
+      if (u_framebufferFormat == 2) {
+        rgb = (rgb >> 4) * 17;
+      } else {
+        highp ivec3 bits = u_framebufferFormat == 0 ? ivec3(5, 6, 5) : ivec3(5);
+        rgb = ((rgb >> (8 - bits)) << (8 - bits)) | (rgb >> bits);
+      }
+      fragColor.rgb = vec3(rgb) / 255.0;
+    }
   #endif
 }
 `

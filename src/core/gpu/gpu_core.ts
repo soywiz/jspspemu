@@ -17,6 +17,7 @@ import {CpuState} from "../cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../interrupt";
 import {EmulatorUI} from "../../ui/emulator_ui";
 import {Component, EmulatedClock} from "../component";
+import {PixelConverter, PixelFormat} from "../pixelformat";
 import {SceKernelErrors} from "../../hle/SceKernelErrors";
 
 const singleCallTest = false;
@@ -414,6 +415,10 @@ class PspGpuList {
 
 			switch (op) {
 				case Op.PRIM: {
+                    if (this.gpu.textureReadsRenderTarget(state)) {
+                        this.finishPrimBatch();
+                        this.gpu.finishRenderTargetWrites();
+                    }
                     this.current4 = current4;
 					localPrimCount++;
 					const primitiveType = <PrimitiveType>param3(p, 16);
@@ -435,6 +440,7 @@ class PspGpuList {
 				case Op.BEZIER:
 				case Op.SPLINE:
 					this.finishPrimBatch();
+					if (this.gpu.textureReadsRenderTarget(state)) this.gpu.finishRenderTargetWrites();
 					localPrimCount++;
 					this.drawPatch(p, op === Op.SPLINE);
 					break;
@@ -728,6 +734,7 @@ class PspGpuList {
 			[Op.DITHERENABLE, Number((flags & ImmediateFlags.Dither) !== 0)],
 		];
 		const buffer = this.gpu.drawBuffer;
+		if ((flags & ImmediateFlags.Texture) && this.gpu.textureReadsRenderTarget(state, true)) this.gpu.finishRenderTargetWrites();
 		buffer.addVerticesData(bytes, bytes.length);
 		if (primitive === PrimitiveType.Sprites) buffer.addVerticesIndicesSprite(2);
 		else buffer.addVerticesIndices(count);
@@ -1162,8 +1169,35 @@ export class PspGpu implements Component {
 	}
 	
 	private batches: OptimizedBatch[] = [];
+	private readonly colorTargets = new Map<number, number>();
+
+	textureReadsRenderTarget(state: GpuState, forceTexture = false) {
+		if (!this.colorTargets.size || (!forceTexture && !state.isTextured)) return false;
+		const texture = state.texture;
+		for (let level = 0; level <= texture.mipmapMaxLevel; level++) {
+			const mipmap = texture.mipmaps[level];
+			if (!Memory.isVramAddress(mipmap.address)) continue;
+			const address = this.memory.mapVramAddress(mipmap.address);
+			const end = address + mipmap.sizeInBytes;
+			for (const [start, targetEnd] of this.colorTargets) {
+				if (start < end && address < targetEnd) return true;
+			}
+		}
+		return false;
+	}
+
+	finishRenderTargetWrites() { this.presentBatches(); }
+
 	queueBatch(batch:OptimizedBatch) {
 		this.batches.push(batch);
+		const stride = batch.stateData[Op.FRAMEBUFWIDTH] & 0x7fc;
+		const format = batch.stateData[Op.PSM] & 0xf;
+		if (!stride || format > PixelFormat.RGBA_8888) return;
+		const offset = batch.stateData[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16);
+		const address = Memory.DEFAULT_FRAME_ADDRESS + offset;
+		const bytes = PixelConverter.getSizeInBytes(format, stride * 272);
+		const end = Math.min(address + bytes, Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+		this.colorTargets.set(address, Math.max(end, this.colorTargets.get(address) ?? 0));
 	}
 
 	private flushCommands() {
@@ -1213,6 +1247,7 @@ export class PspGpu implements Component {
 	private clearBatches() {
 		this.drawBuffer.reset();
 		this.batches = [];
+		this.colorTargets.clear();
 	}
 
 	private presentBatches() {

@@ -22,7 +22,17 @@ import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertex
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {Memory} from "../../memory";
-import {PixelFormat} from "../../pixelformat";
+import {PixelConverter, PixelFormat} from "../../pixelformat";
+
+interface ColorTarget {
+    address: number;
+    width: number;
+    rows: number;
+    stride: number;
+    bytesPerPixel: number;
+    size: number;
+    format: PixelFormat;
+}
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
@@ -70,6 +80,7 @@ export class WebGlPspDrawDriver {
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
 		this.convertedDataBuffer = null;
 		this.depthReadback = undefined;
+		this.framebufferColor = null;
 		this.gl.clear(this.gl.COLOR_BUFFER_BIT);
 	}
 
@@ -127,7 +138,8 @@ export class WebGlPspDrawDriver {
 	private equationTranslate: number[] = [GL.FUNC_ADD, GL.FUNC_SUBTRACT, GL.FUNC_REVERSE_SUBTRACT, GL.FUNC_ADD, GL.FUNC_ADD, GL.FUNC_ADD]; // Add, Subtract, ReverseSubtract, Min, Max, Abs
 	private opsConvertTable: number[] = [GL.KEEP, GL.ZERO, GL.REPLACE, GL.INVERT, GL.INCR, GL.DECR];
 	private testConvertTable: number[] = [GL.NEVER, GL.ALWAYS, GL.EQUAL, GL.NOTEQUAL, GL.LESS, GL.LEQUAL, GL.GREATER, GL.GEQUAL];
-	private updateNormalState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType) {
+	private updateNormalState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType,
+	                          framebufferFeedback: boolean) {
         const state = this.state;
         const gl = this.gl;
 
@@ -144,7 +156,7 @@ export class WebGlPspDrawDriver {
 		}
 
         const blending = state.blending;
-        if (this.enableDisable(gl.BLEND, blending.enabled)) {
+        if (this.enableDisable(gl.BLEND, blending.enabled && !framebufferFeedback)) {
             const getBlendFix = (color: Color) => {
                 if (color.equals(0, 0, 0, 1)) return gl.ZERO;
                 if (color.equals(1, 1, 1, 1)) return gl.ONE;
@@ -263,7 +275,7 @@ export class WebGlPspDrawDriver {
         this.gl.viewport(x * ratio, this.canvas.height - (top + height) * ratio, width * ratio, height * ratio);
     }
 
-	private updateState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType) {
+	private updateState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType, framebufferFeedback: boolean) {
 		program.getUniform('u_enableColors').set1i(this.enableColors ? 1 : 0);
 		program.getUniform('u_enableTextures').set1i(this.enableTextures ? 1 : 0);
 		program.getUniform('u_enableSkinning').set1i(this.enableSkinning ? 1 : 0);
@@ -282,7 +294,7 @@ export class WebGlPspDrawDriver {
 		if (this.state.clearing) {
 			this.updateClearStateStart(program, vertexInfo, primitiveType);
 		} else {
-			this.updateNormalState(program, vertexInfo, primitiveType);
+			this.updateNormalState(program, vertexInfo, primitiveType, framebufferFeedback);
 		}
 		this.updateViewport(program, vertexInfo, primitiveType);
 		if (!vertexInfo.transform2D) {
@@ -348,6 +360,9 @@ export class WebGlPspDrawDriver {
 	private readbackPixels = new Uint32Array(0);
 	private uploadFramebuffer: WebGLFramebuffer | null = null;
 	private uploadTexture: WebGLTexture | null = null;
+	private uploadPixels = new Uint32Array(0);
+	private activeColorTarget?: ColorTarget;
+	private colorTargetDirty = false;
     private depthReadback?: WebGlDepthReadback;
     private depthWriteOffset = 0;
     private depthWriteStride = 0;
@@ -429,27 +444,102 @@ export class WebGlPspDrawDriver {
         this.depthWriteStride = stride;
     }
 
-    private colorTarget() {
-        if (this.state.drawPixelFormat !== PixelFormat.RGBA_8888) return null;
+    private colorTarget(): ColorTarget | undefined {
+        const format = this.state.drawPixelFormat;
+        if (format < PixelFormat.RGBA_5650 || format > PixelFormat.RGBA_8888) return;
+        const bytesPerPixel = PixelConverter.getSizeInBytes(format, 1);
         const stride = this.state.frameBuffer.width & 0x7FC;
         const offset = this.state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
         const width = Math.min(480, stride);
-        const rows = Math.min(272, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * 4)));
-        if (!width || !rows) return null;
-        return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, size: (stride * (rows - 1) + width) * 4};
+        const rows = Math.min(272, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytesPerPixel)));
+        if (!width || !rows) return;
+        return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytesPerPixel,
+            size: (stride * (rows - 1) + width) * bytesPerPixel};
     }
 
-    private uploadCpuFramebuffer() {
+    private selectColorTarget() {
         const target = this.colorTarget();
+        const previous = this.activeColorTarget;
+        const changed = target?.address !== previous?.address || target?.format !== previous?.format || target?.stride !== previous?.stride;
+        if (changed) {
+            this.stageColorReadback();
+            this.activeColorTarget = target;
+        }
         if (!target) return;
-        const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
-        if (!dirty) return;
+        this.uploadCpuFramebuffer(target, changed);
+        this.colorTargetDirty = true;
+    }
+
+    private framebufferColor: WebGLTexture | null = null;
+    private framebufferColorWidth = 0;
+    private framebufferColorHeight = 0;
+    private feedbackIndexBuffer: WebGLBuffer | null = null;
+
+    private drawFramebufferFeedback(batch: OptimizedBatchTransfer, indices: Uint32Array) {
         const gl = this.gl;
-        const {address, stride, width} = target;
-        const rowBytes = stride * 4;
-        const firstRow = Math.floor((dirty.start - address) / rowBytes);
-        const lastRow = Math.floor((dirty.end - 1 - address) / rowBytes);
-        const pixels = this.memory.getPointerU8Array(address + firstRow * rowBytes, (lastRow - firstRow) * rowBytes + width * 4);
+        const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+        const unit = gl.TEXTURE3;
+        gl.activeTexture(unit);
+        if (!this.framebufferColor || this.framebufferColorWidth !== width || this.framebufferColorHeight !== height) {
+            gl.deleteTexture(this.framebufferColor);
+            this.framebufferColor = gl.createTexture();
+            this.framebufferColorWidth = width;
+            this.framebufferColorHeight = height;
+            gl.bindTexture(gl.TEXTURE_2D, this.framebufferColor);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB8, width, height);
+        } else {
+            gl.bindTexture(gl.TEXTURE_2D, this.framebufferColor);
+        }
+
+        // Each primitive sees the color left by the previous primitive, including within a GE draw.
+        const type = batch.primType;
+        const triangleStrip = type === PrimitiveType.TriangleStrip;
+        const triangleFan = type === PrimitiveType.TriangleFan;
+        const connectedTriangles = triangleStrip || triangleFan;
+        let mode = convertPrimitiveType[type];
+        let first = batch.indexLow, end = batch.indexHigh;
+        if (connectedTriangles) {
+            const triangles = new Uint32Array(Math.max(0, end - first - 2) * 3);
+            for (let i = first, dst = 0; i + 2 < end; i++, dst += 3) {
+                const swap = triangleStrip && ((i - first) & 1) !== 0;
+                triangles[dst] = indices[triangleFan ? first : i + Number(swap)];
+                triangles[dst + 1] = indices[i + Number(!swap)];
+                triangles[dst + 2] = indices[i + 2];
+            }
+            this.feedbackIndexBuffer ??= gl.createBuffer();
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.feedbackIndexBuffer);
+            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STREAM_DRAW);
+            mode = gl.TRIANGLES;
+            first = 0;
+            end = triangles.length;
+        }
+        const count = type === PrimitiveType.Sprites ? 6 : mode === gl.TRIANGLES ? 3 : mode === gl.POINTS ? 1 : 2;
+        const step = type === PrimitiveType.LineStrip ? 1 : count;
+        for (let start = first; start + count <= end; start += step) {
+            gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+            gl.drawElements(mode, count, gl.UNSIGNED_INT, start * Uint32Array.BYTES_PER_ELEMENT);
+        }
+        gl.activeTexture(gl.TEXTURE0);
+    }
+
+    private uploadCpuFramebuffer(target: ColorTarget, restore: boolean) {
+        const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
+        if (!dirty && !restore) return;
+        const gl = this.gl;
+        const {address, stride, width, format, bytesPerPixel} = target;
+        const rowBytes = stride * bytesPerPixel;
+        const firstRow = restore ? 0 : Math.floor((dirty!.start - address) / rowBytes);
+        const lastRow = restore ? target.rows - 1 : Math.floor((dirty!.end - 1 - address) / rowBytes);
+        const pixelCount = (lastRow - firstRow) * stride + width;
+        const source = this.memory.getPointerU8Array(address + firstRow * rowBytes, pixelCount * bytesPerPixel);
+        let pixels = source;
+        if (bytesPerPixel === 2) {
+            if (this.uploadPixels.length < pixelCount) this.uploadPixels = new Uint32Array(pixelCount);
+            const decoded = PixelConverter.decode(format, source, this.uploadPixels.subarray(0, pixelCount));
+            pixels = new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+        }
         this.uploadFramebuffer ??= gl.createFramebuffer();
         this.uploadTexture ??= gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.uploadTexture);
@@ -470,12 +560,14 @@ export class WebGlPspDrawDriver {
     }
 
     private stageColorReadback() {
-        const target = this.colorTarget();
+        const target = this.activeColorTarget;
+        if (!this.colorTargetDirty) return;
+        this.colorTargetDirty = false;
         const gl = this.gl;
         const hostWidth = gl.drawingBufferWidth;
         const hostHeight = gl.drawingBufferHeight;
         if (!target || !hostWidth || !hostHeight) return;
-        const {address, size, stride, width, rows} = target;
+        const {address, size, stride, width, rows, bytesPerPixel, format} = target;
 
         const buffer = this.readbackBuffers.pop() ?? gl.createBuffer();
         if (!buffer) return;
@@ -486,7 +578,7 @@ export class WebGlPspDrawDriver {
         gl.readPixels(0, 0, hostWidth, hostHeight, gl.RGBA, gl.UNSIGNED_BYTE, 0);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
-        this.memory.deferVramWrite(address, size, stride * 4, destination => {
+        this.memory.deferVramWrite(address, size, stride * bytesPerPixel, destination => {
             try {
                 if (!destination || gl.isContextLost()) return;
                 if (this.readbackPixels.length < hostPixels) this.readbackPixels = new Uint32Array(hostPixels);
@@ -494,14 +586,16 @@ export class WebGlPspDrawDriver {
                 gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.readbackPixels, 0, hostPixels);
                 gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
-                const pixels = new Uint32Array(destination.buffer, destination.byteOffset, destination.length / 4);
+                const pixels = bytesPerPixel === 4
+                    ? new Uint32Array(destination.buffer, destination.byteOffset, destination.length / 4)
+                    : new Uint16Array(destination.buffer, destination.byteOffset, destination.length / 2);
                 for (let y = 0; y < rows; y++) {
                     const source = (hostHeight - 1 - Math.floor((y + 0.5) * hostHeight / 272)) * hostWidth;
                     for (let x = 0; x < width; x++) {
                         const rgb = this.readbackPixels[source + Math.floor((x + 0.5) * hostWidth / 480)];
                         const index = y * stride + x;
                         // The PSP stores stencil bits alongside RGB. The canvas copy provides RGB only.
-                        pixels[index] = (pixels[index] & 0xFF000000) | (rgb & 0xFFFFFF);
+                        pixels[index] = PixelConverter.packFramebufferColor(format, rgb, pixels[index]);
                     }
                 }
             } finally {
@@ -515,7 +609,7 @@ export class WebGlPspDrawDriver {
 	                      syncFramebuffer: boolean): void {
 		this.state.writeData(new Uint32Array(data, batch.stateOffset, 512));
 		this.beforeDraw(this.state);
-        if (syncFramebuffer) this.uploadCpuFramebuffer();
+		if (syncFramebuffer) this.selectColorTarget();
         const state = this.state;
         let gl = this.gl;
 		
@@ -532,6 +626,10 @@ export class WebGlPspDrawDriver {
 		const lighting = !vs.transform2D && state.lightning.enabled;
 		const depth = state.clearing ? (this.clearingFlags & ClearBufferSet.DepthBuffer) !== 0 : state.depthTest.enabled;
 		const textured = state.isTextured;
+		const colorMask = state.data[Op.PMSKC] & 0xffffff;
+		const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
+		const blendFramebuffer = !state.clearing && state.blending.enabled && state.drawPixelFormat === PixelFormat.RGBA_5650;
+		const feedback = blendFramebuffer || (!state.clearing && !state.blending.enabled && (colorMask !== 0 || logicOp !== 3));
 		const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
 		const morph = vs.realMorphingVertexCount > 1;
 		let input = verticesData.subarray(batch.dataLow, batch.dataHigh);
@@ -588,8 +686,9 @@ export class WebGlPspDrawDriver {
 		if (batch.immediate) {
 			effects |= VertexEffects.Immediate;
 			if (state.fog.enabled && !state.clearing) effects |= VertexEffects.Fog;
-			if (state.dithering.enabled && !state.clearing) effects |= VertexEffects.Dithering;
 		}
+		if (state.dithering.enabled) effects |= VertexEffects.Dithering;
+		if (feedback) effects |= VertexEffects.FramebufferFeedback;
         if (textured && state.texture.mipmapMaxLevel) effects |= VertexEffects.Mipmaps;
         if (depth) effects |= VertexEffects.Depth;
         if (textureProjection) effects |= VertexEffects.TextureProjection;
@@ -609,18 +708,32 @@ export class WebGlPspDrawDriver {
 		}
         const program = this.cache.getProgram(vs, state, true, projectedSprite, effects);
         program.use();
-		if (batch.immediate) {
+		program.getUniform('u_framebufferFormat').set1i(state.clearing || !state.blending.enabled || blendFramebuffer
+			? state.drawPixelFormat : PixelFormat.RGBA_8888);
+		if (feedback) {
+			const blend = state.blending;
+			const rgb = (name: string, value: number) => program.getUniform(name).set3i(value & 255, (value >>> 8) & 255, (value >>> 16) & 255);
+			program.getUniform('u_framebufferColor').set1i(3);
+			program.getUniform('u_blendMode').set3i(blend.functionSource, blend.functionDestination, blendFramebuffer ? blend.equation : -1);
+			program.getUniform('u_logicOp').set1i(logicOp);
+			rgb('u_blendFixSource', state.data[Op.SFIX]);
+			rgb('u_blendFixDestination', state.data[Op.DFIX]);
+			rgb('u_colorWriteMask', colorMask);
+		}
+		if (effects & (VertexEffects.Immediate | VertexEffects.Dithering)) {
 			program.getUniform('u_gePixelCoordinates').set2f(this.getScaleRatio(), this.canvas.height);
+		}
+		if (effects & VertexEffects.Dithering) {
+			const data = state.data;
+			program.getUniform('u_geDitherMatrix').set4i(data[Op.DTH0], data[Op.DTH1], data[Op.DTH2], data[Op.DTH3]);
+		}
+		if (batch.immediate) {
 			const plane = batch.immediateColorPlane;
 			program.getUniform('u_immediateColorPlane').set1i(Number(!!plane));
 			if (plane) {
 				program.getUniform('u_immediateColorBase').set4i(...plane.base);
 				program.getUniform('u_immediateColorDx').set4i(...plane.dx);
 				program.getUniform('u_immediateColorDy').set4i(...plane.dy);
-			}
-			if (effects & VertexEffects.Dithering) {
-				const data = state.data;
-				program.getUniform('u_geDitherMatrix').set4i(data[Op.DTH0], data[Op.DTH1], data[Op.DTH2], data[Op.DTH3]);
 			}
 		}
 		program.getUniform('time').set1f(performance.now() / 1000.0);
@@ -704,7 +817,7 @@ export class WebGlPspDrawDriver {
 		}
 		//console.log(vs.hasPosition, vs.hasColor, vs.hasTexture, vs.hasNormal, vs.hasWeight, vs.position, vs.color, vs.texture);
 		
-		this.updateState(program, vs, batch.primType);
+		this.updateState(program, vs, batch.primType, feedback);
 		//this.setProgramParameters(gl, program, vs);
 
 		// vertex: VertexState({"address":5833460,"texture":2,"color":7,"normal":0,"position":3,"weight":0,"index":0,"realWeightCount":0,"morphingVertexCount":0,"transform2D":true})
@@ -720,7 +833,8 @@ export class WebGlPspDrawDriver {
 		}
 
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-		gl.drawElements(convertPrimitiveType[primType], batch.indexCount, gl.UNSIGNED_INT, indexStart);
+		if (feedback) this.drawFramebufferFeedback(batch, indices);
+		else gl.drawElements(convertPrimitiveType[primType], batch.indexCount, gl.UNSIGNED_INT, indexStart);
 		
 		if (vs.hasPosition) program.vPosition.disable();
 		if (vs.hasColor) program.vColor.disable();

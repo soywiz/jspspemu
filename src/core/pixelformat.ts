@@ -202,6 +202,21 @@ export class PixelConverter {
             default: throw new Error(`Unsupported pixelFormat ${pixelFormat}`)
         }
     }
+
+    static packFramebufferColor(pixelFormat: PixelFormat, rgba: number, previous: number): number {
+        switch (pixelFormat) {
+            case PixelFormat.RGBA_5650:
+                return ((rgba >>> 3) & 31) | (((rgba >>> 10) & 63) << 5) | (((rgba >>> 19) & 31) << 11);
+            case PixelFormat.RGBA_5551:
+                return ((rgba >>> 3) & 31) | (((rgba >>> 11) & 31) << 5) | (((rgba >>> 19) & 31) << 10) | (previous & 0x8000);
+            case PixelFormat.RGBA_4444:
+                return ((rgba >>> 4) & 15) | (((rgba >>> 12) & 15) << 4) | (((rgba >>> 20) & 15) << 8) | (previous & 0xf000);
+            case PixelFormat.RGBA_8888:
+                return (rgba & 0xffffff) | (previous & 0xff000000);
+            default:
+                return previous;
+        }
+    }
 }
 
 export default { PixelFormat };
