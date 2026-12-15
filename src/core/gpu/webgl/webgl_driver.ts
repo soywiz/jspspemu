@@ -2,7 +2,7 @@
 import "./webgl_enums"
 import {
 GpuState, Color, ColorEnum, NumericEnum, TextureEffect, VertexInfo, PrimitiveType,
-CullingDirection, GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureMapMode, TextureProjectionMapMode,
+CullingDirection, GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode, TextureMapMode, TextureProjectionMapMode,
 GuBlendingFactor
 } from '../gpu_state';
 import { GpuStats } from '../gpu_stats'
@@ -23,7 +23,7 @@ import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertex
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer} from "../gpu_sprite";
 import {clipPrimitives} from '../gpu_clipping';
-import {addViewportCenter, geMatrixDot, geReciprocal, geTrianglePlane, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {addViewportCenter, geMatrixDot, geReciprocal, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 
@@ -675,14 +675,19 @@ export class WebGlPspDrawDriver {
         return geColorPlane(points);
     }
 
-    private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType) {
+    private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
+                                  projection: boolean) {
         const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
         const count = connected ? indices.length - 2 : Math.floor(indices.length / 3);
         // Keep larger meshes batched in WebGL rather than submitting a draw per triangle.
-        if (count < 1 || count > 2) return;
+        if (count < 1 || count > (projection ? 2 : 16)) return;
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const texture = this.state.texture;
         const matrix = new Float32Array(16);
-        mat4.from4x3(matrix, this.state.texture.matrix);
+        if (projection) mat4.from4x3(matrix, texture.matrix);
+        const mip = texture.mipmap;
+        const ratio = mip.textureWidth / Math.min(mip.textureWidth, mip.bufferWidth);
+        const divisor = vertex.texture === NumericEnum.Byte ? 128 : vertex.texture === NumericEnum.Short ? 32768 : 1;
         const normal = new Float32Array(3);
         const triangleIndices = new Uint32Array(3);
         const planes = [];
@@ -692,25 +697,37 @@ export class WebGlPspDrawDriver {
             for (const index of triangleIndices) {
                 const point = this.trianglePosition(view, vertex, index);
                 if (!point) return;
-                readVertexNormal(normal, view, index * vertex.size, vertex);
-                const scale = (vertex.reversedNormal ? -1 : 1) / (Math.hypot(normal[0], normal[1], normal[2]) || 1);
-                const [x, y, z] = normal;
-                const stq = [0, 1, 2].map(row => truncateFloat24(geMatrixDot(matrix, row, x * scale, y * scale, z * scale, 1) * point.reciprocalW));
+                const base = index * vertex.size;
+                let coordinates: number[];
+                if (projection) {
+                    readVertexNormal(normal, view, base, vertex);
+                    const [x, y, z] = normal;
+                    const scale = (vertex.reversedNormal ? -1 : 1) / (Math.hypot(x, y, z) || 1);
+                    coordinates = [0, 1, 2].map(row => geMatrixDot(matrix, row, x * scale, y * scale, z * scale, 1));
+                } else {
+                    const u = readVertexComponent(view, base + vertex.textureOffset, vertex.texture, true) / divisor;
+                    const v = readVertexComponent(view, base + vertex.textureOffset + vertex.textureSize, vertex.texture, true) / divisor;
+                    coordinates = [addViewportCenter(truncateFloat24(u * texture.scaleU), texture.offsetU) * ratio,
+                        addViewportCenter(truncateFloat24(v * texture.scaleV), texture.offsetV), 1];
+                }
+                const stq = coordinates.map(value => truncateFloat24(truncateFloat24(value) * point.reciprocalW));
                 points.push({...point, stq});
             }
-            const plane = geTrianglePlane(points);
-            if (!plane) return;
+            const setup = geTriangleSetup(points);
+            if (!setup) return;
             const components = [];
             for (let axis = 0; axis < 3; axis++) {
                 const values = points.map(point => point.stq[axis]);
                 const largest = Math.max(...values.map(Math.abs));
                 // Each perspective component shares its largest vertex exponent across the triangle.
                 const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
-                const coefficients = plane(values.map(value => Math.trunc(value * scale)));
+                const coefficients = setup.plane(values.map(value => Math.trunc(value * scale)), true);
                 if (!coefficients) return;
                 components.push({...coefficients, scale: 1 / scale});
             }
-            planes.push(components);
+            const coverage = projection ? undefined : setup.coverage();
+            if (coverage?.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
+            planes.push({components, coverage, rightEdge: setup.rightEdge});
         }
         return planes;
     }
@@ -919,9 +936,12 @@ export class WebGlPspDrawDriver {
 			vs.hasColor && !vs.hasWeight && !lighting && !(vs.transform2D && vs.position === NumericEnum.Byte)
 				? this.triangleColorPlane(input, vs, drawIndices) : undefined;
 		if (plane) effects |= VertexEffects.ColorPlane;
-		const texturePlanes = textureProjection && (effects & VertexEffects.Triangles) && vs.hasNormal && !vs.hasWeight &&
-			state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL
-				? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive) : undefined;
+		const normalProjection = textureProjection && vs.hasNormal &&
+			state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL;
+		const autoMipmaps = state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS && vs.hasTexture &&
+			(effects & VertexEffects.Mipmaps) && state.texture.levelMode === TextureLevelMode.Auto;
+		const texturePlanes = !vs.transform2D && !vs.hasWeight && !batch.immediate && (effects & VertexEffects.Triangles) && (normalProjection || autoMipmaps)
+			? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
 		if (texturePlanes) effects |= VertexEffects.TexturePlane;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
@@ -1083,11 +1103,19 @@ export class WebGlPspDrawDriver {
 			let primitiveIndex = 0;
 			this.drawIndexedPrimitives(drawPrimitive, clipped?.indices ?? indices, firstIndex, endIndex, (mode, count, offset) => {
 				if (texturePlanes) {
-					const [s, t, q] = texturePlanes[primitiveIndex++];
-					program.getUniform('u_geTextureBase').set3i(s.base, t.base, q.base);
-					program.getUniform('u_geTextureDx').set3i(s.dx, t.dx, q.dx);
-					program.getUniform('u_geTextureDy').set3i(s.dy, t.dy, q.dy);
+					const texturePlane = texturePlanes[primitiveIndex++];
+					const [s, t, q] = texturePlane.components;
+					program.getUniform('u_geTextureBase').set3i(s.base | 0, t.base | 0, q.base | 0);
+					program.getUniform('u_geTextureDx').set3i(s.dx | 0, t.dx | 0, q.dx | 0);
+					program.getUniform('u_geTextureDy').set3i(s.dy | 0, t.dy | 0, q.dy | 0);
 					program.getUniform('u_geTextureScale').set3f(s.scale, t.scale, q.scale);
+					if (texturePlane.coverage) {
+						const [a, b, c] = texturePlane.coverage;
+						program.getUniform('u_geTextureEdgeBase').set3i(a.base, b.base, c.base);
+						program.getUniform('u_geTextureEdgeX').set3i(a.x, b.x, c.x);
+						program.getUniform('u_geTextureEdgeY').set3i(a.y, b.y, c.y);
+						program.getUniform('u_geTextureSpanDirection').set1i(texturePlane.rightEdge ? -1 : 1);
+					}
 				}
 				if (blendReadsStencil && (!stencilTextureReady || state.stencil.enabled)) {
 					this.stencilTransfer ??= new WebGlStencilTransfer(gl);

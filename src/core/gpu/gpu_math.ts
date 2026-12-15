@@ -46,7 +46,7 @@ export function geInterpolationScale(divisor: number) {
     return reciprocal * 2 ** (-exponent - 2);
 }
 
-export function geTrianglePlane(vertices: readonly {x: number; y: number}[]) {
+export function geTriangleSetup(vertices: readonly {x: number; y: number}[]) {
     const points = vertices.map(({x, y}, index) => ({x: x * 16, y: y * 16, index}));
     const [a, b, c] = points;
     const bx = b.x - a.x, by = b.y - a.y;
@@ -57,16 +57,26 @@ export function geTrianglePlane(vertices: readonly {x: number; y: number}[]) {
     const [top, middle, bottom] = points.slice().sort((left, right) => left.y - right.y || left.x - right.x);
     const edge = (bottom.x - top.x) * (middle.y - top.y) - (bottom.y - top.y) * (middle.x - top.x);
     const rightEdge = edge > 0 && top.y < middle.y && middle.y < bottom.y;
-    const [anchor] = points.sort((left, right) => (rightEdge ? right.x - left.x : left.x - right.x) || left.y - right.y);
-    return (values: readonly number[]) => {
+    const [anchor] = points.slice().sort((left, right) => (rightEdge ? right.x - left.x : left.x - right.x) || left.y - right.y);
+    const plane = (values: readonly number[], useTriangleBounds = false) => {
         const ba = values[1] - values[0], ca = values[2] - values[0];
         // The GE steps the fixed-point plane in 1/16-pixel increments.
         const dx = Math.floor((ba * cy - ca * by) * scale);
         const dy = Math.floor((ca * bx - ba * cx) * scale);
         const base = values[anchor.index] * 16384 - dx * anchor.x - dy * anchor.y;
-        const limit = Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy);
+        const limit = useTriangleBounds
+            ? Math.max(...points.map(point => Math.abs(base + dx * point.x + dy * point.y))) + 64 * (Math.abs(dx) + Math.abs(dy))
+            : Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy);
         if (limit < 0x80000000) return {base, dx, dy};
     };
+    const coverage = () => points.map((p, edge) => {
+        const q = points[(edge + 1) % 3], opposite = points[(edge + 2) % 3];
+        const direction = Math.sign(determinant);
+        const dx = q.x - p.x, dy = q.y - p.y;
+        const exclusive = dy ? Math.sign(dy) === direction : opposite.y < p.y;
+        return {x: -direction * dy, y: direction * dx, base: direction * (dy * p.x - dx * p.y) - Number(exclusive)};
+    });
+    return {plane, coverage, rightEdge};
 }
 
 function textureReciprocalTable() {

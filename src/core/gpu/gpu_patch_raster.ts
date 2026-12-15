@@ -1,5 +1,5 @@
 import {geColorPlane} from './gpu_immediate';
-import {geInterpolationScale, geTrianglePlane} from './gpu_math';
+import {geInterpolationScale, geTriangleSetup} from './gpu_math';
 import {VertexInfo} from './gpu_state';
 
 const rasterWidth = 512;
@@ -116,8 +116,8 @@ export function rasterizeThroughPatchTriangles(vertices: Uint8Array, indices: Ui
             };
         });
         const [a, b, c] = points;
-        const orientation = Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
-        if (!orientation) continue;
+        const triangle = geTriangleSetup(points);
+        if (!triangle) continue;
         const left = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x) - 0.5));
         const top = Math.max(0, Math.ceil(Math.min(a.y, b.y, c.y) - 0.5));
         const right = Math.min(rasterWidth - 1, Math.floor(Math.max(a.x, b.x, c.x) - 0.5));
@@ -126,16 +126,11 @@ export function rasterizeThroughPatchTriangles(vertices: Uint8Array, indices: Ui
         samples += (right - left + 1) * (bottom - top + 1);
         if (samples > rasterWidth * rasterHeight * 2) return;
 
-        const [edge0, edge1, edge2] = points.map((p, edge) => {
-            const q = points[(edge + 1) % 3], opposite = points[(edge + 2) % 3];
-            const dx = (q.x - p.x) * 16, dy = (q.y - p.y) * 16;
-            const exclusive = dy ? Math.sign(dy) === orientation : opposite.y < p.y;
-            return {x: -orientation * dy, y: orientation * dx, base: orientation * (dy * p.x - dx * p.y) * 16 - Number(exclusive)};
-        });
+        const [edge0, edge1, edge2] = triangle.coverage();
         const variedColor = smooth && (a.color !== c.color || b.color !== c.color);
         const variedDepth = a.z !== c.z || b.z !== c.z;
         const color = variedColor ? geColorPlane(points) : undefined;
-        const z = variedDepth ? geTrianglePlane(points)?.([a.z, b.z, c.z]) : undefined;
+        const z = variedDepth ? triangle.plane([a.z, b.z, c.z]) : undefined;
         if ((variedColor && !color) || (variedDepth && !z)) return;
         for (let y = top; y <= bottom; y++) {
             const sy = y * 16 + 8;

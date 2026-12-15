@@ -508,7 +508,7 @@ export class TextureState {
 	get slopeLevel() { return float1(this.data[Op.TSLOPE]); }
 	
 	get swizzled() { return param8(this.data[Op.TMODE], 0) != 0; }
-	get mipmapSeparateClut() { return bool1(this.data[Op.TMODE] >>> 8); }
+	get mipmapSeparateClut() { return bool1((this.data[Op.TMODE] >>> 8) & 1); }
 	get mipmapMaxLevel() { return param3(this.data[Op.TMODE], 16); }
 	
 	get filterMinification() { return <TextureFilter>param8(this.data[Op.TFLT], 0); }

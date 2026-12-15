@@ -1,5 +1,5 @@
 import {MathFloat} from '../../global/math';
-import {geTrianglePlane} from './gpu_math';
+import {geTriangleSetup} from './gpu_math';
 import {GpuOpCodes as Op} from './gpu_opcodes';
 import {ColorEnum, GpuState, LightModelEnum, NumericEnum, PrimitiveType} from './gpu_state';
 
@@ -37,7 +37,7 @@ export interface ImmediateColorPlane {
 }
 
 export function geColorPlane(vertices: readonly Pick<ImmediateVertex, 'x' | 'y' | 'color'>[]): ImmediateColorPlane | undefined {
-    const plane = geTrianglePlane(vertices);
+    const plane = geTriangleSetup(vertices)?.plane;
     if (!plane) return;
     const base: ColorComponents = [0, 0, 0, 0];
     const dx: ColorComponents = [0, 0, 0, 0];

@@ -131,6 +131,12 @@ uniform int u_framebufferFormat;
   uniform highp ivec3 u_geTextureDx;
   uniform highp ivec3 u_geTextureDy;
   uniform highp vec3 u_geTextureScale;
+  #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
+    uniform highp ivec3 u_geTextureEdgeBase;
+    uniform highp ivec3 u_geTextureEdgeX;
+    uniform highp ivec3 u_geTextureEdgeY;
+    uniform int u_geTextureSpanDirection;
+  #endif
 #endif
 #if defined(COLOR_PLANE) || defined(TEXTURE_PLANE) || defined(DITHERING)
   uniform highp vec2 u_gePixelCoordinates;
@@ -208,15 +214,19 @@ uniform int u_framebufferFormat;
     }
   #endif
 
-  vec4 sampleTexture(highp vec2 uv) {
+  vec4 sampleTexture(highp vec2 uv, highp float lodQ, highp float autoGradient) {
     highp vec2 texel = uv * u_textureCoordinateScale;
     #ifdef MIPMAPS
       int detail = u_mipmapBias;
       if (u_mipmapMode == 0) {
-        highp vec2 gradient = max(abs(dFdx(texel)), abs(dFdy(texel)));
-        detail += lodLog(max(gradient.x, gradient.y));
+        if (autoGradient >= 0.0) {
+          detail += lodLog(autoGradient) - lodLog(lodQ);
+        } else {
+          highp vec2 gradient = max(abs(dFdx(texel)), abs(dFdy(texel)));
+          detail += lodLog(max(gradient.x, gradient.y));
+        }
       } else if (u_mipmapMode == 2) {
-        detail += 16 + lodLog(u_mipmapSlope) - lodLog(gl_FragCoord.w);
+        detail += 16 + lodLog(u_mipmapSlope) - lodLog(lodQ);
       }
       bool linear = (detail > 0 ? u_geFilter.x : u_geFilter.y) != 0.0;
       int lod = clamp(detail, 0, u_mipmapMaxLevel * 16);
@@ -311,6 +321,40 @@ uniform float time;
 
 #endif
 
+#ifdef TEXTURE_PLANE
+  highp vec3 texturePlaneSample(highp ivec2 subpixel) {
+    // Intermediate terms may wrap. The sum fits a signed int at the pixels sampled by the triangle.
+    highp uvec3 sum = uvec3(u_geTextureBase) + uint(subpixel.x) * uvec3(u_geTextureDx) +
+      uint(subpixel.y) * uvec3(u_geTextureDy);
+    highp ivec3 stq = ivec3(sum) >> 14;
+    return uintBitsToFloat(floatBitsToUint(vec3(stq) * u_geTextureScale) & uvec3(0xffffff00u));
+  }
+
+  #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
+    bool insideTextureTriangle(highp int x, highp int y) {
+      return all(greaterThanEqual(u_geTextureEdgeBase + x * u_geTextureEdgeX + y * u_geTextureEdgeY, ivec3(0)));
+    }
+
+    highp float textureSpanQ(highp ivec2 subpixel) {
+      // The GE takes one mip level per group of four pixels, starting from the edge with the plane anchor.
+      highp int first = ((subpixel.x >> 6) << 6) + 8;
+      highp int start = u_geTextureSpanDirection > 0 ? first : first + 48;
+      highp int step = u_geTextureSpanDirection * 16;
+      highp int sampleX = start + step;
+      if (!insideTextureTriangle(sampleX, subpixel.y)) {
+        for (int lane = 0; lane < 4; lane++) {
+          highp int candidate = start + lane * step;
+          if (insideTextureTriangle(candidate, subpixel.y)) {
+            sampleX = candidate;
+            break;
+          }
+        }
+      }
+      return texturePlaneSample(ivec2(sampleX, subpixel.y)).z;
+    }
+  #endif
+#endif
+
 void main() {
   #ifdef GE_DEPTH
     // Multiplying by the fragment's reciprocal W restores screen-linear depth interpolation.
@@ -349,24 +393,35 @@ void main() {
 
     #ifdef VERTEX_TEXTURE
       if (u_enableTextures != 0) {
-        #ifdef TEXTURE_PROJECTION
+        highp float lodQ = gl_FragCoord.w;
+        highp float autoGradient = -1.0;
+        #if defined(TEXTURE_PROJECTION) || (defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D))
           #ifdef TEXTURE_PLANE
             highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
-            highp ivec3 stq = (u_geTextureBase + subpixel.x * u_geTextureDx + subpixel.y * u_geTextureDy) >> 14;
-            highp vec3 texcoord = uintBitsToFloat(floatBitsToUint(vec3(stq) * u_geTextureScale) & uvec3(0xffffff00u));
+            highp vec3 texcoord = texturePlaneSample(subpixel);
+            #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
+              lodQ = textureSpanQ(subpixel);
+              highp vec2 gradient = vec2(max(abs(u_geTextureDx.xy), abs(u_geTextureDy.xy))) *
+                u_geTextureScale.xy * u_textureCoordinateScale / 1024.0;
+              autoGradient = max(gradient.x, gradient.y);
+            #endif
           #else
             highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);
           #endif
-          highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
-        #elif defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D)
-          highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);
-          highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(0.0);
+          #ifdef TEXTURE_PROJECTION
+            highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
+          #else
+            highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(0.0);
+            #ifdef TEXTURE_PLANE
+              uv = uintBitsToFloat(floatBitsToUint(uv) & uvec2(0xffffff00u));
+            #endif
+          #endif
         #elif defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
           highp vec2 uv = originalRasterSample(v_Texcoord).xy;
         #else
           highp vec2 uv = v_Texcoord.xy;
         #endif
-        vec4 texel = sampleTexture(uv);
+        vec4 texel = sampleTexture(uv, lodQ, autoGradient);
         fragColor = u_enableColors != 0 ? combineTexture(fragColor, texel) : texel;
       }
     #endif
