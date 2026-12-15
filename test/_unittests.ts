@@ -25,6 +25,7 @@ import './testasm';
 import './gpuTest';
 import './instructionTest';
 import './memorytest';
+import './saveStateTest';
 import './hle/elfTest';
 import './promisetest';
 import './cpu/cpu_interpreterTest';

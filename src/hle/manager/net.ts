@@ -32,12 +32,17 @@ export class NetManager {
 	private adhocChannel = 1;
 	private joinByName = false;
 	private ws: WebSocket|null = null;
+	private readonly scanSockets = new Set<WebSocket>();
 	private reconnectTimer?: number;
 	private cancelDiscovery?: () => void;
 	private pendingPeers?: AdhocPeer[];
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
 	private readonly initialMac = randomLocalMac();
 	mac = this.initialMac;
+
+	get hasActiveRelay() {
+		return !!this.ws || this.reconnectTimer !== undefined || this.scanSockets.size > 0;
+	}
 
 	isLocalMac(address: Uint8Array) {
 		return address.length === 6 && [this.mac, this.initialMac].some(mac => address.every((byte, index) => byte === mac[index]));
@@ -62,6 +67,8 @@ export class NetManager {
 	scanAdhocNetworks(receive: (networks: AdhocNetwork[]) => void) {
 		const socket = this.openRelay(new URLSearchParams({scan: '1', product: this.adhocProduct}));
 		if (!socket) return;
+		this.scanSockets.add(socket);
+		socket.onclose = () => this.scanSockets.delete(socket);
 		socket.onmessage = ({data}) => {
 			const message = JSON.parse(data);
 			if (message.from !== 'ff:ff:ff:ff:ff:ff' || message.type !== 'scan' || !Array.isArray(message.payload)) return;
@@ -69,6 +76,7 @@ export class NetManager {
 			receive(networks.map(readAdhocNetwork).filter(network => network !== undefined));
 		};
 		return () => {
+			this.scanSockets.delete(socket);
 			socket.onmessage = null;
 			socket.close();
 		};

@@ -604,6 +604,8 @@ export class ThreadManager implements Component {
 
     nextReadyOrder() { return this.readyOrder++; }
 
+    invalidateCode() { this.rootCpuState.icache.invalidateAll(); }
+
     handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
 
     rotateReadyQueue(current: Thread, priority: number) {

@@ -17,6 +17,7 @@ export class KernelClock {
     constructor(private wakeScheduler: () => void) { }
 
     get microseconds() { return this.cycles / CYCLES_PER_MICROSECOND; }
+    get isIdle() { return this.idleStart !== undefined; }
     private get timeUntilDeadline() { return (this.timers[0]?.deadline ?? Infinity) - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
 

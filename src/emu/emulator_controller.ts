@@ -35,6 +35,7 @@ export class EmulatorController {
         };
         emulator.config.language = Config.detectLanguage();
         driver.register(emulator.memory);
+        emulator.captureDisplayFrame = () => driver.captureFrame();
         emulator.onPic0.add(data => Html5Icons.setPic0(data));
         emulator.onDrawBatches.add((drawBufferData, batches) => {
             emulator.display.setEnabledDisplay(false);
@@ -85,4 +86,8 @@ export class EmulatorController {
     clearTouchControls() {
         this.touch.clear();
     }
+
+    get hasSavedState() { return this.emulator.hasSavedState; }
+    saveState() { return this.emulator.saveState(); }
+    loadState() { return this.emulator.loadState(); }
 }

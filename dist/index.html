@@ -27,6 +27,10 @@
           <h2 id="display-title">Display</h2>
           <div class="player-actions">
             <span class="status" id="player-status" role="status" data-state="idle">Ready</span>
+            <div class="state-actions" role="group" aria-label="Save states">
+              <button type="button" class="button secondary small" id="save-state" aria-keyshortcuts="F2" disabled>Save state <kbd aria-hidden="true">F2</kbd></button>
+              <button type="button" class="button secondary small" id="load-state" aria-keyshortcuts="F3" disabled>Load state <kbd aria-hidden="true">F3</kbd></button>
+            </div>
             <button type="button" class="button secondary" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span><span id="fullscreen-label">Full screen</span></button>
           </div>
         </div>
@@ -131,6 +135,8 @@
       <dt>Triangle / Square / Cross / Circle</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
       <dt>Left / Right trigger</dt><dd><kbd>Q</kbd> <kbd>E</kbd></dd>
       <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
+      <dt>Save state</dt><dd><kbd>F2</kbd></dd>
+      <dt>Load state</dt><dd><kbd>F3</kbd></dd>
     </dl>
     <p>You can also connect a gamepad or enable Touch controls below the display.</p>
     <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Source on GitHub</a><button type="submit" class="button secondary">Close</button></form>

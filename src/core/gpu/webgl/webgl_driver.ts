@@ -349,6 +349,23 @@ export class WebGlPspDrawDriver {
     private depthReadback?: WebGlDepthReadback;
     private depthWriteOffset = 0;
     private depthWriteStride = 0;
+
+    captureFrame() {
+        const transfer = this.lastTransfer;
+        const normal = this.carriedNormal.slice();
+        const texcoord = this.carriedTexcoord.slice();
+        const transferNormal = this.lastTransferNormal.slice();
+        const transferTexcoord = this.lastTransferTexcoord.slice();
+        return () => {
+            this.invalidatedMemoryAll();
+            this.lastTransfer = transfer;
+            this.lastTransferNormal.set(transferNormal);
+            this.lastTransferTexcoord.set(transferTexcoord);
+            this.carriedNormal.set(normal);
+            this.carriedTexcoord.set(texcoord);
+            this.redrawLastTransfer();
+        };
+    }
 	
 	redrawLastTransfer(): void {
 		if (!this.lastTransfer) return;

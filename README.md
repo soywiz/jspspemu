@@ -45,6 +45,8 @@ yarn test
 
 The browser player requires WebGL 2.
 
+Use **Save state (F2)** and **Load state (F3)** in the display toolbar to rewind the current offline game. The **Controls** dialog lists both shortcuts. Starting another game or reloading the page clears the quick-save slot. In-game Memory Stick saves use their own storage.
+
 ### More information:
 
 You can view the lastest version here (updated from git every push):

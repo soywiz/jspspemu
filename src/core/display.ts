@@ -222,6 +222,29 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.vblankWaiters = [];
     }
 
+    pauseHostTimers() {
+        if (this.clock) return false;
+        const waitingForVblankEnd = this.cancelVblankEnd !== undefined;
+        this.cancelVblank?.();
+        this.cancelVblankEnd?.();
+        this.cancelVblank = this.cancelVblankEnd = undefined;
+        return waitingForVblankEnd;
+    }
+
+    resumeHostTimers(waitingForVblankEnd: boolean, rewindMs = 0) {
+        if (!this.clock) {
+            this.startTime += rewindMs;
+            this.lastHostFrameMs += rewindMs;
+            this.lastSlowHostFrameMs += rewindMs;
+            if (waitingForVblankEnd) this.scheduleVblankEnd(this.dispatchedVblank);
+            if (this.clockRunning) this.scheduleVblank();
+        }
+        if (rewindMs) {
+            this.setEnabledDisplay(this.enabled);
+            this.update();
+        }
+    }
+
     private scheduleVblank() {
         const deadline = this.startTime + 1000 * (PspDisplay.FIRST_VBLANK_SECONDS + this.dispatchedVblank * PspDisplay.VERTICAL_SECONDS);
         const delay = deadline - this.getCurrentMs();
@@ -341,6 +364,6 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
                 resolve(result);
             }});
         };
-        return this.clock ? new PromiseFast<number>(addWaiter) : new Promise<number>(addWaiter);
+        return this.clock || this.canvas ? new PromiseFast<number>(addWaiter) : new Promise<number>(addWaiter);
     }
 }

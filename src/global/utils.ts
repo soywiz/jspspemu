@@ -1202,6 +1202,10 @@ Promise.prototype.thenFast = Promise.prototype.then;
 
 // Note that this class is used since Promise.then is not executed immediately and that could lead to performance issues on critical paths
 export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
+    private static pendingHostWork = 0;
+    static get hasPendingHostWork() { return this.pendingHostWork > 0; }
+    get settled() { return this._solved; }
+
     promise(): Promise<T> {
         //console.warn("PromiseFast.promise", this._solved)
         if (this._promise) {
@@ -1295,7 +1299,14 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 	
 	static fromThenable<T>(thenable:Thenable<T>):PromiseFast<T> {
 		return new PromiseFast<T>((resolve, reject) => {
-			thenable.then(v => resolve(v), error => reject(error));
+            PromiseFast.pendingHostWork++;
+            thenable.then(value => {
+                PromiseFast.pendingHostWork--;
+                resolve(value);
+            }, error => {
+                PromiseFast.pendingHostWork--;
+                reject(error);
+            });
 		});
 	}
 
@@ -1311,10 +1322,14 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 	private _resolvedCallbacks: any[] = [];
 	private _rejectedCallbacks: any[] = [];
 	private _rejectedPropagated = false;
+    // Keep both ends of a pending continuation reachable from guest wait state.
+    private source?: PromiseFast<unknown>;
+    private continuations: PromiseFast<unknown>[] = [];
 
 	private _resolve(value: T) {
 		if (this._solved) return;
 		this._resolvedValue = value;
+        this.source = undefined;
 		this._solved = true;
 		this._queueCheck();
 	}
@@ -1322,6 +1337,7 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 	private _reject(error: unknown) {
 		if (this._solved) return;
 		this._rejectedValue = error;
+        this.source = undefined;
 		this._solved = true;
 		this._queueCheck();
 	}
@@ -1343,6 +1359,7 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 					try {
                         const result = resolved(a);
 						if (result instanceof PromiseFast) {
+                            promise.source = result;
 							result.thenFast(resolve, reject);
 						} else {
 							resolve(result);
@@ -1360,6 +1377,7 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 					try {
                         const result = rejected(a);
 						if (result instanceof PromiseFast) {
+                            promise.source = result;
 							result.thenFast(resolve, reject);
 						} else {
 							resolve(result);
@@ -1372,6 +1390,8 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 				this._rejectedCallbacks.push(reject);
 			}
 		});
+        promise.source = this;
+        this.continuations.push(promise);
 		this._queueCheck();
 		return promise;
 	}
@@ -1389,6 +1409,7 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 
 	private _check() {
 		if (!this._solved) return;
+        this.continuations = [];
 		if (this._rejectedValue != null) {
 			while (this._rejectedCallbacks.length > 0) {
 				this._rejectedPropagated = true;

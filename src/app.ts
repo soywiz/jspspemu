@@ -20,6 +20,8 @@ const status = element('player-status');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
 const headerFullscreen = element<HTMLButtonElement>('header-fullscreen');
+const saveStateButton = element<HTMLButtonElement>('save-state');
+const loadStateButton = element<HTMLButtonElement>('load-state');
 const touchControls = element('touch-buttons');
 const touchToggle = element<HTMLButtonElement>('toggle-touch');
 const developerPanel = element<HTMLDialogElement>('developer-tools');
@@ -43,6 +45,8 @@ let loading = false;
 let playing = false;
 let controller: EmulatorController | undefined;
 let currentLaunch: string | File | undefined;
+let launchSequence = 0;
+let changingState = false;
 
 type Demo = { name: string, url: string, row: HTMLLIElement, button: HTMLButtonElement };
 let demos: Demo[] = [];
@@ -123,6 +127,36 @@ function updateTouchControls() {
     if (touchControls.hidden) controller?.clearTouchControls();
 }
 
+function updateStateControls() {
+    saveStateButton.disabled = !playing || loading || changingState;
+    loadStateButton.disabled = saveStateButton.disabled || !controller?.hasSavedState;
+}
+
+async function changeState(saving: boolean) {
+    if (!controller || !playing || loading || changingState) return;
+    const launch = launchSequence;
+    changingState = true;
+    updateStateControls();
+    status.dataset.state = 'loading';
+    status.textContent = saving ? 'Saving state…' : 'Loading state…';
+    try {
+        if (saving) await controller.saveState();
+        else await controller.loadState();
+        if (launch === launchSequence) {
+            status.dataset.state = 'playing';
+            status.textContent = saving ? 'State saved' : 'State loaded';
+        }
+    } catch (error) {
+        if (launch === launchSequence) {
+            status.dataset.state = 'state-error';
+            status.textContent = error instanceof Error ? error.message : String(error);
+        }
+    } finally {
+        changingState = false;
+        updateStateControls();
+    }
+}
+
 function setStatus(state: string, label: string, title: string, details: string) {
     status.dataset.state = state;
     status.textContent = label;
@@ -157,11 +191,13 @@ async function load(source: string | File) {
     if (loading) return;
 
     loading = true;
+    launchSequence++;
     playing = false;
     share.disabled = true;
     choose.disabled = openUrl.disabled = backend.disabled = true;
     updateDemoButtons();
     updateTouchControls();
+    updateStateControls();
     game.textContent = '480 × 272';
     game.removeAttribute('title');
     setStatus('loading', 'Loading', 'Loading game…', '');
@@ -194,8 +230,19 @@ async function load(source: string | File) {
         updateDemoButtons();
         choose.disabled = openUrl.disabled = backend.disabled = false;
         updateTouchControls();
+        updateStateControls();
     }
 }
+
+saveStateButton.addEventListener('click', () => void changeState(true));
+loadStateButton.addEventListener('click', () => void changeState(false));
+document.addEventListener('keydown', event => {
+    if (!playing || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+    if (event.key !== 'F2' && event.key !== 'F3') return;
+    event.preventDefault();
+    if (!event.repeat) void changeState(event.key === 'F2');
+});
 
 choose.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {

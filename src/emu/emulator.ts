@@ -4,7 +4,7 @@ import { GpuStats } from '../core/gpu/gpu_stats';
 import {
     DomHelp,
     logger,
-    loggerPolicies, Microtask,
+    loggerPolicies, Microtask, PromiseFast,
     Signal1,
     Signal2
 } from "../global/utils";
@@ -58,6 +58,8 @@ import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {DropboxVfs, hasDropboxToken} from "../hle/vfs/vfs_dropbox";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
+import {SaveState} from "./save_state";
+import {waitAsync} from "../global/async";
 
 const console = logger.named('emulator');
 
@@ -119,7 +121,81 @@ export class Emulator {
 		this.memory = memory;
 	}
 
+    private savedState?: {state: SaveState, time: number, vblankEnd: boolean, restoreFrame?: () => void};
+    private stateOperationRunning = false;
+    captureDisplayFrame?: () => () => void;
+
+    get hasSavedState() { return this.savedState !== undefined; }
+
+    async saveState() {
+        await this.atStateBoundary(vblankEnd => {
+            const time = performance.now();
+            const state = new SaveState(this.context, [
+                this.canvas, this.webgl_canvas, this.context.symbolLookup, this.cpuConfig,
+                this.gpuStats, this.gpu.onDrawBatches, this.storageVfs,
+                this.audio.onStart, this.audio.onStop, this.audio.onPlayDataAsync,
+                this.context.onStdout, this.context.onStderr, this.threadManager.exitPromise,
+                this.memory.invalidateDataAll, this.memory.invalidateDataRange,
+            ]);
+            this.savedState = {state, time, vblankEnd, restoreFrame: this.captureDisplayFrame?.()};
+        });
+    }
+
+    async loadState() {
+        const saved = this.savedState;
+        if (!saved) throw new Error('Save a state for this game first.');
+        await this.atStateBoundary(() => {
+            const channels = this.audio.playingChannels.elements.slice();
+            saved.state.restore();
+            this.threadManager.invalidateCode();
+            this.memory.invalidateDataAll.dispatch();
+            for (const channel of channels) this.audio.onStop.dispatch(channel.id);
+            for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
+            return {vblankEnd: saved.vblankEnd, rewindMs: performance.now() - saved.time, restoreFrame: saved.restoreFrame};
+        });
+    }
+
+    private async atStateBoundary(operation: (vblankEnd: boolean) => {
+        vblankEnd: boolean, rewindMs: number, restoreFrame?: () => void
+    } | void) {
+        if (this.stateOperationRunning) throw new Error('A state operation is already in progress.');
+        this.stateOperationRunning = true;
+        const context = this.context;
+        const timeout = performance.now() + 1000;
+        try {
+            await waitAsync(0);
+            while (true) {
+                if (this.frameRequest === undefined || context !== this.context ||
+                        !context.symbolLookup || this.threadManager.exitPromise.settled) {
+                    throw new Error('Start a game before saving or loading a state.');
+                }
+                if (this.netManager.hasActiveRelay) throw new Error('Save states are unavailable during network play.');
+                if (!Microtask.callbacks.length && !PromiseFast.hasPendingHostWork && !this.gpu.freezing.value) {
+                    const vblankEnd = this.display.pauseHostTimers();
+                    const clock = this.threadManager.clock;
+                    const wasIdle = clock.isIdle;
+                    clock.leaveIdle();
+                    let restored;
+                    try {
+                        restored = operation(vblankEnd);
+                    } finally {
+                        if (restored) this.threadManager.eventOcurred();
+                        else if (wasIdle) clock.idle();
+                        this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
+                    }
+                    restored?.restoreFrame?.();
+                    return;
+                }
+                if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
+                await waitAsync(16);
+            }
+        } finally {
+            this.stateOperationRunning = false;
+        }
+    }
+
     stop() {
+        this.savedState = undefined;
         if (this.frameRequest === undefined) return
         cancelAnimationFrame(this.frameRequest)
         this.frameRequest = undefined

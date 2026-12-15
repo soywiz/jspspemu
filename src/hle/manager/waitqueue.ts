@@ -6,6 +6,7 @@ import type {Thread} from "./thread";
 interface Waiter<T> {
     thread: Thread;
     value: T;
+    cancelTimer?: () => void;
     finish: (result: number, resume?: boolean) => void;
 }
 
@@ -38,7 +39,6 @@ export class KernelWaitQueue<T> {
         let pauseWait!: () => void;
         let resumeWait!: () => void;
         const promise = new PromiseFast<number>(resolve => {
-            let cancelTimer: (() => void) | undefined;
             const waiter: Waiter<T> = {
                 thread, value,
                 finish: (result, resume = true) => {
@@ -49,7 +49,7 @@ export class KernelWaitQueue<T> {
                         this.entries.splice(index, 1);
                         this.onCountChanged?.(this.entries.length);
                     }
-                    cancelTimer?.();
+                    waiter.cancelTimer?.();
                     if (!resume || !thread.isWaitingOn(this.owner)) return;
                     if (timeoutPointer && deadline !== undefined) {
                         const expired = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ||
@@ -72,7 +72,7 @@ export class KernelWaitQueue<T> {
                 hooks?.timeout?.();
             };
             if (delay !== undefined) {
-                cancelTimer = clock.schedule(delay + deliveryLatency, timeOut);
+                waiter.cancelTimer = clock.schedule(delay + deliveryLatency, timeOut);
             }
             pauseWait = () => {
                 const index = this.entries.indexOf(waiter);
@@ -80,7 +80,7 @@ export class KernelWaitQueue<T> {
                 this.entries.splice(index, 1);
                 this.paused.add(waiter);
                 this.onCountChanged?.(this.entries.length);
-                cancelTimer?.();
+                waiter.cancelTimer?.();
             };
             resumeWait = () => {
                 if (!this.paused.delete(waiter)) return;
@@ -92,7 +92,7 @@ export class KernelWaitQueue<T> {
                 else if (deadline !== undefined && this.entries.includes(waiter)) {
                     const remaining = deadline + deliveryLatency - clock.microseconds;
                     if (remaining <= 0) timeOut();
-                    else cancelTimer = clock.schedule(remaining, timeOut);
+                    else waiter.cancelTimer = clock.schedule(remaining, timeOut);
                 }
             };
         });

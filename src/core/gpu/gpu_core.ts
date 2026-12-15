@@ -18,7 +18,6 @@ import {EmulatorUI} from "../../ui/emulator_ui";
 import {Component, EmulatedClock} from "../component";
 import {SceKernelErrors} from "../../hle/SceKernelErrors";
 
-const optimizedDrawBuffer = new OptimizedDrawBuffer();
 const singleCallTest = false;
 
 const enum PrimDrawType {
@@ -304,9 +303,9 @@ class PspGpuList {
 	primBatchPrimitiveType: number = -1;
 
 	finishPrimBatch() {
-		if (optimizedDrawBuffer.hasElements) {
+		if (this.gpu.drawBuffer.hasElements) {
 			this.batchPrimCount = 0;
-            const batch = optimizedDrawBuffer.createBatch(this.state, this.primBatchPrimitiveType);
+            const batch = this.gpu.drawBuffer.createBatch(this.state, this.primBatchPrimitiveType);
             this.gpu.queueBatch(batch);
 			if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
 			this.primBatchPrimitiveType = -1;
@@ -604,10 +603,10 @@ class PspGpuList {
                 const indices = this.readPrimitiveIndices(vertexInfo.index, vertexCount);
                 this.continuation.remember(vertexInfo, vertexInput, vertexSize, vertexCount, indices);
                 if (primitiveType === PrimitiveType.Sprites) {
-                    optimizedDrawBuffer.addIndexedSprites(vertexInput, indices, vertexInfo);
+                    this.gpu.drawBuffer.addIndexedSprites(vertexInput, indices, vertexInfo);
                 } else {
-                    const totalVertices = optimizedDrawBuffer.addVerticesIndicesList(indices);
-                    optimizedDrawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
+                    const totalVertices = this.gpu.drawBuffer.addVerticesIndicesList(indices);
+                    this.gpu.drawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
                 }
                 return PrimAction.FLUSH_PRIM;
             }
@@ -644,13 +643,13 @@ class PspGpuList {
         continuation.remember(format, packed, stride, total, undefined, previousCount + count);
         this.primBatchPrimitiveType = primitive;
         if (primitive === PrimitiveType.Sprites) {
-            if (total >= 2) optimizedDrawBuffer.addSpriteVertices(packed, total & ~1, format);
+            if (total >= 2) this.gpu.drawBuffer.addSpriteVertices(packed, total & ~1, format);
         } else {
             // A strip resumed after an odd number of vertices starts with the opposite winding.
             if (primitive === PrimitiveType.TriangleStrip && carried === 2 && (previousCount & 1)) {
-                optimizedDrawBuffer.repeatNextIndex();
+                this.gpu.drawBuffer.repeatNextIndex();
             }
-            optimizedDrawBuffer.addVertices(packed, total, packed.byteLength);
+            this.gpu.drawBuffer.addVertices(packed, total, packed.byteLength);
         }
         this.stats.vertexCount += count;
         return PrimAction.FLUSH_PRIM;
@@ -659,7 +658,7 @@ class PspGpuList {
 	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawTypeDegenerated: boolean, vertexSize:number, vertexInfo:VertexInfo, vertexInput: Uint8Array) {
         let current4 = (this.current4 - 1) | 0;
         let batchPrimCount = this.batchPrimCount | 0;
-        const _optimizedDrawBuffer = optimizedDrawBuffer;
+        const drawBuffer = this.gpu.drawBuffer;
         let p2 = 0;
         let vertex2Count = 0;
         const memory = this.memory;
@@ -679,11 +678,11 @@ class PspGpuList {
 					const offset = totalVertexCount * vertexSize;
 					const size = pairedCount * vertexSize;
 					const endpoints = vertexInput.subarray(offset, offset + size);
-					_optimizedDrawBuffer.addSpriteVertices(endpoints, pairedCount, vertexInfo);
+					drawBuffer.addSpriteVertices(endpoints, pairedCount, vertexInfo);
 				}
 			} else {
-				if (drawTypeDegenerated && (batchPrimCount > 0)) _optimizedDrawBuffer.join(vertexSize);
-				_optimizedDrawBuffer.addVerticesIndices(vertex2Count);
+				if (drawTypeDegenerated && (batchPrimCount > 0)) drawBuffer.join(vertexSize);
+				drawBuffer.addVerticesIndices(vertex2Count);
 			}
 			totalVertexCount += vertex2Count;
 			current4++;
@@ -695,7 +694,7 @@ class PspGpuList {
 		const lastOffset = (totalVertexCount - lastVertexCount) * vertexSize;
 		this.continuation.remember(vertexInfo, vertexInput.subarray(lastOffset), vertexSize, lastVertexCount);
 		if (!isSprite) {
-			_optimizedDrawBuffer.addVerticesData(vertexInput, totalVerticesSize);
+			drawBuffer.addVerticesData(vertexInput, totalVerticesSize);
 		}
 		this.state.vertexAddress += totalVerticesSize;
 		this.batchPrimCount = batchPrimCount;
@@ -731,9 +730,9 @@ class PspGpuList {
 		this.patches ??= new PatchBuffer();
 		const edges = spline ? {uEdges: (p >>> 16) & 3, vEdges: (p >>> 18) & 3} : undefined;
 		const patch = this.patches.tessellate(state, format, input, uCount, vCount, indices, edges);
-		optimizedDrawBuffer.addVerticesData(patch.vertices, patch.vertices.length);
-		optimizedDrawBuffer.addVerticesIndicesList(patch.elements);
-		const batch = optimizedDrawBuffer.createBatch(state, patch.primitive);
+		this.gpu.drawBuffer.addVerticesData(patch.vertices, patch.vertices.length);
+		this.gpu.drawBuffer.addVerticesIndicesList(patch.elements);
+		const batch = this.gpu.drawBuffer.createBatch(state, patch.primitive);
 		batch.stateData[Op.VERTEXTYPE] = patch.vertexType;
 		this.gpu.queueBatch(batch);
 		if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
@@ -937,6 +936,7 @@ export class PspGpuCallback {
 }
 
 export class PspGpu implements Component {
+    readonly drawBuffer = new OptimizedDrawBuffer();
     // Minimum guest time for a draw submission to finish when the host already rendered it.
     private static readonly DRAW_SYNC_US = 6;
     private drawCompletion?: PromiseFast<number>;
@@ -1167,7 +1167,7 @@ export class PspGpu implements Component {
 
 	private lastTime = 0;
 	private clearBatches() {
-		optimizedDrawBuffer.reset();
+		this.drawBuffer.reset();
 		this.batches = [];
 	}
 
@@ -1180,7 +1180,7 @@ export class PspGpu implements Component {
 		this.stats.updateAndReset();
 		this.wv.value = false;
 		try {
-			this.onDrawBatches.dispatch(optimizedDrawBuffer, this.batches);
+			this.onDrawBatches.dispatch(this.drawBuffer, this.batches);
 		} finally {
 			this.clearBatches();
 		}
