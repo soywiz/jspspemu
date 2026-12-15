@@ -21,6 +21,7 @@ export class sceNetAdhocctl {
     private product?: Uint8Array;
     private authInitialized = false;
     private cancelPending?: () => void;
+    private cancelIdleDisconnect?: () => void;
     private readonly handlers = new Map<number, {callback: number; argument: number}>();
 
     constructor(private context: EmulatorContext) { }
@@ -52,6 +53,7 @@ export class sceNetAdhocctl {
 
     private clearSession() {
         this.cancelTransition();
+        this.clearIdleDisconnect();
         this.product = undefined;
         this.handlers.clear();
         this.state = State.Disconnected;
@@ -60,20 +62,21 @@ export class sceNetAdhocctl {
 
     @nativeFunction(0xEC0635C1, 150)
     @I32 sceNetAdhocctlCreate(@STRING group: string | null) {
-        return this.connect(group);
+        return this.connect(group, 1200000);
     }
 
     @nativeFunction(0x0AD043ED, 150)
     @I32 sceNetAdhocctlConnect(@STRING group: string | null) {
-        return this.connect(group);
+        return this.connect(group, 4100000);
     }
 
-    private connect(group: string | null) {
+    private connect(group: string | null, delay: number) {
         group ??= "";
         const error = this.requestError();
         if (error !== undefined) return error;
         if (!/^[a-zA-Z0-9]{0,8}$/.test(group)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
-        this.scheduleTransition(1200000, () => {
+        this.clearIdleDisconnect();
+        this.scheduleTransition(delay, () => {
             this.context.netManager.adhocGroup = group;
             this.context.netManager.connectOnce();
             this.state = State.Connected;
@@ -86,9 +89,11 @@ export class sceNetAdhocctl {
     @I32 sceNetAdhocctlScan() {
         const error = this.requestError();
         if (error !== undefined) return error;
+        this.clearIdleDisconnect();
+        const scanDuration = this.context.config.adhocChannel ? 772000 : 992000;
         this.scheduleTransition(1000, () => {
             this.state = State.Scan;
-            this.scheduleTransition(771000, () => {
+            this.scheduleTransition(scanDuration - 1000, () => {
                 this.state = State.Disconnected;
                 this.notify(Event.Scan);
             });
@@ -99,9 +104,13 @@ export class sceNetAdhocctl {
     @nativeFunction(0x34401D65, 150)
     @I32 sceNetAdhocctlDisconnect() {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
-        this.cancelTransition();
+        if (this.cancelPending) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         if (this.state === State.Disconnected) {
-            this.notifyLater(Event.Disconnected, 140000);
+            this.clearIdleDisconnect();
+            this.cancelIdleDisconnect = this.context.threadManager.clock.schedule(140000, () => {
+                this.cancelIdleDisconnect = undefined;
+                this.notify(Event.Disconnected);
+            });
             return 0;
         }
         this.scheduleTransition(140000, () => {
@@ -210,6 +219,11 @@ export class sceNetAdhocctl {
     private cancelTransition() {
         this.cancelPending?.();
         this.cancelPending = undefined;
+    }
+
+    private clearIdleDisconnect() {
+        this.cancelIdleDisconnect?.();
+        this.cancelIdleDisconnect = undefined;
     }
 
     private notifyLater(event: Event, microseconds: number, error = 0) {

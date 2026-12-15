@@ -125,6 +125,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
         name === 'net/adhoc/scanstate' || (browser && name === 'utility/savedata/noupdate');
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    if (name === 'net/adhoc/abandon') deadlineMs = browser ? 300000 : 120000;
     if (name === 'net/adhoc/scanstate' && browser) deadlineMs = 120000;
     if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;
     if (name === 'utility/savedata/loaddata') deadlineMs = browser ? 120000 : 60000;
