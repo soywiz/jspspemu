@@ -378,18 +378,24 @@ export class MipmapState {
 	constructor(public texture:TextureState, private data:Uint32Array, public index:number) { }
 	
 	get bufferWidth() { return param16(this.data[Op.TEXBUFWIDTH0 + this.index], 0); }
+	get rowStride() {
+		if (this.bufferWidth || this.index === 0) return this.bufferWidth;
+		const format = this.texture.pixelFormat;
+		// A compressed mip can use the level width when its buffer width is omitted.
+		return dxtBlockSize(format) ? Math.min(this.textureWidth, 512) : 128 / PixelConverter.getSizeInBits(format);
+	}
 	get address() { return param24(this.data[Op.TEXADDR0 + this.index]) | ((param8(this.data[Op.TEXBUFWIDTH0 + this.index], 16) << 24)) }
 	get addressEnd() { return this.address + this.sizeInBytes; }
 	get textureWidth() { return 1 << param4(this.data[Op.TSIZE0 + this.index], 0); } 
 	get textureHeight() { return 1 << param4(this.data[Op.TSIZE0 + this.index], 8); }
 	// The dimensions still scale coordinates, but the GE addresses nine bits per texel axis.
-	get sampledWidth() { return Math.min(this.textureWidth, this.bufferWidth, 512); }
+	get sampledWidth() { return Math.min(this.textureWidth, this.rowStride, 512); }
 	get sampledHeight() { return Math.min(this.textureHeight, 512); }
-	get size() { return this.bufferWidth * this.sampledHeight; }
+	get size() { return this.rowStride * this.sampledHeight; }
 	get sizeInBytes() {
 		const format = this.texture.pixelFormat;
 		const block = dxtBlockSize(format);
-		if (block) return Math.ceil(this.bufferWidth / 4) * Math.ceil(this.sampledHeight / 4) * block;
+		if (block) return Math.ceil(this.rowStride / 4) * Math.ceil(this.sampledHeight / 4) * block;
 		return PixelConverter.getSizeInBytes(format, this.size);
 	}
 }
@@ -457,9 +463,10 @@ export class TextureState {
 	}
 	
     getDecodeKey() {
-        const mipmap = this.mipmap;
-        const format = `${mipmap.bufferWidth}:${mipmap.textureWidth}:${mipmap.textureHeight}:${this.pixelFormat}:${+this.swizzled}:${this.colorComponent}`;
-        return this.hasClut ? `${format}:${this.clut.cmode}` : format;
+        const levels = this.mipmaps.slice(0, this.mipmapMaxLevel + 1)
+            .map(level => `${level.address}:${level.bufferWidth}:${level.textureWidth}:${level.textureHeight}`).join('/');
+        const format = `${levels}:${this.pixelFormat}:${+this.swizzled}:${this.colorComponent}`;
+        return this.hasClut ? `${format}:${this.clut.cmode}:${+this.mipmapSeparateClut}` : format;
     }
 	
 	get mipmap() { return this.mipmaps[0]; }
@@ -478,8 +485,8 @@ export class TextureState {
 	get wrapU() { return <WrapMode>param8(this.data[Op.TWRAP], 0); }	
 	get wrapV() { return <WrapMode>param8(this.data[Op.TWRAP], 8); }
 
-	get levelMode() { return <TextureLevelMode>param8(this.data[Op.TBIAS], 0); }
-	get mipmapBias() { return param8(this.data[Op.TBIAS], 16) / 16; }
+	get levelMode() { return <TextureLevelMode>param2(this.data[Op.TBIAS], 0); }
+	get mipmapBias() { return this.data[Op.TBIAS] << 8 >> 24; }
 
 	get offsetU() { return float1(this.data[Op.TEXOFFSETU]); }
 	get offsetV() { return float1(this.data[Op.TEXOFFSETV]); }
@@ -501,8 +508,8 @@ export class TextureState {
 	get slopeLevel() { return float1(this.data[Op.TSLOPE]); }
 	
 	get swizzled() { return param8(this.data[Op.TMODE], 0) != 0; }
-	get mipmapShareClut() { return param8(this.data[Op.TMODE], 8) != 0; }
-	get mipmapMaxLevel() { return param8(this.data[Op.TMODE], 16) != 0; }
+	get mipmapSeparateClut() { return bool1(this.data[Op.TMODE] >>> 8); }
+	get mipmapMaxLevel() { return param3(this.data[Op.TMODE], 16); }
 	
 	get filterMinification() { return <TextureFilter>param8(this.data[Op.TFLT], 0); }
 	get filterMagnification() { return <TextureFilter>param8(this.data[Op.TFLT], 8); }

@@ -5,8 +5,8 @@ import {ArrayBufferUtils, Signal1} from "../../../global/utils";
 import "./webgl_enums";
 import {MathUtils} from "../../../global/math";
 import {GL} from "./webgl_enums";
-import {GpuState, TextureFilter} from "../gpu_state";
-import {PixelConverter} from "../../pixelformat";
+import {GpuState, TextureState} from "../gpu_state";
+import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {WrappedWebGLProgram} from "./webgl_utils";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
@@ -17,6 +17,7 @@ export class Texture {
 	hash: string = '';
     decodeKey = '';
     paletteOffset = -1;
+    readonly mipRects = new Int32Array(8 * 4);
 
 	recheckCount = 0;
 	framesEqual = 0;
@@ -41,26 +42,10 @@ export class Texture {
 	get addressEnd() { return this.mipmap.addressEnd; }
 	get pixelFormat() { return this.textureState.pixelFormat; }
 
-	updateFromState(state: GpuState, textureData:Uint8Array, clutData:Uint8Array) {
+	updateFromState(state: GpuState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array) {
 		this.state.copyFrom(state);
-		
-		//this.updatedTextures.add(texture);
-
 		const textureState = state.texture;
 		const clutState = state.texture.clut;
-		const mipmap = textureState.mipmaps[0];
-
-        const height = mipmap.sampledHeight;
-        const bufferWidth = mipmap.bufferWidth;
-        const width = mipmap.sampledWidth;
-
-        const format = textureState.pixelFormat;
-        const compressed = dxtBlockSize(format) !== 0;
-        const data = new Uint8Array(mipmap.sizeInBytes);
-        data.set(textureData);
-		//data.set(new Uint8Array(this.memory.buffer, mipmap.address, data.length));
-
-		if (textureState.swizzled && !compressed) PixelConverter.unswizzleInline(format, data, bufferWidth, height);
 
         let clut: Uint32Array | null = null;
         if (textureState.hasClut) {
@@ -68,17 +53,63 @@ export class Texture {
             const colorBytes = PixelConverter.getSizeInBytes(paletteFormat, 1);
             clut = PixelConverter.decode(paletteFormat, clutData, new Uint32Array(clutData.length / colorBytes));
 		}
-		
-		const rgba = compressed ? decodeDxt(format, data, bufferWidth, height, textureState.hasAlpha) :
-			PixelConverter.decode(format, data, new Uint32Array(bufferWidth * height), textureState.hasAlpha, clut,
-				clutState.indexOffset, clutState.shift, clutState.mask);
-		if (width < bufferWidth) {
-			// GE buffer width is the row stride in VRAM. It does not extend the sampled image.
-			for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * bufferWidth, row * bufferWidth + width);
+
+		const base = textureState.mipmap;
+		this.mipRects.fill(0);
+		if (sources.length === 1) {
+			const rgba = this.decodeLevel(textureState, 0, sources[0]!, clut);
+			this.fromBytesRGBA(rgba, base.sampledWidth, base.sampledHeight);
+			return;
 		}
-		this.fromBytesRGBA(rgba.subarray(0, width * height), width, height);
-		
-		//console.log('texture updated!');
+
+		// GE mip levels can have arbitrary dimensions, so pack them as independent rectangles.
+		let atlasHeight = 0, columnWidth = 0, x = 0, y = 0;
+		const images: {x: number; y: number; width: number; height: number; data: Uint8Array}[] = [];
+		for (let level = 0; level < sources.length; level++) {
+			const source = sources[level];
+			if (!source) continue;
+			const {sampledWidth: width, sampledHeight: height} = textureState.mipmaps[level];
+			if (y + height > 2048) {
+				x += columnWidth;
+				y = 0;
+				columnWidth = 0;
+			}
+			this.mipRects.set([x, y, width, height], level * 4);
+			const rgba = this.decodeLevel(textureState, level, source, clut);
+			images.push({x, y, width, height, data: ArrayBufferUtils.uint32ToUint8(rgba)});
+			y += height;
+			columnWidth = Math.max(columnWidth, width);
+			atlasHeight = Math.max(atlasHeight, y);
+		}
+
+		const gl = this.gl;
+		this._width = x + columnWidth;
+		this._height = atlasHeight;
+		this._create(() => {
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, x + columnWidth, atlasHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+			for (const image of images) {
+				gl.texSubImage2D(gl.TEXTURE_2D, 0, image.x, image.y, image.width, image.height, gl.RGBA, gl.UNSIGNED_BYTE, image.data);
+			}
+		});
+	}
+
+	private decodeLevel(texture: TextureState, level: number, source: Uint8Array, clut: Uint32Array | null) {
+		const mip = texture.mipmaps[level];
+		const {sampledWidth: width, sampledHeight: height, rowStride: stride} = mip;
+		const format = texture.pixelFormat;
+		const compressed = dxtBlockSize(format) !== 0;
+		const data = new Uint8Array(mip.sizeInBytes);
+		data.set(source);
+		if (texture.swizzled && !compressed) PixelConverter.unswizzleInline(format, data, stride, height);
+
+		const {indexOffset, shift, mask} = texture.clut;
+		const bankOffset = !texture.mipmapSeparateClut ? 0 : format === PixelFormat.PALETTE_T4 ? level * 16 : (level & 1) * 256;
+		const rgba = compressed ? decodeDxt(format, data, stride, height, texture.hasAlpha) :
+			PixelConverter.decode(format, data, new Uint32Array(stride * height), texture.hasAlpha, clut, indexOffset, shift, mask, bankOffset);
+		if (width < stride) {
+			for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * stride, row * stride + width);
+		}
+		return rgba.subarray(0, width * height);
 	}
 
 	private _create(callbackTex2D: () => void) {
@@ -175,9 +206,12 @@ export class TextureHandler {
 	}
 
 	invalidatedMemoryRange(low: number, high: number) {
-		//console.log('texture: invalidatedMemoryRange', low, high)
 		for (const texture of this.texturesByAddress.values()) {
-			if (texture.addressStart >= low && texture.addressEnd <= high) texture.valid = false;
+			const state = texture.textureState;
+			for (let level = 0; level <= state.mipmapMaxLevel; level++) {
+				const mip = state.mipmaps[level];
+				if (mip.address < high && mip.addressEnd > low) texture.valid = false;
+			}
 		}
 	}
 	
@@ -211,13 +245,16 @@ export class TextureHandler {
         if (!texture.valid || texture.decodeKey !== decodeKey || texture.paletteOffset !== paletteOffset) {
             const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
             const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
-            const hash = `${ArrayBufferUtils.hashFast(textureData)}:${hasClut ? ArrayBufferUtils.hashFast(clutData) : 0}`;
+			const sources = [textureData, ...(batch.mipmapRanges ?? []).map(range =>
+				range.length ? new Uint8Array(buffer, range.offset, range.length) : null)];
+			const hash = `${sources.map(source => source ? ArrayBufferUtils.hashFast(source) : '').join('/')}:${hasClut ? ArrayBufferUtils.hashFast(clutData) : 0}`;
             this.stats.hashMemoryCount++;
-            this.stats.hashMemorySize += mipmap.sizeInBytes;
-            this.rehashSignal.dispatch(mipmap.sizeInBytes);
+			const size = sources.reduce((bytes, source) => bytes + (source?.byteLength ?? 0), 0);
+            this.stats.hashMemorySize += size;
+            this.rehashSignal.dispatch(size);
 
             if (texture.hash !== hash || texture.decodeKey !== decodeKey) {
-                texture.updateFromState(state, textureData, clutData);
+                texture.updateFromState(state, sources, clutData);
                 texture.hash = hash;
                 texture.decodeKey = decodeKey;
             }
@@ -238,8 +275,21 @@ export class TextureHandler {
 		prog.getUniform('textureSize').set2f(texture.width, texture.height);
 		prog.getUniform('u_textureCoordinateScale').set2f(Math.min(mipmap.textureWidth, mipmap.bufferWidth), mipmap.textureHeight);
 		prog.getUniform('pixelSize').set2f(1.0 / texture.width, 1.0 / texture.height);
-		prog.getUniform('u_geFilter').set2f(Number(enableBilinear && textureState.filterMinification === TextureFilter.Linear),
-			Number(enableBilinear && textureState.filterMagnification === TextureFilter.Linear));
+		prog.getUniform('u_geFilter').set2f(Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
+			Number(enableBilinear && (textureState.filterMagnification & 1) !== 0));
+		if (textureState.mipmapMaxLevel) {
+			prog.getUniform('u_mipmapMaxLevel').set1i(textureState.mipmapMaxLevel);
+			prog.getUniform('u_mipmapMode').set1i(textureState.levelMode);
+			prog.getUniform('u_mipmapBias').set1i(textureState.mipmapBias);
+			prog.getUniform('u_mipmapLinear').set1i((textureState.filterMinification >>> 1) & 1);
+			prog.getUniform('u_mipmapSlope').set1f(textureState.slopeLevel);
+			for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
+				const mip = textureState.mipmaps[level], rect = level * 4;
+				prog.getUniform(`u_mipmapRect[${level}]`).set4i(texture.mipRects[rect], texture.mipRects[rect + 1],
+					texture.mipRects[rect + 2], texture.mipRects[rect + 3]);
+				prog.getUniform(`u_mipmapScale[${level}]`).set2f(Math.min(mip.textureWidth, mip.rowStride), mip.textureHeight);
+			}
+		}
 		prog.getUniform('u_geWrap').set2f(textureState.wrapU, textureState.wrapV);
 		prog.getUniform('uSampler').set1i(0);
 	}

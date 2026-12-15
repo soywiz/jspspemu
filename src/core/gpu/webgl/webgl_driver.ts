@@ -542,6 +542,7 @@ export class WebGlPspDrawDriver {
         const indexStart = batch.indexLow * Uint32Array.BYTES_PER_ELEMENT;
 		
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
+        if (textured && state.texture.mipmapMaxLevel) effects |= VertexEffects.Mipmaps;
         if (textureProjection) effects |= VertexEffects.TextureProjection;
         if (throughSprite) effects |= VertexEffects.ThroughSprite;
         if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;

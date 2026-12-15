@@ -174,6 +174,7 @@ export interface OptimizedBatchTransfer {
 	indexLow: number, indexHigh: number,
 	indexCount: number,
 	textureLow: number, textureHigh: number,
+	mipmapRanges?: {offset: number, length: number}[],
 	clutLow: number, clutHigh: number
 }
 
@@ -236,6 +237,7 @@ export class OptimizedDrawBufferTransfer {
 				indexCount: batch.indexCount,
 				textureLow: btl,
 				textureHigh: btl + (batch.textureData ? batch.textureData.length : 0),
+				mipmapRanges: batch.mipmapData?.map(data => ({offset: allocMemoryData(data), length: data?.length ?? 0})),
 				clutLow: bcl,
 				clutHigh: bcl + (batch.clutData ? batch.clutData.length : 0),
 			});
@@ -379,6 +381,7 @@ export class OptimizedDrawBuffer {
 export class OptimizedBatch {
 	public stateData:Uint32Array;
 	public textureData:Uint8Array|null = null;
+	public mipmapData?: (Uint8Array | null)[];
 	public clutData: Uint8Array|null = null;
 	public indexCount: number;
 	
@@ -394,6 +397,13 @@ export class OptimizedBatch {
 		if (state.isTextured) {
             const mipmap = state.texture.mipmaps[0];
             this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
+			if (state.texture.mipmapMaxLevel) {
+				this.mipmapData = state.texture.mipmaps.slice(1, state.texture.mipmapMaxLevel + 1).map(level => {
+					const size = level.sizeInBytes;
+					if (!size || !memory.isValidAddress(level.address) || size > memory.availableAfterAddress(level.address)) return null;
+					return memory.readBytes(level.address, size);
+				});
+			}
 			if (state.texture.hasClut) {
                 this.clutData = state.texture.clut.snapshot;
 			}

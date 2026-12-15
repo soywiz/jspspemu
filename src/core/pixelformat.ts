@@ -93,7 +93,8 @@ export class PixelConverter {
 		}
 	}
 	
-	static decode(format: PixelFormat, from: Uint8Array, to: Uint32Array, useAlpha: boolean = true, palette: Uint32Array|null = null, clutStart: number = 0, clutShift: number = 0, clutMask: number = 0):Uint32Array {
+	static decode(format: PixelFormat, from: Uint8Array, to: Uint32Array, useAlpha: boolean = true, palette: Uint32Array|null = null,
+	              clutStart: number = 0, clutShift: number = 0, clutMask: number = 0, clutBank: number = 0):Uint32Array {
 		//static decode(format: PixelFormat, from: ArrayBuffer, fromIndex:number, to: Uint8Array, toIndex: number, count: number, useAlpha: boolean = true, palette: Uint32Array = null, clutStart: number = 0, clutShift: number = 0, clutMask: number = 0) {
 		//console.log(`${format}:${PixelFormat[format]}`);
 		switch (format) {
@@ -105,15 +106,15 @@ export class PixelConverter {
             case PixelFormat.PALETTE_T8:
             case PixelFormat.PALETTE_T16:
             case PixelFormat.PALETTE_T32:
-                return PixelConverter.decodeIndexed(format, from, to, palette!, clutStart, clutShift, clutMask, useAlpha);
+                return PixelConverter.decodeIndexed(format, from, to, palette!, clutStart, clutShift, clutMask, clutBank, useAlpha);
 			default: throw new Error(`Unsupported pixel format ${format} [${PixelFormat[format]}]`);
 		}
 	}
 
     private static decodeIndexed(format: PixelFormat, from: Uint8Array, to: Uint32Array, palette: Uint32Array,
-                                 start: number, shift: number, mask: number, useAlpha: boolean) {
+                                 start: number, shift: number, mask: number, bank: number, useAlpha: boolean) {
         const opaque = useAlpha ? 0 : 0xFF000000;
-        const color = (index: number) => palette[((index >>> shift) & mask) | start] | opaque;
+        const color = (index: number) => palette[(((index >>> shift) & mask) | start) + bank] | opaque;
         if (format === PixelFormat.PALETTE_T4) {
             for (let pixel = 0; pixel < to.length; pixel++) {
                 to[pixel] = color((from[pixel >> 1] >> ((pixel & 1) * 4)) & 15);

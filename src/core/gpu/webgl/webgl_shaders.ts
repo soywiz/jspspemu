@@ -71,38 +71,82 @@ uniform int u_enableBilinear;
   uniform vec3 u_textureEnvColor;
   in highp vec4 v_Texcoord;
 
+  #ifdef MIPMAPS
+    uniform int u_mipmapMaxLevel;
+    uniform int u_mipmapMode;
+    uniform int u_mipmapBias;
+    uniform int u_mipmapLinear;
+    uniform highp float u_mipmapSlope;
+    uniform ivec4 u_mipmapRect[8];
+    uniform highp vec2 u_mipmapScale[8];
+
+    int lodLog(highp float value) {
+      // The GE uses the exponent and four leading mantissa bits as a fixed-point logarithm.
+      return int((floatBitsToUint(value) >> 19u) & 4095u) - 2032;
+    }
+  #endif
+
   highp int wrapTexel(highp int coordinate, int size, float wrapMode) {
     if (wrapMode > 0.0) return clamp(coordinate, 0, size - 1);
     return coordinate >= 0 ? coordinate % size : size - 1 - ((-1 - coordinate) % size);
   }
 
-  ivec4 readTexel(highp ivec2 coordinate, ivec2 size) {
+  ivec4 readTexel(highp ivec2 coordinate, ivec4 rect) {
+    ivec2 size = rect.zw;
     coordinate = ivec2(wrapTexel(coordinate.x, size.x, u_geWrap.x), wrapTexel(coordinate.y, size.y, u_geWrap.y));
-    return ivec4(round(texelFetch(uSampler, coordinate, 0) * 255.0));
+    return ivec4(round(texelFetch(uSampler, coordinate + rect.xy, 0) * 255.0));
   }
 
-  vec4 sampleTexture(highp vec2 uv) {
-    highp vec2 texel = uv * u_textureCoordinateScale;
-    bool linear = u_geFilter.x != 0.0 && u_geFilter.y != 0.0;
-    if (u_geFilter.x != u_geFilter.y) {
-      bool minifying = max(length(dFdx(texel)), length(dFdy(texel))) > 1.0;
-      linear = (minifying ? u_geFilter.x : u_geFilter.y) != 0.0;
-    }
+  ivec4 sampleTextureLevel(highp vec2 texel, ivec4 rect, bool linear) {
     // Both filters truncate the coordinate to 1/16 of a texel before applying wrap or clamp.
     highp vec2 scaled = texel * 16.0;
     bvec2 inRange = bvec2(scaled.x > -2147483648.0 && scaled.x < 2147483648.0,
                          scaled.y > -2147483648.0 && scaled.y < 2147483648.0);
     highp ivec2 fixedPoint = ivec2(mix(vec2(0.0), scaled, inRange));
-    ivec2 size = ivec2(textureSize);
-    if (!linear) return vec4(readTexel(fixedPoint >> 4, size)) / 255.0;
+    if (!linear) return readTexel(fixedPoint >> 4, rect);
 
     // Linear filtering samples around the texel center and truncates each pass to bytes.
     fixedPoint -= 8;
     highp ivec2 whole = fixedPoint >> 4;
     ivec2 fraction = fixedPoint & 15;
-    ivec4 top = (readTexel(whole, size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 0), size) * fraction.x) >> 4;
-    ivec4 bottom = (readTexel(whole + ivec2(0, 1), size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 1), size) * fraction.x) >> 4;
-    return vec4((top * (16 - fraction.y) + bottom * fraction.y) >> 4) / 255.0;
+    ivec4 top = (readTexel(whole, rect) * (16 - fraction.x) + readTexel(whole + ivec2(1, 0), rect) * fraction.x) >> 4;
+    ivec4 bottom = (readTexel(whole + ivec2(0, 1), rect) * (16 - fraction.x) + readTexel(whole + ivec2(1, 1), rect) * fraction.x) >> 4;
+    return (top * (16 - fraction.y) + bottom * fraction.y) >> 4;
+  }
+
+  #ifdef MIPMAPS
+    ivec4 sampleMip(highp vec2 uv, int level, bool linear) {
+      ivec4 rect = u_mipmapRect[level];
+      if (rect.z == 0) return ivec4(0);
+      return sampleTextureLevel(uv * u_mipmapScale[level], rect, linear);
+    }
+  #endif
+
+  vec4 sampleTexture(highp vec2 uv) {
+    highp vec2 texel = uv * u_textureCoordinateScale;
+    #ifdef MIPMAPS
+      int detail = u_mipmapBias;
+      if (u_mipmapMode == 0) {
+        highp vec2 gradient = max(abs(dFdx(texel)), abs(dFdy(texel)));
+        detail += lodLog(max(gradient.x, gradient.y));
+      } else if (u_mipmapMode == 2) {
+        detail += 16 + lodLog(u_mipmapSlope) - lodLog(gl_FragCoord.w);
+      }
+      bool linear = (detail > 0 ? u_geFilter.x : u_geFilter.y) != 0.0;
+      int lod = clamp(detail, 0, u_mipmapMaxLevel * 16);
+      int level = (lod + (u_mipmapLinear == 0 ? 8 : 0)) >> 4;
+      int fraction = u_mipmapLinear != 0 ? lod & 15 : 0;
+      ivec4 color = sampleMip(uv, level, linear);
+      if (fraction != 0) color = (color * (16 - fraction) + sampleMip(uv, level + 1, linear) * fraction) >> 4;
+      return vec4(color) / 255.0;
+    #else
+      bool linear = u_geFilter.x != 0.0 && u_geFilter.y != 0.0;
+      if (u_geFilter.x != u_geFilter.y) {
+        bool minifying = max(length(dFdx(texel)), length(dFdy(texel))) > 1.0;
+        linear = (minifying ? u_geFilter.x : u_geFilter.y) != 0.0;
+      }
+      return vec4(sampleTextureLevel(texel, ivec4(0, 0, ivec2(textureSize)), linear)) / 255.0;
+    #endif
   }
 
   vec4 combineTexture(highp vec4 primary, highp vec4 sampled) {
