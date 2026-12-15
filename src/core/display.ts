@@ -125,7 +125,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     private static VBLANK_HANDLER_EXIT_US = 43;
     private static VBLANK_WAKE_US = 16;
     private static VBLANK_EXTRA_WAITER_US = 3;
-    private static VBLANK_WAIT_SYSCALL_US = 11;
+    // Thread dispatch accounts for the remainder of the measured waiter-to-waiter latency.
+    private static VBLANK_WAIT_SYSCALL_US = 6;
 
     hcountTotal = 0;
     hcountCurrent = 0;
