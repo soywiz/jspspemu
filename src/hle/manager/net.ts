@@ -24,6 +24,8 @@ export class NetManager {
 	adhocGroup?: string;
 	adhocNetwork?: AdhocNetwork;
 	adhocPeers: AdhocPeer[] = [];
+	readonly onPacket = new Signal1<NetPacket>();
+	readonly onAdhocPeersChanged = new Signal1<AdhocPeer[]>();
 	private adhocProduct = '';
 	private adhocNickname = '';
 	private adhocChannel = 1;
@@ -75,7 +77,7 @@ export class NetManager {
 
 		socket.onclose = () => {
 			this.ws = null;
-			this.adhocPeers = [];
+			this.setPeers([]);
 			this.reconnectTimer = window.setTimeout(() => {
 				this.reconnectTimer = undefined;
 				this.connectOnce();
@@ -95,7 +97,7 @@ export class NetManager {
 					case 'peers':
 						if (!Array.isArray(info.payload)) break;
 						const peers: unknown[] = info.payload;
-						this.adhocPeers = peers.map(readAdhocPeer).filter(peer => peer !== undefined);
+						this.setPeers(peers.map(readAdhocPeer).filter(peer => peer !== undefined));
 						break;
 				}
             } else if (validMac(info.from)) {
@@ -107,7 +109,8 @@ export class NetManager {
                     payload: Stream.fromBase64(info.payload).toUInt8Array(),
                 };
                 //console.info('NetManager: from_user:', { port: info.port, type: info.type, mac: info.from, payload: Stream.fromBase64(info.payload).toStringAll() });
-				this.onmessage(info.port).dispatch(packet);
+				this._onmessageSignals[packet.port]?.dispatch(packet);
+				this.onPacket.dispatch(packet);
 			}
 		};
 	}
@@ -121,7 +124,7 @@ export class NetManager {
 	leaveAdhocGroup() {
 		this.adhocGroup = undefined;
 		this.adhocNetwork = undefined;
-		this.adhocPeers = [];
+		this.setPeers([]);
 		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = undefined;
 		const ws = this.ws;
@@ -130,6 +133,11 @@ export class NetManager {
 		ws.onclose = null;
 		ws.onmessage = null;
 		ws.close();
+	}
+
+	private setPeers(peers: AdhocPeer[]) {
+		this.adhocPeers = peers;
+		this.onAdhocPeersChanged.dispatch(peers);
 	}
 
 	send(port: number, type: string, toMac: Uint8Array, data: Uint8Array, sourcePort?: number) {

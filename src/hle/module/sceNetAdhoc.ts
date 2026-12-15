@@ -1,8 +1,10 @@
-import {AcceptCallbacks, Cancelable} from "../../global/utils";
+import {AcceptCallbacks, Cancelable, mac2string} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
+import {decodePtp, encodePtp, ptpPacketType, PtpMessage, RemotePtpConnection} from "../manager/adhoc_ptp";
 import {InetTcpEndpoint} from "../manager/inet_tcp";
 import {MemoryPartition} from "../manager/memory";
+import {AdhocPeer, NetPacket} from "../manager/net";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
@@ -47,6 +49,8 @@ interface PtpSocket {
     backlog: number;
     pending?: PtpSocket[];
     cancelConnect?: () => void;
+    remoteSession?: number;
+    remoteConnection?: RemotePtpConnection;
 }
 
 const enum PollEvent {
@@ -78,6 +82,8 @@ export class sceNetAdhoc {
     private nextSocketId = 1;
     private nextPdpPort = 0x1000;
     private nextPtpPort = 0x1000;
+    private remotePackets?: Cancelable;
+    private remotePeers?: Cancelable;
 
     constructor(private context: EmulatorContext) { }
 
@@ -85,11 +91,17 @@ export class sceNetAdhoc {
     @I32 sceNetAdhocInit() {
         if (this.partition) return Errors.ERROR_NET_ADHOC_ALREADY_INITIALIZED;
         this.partition = this.context.memoryManager.kernelPartition.allocateLow(0x4000);
+        const network = this.context.netManager;
+        this.remotePackets = network.onPacket.add(packet => this.receivePtpPacket(packet));
+        this.remotePeers = network.onAdhocPeersChanged.add(peers => this.updatePtpPeers(peers));
         return 0;
     }
 
     @nativeFunction(0xA62C6F57, 150)
     @I32 sceNetAdhocTerm() {
+        this.remotePackets?.cancel();
+        this.remotePeers?.cancel();
+        this.remotePackets = this.remotePeers = undefined;
         for (const socket of this.pdps.values()) socket.listener.cancel();
         this.pdps.clear();
         for (const socket of this.ptps.values()) this.closePtp(socket);
@@ -166,7 +178,8 @@ export class sceNetAdhoc {
         if (socket.cancelConnect) return 0;
         if (!socket.endpoint?.peer) return PollEvent.Disconnect;
         const send = socket.endpoint.writableBytes > 0 ? PollEvent.Send : 0;
-        return requested & (send | PollEvent.Connect | PollEvent.Flush | (socket.endpoint.buffered ? PollEvent.Receive : 0));
+        const flush = socket.remoteConnection?.inFlight ? 0 : PollEvent.Flush;
+        return requested & (send | PollEvent.Connect | flush | (socket.endpoint.buffered ? PollEvent.Receive : 0));
     }
 
     @nativeFunction(0x6F92741B, 150)
@@ -417,11 +430,7 @@ export class sceNetAdhoc {
                 this.wakeSocketWaiters();
             }
         } else {
-            const wait = Math.min(0x7FFFFFFF, Math.max(1000, retryInterval) * (1 + Math.max(0, retries)));
-            socket.cancelConnect = this.context.threadManager.clock.schedule(wait, () => {
-                socket.cancelConnect = undefined;
-                this.wakeSocketWaiters();
-            });
+            this.openRemotePtp(socket, retryInterval, retries);
         }
         return id;
     }
@@ -504,7 +513,9 @@ export class sceNetAdhoc {
             if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
             const sent = Math.min(requested, endpoint.writableBytes);
             if (requested && !sent) return undefined;
-            endpoint.write(data.readBytes(sent).slice().buffer);
+            const bytes = data.readBytes(sent).slice();
+            if (socket.remoteConnection) socket.remoteConnection.write(bytes);
+            else endpoint.write(bytes.buffer);
             length.writeInt32(sent);
             this.wakeSocketWaiters();
             return 0;
@@ -530,19 +541,25 @@ export class sceNetAdhoc {
             if (!received) return undefined;
             data.writeBytes(received);
             length.writeInt32(received.length);
+            socket.remoteConnection?.read(received.length);
             this.wakeSocketWaiters();
             return 0;
         }, timeout, flag, thread);
     }
 
     @nativeFunction(0x9AC2EEAC, 150)
-    @I32 sceNetAdhocPtpFlush(@I32 id: number, @U32 _timeout: number, @I32 flag: number) {
+    @I32 sceNetAdhocPtpFlush(@I32 id: number, @U32 timeout: number, @I32 flag: number, @THREAD thread: Thread) {
         if ((flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         const socket = this.ptps.get(id);
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
-        if (!socket.endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
-        return socket.endpoint.peer ? 0 : Errors.ERROR_NET_ADHOC_DISCONNECTED;
+        const endpoint = socket.endpoint;
+        if (!endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
+        return this.pollOrWait(() => {
+            if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
+            if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
+            return socket.remoteConnection?.inFlight ? undefined : 0;
+        }, timeout, flag, thread);
     }
 
     @nativeFunction(0x157E6225, 150)
@@ -587,7 +604,7 @@ export class sceNetAdhoc {
             entries.writeBytes(socket.peerMac);
             entries.writeUInt16(socket.port);
             entries.writeUInt16(socket.peerPort);
-            entries.writeUInt32(0); // Loopback delivery does not leave any bytes waiting to be transmitted.
+            entries.writeUInt32(socket.remoteConnection?.inFlight ?? 0);
             entries.writeUInt32(socket.endpoint?.buffered ?? 0);
             entries.writeInt32(state);
         }
@@ -603,9 +620,130 @@ export class sceNetAdhoc {
         return port;
     }
 
+    private openRemotePtp(socket: PtpSocket, retryInterval: number, retries: number) {
+        socket.remoteSession = Math.floor(Math.random() * 0x100000000);
+        const clock = this.context.threadManager.clock;
+        const interval = Math.min(0x7FFFFFFF, Math.max(1000, retryInterval));
+        let remaining = Math.max(0, retries);
+        const attempt = () => {
+            this.sendPtpPacket(socket, PtpMessage.Open, socket.capacity);
+            socket.cancelConnect = clock.schedule(interval, () => {
+                if (remaining-- > 0) {
+                    attempt();
+                } else {
+                    socket.cancelConnect = undefined;
+                    this.wakeSocketWaiters();
+                }
+            });
+        };
+        attempt();
+    }
+
+    private sendPtpPacket(socket: Pick<PtpSocket, 'port' | 'peerPort' | 'peerMac' | 'remoteSession'>, message: PtpMessage,
+        payload: number | Uint8Array = 0) {
+        if (socket.remoteSession === undefined) return;
+        this.context.netManager.send(socket.peerPort, ptpPacketType, socket.peerMac, encodePtp(message, socket.remoteSession, payload), socket.port);
+    }
+
+    private receivePtpPacket(packet: NetPacket) {
+        const sourcePort = packet.sourcePort;
+        if (packet.type !== ptpPacketType || !sourcePort) return;
+        const info = decodePtp(packet.payload);
+        if (!info) return;
+        const socket = this.findRemotePtp(packet.port, sourcePort, packet.mac, info.session);
+        if (info.message === PtpMessage.Open) {
+            this.acceptRemotePtp(packet.port, sourcePort, packet.mac, info.session, info.value, socket);
+            return;
+        }
+        if (!socket) return;
+        switch (info.message) {
+            case PtpMessage.Accept:
+                if (socket.cancelConnect && info.value > 0 && info.value <= 0x7FFFFFFF) {
+                    this.finishPtpConnection(socket);
+                    this.attachRemotePtp(socket, info.value);
+                }
+                break;
+            case PtpMessage.Refuse:
+            case PtpMessage.Close:
+                this.finishPtpConnection(socket);
+                break;
+            case PtpMessage.Data:
+                socket.remoteConnection?.receive(info.data);
+                break;
+            case PtpMessage.Acknowledge:
+                socket.remoteConnection?.acknowledge(info.value);
+                break;
+            case PtpMessage.Read:
+                socket.remoteConnection?.releaseRemoteBuffer(info.value);
+                break;
+        }
+        this.wakeSocketWaiters();
+    }
+
+    private findRemotePtp(port: number, peerPort: number, mac: Uint8Array, session: number) {
+        const address = mac2string(mac);
+        for (const socket of this.ptps.values()) {
+            if (socket.port !== port) continue;
+            const matches = (candidate: PtpSocket) => candidate.remoteSession === session &&
+                candidate.peerPort === peerPort && mac2string(candidate.peerMac) === address;
+            if (matches(socket)) return socket;
+            const pending = socket.pending?.find(matches);
+            if (pending) return pending;
+        }
+        return undefined;
+    }
+
+    private acceptRemotePtp(port: number, peerPort: number, peerMac: Uint8Array, session: number, capacity: number,
+        existing: PtpSocket | undefined) {
+        if (existing) {
+            if (existing.endpoint?.peer) this.sendPtpPacket(existing, PtpMessage.Accept, existing.capacity);
+            return;
+        }
+        const listener = Array.from(this.ptps.values()).find(socket => socket.port === port && socket.pending);
+        if (!listener?.pending || capacity <= 0 || capacity > 0x7FFFFFFF) {
+            this.sendPtpPacket({port, peerPort, peerMac, remoteSession: session}, PtpMessage.Refuse);
+            return;
+        }
+        // A full backlog leaves the caller retrying until a slot opens or its retries expire.
+        if (listener.pending.length >= listener.backlog) return;
+        const socket: PtpSocket = {
+            mac: listener.mac, port, peerMac, peerPort, capacity: listener.capacity, alerts: 0, backlog: 0, remoteSession: session,
+        };
+        this.attachRemotePtp(socket, capacity);
+        listener.pending.push(socket);
+        this.sendPtpPacket(socket, PtpMessage.Accept, socket.capacity);
+        this.wakeSocketWaiters();
+    }
+
+    private attachRemotePtp(socket: PtpSocket, peerCapacity: number) {
+        const connection = new RemotePtpConnection(socket.capacity, peerCapacity,
+            (message, payload) => this.sendPtpPacket(socket, message, payload));
+        socket.remoteConnection = connection;
+        socket.endpoint = connection.endpoint;
+    }
+
+    private updatePtpPeers(peers: AdhocPeer[]) {
+        const addresses = new Set(peers.map(peer => mac2string(peer.mac)));
+        const disconnect = (socket: PtpSocket) => {
+            if (socket.remoteConnection && !addresses.has(mac2string(socket.peerMac))) this.finishPtpConnection(socket);
+        };
+        for (const socket of this.ptps.values()) {
+            disconnect(socket);
+            for (const pending of socket.pending ?? []) disconnect(pending);
+        }
+        this.wakeSocketWaiters();
+    }
+
     private closePtp(socket: PtpSocket) {
+        if (socket.remoteSession !== undefined) this.sendPtpPacket(socket, PtpMessage.Close);
+        this.finishPtpConnection(socket);
+        for (const pending of socket.pending ?? []) this.closePtp(pending);
+    }
+
+    private finishPtpConnection(socket: PtpSocket) {
         socket.cancelConnect?.();
-        socket.endpoint?.close(false);
-        for (const pending of socket.pending ?? []) pending.endpoint?.close(false);
+        socket.cancelConnect = undefined;
+        if (socket.remoteConnection) socket.remoteConnection.close();
+        else socket.endpoint?.close(false);
     }
 }

@@ -214,11 +214,35 @@ export class sceNetAdhocctl {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!mac || mac.available < 6 || !output || output.available < PEER_INFO_SIZE) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         if (size < PEER_INFO_SIZE) return SceKernelErrors.ERROR_NET_ADHOC_INVALID_BUFFER_LENGTH;
-        const address = mac2string(mac.readBytes(6));
-        const peer = this.context.netManager.adhocPeers.find(peer => mac2string(peer.mac) === address);
+        const peer = this.findPeer(mac.readBytes(6));
         if (!peer) return SceKernelErrors.ERROR_NET_ADHOC_NO_ENTRY;
         this.writePeer(output, 0, peer);
         return 0;
+    }
+
+    @nativeFunction(0x8916C003, 150)
+    @I32 sceNetAdhocctlGetNameByAddr(@PTR mac: Stream | null, @PTR output: Stream | null) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!mac || mac.available < 6 || !output || output.available < 128) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        const peer = this.findPeer(mac.readBytes(6));
+        if (!peer) {
+            output.writeUInt8(0);
+            return SceKernelErrors.ERROR_NET_ADHOC_NO_ENTRY;
+        }
+        const name = new Uint8Array(128);
+        new TextEncoder().encodeInto(peer.nickname, name.subarray(0, 127));
+        output.writeBytes(name);
+        return 0;
+    }
+
+    @nativeFunction(0x99560ABE, 150)
+    @I32 sceNetAdhocctlGetAddrByName(@STRING name: string | null, @PTR size: Stream | null, @U32 output: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (name === null || !size || size.available < 4 || (output && size.slice().readInt32() < 0)) {
+            return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        }
+        const peers = this.context.netManager.adhocPeers.filter(peer => peer.nickname === name);
+        return this.writeList(peers, PEER_INFO_SIZE, size, output, (stream, next, peer) => this.writePeer(stream, next, peer));
     }
 
     @nativeFunction(0xE162CB14, 150)
@@ -278,6 +302,11 @@ export class sceNetAdhocctl {
         record.setUint32(144, now, true);
         record.setUint32(148, now / 0x100000000, true);
         stream.writeBytes(bytes);
+    }
+
+    private findPeer(mac: Uint8Array) {
+        const address = mac2string(mac);
+        return this.context.netManager.adhocPeers.find(peer => mac2string(peer.mac) === address);
     }
 
     private requestError() {
