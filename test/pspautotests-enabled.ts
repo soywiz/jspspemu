@@ -217,6 +217,7 @@ export const enabledPspAutotests: readonly string[] = [
     'io/fatmsdevctl/fatmsdevctl',
     'io/file/file',
     'io/file/rename',
+    'io/io/io',
     'io/msstor/msstor',
     'io/iodrv/iodrv',
     'io/open/badparent',

@@ -7,7 +7,9 @@ import {CpuBackend} from "../src/core/cpu/cpu_core";
 import {PspDateFormat} from "../src/hle/config";
 import {PspLanguages} from "../src/hle/structs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
+import {MemoryStickVfs} from "../src/hle/vfs/vfs_ms";
 import {MountableVfs} from "../src/hle/vfs/vfs_mountable";
+import {StorageVfs} from "../src/hle/vfs/vfs_storage";
 import {ProxyVfs} from "../src/hle/vfs/vfs";
 import {UriVfs} from "../src/hle/vfs/vfs_uri";
 import {Iso} from "../src/format/iso";
@@ -52,6 +54,10 @@ function normalizeOutput(text: string, name: string) {
         // The two top-of-partition probes depend on fragmentation around the loader's allocations.
         return output.replace(/^  Type 1: OK \((?:high|middle)\)$/m, '  Type 1: allocated near the top')
             .replace(/^  Near high: (?:OK \(middle\)|Failed \(800200D9\))$/m, '  Near high: result depends on free range');
+    }
+    if (name === 'io/io/io') {
+        // The PSPLink directory contains the build intermediates alongside the shipped fixture files.
+        return output.replace(/^io\.(?:elf|o)\n/gm, '');
     }
     if (name === 'threads/scheduling/delaylen') {
         // The PSP reports the shortest observed duration to the nearest 10 microseconds.
@@ -400,7 +406,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         const run = async () => {
             const directoryReader = browser ? readBrowserDirectory : undefined;
             // These fixtures depend on PSPLink's command line or open paths relative to its host directory.
-            const usesHostDirectory = ['threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
+            const usesHostDirectory = ['io/io/io', 'threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
             const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
@@ -409,7 +415,14 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 const mount = new MemoryVfs();
                 emulator.fileManager.mount('disc0', mount).mount('umd0', mount);
             }
-            emulator.fileManager.mount('host0', new UriVfs(upstreamRoot, false, directoryReader));
+            const hostFiles = new UriVfs(upstreamRoot, false, directoryReader);
+            if (name === 'io/io/io') {
+                const hostStorage = new StorageVfs(`psp_autotest_host_${backend}_${storageId}`, ['tests', 'tests/io', 'tests/io/io']);
+                emulator.fileManager.mount('host0', new MemoryStickVfs([hostStorage, hostFiles], emulator.context.callbackManager, emulator.memory));
+                emulator.fileManager.mount('flash0', new UriVfs('data/flash0', false, directoryReader));
+            } else {
+                emulator.fileManager.mount('host0', hostFiles);
+            }
             if (usesHostDirectory) emulator.fileManager.chdir(`host0:/tests/${name.slice(0, name.lastIndexOf('/'))}`);
             // These fixtures load the ATRAC sample from their parent directory.
             if (atracParentSample) {

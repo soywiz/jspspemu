@@ -96,7 +96,8 @@ export class FileManager {
 	cwd: Uri = new Uri('ms0:/');
 
 	chdir(cwd:string) {
-		this.cwd = this.cwd.append(new Uri(cwd));
+		// The kernel resolves paths without a device prefix relative to the current directory.
+		this.cwd = this.cwd.append(new Uri(cwd.replace(/^\/+/, '')));
 	}
 
 	getDevice(name: string) {
@@ -133,7 +134,11 @@ export class FileManager {
 		const entry = await device.openDirectoryAsync(uri);
 		try {
 			if (!entry.isDirectory) throw new FileNotFoundError(name);
-			return new HleDirectory(await entry.enumerateAsync(), /^(disc|umd)[01]$/.test(device.name));
+			const children = await entry.enumerateAsync();
+			if (/^flash[0-3]$/.test(device.name) && !children.some(child => child.name === '.')) {
+				return new HleDirectory([{...entry.stat(), name: '.'}, ...children], false);
+			}
+			return new HleDirectory(children, /^(disc|umd)[01]$/.test(device.name));
 		} finally {
 			entry.close();
 		}
