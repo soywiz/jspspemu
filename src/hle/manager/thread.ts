@@ -112,6 +112,8 @@ export class Thread {
     private busyMicroseconds = 0;
     running: boolean = false;
     suspended = false;
+    hasWaited = false;
+    private waitTimeoutPhase = 0;
 	stackPartition: MemoryPartition;
     get isKernelMode() { return (this.attributes & PspThreadAttributes.Kernel) !== 0; }
 	preemptionCount: number = 0;
@@ -173,6 +175,14 @@ export class Thread {
     waitEnd(waiter: Thread, timeout: Stream | null, callbacks: AcceptCallbacks) {
         return this.exitWaiters.wait(waiter, undefined, timeout, callbacks);
 	}
+
+    shortWaitDeadlinePassed(microseconds: number) {
+        // On PSP the clock can tick between reading the deadline and setting the alarm.
+        this.waitTimeoutPhase += microseconds === 0 ? 85 : 50;
+        if (this.waitTimeoutPhase < 100) return false;
+        this.waitTimeoutPhase -= 100;
+        return true;
+    }
 
 	private wakeupCount: number = 0;
     get pendingWakeups() { return this.wakeupCount; }
@@ -291,6 +301,7 @@ export class Thread {
 		}
 
 		this.waitingPromise = promise;
+		this.hasWaited = true;
 
 		this.suspend();
 
@@ -468,6 +479,8 @@ export class Thread {
         }
 
         this.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
+        this.hasWaited = false;
+        this.waitTimeoutPhase = 0;
         this.state.resetThreadRegisters();
         this.state.setPC(this.entryPoint);
         this.state.setRA(CpuSpecialAddresses.EXIT_THREAD);

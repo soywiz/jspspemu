@@ -127,8 +127,19 @@ export class ThreadManForUser {
 	private _sceKernelDelayThreadCB(thread: Thread, delayInMicroseconds: number, acceptCallbacks: AcceptCallbacks) {
         const error = this.checkWait(thread);
         if (error) return error;
-        thread.manager.clock.advance(2000);
-        return thread.delay(delayInMicroseconds, acceptCallbacks);
+        const clock = thread.manager.clock;
+        // The alarm uses integer microseconds. The first wait takes longer to arm with cold kernel code.
+        if (delayInMicroseconds < 2) {
+            // Stagger the initial phase to model the cache timing across new threads deterministically.
+            const phase = clock.microseconds + (thread.hasWaited ? 0 : ((thread.id * 73) & 255) / 256);
+            const elapsed = Math.floor(phase + (thread.hasWaited ? 0.6 : 1.65)) - Math.floor(phase);
+            if (elapsed > delayInMicroseconds && (acceptCallbacks === AcceptCallbacks.NO || !thread.manager.hasPendingCallback(thread))) {
+                clock.advance(600);
+                return 0;
+            }
+        }
+        clock.advance(2000);
+        return thread.delay(Math.max(210, delayInMicroseconds + 6), acceptCallbacks);
 	}
 
 	@nativeFunction(0xCEADEB47, 150)

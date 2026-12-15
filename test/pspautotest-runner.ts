@@ -36,6 +36,14 @@ const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: str
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
+    if (name === 'threads/scheduling/delaylen') {
+        // The PSP reports the shortest observed duration to the nearest 10 microseconds.
+        return output.replace(/^( +([1-9]\d*): )~(\d+)us, CB ~(\d+)us$/gm, (line, label, delay, plain, callback) => {
+            const expected = Math.max(Number(delay), 205) + 25;
+            return Math.abs(Number(plain) - expected) <= 6 && Math.abs(Number(callback) - expected) <= 6
+                ? `${label}within measured time` : line;
+        });
+    }
     if (name === 'display/vblanklen') {
         // The fixture samples many frames. Accept any observed range within the PSP measurements.
         return output

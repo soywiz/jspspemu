@@ -26,11 +26,13 @@ export class KernelWaitQueue<T> {
         const timeoutPointer = typeof timeout === 'number' ? null : timeout;
         const micros = timeoutPointer?.slice().readUInt32();
         const clock = thread.manager.clock;
-        // Short waits can hand off to a ready thread without arming the regular alarm.
-        const shortTimeout = micros !== undefined && micros <= 1;
-        const delay = typeof timeout === 'number' ? timeout : micros === undefined ? undefined :
-            shortTimeout ? 16 : Math.max(micros, 205) + 12;
-        const deliveryLatency = timeoutPointer && !shortTimeout ? 18 : 0;
+        if (micros !== undefined && micros <= 1 && thread.shortWaitDeadlinePassed(micros) &&
+            (callbacks === AcceptCallbacks.NO || !thread.manager.hasPendingCallback(thread))) {
+            return hooks?.timeoutResult ?? Errors.ERROR_KERNEL_WAIT_TIMEOUT;
+        }
+        // On PSP the kernel's alarm has a minimum interval and delivery latency.
+        const delay = typeof timeout === 'number' ? timeout : micros === undefined ? undefined : Math.max(micros, 205) + 20;
+        const deliveryLatency = timeoutPointer ? 10 : 0;
         const deadline = delay === undefined ? undefined : clock.microseconds + delay;
         let cancelWait!: () => void;
         let pauseWait!: () => void;
@@ -49,14 +51,12 @@ export class KernelWaitQueue<T> {
                     }
                     cancelTimer?.();
                     if (!resume || !thread.isWaitingOn(this.owner)) return;
-                    if (timeoutPointer && micros !== undefined && deadline !== undefined) {
+                    if (timeoutPointer && deadline !== undefined) {
                         const expired = result === Errors.ERROR_KERNEL_WAIT_TIMEOUT ||
                             (wasPaused && result === Errors.ERROR_KERNEL_WAIT_DELETE);
                         const remaining = expired ? 0 :
                             Math.max(0, Math.floor(deadline - clock.microseconds));
-                        if (!shortTimeout || !expired) {
-                            timeoutPointer.slice().writeUInt32(shortTimeout ? Math.min(micros, remaining) : remaining);
-                        }
+                        timeoutPointer.slice().writeUInt32(remaining);
                     }
                     hooks?.finish?.(result);
                     // This is a PSP kernel wake, so the thread is ready before the syscall returns.

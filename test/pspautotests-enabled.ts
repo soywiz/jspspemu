@@ -386,6 +386,8 @@ export const enabledPspAutotests: readonly string[] = [
     'threads/mutex/unlock2',
     'threads/returnstatus/returnstatus',
     'threads/scheduling/alarmcosts',
+    'threads/scheduling/delaylen',
+    'threads/scheduling/delayzero',
     'threads/scheduling/dispatchwake',
     'threads/scheduling/mutexhandoff',
     'threads/scheduling/readyqueue',
