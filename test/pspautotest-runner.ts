@@ -379,7 +379,9 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         statFileAsync(basePath + '.expected.bmp').then(() => true, () => false),
         name.startsWith('audio/atrac/second/') ? downloadFileAsync(`${upstreamRoot}/tests/audio/atrac/sample.at3`) : null,
     ]);
-    if (hasReferenceImage && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
+    // The alignment test reads pixels from the PSP debug screen after swapping the framebuffer.
+    const debugScreen = name === 'gpu/simple/simple';
+    if ((hasReferenceImage || debugScreen) && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
     const discImage = name === 'umd/raw_access/raw_access' ? umdTestImage : name === 'umd/io/umd_io' ? umdDirectoryImage : undefined;
     const disc = discImage
@@ -443,6 +445,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
             const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
+            if (debugScreen) emulator.emulatorVfs.hasDisplay = true;
             if (disc) emulator.mountDisc(disc);
             else {
                 const mount = new MemoryVfs();
@@ -453,6 +456,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 const hostStorage = new StorageVfs(`psp_autotest_host_${backend}_${storageId}`, ['tests', 'tests/io', 'tests/io/io']);
                 emulator.fileManager.mount('host0', new MemoryStickVfs([hostStorage, hostFiles], emulator.context.callbackManager, emulator.memory));
                 emulator.fileManager.mount('flash0', new UriVfs('data/flash0', false, directoryReader));
+            } else if (debugScreen) {
+                emulator.fileManager.mount('host0', new ProxyVfs([new MemoryVfs(), hostFiles]));
             } else {
                 emulator.fileManager.mount('host0', hostFiles);
             }

@@ -9,6 +9,7 @@ export class EmulatorVfs extends Vfs {
 	screenshot:Uint8Array|null = null;
     screenshotRequested = false;
     captureFrame?: () => Uint8Array;
+    hasDisplay = false;
 
 	constructor(public context:EmulatorContext) {
 		super();
@@ -17,8 +18,7 @@ export class EmulatorVfs extends Vfs {
 	devctlAsync(command: EmulatorDevclEnum, input: Stream | null, output: Stream | null): number | PromiseFast<number> {
 		switch (command) {
 			case EmulatorDevclEnum.GetHasDisplay:
-				if (output) output.writeInt32(0);
-				//output.writeInt32(1);
+				if (output) output.writeInt32(Number(this.hasDisplay));
 				break;
 			case EmulatorDevclEnum.SendOutput:
                 if (!input) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
