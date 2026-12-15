@@ -867,7 +867,7 @@ export class sceUtility {
     }
 
     @nativeFunction(0x2AD8E239, 150)
-    @U32 sceUtilityMsgDialogInitStart(@PTR pointer: Stream | null) {
+    @U32 sceUtilityMsgDialogInitStart(@PTR pointer: Stream | null, @THREAD caller: Thread) {
         if (this.message || this.savedata) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
@@ -882,9 +882,19 @@ export class sceUtility {
         const dialog: MessageDialog = {params, pointer, result, status: DialogStepEnum.INIT, updates: 0, aborted: false};
         this.dialogType = DialogType.Message;
         this.message = dialog;
-        // The PSP stays in INIT for about 33 VBlanks while preparing a message dialog.
-        this.context.threadManager.clock.schedule(550000, () => {
+        const manager = caller.manager;
+        const finish = () => {
             if (this.message === dialog) dialog.status = DialogStepEnum.PROCESSING;
+        };
+        // Flash and dialog resources take about 33 VBlanks to prepare, with a longer
+        // handoff when the CPU stays busy while the caller waits.
+        manager.clock.schedule(550000, () => {
+            const current = manager.current;
+            if (current && current !== caller && current.running && !current.suspended) {
+                manager.clock.schedule(90000, finish);
+            } else {
+                finish();
+            }
         });
         return 0;
     }
@@ -951,15 +961,36 @@ export class sceUtility {
     }
 
     @nativeFunction(0x67AF3428, 150)
-    @U32 sceUtilityMsgDialogShutdownStart() {
+    @U32 sceUtilityMsgDialogShutdownStart(@THREAD caller: Thread) {
         if (this.dialogType !== DialogType.Message) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         const dialog = this.message;
         if (!dialog || dialog.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        const manager = caller.manager;
+        const priority = dialog.params.base.graphicsThread;
+        const workerPriority = priority >= 8 && priority <= 0x77 ? priority : caller.priority;
+        let worker: Thread;
+        try {
+            worker = manager.create('SceMsgDialogShutdown', 0, workerPriority, 0x200, PspThreadAttributes.Kernel, manager.memoryManager.kernelPartition);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+            throw error;
+        }
+
         dialog.status = DialogStepEnum.SHUTDOWN;
-        this.context.threadManager.clock.schedule(26000, () => {
-            if (this.message === dialog) this.message = undefined;
-        });
-        return 0;
+        const deadline = manager.clock.microseconds + 26000;
+        // Shutdown combines CPU work at the dialog's priority with a wait for system resources.
+        worker.kernelEntry = () => {
+            worker.kernelEntry = () => {
+                manager.clock.schedule(Math.max(0, deadline - manager.clock.microseconds), () => {
+                    if (this.message === dialog) this.message = undefined;
+                });
+                worker.stop('message dialog shutdown completed');
+                worker.delete();
+            };
+            worker.runKernelWork(6500, 0, false);
+        };
+        worker.start();
+        return caller.rescheduleAfterWake(worker.priority < caller.priority);
     }
 
 	@nativeFunction(0x1579A159, 150)
