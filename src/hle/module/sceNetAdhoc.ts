@@ -683,11 +683,15 @@ export class sceNetAdhoc {
                 }
                 break;
             case PtpMessage.Refuse:
-            case PtpMessage.Close:
                 this.finishPtpConnection(socket);
+                break;
+            case PtpMessage.Close:
+                if (socket.remoteConnection) socket.remoteConnection.endReceive(() => this.finishPtpConnection(socket));
+                else this.finishPtpConnection(socket);
                 break;
             case PtpMessage.Data:
                 socket.remoteConnection?.receive(info.data);
+                this.context.threadManager.eventOcurred();
                 break;
             case PtpMessage.Acknowledge:
                 socket.remoteConnection?.acknowledge(info.value);
@@ -736,8 +740,8 @@ export class sceNetAdhoc {
     }
 
     private attachRemotePtp(socket: PtpSocket, peerCapacity: number) {
-        const connection = new RemotePtpConnection(socket.capacity, peerCapacity,
-            (message, payload) => this.sendPtpPacket(socket, message, payload));
+        const connection = new RemotePtpConnection(socket.capacity, peerCapacity, this.context.threadManager.clock,
+            (message, payload) => this.sendPtpPacket(socket, message, payload), () => this.wakeSocketWaiters());
         socket.remoteConnection = connection;
         socket.endpoint = connection.endpoint;
     }

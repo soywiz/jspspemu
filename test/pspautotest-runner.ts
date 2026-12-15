@@ -59,8 +59,10 @@ function normalizeOutput(text: string, name: string) {
                 return valid ? `${title} 2, 4\n  Poll SEND before CONNECT, both within timeout` : line;
             });
     }
-    if (name === 'net/adhoc/pair/ptpflush_client' || name === 'net/adhoc/pair/ptpsendready_client') {
-        const timeout = name.endsWith('ptpflush_client') ? 2000000 : 200000;
+    const lockstep = name.startsWith('net/adhoc/pair/ptplockstep_');
+    if (lockstep || name === 'net/adhoc/pair/ptpsegments_host' || name === 'net/adhoc/pair/ptpflush_client' ||
+        name === 'net/adhoc/pair/ptpsendready_client') {
+        const timeout = name.endsWith('ptpsendready_client') ? 200000 : lockstep ? 1000000 : 2000000;
         // The reference reports radio timings. Keep the sample counts and the fixture's deadlines on the relay.
         return output.replace(/^(.*\S)\s+n=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/gm,
             (_, title, count, minimum, median, average, maximum) => {
@@ -69,7 +71,9 @@ function normalizeOutput(text: string, name: string) {
                 return `${title} n=${count} ${valid ? 'within timeout' : 'invalid duration'}`;
             })
             .replace(/^(Blocking flush after 1024, reader late: [\da-f]+) after (\d+) us$/gm,
-                (_, result, elapsed) => `${result} ${Number(elapsed) <= timeout ? 'within timeout' : 'timed out'}`);
+                (_, result, elapsed) => `${result} ${Number(elapsed) <= timeout ? 'within timeout' : 'timed out'}`)
+            .replace(/^  Steps per second: (\d+) \((\d+) of (\d+) polls found nothing\)$/gm,
+                (line, steps, idle, polls) => Number(steps) > 0 && Number(idle) < Number(polls) ? '  Lockstep exchanged messages' : line);
     }
     if (name !== 'net/adhoc/scanstate') return output;
     // The first poll follows a printf, which takes longer under PSPLink than in the emulator.

@@ -1,4 +1,5 @@
 import {InetTcpEndpoint} from "./inet_tcp";
+import type {KernelClock} from "./kernelclock";
 
 export const ptpPacketType = 'sceNetAdhocPtp';
 
@@ -51,11 +52,16 @@ export class RemotePtpConnection {
     readonly endpoint: InetTcpEndpoint;
     private readonly remote: InetTcpEndpoint;
     private readonly outgoing: Uint8Array[] = [];
+    private readonly arriving: Uint8Array[] = [];
     private receiveCredit: number;
+    private receiving = 0;
     private unacknowledged = 0;
     private sendBuffered = 0;
+    private cancelDelivery?: () => void;
+    private closeAfterDelivery?: () => void;
 
-    constructor(capacity: number, remoteCapacity: number, private send: (message: PtpMessage, payload: number | Uint8Array) => void) {
+    constructor(capacity: number, remoteCapacity: number, private clock: KernelClock,
+        private send: (message: PtpMessage, payload: number | Uint8Array) => void, private onDelivery: () => void) {
         this.endpoint = new InetTcpEndpoint(capacity, false);
         this.remote = new InetTcpEndpoint(remoteCapacity, false);
         this.endpoint.peer = this.remote;
@@ -86,9 +92,30 @@ export class RemotePtpConnection {
     }
 
     receive(data: Uint8Array) {
-        if (data.length > this.remote.writableBytes) return;
-        this.remote.write(data.slice().buffer);
-        this.send(PtpMessage.Acknowledge, data.length);
+        if (!data.length || this.closeAfterDelivery || data.length > this.remote.writableBytes - this.receiving) return;
+        this.receiving += data.length;
+        this.arriving.push(data);
+        if (!this.cancelDelivery) this.scheduleDelivery();
+    }
+
+    endReceive(close: () => void) {
+        if (this.cancelDelivery) this.closeAfterDelivery = close;
+        else close();
+    }
+
+    private scheduleDelivery() {
+        const packet = this.arriving.shift()!;
+        // The PSP radio delivers successive sends separately. The stream can still merge bytes already received.
+        const duration = 900 + Math.ceil(packet.length * 0.7);
+        this.cancelDelivery = this.clock.schedule(duration, () => {
+            this.cancelDelivery = undefined;
+            this.receiving -= packet.length;
+            this.remote.write(packet.slice().buffer);
+            this.send(PtpMessage.Acknowledge, packet.length);
+            if (this.arriving.length) this.scheduleDelivery();
+            else this.closeAfterDelivery?.();
+            this.onDelivery();
+        });
     }
 
     acknowledge(size: number) {
@@ -109,6 +136,9 @@ export class RemotePtpConnection {
     close() {
         this.unacknowledged = this.sendBuffered = 0;
         this.outgoing.length = 0;
+        this.arriving.length = this.receiving = 0;
+        this.cancelDelivery?.();
+        this.cancelDelivery = this.closeAfterDelivery = undefined;
         this.remote.close(false);
     }
 }
