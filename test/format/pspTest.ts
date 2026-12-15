@@ -16,7 +16,7 @@ describe('psp', () => {
 	})
 
 	it('should load fine', async () => {
-        const resultByteArray = decrypt(testInputStream).slice().readAllBytes();
+        const resultByteArray = (await decrypt(testInputStream)).slice().readAllBytes();
         const expectedByteArray = testExpectedStream.slice().readAllBytes();
         assert.equal(resultByteArray.length, expectedByteArray.length);
 		for (let n = 0; n < resultByteArray.length; n++) {
@@ -25,4 +25,20 @@ describe('psp', () => {
 			}
 		}
 	})
+
+    it('decrypts and expands a gzip PRX with tag zero', async () => {
+        // A synthetic 1.x PRX containing a small gzip payload.
+        const prx = Stream.fromBase64(`
+            flBTUAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGgAAACQAQAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAxAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA55W9gQL8EkV3Qh2O0
+            trZxXQYJQx4KuGxIe12AqYCnpzHCcHAeLgDbp2V4A7BOH6T6t+XHnXrqObS1N6vXszySLTbnvE+Y
+            TCE1mUC3AZ/YMqlzAC7hHc7PGLWwqmmQbdaRZM1MtNJ/L0xZ7xchL7EPQKT9nmzHN59u/+hsBhLj
+            uw==
+        `);
+        const executable = await decrypt(prx);
+        assert.equal(executable.toStringAll(), 'Synthetic PSP PRX payload\n'.repeat(4));
+    });
 })

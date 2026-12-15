@@ -90,7 +90,7 @@ export class ModuleMgrForUser {
 		let cancelled = false;
 		let cancelTimer: (() => void) | undefined;
 		const promise = new PromiseFast<number>(resolve => {
-			this.readModuleFile(path).then(data => {
+			this.readModuleFile(path).then(({data, fileSize}) => {
 				if (cancelled || !manager.running) return;
 				if (!canWait) {
 					resolve(this.loadModuleData(data, position === 1, thread));
@@ -98,8 +98,8 @@ export class ModuleMgrForUser {
 				}
 				// The PSP waits for the file and loader work before the new module reaches guest RAM.
 				const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
-				const readUs = Math.max(100, Math.floor(data.length / 100));
-				const loadUs = 1000 + Math.floor(data.length / 34);
+				const readUs = Math.max(100, Math.floor(fileSize / 100));
+				const loadUs = 1000 + Math.floor(fileSize / 34);
 				cancelTimer = manager.clock.schedule(openUs + readUs + loadUs, () => resolve(this.loadModuleData(data, position === 1, thread)));
 				manager.eventOcurred();
 			}, error => {
@@ -114,18 +114,21 @@ export class ModuleMgrForUser {
 
 	private async readModuleFile(path: string) {
 		const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read, 0);
+		let data: Stream;
 		try {
-			return Stream.fromArrayBuffer(await file.entry.readAllAsync());
+			data = Stream.fromArrayBuffer(await file.entry.readAllAsync());
 		} finally {
 			file.close();
 		}
+		const fileSize = data.length;
+		if (data.available >= 4 && data.clone().readUInt32() === 0x50425000) data = Pbp.fromStream(data).get(PbpNames.PspData);
+		if (data.available >= 4 && data.clone().readUInt32() === 0x5053507e) data = await decrypt(data);
+		return {data, fileSize};
 	}
 
 	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread) {
 		const {memory, memoryManager, moduleManager} = this.context;
 		try {
-			if (data.available >= 4 && data.clone().readUInt32() === 0x50425000) data = Pbp.fromStream(data).get(PbpNames.PspData);
-			if (data.available >= 4 && data.clone().readUInt32() === 0x5053507e) data = decrypt(data);
 			const icache = thread.state.icache;
 			const module = new PspElfLoader(memory, memoryManager, moduleManager, icache.syscallManager);
 			const id = module.load(data, fromTop ? 'high' : 'low');

@@ -67,13 +67,12 @@ function memset(array: Uint8Array, offset: number, count: number, value: number)
 	for (let n = 0; n < count; n++) array[offset + n] = value;
 }
 
-function decrypt1(pbIn: Stream) {
+function decrypt1(pbIn: Stream, header: Header) {
     const cbTotal = pbIn.length;
     const _pbOut = new Uint8Array(cbTotal);
     const pbOut = Stream.fromUint8Array(_pbOut);
     pbOut.slice().writeStream(pbIn);
 
-    const header = Header.struct.read(pbIn.slice());
     const pti = getTagInfo(header.tag);
     if (!pti) throw(new Error("Can't find tag " + header.tag));
 
@@ -154,9 +153,7 @@ function decrypt1(pbIn: Stream) {
 
 	//File.WriteAllBytes("../../../TestInput/temp.bin", _pbOut);
 
-    const outputSize = pbIn.sliceFrom(0xB0).readUInt32();
-
-    return pbOut.sliceWithLength(0, outputSize);
+    return pbOut.sliceWithLength(0, header.compressedSize);
 }
 
 /*
@@ -282,6 +279,24 @@ function decrypt2(input: Stream) {
 }
 */
 
-export function decrypt(input: Stream) {
-	return decrypt1(input.slice());
+export async function decrypt(input: Stream) {
+    const header = Header.struct.read(input.slice());
+    const payload = decrypt1(input.slice(), header);
+    if (!(header.compModAttr & 1)) return payload;
+    if (header.compModAttr & 0x0f00) throw new Error('Unsupported PSP executable compression');
+
+    // Gzip PRXs store the compressed length in the KIRK header and the ELF length in the PSP header.
+    const decompressed = new Blob([payload.toArrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'));
+    let remaining = header.elfSize;
+    const bounded = decompressed.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+            remaining -= chunk.length;
+            if (remaining < 0) throw new Error('Invalid decompressed PSP executable size');
+            controller.enqueue(chunk);
+        },
+        flush() {
+            if (remaining !== 0) throw new Error('Invalid decompressed PSP executable size');
+        },
+    }));
+    return Stream.fromArrayBuffer(await new Response(bounded).arrayBuffer());
 }

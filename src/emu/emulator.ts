@@ -300,7 +300,8 @@ export class Emulator {
             }
             case 'psp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(decrypt(Stream.fromArrayBuffer(executableArrayBuffer)).slice().readAllBytes().buffer, pathToFile + ".CryptedPSP"), pathToFile, guestArguments);
+                const executable = await decrypt(Stream.fromArrayBuffer(executableArrayBuffer));
+                return await this._loadAndExecuteAsync(new MemoryAsyncStream(executable.toArrayBuffer(), pathToFile + ".CryptedPSP"), pathToFile, guestArguments);
             }
             case 'zip': {
                 const zip = await Zip.fromStreamAsync(asyncStream)
