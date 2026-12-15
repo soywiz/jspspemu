@@ -135,7 +135,9 @@ export class WebGlPspDrawDriver {
 		if (this.enableDisable(gl.SCISSOR_TEST, state.clipPlane.enabled)) {
             const rect = state.clipPlane.scissor;
             const ratio = this.getScaleRatio();
-            gl.scissor(rect.left * ratio, rect.top * ratio, rect.width * ratio, rect.height * ratio);
+            // GE scissor bounds include the last pixel and count rows from the top.
+            gl.scissor(rect.left * ratio, this.canvas.height - (rect.bottom + 1) * ratio,
+                Math.max(0, rect.width + 1) * ratio, Math.max(0, rect.height + 1) * ratio);
 		}
 
         const blending = state.blending;
@@ -247,12 +249,12 @@ export class WebGlPspDrawDriver {
             return;
         }
         const viewport = this.state.viewport;
-        const x = 2048 - viewport.x;
-        const y = 2048 - viewport.y;
         const width = Math.abs(viewport.width * 2);
         const height = Math.abs(viewport.height * 2);
         const ratio = this.getScaleRatio();
-        this.gl.viewport(x * ratio, y * ratio, width * ratio, height * ratio);
+        const x = viewport.x - this.state.offset.x - width / 2;
+        const top = viewport.y - this.state.offset.y - height / 2;
+        this.gl.viewport(x * ratio, this.canvas.height - (top + height) * ratio, width * ratio, height * ratio);
     }
 
 	private updateState(program: WrappedWebGLProgram, vertexInfo: VertexInfo, primitiveType: PrimitiveType) {

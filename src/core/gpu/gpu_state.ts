@@ -749,8 +749,8 @@ export class PatchCullingState {
 
 export class OffsetState {
 	constructor(private data:Uint32Array) {}
-	get x() { return param4(this.data[Op.OFFSETX], 0); }
-	get y() { return param4(this.data[Op.OFFSETY], 0); }
+	get x() { return param16(this.data[Op.OFFSETX], 0) / 16; }
+	get y() { return param16(this.data[Op.OFFSETY], 0) / 16; }
 }
 
 // GE contexts contain a command list followed by the matrix contents and cursors.
