@@ -520,6 +520,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/texfunc/decal',
     'gpu/texfunc/modulate',
     'gpu/texfunc/replace',
+    'gpu/texmtx/negq',
     'gpu/texmtx/prims',
     'gpu/texmtx/source',
     'gpu/texmtx/uvs',

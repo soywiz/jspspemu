@@ -87,16 +87,18 @@ uniform int u_enableBilinear;
       bool minifying = max(length(dFdx(texel)), length(dFdy(texel))) > 1.0;
       linear = (minifying ? u_geFilter.x : u_geFilter.y) != 0.0;
     }
-    if (!linear) return texture(uSampler, uv);
-
-    // The GE takes four bits of the texel fraction and truncates each interpolation pass to bytes.
+    // Both filters truncate the coordinate to 1/16 of a texel before applying wrap or clamp.
     highp vec2 scaled = texel * 16.0;
     bvec2 inRange = bvec2(scaled.x > -2147483648.0 && scaled.x < 2147483648.0,
                          scaled.y > -2147483648.0 && scaled.y < 2147483648.0);
-    highp ivec2 fixedPoint = ivec2(mix(vec2(0.0), scaled, inRange)) - 8;
+    highp ivec2 fixedPoint = ivec2(mix(vec2(0.0), scaled, inRange));
+    ivec2 size = ivec2(textureSize);
+    if (!linear) return vec4(readTexel(fixedPoint >> 4, size)) / 255.0;
+
+    // Linear filtering samples around the texel center and truncates each pass to bytes.
+    fixedPoint -= 8;
     highp ivec2 whole = fixedPoint >> 4;
     ivec2 fraction = fixedPoint & 15;
-    ivec2 size = ivec2(textureSize);
     ivec4 top = (readTexel(whole, size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 0), size) * fraction.x) >> 4;
     ivec4 bottom = (readTexel(whole + ivec2(0, 1), size) * (16 - fraction.x) + readTexel(whole + ivec2(1, 1), size) * fraction.x) >> 4;
     return vec4((top * (16 - fraction.y) + bottom * fraction.y) >> 4) / 255.0;
@@ -160,6 +162,22 @@ uniform float time;
 #ifdef TEXTURE_PROJECTION
   const highp ivec2 reciprocalSegment[128] = ivec2[](${textureReciprocalTable()});
 
+  highp vec3 projectedTextureSample(highp vec3 value) {
+    #ifdef TRIANGLE_PRIMITIVE
+      // The GE stores each perspective numerator and denominator in screen-space planes.
+      highp vec3 plane = value * gl_FragCoord.w;
+      highp vec3 horizontal = dFdx(plane);
+      highp vec3 vertical = dFdy(plane);
+      highp vec2 offset = u_rasterEdgeBias.zw;
+      highp vec3 sampleValue = plane + horizontal * offset.x + vertical * offset.y;
+      // A constant plane keeps 15 significant bits at the exponent of its single value.
+      bvec3 constant = equal(abs(horizontal) + abs(vertical), vec3(0.0));
+      return mix(sampleValue, uintBitsToFloat(floatBitsToUint(sampleValue) & uvec3(0xfffffe00u)), constant);
+    #else
+      return value;
+    #endif
+  }
+
   highp float textureReciprocal(highp float q) {
     highp uint bits = floatBitsToUint(q);
     highp int exponent = int(bits >> 23);
@@ -191,13 +209,13 @@ void main() {
 
     #ifdef VERTEX_TEXTURE
       if (u_enableTextures != 0) {
-        highp vec4 texcoord = v_Texcoord;
-        #ifdef TRIANGLE_PRIMITIVE
-          texcoord = originalTriangleSample(v_Texcoord);
-        #endif
-        highp vec2 uv = texcoord.xy;
         #ifdef TEXTURE_PROJECTION
-          uv = texcoord.z > 0.0 ? uv * textureReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
+          highp vec3 texcoord = projectedTextureSample(v_Texcoord.xyz);
+          highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * textureReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
+        #elif defined(TRIANGLE_PRIMITIVE)
+          highp vec2 uv = originalTriangleSample(v_Texcoord).xy;
+        #else
+          highp vec2 uv = v_Texcoord.xy;
         #endif
         vec4 texel = sampleTexture(uv);
         fragColor = u_enableColors != 0 ? combineTexture(fragColor, texel) : texel;
