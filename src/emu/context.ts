@@ -17,6 +17,7 @@ import {KernelObjects} from "../hle/manager/kernelobjects";
 import {FileManager} from "../hle/manager/file";
 import {Interop} from "../hle/manager/interop";
 import type {sceJpeg} from "../hle/module/sceJpeg";
+import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
 
 export interface ISymbol {
 	address: number;
@@ -72,6 +73,7 @@ export class EmulatorContext {
 	gameId = 'unknown';
     compiledSdkVersion = 0;
     jpeg?: sceJpeg;
+    adhocControl?: sceNetAdhocctl;
     loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;
     showSystemMessage?: (message: string, yesNo: boolean) => boolean;
 

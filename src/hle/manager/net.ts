@@ -35,13 +35,14 @@ export class NetManager {
 	private readonly scanSockets = new Set<WebSocket>();
 	private reconnectTimer?: number;
 	private cancelDiscovery?: () => void;
+	private cancelDiscoveryWatch?: () => void;
 	private pendingPeers?: AdhocPeer[];
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
 	private readonly initialMac = randomLocalMac();
 	mac = this.initialMac;
 
 	get hasActiveRelay() {
-		return !!this.ws || this.reconnectTimer !== undefined || this.scanSockets.size > 0;
+		return !!this.ws || this.reconnectTimer !== undefined || this.scanSockets.size > 0 || this.cancelDiscoveryWatch !== undefined;
 	}
 
 	isLocalMac(address: Uint8Array) {
@@ -80,6 +81,28 @@ export class NetManager {
 			socket.onmessage = null;
 			socket.close();
 		};
+	}
+
+	watchAdhocDiscovery(group: string, available: (host: boolean) => void) {
+		this.cancelDiscoveryWatch?.();
+		const socket = this.openRelay(new URLSearchParams({discover: group, product: this.adhocProduct}));
+		if (!socket) return;
+		socket.onmessage = ({data}) => {
+			const message = JSON.parse(data);
+			if (message.from === 'ff:ff:ff:ff:ff:ff' && message.type === 'discovery' && typeof message.payload === 'boolean') {
+				available(message.payload);
+			}
+		};
+		const clear = () => {
+			if (this.cancelDiscoveryWatch === cancel) this.cancelDiscoveryWatch = undefined;
+		};
+		const cancel = () => {
+			socket.onmessage = null;
+			socket.close();
+			clear();
+		};
+		socket.onclose = clear;
+		return this.cancelDiscoveryWatch = cancel;
 	}
 
 	onmessage(port: number) {
@@ -163,6 +186,7 @@ export class NetManager {
 		this.adhocNetwork = undefined;
 		this.cancelDiscovery?.();
 		this.cancelDiscovery = undefined;
+		this.cancelDiscoveryWatch?.();
 		this.pendingPeers = undefined;
 		this.setPeers([]);
 		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);

@@ -25,6 +25,7 @@ import * as sceMpegbase from './module/sceMpegbase';
 import * as sceNet from './module/sceNet';
 import * as sceNetAdhoc from './module/sceNetAdhoc';
 import * as sceNetAdhocctl from './module/sceNetAdhocctl';
+import * as sceNetAdhocDiscover from './module/sceNetAdhocDiscover';
 import * as sceNetAdhocMatching from './module/sceNetAdhocMatching';
 import * as sceNetApctl from './module/sceNetApctl';
 import * as sceNetInet from './module/sceNetInet';
@@ -102,6 +103,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceNet);
 	manager.registerModule(sceNetAdhoc);
 	manager.registerModule(sceNetAdhocctl);
+	manager.registerModule(sceNetAdhocDiscover);
 	manager.registerModule(sceNetAdhocMatching);
 	manager.registerModule(sceNetApctl);
 	manager.registerModule(sceNetInet);

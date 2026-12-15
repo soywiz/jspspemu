@@ -39,6 +39,20 @@ function connectToServer(server) {
         handleProtocols: protocols => protocols.has('adhoc') ? 'adhoc' : false,
     });
     const rooms = new Map();
+    const discoveries = new Map();
+
+    function announceDiscovery(product, group) {
+        const watching = discoveries.get(`${product}:${group}`);
+        if (!watching?.size) return;
+        const existing = [...rooms.values()].some(room => room.product === product && room.network.group === group);
+        if (!existing && watching.size < 2) return;
+        let host = !existing;
+        for (const socket of watching) {
+            if (socket.readyState !== WebSocket.OPEN) continue;
+            socket.send(JSON.stringify({from: serverMac, type: 'discovery', payload: host}));
+            host = false;
+        }
+    }
 
     relay.on('connection', (socket, request) => {
         socket.on('error', () => socket.terminate());
@@ -52,6 +66,25 @@ function connectToServer(server) {
             const networks = [...rooms.values()].filter(room => room.product === product && room.network.group).map(room => room.network);
             socket.send(JSON.stringify({from: serverMac, type: 'scan', payload: networks}));
             socket.close();
+            return;
+        }
+
+        const discovery = url.searchParams.get('discover');
+        if (discovery !== null) {
+            if (!/^[a-zA-Z0-9]{1,8}$/.test(discovery)) {
+                socket.close(1008, 'Invalid discovery group');
+                return;
+            }
+            const key = `${product}:${discovery}`;
+            const watching = discoveries.get(key) ?? new Set();
+            watching.add(socket);
+            discoveries.set(key, watching);
+            socket.on('close', () => {
+                watching.delete(socket);
+                if (watching.size) announceDiscovery(product, discovery);
+                else discoveries.delete(key);
+            });
+            announceDiscovery(product, discovery);
             return;
         }
 
@@ -96,6 +129,7 @@ function connectToServer(server) {
         socket.send(JSON.stringify({from: serverMac, port: 0, type: 'setid', payload: address}));
         socket.send(JSON.stringify({from: serverMac, type: 'network', payload: room.network}));
         announcePeers(room);
+        announceDiscovery(product, group);
 
         socket.on('message', (bytes, binary) => {
             if (binary) return;
@@ -126,6 +160,7 @@ function connectToServer(server) {
             peers.delete(address);
             if (peers.size) announcePeers(room);
             else rooms.delete(key);
+            announceDiscovery(product, group);
         });
     });
     return relay;

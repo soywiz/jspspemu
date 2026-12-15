@@ -1,0 +1,133 @@
+import type {EmulatorContext} from "../../emu/context";
+import type {Stream} from "../../global/stream";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {I32, nativeFunction, PTR} from "../utils";
+
+const enum Phase { Starting, Listening, Scanning, Connecting, Stopping, Stopped, Done }
+const enum Result { PeerFound, Cancelled, NoPeer }
+const enum DiscoverError { AlreadyStarted = 0x80411301, InvalidParameter = 0x80411302, CannotSuspend = 0x80411303 }
+
+interface Discovery {
+    group: string;
+    output: Stream;
+    wakeOnLan: boolean;
+    timeout: number;
+    phase: Phase;
+    stop?: Result;
+    wakeAt?: number;
+    deadline?: number;
+    host: boolean;
+    cancelWatch?: () => void;
+}
+
+export class sceNetAdhocDiscover {
+    private discovery?: Discovery;
+
+    constructor(private context: EmulatorContext) { }
+
+    private get ctl() {
+        this.context.moduleManager.getByName('sceNetAdhocctl');
+        return this.context.adhocControl!;
+    }
+
+    @nativeFunction(0x941B3877, 150)
+    @I32 sceNetAdhocDiscoverInitStart(@PTR parameter: Stream | null) {
+        if (this.discovery) return DiscoverError.AlreadyStarted;
+        if (!parameter || parameter.available < 20) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const input = parameter.slice();
+        const mode = input.readUInt32();
+        const group = input.readString(8).split('\0', 1)[0];
+        const timeout = input.readUInt32() * 1000000;
+        if (mode > 1 || !timeout) return DiscoverError.InvalidParameter;
+        this.discovery = {group, output: input.sliceWithLength(16, 4), wakeOnLan: mode === 1, timeout,
+            phase: Phase.Starting, host: false};
+        return 0;
+    }
+
+    @nativeFunction(0x944DDBC6, 150)
+    @I32 sceNetAdhocDiscoverGetStatus() {
+        if (!this.discovery) return 0;
+        return this.discovery.phase === Phase.Done ? 2 : 1;
+    }
+
+    @nativeFunction(0xF7D13214, 150)
+    @I32 sceNetAdhocDiscoverStop() {
+        if (this.discovery && this.discovery.phase !== Phase.Done) this.discovery.stop = Result.Cancelled;
+        return 0;
+    }
+
+    @nativeFunction(0xA2246614, 150)
+    @I32 sceNetAdhocDiscoverTerm() {
+        if (this.discovery && this.discovery.phase !== Phase.Done) return DiscoverError.AlreadyStarted;
+        this.discovery = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0xA423A21B, 150)
+    @I32 sceNetAdhocDiscoverRequestSuspend() { return DiscoverError.CannotSuspend; }
+
+    @nativeFunction(0x52DE1B97, 150)
+    @I32 sceNetAdhocDiscoverUpdate() {
+        const operation = this.discovery;
+        if (!operation || operation.phase === Phase.Done) return 0;
+        const ctl = this.ctl;
+        const now = this.context.threadManager.clock.microseconds;
+        if (operation.deadline !== undefined && now >= operation.deadline) operation.stop ??= Result.NoPeer;
+
+        if (operation.stop !== undefined && operation.phase !== Phase.Stopping) {
+            if (ctl.transitioning) return 0;
+            if (ctl.disconnected) return this.finish(operation, operation.stop);
+            ctl.sceNetAdhocctlDisconnect();
+            operation.phase = Phase.Stopping;
+            return 0;
+        }
+
+        switch (operation.phase) {
+            case Phase.Starting: {
+                const result = ctl.enterDiscovery(operation.wakeOnLan);
+                if (result !== 0) return this.finish(operation, result);
+                operation.phase = Phase.Listening;
+                if (!operation.wakeOnLan) {
+                    operation.cancelWatch = this.context.netManager.watchAdhocDiscovery(operation.group, host => {
+                        operation.host = host;
+                        operation.wakeAt ??= this.context.threadManager.clock.microseconds + 4000000;
+                    });
+                }
+                break;
+            }
+            case Phase.Listening:
+                if (operation.wakeAt === undefined || now < operation.wakeAt || !ctl.wakeDiscovery()) break;
+                operation.deadline = now + operation.timeout;
+                operation.phase = operation.host ? Phase.Connecting : Phase.Scanning;
+                if (operation.host) ctl.sceNetAdhocctlCreate(operation.group);
+                else ctl.sceNetAdhocctlScan();
+                break;
+            case Phase.Scanning: {
+                if (ctl.transitioning) break;
+                const result = ctl.joinDiscoveredNetwork(operation.group);
+                if (result === undefined) ctl.sceNetAdhocctlScan();
+                else if (result === 0) operation.phase = Phase.Connecting;
+                else return this.finish(operation, result);
+                break;
+            }
+            case Phase.Connecting:
+                if (!ctl.transitioning && this.context.netManager.adhocPeers.length) return this.finish(operation, Result.PeerFound);
+                break;
+            case Phase.Stopping:
+                if (!ctl.transitioning && ctl.disconnected) {
+                    // One Update reports the disconnected control state before discovery completes.
+                    operation.phase = Phase.Stopped;
+                }
+                break;
+        }
+        return 0;
+    }
+
+    private finish(operation: Discovery, result: number) {
+        operation.cancelWatch?.();
+        operation.cancelWatch = undefined;
+        operation.output.slice().writeUInt32(result);
+        operation.phase = Phase.Done;
+        return 0;
+    }
+}

@@ -12,6 +12,8 @@ const enum State {
     Disconnected = 0,
     Connected = 1,
     Scan = 2,
+    Discover = 4,
+    WakeOnLan = 5,
 }
 
 const enum Event {
@@ -19,6 +21,7 @@ const enum Event {
     Connected = 1,
     Disconnected = 2,
     Scan = 3,
+    Wake = 6,
 }
 
 export class sceNetAdhocctl {
@@ -31,7 +34,32 @@ export class sceNetAdhocctl {
     private scannedNetworks: AdhocNetwork[] = [];
     private readonly handlers = new Map<number, {callback: number; argument: number}>();
 
-    constructor(private context: EmulatorContext) { }
+    constructor(private context: EmulatorContext) { context.adhocControl = this; }
+
+    get disconnected() { return this.state === State.Disconnected; }
+    get transitioning() { return this.cancelPending !== undefined; }
+
+    enterDiscovery(wakeOnLan: boolean) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (this.transitioning || !this.disconnected) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
+        this.clearIdleDisconnect();
+        this.scheduleTransition(1000, () => { this.state = wakeOnLan ? State.WakeOnLan : State.Discover; });
+        return 0;
+    }
+
+    wakeDiscovery() {
+        if (this.state !== State.Discover) return false;
+        this.state = State.Disconnected;
+        this.notify(Event.Wake);
+        return true;
+    }
+
+    joinDiscoveredNetwork(group: string) {
+        const matches = this.scannedNetworks.filter(network => network.group === group);
+        matches.sort((a, b) => mac2string(a.bssid).localeCompare(mac2string(b.bssid)));
+        const target = matches[0];
+        return target && this.connect(group, 1200000, target);
+    }
 
     @nativeFunction(0xE26F226E, 150)
     @I32 sceNetAdhocctlInit(@I32 stackSize: number, @I32 priority: number, @PTR product: Stream | null) {
@@ -304,7 +332,9 @@ export class sceNetAdhocctl {
 
     private requestError() {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
-        if (this.cancelPending) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
+        if (this.cancelPending || this.state === State.Discover || this.state === State.WakeOnLan) {
+            return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
+        }
         if (this.state === State.Connected) {
             this.notifyLater(Event.Error, 1000, SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_CONNECTED);
             return 0;
