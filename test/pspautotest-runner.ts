@@ -34,6 +34,13 @@ const SequenceMatcher = difflib.SequenceMatcher as unknown as new (expected: str
     get_opcodes(): Array<[string, number, number, number, number]>;
 };
 
+function gameModeTimingSamples(line: string) {
+    const sample = /\bn=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/.exec(line);
+    if (!sample) return;
+    const [count, min, median, average, max] = sample.slice(1).map(Number);
+    if (min <= median && median <= max && min <= average && average <= max) return {count, median, average, max};
+}
+
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
@@ -108,6 +115,29 @@ function normalizeOutput(text: string, name: string) {
                 const valid = samples >= 80 && samples <= 200 && min <= med && med <= max && min <= avg &&
                     avg <= max && med <= 6000 && avg <= 6000 && max <= 30000;
                 return valid ? `${title}: frequent updates with recent timestamps` : line;
+            });
+    }
+    if (name === 'net/adhoc/pair/gamemodesync_host') {
+        // The four phases exercise the data channel at different write
+        // rates. Keep the sample counts and bounds of each measured run.
+        return output.replace(/^(Master updated every (1 ms|vblank|two vblanks|50 ms)) \((\d+) updates, (\d+) vblanks, ([^\n]+)\):\n(  Replica changes[^\n]+)\n(  Update -> the client's echo of it[^\n]+)$/gm,
+            (block, title, mode, updates, vblanks, period, changes, echoes) => {
+                const count = Number(updates);
+                const frames = Number(vblanks);
+                const validWrites = mode === '1 ms' ? count >= 3200 && count <= 3650 && frames === 0 :
+                    mode === 'vblank' ? count === frames && frames >= 238 && frames <= 242 :
+                    mode === 'two vblanks' ? count === (frames >> 1) && frames >= 238 && frames <= 242 :
+                    count === 80 && frames === 0;
+                const replica = gameModeTimingSamples(changes);
+                const echo = gameModeTimingSamples(echoes);
+                if (!validWrites || !replica || !echo) return block;
+                const validCount = mode === '50 ms' ? echo.count >= 74 && echo.count <= 80 :
+                    mode === 'two vblanks' ? echo.count >= 105 && echo.count <= 121 : echo.count === 200;
+                const validReplica = replica.count === 200 && replica.median >= 10000 && replica.median <= 18000 &&
+                    replica.average >= 10000 && replica.average <= 18000 && replica.max <= 100000;
+                const validEcho = validCount && echo.median >= 32000 && echo.median <= 55000 &&
+                    echo.average >= 32000 && echo.average <= 60000 && echo.max <= 125000;
+                return validReplica && validEcho ? `${title} (${period}): sustained replicas and echoes within measured timing` : block;
             });
     }
     if (name === 'net/adhoc/pair/gamemodescan_client') {
@@ -316,6 +346,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
+    if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
     if (name === 'net/adhoc/abandon') deadlineMs = browser ? 300000 : 120000;
     if (name === 'net/adhoc/scanstate' && browser) deadlineMs = 120000;
     if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;

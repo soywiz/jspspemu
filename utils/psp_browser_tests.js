@@ -30,10 +30,11 @@ async function main() {
     const pairedTest = cases.some(name => name.startsWith('net/adhoc/pair/'));
     // Secureversion opens and shuts down hundreds of PSP utility dialogs.
     const longJoinTest = !cases.length || cases.some(name => name.startsWith('net/adhoc/pair/joinrace_'));
+    const longGameModeTest = cases.some(name => name.startsWith('net/adhoc/pair/gamemodesync_'));
     const watchdogMs = cases.includes('net/adhoc/abandon') ? 310000 :
         cases.includes('utility/savedata/secureversion') ? 250000 :
         longJoinTest ? 220000 :
-        longTextureTest ? 190000 : longAudioTest ? 160000 :
+        longTextureTest ? 190000 : longAudioTest || longGameModeTest ? 160000 :
         cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :
         cases.includes('utility/savedata/deletebroken') || pairedTest ? 100000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
