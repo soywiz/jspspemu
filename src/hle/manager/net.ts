@@ -11,6 +11,8 @@ export interface NetPacket {
 export class NetManager {
 	connected = false;
 	private ws: WebSocket|null = null;
+	private openedSocket = false;
+	get hasOpenedSocket() { return this.openedSocket; }
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
 	onopen = new Signal0();
 	onclose = new Signal0();
@@ -23,6 +25,7 @@ export class NetManager {
 
 	connectOnce() {
 		if (this.ws) return;
+		this.openedSocket = true;
 		this.ws = new WebSocket(`ws://${location.host}/adhoc`, 'adhoc');
 
 		this.ws.onopen = (e) => {

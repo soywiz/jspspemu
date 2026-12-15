@@ -73,6 +73,8 @@ The project can be opened with Visual Studio Express but it should work with int
 
 It can load at this point: ELF, PBP, ISO, CSO and ZIP files. Not support for DAX yet.
 
+Use **Save state** and **Load state** in the browser overlay to return to a point in the current game. There is one quick-save slot per session. Starting another game or reloading the page clears it. Memory Stick saves still use the game's own save system. Quick saves are available for offline play and may need to wait for pending I/O.
+
 It JITs the cpu (though still slow because loops, function calls, and returns are not JITted yet) (just compiles basic blocks without any kind of control flow).
 As with my other psp emulator cspspemu, it has a single instruction table that allows to create the cpu dynarec, assembler and disassembler.
 It JITs the instruction decoding nested switch.

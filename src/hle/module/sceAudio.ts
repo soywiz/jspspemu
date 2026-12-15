@@ -1,11 +1,11 @@
 ﻿import {SceKernelErrors} from '../SceKernelErrors';
 import {Stream} from "../../global/stream";
-import {waitAsync} from "../../global/async";
 import {AcceptCallbacks, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, PTR, U32} from "../utils";
+import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {PspAudioChannel} from "../../core/audio";
+import {Thread} from "../manager/thread";
 
 export class sceAudio {
 	private channels: Channel[] = [];
@@ -26,9 +26,8 @@ export class sceAudio {
 	}
 
 	@nativeFunction(0x2D53F36E, 150)
-    @U32 async sceAudioOutput2OutputBlocking(@I32 volume: number, @PTR buffer: Stream) {
-        await waitAsync(10)
-		return 0
+    @U32 sceAudioOutput2OutputBlocking(@I32 volume: number, @PTR buffer: Stream, @THREAD thread: Thread) {
+        return thread.delayMicrosecondsAsync(10000);
 	}
 
     @nativeFunction(0xB011922F, 150, {disableInsideInterrupt: true})

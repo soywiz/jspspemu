@@ -5,15 +5,16 @@ const console = logger.named('indexeddb');
 //declare const indexedDB: any;
 declare const IDBKeyRange: IDBKeyRange;
 
-export interface MyStorage {
-	putAsync(key: string, value: any): Promise<void>;
-	deleteAsync(key: string): Promise<void>;
-	hasAsync(key: string): Promise<boolean>;
-	getAsync(key: string): Promise<any>;
+export abstract class MyStorage {
+	abstract putAsync(key: string, value: any): Promise<void>;
+	abstract deleteAsync(key: string): Promise<void>;
+	abstract hasAsync(key: string): Promise<boolean>;
+	abstract getAsync(key: string): Promise<any>;
 }
 
-class MyStorageIndexedDb implements MyStorage {
+class MyStorageIndexedDb extends MyStorage {
 	constructor(private db: IDBDatabase) {
+		super();
 	}
 
 	static async openAsync(name: string) {
@@ -111,10 +112,11 @@ class MyStorageIndexedDb implements MyStorage {
 	}
 }
 
-class MyStorageFake implements MyStorage {
+class MyStorageFake extends MyStorage {
 	private items: StringDictionary<string> = {};
 
 	constructor(private name: string) {
+		super();
 		//console.log(`new MyStorageFake(${name})`);
 	}
 

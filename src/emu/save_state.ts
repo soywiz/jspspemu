@@ -1,0 +1,108 @@
+import {InvalidatableCpuFunction, InstructionCache} from "../core/cpu/cpu_core";
+import {PspControllerContributor} from "../core/controller";
+import {BaseAsyncStream} from "../global/stream";
+import {EmulatedWait, PromiseFast} from "../global/utils";
+import {MyStorage} from "../hle/vfs/indexeddb";
+
+export class StateBusyError extends Error {}
+
+// HLE functions and wait callbacks close over live objects. Restore those objects
+// in place so their references, including aliased register and memory views, survive.
+export class SaveState {
+    private readonly restoreActions: (() => void)[] = [];
+
+    constructor(root: object, liveObjects: readonly unknown[], capture = true) {
+        const visited = new Set(liveObjects);
+        const buffers: ArrayBuffer[] = [];
+        const visit = (value: unknown) => {
+            if (value === null || typeof value !== 'object' || visited.has(value)) return;
+            visited.add(value);
+
+            if (value instanceof PromiseFast && !value.settled && !(value instanceof EmulatedWait)) {
+                throw new StateBusyError('An emulated operation is still pending.');
+            }
+            if (value instanceof InstructionCache || value instanceof InvalidatableCpuFunction ||
+                value instanceof BaseAsyncStream || value instanceof Promise || value instanceof PspControllerContributor || value instanceof MyStorage ||
+                (typeof CanvasRenderingContext2D !== 'undefined' && value instanceof CanvasRenderingContext2D) ||
+                (typeof ImageData !== 'undefined' && value instanceof ImageData)) return;
+
+            if (ArrayBuffer.isView(value)) {
+                visit(value.buffer);
+                return;
+            }
+            if (value instanceof ArrayBuffer) {
+                if (capture) buffers.push(value);
+                return;
+            }
+            if (value instanceof Date) {
+                const time = value.getTime();
+                if (capture) this.restoreActions.push(() => value.setTime(time));
+                return;
+            }
+            if (value instanceof Map) {
+                const entries = Array.from(value);
+                for (const [key, entry] of entries) {
+                    visit(key);
+                    visit(entry);
+                }
+                if (capture) this.restoreActions.push(() => {
+                    value.clear();
+                    for (const [key, entry] of entries) value.set(key, entry);
+                });
+                return;
+            }
+            if (value instanceof Set) {
+                const entries = Array.from(value);
+                entries.forEach(visit);
+                if (capture) this.restoreActions.push(() => {
+                    value.clear();
+                    for (const entry of entries) value.add(entry);
+                });
+                return;
+            }
+
+            const target = value as object;
+            const descriptors = Object.getOwnPropertyDescriptors(target);
+            for (const key of Reflect.ownKeys(descriptors)) {
+                visit(Reflect.get(descriptors, key).value);
+            }
+            if (capture) this.restoreActions.push(() => {
+                for (const key of Reflect.ownKeys(target)) {
+                    if (!Object.prototype.hasOwnProperty.call(descriptors, key)) Reflect.deleteProperty(target, key);
+                }
+                Object.defineProperties(target, descriptors);
+            });
+        };
+        visit(root);
+        for (const buffer of buffers) this.restoreActions.push(saveBuffer(buffer));
+    }
+
+    restore() {
+        this.restoreActions.forEach(restore => restore());
+    }
+}
+
+function saveBuffer(buffer: ArrayBuffer) {
+    const bytes = new Uint8Array(buffer);
+    if (buffer.byteLength < 4 * 1024 * 1024 || buffer.byteLength % 4 !== 0) {
+        const copy = bytes.slice();
+        return () => bytes.set(copy);
+    }
+
+    // The fast PSP memory backend leaves large address ranges zero-filled.
+    const pageSize = 4096;
+    const words = new Uint32Array(buffer);
+    const pages: { offset: number; bytes: Uint8Array }[] = [];
+    for (let offset = 0; offset < bytes.length; offset += pageSize) {
+        const end = Math.min(offset + pageSize, bytes.length);
+        for (let index = offset / 4; index < end / 4; index++) {
+            if (words[index] === 0) continue;
+            pages.push({ offset, bytes: bytes.slice(offset, end) });
+            break;
+        }
+    }
+    return () => {
+        bytes.fill(0);
+        for (const page of pages) bytes.set(page.bytes, page.offset);
+    };
+}

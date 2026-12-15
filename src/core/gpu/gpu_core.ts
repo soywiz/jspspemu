@@ -7,7 +7,7 @@ import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
 import {Stream} from "../../global/stream";
-import {addressToHex, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
+import {addressToHex, EmulatedWait, Microtask, PromiseFast, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathFloat, MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
 import {EmulatorUI} from "../../ui/emulator_ui";
@@ -17,7 +17,6 @@ export interface CpuExecutor {
 	execute(state: CpuState, address: number, gprArray: number[]): void;
 }
 
-const optimizedDrawBuffer = new OptimizedDrawBuffer();
 const singleCallTest = false;
 
 const enum PrimDrawType {
@@ -74,6 +73,7 @@ class PspGpuList {
         this.completed = true;
 		this.runner.deallocate(this);
 		this.promiseResolve(0);
+        this.gpu.queueReadyDraws();
     }
 
 	callstack = new Int32Array(1024);
@@ -82,6 +82,7 @@ class PspGpuList {
 	primBatchPrimitiveType: number = -1;
 
 	finishPrimBatch() {
+        const optimizedDrawBuffer = this.gpu.drawBuffer;
 		if (optimizedDrawBuffer.hasElements) {
 			this.batchPrimCount = 0;
             const batch = optimizedDrawBuffer.createBatch(this.state, this.primBatchPrimitiveType, this.vertexInfo);
@@ -278,11 +279,11 @@ class PspGpuList {
 
                 let totalVertices = 0;
                 if (vertexInfo.index == IndexEnum.Byte) {
-					totalVertices = optimizedDrawBuffer.addVerticesIndicesList(this.memory.getPointerU8Array(indicesAddress, vertexCount));
+					totalVertices = this.gpu.drawBuffer.addVerticesIndicesList(this.memory.getPointerU8Array(indicesAddress, vertexCount));
 				} else {
-					totalVertices = optimizedDrawBuffer.addVerticesIndicesList(this.memory.getPointerU16Array(indicesAddress, vertexCount * 2));
+					totalVertices = this.gpu.drawBuffer.addVerticesIndicesList(this.memory.getPointerU16Array(indicesAddress, vertexCount * 2));
 				}
-				optimizedDrawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
+				this.gpu.drawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
 				return PrimAction.FLUSH_PRIM;
 		}
 
@@ -292,7 +293,7 @@ class PspGpuList {
 	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawTypeDegenerated: boolean, vertexSize:number, vertexInfo:VertexInfo, vertexInput: Uint8Array) {
         let current4 = (this.current4 - 1) | 0;
         let batchPrimCount = this.batchPrimCount | 0;
-        const _optimizedDrawBuffer = optimizedDrawBuffer;
+        const _optimizedDrawBuffer = this.gpu.drawBuffer;
         let p2 = 0;
         let vertex2Count = 0;
         const memory = this.memory;
@@ -403,7 +404,7 @@ class PspGpuList {
 	start() {
 		this.status = DisplayListStatus.Queued;
 
-		this.promise = new PromiseFast((resolve, reject) => {
+		this.promise = new EmulatedWait((resolve, reject) => {
 			this.promiseResolve = resolve;
 			this.promiseReject = reject;
 		});
@@ -461,9 +462,22 @@ class PspGpuListRunner {
 		return result;
 	}
 
-	waitAsync() {
-		return PromiseFast.all(this.runningLists.map(list => list.waitAsync())).thenFast(() => DisplayListStatus.Completed);
+	getRunningWaits() {
+		return this.runningLists.map(list => list.waitAsync());
     }
+}
+
+class DrawRequest {
+    resolve!: () => void;
+    reject!: (error: Error) => void;
+    readonly completion = new EmulatedWait<void>((resolve, reject) => {
+        this.resolve = resolve;
+        this.reject = reject;
+    });
+
+    constructor(private lists: PromiseFast<unknown>[]) {}
+
+    get ready() { return this.lists.every(list => list.settled); }
 }
 
 export class PspGpuCallback {
@@ -475,6 +489,7 @@ export class PspGpu implements Component {
     //private gl: WebGLRenderingContext;
 	private listRunner: PspGpuListRunner;
 	callbacks = new UidCollection<PspGpuCallback>(1);
+    readonly drawBuffer = new OptimizedDrawBuffer();
 
 	constructor(private memory: Memory, private display: IPspDisplay, private cpuExecutor: CpuExecutor, public stats: GpuStats) {
 		/*
@@ -571,40 +586,50 @@ export class PspGpu implements Component {
 	public freezing = new WatchValue(false);
 
 	private lastTime = 0;
-	drawSync(syncType: SyncType): any {
-		//console.log('drawSync');
-		//console.warn('Not implemented sceGe_user.sceGeDrawSync');
-		return this.listRunner.waitAsync().thenFast(() => {
-			this.flushCommands()
-			try {
-                const end = performance.now();
-                this.stats.timePerFrame = MathUtils.interpolate(this.stats.timePerFrame, end - this.lastTime, 0.5);
-				this.lastTime = end;
-				//this.stats.batchCount = this.batches.length;
-				this.stats.updateAndReset();
-				//this.onDrawBatches.dispatch(optimizedDrawBuffer, this.batches.slice(0, overlayBatchSlider.ratio));
-				//console.info('onDrawBatches:', this.batches.length);
-				this.wv.value = false;
-				this.onDrawBatches.dispatch(optimizedDrawBuffer, this.batches);
-				//this.driver.drawBatches(optimizedDrawBuffer, );
-				optimizedDrawBuffer.reset();
-				this.batches = [];
-				//return freezing.waitUntilValueAsync(false);
-				return this.wv.waitUntilValueAsync(true).thenFast(() => {
-					return this.freezing.waitUntilValueAsync(false);
-				});
-				//return this.freezing.waitUntilValueAsync(false);
-			} catch (e) {
-                EmulatorUI.openMessageAsync(e.stack || e)
-				throw e;
-			}
-		});
+    private drawRequests: DrawRequest[] = [];
+    private presentations = 0;
+    get hasPendingPresentation() { return this.presentations > 0; }
 
-		//switch (syncType) {
-		//	case _state.SyncType.Peek: return this.listRunner.peek();
-		//	case _state.SyncType.WaitForCompletion: return this.listRunner.waitAsync();
-		//	default: throw (new Error("Not implemented SyncType." + syncType));
-		//}
+    drawSync(syncType: SyncType) {
+        const request = new DrawRequest(this.listRunner.getRunningWaits());
+        this.drawRequests.push(request);
+        this.queueReadyDraws();
+        return request.completion;
+    }
+
+    queueReadyDraws() {
+        if (!this.drawRequests.length) return;
+        Microtask.queue(() => {
+            const ready = this.drawRequests.filter(request => request.ready);
+            this.drawRequests = this.drawRequests.filter(request => !request.ready);
+            for (const request of ready) this.present(request);
+        });
+    }
+
+    private present(request: DrawRequest) {
+        this.presentations++;
+        const fail = (error: Error) => {
+            this.presentations--;
+            request.reject(error);
+            EmulatorUI.openMessageAsync(error.stack || error.message);
+        };
+        try {
+            this.flushCommands();
+            const end = performance.now();
+            this.stats.timePerFrame = MathUtils.interpolate(this.stats.timePerFrame, end - this.lastTime, 0.5);
+            this.lastTime = end;
+            this.stats.updateAndReset();
+            this.wv.value = false;
+            this.onDrawBatches.dispatch(this.drawBuffer, this.batches);
+            this.drawBuffer.reset();
+            this.batches = [];
+            this.wv.waitUntilValueAsync(true).thenFast(() => this.freezing.waitUntilValueAsync(false)).thenFast(() => {
+                this.presentations--;
+                request.resolve();
+            }, fail);
+        } catch (error) {
+            fail(error);
+        }
     }
 }
 

@@ -133,6 +133,13 @@ class Overlay {
         return this.addElement(new OverlaySlider(text, initialRatio, action));
     }
 
+    createStatus() {
+        const status = document.createElement('div');
+        status.setAttribute('role', 'status');
+        this.element?.appendChild(status);
+        return status;
+    }
+
     update() {
         for (let section of this.sections) section.update();
     }
@@ -241,6 +248,25 @@ export class DebugOverlay {
     }
 
     linkTo(emulator: Emulator) {
+        if (canDOMCreateElements) {
+            const save = this.overlay.createIntent('Save state', () => changeState(true));
+            const load = this.overlay.createIntent('Load state', () => changeState(false));
+            const status = this.overlay.createStatus();
+            async function changeState(saving: boolean) {
+                save.element.disabled = load.element.disabled = true;
+                status.textContent = saving ? 'Saving state…' : 'Loading state…';
+                try {
+                    if (saving) await emulator.saveState();
+                    else await emulator.loadState();
+                    status.textContent = saving ? 'State saved' : 'State loaded';
+                } catch (error) {
+                    status.textContent = error instanceof Error ? error.message : String(error);
+                } finally {
+                    save.element.disabled = load.element.disabled = false;
+                }
+            }
+        }
+
         let stats = emulator.gpuStats;
         stats.onStats.add((stats) => {
             this.totalStalls.value = stats.totalStalls;

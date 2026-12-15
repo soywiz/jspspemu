@@ -67,9 +67,18 @@ export class EmulatorContext {
 	container: any = {};
 	gameTitle = 'unknown';
 	gameId = 'unknown';
+    private randomState = (Math.random() * 0x100000000) >>> 0 || 1;
 
 	constructor() {
 	}
+
+    nextRandomUInt32() {
+        let value = this.randomState;
+        value ^= value << 13;
+        value ^= value >>> 17;
+        value ^= value << 5;
+        return this.randomState = value >>> 0;
+    }
 	
 	get currentThread() { return this.threadManager.current; }
 	get currentState() { return this.currentThread.state; }

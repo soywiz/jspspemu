@@ -76,6 +76,7 @@ export class EmulatorControllerNormal implements IBaseEmulatorController {
         const webgl_canvas = this.getOrCreateWebglCanvas();
         const webglDriver = new WebGlPspDrawDriver(webgl_canvas, emulator.gpuStats);
         webglDriver.register(emulator.memory);
+        emulator.captureDisplayFrame = () => webglDriver.captureFrame();
         let debugOverlay = new DebugOverlay(webglDriver);
         debugOverlay.register();
 
@@ -94,6 +95,7 @@ export class EmulatorControllerNormal implements IBaseEmulatorController {
             debugOverlay.linkTo(emulator);
 
             emulator.onDrawBatches.add(async function onDrawBatchesFrame(drawBufferData, batches) {
+                const gpu = emulator.gpu;
                 //console.log('emulator.onDrawBatches');
                 emulator.display.setEnabledDisplay(false);
                 const transferData = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches);
@@ -101,12 +103,12 @@ export class EmulatorControllerNormal implements IBaseEmulatorController {
                 debugOverlay.overlay.updateAndReset();
                 webglDriver.drawBatchesTransfer(transferData);
                 await debugOverlay.freezing.waitUntilValueAsync(false)
-                emulator.gpu.sync();
+                gpu.sync();
                 //console.log('drawBatches UI:', batches.length);
             });
 
             emulator.memory.invalidateDataAll.add(() => {
-                //postAction('memory.invalidateDataAll', {});
+                webglDriver.invalidatedMemoryAll();
             });
 
             emulator.memory.invalidateDataRange.add((low, high) => {

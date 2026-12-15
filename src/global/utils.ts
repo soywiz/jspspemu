@@ -702,7 +702,7 @@ export enum AcceptCallbacks { NO = 0, YES = 1 }
 export enum Compensate { NO = 0, YES = 1 }
 
 export class WaitingThreadInfo<T> {
-	public constructor(public name: string, public object: any, public promise: PromiseFast<T> | Promise<T>, public callbacks: AcceptCallbacks, public compensate: Compensate = Compensate.YES) {
+	public constructor(public name: string, public object: any, public promise: PromiseFast<T> | Promise<T>, public callbacks: AcceptCallbacks, public compensate: Compensate = Compensate.YES, public mapResult?: (result: T) => unknown) {
 	}
 }
 
@@ -1192,6 +1192,8 @@ Promise.prototype.thenFast = Promise.prototype.then;
 
 // Note that this class is used since Promise.then is not executed immediately and that could lead to performance issues on critical paths
 export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
+    get settled() { return this._solved; }
+
     promise(): Promise<T> {
         //console.warn("PromiseFast.promise", this._solved)
         if (this._promise) {
@@ -1392,6 +1394,9 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 		}
 	}
 }
+
+// Pending waits that are resolved entirely by emulated state and can be restored in place.
+export class EmulatedWait<T> extends PromiseFast<T> {}
 
 export class DomHelp {
 	constructor(e:HTMLElement);

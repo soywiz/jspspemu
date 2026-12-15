@@ -1,6 +1,5 @@
 ﻿import {mac2string, string2mac} from "../../global/utils";
 import {Stream} from "../../global/stream";
-import {xrange} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {FBYTES, I32, nativeFunction, PTR, STRING} from "../utils";
 
@@ -15,7 +14,7 @@ export class sceNet {
         @I32 netintrprio: number,
         @I32 netintrstack: number
     ) {
-		this.context.container['mac'] = new Uint8Array(xrange(0, 6).map(index => Math.random() * 255));
+		this.context.container['mac'] = Uint8Array.from({ length: 6 }, () => this.context.nextRandomUInt32() >>> 24);
 
 		return 0;
 	}

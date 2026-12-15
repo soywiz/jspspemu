@@ -1,4 +1,4 @@
-﻿import {AcceptCallbacks, PromiseFast, SortedSet, sprintf, UidCollection, WaitingThreadInfo} from "../../../global/utils";
+﻿import {AcceptCallbacks, EmulatedWait, PromiseFast, SortedSet, sprintf, UidCollection, WaitingThreadInfo} from "../../../global/utils";
 import {Stream} from "../../../global/stream";
 import {Struct, StructInt32, StructStructStringz} from "../../../global/struct";
 import {SceKernelErrors} from "../../SceKernelErrors";
@@ -154,7 +154,7 @@ class Semaphore {
 			this.currentCount -= expectedCount;
 			return null;
 		} else {
-			const promise = new PromiseFast((resolve, reject) => {
+			const promise = new EmulatedWait(resolve => {
                 const waitingSemaphoreThread = new WaitingSemaphoreThread(expectedCount, () => {
 					this.waitingSemaphoreThreadList.delete(waitingSemaphoreThread);
 					resolve();

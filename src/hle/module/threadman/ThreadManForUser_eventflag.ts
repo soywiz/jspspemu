@@ -1,5 +1,7 @@
 ﻿import {
 	AcceptCallbacks,
+	Compensate,
+	EmulatedWait,
 	SortedSet,
 	UidCollection,
 	WaitingThreadInfo
@@ -53,14 +55,12 @@ export class ThreadManForUser {
 
         if ((waitType & ~(EventFlagWaitTypeSet.MaskValidBits)) != 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MODE;
 		if (bits == 0) return SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_ILLEGAL_WAIT_PATTERN;
-        const timedOut = false;
         const previousPattern = eventFlag.currentPattern;
-        const promise = (async () => {
-            await eventFlag.waitAsync(bits, waitType, outBits, timeout, acceptCallbacks, state)
+        const promise = eventFlag.waitAsync(bits, waitType, outBits, state);
+        return new WaitingThreadInfo('_sceKernelWaitEventFlagCB', eventFlag, promise, acceptCallbacks, Compensate.YES, () => {
             if (outBits != null) outBits.writeUInt32(previousPattern);
             return 0;
-        })()
-        return new WaitingThreadInfo('_sceKernelWaitEventFlagCB', eventFlag, promise, acceptCallbacks);
+        });
 	}
 
 	@nativeFunction(0x402FCF22, 150)
@@ -157,8 +157,8 @@ class EventFlag {
 	initialPattern: number = 0
 	waitingThreads = new SortedSet<EventFlagWaitingThread>();
 
-	waitAsync(bits: number, waitType: EventFlagWaitTypeSet, outBits: Stream, timeout: Stream, callbacks: AcceptCallbacks, state: CpuState) {
-		return new Promise((resolve, reject) => {
+	waitAsync(bits: number, waitType: EventFlagWaitTypeSet, outBits: Stream, state: CpuState) {
+		return new EmulatedWait<number>(resolve => {
 			const waitingSemaphoreThread = new EventFlagWaitingThread(bits, waitType, outBits, this, () => {
 				this.waitingThreads.delete(waitingSemaphoreThread);
 				resolve(0);

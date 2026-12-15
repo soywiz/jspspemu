@@ -1,4 +1,4 @@
-﻿import {Cancelable, PromiseFast, Signal0, UidCollection} from "../../global/utils";
+﻿import {AcceptCallbacks, Cancelable, Compensate, EmulatedWait, Signal0, UidCollection, WaitingThreadInfo} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {
     Int8, Struct,
@@ -72,7 +72,7 @@ export class sceNetAdhoc {
 
 	/** Receive a PDP packet */
 	@nativeFunction(0xDFE53E03, 150)
-    @I32 async sceNetAdhocPdpRecv(@I32 pdpId: number, @FBYTES(6) srcMac: Uint8Array, @PTR portPtr: Stream, @PTR data: Stream, @PTR dataLengthPtr: Stream, @I32 timeout: number, @I32 nonblock: number) {
+    @I32 sceNetAdhocPdpRecv(@I32 pdpId: number, @FBYTES(6) srcMac: Uint8Array, @PTR portPtr: Stream, @PTR data: Stream, @PTR dataLengthPtr: Stream, @I32 timeout: number, @I32 nonblock: number) {
         const block = !nonblock;
         const pdp = this.pdps.get(pdpId);
 		const recvOne = (chunk: NetPacket) => {
@@ -85,8 +85,8 @@ export class sceNetAdhoc {
 
 		// block
 		if (block) {
-            const data = await pdp.recvOneAsync()
-			return recvOne(data)
+            const targets = { pdp, srcMac, portPtr, data, dataLengthPtr };
+            return new WaitingThreadInfo('sceNetAdhocPdpRecv', targets, pdp.recvOneAsync(), AcceptCallbacks.NO, Compensate.NO, recvOne);
 		} else {
 			if (pdp.chunks.length <= 0) return 0x80410709; // ERROR_NET_ADHOC_NO_DATA_AVAILABLE
 			return recvOne(pdp.chunks.shift()!);
@@ -228,7 +228,7 @@ export class Pdp {
 	}
 
 	recvOneAsync() {
-		return new PromiseFast<NetPacket>((resolve, reject) => {
+		return new EmulatedWait<NetPacket>(resolve => {
 			this.onChunkRecv.once(() => {
 				resolve(this.chunks.shift());
 			});

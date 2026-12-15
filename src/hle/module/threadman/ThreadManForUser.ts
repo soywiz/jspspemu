@@ -1,5 +1,6 @@
 ﻿import {
 	AcceptCallbacks,
+    Compensate,
 	logger,
 	PromiseFast,
 	sprintf,
@@ -93,10 +94,7 @@ export class ThreadManForUser {
 	}
 
 	private _sceKernelWaitThreadEndCB(thread: Thread, acceptCallbacks:AcceptCallbacks) {
-		return new WaitingThreadInfo('_sceKernelWaitThreadEndCB', thread, (async () => {
-            await thread.waitEndAsync()
-            return thread.exitStatus
-        })(), acceptCallbacks);
+        return new WaitingThreadInfo('_sceKernelWaitThreadEndCB', thread, thread.waitEndAsync(), acceptCallbacks, Compensate.YES, () => thread.exitStatus);
 	}
 
 	@nativeFunction(0x840E8133, 150)

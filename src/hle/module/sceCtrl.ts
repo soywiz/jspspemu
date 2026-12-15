@@ -1,5 +1,5 @@
 ﻿import {Stream} from "../../global/stream";
-import {AcceptCallbacks, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {SceCtrlData} from "../../core/controller";
@@ -21,11 +21,8 @@ export class sceCtrl {
 
 		for (let n = 0; n < count; n++) SceCtrlData.struct.write(sceCtrlDataPtr, this.context.controller.data);
 		//return PromiseFast.resolve(0);
-        const promise = (async () => {
-            await this.context.display.waitVblankStartAsync(thread)
-            return count
-        })()
-		return new WaitingThreadInfo('sceCtrlReadBufferPositive', this.context.display, promise, AcceptCallbacks.NO);
+        const promise = this.context.display.waitVblankStartAsync(thread);
+		return new WaitingThreadInfo('sceCtrlReadBufferPositive', this.context.display, promise, AcceptCallbacks.NO, Compensate.YES, () => count);
 		//return 0;
     }
 

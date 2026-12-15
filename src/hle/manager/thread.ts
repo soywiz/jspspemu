@@ -2,14 +2,13 @@
 import {
     AcceptCallbacks,
     Compensate, CpuBreakException,
-    DSet,
+    DSet, EmulatedWait,
     logger,
     Microtask, ProgramExitException,
     PromiseFast,
     sprintf,
     WaitingThreadInfo
 } from "../../global/utils";
-import {waitAsync} from "../../global/async";
 import {Integer64} from "../../global/int64";
 import {MemoryManager, MemoryPartition} from "./memory";
 import {
@@ -88,7 +87,7 @@ export class Thread {
 
 	constructor(public name: string, public manager: ThreadManager, memoryManager: MemoryManager, public state: CpuState, stackSize: number) {
         this.state.thread = this;
-		this.runningPromise = new PromiseFast<any>((resolve, reject) => { this.runningStop = resolve; });
+		this.runningPromise = new EmulatedWait<number>(resolve => { this.runningStop = resolve; });
 		this.stackPartition = memoryManager.stackPartition.allocateHigh(stackSize, name + '-stack', 0x100);
 	}
 
@@ -106,7 +105,7 @@ export class Thread {
 
 	private getWakeupPromise() {
 		if (!this.wakeupPromise) {
-			this.wakeupPromise = new PromiseFast<number>((resolve, reject) => {
+			this.wakeupPromise = new EmulatedWait<number>(resolve => {
 				this.wakeupFunc = resolve;
 			});
 		}
@@ -131,35 +130,19 @@ export class Thread {
 	}
 
 	accumulatedMicroseconds = 0;
-	async delayMicrosecondsAsync(delayMicroseconds: number, allowCompensating = false) {
-		//console.error(delayMicroseconds, this.accumulatedMicroseconds);
-		//return waitAsync(delayMicroseconds / 1000).thenFast(() => 0);
-
-
+	delayMicrosecondsAsync(delayMicroseconds: number, allowCompensating = false) {
 		this.accumulatedMicroseconds = Math.min(this.accumulatedMicroseconds, 50000); // Don't accumulate more than 50ms
 
 		if (allowCompensating) {
-			//debugger;
             const subtractAccumulatedMicroseconds = Math.min(delayMicroseconds, this.accumulatedMicroseconds);
             delayMicroseconds -= subtractAccumulatedMicroseconds;
 			this.accumulatedMicroseconds -= subtractAccumulatedMicroseconds;
 		}
 
-		//console.error(delayMicroseconds, this.accumulatedMicroseconds, subtractAccumulatedMicroseconds);
-
-		if (delayMicroseconds <= 0.00001) {
-			//console.error('none!');
-			//return PromiseFast.resolve(0);
-		}
-
-        const start = performance.now();
-        await waitAsync(delayMicroseconds / 1000)
-        const end = performance.now();
-        const elapsedmicroseconds = (end - start) * 1000;
-
-        this.accumulatedMicroseconds += ((elapsedmicroseconds - delayMicroseconds) | 0);
-
-        return 0;
+        const start = this.manager.getTime();
+        return this.manager.delayUntil(start + delayMicroseconds / 1000, () => {
+            this.accumulatedMicroseconds += (((this.manager.getTime() - start) * 1000 - delayMicroseconds) | 0);
+        });
 	}
 
 	suspend() {
@@ -173,7 +156,7 @@ export class Thread {
 		this.waitingName = info.name;
 		this.waitingObject = info.object;
 		this.acceptingCallbacks = (info.callbacks == AcceptCallbacks.YES);
-		this._suspendUntilPromiseDone(PromiseFast.ensure(info.promise), info.compensate);
+		this._suspendUntilPromiseDone(PromiseFast.ensure(info.promise), info.compensate, info.mapResult);
 	}
 
 	suspendUntilPromiseDone(promise: PromiseFast<any>, info: NativeFunction) {
@@ -183,10 +166,10 @@ export class Thread {
 		this._suspendUntilPromiseDone(promise, Compensate.NO)
 	}
 
-	_suspendUntilPromiseDone(promise: PromiseFast<any>, compensate: Compensate) {
+	_suspendUntilPromiseDone(promise: PromiseFast<any>, compensate: Compensate, mapResult?: (result: any) => unknown) {
         let startTime: number = 0
 		if (compensate == Compensate.YES) {
-			startTime = performance.now();
+			startTime = this.manager.getTime();
 		}
 
 		this.waitingPromise = promise;
@@ -196,10 +179,13 @@ export class Thread {
 		//console.log(promise);
 
 		promise.thenFast((result: any) => {
+			if (this.waitingPromise !== promise) return;
+			this.info = null;
 			this.waitingPromise = null;
 			this.waitingName = null;
 			this.waitingObject = null;
 			this.acceptingCallbacks = false;
+			if (mapResult) result = mapResult(result);
 			if (result !== undefined) {
 				if (result instanceof Integer64) {
 					this.state.V0 = result.low;
@@ -210,7 +196,7 @@ export class Thread {
 			}
 
 			if (compensate == Compensate.YES) {
-                const endTime = performance.now();
+                const endTime = this.manager.getTime();
                 this.accumulatedMicroseconds += (endTime - startTime) * 1000;
 			}
 
@@ -258,6 +244,9 @@ export class ThreadManager implements Component {
     // @ts-ignore
 	current: Thread;
 	private rootCpuState: CpuState;
+    private clockOffset = 0;
+    private delays: { deadline: number; complete: () => void }[] = [];
+    private delayTimer?: ReturnType<typeof setTimeout>;
 
 	constructor(
 	    private memory: Memory,
@@ -306,6 +295,45 @@ export class ThreadManager implements Component {
 
     frame() {
 	    //this.eventOcurred()
+    }
+
+    getTime() {
+        return performance.now() - this.clockOffset;
+    }
+
+    delayUntil(deadline: number, onElapsed: () => void) {
+        return new EmulatedWait<number>(resolve => {
+            this.delays.push({ deadline, complete: () => {
+                onElapsed();
+                resolve(0);
+            } });
+            this.delays.sort((a, b) => a.deadline - b.deadline);
+            this.scheduleDelays();
+        });
+    }
+
+    pauseDelays() {
+        if (this.delayTimer !== undefined) clearTimeout(this.delayTimer);
+        this.delayTimer = undefined;
+    }
+
+    restoreTime(time: number) {
+        this.clockOffset = performance.now() - time;
+        this.rootCpuState.icache.invalidateAll();
+        this.eventOcurred();
+    }
+
+    scheduleDelays() {
+        this.pauseDelays();
+        if (!this.running || !this.delays.length) return;
+        const delay = Math.min(0x7fffffff, Math.max(0, Math.ceil(this.delays[0].deadline - this.getTime())));
+        this.delayTimer = setTimeout(() => {
+            const now = this.getTime();
+            while (this.delays.length && this.delays[0].deadline <= now) {
+                this.delays.shift()!.complete();
+            }
+            this.scheduleDelays();
+        }, delay);
     }
 
     //get runningThreads() { return this.threads.filter(thread => thread.running); }
@@ -422,6 +450,7 @@ export class ThreadManager implements Component {
 	private callbackAdded: any = null;
 	register() {
 		this.running = true
+        this.scheduleDelays();
         this.eventOcurred()
 		this.callbackAdded = this.callbackManager.onAdded.add(() => {
 			this.eventOcurred()
@@ -430,6 +459,8 @@ export class ThreadManager implements Component {
 
     unregister() {
 		this.running = false
+        this.pauseDelays();
+        this.enqueued = false;
 		this.callbackManager.onAdded.remove(this.callbackAdded)
 	}
 

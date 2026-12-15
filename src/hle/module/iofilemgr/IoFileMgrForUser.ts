@@ -85,10 +85,10 @@ export class IoFileMgrForUser {
 		//file.setAsyncOperation(PromiseFast.resolve(Integer64.fromInt(fileId)));
 		//file.setAsyncOperation(PromiseFast.resolve(Integer64.fromInt(0)));
 
-        (async () => {
+        this.context.fileManager.trackBackgroundOperation((async () => {
             await delay(100)
-            this.fileUids.remove(fileId);
-        })()
+            if (this.getFileById(fileId) === file) this.fileUids.remove(fileId);
+        })());
 
         file.setAsyncOperation(Integer64.ZERO);
 
@@ -157,13 +157,15 @@ export class IoFileMgrForUser {
 
         // SCE_KERNEL_ERROR_ASYNC_BUSY
 
-		file.setAsyncOperation(file.entry.readChunkAsync(file.cursor, outputLength).thenFast(readedData => {
+		const operation = file.entry.readChunkAsync(file.cursor, outputLength).thenFast(readedData => {
 			//log.log('sceIoReadAsync', file, fileId, outputLength, readedData.byteLength, new Uint8Array(readedData));
 			file.cursor += readedData.byteLength;
 			//log.info(thread, 'readed', new Uint8Array(readedData));
 			this.context.memory.writeBytes(outputPointer, readedData);
 			return Integer64.fromNumber(readedData.byteLength);
-		}));
+		});
+        file.setAsyncOperation(operation);
+        this.context.fileManager.trackBackgroundOperation(operation);
 
 		return 0;
 	}

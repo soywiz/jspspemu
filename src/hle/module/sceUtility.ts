@@ -73,7 +73,7 @@ export class sceUtility {
                     try {
                         const data = this.context.memory.readArrayBuffer(params.dataBufPointer, params.dataSize);
                         const file = await fileManager.openAsync(saveDataBin, FileOpenFlags.Create | FileOpenFlags.Truncate | FileOpenFlags.Write, parseIntFormat('0777'))
-                        const written = file.entry.writeAllAsync(data)
+                        await file.entry.writeAllAsync(data)
                         return 0
                     } catch (e) {
                         return SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR;

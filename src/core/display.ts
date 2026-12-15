@@ -6,7 +6,7 @@ import {Memory} from "./memory";
 import {InterruptManager, PspInterrupts} from "./interrupt";
 
 export interface ThreadWaiter {
-	delayMicrosecondsAsync(delayMicroseconds: number, allowcompensating:boolean): Promise<number>;
+	delayMicrosecondsAsync(delayMicroseconds: number, allowcompensating:boolean): PromiseFast<number>;
 }
 
 export interface IPspDisplay {
@@ -14,8 +14,8 @@ export interface IPspDisplay {
 	bufferWidth: number;
 	pixelFormat: PixelFormat;
 	sync: number;
-	waitVblankAsync(waiter: ThreadWaiter): Promise<number>;
-	waitVblankStartAsync(waiter: ThreadWaiter): Promise<number>;
+	waitVblankAsync(waiter: ThreadWaiter): PromiseFast<number>;
+	waitVblankStartAsync(waiter: ThreadWaiter): PromiseFast<number>;
 	setEnabledDisplay(enable: boolean): void;
 	updateTime(): void;
 	vblankCount: number;
@@ -56,6 +56,7 @@ export class DummyPspDisplay extends BasePspDisplay implements IPspDisplay {
 
 	setEnabledDisplay(enable: boolean) {
 	}
+
 }
 
 const console = logger.named('display')
@@ -160,6 +161,14 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		//this.webglcanvas.style.display = 'block';
 	}
 
+    restoreTiming(elapsedMs: number) {
+        this.startTime += elapsedMs;
+        if (this.frameLastMs) this.frameLastMs += elapsedMs;
+        if (this.lastTimeVblank) this.lastTimeVblank += elapsedMs;
+        this.setEnabledDisplay(this.enabled);
+        this.update();
+    }
+
 	register() {
         this.startTime = this.getCurrentMs();
         this.updateTime();
@@ -205,17 +214,15 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		return false;
 	}
 
-	async waitVblankAsync(waiter: ThreadWaiter) {
+	waitVblankAsync(waiter: ThreadWaiter) {
 		this.updateTime();
-		if (!this.mustWaitVBlank) return 0;
-		if (this.checkVblankThrottle()) return 0;
+		if (!this.mustWaitVBlank || this.checkVblankThrottle()) return PromiseFast.resolve(0);
 		return waiter.delayMicrosecondsAsync(this.secondsLeftForVblank * 1000000, true);
 	}
 
-    async waitVblankStartAsync(waiter: ThreadWaiter) {
+    waitVblankStartAsync(waiter: ThreadWaiter) {
 		this.updateTime();
-		if (!this.mustWaitVBlank) return 0
-		if (this.checkVblankThrottle()) return 0
+		if (!this.mustWaitVBlank || this.checkVblankThrottle()) return PromiseFast.resolve(0);
 		return waiter.delayMicrosecondsAsync(this.secondsLeftForVblankStart * 1000000, true);
 	}
 }

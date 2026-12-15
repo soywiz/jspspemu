@@ -31,10 +31,12 @@ export class PspAudioChannel {
 	}
 
 	start() {
+		this.audio.playingChannels.add(this);
 		this.audio.onStart.dispatch(this.id);
 	}
 
 	stop() {
+		this.audio.playingChannels.delete(this);
 		this.audio.onStop.dispatch(this.id);
 	}
 
@@ -64,7 +66,7 @@ export class PspAudio implements Component {
     }
 
     unregister() {
-        this.playingChannels.forEach((channel:PspAudioChannel) => {
+        this.playingChannels.elements.slice().forEach((channel:PspAudioChannel) => {
             channel.stop();
         });
         this.lastId = 0;

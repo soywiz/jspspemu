@@ -56,6 +56,8 @@ import {IsoVfs} from "../hle/vfs/vfs_iso";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {DropboxVfs, hasDropboxToken} from "../hle/vfs/vfs_dropbox";
+import {SaveState, StateBusyError} from "./save_state";
+import {waitAsync} from "../global/async";
 
 const console = logger.named('emulator');
 
@@ -116,8 +118,91 @@ export class Emulator {
 		this.memory = memory;
 	}
 
+    private savedState?: {
+        state: SaveState;
+        savedAt: number;
+        threadTime: number;
+        unixTime: number;
+        restoreFrame?: () => void;
+    };
+    private changingState = false;
+    captureDisplayFrame?: () => () => void;
+
+    async saveState() {
+        await this.atStateBoundary(() => {
+            const savedAt = performance.now();
+            const threadTime = this.threadManager.getTime();
+            const unixTime = this.rtc.getCurrentUnixMilliseconds();
+            const state = this.captureState(true);
+            this.savedState = { state, savedAt, threadTime, unixTime, restoreFrame: this.captureDisplayFrame?.() };
+        });
+    }
+
+    async loadState() {
+        const saved = this.savedState;
+        if (!saved) throw new Error('No saved state for this game.');
+        await this.atStateBoundary(() => {
+            this.captureState(false);
+            const oldChannels = this.audio.playingChannels.elements.slice();
+            saved.state.restore();
+            const elapsed = performance.now() - saved.savedAt;
+            this.rtc.restoreClock(elapsed, saved.unixTime);
+            this.threadManager.restoreTime(saved.threadTime);
+            this.memory.invalidateDataAll.dispatch();
+            this.display.restoreTiming(elapsed);
+            for (const channel of oldChannels) this.audio.onStop.dispatch(channel.id);
+            for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
+            saved.restoreFrame?.();
+        });
+    }
+
+    private captureState(capture: boolean) {
+        return new SaveState(this.context, [
+            this.canvas, this.webgl_canvas, this.context.symbolLookup, this.cpuConfig,
+            this.gpuStats, this.gpu.freezing, this.gpu.onDrawBatches,
+            this.storageVfs, this.audio.onStart, this.audio.onStop, this.audio.onPlayDataAsync,
+            this.context.onStdout, this.context.onStderr, this.threadManager.exitPromise,
+            this.memory.invalidateDataAll, this.memory.invalidateDataRange,
+        ], capture);
+    }
+
+    private async atStateBoundary(operation: () => void) {
+        if (this.changingState) throw new Error('A save or load is already in progress.');
+        this.changingState = true;
+        const context = this.context;
+        const timeout = performance.now() + 1000;
+        try {
+            // Let any current PSP syscall and its host microtasks return first.
+            await waitAsync(0);
+            while (true) {
+                if (!this.doFrameRunning || context !== this.context || !context.symbolLookup || this.threadManager.exitPromise.settled) {
+                    throw new Error('Start a game before saving or loading a state.');
+                }
+                if (this.netManager.hasOpenedSocket) throw new Error('Save states are unavailable during network play.');
+                if (Microtask.callbacks.length === 0 && !this.fileManager.hasBackgroundOperations && !this.gpu.hasPendingPresentation) {
+                    this.threadManager.pauseDelays();
+                    try {
+                        operation();
+                        return;
+                    } catch (error) {
+                        if (!(error instanceof StateBusyError)) throw error;
+                    } finally {
+                        this.threadManager.scheduleDelays();
+                    }
+                }
+                if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
+                await waitAsync(16);
+            }
+        } finally {
+            this.changingState = false;
+        }
+    }
+
     stop() {
         this.doFrameRunning = false
+        this.savedState = undefined;
+        if (this.frameRequest !== undefined) cancelAnimationFrame(this.frameRequest)
+        this.frameRequest = undefined
 		if (!this.display) return
         this.controller?.unregister()
         this.display.unregister()
@@ -127,8 +212,10 @@ export class Emulator {
 	}
 
 	private doFrameRunning = false
+    private frameRequest?: number
     private doFrame = () => {
-        if (this.doFrameRunning) requestAnimationFrame(this.doFrame)
+        if (!this.doFrameRunning) return
+        this.frameRequest = requestAnimationFrame(this.doFrame)
         Microtask.queueExecuteNow(() => {
             this.display.frame()
             this.controller.frame()
@@ -153,8 +240,11 @@ export class Emulator {
         this.callbackManager = new CallbackManager(this.interop)
         this.rtc = new PspRtc()
         this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgl_canvas)
-        this.gpu = new PspGpu(this.memory, this.display, this.interop, this.gpuStats)
-        this.gpu.onDrawBatches.pipeTo(this.onDrawBatches)
+        const gpu = this.gpu = new PspGpu(this.memory, this.display, this.interop, this.gpuStats)
+        gpu.onDrawBatches.add((data, batches) => {
+            if (this.onDrawBatches.length) this.onDrawBatches.dispatch(data, batches);
+            else gpu.sync();
+        })
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager, this.display, this.syscallManager, this.cpuConfig)
         this.moduleManager = new ModuleManager(this.context)
         this.netManager = new NetManager()

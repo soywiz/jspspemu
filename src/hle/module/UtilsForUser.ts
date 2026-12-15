@@ -36,13 +36,13 @@ export class UtilsForUser {
 
 	@nativeFunction(0x06FB8A63, 150)
 	@U32 sceKernelUtilsMt19937UInt(@MEMORY memory: Memory, @U32 contextPtr: number) {
-        return Math.round(Math.random() * 0xFFFFFFFF);
+        return this.context.nextRandomUInt32();
     }
 
     @nativeFunction(0x71EC4271, 150, {doNotWait: true})
 	@U32 sceKernelLibcGettimeofday(@I32 timevalPtr: number, @I32 timezonePtr: number) {
 		if (timevalPtr) {
-            const totalMilliseconds = Date.now()
+            const totalMilliseconds = this.context.rtc.getCurrentUnixMilliseconds();
             const totalSeconds = Math.floor(totalMilliseconds / 1000)
             const milliseconds = Math.floor(totalMilliseconds % 1000)
             const microseconds = milliseconds * 1000

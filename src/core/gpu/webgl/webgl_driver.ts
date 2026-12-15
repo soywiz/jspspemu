@@ -321,6 +321,14 @@ export class WebGlPspDrawDriver {
 	redrawLastTransfer(): void {
 		if (this.lastTransfer != null) this.drawBatchesTransfer(this.lastTransfer);
 	}
+
+    captureFrame() {
+        const transfer = this.lastTransfer;
+        return () => {
+            this.lastTransfer = transfer;
+            if (transfer) this.drawBatchesTransfer(transfer);
+        };
+    }
 	
 	drawBatchesTransfer(transfer: BatchesTransfer) {
 		this.lastTransfer = transfer;

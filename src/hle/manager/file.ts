@@ -111,6 +111,15 @@ export class Uri {
 export class FileManager {
 	private devices: StringDictionary<Device> = {};
 	cwd: Uri = new Uri('ms0:/');
+    private backgroundOperations = 0;
+
+    get hasBackgroundOperations() { return this.backgroundOperations > 0; }
+
+    trackBackgroundOperation<T>(operation: Promise<T> | PromiseFast<T>) {
+        this.backgroundOperations++;
+        const done = () => { this.backgroundOperations--; };
+        PromiseFast.ensure(operation).thenFast(done, done);
+    }
 
 	chdir(cwd:string) {
 		this.cwd = new Uri(cwd);

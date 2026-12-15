@@ -50,6 +50,10 @@ class Audio2Channel {
 
     stop() {
         if (this.node) this.node.disconnect();
+        this.currentBuffer?.resolve();
+        for (const buffer of this.buffers) buffer.resolve();
+        this.currentBuffer = null;
+        this.buffers = [];
     }
 
     process(e: AudioProcessingEvent) {
@@ -162,7 +166,9 @@ export class Html5Audio2 {
     }
 
     stopChannel(id: number) {
-        return this.getChannel(id).stop();
+        const channel = this.channels.get(id);
+        channel?.stop();
+        this.channels.delete(id);
     }
 
     playDataAsync(id: number, channels: number, data: Int16Array, leftVolume: number, rightVolume: number) {
