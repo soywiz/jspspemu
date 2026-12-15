@@ -111,13 +111,23 @@ export class sceNetAdhocMatching {
 
 	@nativeFunction(0xEA3C6108, 150)
     @I32 sceNetAdhocMatchingCancelTarget(@I32 matchingId: number, @PTR mac: Stream | null) {
+		return this.cancelTarget(matchingId, mac, 0, null);
+	}
+
+	@nativeFunction(0x8F58BEDF, 150)
+	@I32 sceNetAdhocMatchingCancelTargetWithOpt(@I32 matchingId: number, @PTR mac: Stream | null, @I32 length: number, @PTR data: Stream | null) {
+		return this.cancelTarget(matchingId, mac, length, data);
+	}
+
+	private cancelTarget(matchingId: number, mac: Stream | null, length: number, data: Stream | null) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
 		if (!mac || mac.available < 6) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		if (length < 0 || length > (data?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		const address = mac.readBytes(6);
 		if (!matching.knows(address)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
-		matching.cancelTarget(address);
+		matching.cancelTarget(address, length ? data!.readBytes(length) : null);
 		return 0;
 	}
 
@@ -232,6 +242,18 @@ export class sceNetAdhocMatching {
 		return matching.sendData(peer, data.readBytes(length));
 	}
 
+	@nativeFunction(0xEC19337D, 150)
+	@I32 sceNetAdhocMatchingAbortSendData(@I32 matchingId: number, @PTR mac: Stream | null) {
+		const matching = this.matchings.get(matchingId);
+		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
+		if (!mac || mac.available < 6) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		const peer = mac.readBytes(6);
+		if (!matching.knows(peer)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
+		matching.abortSend(peer);
+		return 0;
+	}
+
 	/** Stop a matching object */
 	@nativeFunction(0x32B156B3, 150)
     @I32 sceNetAdhocMatchingStop(@I32 matchingId: number) {
@@ -264,7 +286,8 @@ export class Matching {
 	public hello = new Uint8Array(0);
 	private readonly candidates = new Set<string>();
 	readonly members = new Map<string, Uint8Array>();
-	private readonly sending = new Map<string, () => void>();
+	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
+	private nextDataId = 0;
 	private cancelHello?: () => void;
 	private onMessageCancelable: Cancelable | null = null;
 	private state = State.START;
@@ -291,7 +314,7 @@ export class Matching {
 		this.cancelHello = undefined;
 		this.candidates.clear();
 		this.members.clear();
-		for (const cancel of this.sending.values()) cancel();
+		for (const send of this.sending.values()) send.cancel();
 		this.sending.clear();
 
 		if (this.onMessageCancelable) {
@@ -310,16 +333,25 @@ export class Matching {
 		if (!this.members.has(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
 		if (this.sending.has(address)) return Errors.ERROR_NET_MATCHING_DATA_BUSY;
 		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
-		this.sending.set(address, this.context.threadManager.clock.schedule(timeout, () => {
+		const id = this.nextDataId++ >>> 0;
+		const cancel = this.context.threadManager.clock.schedule(timeout, () => {
 			this.sending.delete(address);
 			this.notify(Event.DataTimeout, mac, new Uint8Array(0));
-		}));
-		this.sendMessage(Event.Data, mac, data);
+		});
+		this.sending.set(address, {id, cancel});
+		const payload = new Uint8Array(data.length + 4);
+		new DataView(payload.buffer).setUint32(0, id, true);
+		payload.set(data, 4);
+		this.sendMessage(Event.Data, mac, payload);
 		return 0;
 	}
 
+	abortSend(mac: Uint8Array) {
+		this.finishData(mac2string(mac));
+	}
+
 	private finishData(address: string) {
-		this.sending.get(address)?.();
+		this.sending.get(address)?.cancel();
 		this.sending.delete(address);
 	}
 
@@ -333,6 +365,7 @@ export class Matching {
 			this.state = State.JOIN_WAIT_COMPLETE;
 			this.sendMessage(Event.Accept, mac, data);
 		} else {
+			if (this.mode === Mode.Host) return Errors.ERROR_NET_MATCHING_TARGET_NOT_READY;
 			this.joinMac = address;
 			this.state = State.JOIN_REQUESTED;
 			this.sendMessage(Event.Join, mac, data);
@@ -340,12 +373,12 @@ export class Matching {
 		return 0;
 	}
 
-	cancelTarget(mac: Uint8Array) {
+	cancelTarget(mac: Uint8Array, data: Uint8Array | null) {
 		const address = mac2string(mac);
 		const event = this.members.delete(address) ? Event.Left : this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
 		this.finishData(address);
 		this.state = State.START;
-		this.sendMessage(event, mac, null);
+		this.sendMessage(event, mac, data);
 	}
 
 	private sendMessage(event: Event, mac: Uint8Array, data: Uint8Array | null) {
@@ -378,12 +411,14 @@ export class Matching {
 				if (this.mode !== Mode.Client) this.sendMessage(Event.Complete, frommac, null);
 				break;
 			case Event.Data:
-				if (!this.members.has(address)) return;
-				this.sendMessage(Event.DataConfirm, frommac, null);
+				if (!this.members.has(address) || data.length < 4) return;
+				this.sendMessage(Event.DataConfirm, frommac, data.subarray(0, 4));
+				data = data.subarray(4);
 				break;
 			case Event.DataConfirm:
-				if (!this.sending.has(address)) return;
+				if (data.length !== 4 || this.sending.get(address)?.id !== new DataView(data.buffer, data.byteOffset, 4).getUint32(0, true)) return;
 				this.finishData(address);
+				data = new Uint8Array(0);
 				break;
 			case Event.Reject:
 			case Event.Cancel:
