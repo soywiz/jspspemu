@@ -96,9 +96,13 @@ export class InterruptManager {
 	}
 
     enqueue(handler: InterruptHandler) {
+        this.queueHandler(handler);
+        this.execute(null);
+    }
+
+    queueHandler(handler: InterruptHandler) {
         this.interruptPending = true;
         this.queue.push(handler);
-        this.execute(null);
     }
 
 	execute(_state: CpuState | null) {

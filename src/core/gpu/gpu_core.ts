@@ -236,7 +236,7 @@ class PspGpuList {
 			case GeSignal.Suspend:
 			case GeSignal.Continue:
 				this.current4 = current4;
-				this.notifyCallback(token, current4, type === GeSignal.Suspend);
+				this.notifyCallback(token, current4, type);
 				return current4;
 			case GeSignal.Pause:
 				this.pauseSignal = token;
@@ -267,10 +267,10 @@ class PspGpuList {
 		return current4;
 	}
 
-    private notifyCallback(token: number, pc4: number, suspend = false) {
+    private notifyCallback(token: number, pc4: number, type: GeSignal.Suspend | GeSignal.Continue | GeSignal.Pause) {
         const handler = this.makeInterrupt(token, pc4, false);
         if (!handler.address) return;
-        if (suspend) this.suspendedSignal = handler;
+        if (type === GeSignal.Suspend) this.suspendedSignal = handler;
         handler.onExit = () => {
             this.pendingSignals.delete(handler);
             if (this.suspendedSignal === handler) {
@@ -279,7 +279,9 @@ class PspGpuList {
             }
         };
         this.pendingSignals.add(handler);
-        this.gpu.interrupts.enqueue(handler);
+        // CONTINUE lets the GE reach the next stall or FINISH while the interrupt is pending.
+        if (type === GeSignal.Continue) this.gpu.interrupts.queueHandler(handler);
+        else this.gpu.interrupts.enqueue(handler);
     }
 
     private makeInterrupt(token: number, pc4: number, finish: boolean, onEnter?: () => void) {
@@ -325,7 +327,7 @@ class PspGpuList {
     private raiseFinish(handler: InterruptHandler) {
         this.transferFinishTimer?.();
         this.transferFinishTimer = undefined;
-        if (!handler.address) this.status = DisplayListStatus.Completed;
+        if (!handler.address && this.pendingSignals.size === 0) this.status = DisplayListStatus.Completed;
         this.gpu.interrupts.enqueue(handler);
     }
 
@@ -413,7 +415,7 @@ class PspGpuList {
 						this.pauseSignal = null;
 						this.status = DisplayListStatus.Paused;
 						this.current4 = current4;
-						this.notifyCallback(token, current4);
+						this.notifyCallback(token, current4, GeSignal.Pause);
 						break loop;
 					}
 					if ((previous >>> 24) === Op.FINISH && this.syncSignal) {
@@ -733,6 +735,7 @@ class PspGpuList {
 		this.status = DisplayListStatus.Drawing;
 		while (this.hasMoreInstructions) this.runUntilStallInner();
 		if (!this.completed) this.offset = this.state.baseOffset;
+		if (this.pendingSignals.size !== 0) this.gpu.interrupts.execute(null);
     }
 
     updateStall(stall: number) {
