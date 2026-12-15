@@ -151,6 +151,7 @@ class PspGpuList {
     private contextSaved = false;
     private offset = 0;
     private pauseSignal: number | null = null;
+    private syncSignal = false;
     private pendingSignals = new Set<InterruptHandler>();
     private suspendedSignal: InterruptHandler | null = null;
     private pendingFinish: InterruptHandler | null = null;
@@ -227,6 +228,7 @@ class PspGpuList {
 	private executeSignal(signal: number, end: number, current4: number) {
 		const type = param8(signal, 16);
 		const token = param16(signal, 0);
+		this.syncSignal = type === GeSignal.Sync;
 		switch (type) {
 			case GeSignal.Suspend:
 			case GeSignal.Continue:
@@ -333,6 +335,7 @@ class PspGpuList {
     }
 
 	get syncStatus() {
+		if (this.suspendedSignal && this.compiledSdkVersion <= 0x02000010) return DisplayListStatus.Paused;
 		// A list displaced by a head enqueue still reports its break until the GE resumes it.
 		return this.interrupted && this.status === DisplayListStatus.Queued ? DisplayListStatus.Paused : this.status;
 	}
@@ -409,6 +412,11 @@ class PspGpuList {
 						this.current4 = current4;
 						this.notifyCallback(token, current4);
 						break loop;
+					}
+					if ((previous >>> 24) === Op.FINISH && this.syncSignal) {
+						// GE SIGNAL SYNC consumes the next FINISH/END pair as a barrier.
+						this.syncSignal = false;
+						break;
 					}
 					this.gpu.end();
 					if ((previous >>> 24) === Op.FINISH) this.finish(param16(previous, 0), current4);
@@ -737,6 +745,7 @@ class PspGpuList {
 		this.offset = 0;
 		this.callstack.length = 0;
 		this.pauseSignal = null;
+		this.syncSignal = false;
 		this.started = false;
 		this.interrupted = false;
 		this.transferDeadline = 0;

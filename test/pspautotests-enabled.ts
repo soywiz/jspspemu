@@ -180,6 +180,8 @@ export const enabledPspAutotests: readonly string[] = [
     'gpu/ge/queue',
     'gpu/ge/queue2',
     'gpu/signals/jumps',
+    'gpu/signals/suspend',
+    'gpu/signals/sync',
     'gpu/transfer/invalid',
     'gpu/transfer/mirrors',
     'gpu/transfer/overlap',
