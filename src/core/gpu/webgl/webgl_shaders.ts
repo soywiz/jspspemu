@@ -314,10 +314,10 @@ uniform float time;
   }
 #endif
 
-#ifdef TEXTURE_PROJECTION
+#if defined(TEXTURE_PROJECTION) || (defined(VERTEX_TEXTURE) && defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D))
   ${geReciprocalShader}
 
-  highp vec3 projectedTextureSample(highp vec3 value) {
+  highp vec3 perspectiveTextureSample(highp vec3 value) {
     #ifdef TRIANGLE_PRIMITIVE
       // The GE stores each perspective numerator and denominator in screen-space planes.
       highp vec3 plane = value * gl_FragCoord.w;
@@ -376,8 +376,11 @@ void main() {
     #ifdef VERTEX_TEXTURE
       if (u_enableTextures != 0) {
         #ifdef TEXTURE_PROJECTION
-          highp vec3 texcoord = projectedTextureSample(v_Texcoord.xyz);
+          highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);
           highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(1.0 - 1.0 / 65536.0);
+        #elif defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D)
+          highp vec3 texcoord = perspectiveTextureSample(v_Texcoord.xyz);
+          highp vec2 uv = texcoord.z > 0.0 ? texcoord.xy * geReciprocal(texcoord.z) : vec2(0.0);
         #elif defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
           highp vec2 uv = originalRasterSample(v_Texcoord).xy;
         #else
@@ -484,8 +487,8 @@ uniform highp mat4 u_modelViewProjMatrix;
 
 #ifdef GE_DEPTH
   out highp float v_geDepth;
-  #ifndef TRANSFORM_2D
-    uniform highp vec2 u_geDepthViewport;
+#endif
+#if !defined(TRANSFORM_2D) && (defined(GE_DEPTH) || defined(TRIANGLE_PRIMITIVE))
     ${geReciprocalShader}
 
     highp float depthFloat24(highp float value) {
@@ -508,17 +511,36 @@ uniform highp mat4 u_modelViewProjMatrix;
       return depthFloat24((terms.x + terms.y + terms.z + terms.w) * weight);
     }
 
-    highp float transformedDepth(highp vec4 position) {
-      highp mat4 rows = transpose(u_modelViewProjMatrix);
-      highp float w = depthDot(position, rows[3]);
-      highp float z = depthDot(position, rows[2]);
-      highp float scaled = depthFloat24(depthFloat24(z * geReciprocal(w)) * u_geDepthViewport.x);
-      highp float center = u_geDepthViewport.y;
+    highp float geViewportCoordinate(highp float coordinate, highp float reciprocalW, highp float scale, highp float center) {
+      highp float scaled = depthFloat24(depthFloat24(coordinate * reciprocalW) * scale);
       highp float largest = max(abs(scaled), abs(center));
       if (largest == 0.0 || isinf(largest)) return scaled + center;
       highp float weight = exp2(float(int((floatBitsToUint(largest) >> 23u) & 255u) - 142));
       if (weight == 0.0) return scaled + center;
-      return floor((trunc(scaled / weight) + trunc(center / weight)) * weight);
+      return (trunc(scaled / weight) + trunc(center / weight)) * weight;
+    }
+  #ifdef GE_DEPTH
+    uniform highp vec2 u_geDepthViewport;
+    highp float transformedDepth(highp vec4 position) {
+      highp mat4 rows = transpose(u_modelViewProjMatrix);
+      highp float w = depthDot(position, rows[3]);
+      highp float z = depthDot(position, rows[2]);
+      return floor(geViewportCoordinate(z, geReciprocal(w), u_geDepthViewport.x, u_geDepthViewport.y));
+    }
+  #endif
+  #ifdef TRIANGLE_PRIMITIVE
+    uniform highp vec4 u_geTriangleViewport;
+    highp vec2 geTrianglePosition(highp vec4 position, highp vec2 fallback) {
+      highp mat4 rows = transpose(u_modelViewProjMatrix);
+      highp float w = depthDot(position, rows[3]);
+      highp vec2 scale = u_geTriangleViewport.xy;
+      if (!(w > 0.0) || any(equal(scale, vec2(0.0)))) return fallback;
+      highp float reciprocalW = geReciprocal(w);
+      highp vec2 center = u_geTriangleViewport.zw;
+      highp vec2 screen = vec2(geViewportCoordinate(depthDot(position, rows[0]), reciprocalW, scale.x, center.x),
+                              geViewportCoordinate(depthDot(position, rows[1]), reciprocalW, scale.y, center.y));
+      screen = floor(screen * 16.0) / 16.0;
+      return (screen - center) * vec2(1.0, -1.0) / abs(scale);
     }
   #endif
 #endif
@@ -937,6 +959,9 @@ void main() {
     gl_Position = u_modelViewProjMatrix * pos;
     #ifndef TRANSFORM_2D
       gl_Position.xy *= u_viewportSign;
+      #ifdef TRIANGLE_PRIMITIVE
+        if (gl_Position.w > 0.0) gl_Position.xy = geTrianglePosition(pos, gl_Position.xy / gl_Position.w) * gl_Position.w;
+      #endif
     #endif
     #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)
       // The GE includes the top edge of a triangle or rectangle and the right edge of a vertical line.
@@ -1020,6 +1045,13 @@ void main() {
       v_Texcoord = vec4(shadeCoordinate(u_shadeU, worldPosition.xyz, normal, viewDirection),
                        shadeCoordinate(u_shadeV, worldPosition.xyz, normal, viewDirection), 0.0, 1.0);
     #endif
+  #endif
+  #if defined(VERTEX_TEXTURE) && defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D) && !defined(TEXTURE_PROJECTION)
+    highp float clipW = depthDot(pos, transpose(u_modelViewProjMatrix)[3]);
+    highp float q = geReciprocal(clipW);
+    highp vec2 uv = uintBitsToFloat(floatBitsToUint(v_Texcoord.xy) & uvec2(0xffffff00u));
+    highp vec2 st = uintBitsToFloat(floatBitsToUint(uv * q) & uvec2(0xffffff00u));
+    v_Texcoord = vec4(st, q, 0.0) * gl_Position.w;
   #endif
 }
 `

@@ -858,12 +858,16 @@ export class WebGlPspDrawDriver {
             const ratio = this.getScaleRatio();
             const viewportWidth = vs.transform2D ? this.canvas.width : Math.abs(state.viewport.width * 2) * ratio;
             const viewportHeight = vs.transform2D ? this.canvas.height : Math.abs(state.viewport.height * 2) * ratio;
-            const step = 1 / 16;
             const line = (effects & VertexEffects.Lines) !== 0;
+            const step = !vs.transform2D && !line && vs.position === NumericEnum.Float ? 0 : 1 / 16;
             const x = throughSprite ? 0 : line ? step : -step;
             const y = line ? 0 : step * (throughSprite ? ratio : 1);
             program.getUniform('u_rasterEdgeBias').set4f(viewportWidth > 0 ? 2 * x / viewportWidth : 0,
                 viewportHeight > 0 ? 2 * y / viewportHeight : 0, x, y);
+            if (!vs.transform2D && (effects & VertexEffects.Triangles)) {
+                const viewport = state.viewport;
+                program.getUniform('u_geTriangleViewport').set4f(viewport.width, viewport.height, viewport.x, viewport.y);
+            }
         }
 		if (vs.hasPosition) {
 			const type = projectedSprite ? GL.FLOAT : convertVertexNumericEnum[vs.position];
