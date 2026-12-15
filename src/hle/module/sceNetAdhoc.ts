@@ -229,8 +229,6 @@ export class sceNetAdhoc {
         port &= 0xFFFF;
         if (!port || port === 0xFFFF) return Errors.ERROR_NET_ADHOC_INVALID_PORT;
         if (length < 0 || length > 65523 || length > (data?.available ?? 0)) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
-        if (this.context.netManager.adhocGroup === undefined) return Errors.ERROR_NET_ADHOC_INVALID_ADDRESS;
-
         const payload = length ? data!.readBytes(length).slice() : new Uint8Array(0);
         const network = this.context.netManager;
         if (network.isLocalMac(mac)) {

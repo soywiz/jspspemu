@@ -563,8 +563,12 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/vertices/colors',
     'gpu/vertices/morph',
     'gpu/vertices/texcoords',
+    'net/adhoc/pair/leftdata_client',
+    'net/adhoc/pair/leftdata_host',
     'net/adhoc/pair/listsizes_client',
     'net/adhoc/pair/listsizes_host',
+    'net/adhoc/pair/pdpleave_client',
+    'net/adhoc/pair/pdpleave_host',
     'net/adhoc/pair/scaninfo_client',
     'net/adhoc/pair/scaninfo_host',
 ];

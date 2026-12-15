@@ -40,7 +40,7 @@ interface TestResult {
 
 async function runCase(test: string, backend: CpuBackend): Promise<TestResult> {
     try {
-        await runPspAutotest(test, backend, createRenderer);
+        await runPspAutotest(test, backend, test.startsWith('net/adhoc/pair/') ? undefined : createRenderer);
         return {test, backend};
     } catch (reason) {
         return {test, backend, error: String(reason)};

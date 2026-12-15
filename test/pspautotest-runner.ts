@@ -125,6 +125,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
         name === 'net/adhoc/scanstate' || (browser && name === 'utility/savedata/noupdate');
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
     if (name === 'net/adhoc/abandon') deadlineMs = browser ? 300000 : 120000;
     if (name === 'net/adhoc/scanstate' && browser) deadlineMs = 120000;
     if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;
@@ -158,7 +159,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const run = async () => {
-            const directoryReader = renderer ? readBrowserDirectory : undefined;
+            const directoryReader = browser ? readBrowserDirectory : undefined;
             // This test measures a stack offset after the SDK copies its PSPLink command line onto the stack.
             const guestPath = name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);

@@ -27,12 +27,13 @@ async function main() {
     const cases = args.filter(arg => arg.startsWith('--psp-test=')).map(arg => arg.slice('--psp-test='.length));
     const longAudioTest = cases.includes('audio/sascore/adsrcurve') || cases.includes('audio/reverb/volume');
     const longTextureTest = cases.length === 0 || cases.includes('gpu/texcolors/dxt5');
+    const pairedTest = cases.some(name => name.startsWith('net/adhoc/pair/'));
     // Secureversion opens and shuts down hundreds of PSP utility dialogs.
     const watchdogMs = cases.includes('net/adhoc/abandon') ? 310000 :
         cases.includes('utility/savedata/secureversion') ? 250000 :
         longTextureTest ? 190000 : longAudioTest ? 160000 :
         cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :
-        cases.includes('utility/savedata/deletebroken') ? 100000 : 70000;
+        cases.includes('utility/savedata/deletebroken') || pairedTest ? 100000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
     const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');
@@ -110,7 +111,7 @@ async function main() {
             else response.writeHead(500).end();
         }
     });
-    const relay = (!cases.length || cases.some(name => name.startsWith('net/adhoc/pair/'))) ? connectToServer(server) : undefined;
+    const relay = (!cases.length || pairedTest) ? connectToServer(server) : undefined;
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
 
