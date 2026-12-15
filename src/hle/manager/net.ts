@@ -14,6 +14,7 @@ export interface AdhocNetwork {
 	group: string;
 	channel: number;
 	bssid: Uint8Array;
+	mode?: number;
 }
 
 export interface AdhocPeer {
@@ -124,6 +125,7 @@ export class NetManager {
 			nickname: this.adhocNickname, channel: String(this.adhocNetwork?.channel ?? this.adhocChannel),
 		});
 		if (this.adhocNetwork) params.set('bssid', mac2string(this.adhocNetwork.bssid));
+		if (this.adhocNetwork?.mode === 1) params.set('mode', '1');
 		if (this.joinByName) params.set('joinByName', '1');
 		const socket = this.openRelay(params);
 		if (!socket) return;
@@ -226,10 +228,10 @@ function validMac(value: unknown): value is string {
 
 function readAdhocNetwork(value: unknown): AdhocNetwork | undefined {
 	if (!value || typeof value !== 'object') return;
-	const {group, channel, bssid} = value as {group?: unknown; channel?: unknown; bssid?: unknown};
+	const {group, channel, bssid, mode} = value as {group?: unknown; channel?: unknown; bssid?: unknown; mode?: unknown};
 	if (typeof group !== 'string' || !/^[a-zA-Z0-9]{0,8}$/.test(group) ||
 		typeof channel !== 'number' || ![1, 6, 11].includes(channel) || !validMac(bssid)) return;
-	return {group, channel, bssid: string2mac(bssid)};
+	return {group, channel, bssid: string2mac(bssid), mode: mode === 1 ? 1 : 0};
 }
 
 function readAdhocPeer(value: unknown): AdhocPeer | undefined {

@@ -8,7 +8,7 @@ import {AdhocPeer, NetPacket} from "../manager/net";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import {BYTES, FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 
 const PDP_PACKET_TYPE = 'sceNetAdhocPdpSend';
 const PDP_STAT_SIZE = 20;
@@ -360,38 +360,38 @@ export class sceNetAdhoc {
 
 	/** Create own game object type data. */
 	@nativeFunction(0x7F75C338, 150)
-    @I32 sceNetAdhocGameModeCreateMaster(@BYTES data: Stream) {
-		throw (new Error("Not implemented sceNetAdhocGameModeCreateMaster"));
+    @I32 sceNetAdhocGameModeCreateMaster(@PTR buffer: Stream | null, @I32 size: number) {
+        return this.context.adhocControl?.gameModeData.createMaster(buffer, size) ?? Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
 	}
 
 	/** Create peer game object type data. */
 	@nativeFunction(0x3278AB0C, 150)
-    @I32 sceNetAdhocGameModeCreateReplica(@FBYTES(6) mac: Uint8Array, @BYTES data: Stream) {
-		throw (new Error("Not implemented sceNetAdhocGameModeCreateReplica"));
+    @I32 sceNetAdhocGameModeCreateReplica(@PTR mac: Stream | null, @PTR buffer: Stream | null, @I32 size: number) {
+        return this.context.adhocControl?.gameModeData.createReplica(mac, buffer, size) ?? Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
 	}
 
 	/** Update own game object type data. */
 	@nativeFunction(0x98C204C8, 150)
     @I32 sceNetAdhocGameModeUpdateMaster() {
-		throw (new Error("Not implemented sceNetAdhocGameModeUpdateMaster"));
+        return this.context.adhocControl?.gameModeData.updateMaster() ?? Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
 	}
 
 	/** Update peer game object type data. */
 	@nativeFunction(0xFA324B4E, 150)
-    @I32 sceNetAdhocGameModeUpdateReplica(@I32 id: number, @I32 unk1: number) {
-		throw (new Error("Not implemented sceNetAdhocGameModeUpdateReplica"));
+    @I32 sceNetAdhocGameModeUpdateReplica(@I32 id: number, @PTR information: Stream | null) {
+        return this.context.adhocControl?.gameModeData.updateReplica(id, information) ?? Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
 	}
 
 	/** Delete own game object type data. */
 	@nativeFunction(0xA0229362, 150)
     @I32 sceNetAdhocGameModeDeleteMaster() {
-		throw (new Error("Not implemented sceNetAdhocGameModeDeleteMaster"));
+        return this.context.adhocControl?.gameModeData.deleteMaster() ?? Errors.ERROR_NET_ADHOC_GAME_MODE_NOT_CREATED;
 	}
 
 	/** Delete peer game object type data. */
 	@nativeFunction(0x0B2228E9, 150)
     @I32 sceNetAdhocGameModeDeleteReplica(@I32 id: number) {
-		throw (new Error("Not implemented sceNetAdhocGameModeDeleteReplica"));
+        return this.context.adhocControl?.gameModeData.deleteReplica(id) ?? Errors.ERROR_NET_ADHOC_GAME_MODE_NOT_CREATED;
 	}
 
     @nativeFunction(0x877F6D66, 150)

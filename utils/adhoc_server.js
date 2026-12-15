@@ -44,7 +44,7 @@ function connectToServer(server) {
     function announceDiscovery(product, group) {
         const watching = discoveries.get(`${product}:${group}`);
         if (!watching?.size) return;
-        const existing = [...rooms.values()].some(room => room.product === product && room.network.group === group);
+        const existing = [...rooms.values()].some(room => room.product === product && room.network.group === group && !room.network.mode);
         if (!existing && watching.size < 2) return;
         let host = !existing;
         for (const socket of watching) {
@@ -63,7 +63,8 @@ function connectToServer(server) {
             return;
         }
         if (url.searchParams.get('scan') === '1') {
-            const networks = [...rooms.values()].filter(room => room.product === product && room.network.group).map(room => room.network);
+            const networks = [...rooms.values()].filter(({product: roomProduct, network, peers}) =>
+                roomProduct === product && network.group && (!network.mode || peers.has(network.bssid))).map(room => room.network);
             socket.send(JSON.stringify({from: serverMac, type: 'scan', payload: networks}));
             socket.close();
             return;
@@ -91,17 +92,19 @@ function connectToServer(server) {
         const group = url.searchParams.get('group') ?? '';
         const requestedBssid = url.searchParams.get('bssid');
         const wanted = url.searchParams.get('mac');
+        const mode = url.searchParams.get('mode') === '1' ? 1 : 0;
         if (!/^[a-zA-Z0-9]{0,8}$/.test(group) ||
+            (mode && requestedBssid === null) ||
             (requestedBssid !== null && !macPattern.test(requestedBssid)) ||
             (wanted !== null && (!macPattern.test(wanted) || (parseInt(wanted.slice(0, 2), 16) & 3) !== 2))) {
             socket.close(1008, 'Invalid group or address');
             return;
         }
-        const prefix = `${product}:${group}:`;
+        const prefix = `${product}:${group}:${mode}:`;
         const byName = requestedBssid === null || url.searchParams.get('joinByName') === '1';
         let existing = rooms.get(prefix + requestedBssid);
         if (!existing && byName) {
-            existing = [...rooms.values()].find(room => room.product === product && room.network.group === group);
+            existing = [...rooms.values()].find(room => room.product === product && room.network.group === group && room.network.mode === mode);
         }
         if (wanted !== null && existing?.peers.has(wanted)) {
             socket.close(1008, 'Address already in use');
@@ -120,6 +123,7 @@ function connectToServer(server) {
                 group,
                 channel: [1, 6, 11].includes(channel) ? channel : 1,
                 bssid,
+                mode,
             },
         };
         const nickname = (url.searchParams.get('nickname') ?? '').slice(0, 127);

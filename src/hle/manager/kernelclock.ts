@@ -17,6 +17,7 @@ export class KernelClock {
     constructor(private wakeScheduler: () => void) { }
 
     get microseconds() { return this.cycles / CYCLES_PER_MICROSECOND; }
+    get eventMicroseconds() { return (this.cycles + this.elapsedIdleCycles()) / CYCLES_PER_MICROSECOND; }
     get isIdle() { return this.idleStart !== undefined; }
     private get timeUntilDeadline() { return (this.timers[0]?.deadline ?? Infinity) - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
@@ -89,10 +90,15 @@ export class KernelClock {
     leaveIdle() {
         if (this.idleStart === undefined) return;
         // A host event can wake the CPU early. A late host timer cannot skip a guest deadline.
-        const elapsed = (performance.now() - this.idleStart) * CYCLES_PER_MICROSECOND * 1000;
-        this.cycles += Math.max(0, Math.min(Math.floor(elapsed), this.timeUntilDeadline));
+        this.cycles += this.elapsedIdleCycles();
         if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
         this.idleStart = this.idleTimer = undefined;
+    }
+
+    private elapsedIdleCycles() {
+        if (this.idleStart === undefined) return 0;
+        const elapsed = (performance.now() - this.idleStart) * CYCLES_PER_MICROSECOND * 1000;
+        return Math.max(0, Math.min(Math.floor(elapsed), this.timeUntilDeadline));
     }
 
     stop() {

@@ -2,16 +2,21 @@ import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
 import {mac2string} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {ADHOC_GAME_MODE_PORT, AdhocGameModeData} from "../manager/adhoc_gamemode";
 import {AdhocNetwork, AdhocPeer} from "../manager/net";
 import {I32, nativeFunction, PTR, STRING, U32} from "../utils";
 
 const SCAN_INFO_SIZE = 28;
 const PEER_INFO_SIZE = 152;
+const GAME_MODE_MEMBER_LIMIT = 16;
+const GAME_MODE_READY_PACKET = 'GameModeMembers';
+const BROADCAST_MAC = new Uint8Array(6);
 
 const enum State {
     Disconnected = 0,
     Connected = 1,
     Scan = 2,
+    GameMode = 3,
     Discover = 4,
     WakeOnLan = 5,
 }
@@ -21,6 +26,7 @@ const enum Event {
     Connected = 1,
     Disconnected = 2,
     Scan = 3,
+    GameMode = 4,
     Wake = 6,
 }
 
@@ -31,13 +37,19 @@ export class sceNetAdhocctl {
     private cancelPending?: () => void;
     private cancelIdleDisconnect?: () => void;
     private cancelScan?: () => void;
+    private cancelGameModeJoin?: () => void;
+    private gameModeMembers?: Uint8Array[];
+    readonly gameModeData: AdhocGameModeData;
     private scannedNetworks: AdhocNetwork[] = [];
     private readonly handlers = new Map<number, {callback: number; argument: number}>();
 
-    constructor(private context: EmulatorContext) { context.adhocControl = this; }
+    constructor(private context: EmulatorContext) {
+        this.gameModeData = new AdhocGameModeData(context);
+        context.adhocControl = this;
+    }
 
     get disconnected() { return this.state === State.Disconnected; }
-    get transitioning() { return this.cancelPending !== undefined; }
+    get transitioning() { return this.cancelPending !== undefined || this.cancelGameModeJoin !== undefined; }
 
     enterDiscovery(wakeOnLan: boolean) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
@@ -55,7 +67,7 @@ export class sceNetAdhocctl {
     }
 
     joinDiscoveredNetwork(group: string) {
-        const matches = this.scannedNetworks.filter(network => network.group === group);
+        const matches = this.scannedNetworks.filter(network => network.group === group && !network.mode);
         matches.sort((a, b) => mac2string(a.bssid).localeCompare(mac2string(b.bssid)));
         const target = matches[0];
         return target && this.connect(group, 1200000, target);
@@ -90,6 +102,7 @@ export class sceNetAdhocctl {
 
     private clearSession() {
         this.cancelTransition();
+        this.clearGameMode();
         this.clearIdleDisconnect();
         this.cancelScan?.();
         this.cancelScan = undefined;
@@ -107,7 +120,7 @@ export class sceNetAdhocctl {
 
     @nativeFunction(0x0AD043ED, 150)
     @I32 sceNetAdhocctlConnect(@STRING group: string | null) {
-        const network = this.scannedNetworks.find(entry => entry.group === group);
+        const network = this.scannedNetworks.find(entry => entry.group === group && !entry.mode);
         return this.connect(group, 4100000, network, true);
     }
 
@@ -138,6 +151,134 @@ export class sceNetAdhocctl {
         return 0;
     }
 
+    @nativeFunction(0xA5C055CE, 150)
+    @I32 sceNetAdhocctlCreateEnterGameMode(@STRING group: string | null, @I32 type: number, @I32 count: number,
+        @PTR addresses: Stream | null, @U32 timeout: number, @I32 flag: number) {
+        return this.createGameMode(group, type, count, count, addresses, timeout);
+    }
+
+    @nativeFunction(0xB0B80E80, 150)
+    @I32 sceNetAdhocctlCreateEnterGameModeMin(@STRING group: string | null, @I32 type: number, @I32 minimum: number,
+        @I32 count: number, @PTR addresses: Stream | null, @U32 timeout: number, @I32 flag: number) {
+        return this.createGameMode(group, type, minimum, count, addresses, timeout);
+    }
+
+    private createGameMode(group: string | null, type: number, minimum: number, count: number, addresses: Stream | null, timeout: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!group || !/^[a-zA-Z0-9]{1,8}$/.test(group) || type < 1 || type > 3 ||
+            minimum < 2 || minimum > count || count > (type === 1 ? 4 : GAME_MODE_MEMBER_LIMIT) ||
+            !addresses || addresses.available < count * 6) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        const error = this.requestError();
+        if (error !== undefined) return error;
+        const network = this.context.netManager;
+        const members = Array.from({length: count}, () => addresses.readBytes(6).slice());
+        if (!network.isLocalMac(members[0])) {
+            this.notifyLater(Event.Error, 1000, SceKernelErrors.ERROR_NET_ADHOC_INVALID_ADDRESS);
+            return 0;
+        }
+        members[0] = network.mac;
+        this.beginGameMode(group, members[0], timeout, members);
+        return 0;
+    }
+
+    @nativeFunction(0x1FF89745, 150)
+    @I32 sceNetAdhocctlJoinEnterGameMode(@STRING group: string | null, @PTR address: Stream | null,
+        @U32 timeout: number, @I32 flag: number) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!group || !/^[a-zA-Z0-9]{1,8}$/.test(group) || !address || address.available < 6) {
+            return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        }
+        const error = this.requestError();
+        if (error !== undefined) return error;
+        this.beginGameMode(group, address.readBytes(6).slice(), timeout);
+        return 0;
+    }
+
+    private beginGameMode(group: string, host: Uint8Array, timeout: number, members?: Uint8Array[]) {
+        this.clearIdleDisconnect();
+        const network = this.context.netManager;
+        const clock = this.context.threadManager.clock;
+        const start = clock.microseconds;
+        const hostAddress = mac2string(host);
+        const scanned = this.scannedNetworks.find(entry => entry.mode === 1 && entry.group === group && mac2string(entry.bssid) === hostAddress);
+        let cancelReady: (() => void) | undefined;
+        const enter = (roster: Uint8Array[]) => {
+            this.cancelGameModeJoin?.();
+            this.gameModeMembers = roster;
+            this.gameModeData.start(roster);
+            this.state = State.GameMode;
+            this.notify(Event.GameMode);
+        };
+        const ready = (peers: AdhocPeer[]) => {
+            const online = new Set(peers.map(peer => mac2string(peer.mac)));
+            if (!members?.slice(1).every(member => online.has(mac2string(member)))) {
+                cancelReady?.();
+                cancelReady = undefined;
+                return;
+            }
+            if (cancelReady) return;
+            // A host holds its initial join window open before synchronizing with the participants.
+            const delay = Math.max(0, 3000000 - (clock.microseconds - start)) + 1350000;
+            cancelReady = clock.schedule(delay, () => {
+                const bytes = new Uint8Array(members.length * 6);
+                members.forEach((mac, index) => bytes.set(mac, index * 6));
+                network.send(ADHOC_GAME_MODE_PORT, GAME_MODE_READY_PACKET, BROADCAST_MAC, bytes);
+                enter(members);
+            });
+        };
+        const listener = members ? network.onAdhocPeersChanged.add(ready) :
+            network.onmessage(ADHOC_GAME_MODE_PORT).add(packet => {
+                const {payload} = packet;
+                if (packet.type !== GAME_MODE_READY_PACKET || mac2string(packet.mac) !== hostAddress ||
+                    payload.length < 12 || payload.length > GAME_MODE_MEMBER_LIMIT * 6 || payload.length % 6 ||
+                    mac2string(payload.subarray(0, 6)) !== hostAddress) return;
+                const roster = Array.from({length: payload.length / 6}, (_, index) => payload.subarray(index * 6, index * 6 + 6));
+                if (roster.some(mac => network.isLocalMac(mac))) enter(roster);
+            });
+        const cancelConnect = clock.schedule(members ? 1800000 : 1000, () => {
+            network.joinAdhocGroup(group, {
+                group, bssid: host, channel: scanned?.channel ?? (this.context.config.adhocChannel || 1), mode: 1,
+            }, false);
+        });
+        const cancelTimeout = timeout ? clock.schedule(timeout, () => {
+            this.clearGameMode();
+            network.leaveAdhocGroup();
+            this.notify(Event.Error, SceKernelErrors.ERROR_NET_ADHOCCTL_TIMEOUT);
+        }) : undefined;
+        this.cancelGameModeJoin = () => {
+            this.cancelGameModeJoin = undefined;
+            listener.cancel();
+            cancelConnect();
+            cancelReady?.();
+            cancelTimeout?.();
+        };
+    }
+
+    @nativeFunction(0xCF8E084D, 150)
+    @I32 sceNetAdhocctlExitGameMode() {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (this.transitioning) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
+        if (this.state === State.Connected) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_IBSS;
+        if (this.state === State.GameMode) this.disconnect(645000);
+        return 0;
+    }
+
+    @nativeFunction(0x5A014CE0, 150)
+    @I32 sceNetAdhocctlGetGameModeInfo(@PTR output: Stream | null) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!this.gameModeMembers) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_IN_GAME_MODE;
+        if (!output || output.available < 4 + GAME_MODE_MEMBER_LIMIT * 6) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        output.writeInt32(this.gameModeMembers.length);
+        for (const mac of this.gameModeMembers) output.writeBytes(mac);
+        return 0;
+    }
+
+    private clearGameMode() {
+        this.cancelGameModeJoin?.();
+        this.gameModeMembers = undefined;
+        this.gameModeData.stop();
+    }
+
     @nativeFunction(0x08FFF7A0, 150)
     @I32 sceNetAdhocctlScan() {
         const error = this.requestError();
@@ -163,7 +304,7 @@ export class sceNetAdhocctl {
     @nativeFunction(0x34401D65, 150)
     @I32 sceNetAdhocctlDisconnect() {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
-        if (this.cancelPending) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
+        if (this.transitioning) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         if (this.state === State.Disconnected) {
             this.clearIdleDisconnect();
             this.cancelIdleDisconnect = this.context.threadManager.clock.schedule(140000, () => {
@@ -172,12 +313,17 @@ export class sceNetAdhocctl {
             });
             return 0;
         }
-        this.scheduleTransition(140000, () => {
+        this.disconnect(this.state === State.GameMode ? 645000 : 140000);
+        return 0;
+    }
+
+    private disconnect(delay: number) {
+        this.scheduleTransition(delay, () => {
+            this.clearGameMode();
             this.context.netManager.leaveAdhocGroup();
             this.state = State.Disconnected;
             this.notify(Event.Disconnected);
         });
-        return 0;
     }
 
     @nativeFunction(0x20B317A0, 150)
@@ -217,7 +363,7 @@ export class sceNetAdhocctl {
     @I32 sceNetAdhocctlGetParameter(@PTR output: Stream | null) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         const network = this.context.netManager.adhocNetwork;
-        if (!network) return SceKernelErrors.ERROR_NET_ADHOCCTL_DISCONNECTED;
+        if (!network || this.disconnected) return SceKernelErrors.ERROR_NET_ADHOCCTL_DISCONNECTED;
         if (!output || output.available < 148) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
 
         const parameter = new Uint8Array(148);
@@ -270,7 +416,7 @@ export class sceNetAdhocctl {
     @I32 sceNetAdhocctlGetPeerList(@PTR size: Stream | null, @U32 output: number) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!size || size.available < 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
-        if (this.state !== State.Connected) {
+        if (this.state !== State.Connected && this.state !== State.GameMode) {
             size.writeInt32(0);
             return SceKernelErrors.ERROR_NET_ADHOC_NOT_IN_GROUP;
         }
@@ -290,6 +436,8 @@ export class sceNetAdhocctl {
             record.writeString(network.group);
             record.position = 16;
             record.writeBytes(network.bssid);
+            record.position = 24;
+            record.writeInt32(network.mode ?? 0);
             stream.writeBytes(record.toUInt8Array());
         });
     }
@@ -332,10 +480,10 @@ export class sceNetAdhocctl {
 
     private requestError() {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
-        if (this.cancelPending || this.state === State.Discover || this.state === State.WakeOnLan) {
+        if (this.transitioning || this.state === State.Discover || this.state === State.WakeOnLan) {
             return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         }
-        if (this.state === State.Connected) {
+        if (this.state === State.Connected || this.state === State.GameMode) {
             this.notifyLater(Event.Error, 1000, SceKernelErrors.ERROR_NET_ADHOCCTL_ALREADY_CONNECTED);
             return 0;
         }

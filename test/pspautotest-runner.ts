@@ -229,7 +229,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     // These cases repeat operations with guest waits. Nested browser timers also slow savedata polling.
     const browser = typeof document !== 'undefined';
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
-        name === 'net/adhoc/scanstate' || (browser && name === 'utility/savedata/noupdate');
+        name === 'net/adhoc/scanstate' || name === 'net/adhoc/gamemode' || (browser && name === 'utility/savedata/noupdate');
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
