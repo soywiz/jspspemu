@@ -130,6 +130,7 @@ export class Emulator {
     async saveState() {
         await this.atStateBoundary(vblankEnd => {
             const time = performance.now();
+            this.memory.flushVramWrites();
             const state = new SaveState(this.context, [
                 this.canvas, this.webgl_canvas, this.context.symbolLookup, this.cpuConfig,
                 this.gpuStats, this.gpu.onDrawBatches, this.storageVfs,
@@ -146,6 +147,7 @@ export class Emulator {
         if (!saved) throw new Error('Save a state for this game first.');
         await this.atStateBoundary(() => {
             const channels = this.audio.playingChannels.elements.slice();
+            this.memory.flushVramWrites();
             saved.state.restore();
             this.threadManager.invalidateCode();
             this.memory.invalidateDataAll.dispatch();
@@ -179,7 +181,10 @@ export class Emulator {
                     try {
                         restored = operation(vblankEnd);
                     } finally {
-                        if (restored) this.threadManager.eventOcurred();
+                        if (restored) {
+                            clock.resetHostTiming();
+                            this.threadManager.eventOcurred();
+                        }
                         else if (wasIdle) clock.idle();
                         this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
                     }
@@ -240,7 +245,8 @@ export class Emulator {
         this.fileManager = previous?.fileManager ?? new FileManager()
         this.interop = new Interop()
         this.callbackManager = new CallbackManager(this.interop, this.context.kernelObjects)
-        this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager, this.syscallManager, this.cpuConfig)
+        this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager,
+            this.syscallManager, this.cpuConfig, !!this.canvas)
         if (previous) {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
             this.threadManager.exitResolve = previous.threadManager.exitResolve;

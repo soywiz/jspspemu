@@ -18,13 +18,20 @@ describe('save states', () => {
             const vram = 0x04000000;
             const byte = emulator.memory.getPointerU8Array(address, 1);
             byte[0] = 123;
-            emulator.memory.sb(vram, 45);
+            let readbacks = 0;
+            emulator.memory.deferVramWrite(vram, 4, 4, destination => {
+                if (destination) {
+                    destination[0] = 45;
+                    readbacks++;
+                }
+            });
             thread.state.fpr_i[2] = 0x7fc01234;
             thread.start();
             const wait = semaphores.wait(thread, semaphore, 1, null, AcceptCallbacks.NO);
             assert.ok(wait instanceof WaitingThreadInfo);
             thread.suspendUntilDone(wait as WaitingThreadInfo<number>);
             await emulator.saveState();
+            assert.equal(readbacks, 1);
 
             for (let attempt = 0; attempt < 2; attempt++) {
                 semaphores.signal(semaphore, 1, 10);
@@ -38,6 +45,7 @@ describe('save states', () => {
 
                 assert.equal(byte[0], 123);
                 assert.equal(emulator.memory.lbu(vram), 45);
+                assert.equal(readbacks, 1);
                 assert.equal(emulator.memory.lbu(address + 0x1000), 0);
                 assert.equal(thread.state.fpr_i[2], 0x7fc01234);
                 assert.ok(!thread.running && thread.waitingPromise);

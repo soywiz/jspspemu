@@ -49,6 +49,25 @@ describe('PSP vblank', () => {
 });
 
 describe('PSP scheduler clock', () => {
+    it('services browser deadlines in order after the host timer wakes late', async () => {
+        const events: number[] = [];
+        const clock = new KernelClock(() => {
+            if (clock.runDue() && events.length === 1) clock.idle();
+        }, true);
+        try {
+            clock.schedule(1000, () => events.push(clock.microseconds));
+            clock.schedule(3000, () => events.push(clock.microseconds));
+            clock.idle();
+            // Hold the host past both deadlines before letting its callbacks run.
+            const until = performance.now() + 12;
+            while (performance.now() < until) { /* wait for host lateness */ }
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            assert.equal(events.join(','), '1000,3000');
+        } finally {
+            clock.stop();
+        }
+    });
+
     it('wakes for a timer scheduled while idle', async () => {
         for (const hasLaterTimer of [false, true]) {
             const clock = new KernelClock(() => clock.runDue());

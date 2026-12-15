@@ -86,7 +86,7 @@ export class SysMemUserForUser {
 		*/
 	@nativeFunction(0xA291F107, 150)
     @I32 sceKernelMaxFreeMemSize() {
-        return this.context.memoryManager.userPartition.getMaxContiguousFreeMemory();
+        return this.memory.getMaxUserMemoryBlockSize();
 	}
 
 	@nativeFunction(0x7591C7DB, 150)

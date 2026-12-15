@@ -226,6 +226,10 @@ export abstract class Memory {
         this.pendingVramWrites.set(start, {end, rowBytes, sourceAddress, finish});
     }
 
+    flushVramWrites() {
+        this.resolveVramWrites(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
+    }
+
     protected resolveVramWrites(start: number, size: number) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             start + size <= Memory.DEFAULT_FRAME_ADDRESS || !this.pendingVramWrites.size) return;

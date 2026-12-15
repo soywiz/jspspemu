@@ -1,11 +1,23 @@
 ﻿
 
 import {assert, before, after, it, describe} from "../@microtest";
-import {MemoryAnchor, MemoryPartition} from "../../src/hle/manager/memory";
+import {MemoryAnchor, MemoryManager, MemoryPartition} from "../../src/hle/manager/memory";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe("memorymanager", () => {
+    it("reports the largest allocatable user block after an unaligned executable", () => {
+        const manager = new MemoryManager();
+        const partition = manager.userPartition;
+        partition.allocateLow(0x1040);
+        partition.allocateHigh(0x1080);
+
+        const size = manager.getMaxUserMemoryBlockSize();
+        assert.equal(size, partition.size - 0x2200);
+        const uid = manager.allocateMemoryBlock(2, 'heap', MemoryAnchor.Low, size, 0);
+        assert.equal(manager.memoryBlocks.get(uid)?.size, size);
+    });
+
     it("low", () => {
         const partition = new MemoryPartition("test", 0, 100, false);
         assert.equal(partition.getMaxContiguousFreeMemory(), 100);

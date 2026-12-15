@@ -5,6 +5,8 @@ interface Timer {
 
 const CYCLES_PER_MICROSECOND = 222;
 const MAX_HOST_TIMEOUT = 0x7FFFFFFF;
+const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
+const MAX_IDLE_OVERRUN_MS = 32;
 
 export class KernelClock {
     // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
@@ -13,8 +15,9 @@ export class KernelClock {
     private timers: Timer[] = [];
     private idleStart: number | undefined;
     private idleTimer: ReturnType<typeof setTimeout> | undefined;
+    private hostClockOffset?: number;
 
-    constructor(private wakeScheduler: () => void) { }
+    constructor(private wakeScheduler: () => void, private readonly followHostTime = false) { }
 
     get microseconds() { return this.cycles / CYCLES_PER_MICROSECOND; }
     get eventMicroseconds() { return (this.cycles + this.elapsedIdleCycles()) / CYCLES_PER_MICROSECOND; }
@@ -68,11 +71,28 @@ export class KernelClock {
     }
 
     idle() {
-        this.idleStart = performance.now();
         const timer = this.timers[0];
-        if (!timer) return;
-        const milliseconds = (timer.deadline - this.cycles) / (CYCLES_PER_MICROSECOND * 1000);
-        if (milliseconds <= 0) return;
+        const now = this.idleStart = performance.now();
+        if (!timer) {
+            this.resetHostTiming();
+            return;
+        }
+        if (this.followHostTime) {
+            const guestMs = this.cycles / CYCLES_PER_MILLISECOND;
+            const observedOffset = this.idleStart - guestMs;
+            const offset = this.hostClockOffset ?? observedOffset;
+            // Preserve the host deadline across both timer wakeups and scheduler work.
+            this.hostClockOffset = Math.min(observedOffset, Math.max(observedOffset - MAX_IDLE_OVERRUN_MS, offset));
+            this.idleStart = this.hostClockOffset + guestMs;
+        }
+        const milliseconds = this.timeUntilDeadline / CYCLES_PER_MILLISECOND - (now - this.idleStart);
+        if (milliseconds <= 0) {
+            if (this.followHostTime) {
+                this.leaveIdle();
+                this.wakeScheduler();
+            }
+            return;
+        }
         if (milliseconds > MAX_HOST_TIMEOUT) {
             this.idleTimer = setTimeout(() => {
                 this.leaveIdle();
@@ -97,12 +117,17 @@ export class KernelClock {
 
     private elapsedIdleCycles() {
         if (this.idleStart === undefined) return 0;
-        const elapsed = (performance.now() - this.idleStart) * CYCLES_PER_MICROSECOND * 1000;
+        const elapsed = (performance.now() - this.idleStart) * CYCLES_PER_MILLISECOND;
         return Math.max(0, Math.min(Math.floor(elapsed), this.timeUntilDeadline));
+    }
+
+    resetHostTiming() {
+        this.hostClockOffset = undefined;
     }
 
     stop() {
         this.leaveIdle();
         this.timers.length = 0;
+        this.resetHostTiming();
     }
 }

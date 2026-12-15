@@ -10,6 +10,8 @@ enum MemoryPartitions {
     UserStacks = 6,
 }
 
+const memoryBlockAlignment = 256;
+
 export enum MemoryAnchor {
     Low = 0,
     High = 1,
@@ -176,8 +178,12 @@ export class MemoryPartition {
         return this.nonAllocatedPartitions.reduce<number>((prev, item) => item.size + prev, 0);
     }
 
-	getMaxContiguousFreeMemory() {
-		return this.nonAllocatedPartitions.reduce((largest, item) => Math.max(largest, item.size), 0);
+	getMaxContiguousFreeMemory(alignment = 1) {
+		return this.nonAllocatedPartitions.reduce((largest, item) => {
+		    const low = Math.ceil(item.low / alignment) * alignment;
+		    const high = Math.floor(item.high / alignment) * alignment;
+		    return Math.max(largest, high - low);
+		}, 0);
     }
 
     private findFreeChildWithSize(size: number) {
@@ -219,6 +225,10 @@ export class MemoryManager {
 
     getMemoryBlockId(block: MemoryPartition) { return this.blockIds.get(block); }
 
+    getMaxUserMemoryBlockSize() {
+        return this.userPartition.getMaxContiguousFreeMemory(memoryBlockAlignment);
+    }
+
     getStackBlockId(stack: MemoryPartition) {
         const existing = this.blockIds.get(stack);
         if (existing !== undefined) return existing;
@@ -245,11 +255,11 @@ export class MemoryManager {
         if (name === null) return Errors.ERROR_ERROR;
         if (!size) return Errors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
         const arena = this.memoryPartitionsUid[partition];
-        const alignedSize = Math.ceil(size / 256) * 256;
-        const alignment = aligned ? Math.max(address, 256) : 256;
+        const alignedSize = Math.ceil(size / memoryBlockAlignment) * memoryBlockAlignment;
+        const alignment = aligned ? Math.max(address, memoryBlockAlignment) : memoryBlockAlignment;
         try {
             let block: MemoryPartition;
-            if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, Math.floor(address / 256) * 256, name);
+            if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, Math.floor(address / memoryBlockAlignment) * memoryBlockAlignment, name);
             else if (anchor === MemoryAnchor.High || anchor === MemoryAnchor.HighAligned) block = arena.allocateHigh(alignedSize, name, alignment);
             else block = arena.allocateLow(alignedSize, name, alignment);
             const id = this.memoryBlocks.allocate(block);

@@ -575,7 +575,7 @@ export class Thread {
 
 export class ThreadManager implements Component {
     readonly threadUids: KernelObjectCollection<Thread>;
-    readonly clock = new KernelClock(() => this.eventOcurred());
+    readonly clock: KernelClock;
     readonly lwMutexes: LwMutexManager;
     readonly mutexes: MutexManager;
     readonly mailboxes: MailboxManager;
@@ -623,8 +623,10 @@ export class ThreadManager implements Component {
         private callbackManager: CallbackManager,
         readonly memoryManager: MemoryManager,
         private syscallManager: SyscallManager,
-        private cpuConfig: CpuConfig
+        private cpuConfig: CpuConfig,
+        followHostTime = false,
     ) {
+        this.clock = new KernelClock(() => this.eventOcurred(), followHostTime);
 		const registry = memoryManager.kernelObjects;
 		this.threadUids = new KernelObjectCollection(registry, KernelObjectType.Thread);
 		this.alarms = new AlarmManager(this.clock, interruptManager, registry);
