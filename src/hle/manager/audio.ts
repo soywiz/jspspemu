@@ -27,7 +27,9 @@ export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null
 	if (channel.queuedUntil.length >= 2 || channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
 	if (buffer && buffer.available < channel.sampleCount * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
 	const result = buffer ? queueSrc(channel, now, volume, buffer) : 0;
-	if (!channel.queuedUntil.length) return 0;
+	// A second drain can arrive after the DMA descriptor was freed, while its final samples are still playing.
+	const deadline = channel.queuedUntil[0] ?? channel.playbackEnd;
+	if (deadline <= now) return 0;
 	if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 	if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 	if (channel.completion) {
@@ -38,7 +40,7 @@ export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null
 	channel.waiting = true;
 	let cancel!: () => void;
 	const promise = new PromiseFast<number>(resolve => {
-		cancel = clock.schedule(channel.queuedUntil[0] - now, () => {
+		cancel = clock.schedule(deadline - now, () => {
 			channel.waiting = false;
 			const active = audio.getSrcChannel(clock.microseconds);
 			const status = active === channel ? result : SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;

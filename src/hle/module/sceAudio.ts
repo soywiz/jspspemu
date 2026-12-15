@@ -205,10 +205,15 @@ export class sceAudio {
 		if (leftVolume >= 0) channel.leftVolume = leftVolume;
 		if (rightVolume >= 0) channel.rightVolume = rightVolume;
 		channel.nullSamples = buffer ? 0 : count;
-		if (!buffer) return count;
-
 		const clock = thread.manager.clock;
 		const now = clock.microseconds;
+		if (!buffer) {
+			channel.bufferEnd = now;
+			channel.bufferSamples = 0;
+			if (this.channels.every(other => other.bufferEnd <= now)) this.mixerBusyUntil = now;
+			return count;
+		}
+
 		let firstBlock: number;
 		if (now >= this.mixerBusyUntil) {
 			// Starting the mixer reads one 64-sample block immediately.
@@ -237,11 +242,14 @@ export class sceAudio {
 		if (!blocking || channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		// A drain submitted before the first mixer interrupt can hand off that block immediately.
+		const blocks = Math.ceil(channel.bufferSamples / mixerBlockSize);
+		const wait = buffer ? delay : Math.max(0, Math.min(delay, (blocks - 1) * mixerBlockTime));
 
 		channel.waiting = true;
 		let cancel!: () => void;
 		const promise = new PromiseFast<number>(resolve => {
-			cancel = clock.schedule(delay, () => {
+			cancel = clock.schedule(wait, () => {
 				channel.waiting = false;
 				const result = this.queuePcm(channel, leftVolume, rightVolume, buffer, thread);
 				thread.completeWait(promise, result);

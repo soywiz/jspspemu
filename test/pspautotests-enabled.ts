@@ -66,6 +66,7 @@ export const enabledPspAutotests: readonly string[] = [
     'audio/sascore/vag',
     'audio/sceaudio/datalen',
     'audio/sceaudio/input',
+    'audio/sceaudio/output',
     'audio/sceaudio/reserve',
     'audio/sceaudio/routing',
     'cpu/cop0/eret',

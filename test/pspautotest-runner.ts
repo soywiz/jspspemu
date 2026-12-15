@@ -59,6 +59,13 @@ function normalizeOutput(text: string, name: string) {
         // The PSPLink directory contains the build intermediates alongside the shipped fixture files.
         return output.replace(/^io\.(?:elf|o)\n/gm, '');
     }
+    if (name === 'audio/sceaudio/output') {
+        // The mixer may consume one 64-sample block before the caller reads the remaining length.
+        // An empty SRC drain can return on either side of the final codec wake within the same time bucket.
+        return output.replace(/^(\[x\]   after delay: 0x1040 \(took very little time, remaining: )0x(?:1000|1040) samples\)$/gm,
+            '$1one block of variation)')
+            .replace(/^\[[rx]\](   NULL: 0x0 \(took very little time, remaining: 0x0 samples\))$/gm, '[phase]$1');
+    }
     if (name === 'threads/scheduling/delaylen') {
         // The PSP reports the shortest observed duration to the nearest 10 microseconds.
         return output.replace(/^( +([1-9]\d*): )~(\d+)us, CB ~(\d+)us$/gm, (line, label, delay, plain, callback) => {
