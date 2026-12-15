@@ -79,7 +79,8 @@ export class sceNetAdhocctl {
 
     @nativeFunction(0x0AD043ED, 150)
     @I32 sceNetAdhocctlConnect(@STRING group: string | null) {
-        return this.connect(group, 4100000);
+        const network = this.scannedNetworks.find(entry => entry.group === group);
+        return this.connect(group, 4100000, network, true);
     }
 
     @nativeFunction(0x5E7F79C9, 150)
@@ -93,7 +94,7 @@ export class sceNetAdhocctl {
         return this.connect(group, 1200000, {group, channel, bssid});
     }
 
-    private connect(group: string | null, delay: number, target?: AdhocNetwork) {
+    private connect(group: string | null, delay: number, target?: AdhocNetwork, joinByName = false) {
         group ??= "";
         const error = this.requestError();
         if (error !== undefined) return error;
@@ -101,17 +102,8 @@ export class sceNetAdhocctl {
         this.clearIdleDisconnect();
         this.scheduleTransition(delay, () => {
             const network = this.context.netManager;
-            network.adhocGroup = group;
-            if (target) {
-                network.adhocNetwork = target;
-                network.waitForAdhocDiscovery(this.context.threadManager.clock);
-            } else {
-                const bssid = network.mac.slice();
-                bssid[0] = (bssid[0] & 0xFC) | 2;
-                bssid[5] ^= 0x80;
-                network.adhocNetwork = {group, channel: this.context.config.adhocChannel || 1, bssid};
-            }
-            network.connectOnce();
+            if (target) network.waitForAdhocDiscovery(this.context.threadManager.clock);
+            network.joinAdhocGroup(group, target, joinByName);
             this.state = State.Connected;
             this.notify(Event.Connected);
         });

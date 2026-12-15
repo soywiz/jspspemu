@@ -577,6 +577,8 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/leftdata_host',
     'net/adhoc/pair/leftptp_client',
     'net/adhoc/pair/leftptp_host',
+    'net/adhoc/pair/lifecycle_client',
+    'net/adhoc/pair/lifecycle_host',
     'net/adhoc/pair/listsizes_client',
     'net/adhoc/pair/listsizes_host',
     'net/adhoc/pair/matching_client',

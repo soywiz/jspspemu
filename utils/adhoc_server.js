@@ -56,17 +56,29 @@ function connectToServer(server) {
         }
 
         const group = url.searchParams.get('group') ?? '';
-        const key = product + ':' + group;
+        const requestedBssid = url.searchParams.get('bssid');
         const wanted = url.searchParams.get('mac');
-        const existing = rooms.get(key);
         if (!/^[a-zA-Z0-9]{0,8}$/.test(group) ||
-            (wanted !== null && (!macPattern.test(wanted) || (parseInt(wanted.slice(0, 2), 16) & 3) !== 2 || existing?.peers.has(wanted)))) {
+            (requestedBssid !== null && !macPattern.test(requestedBssid)) ||
+            (wanted !== null && (!macPattern.test(wanted) || (parseInt(wanted.slice(0, 2), 16) & 3) !== 2))) {
             socket.close(1008, 'Invalid group or address');
+            return;
+        }
+        const prefix = `${product}:${group}:`;
+        const byName = requestedBssid === null || url.searchParams.get('joinByName') === '1';
+        let existing = rooms.get(prefix + requestedBssid);
+        if (!existing && byName) {
+            existing = [...rooms.values()].find(room => room.product === product && room.network.group === group);
+        }
+        if (wanted !== null && existing?.peers.has(wanted)) {
+            socket.close(1008, 'Address already in use');
             return;
         }
 
         let address = wanted ?? randomMac();
         while (existing?.peers.has(address)) address = randomMac();
+        const bssid = existing?.network.bssid ?? requestedBssid ?? randomMac();
+        const key = prefix + bssid;
         const channel = Number(url.searchParams.get('channel'));
         const room = existing ?? {
             product,
@@ -74,7 +86,7 @@ function connectToServer(server) {
             network: {
                 group,
                 channel: [1, 6, 11].includes(channel) ? channel : 1,
-                bssid: address.slice(0, -2) + (parseInt(address.slice(-2), 16) ^ 0x80).toString(16).padStart(2, '0'),
+                bssid,
             },
         };
         const nickname = (url.searchParams.get('nickname') ?? '').slice(0, 127);

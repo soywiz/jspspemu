@@ -30,12 +30,13 @@ export class NetManager {
 	private adhocProduct = '';
 	private adhocNickname = '';
 	private adhocChannel = 1;
+	private joinByName = false;
 	private ws: WebSocket|null = null;
 	private reconnectTimer?: number;
 	private cancelDiscovery?: () => void;
 	private pendingPeers?: AdhocPeer[];
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
-	private readonly initialMac = Uint8Array.of(0x02, ...Array.from({length: 5}, () => Math.floor(Math.random() * 256)));
+	private readonly initialMac = randomLocalMac();
 	mac = this.initialMac;
 
 	isLocalMac(address: Uint8Array) {
@@ -78,12 +79,21 @@ export class NetManager {
 		return this._onmessageSignals[port];
 	}
 
+	joinAdhocGroup(group: string, network: AdhocNetwork | undefined, joinByName: boolean) {
+		this.adhocGroup = group;
+		this.adhocNetwork = network ?? {group, channel: this.adhocChannel, bssid: randomLocalMac()};
+		this.joinByName = joinByName;
+		this.connectOnce();
+	}
+
 	connectOnce() {
 		if (this.adhocGroup === undefined || this.ws || this.reconnectTimer !== undefined) return;
 		const params = new URLSearchParams({
 			group: this.adhocGroup, mac: mac2string(this.mac), product: this.adhocProduct,
-			nickname: this.adhocNickname, channel: String(this.adhocChannel),
+			nickname: this.adhocNickname, channel: String(this.adhocNetwork?.channel ?? this.adhocChannel),
 		});
+		if (this.adhocNetwork) params.set('bssid', mac2string(this.adhocNetwork.bssid));
+		if (this.joinByName) params.set('joinByName', '1');
 		const socket = this.openRelay(params);
 		if (!socket) return;
 		this.ws = socket;
@@ -105,7 +115,11 @@ export class NetManager {
 						if (validMac(info.payload)) this.mac = string2mac(info.payload);
 						break;
 					case 'network':
-						this.adhocNetwork = readAdhocNetwork(info.payload) ?? this.adhocNetwork;
+						const network = readAdhocNetwork(info.payload);
+						if (network) {
+							this.adhocNetwork = network;
+							this.joinByName = false;
+						}
 						break;
 					case 'peers':
 						if (!Array.isArray(info.payload)) break;
@@ -168,6 +182,10 @@ export class NetManager {
 		//console.info('NetManager: send:', { type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toStringAll() });
 		this.ws.send(JSON.stringify({ type, port, sourcePort, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
 	}
+}
+
+function randomLocalMac() {
+	return Uint8Array.of(0x02, ...Array.from({length: 5}, () => Math.floor(Math.random() * 256)));
 }
 
 function validMac(value: unknown): value is string {
