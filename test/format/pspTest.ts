@@ -1,5 +1,6 @@
 ﻿import {assert, before, after, it, describe} from "../@microtest";
-import {Stream} from "../../src/global/stream";
+import {MemoryAsyncStream, Stream} from "../../src/global/stream";
+import {detectFormatAsync} from "../../src/format/format";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -40,5 +41,22 @@ describe('psp', () => {
         `);
         const executable = await decrypt(prx);
         assert.equal(executable.toStringAll(), 'Synthetic PSP PRX payload\n'.repeat(4));
+    });
+
+    it('decrypts an SCE-wrapped gzip PRX with an extra KIRK pass', async () => {
+        // A synthetic 2.0 PRX with tag 0x4467415d and a 64-byte SCE header.
+        const prx = Stream.fromBase64(`
+            flNDRUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAH5QU1AAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABoAAAAkAEAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAA70R+AkdPcQBu9Zh14tR2wztLhiLWah55kuA4eVxD4+xmSebc
+            JUSBw1Zixy2U0jCUMQAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABdQWdEAAAAAAAAAAAA
+            AAAAHScuPfcm0pAq/9fcwIJhPl+G4qx1sjSOXCk0i4OThU0TwFfjh+YII441XEv239hPYFsJdiTJ
+            eqETINf0DCV0EacAu8Pz3V/RZ10kpTM3x2b/jimA8sKbMxP0swh9Dw5V139ySW2QHkJYbfbFeq2w
+            fS0257xPmEwhNZlAtwGf2DKpcwAu4R3Ozxi1sKppkG3WkWTNTLTSfy9MWe8XIS+xD0Ck/Z5sxzef
+            bv/obAYS47s=
+        `);
+        assert.equal(await detectFormatAsync(MemoryAsyncStream.fromArrayBuffer(prx.toArrayBuffer())), 'psp');
+        assert.equal((await decrypt(prx)).toStringAll(), 'Synthetic PSP PRX payload\n'.repeat(4));
     });
 })

@@ -7,7 +7,7 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {ElfPspModuleInfoAtributesEnum, PspElfLoader, PspModuleState} from "../elf_psp";
-import {decrypt} from "../elf_crypted_prx";
+import {decrypt, isWrappedPspExecutable} from "../elf_crypted_prx";
 import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
@@ -122,7 +122,7 @@ export class ModuleMgrForUser {
 		}
 		const fileSize = data.length;
 		if (data.available >= 4 && data.clone().readUInt32() === 0x50425000) data = Pbp.fromStream(data).get(PbpNames.PspData);
-		if (data.available >= 4 && data.clone().readUInt32() === 0x5053507e) data = await decrypt(data);
+		if (isWrappedPspExecutable(data)) data = await decrypt(data);
 		return {data, fileSize};
 	}
 

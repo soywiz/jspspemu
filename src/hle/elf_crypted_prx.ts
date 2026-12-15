@@ -12,6 +12,16 @@ import {CommandEnum, hleUtilsBufferCopyWithRange, KIRK_AES128CBC_HEADER, KirkMod
 import {g_tagInfo} from "./elf_crypted_prx_keys_144";
 import {g_tagInfo2} from "./elf_crypted_prx_keys_16";
 
+const sceMagic = 0x4543537e;
+const pspMagic = 0x5053507e;
+const elfMagic = 0x464c457f;
+
+export function isWrappedPspExecutable(input: Stream) {
+    if (input.available < 4) return false;
+    const magic = input.clone().readUInt32();
+    return magic === pspMagic || magic === sceMagic;
+}
+
 class Header extends Struct{
 	@StructUInt32 magic: number = 0;
 	@StructUInt16 modAttr: number = 0;
@@ -121,7 +131,7 @@ function decrypt1(pbIn: Stream, header: Header) {
         );
 
 		// copy result back
-		buffer1.slice().writeStream(buffer2.sliceWithLength(0, 0xA0));
+		buffer1.sliceWithLength(0x10, 0xA0).writeStream(buffer2.sliceWithLength(0, 0xA0));
 	}
 
 	pbOut.sliceFrom(0x40).writeStream(buffer1.sliceWithLength(0x40, 0x40));
@@ -280,7 +290,17 @@ function decrypt2(input: Stream) {
 */
 
 export async function decrypt(input: Stream) {
+    input = input.slice();
+    if (input.length >= 4 && input.clone().readUInt32() === sceMagic) {
+        // The optional ~SCE header stores the executable offset in its second word.
+        if (input.length < 8) throw new Error('Truncated SCE header');
+        const offset = input.sliceFrom(4).readUInt32();
+        if (offset < 8 || offset > input.length - 4) throw new Error('Invalid SCE header size');
+        input = input.sliceFrom(offset);
+        if (input.clone().readUInt32() === elfMagic) return input;
+    }
     const header = Header.struct.read(input.slice());
+    if (header.magic !== pspMagic) throw new Error('Invalid PSP executable header');
     const payload = decrypt1(input.slice(), header);
     if (!(header.compModAttr & 1)) return payload;
     if (header.compModAttr & 0x0f00) throw new Error('Unsupported PSP executable compression');
