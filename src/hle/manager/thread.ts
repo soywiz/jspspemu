@@ -109,6 +109,7 @@ export class Thread {
     running: boolean = false;
     suspended = false;
     hasWaited = false;
+    hasArmedDelay = false;
     private waitTimeoutPhase = 0;
 	stackPartition: MemoryPartition;
     get isKernelMode() { return (this.attributes & PspThreadAttributes.Kernel) !== 0; }
@@ -478,6 +479,7 @@ export class Thread {
 
         this.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
         this.hasWaited = false;
+        this.hasArmedDelay = false;
         this.waitTimeoutPhase = 0;
         this.state.resetThreadRegisters();
         this.state.setPC(this.entryPoint);
@@ -605,6 +607,12 @@ export class ThreadManager implements Component {
     invalidateCode() { this.rootCpuState.icache.invalidateAll(); }
 
     handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
+
+    hasPreemptingWork(current: Thread) {
+        return this.clock.cyclesUntilDeadline <= 0 || this.threads.elements.some(thread =>
+            thread !== current && !thread.suspended && thread.priority < current.priority &&
+            (thread.running || (thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread))));
+    }
 
     rotateReadyQueue(current: Thread, priority: number) {
         let first: Thread | undefined;

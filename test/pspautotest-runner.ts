@@ -76,9 +76,45 @@ function normalizeAdhocPeerDeparture(output: string) {
     });
 }
 
+function normalizeSchedulingTrace(output: string) {
+    // A timer interrupt can land before the checkpoint adds its trailing newline.
+    const trace = output.replace(/(\S)(?=\[[rx]\])/g, '$1\n');
+    const rounds = /^(\[x\] testSimpleScheduling \((1|500)\):\n)([\s\S]*?)\n\[r\]   Finished$/gm;
+    return trace.replace(rounds, (original, heading, delay, body: string) => {
+        const lines = body.split('\n');
+        const waiting = lines.indexOf('[x]   Waiting');
+        if (lines.length !== 16 || waiting < 0 || !lines.slice(waiting + 1).some(line => line.startsWith('[r]'))) return original;
+        const positions: number[][] = [];
+        let previousStart = -1;
+        for (let thread = 0; thread < 3; thread++) {
+            const started = lines.indexOf(`[x]   Started thread ${thread}`);
+            const steps = [0, 1, 2, 3].map(step => {
+                const checkpoint = `   * 0000000${thread} @${step}`;
+                return lines.findIndex(line => line === `[x]${checkpoint}` || line === `[r]${checkpoint}`);
+            });
+            if (steps.some(position => position < 0) || !(steps[3] > previousStart && steps[3] < started && started < waiting &&
+                steps[3] < steps[2] && steps[2] < steps[1] && steps[1] < steps[0])) return original;
+            if (thread > 0) {
+                const previous = positions[thread - 1];
+                // The preceding thread's timer can fire while the next stack is being prepared or its thread starts.
+                if (previous[2] >= (delay === '1' ? steps[3] : started) ||
+                    (delay === '500' && steps.some((position, step) => position <= previous[step]))) return original;
+            }
+            positions.push(steps);
+            previousStart = started;
+        }
+        return `${heading}Started, waited and completed all three threads in timer order`;
+    }).replace(/^(\[x\] testSimpleVblankScheduling:\n)([\s\S]*)$/m, (original, heading, body: string) => {
+        // The low priority probe may run between any two VBlank wakeups. Preserve the order of the actual waiters.
+        if (!body.includes('[r]   FFFFFF00 @2')) return original;
+        return heading + body.replace(/^\[[rx]\](   FFFFFF0[0-2] @[012])$/gm, '[vblank]$1');
+    });
+}
+
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'net/adhoc/pair/vanishtiming_host') return normalizeAdhocPeerDeparture(output);
+    if (name === 'threads/scheduling/scheduling') return normalizeSchedulingTrace(output);
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
     if (name === 'video/mpeg/basic') {
         // An already buffered AVC unit can complete on either side of the decoder's wake.

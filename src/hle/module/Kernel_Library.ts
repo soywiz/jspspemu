@@ -58,8 +58,12 @@ export class Kernel_Library {
 	@nativeFunction(0x3B84732D, 150)
 	@U32 sceKernelCpuResumeIntr(@U32 flags: number, @CPUSTATE state: CpuState) {
         const interrupts = this.context.interruptManager;
+		const wasEnabled = interrupts.enabled;
 		interrupts.resume(flags);
 		interrupts.execute(state);
+		if (!wasEnabled && interrupts.enabled && state.thread) {
+			state.thread.rescheduleAfterWake(this.context.threadManager.hasPreemptingWork(state.thread));
+		}
 		return 0;
 	}
 

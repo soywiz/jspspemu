@@ -127,11 +127,13 @@ export class ThreadManForUser {
         const error = this.checkWait(thread);
         if (error) return error;
         const clock = thread.manager.clock;
+        const cold = !thread.hasWaited && !thread.hasArmedDelay;
+        thread.hasArmedDelay = true;
         // The alarm uses integer microseconds. The first wait takes longer to arm with cold kernel code.
         if (delayInMicroseconds < 2) {
             // Stagger the initial phase to model the cache timing across new threads deterministically.
-            const phase = clock.microseconds + (thread.hasWaited ? 0 : ((thread.id * 73) & 255) / 256);
-            const elapsed = Math.floor(phase + (thread.hasWaited ? 0.6 : 1.65)) - Math.floor(phase);
+            const phase = clock.microseconds + (cold ? ((thread.id * 73) & 255) / 256 : 0);
+            const elapsed = Math.floor(phase + (cold ? 1.65 : 0.6)) - Math.floor(phase);
             if (elapsed > delayInMicroseconds && (acceptCallbacks === AcceptCallbacks.NO || !thread.manager.hasPendingCallback(thread))) {
                 clock.advance(600);
                 return 0;
