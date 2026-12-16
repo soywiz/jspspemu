@@ -57,6 +57,8 @@ interface FontLibrary {
 	alloc: number;
 	free: number;
 	slots: number;
+	slotAddress: number;
+	allocations: number[];
 	reserved: Set<number>;
 	bitmap: {address: number, size: number} | null;
 }
@@ -66,7 +68,8 @@ interface LoadedFont {
 	font: PgfFont;
 	style: FontStyle | null;
 	key: string | null;
-	allocation: number;
+	allocations: number[];
+	renderCache?: {character: number; shadow: boolean; addresses: number[]};
 	references: number;
 	onDemand: boolean;
 	source?: UserFontFile;
@@ -106,29 +109,29 @@ export class sceLibFont {
 		}
 
 		const fontInfoSize = 0x230;
-		const internalInfoOffset = librarySize + fontSlots * (fontSlotSize + fontInfoSize);
-		const allocationSize = internalInfoOffset + internalFonts.length * fontStyleSize;
+		const sizes = [librarySize, fontSlots * fontSlotSize, fontSlots * fontInfoSize, internalFonts.length * fontStyleSize];
 		const caller = thread.state;
-		thread.beginCallback(alloc, [userData, allocationSize], result => {
-			const handle = result >>> 0;
-			const header = memory.getPointerStream(handle);
-			if (!header || header.available < allocationSize) {
+		this.allocateGuestBlocks(thread, {alloc, free, userData}, sizes, blocks => {
+			if (!blocks) {
 				errorCodePtr.writeUInt32(FontError.OutOfMemory);
 				thread.state.V0 = 0;
 				return;
 			}
+			const [handle, slots, fontInfos, internalInfos] = blocks;
+			const header = memory.getPointerStream(handle, librarySize)!;
 			header.writeBytes(parameters);
 			header.position = 4;
 			header.writeUInt32(fontSlots);
 			header.position = paramsSize;
-			header.writeUInt32(handle + librarySize);
-			header.writeUInt32(handle + librarySize + fontSlots * fontSlotSize);
+			header.writeUInt32(slots);
+			header.writeUInt32(fontInfos);
 			header.writeUInt32(0);
 			header.writeFloat32(128).writeFloat32(128);
 			header.writeUInt32(internalFonts.length);
-			header.writeUInt32(handle + internalInfoOffset);
+			header.writeUInt32(internalInfos);
 			header.writeUInt16(0x5F).writeUInt16(0);
-			this.libraries.set(handle, {handle, userData, alloc, free, slots: fontSlots, reserved: new Set(), bitmap: null});
+			this.libraries.set(handle, {handle, userData, alloc, free, slots: fontSlots, slotAddress: slots,
+				allocations: [internalInfos, slots, fontInfos, handle], reserved: new Set(), bitmap: null});
 			errorCodePtr.writeUInt32(0);
 			thread.suspendUntilDone(thread.delay(30000, AcceptCallbacks.NO, handle));
 		});
@@ -142,25 +145,49 @@ export class sceLibFont {
 		this.libraries.delete(handle);
 		const allocations: number[] = [];
 		for (let slot = 0; slot < library.slots; slot++) {
-			const fontHandle = handle + librarySize + slot * fontSlotSize;
+			const fontHandle = library.slotAddress + slot * fontSlotSize;
 			const font = this.fonts.get(fontHandle);
-			if (font?.allocation) allocations.push(font.allocation);
+			if (font) allocations.push(...font.allocations, ...(font.renderCache?.addresses ?? []));
 			this.fonts.delete(fontHandle);
 		}
 		if (library.bitmap) allocations.push(library.bitmap.address);
-		allocations.push(handle);
+		allocations.push(...library.allocations);
 		return this.freeAllocations(thread, library, allocations);
 	}
 
 	private freeAllocations(thread: Thread, library: FontLibrary, addresses: number[]) {
 		const caller = thread.state;
-		const freeNext = () => {
-			const address = addresses.shift();
-			if (address) thread.beginCallback(library.free, [library.userData, address], freeNext);
-			else thread.state.V0 = 0;
-		};
-		freeNext();
+		this.releaseGuestBlocks(thread, library, addresses, () => { thread.state.V0 = 0; });
 		return caller.throwEndCycles();
+	}
+
+	private allocateGuestBlocks(thread: Thread, callbacks: Pick<FontLibrary, 'alloc' | 'free' | 'userData'>,
+		sizes: number[], done: (addresses?: number[]) => void) {
+		const memory = this.context.memory;
+		const addresses: number[] = [];
+		const allocate = () => {
+			if (addresses.length === sizes.length) return done(addresses);
+			const size = sizes[addresses.length];
+			thread.beginCallback(callbacks.alloc, [callbacks.userData, size], result => {
+				const address = result >>> 0;
+				if (size && (!memory.isValidAddress(address) || size > memory.availableAfterAddress(address))) {
+					return this.releaseGuestBlocks(thread, callbacks, addresses.reverse(), done);
+				}
+				addresses.push(address);
+				allocate();
+			});
+		};
+		allocate();
+	}
+
+	private releaseGuestBlocks(thread: Thread, callbacks: Pick<FontLibrary, 'free' | 'userData'>, addresses: number[], done: () => void) {
+		const allocated = addresses.filter(Boolean);
+		let index = 0;
+		const release = () => {
+			if (index === allocated.length) return done();
+			thread.beginCallback(callbacks.free, [callbacks.userData, allocated[index++]], release);
+		};
+		release();
 	}
 
 	private findFont(library: Stream | null, criteria: Stream | null, error: Stream | null, optimum: boolean) {
@@ -281,7 +308,7 @@ export class sceLibFont {
 	private reserveFont(library: FontLibrary, key: string | null, error: Stream) {
 		let handle = 0;
 		for (let slot = 0; slot < library.slots; slot++) {
-			const candidate = library.handle + librarySize + slot * fontSlotSize;
+			const candidate = library.slotAddress + slot * fontSlotSize;
 			const font = this.fonts.get(candidate);
 			if (font?.references && key !== null && font.key === key) {
 				if (font.references >= fontReferenceLimit) {
@@ -306,20 +333,22 @@ export class sceLibFont {
 		pgf: PgfFont, style: FontStyle | null, size: number, onDemand: boolean, error: Stream, done: (value: number) => void,
 		source?: UserFontFile) {
 		const {handle, library, key} = slot;
-		thread.beginCallback(library.alloc, [library.userData, size], result => {
+		const cacheSizes = style && onDemand ? pgf.cacheAllocationSizes : [];
+		const sizes = cacheSizes.reduce((sum, bytes) => sum + bytes, 0) === size ? cacheSizes : [size];
+		this.allocateGuestBlocks(thread, library, sizes, blocks => {
 			library.reserved.delete(handle);
-			const allocation = result >>> 0;
-			if (!allocation) {
+			if (!blocks) {
 				error.writeUInt32(FontError.OutOfMemory);
 				done(0);
 				return;
 			}
 			if (this.libraries.get(library.handle) !== library) {
 				error.writeUInt32(FontError.InvalidLibrary);
-				thread.beginCallback(library.free, [library.userData, allocation], () => done(0));
+				this.releaseGuestBlocks(thread, library, blocks.reverse(), () => done(0));
 				return;
 			}
-			this.fonts.set(handle, {library, font: pgf, style, key, allocation, references: 1, onDemand, source});
+			const allocations = blocks.length === 9 ? [8, 7, 5, 6, 4, 0, 1, 2, 3].map(index => blocks[index]) : blocks;
+			this.fonts.set(handle, {library, font: pgf, style, key, allocations, references: 1, onDemand, source});
 			error.writeUInt32(0);
 			done(handle);
 		});
@@ -551,8 +580,9 @@ export class sceLibFont {
 		if (!font || !font.references) return 0;
 		const addresses: number[] = [];
 		if (--font.references === 0) {
-			addresses.push(font.allocation);
-			font.allocation = 0;
+			addresses.push(...font.allocations, ...(font.renderCache?.addresses ?? []));
+			font.allocations.length = 0;
+			font.renderCache = undefined;
 		}
 		if (font.library.bitmap) {
 			addresses.push(font.library.bitmap.address);
@@ -690,12 +720,42 @@ export class sceLibFont {
 		clipX: number, clipY: number, clipWidth: number, clipHeight: number, shadow = false) {
 		const font = this.fonts.get(handle);
 		if (!font || !image || image.available < 24) return FontError.InvalidParameter;
+		if (font.style && font.onDemand && font.references) {
+			const glyph = this.findGlyph(font, character, shadow);
+			const length = glyph ? glyph.width * glyph.height : 0;
+			const cache = font.renderCache;
+			const memory = this.context.memory;
+			if (glyph && length && cache?.character === character && cache.shadow === shadow) {
+				const bitmap = memory.getPointerU8Array(cache.addresses[1], length);
+				return this.renderLoadedGlyph(font, glyph, image, clipX, clipY, clipWidth, clipHeight, bitmap);
+			}
+			const bitmap = glyph && font.font.decodeBitmap(glyph);
+			if (!glyph || !bitmap) return 0;
+			const generation = thread.state;
+			this.allocateGuestBlocks(thread, font.library, [glyph.record.length, bitmap.length], addresses => {
+				if (!addresses) {
+					thread.state.V0 = FontError.OutOfMemory;
+					return;
+				}
+				if (this.fonts.get(handle) !== font || !font.references) {
+					this.releaseGuestBlocks(thread, font.library, addresses, () => { thread.state.V0 = FontError.InvalidParameter; });
+					return;
+				}
+				const previous = font.renderCache;
+				font.renderCache = {character, shadow, addresses};
+				if (glyph.record.length) memory.writeUint8Array(addresses[0], glyph.record);
+				memory.writeUint8Array(addresses[1], bitmap);
+				const result = this.renderLoadedGlyph(font, glyph, image, clipX, clipY, clipWidth, clipHeight, bitmap);
+				this.releaseGuestBlocks(thread, font.library, previous?.addresses ?? [], () => { thread.state.V0 = result; });
+			});
+			return generation.throwEndCycles();
+		}
 		const draw = () => this.renderLoadedGlyph(font, this.findGlyph(font, character, shadow), image, clipX, clipY, clipWidth, clipHeight);
 		return this.loadUserGlyph(thread, font, character, shadow, (status, complete) => complete(status || draw())) ?? draw();
 	}
 
 	private renderLoadedGlyph(font: LoadedFont, glyph: PgfGlyph | null, image: Stream,
-		clipX: number, clipY: number, clipWidth: number, clipHeight: number) {
+		clipX: number, clipY: number, clipWidth: number, clipHeight: number, cachedBitmap?: Uint8Array) {
 		if (!glyph) return 0;
 		const format = image.readUInt32();
 		if (format !== 0 && format !== 2) return 0;
@@ -718,7 +778,7 @@ export class sceLibFont {
 		const lastY = Math.min(y + glyph.height, bufferHeight,
 			clipHeight < 0 ? bufferHeight : Math.max(clipY, 0) + clipHeight);
 		if (firstX >= lastX || firstY >= lastY) return 0;
-		const bitmap = font.font.decodeBitmap(glyph);
+		const bitmap = cachedBitmap ?? font.font.decodeBitmap(glyph);
 		if (!bitmap) return 0;
 
 		const scale = isPacked ? 1 : 17;

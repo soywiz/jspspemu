@@ -70,6 +70,7 @@ export interface PgfGlyph {
     flags: number;
     bitmapData: Uint8Array;
     bitmapPosition: number;
+    record: Uint8Array;
 }
 
 export class PgfFont {
@@ -217,7 +218,8 @@ export class PgfFont {
         if (start < 0) return null;
         const chunk = this.glyphData.get(start);
         const data = chunk ?? this.data;
-        let position = (chunk ? 0 : start) + 14;
+        const base = chunk ? 0 : start;
+        let position = base + 14;
         const read = (count: number) => {
             const result = this.readBits(position, count, data);
             position += count;
@@ -231,7 +233,9 @@ export class PgfFont {
             const shadowId = read(9);
             const metrics = this.metricTables.map((table, tableIndex): MetricPair =>
                 (flags & (4 << tableIndex)) ? table[read(8)] ?? [0, 0] : [read(32) | 0, read(32) | 0]);
-            return {width, height, left, top, shadowFlags, shadowId, metrics, flags, bitmapData: data, bitmapPosition: position};
+            const recordSize = this.readBits(base, 14, data);
+            const record = data.subarray(base / 8, base / 8 + recordSize);
+            return {width, height, left, top, shadowFlags, shadowId, metrics, flags, bitmapData: data, bitmapPosition: position, record};
         } catch {
             return null;
         }
@@ -251,13 +255,15 @@ export class PgfFont {
             const chunk = this.glyphData.get(start);
             const data = chunk ?? this.data;
             const base = chunk ? 0 : start;
-            const position = base + this.readBits(base, 14, data) * 8 + 14;
+            const recordStart = base + this.readBits(base, 14, data) * 8;
+            const position = recordStart + 14;
             const width = this.readBits(position, 7, data);
             const height = this.readBits(position + 7, 7, data);
             const left = this.readBits(position + 14, 7, data) << 25 >> 25;
             const top = this.readBits(position + 21, 7, data) << 25 >> 25;
             const flags = this.readBits(position + 28, 6, data);
-            return {...glyph, width, height, left, top, flags, bitmapData: data, bitmapPosition: position + 34};
+            const record = data.subarray(recordStart / 8, recordStart / 8 + this.readBits(recordStart, 14, data));
+            return {...glyph, width, height, left, top, flags, bitmapData: data, bitmapPosition: position + 34, record};
         } catch {
             return null;
         }
@@ -306,4 +312,13 @@ export class PgfFont {
 
     get bitsPerPixel() { return this.view.getUint8(34); }
     get metadataSize() { return this.glyphOffset / 8 - pgfHeaderSize; }
+    get cacheAllocationSizes() {
+        const tables = this.metricTables.map(table => table.length * 8);
+        const packed = ({width, count}: PackedTable) => packedTableSize(count, width);
+        const revision3 = this.view.getUint32(8, true) === 3;
+        return [...tables, packed(this.shadowMap),
+            revision3 ? 4 * this.view.getUint16(pgfHeaderSize + 4, true) : 0,
+            revision3 ? 4 * this.view.getUint16(pgfHeaderSize + 12, true) : 0,
+            packed(this.characterMap), packed(this.characterPointers)];
+    }
 }

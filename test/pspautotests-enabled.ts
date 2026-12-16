@@ -164,6 +164,7 @@ export const enabledPspAutotests: readonly string[] = [
     'font/fontinfo',
     'font/fontinfobyindex',
     'font/fontlist',
+    'font/fonttest',
     'font/newlib',
     'font/open',
     'font/openfile',
