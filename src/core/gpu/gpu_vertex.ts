@@ -7,6 +7,14 @@ import type {ImmediateColorPlane} from "./gpu_immediate";
 
 const memory = getMemoryInstance();
 
+export function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
+    const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
+    const swap = type === PrimitiveType.TriangleStrip && (triangle & 1) !== 0;
+    output[offset] = indices[type === PrimitiveType.TriangleFan ? start : first + Number(swap)];
+    output[offset + 1] = indices[first + Number(!swap)];
+    output[offset + 2] = indices[first + 2];
+}
+
 const enum SpriteVID {
 	TL = 0,
 	BR = 1,

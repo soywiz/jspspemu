@@ -4,6 +4,13 @@ export function truncateFloat24(value: number) {
     return MathFloat.reinterpretIntAsFloat(MathFloat.reinterpretFloatAsInt(value) & 0xFFFFFF00);
 }
 
+export function truncateProductFloat24(value: number) {
+    if (!value || !Number.isFinite(value)) return value;
+    // A float32 round before discarding mantissa bits can round the product up to the next float24.
+    const scale = 2 ** (15 - Math.floor(Math.log2(Math.abs(value))));
+    return Math.trunc(value * scale) / scale;
+}
+
 export function addViewportCenter(position: number, center: number) {
     if (!position || !center) return position + center;
     // The GE aligns both terms to the larger exponent's 15 fractional bits before adding.

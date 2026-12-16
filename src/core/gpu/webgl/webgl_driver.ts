@@ -19,10 +19,10 @@ import {PromiseFast, Signal1} from "../../../global/utils";
 import {ClearBufferSet, GL} from "./webgl_enums";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
-import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander} from "../gpu_vertex";
+import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
-import {clipPrimitives} from '../gpu_clipping';
+import {clipNearTriangles, clipPrimitives} from '../gpu_clipping';
 import {rasterizeThroughTriangles} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
@@ -41,14 +41,6 @@ interface ColorTarget {
 const displayWidth = 480;
 const drawWidth = 512;
 const trianglePixelLimit = drawWidth * 272 * 2;
-
-function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
-    const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
-    const swap = type === PrimitiveType.TriangleStrip && (triangle & 1) !== 0;
-    output[offset] = indices[type === PrimitiveType.TriangleFan ? start : first + Number(swap)];
-    output[offset + 1] = indices[first + Number(!swap)];
-    output[offset + 2] = indices[first + 2];
-}
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
@@ -713,14 +705,20 @@ export class WebGlPspDrawDriver {
 
     private trianglePixels = new Uint8Array(0);
     private trianglePixelIndices?: Uint32Array;
+    private readonly clippedVertexFormat = new VertexInfo();
 
-    private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType, depth: boolean) {
+    private pointIndices(count: number) {
+        this.trianglePixelIndices ??= Uint32Array.from({length: trianglePixelLimit}, (_, index) => index);
+        return this.trianglePixelIndices.subarray(0, count);
+    }
+
+    private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType, depth: boolean, force = false) {
         const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
-        if (!count) return;
+        if (!count && !force) return;
         const triangles = new Uint32Array(count * 3);
-        let varied = false;
+        let varied = force;
         for (let triangle = 0; triangle < count; triangle++) {
             const start = triangle * 3;
             writeTriangleIndices(triangles, start, indices, type, 0, triangle);
@@ -737,8 +735,7 @@ export class WebGlPspDrawDriver {
         if (this.trianglePixels.length < trianglePixelLimit * format.size) this.trianglePixels = new Uint8Array(trianglePixelLimit * format.size);
         const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.trianglePixels);
         if (!pixels) return;
-        this.trianglePixelIndices ??= Uint32Array.from({length: trianglePixelLimit}, (_, index) => index);
-        return {pixels, indices: this.trianglePixelIndices.subarray(0, pixels.length / format.size), primitive: PrimitiveType.Points};
+        return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points};
     }
 
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
@@ -966,13 +963,27 @@ export class WebGlPspDrawDriver {
 		}
 		if (!vs.hasPosition) return;
 		const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
-		// Reuse the GE's fixed-point triangle rasterizer for bounded, untextured through-mode batches.
-		const rasterized = vs.transform2D && vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
+		const rasterizable = vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
 			!batch.immediate && !vs.hasWeight && !textured && !state.clearing && !feedback && !state.stencil.enabled &&
-			!state.culling.enabled && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan
-			? this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth) : undefined;
+			!fog && !lighting && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
+		const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizable);
+		let rasterized;
+		if (rasterizable && vs.transform2D && !state.culling.enabled) {
+			rasterized = this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth);
+		} else if (filtered?.crossesNear && filtered.indices.length) {
+			const projected = clipNearTriangles(state, this.transformMatrix, vs, input, filtered.primitive, filtered.indices);
+			if (projected) {
+				rasterized = this.rasterizeTriangleBatch(projected, vs, this.pointIndices(projected.length / vs.size),
+					PrimitiveType.Triangles, depth, true);
+				if (rasterized) {
+					vs = this.clippedVertexFormat.copyFrom(vs);
+					vs.transform2D = true;
+					vs.value |= 1 << 23;
+				}
+			}
+		}
 		if (rasterized) input = rasterized.pixels;
-		const clipped = rasterized ?? clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices);
+		const clipped = rasterized ?? filtered;
 		if (clipped && !clipped.indices.length) return;
 		if (syncFramebuffer && depth && (state.clearing || state.depthTest.mask === 0)) this.trackDepthWrite();
 		if (projectedSprite || morph || rasterized) {

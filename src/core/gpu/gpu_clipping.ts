@@ -1,12 +1,12 @@
-import {addViewportCenter, geMatrixDot, geReciprocal, truncateFloat24} from './gpu_math';
-import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from './gpu_state';
-import {readVertexComponent} from './gpu_vertex';
+import {addViewportCenter, geMatrixDot, geReciprocal, truncateFloat24, truncateProductFloat24} from './gpu_math';
+import {CullingDirection, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, VertexInfo} from './gpu_state';
+import {readVertexComponent, writeTriangleIndices} from './gpu_vertex';
 
 const guardBandLimit = 4095 + 15.5 / 16;
 const outOfRange = 64;
 
 export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,
-                               primitive: PrimitiveType, indices: Uint32Array) {
+                               primitive: PrimitiveType, indices: Uint32Array, trackNear = false) {
     if (vertex.transform2D || vertex.hasWeight || !vertex.hasPosition) return;
     const sprites = primitive === PrimitiveType.Sprites;
     const strip = primitive === PrimitiveType.TriangleStrip;
@@ -32,7 +32,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const screen = (coordinate: number, reciprocal: number, scale: number, center: number) =>
         addViewportCenter(truncateFloat24(truncateFloat24(coordinate * reciprocal) * scale), center);
 
-    let boundary = false;
+    let boundary = false, crossesNear = false;
     for (let index = 0; index < flags.length; index++) {
         const start = index * vertex.size + vertex.positionOffset;
         const x = truncateFloat24(readVertexComponent(view, start, vertex.position) / positionScale);
@@ -48,6 +48,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         if (depthClamp && !sprites && clipZ < -w) {
             flags[index] = mask;
             boundary ||= mask !== 0;
+            crossesNear = trackNear;
             continue;
         }
         const onNearPlane = depthClamp && !sprites && clipZ === -w && w < 0;
@@ -80,7 +81,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     let surviving = 0;
     for (let start = 0; start + group <= indices.length; start += step) surviving += Number(survives(start));
     const count = Math.max(0, Math.floor((indices.length - group) / step) + 1);
-    if (surviving === count) return;
+    if (surviving === count) return crossesNear ? {indices, primitive, crossesNear} : undefined;
     const clipped = new Uint32Array(surviving * group);
     let offset = 0;
     for (let start = 0; start + group <= indices.length; start += step) {
@@ -94,7 +95,109 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
             for (let index = 1; index < group; index++) clipped[offset++] = indices[start + index];
         }
     }
-    return {indices: clipped, primitive: strip || fan ? PrimitiveType.Triangles : lineStrip ? PrimitiveType.Lines : primitive};
+    return {indices: clipped, primitive: strip || fan ? PrimitiveType.Triangles : lineStrip ? PrimitiveType.Lines : primitive, crossesNear};
+}
+
+interface ClipVertex {
+    coordinates: [number, number, number, number];
+    color: number;
+}
+
+function nearIntersection(inside: ClipVertex, outside: ClipVertex): ClipVertex {
+    const a = inside.coordinates, b = outside.coordinates;
+    const da = addViewportCenter(a[2], a[3]), db = addViewportCenter(b[2], b[3]);
+    const inverseSpan = geReciprocal(truncateFloat24(addViewportCenter(da, -db)));
+    const t = truncateProductFloat24(truncateFloat24(da) * inverseSpan);
+    const coordinates = a.map((value, axis) => {
+        const delta = truncateFloat24(addViewportCenter(b[axis], -value));
+        return truncateFloat24(addViewportCenter(truncateProductFloat24(t * delta), value));
+    }) as ClipVertex['coordinates'];
+    const weight = Math.floor(t * 256 + 0.5);
+    let color = 0;
+    for (let shift = 0; shift < 32; shift += 8) {
+        const first = (inside.color >>> shift) & 255, last = (outside.color >>> shift) & 255;
+        color |= ((first * (256 - weight) + last * weight) >> 8) << shift;
+    }
+    return {coordinates, color};
+}
+
+export function clipNearTriangles(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array,
+                                  primitive: PrimitiveType, indices: Uint32Array) {
+    const count = primitive === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
+    if (count > 1024) return;
+    const ids = new Uint32Array(3);
+    const source = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    const vertices = new Map<number, ClipVertex>();
+    const output = new Uint8Array(count * 6 * format.size);
+    const data = new DataView(output.buffer);
+    const {viewport, offset} = state;
+    const flat = state.shadeModel === ShadingModelEnum.Flat;
+    const cull = state.culling.enabled ? (state.culling.direction === CullingDirection.ClockWise ? 1 : -1) : 0;
+    let dest = 0;
+
+    const read = (index: number) => {
+        let vertex = vertices.get(index);
+        if (!vertex) {
+            const base = index * format.size;
+            const position = base + format.positionOffset;
+            const x = truncateFloat24(source.getFloat32(position, true));
+            const y = truncateFloat24(source.getFloat32(position + 4, true));
+            const z = truncateFloat24(source.getFloat32(position + 8, true));
+            const coordinates = [0, 1, 2, 3].map(row => geMatrixDot(matrix, row, x, y, z, 1)) as ClipVertex['coordinates'];
+            vertex = {coordinates, color: source.getUint32(base + format.colorOffset, true)};
+            vertices.set(index, vertex);
+        }
+        return vertex;
+    };
+
+    const project = (vertex: ClipVertex) => {
+        const [x, y, z, w] = vertex.coordinates;
+        const inverseW = geReciprocal(w);
+        const screen = (coord: number, size: number, center: number) =>
+            addViewportCenter(truncateProductFloat24(truncateProductFloat24(coord * inverseW) * size), center);
+        const sx = screen(x, viewport.width, viewport.x), sy = screen(y, viewport.height, viewport.y);
+        if (!(sx >= 0 && sx < guardBandLimit && sy >= 0 && sy < guardBandLimit)) return;
+        return {x: Math.floor(sx * 16) / 16 - offset.x, y: Math.floor(sy * 16) / 16 - offset.y,
+            z: Math.max(0, Math.min(65535, Math.floor(screen(z, viewport.depth, viewport.z)))), color: vertex.color};
+    };
+
+    const rasterTriangle = (a: ClipVertex, b: ClipVertex, c: ClipVertex, provokingColor: number) => {
+        const p = project(a), q = project(b), r = project(c);
+        if (!p || !q || !r) return;
+        const area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        if (!area || (cull && Math.sign(area) !== cull)) return;
+        for (const vertex of [p, q, r]) {
+            const position = dest + format.positionOffset;
+            data.setFloat32(position, vertex.x, true);
+            data.setFloat32(position + 4, vertex.y, true);
+            data.setFloat32(position + 8, vertex.z, true);
+            data.setUint32(dest + format.colorOffset, flat ? provokingColor : vertex.color, true);
+            dest += format.size;
+        }
+    };
+
+    if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return;
+    for (let triangle = 0; triangle < count; triangle++) {
+        writeTriangleIndices(ids, 0, indices, primitive, 0, triangle);
+        if (Math.max(...ids) * format.size + format.size > input.length) return;
+        const v = Array.from(ids, read);
+        const outside = v.map(({coordinates: [, , z, w]}) => z < -w);
+        const outsideCount = outside.filter(Boolean).length;
+        const color = v[2].color;
+        if (outsideCount === 0) {
+            rasterTriangle(v[0], v[1], v[2], color);
+        } else if (outsideCount === 1) {
+            // The GE splits the clipped quad from the vertex preceding the removed vertex.
+            const clipped = outside.indexOf(true), a = v[(clipped + 2) % 3], b = v[(clipped + 1) % 3];
+            const first = nearIntersection(a, v[clipped]), second = nearIntersection(b, v[clipped]);
+            rasterTriangle(a, first, second, color);
+            rasterTriangle(a, second, b, color);
+        } else if (outsideCount === 2) {
+            const inside = outside.indexOf(false), a = v[inside];
+            rasterTriangle(a, nearIntersection(a, v[(inside + 1) % 3]), nearIntersection(a, v[(inside + 2) % 3]), color);
+        }
+    }
+    return output.subarray(0, dest);
 }
 
 function comfortablyInside(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number) {
