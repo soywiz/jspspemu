@@ -714,4 +714,6 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/scaninfo_host',
     'net/adhoc/pair/vanish_client',
     'net/adhoc/pair/vanish_host',
+    'net/adhoc/pair/vanishtiming_client',
+    'net/adhoc/pair/vanishtiming_host',
 ];

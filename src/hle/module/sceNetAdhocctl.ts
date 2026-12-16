@@ -336,12 +336,22 @@ export class sceNetAdhocctl {
     }
 
     private disconnect(delay: number) {
-        this.scheduleTransition(delay, () => {
+        const finish = () => {
             this.clearGameMode();
             this.context.netManager.leaveAdhocGroup();
             this.state = State.Disconnected;
             this.notify(Event.Disconnected);
-        });
+        };
+        if (this.state === State.Connected) {
+            // Remote peers observe the radio departure before the local control thread reports it.
+            const departure = 10000;
+            this.scheduleTransition(departure, () => {
+                this.context.netManager.pauseAdhocTransport();
+                this.scheduleTransition(delay - departure, finish);
+            });
+        } else {
+            this.scheduleTransition(delay, finish);
+        }
     }
 
     @nativeFunction(0x20B317A0, 150)

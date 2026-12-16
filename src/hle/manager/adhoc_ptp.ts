@@ -53,6 +53,7 @@ export class RemotePtpConnection {
     private readonly remote: InetTcpEndpoint;
     private readonly outgoing: Uint8Array[] = [];
     private readonly arriving: Uint8Array[] = [];
+    private readonly pendingAcks: {sentAt: number; bytes: number}[] = [];
     private receiveCredit: number;
     private receiving = 0;
     private unacknowledged = 0;
@@ -70,6 +71,7 @@ export class RemotePtpConnection {
     }
 
     get inFlight() { return this.sendBuffered; }
+    get oldestUnacknowledgedAt() { return this.pendingAcks[0]?.sentAt; }
     get writableBytes() { return this.endpoint.capacity - this.sendBuffered; }
 
     write(data: Uint8Array) {
@@ -85,6 +87,7 @@ export class RemotePtpConnection {
             const size = Math.min(data.length, this.receiveCredit, maxDataSize);
             this.receiveCredit -= size;
             this.unacknowledged += size;
+            this.pendingAcks.push({sentAt: this.clock.microseconds, bytes: size});
             this.send(PtpMessage.Data, data.subarray(0, size));
             if (size === data.length) this.outgoing.shift();
             else this.outgoing[0] = data.subarray(size);
@@ -122,6 +125,14 @@ export class RemotePtpConnection {
         const acknowledged = Math.min(size, this.unacknowledged);
         this.unacknowledged -= acknowledged;
         this.sendBuffered -= acknowledged;
+        let remaining = acknowledged;
+        while (remaining > 0) {
+            const packet = this.pendingAcks[0];
+            const bytes = Math.min(remaining, packet.bytes);
+            remaining -= bytes;
+            packet.bytes -= bytes;
+            if (!packet.bytes) this.pendingAcks.shift();
+        }
     }
 
     read(size: number) {
@@ -135,6 +146,7 @@ export class RemotePtpConnection {
 
     close() {
         this.unacknowledged = this.sendBuffered = 0;
+        this.pendingAcks.length = 0;
         this.outgoing.length = 0;
         this.arriving.length = this.receiving = 0;
         this.cancelDelivery?.();

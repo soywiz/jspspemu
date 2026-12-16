@@ -44,8 +44,41 @@ function gameModeTimingSamples(line: string) {
     if (min <= median && median <= max && min <= average && average <= max) return {count, median, average, max};
 }
 
+function normalizeAdhocPeerDeparture(output: string) {
+    const round = /^(Round (\d+): PTP rexmt (\d+) ms x (\d+), matching keepalive (\d+) ms, rexmt (\d+) ms, init count (\d+), leaving \d+ ms after the sync(, the host only receiving on PTP)?:\n)([\s\S]*?)(?=^Round |^Leave group:)/gm;
+    return output.replace(round, (original, heading, number, ptpInterval, ptpRetries, ping, matchingInterval, matchingRetries, receiveOnly, body) => {
+        const timeLine = /^  (Peer gone from the peer list:|PTP send fails:|PTP recv fails:|PTP fails, predicted:|Matching TIMEOUT:|DATA_TIMEOUT after SendData:)\s+(?:(\d+) ms|(not within 9s))\s*$/gm;
+        const times = new Map<string, number>();
+        body.replace(timeLine, (_: string, label: string, elapsed?: string) => {
+            times.set(label, elapsed === undefined ? Infinity : Number(elapsed));
+            return _;
+        });
+        const peer = times.get('Peer gone from the peer list:') ?? Infinity;
+        const send = times.get('PTP send fails:') ?? NaN, receive = times.get('PTP recv fails:') ?? NaN;
+        const predicted = times.get('PTP fails, predicted:') ?? Infinity;
+        const matching = times.get('Matching TIMEOUT:') ?? Infinity;
+        const data = times.get('DATA_TIMEOUT after SendData:') ?? NaN;
+        const interval = Number(ptpInterval), retryLimit = interval * (Number(ptpRetries) + 1);
+        const keepalive = Number(ping), matchingLimit = keepalive * Number(matchingRetries);
+        const dataLimit = Number(matchingInterval) * Number(matchingRetries);
+        const ptpValid = receiveOnly ? send === Infinity && receive === Infinity :
+            send >= predicted - 20 && send <= predicted + interval + 30 && Math.abs(send - receive) <= 30;
+        const matchingValid = matching >= matchingLimit - keepalive - 40 && matching <= matchingLimit + 80;
+        const dataExpired = Number.isFinite(data) && Math.abs(data - dataLimit) <= 20 && matching >= 300 + data - 20;
+        const dataCancelled = data === Infinity && matching <= 300 + dataLimit + 20;
+        const eventLine = dataExpired ? '  Events: 13 8' : '  Events: 8';
+        if (!(peer > 0 && peer <= 60 && predicted >= retryLimit && predicted <= retryLimit + interval + 1 && ptpValid &&
+            matchingValid && (dataExpired || dataCancelled)) || !body.split('\n').includes(eventLine)) return original;
+        // The fixture retries its final barrier. Successful retries still enter the next round in order.
+        const retry = new RegExp('^\\(sync ' + (Number(number) * 10 + 3) + ' timed out\\)\\n', 'gm');
+        return heading + body.replace(timeLine, (_: string, label: string) => `  ${label} within protocol bounds`)
+            .replace(eventLine, '  Events: matching timeout and send outcome consistent').replace(retry, '');
+    });
+}
+
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
+    if (name === 'net/adhoc/pair/vanishtiming_host') return normalizeAdhocPeerDeparture(output);
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
     if (name === 'video/mpeg/basic') {
         // An already buffered AVC unit can complete on either side of the decoder's wake.
@@ -441,6 +474,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
     if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
+    // The client spends at least 95 seconds disconnected across these ten rounds.
+    if (name.startsWith('net/adhoc/pair/vanishtiming_')) deadlineMs = 180000;
     if (name === 'net/adhoc/abandon') deadlineMs = browser ? 300000 : 120000;
     if (name === 'net/adhoc/scanstate' && browser) deadlineMs = 120000;
     if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;
