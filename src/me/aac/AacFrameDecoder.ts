@@ -14,6 +14,7 @@ import {
   AAC_TNS_MAX_BANDS_SHORT,
 } from './aac-tables'
 import { imdct } from './imdct'
+import {registerStateTypes} from "../../global/state_callback";
 
 const LONG_START_SEQUENCE = 1
 const EIGHT_SHORT_SEQUENCE = 2
@@ -723,3 +724,5 @@ function filterBank(spectrum: Float32Array, sequence: number, shape: number, sta
   state.previousShape = shape
   return output
 }
+
+registerStateTypes('aac', {AacFrameDecoder});

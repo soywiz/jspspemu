@@ -5,6 +5,7 @@ import {UidCollection} from '../../global/utils';
 import {MemoryAnchor, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, nativeFunction, PTR, STRING, U32} from '../utils';
+import {registerStateTypes} from "../../global/state_callback";
 
 class KernelHeap {
     private readonly regions: MemoryPartition[];
@@ -141,3 +142,5 @@ export class SysMemForKernel {
         return this.context.memoryManager.memoryPartitionsUid[partitionId].getTotalFreeMemory();
     }
 }
+
+registerStateTypes('hle.sysmem', {KernelHeap});

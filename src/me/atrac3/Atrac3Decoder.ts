@@ -1,27 +1,42 @@
 /// <reference path="./carta3.d.ts" />
 
-import {decode} from 'carta3';
+import {BufferPool, decode} from 'carta3';
+import type {DecoderState} from 'carta3';
+import {registerStatePrototype} from '../../global/state_callback';
 
 export const enum Atrac3Mode { Stereo, JointStereo, Mono }
 export const enum Atrac3FrameError { InvalidSoundUnit = 0x182, MissingJointStereoMarker = 0x183 }
 
+const pipelines = new WeakMap<Atrac3Decoder, {history: DecoderState, decode: ReturnType<typeof decode>}>();
+
 export class Atrac3Decoder {
     static readonly samplesPerFrame = 1024;
-    private readonly decodePacket?: ReturnType<typeof decode>;
+    private history?: DecoderState;
+    private readonly bitrate: number;
     private readonly stereoPacket?: Uint8Array;
 
     constructor(readonly bytesPerFrame: number, readonly mode: Atrac3Mode) {
         const stereoBytes = mode === Atrac3Mode.Mono ? bytesPerFrame * 2 : bytesPerFrame;
-        const bitrate = mode === Atrac3Mode.JointStereo ? (stereoBytes === 192 ? 66 : 0) :
+        this.bitrate = mode === Atrac3Mode.JointStereo ? (stereoBytes === 192 ? 66 : 0) :
             stereoBytes === 304 ? 105 : stereoBytes === 384 ? 132 : 0;
-        if (!bitrate) return;
-        this.decodePacket = decode({bitrateKbps: bitrate});
+        if (!this.bitrate) return;
         // A mono PSP packet contains one independent unit. Use it for both decoder channels.
         if (mode === Atrac3Mode.Mono) this.stereoPacket = new Uint8Array(stereoBytes);
     }
 
+    private getPipeline() {
+        const existing = pipelines.get(this);
+        if (existing && existing.history === this.history) return existing.decode;
+        const buffers = new BufferPool();
+        const pipeline = decode({bitrateKbps: this.bitrate}, buffers);
+        if (this.history) buffers.decoder.state = this.history;
+        else this.history = buffers.decoder.state!;
+        pipelines.set(this, {history: this.history, decode: pipeline});
+        return pipeline;
+    }
+
     decode(frame: Uint8Array, output: DataView, channels: number) {
-        if (!this.decodePacket || frame.length !== this.bytesPerFrame || (frame[0] & 0xfc) !== 0xa0) {
+        if (!this.bitrate || frame.length !== this.bytesPerFrame || (frame[0] & 0xfc) !== 0xa0) {
             return Atrac3FrameError.InvalidSoundUnit;
         }
         if (this.mode === Atrac3Mode.JointStereo) {
@@ -36,7 +51,7 @@ export class Atrac3Decoder {
         }
         let pcm: Float32Array[];
         try {
-            pcm = this.decodePacket(packet);
+            pcm = this.getPipeline()(packet);
         } catch {
             return Atrac3FrameError.InvalidSoundUnit;
         }
@@ -48,4 +63,17 @@ export class Atrac3Decoder {
         }
         return 0;
     }
+}
+
+registerStatePrototype('atrac3.Decoder', Atrac3Decoder.prototype);
+
+// Only the decoder's committed history crosses frames. Carta3 rebuilds its scratch storage and pipeline on demand.
+{
+    const buffers = new BufferPool();
+    decode({bitrateKbps: 66}, buffers);
+    const state = buffers.decoder.state!;
+    registerStatePrototype('atrac3.History', Object.getPrototypeOf(state));
+    registerStatePrototype('atrac3.Header', Object.getPrototypeOf(state.header));
+    registerStatePrototype('atrac3.Channel', Object.getPrototypeOf(state.channels[0]));
+    registerStatePrototype('atrac3.GainPairs', Object.getPrototypeOf(state.channels[0].pairTables[0]));
 }

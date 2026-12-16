@@ -11,6 +11,7 @@ import {decrypt, isWrappedPspExecutable} from "../elf_crypted_prx";
 import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
+import {registerStateCallback} from "../../global/state_callback";
 
 interface ModuleThreadOptions {
 	partition: number;
@@ -20,6 +21,31 @@ interface ModuleThreadOptions {
 }
 
 export class ModuleMgrForUser {
+	private static readonly finishModuleLoad = registerStateCallback('modules.finishLoad', (
+		{module, data, fromTop, thread}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean, thread: Thread},
+	) => module.loadModuleData(data, fromTop, thread));
+	private static readonly finishModuleRead = registerStateCallback('modules.finishRead', (
+		{module, data, fromTop, thread, resolve}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean,
+			thread: Thread, resolve: (value: number) => void},
+	) => resolve(module.loadModuleData(data, fromTop, thread)));
+	private static readonly cancelModuleRead = registerStateCallback('modules.cancelRead', (read: {cancelled: boolean, cancelTimer?: () => void}) => {
+		read.cancelled = true;
+		read.cancelTimer?.();
+	});
+	private static readonly finishModuleWorker = registerStateCallback('modules.finishWorker', (
+		{manager, worker, caller, status, starting, unloading, id, module, selfExitCode, resolve}: {
+			manager: ModuleMgrForUser, worker: Thread, caller: Thread, status: number, starting: boolean, unloading: boolean,
+			id: number, module: PspElfLoader, selfExitCode?: number, resolve: (value: number) => void}, exitStatus: number,
+	) => {
+		const waiting = caller.isWaitingOn(worker);
+		if (status && waiting) manager.context.memory.writeInt32(status, exitStatus);
+		const result = manager.finishModuleEntry(starting, unloading, id, module, exitStatus, caller);
+		worker.delete();
+		worker.manager.threadUids.remove(worker.id);
+		if (selfExitCode !== undefined && exitStatus === 0 && waiting) manager.exitUnloadedThread(caller, selfExitCode);
+		resolve(result);
+	});
+
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0xD1FF982A, 150)
@@ -92,13 +118,13 @@ export class ModuleMgrForUser {
 			const {data, fileSize} = resident;
 			const cpuTime = 7650 + fileSize / 90;
 			const mediumTime = 4200 + fileSize / 9.8;
-			return thread.runDeviceWork('sceKernelLoadModule', cpuTime, mediumTime, () => this.loadModuleData(data, position === 1, thread));
+			return thread.runDeviceWork('sceKernelLoadModule', cpuTime, mediumTime,
+				ModuleMgrForUser.finishModuleLoad({module: this, data, fromTop: position === 1, thread}));
 		}
-		let cancelled = false;
-		let cancelTimer: (() => void) | undefined;
+		const read: {cancelled: boolean, cancelTimer?: () => void} = {cancelled: false};
 		const promise = new PromiseFast<number>(resolve => {
-			this.readModuleFile(path).then(({data, fileSize}) => {
-				if (cancelled || !manager.running) return;
+			PromiseFast.fromPromise(this.readModuleFile(path)).thenFast(({data, fileSize}) => {
+				if (read.cancelled || !manager.running) return;
 				if (!canWait) {
 					resolve(this.loadModuleData(data, position === 1, thread));
 					return;
@@ -107,16 +133,14 @@ export class ModuleMgrForUser {
 				const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
 				const readUs = Math.max(100, Math.floor(fileSize / 100));
 				const loadUs = 1000 + Math.floor(fileSize / 34);
-				cancelTimer = manager.clock.schedule(openUs + readUs + loadUs, () => resolve(this.loadModuleData(data, position === 1, thread)));
+				read.cancelTimer = manager.clock.schedule(openUs + readUs + loadUs,
+					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop: position === 1, thread, resolve}));
 				manager.eventOcurred();
 			}, error => {
-				if (!cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+				if (!read.cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
 			});
 		});
-		return new WaitingThreadInfo('sceKernelLoadModule', path, promise, AcceptCallbacks.NO, Compensate.NO, () => {
-			cancelled = true;
-			cancelTimer?.();
-		});
+		return new WaitingThreadInfo('sceKernelLoadModule', path, promise, AcceptCallbacks.NO, Compensate.NO, ModuleMgrForUser.cancelModuleRead(read));
 	}
 
 	private async readModuleFile(path: string) {
@@ -258,15 +282,8 @@ export class ModuleMgrForUser {
 		worker.state.GP = module.moduleInfo.gp;
 		module.state = starting ? PspModuleState.Starting : unloading ? PspModuleState.Unloading : PspModuleState.Stopping;
 		const promise = new PromiseFast<number>(resolve => {
-			worker.onExit = exitStatus => {
-				const waiting = caller.isWaitingOn(worker);
-				if (status && waiting) memory.writeInt32(status, exitStatus);
-				const result = this.finishModuleEntry(starting, unloading, id, module, exitStatus, caller);
-				worker.delete();
-				manager.threadUids.remove(worker.id);
-				if (selfExitCode !== undefined && exitStatus === 0 && waiting) this.exitUnloadedThread(caller, selfExitCode);
-				resolve(result);
-			};
+			worker.onExit = ModuleMgrForUser.finishModuleWorker({manager: this, worker, caller, status, starting, unloading,
+				id, module, selfExitCode, resolve});
 		});
 		worker.start();
 		const syscall = starting ? 'sceKernelStartModule' : unloading ? 'sceKernelStopUnloadSelfModule' : 'sceKernelStopModule';

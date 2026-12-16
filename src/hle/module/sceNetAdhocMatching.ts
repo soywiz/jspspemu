@@ -6,6 +6,7 @@ import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, U32} from "../utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
+import {registerStateTypes} from "../../global/state_callback";
 
 const MATCHING_LIMIT = 15;
 const MEMBER_SIZE = 12;
@@ -583,3 +584,5 @@ export const enum Mode {
 	Client = 2,
 	Ptp = 3,
 }
+
+registerStateTypes('hle.adhoc', {Matching});

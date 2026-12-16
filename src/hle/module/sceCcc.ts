@@ -3,10 +3,11 @@ import {I32, nativeFunction, U32, VOID} from '../utils';
 
 type Encoding = 'utf8' | 'utf16' | 'sjis';
 
+const utf8Decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const utf16Decoder = new TextDecoder('utf-16le', {fatal: true, ignoreBOM: true});
+const utf8Encoder = new TextEncoder();
+
 export class sceCcc {
-    private readonly utf8Decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
-    private readonly utf16Decoder = new TextDecoder('utf-16le', {fatal: true, ignoreBOM: true});
-    private readonly utf8Encoder = new TextEncoder();
     private readonly errorCharacter: Record<Encoding, number> = {utf8: 0, utf16: 0, sjis: 0};
     private jisToUcs = 0;
     private ucsToJis = 0;
@@ -128,7 +129,7 @@ export class sceCcc {
             const length = encoding === 'utf16' ? (high >= 0xd8 && high <= 0xdb ? 4 : 2) :
                 first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
             if (offset + length > source.length) return;
-            const decoder = encoding === 'utf16' ? this.utf16Decoder : this.utf8Decoder;
+            const decoder = encoding === 'utf16' ? utf16Decoder : utf8Decoder;
             let code: number;
             try {
                 code = decoder.decode(source.subarray(offset, offset + length)).codePointAt(0)!;
@@ -150,7 +151,7 @@ export class sceCcc {
             const trail = cell + ((row & 1) ? 0x7e : cell < 0x60 ? 0x1f : 0x20);
             return [lead, trail];
         }
-        if (encoding === 'utf8') return this.utf8Encoder.encode(String.fromCodePoint(code));
+        if (encoding === 'utf8') return utf8Encoder.encode(String.fromCodePoint(code));
         if (code < 0x10000) return [code & 0xff, code >> 8];
         const pair = code - 0x10000;
         return [(pair >> 10) & 0xff, 0xd8 + (pair >> 18), pair & 0xff, 0xdc + ((pair >> 8) & 3)];

@@ -17,7 +17,7 @@ export class IsoVfs extends Vfs {
             }
             return /[^/]/.test(path) ? new VfsEntryStream(this.iso) : new UmdBlockDevice(this.iso);
         }
-        return new IsoVfsFile(this.iso.get(path));
+        return new IsoVfsFile(this.iso, path);
 	}
 }
 
@@ -32,8 +32,21 @@ class UmdBlockDevice extends VfsEntryStream {
 }
 
 class IsoVfsFile extends VfsEntry {
-	constructor(private node: IIsoNode) {
+	private static readonly nodes = new WeakMap<IsoVfsFile, IIsoNode>();
+
+	constructor(private iso: Iso, private path: string) {
 		super();
+		IsoVfsFile.nodes.set(this, iso.get(path));
+	}
+
+	// Restore the path against the mounted disc without copying its directory tree into the state.
+	private get node() {
+		let node = IsoVfsFile.nodes.get(this);
+		if (!node) {
+			node = this.iso.get(this.path);
+			IsoVfsFile.nodes.set(this, node);
+		}
+		return node;
 	}
 
 	get isDirectory() { return this.node.isDirectory; }

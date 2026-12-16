@@ -1,3 +1,4 @@
+import {registerStateTypes} from "../global/state_callback";
 export const PSMF_HEADER_SIZE = 2048;
 export const PSMF_FRAME_DURATION = 3003; // 90 kHz clock at 30000/1001 fps
 export const PSMF_AUDIO_DURATION = 4180; // 2048 samples at 44.1 kHz on a 90 kHz clock
@@ -266,3 +267,5 @@ export class PsmfProgramReader {
             bytes[at + 3] * 0x80 + (bytes[at + 4] >> 1);
     }
 }
+
+registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfProgramReader});

@@ -1,5 +1,6 @@
 import {Sample} from "./audio";
 import {MathUtils} from "../global/math";
+import {registerStateTypes} from "../global/state_callback";
 
 const clockPatterns = [0x55, 0x57, 0x77, 0x7f];
 
@@ -33,3 +34,5 @@ export class SasNoise {
         return this.sample.set(value, value);
     }
 }
+
+registerStateTypes('hle.sas', {SasNoise});

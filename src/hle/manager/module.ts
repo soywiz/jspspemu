@@ -1,4 +1,4 @@
-﻿import {NumberDictionary, StringDictionary} from "../../global/utils";
+﻿import {NumberDictionary, Signal2, StringDictionary} from "../../global/utils";
 import {NativeFunction} from "../../core/cpu/cpu_core";
 import type {PspElfLoader} from "../elf_psp";
 import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
@@ -45,11 +45,22 @@ export class ModuleWrapper {
     }
 }
 
+const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleWrapper>>();
+
 export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<ModuleWrapper> = {};
     private aliases: StringDictionary<string> = {};
     private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
+
+    get onModuleInitialized() {
+        let signal = moduleInitializations.get(this);
+        if (!signal) {
+            signal = new Signal2();
+            moduleInitializations.set(this, signal);
+        }
+        return signal;
+    }
 
 	constructor(public context: EmulatorContext) {
 	}
@@ -62,7 +73,7 @@ export class ModuleManager {
 		for (const key in _module) {
 			if (key == 'createNativeFunction') continue;
 			if (key == 'natives') continue;
-            const _class = _module[key];
+			const _class = _module[key];
             this.add(key, _class);
 		}
 	}
@@ -83,8 +94,14 @@ export class ModuleManager {
         name = this.aliases[name] ?? name;
         const _classes = this.names[name];
         if (!Array.isArray(_classes)) return undefined;
-        return this.moduleWrappers[name] ??= new ModuleWrapper(name, _classes.map(moduleClass => new moduleClass(this.context)));
+        const existing = this.moduleWrappers[name];
+        if (existing) return existing;
+        const module = this.moduleWrappers[name] = new ModuleWrapper(name, _classes.map(moduleClass => new moduleClass(this.context)));
+        moduleInitializations.get(this)?.dispatch(name, module);
+        return module;
     }
+
+    get initializedModules() { return Object.keys(this.moduleWrappers); }
 
     registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
 

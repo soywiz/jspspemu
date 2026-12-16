@@ -3,6 +3,7 @@ import type {Memory} from '../../core/memory';
 import {Atrac3Decoder, Atrac3Mode} from '../../me/atrac3/Atrac3Decoder';
 import {SceKernelErrors} from '../SceKernelErrors';
 import type {SoundSource} from './sceSasCore';
+import {registerStateTypes} from "../../global/state_callback";
 
 const firstSampleOffset = 0x90;
 const fileEndOffset = 0xa4;
@@ -118,3 +119,5 @@ export class SasAtrac3Source implements SoundSource {
         return this.memory.isValidAddress(address) && this.memory.availableAfterAddress(address) >= length;
     }
 }
+
+registerStateTypes('hle.sas', {SasAtrac3Source});

@@ -97,6 +97,8 @@ export class DummyPspDisplay extends BasePspDisplay implements IPspDisplay {
 const console = logger.named('display')
 
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
+    // The browser's display callback belongs to the current player, outside PSP save states.
+    private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => void>();
 	private context: CanvasRenderingContext2D|null;
 	vblank = new Signal1<number>();
     vblankEnd = new Signal1<number>();
@@ -214,6 +216,10 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		//this.webglcanvas.style.display = 'block';
 	}
 
+    setHostVblankCallback(callback: () => void) {
+        PspDisplay.hostVblankCallbacks.set(this, callback);
+    }
+
     register() {
         this.startTime = this.getCurrentMs();
         this.dispatchedVblank = 0;
@@ -319,6 +325,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.vblankWaiters = [];
         this.applyLatchedFrame();
         this.vblank.dispatch(this.vblankCount);
+        PspDisplay.hostVblankCallbacks.get(this)?.();
         this.update();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);
         this.vblankWaiters.push(...waiters.filter(waiter => waiter.target > this.dispatchedVblank));

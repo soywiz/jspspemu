@@ -19,6 +19,7 @@ import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {PspLanguages, ScePspDateTime} from "../structs";
+import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
 const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
@@ -42,6 +43,63 @@ const moduleLoadErrors = {
 };
 
 export class sceUtility {
+	private static readonly savedataReady = registerStateCallback('utility.savedataReady', (
+		{utility, dialog}: {utility: sceUtility, dialog: SavedataDialog},
+	) => {
+		if (utility.savedata === dialog) dialog.status = DialogStepEnum.PROCESSING;
+	});
+	private static readonly savedataShutdown = registerStateCallback('utility.savedataShutdown', (
+		work: {utility: sceUtility, dialog: SavedataDialog, worker: Thread, priorities: number[], finalPriority: number, phase: number},
+	) => {
+		const {utility, dialog, worker, priorities, finalPriority} = work;
+		if (work.phase < priorities.length) {
+			worker.priority = priorities[work.phase++];
+			worker.runKernelWork(1000, 0);
+			return;
+		}
+		if (work.phase === priorities.length) {
+			// Equal-priority callers can observe SHUTDOWN before the final phase runs.
+			work.phase++;
+			worker.priority = finalPriority;
+			return;
+		}
+		if (utility.savedata === dialog) utility.savedata = undefined;
+		worker.stop('savedata shutdown completed');
+		worker.delete();
+	});
+	private static readonly messageReady = registerStateCallback('utility.messageReady', (
+		{utility, dialog}: {utility: sceUtility, dialog: MessageDialog},
+	) => {
+		if (utility.message === dialog) dialog.status = DialogStepEnum.PROCESSING;
+	});
+	private static readonly prepareMessage = registerStateCallback('utility.prepareMessage', (
+		{caller, finish}: {caller: Thread, finish: () => void},
+	) => {
+		const manager = caller.manager;
+		const current = manager.current;
+		if (current && current !== caller && current.running && !current.suspended) manager.clock.schedule(90000, finish);
+		else finish();
+	});
+	private static readonly messageEnded = registerStateCallback('utility.messageEnded', (
+		{utility, dialog}: {utility: sceUtility, dialog: MessageDialog},
+	) => {
+		if (utility.message === dialog) utility.message = undefined;
+	});
+	private static readonly messageShutdown = registerStateCallback('utility.messageShutdown', (
+		work: {worker: Thread, deadline: number, finish: () => void, started: boolean},
+	) => {
+		const {worker, deadline, finish} = work;
+		if (!work.started) {
+			work.started = true;
+			worker.runKernelWork(6500, 0, false);
+			return;
+		}
+		const clock = worker.manager.clock;
+		clock.schedule(Math.max(0, deadline - clock.microseconds), finish);
+		worker.stop('message dialog shutdown completed');
+		worker.delete();
+	});
+
 	constructor(private context: EmulatorContext) { }
 
 	private dialogType?: DialogType;
@@ -174,9 +232,7 @@ export class sceUtility {
         const dialog: SavedataDialog = {params, pointer, status: DialogStepEnum.INIT, updating: false};
         this.dialogType = DialogType.Savedata;
         this.savedata = dialog;
-        this.context.threadManager.clock.schedule(100000, () => {
-            if (this.savedata === dialog) dialog.status = DialogStepEnum.PROCESSING;
-        });
+        this.context.threadManager.clock.schedule(100000, sceUtility.savedataReady({utility: this, dialog}));
         return 0;
     }
 
@@ -841,24 +897,8 @@ export class sceUtility {
         }
 
         dialog.status = DialogStepEnum.SHUTDOWN;
-        const workPriorities = [graphicsPriority, accessPriority];
-        let phase = 0;
-        worker.kernelEntry = () => {
-            if (phase < workPriorities.length) {
-                worker.priority = workPriorities[phase++];
-                worker.runKernelWork(1000, 0);
-                return;
-            }
-            if (phase === workPriorities.length) {
-                // Equal-priority callers can observe SHUTDOWN before the final phase runs.
-                phase++;
-                worker.priority = finalPriority;
-                return;
-            }
-            if (this.savedata === dialog) this.savedata = undefined;
-            worker.stop('savedata shutdown completed');
-            worker.delete();
-        };
+        worker.kernelEntry = sceUtility.savedataShutdown({utility: this, dialog, worker,
+            priorities: [graphicsPriority, accessPriority], finalPriority, phase: 0});
         worker.start();
         return caller.rescheduleAfterWake(worker.priority < caller.priority);
     }
@@ -886,19 +926,10 @@ export class sceUtility {
         this.dialogType = DialogType.Message;
         this.message = dialog;
         const manager = caller.manager;
-        const finish = () => {
-            if (this.message === dialog) dialog.status = DialogStepEnum.PROCESSING;
-        };
+        const finish = sceUtility.messageReady({utility: this, dialog});
         // Flash and dialog resources take about 33 VBlanks to prepare, with a longer
         // handoff when the CPU stays busy while the caller waits.
-        manager.clock.schedule(550000, () => {
-            const current = manager.current;
-            if (current && current !== caller && current.running && !current.suspended) {
-                manager.clock.schedule(90000, finish);
-            } else {
-                finish();
-            }
-        });
+        manager.clock.schedule(550000, sceUtility.prepareMessage({caller, finish}));
         return 0;
     }
 
@@ -982,16 +1013,8 @@ export class sceUtility {
         dialog.status = DialogStepEnum.SHUTDOWN;
         const deadline = manager.clock.microseconds + 26000;
         // Shutdown combines CPU work at the dialog's priority with a wait for system resources.
-        worker.kernelEntry = () => {
-            worker.kernelEntry = () => {
-                manager.clock.schedule(Math.max(0, deadline - manager.clock.microseconds), () => {
-                    if (this.message === dialog) this.message = undefined;
-                });
-                worker.stop('message dialog shutdown completed');
-                worker.delete();
-            };
-            worker.runKernelWork(6500, 0, false);
-        };
+        worker.kernelEntry = sceUtility.messageShutdown({worker, deadline,
+            finish: sceUtility.messageEnded({utility: this, dialog}), started: false});
         worker.start();
         return caller.rescheduleAfterWake(worker.priority < caller.priority);
     }
@@ -1319,3 +1342,7 @@ class PspUtilityMsgDialogParams extends Struct {
 	@StructInt32 options = 0
 	@StructInt32 buttonPressed = 0
 }
+
+registerStateTypes('hle.utility', {
+    PspUtilityDialogCommon, PspUtilitySavedataFileData, PspUtilitySavedataSFOParam, SceUtilitySavedataParam, PspUtilityMsgDialogParams,
+});

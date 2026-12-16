@@ -6,6 +6,7 @@ import {BitReader, CodecUtils, FFT, IMemory} from "../MeUtils";
 import {ChannelUnit} from "./ChannelUnit";
 import {Atrac3plusDsp} from "./Atrac3plusDsp";
 import {Atrac3plusConstants} from "./Atrac3plusConstants";
+import {registerStateTypes} from "../../global/state_callback";
 
 type Int = number
 
@@ -50,6 +51,18 @@ export class Atrac3plusDecoder {
     }
 
     decode(mem: IMemory, inputAddr: Int, inputLength: Int, output: Stream): Int {
+        try {
+            return this.decodeFrame(mem, inputAddr, inputLength, output);
+        } finally {
+            // The input accessor belongs to this packet. Future frames only need the synthesis history.
+            if (this.ctx) {
+                this.ctx.br = undefined;
+                for (const unit of this.ctx.channelUnits) unit?.releaseBitReader();
+            }
+        }
+    }
+
+    private decodeFrame(mem: IMemory, inputAddr: Int, inputLength: Int, output: Stream): Int {
         let ret: Int;
 
         if (!this.ctx) {
@@ -112,3 +125,5 @@ export class Atrac3plusDecoder {
         return this.ctx!!.br!!.bytesRead
     }
 }
+
+registerStateTypes('atrac3plus', {Atrac3plusDecoder});

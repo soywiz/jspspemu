@@ -1,6 +1,7 @@
 import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
+import {VagSoundSource} from "../src/format/vag";
 import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, WaitingThreadInfo} from "../src/global/utils";
@@ -12,6 +13,28 @@ const addToCounter = registerStateCallback('test.saveState.add', (counter: {valu
 });
 
 describe('save states', () => {
+    it('resumes a SAS VAG voice created after the runtime started', () => {
+        const freshRuntime = () => {
+            const root = {source: null as VagSoundSource | null, samples: new Uint8Array(32)};
+            return {root, bindings: new StateBindings(root, {})};
+        };
+        const original = freshRuntime();
+        // Use predictive ADPCM blocks with a loop so both the cursor and filter history matter.
+        original.root.samples.set([0x24, 6, ...Array(14).fill(0x24), 0x34, 3, ...Array(14).fill(0x8c)]);
+        const source = VagSoundSource.fromSasBlocks(Stream.fromUint8Array(original.root.samples), true);
+        original.root.source = source;
+        for (let sample = 0; sample < 35; sample++) source.getNextSample();
+
+        const bytes = encodeState(original.root, original.bindings, 'PSP00001', 10, true);
+        const expected = Array.from({length: 160}, () => source.getNextSample().left);
+        const next = freshRuntime();
+        decodeState(bytes, next.bindings, 'PSP00001').restore();
+
+        const restored = next.root.source!;
+        assert.ok(restored instanceof VagSoundSource);
+        assert.equal(Array.from({length: expected.length}, () => restored.getNextSample().left).join(','), expected.join(','));
+    });
+
     it('rebinds a persisted graph to a new runtime and preserves shared memory', () => {
         const freshRuntime = () => {
             const memory = new Uint8Array(2 * 1024 * 1024);

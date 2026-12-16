@@ -5,6 +5,7 @@ import {logger, sprintf} from "../../global/utils";
 import {ArrayUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
 import {Atrac3plusConstants} from "./Atrac3plusConstants";
+import {registerStateTypes} from "../../global/state_callback";
 
 type Int = number
 
@@ -223,3 +224,5 @@ export class AtracFileInfo {
     ) {
     }
 }
+
+registerStateTypes('atrac3plus', {LoopInfo, AtracFileInfo});

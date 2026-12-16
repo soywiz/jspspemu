@@ -4,6 +4,7 @@ import {Atrac3plusDsp} from "./Atrac3plusDsp";
 import {BitReader, FFT} from "../MeUtils";
 import {ChannelUnit} from "./ChannelUnit";
 import {Atrac3plusConstants} from "./Atrac3plusConstants";
+import {registerStateTypes} from "../../global/state_callback";
 
 type Int = number
 function BooleanArray(size: number) { return ArrayUtils.create(size, _ => false) }
@@ -184,4 +185,6 @@ export class IPQFChannelContext {
     pos: Int = 0
 }
 
-
+registerStateTypes('atrac3plus', {
+    WaveEnvelope, AtracGainInfo, Channel, WaveParam, WavesData, WaveSynthParams, Context, ChannelUnitContext, IPQFChannelContext,
+});

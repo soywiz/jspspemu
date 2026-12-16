@@ -7,7 +7,7 @@ import {OpenH264Decoder, writeVideoPixels} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {AvcPictureTiming} from '../../format/avc';
 import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader, PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
-import type {PsmfAccessUnit} from '../../format/psmf';
+import type {PsmfAccessUnit, PsmfPacket} from '../../format/psmf';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {Atrac3plusConstants} from '../../me/atrac3plus/Atrac3plusConstants';
 import { SceKernelErrors } from '../SceKernelErrors';
@@ -19,6 +19,7 @@ import {OutOfMemoryError} from '../manager/memory';
 import type {MemoryPartition} from '../manager/memory';
 import {MediaAvcContext} from './sceVideocodec';
 import {Struct, StructInt32, StructInt32_l, StructUInt32_l} from "../../global/struct";
+import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 
 export class sceMpeg {
 	constructor(private context: EmulatorContext) { }
@@ -550,6 +551,16 @@ class RawAvcVideo {
 }
 
 class Mpeg {
+	private static readonly readProgram = registerStateCallback('mpeg.readProgram', (
+		{mpeg, track, offset}: {mpeg: Mpeg, track: MpegTrack, offset: number}, position: number, size: number,
+	) => mpeg.read(track, offset + position, size));
+	private static readonly notePacket = registerStateCallback('mpeg.notePacket', (
+		state: {mpeg: Mpeg, track: MpegTrack, streamId: number, audioId: number, foundTrack: boolean}, packet: PsmfPacket,
+	) => {
+		if (state.track.video ? packet.streamId === state.streamId : packet.substreamId === state.audioId) state.foundTrack = true;
+		if (!state.foundTrack) state.mpeg.consumeThrough(state.track, packet.payloadOffset + packet.payload.length);
+	});
+
 	readonly streams = new Map<number, MpegTrack>();
 	readonly units = new Map<number, {track: MpegTrack; unit: PsmfAccessUnit}>();
 	readonly avcBuffers = new Set<number>();
@@ -585,12 +596,8 @@ class Mpeg {
 		const offset = Math.max(0, this.bytesWritten - this.bufferedPackets * sceMpeg.RING_BUFFER_PACKET_SIZE);
 		const track = new MpegTrack(type, num, offset, this.startPts);
 		const streamId = 0xe0 | num;
-		let foundTrack = false;
-		const program = new PsmfProgramReader(Math.max(0, this.streamSize - offset), (position, size) =>
-			this.read(track, offset + position, size), packet => {
-				if (track.video ? packet.streamId === streamId : packet.substreamId === num) foundTrack = true;
-				if (!foundTrack) this.consumeThrough(track, packet.payloadOffset + packet.payload.length);
-			});
+		const program = new PsmfProgramReader(Math.max(0, this.streamSize - offset), Mpeg.readProgram({mpeg: this, track, offset}),
+			Mpeg.notePacket({mpeg: this, track, streamId, audioId: num, foundTrack: false}));
 		if (track.video) track.reader = new PsmfVideoReader(program, streamId);
 		else if (type === StreamType.Atrac || type === StreamType.Audio) track.reader = new PsmfAtracReader(program, num);
 		return track;
@@ -660,7 +667,10 @@ class Mpeg {
 		if (!this.decoder) {
 			const decoder = await (this.opening ??= OpenH264Decoder.create().then(decoder => {
 				if (this.videoGeneration !== generation) decoder.close();
-				else this.decoder = decoder;
+				else {
+					this.decoder = decoder;
+					this.opening = undefined;
+				}
 				return decoder;
 			}, error => {
 				if (this.videoGeneration === generation) this.opening = undefined;
@@ -790,3 +800,4 @@ class RingBuffer extends Struct {
     @StructInt32_l gp: number = 0
 }
 
+registerStateTypes('hle.mpeg', {Mpeg, MpegTrack, RawAvcVideo, RingBuffer});

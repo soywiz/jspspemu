@@ -8,6 +8,7 @@ import {PromiseFast} from "../../global/utils";
 import {Uri} from "../manager/file";
 import {FileNotFoundError, VfsError} from "./errors";
 import {defaultMemoryStickFreeBytes, memoryStickClusterBytes} from "../config";
+import {registerStateTypes} from "../../global/state_callback";
 
 export class MemoryStickVfs extends ProxyVfs {
     openImmediate(path: string, flags: FileOpenFlags, mode: FileMode) {
@@ -235,3 +236,5 @@ class SizeInfoStruct extends Struct {
     @StructUInt32 sectorSize: number = 0
     @StructUInt32 sectorCount: number = 0
 }
+
+registerStateTypes('hle.vfs', {MemoryStickDirectory, MemoryStickStorageEntry});

@@ -63,6 +63,10 @@ class Mutex {
 }
 
 export class MutexManager {
+    private static readonly lockAfterCallback = registerStateCallback('mutex.lockAfterCallback', (
+        {manager, thread, id, count, timeout, callbacks}: {manager: MutexManager, thread: Thread, id: number, count: number,
+            timeout: Stream | null, callbacks: AcceptCallbacks},
+    ) => manager.lock(thread, id, count, timeout, callbacks));
     private static readonly resumeLock = registerStateCallback('mutex.resumeLock', (
         {mutex, thread, count}: {mutex: Mutex, thread: Thread, count: number},
     ) => {
@@ -95,7 +99,7 @@ export class MutexManager {
         const mutex = this.mutexes.get(id);
         if (!mutex) return Errors.ERROR_KERNEL_MUTEX_NOT_FOUND;
         if (pendingCallbacks && mutex.checkLock(thread, count) === 0) {
-            thread.manager.runPendingBeforeWait(thread, () => this.lock(thread, id, count, timeout, callbacks));
+            thread.manager.runPendingBeforeWait(thread, MutexManager.lockAfterCallback({manager: this, thread, id, count, timeout, callbacks}));
         }
         const result = mutex.acquire(thread, count);
         if (result !== Errors.ERROR_KERNEL_MUTEX_LOCKED) return result;

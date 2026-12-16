@@ -15,6 +15,8 @@ import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 import {FileOpenFlags} from '../vfs/vfs';
 import type {VfsEntry} from '../vfs/vfs';
+import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
+import type {PsmfPacket} from '../../format/psmf';
 
 const INITIALIZED = 1;
 const STANDBY = 2;
@@ -40,6 +42,13 @@ const INITIAL_VIDEO_UPDATES = 6;
 const PLAYER_RING_SIZE = 500 * PSMF_HEADER_SIZE;
 
 class PsmfMedia {
+    private static readonly readProgram = registerStateCallback('psmf.readProgram', (
+        {media, start, canRead}: {media: PsmfMedia, start: number, canRead: () => boolean}, offset: number, size: number,
+    ) => canRead() ? media.entry.readChunkAsync(start + offset, size) : Promise.resolve(new ArrayBuffer(0)));
+    private static readonly notePacket = registerStateCallback('psmf.notePacket', (media: PsmfMedia, packet: PsmfPacket) => {
+        if (packet.substreamId === undefined) media.video.add(packet.streamId);
+        else media.audio.add(packet.substreamId);
+    });
     readonly video = new Set<number>();
     readonly audio = new Set<number>();
     private scannedEntireProgram = false;
@@ -48,11 +57,7 @@ class PsmfMedia {
 
     openProgram(canRead: () => boolean, size = this.header.size) {
         const start = this.offset + this.header.offset;
-        return new PsmfProgramReader(size, (offset, size) =>
-            canRead() ? this.entry.readChunkAsync(start + offset, size) : Promise.resolve(new ArrayBuffer(0)), packet => {
-            if (packet.substreamId === undefined) this.video.add(packet.streamId);
-            else this.audio.add(packet.substreamId);
-        });
+        return new PsmfProgramReader(size, PsmfMedia.readProgram({media: this, start, canRead}), PsmfMedia.notePacket(this));
     }
 
     async inspectTracks(canRead: () => boolean) {
@@ -534,6 +539,7 @@ export class scePsmfPlayer {
 }
 
 class PsmfPlayback {
+    private static readonly canRead = registerStateCallback('psmf.canReadVideo', (playback: PsmfPlayback) => !playback.closed);
     status = PLAYING;
     private frame?: AvcFrame;
     pts = -PSMF_FRAME_DURATION;
@@ -556,7 +562,7 @@ class PsmfPlayback {
 
     constructor(private source: PsmfMedia, readonly track: PsmfVideoTrack, public mode: number, readonly speed: number,
         readonly videoStream: number, public audioStream: number) {
-        this.reader = new PsmfVideoReader(source.openProgram(() => !this.closed), track.id);
+        this.reader = new PsmfVideoReader(source.openProgram(PsmfPlayback.canRead(this)), track.id);
     }
 
     changeMode(mode: number) {
@@ -685,6 +691,7 @@ class PsmfPlayback {
 }
 
 class PsmfAudioPlayback {
+    private static readonly canRead = registerStateCallback('psmf.canReadAudio', (playback: PsmfAudioPlayback) => !playback.closed);
     closed = false;
     reading = false;
     ended = false;
@@ -694,7 +701,7 @@ class PsmfAudioPlayback {
     private decoder?: Atrac3plusDecoder;
 
     constructor(private source: PsmfMedia, track: number, private startPts: number) {
-        this.reader = new PsmfAtracReader(source.openProgram(() => !this.closed), source.header.audio[track]);
+        this.reader = new PsmfAtracReader(source.openProgram(PsmfAudioPlayback.canRead(this)), source.header.audio[track]);
     }
 
     async nextSamples() {
@@ -729,3 +736,5 @@ class PsmfAudioPlayback {
         }
     }
 }
+
+registerStateTypes('hle.psmf', {PsmfMedia, PsmfPlayback, PsmfAudioPlayback});

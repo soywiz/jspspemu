@@ -4,6 +4,7 @@ import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {MemoryPartition} from "./memory";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
+import {registerStateTypes} from "../../global/state_callback";
 
 export class VolatileMemory {
     private locked = false;
@@ -45,3 +46,5 @@ export class VolatileMemory {
         return thread.rescheduleAfterWake(!next.thread.suspended && next.thread.priority < thread.priority);
     }
 }
+
+registerStateTypes('hle.memory', {VolatileMemory});

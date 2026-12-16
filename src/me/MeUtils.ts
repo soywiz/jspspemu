@@ -1,6 +1,7 @@
 import {logger, sprintf} from "../global/utils";
 import {Stream} from "../global/stream";
 import {ArrayUtils} from "../global/math";
+import {registerStateTypes} from "../global/state_callback";
 
 const log = logger.named("MeUtils")
 
@@ -1272,3 +1273,5 @@ export class FFT {
         d[dim] = are * bim + aim * bre
     }
 }
+
+registerStateTypes('atrac3plus', {FFT});

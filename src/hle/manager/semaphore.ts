@@ -72,6 +72,10 @@ class Semaphore {
 }
 
 export class SemaphoreManager {
+    private static readonly waitAfterCallback = registerStateCallback('semaphore.waitAfterCallback', (
+        {manager, thread, id, count, timeout, callbacks}: {manager: SemaphoreManager, thread: Thread, id: number, count: number,
+            timeout: Stream | null, callbacks: AcceptCallbacks},
+    ) => manager.wait(thread, id, count, timeout, callbacks));
     private readonly semaphores: KernelObjectCollection<Semaphore>;
 
     constructor(registry: KernelObjects) {
@@ -117,7 +121,7 @@ export class SemaphoreManager {
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         semaphore.waiters.cleanup();
         if (pendingCallbacks && semaphore.canAcquire(count)) {
-            thread.manager.runPendingBeforeWait(thread, () => this.wait(thread, id, count, timeout, callbacks));
+            thread.manager.runPendingBeforeWait(thread, SemaphoreManager.waitAfterCallback({manager: this, thread, id, count, timeout, callbacks}));
         }
         if (semaphore.acquire(count)) return 0;
         return semaphore.wait(thread, count, timeout, callbacks);

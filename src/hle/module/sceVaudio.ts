@@ -1,6 +1,7 @@
 ﻿import {EmulatorContext} from "../../emu/context";
-import {isValidSrcFrequency} from "../../core/audio";
+import {isValidSrcFrequency, PspAudioChannel} from "../../core/audio";
 import {Stream} from "../../global/stream";
+import {registerStateCallback} from "../../global/state_callback";
 import {AcceptCallbacks} from "../../global/utils";
 import {outputSrc} from "../manager/audio";
 import {Thread} from "../manager/thread";
@@ -8,6 +9,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, THREAD} from "../utils";
 
 export class sceVaudio {
+	private static readonly stopReleased = registerStateCallback('vaudio.stopReleased', (channel: PspAudioChannel) => channel.stop());
 	private reserved = false;
 
 	constructor(private context: EmulatorContext) { }
@@ -41,7 +43,7 @@ export class sceVaudio {
 
 		// Release the reservation while the hardware finishes the queued audio.
 		audio.srcChannel = null;
-		if (channel.playbackEnd > now) clock.schedule(channel.playbackEnd - now, () => channel.channel.stop());
+		if (channel.playbackEnd > now) clock.schedule(channel.playbackEnd - now, sceVaudio.stopReleased(channel.channel));
 		else channel.channel.stop();
 
 		if (channel.queuedUntil.length && !channel.completion && !thread.state.insideInterrupt &&

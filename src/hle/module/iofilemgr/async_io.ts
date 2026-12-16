@@ -8,8 +8,9 @@ import {PspThreadAttributes, Thread} from '../../manager/thread';
 import {KernelWaitQueue} from '../../manager/waitqueue';
 import {SceKernelErrors as Errors} from '../../SceKernelErrors';
 import {VfsError} from '../../vfs/errors';
+import {registerStateCallback, registerStateTypes} from "../../../global/state_callback";
 
-class FileOperation {
+export class FileOperation {
     worker?: Thread;
     result?: Integer64;
     closeOnCollect: boolean;
@@ -27,7 +28,57 @@ interface FileAsyncState {
     operation?: FileOperation;
 }
 
+interface AsyncFileWork {
+    io: AsyncIo;
+    id: number;
+    file: HleFile;
+    worker: Thread;
+    operation: FileOperation;
+    state: FileAsyncState;
+    microseconds: number;
+    run: (operation: FileOperation) => Integer64 | PromiseFast<Integer64>;
+}
+
+interface AsyncFileCompletion {
+    work: AsyncFileWork;
+    deadline: number;
+}
+
 export class AsyncIo {
+    private static readonly dispatchWork = registerStateCallback('io.dispatchAsync', (work: AsyncFileWork) => {
+        const {operation, worker, run, microseconds} = work;
+        operation.worker = undefined;
+        worker.stop('I/O dispatched');
+        worker.delete();
+        const completion = {work, deadline: worker.manager.clock.microseconds + microseconds};
+        const finish = AsyncIo.completeWork(completion);
+        const fail = AsyncIo.failWork(completion);
+        try {
+            const result = run(operation);
+            if (result instanceof PromiseFast) result.thenFast(finish, fail);
+            else finish(result);
+        } catch (error) {
+            fail(error);
+        }
+    });
+    private static readonly publishResult = registerStateCallback('io.publishAsyncResult', (
+        {io, id, file, operation, result}: {io: AsyncIo, id: number, file: HleFile, operation: FileOperation, result: Integer64},
+    ) => io.complete(id, file, operation, result));
+    private static readonly completeWork = registerStateCallback('io.completeAsync', ({work, deadline}: AsyncFileCompletion, result: Integer64) => {
+        const {io, id, file, state, operation, worker} = work;
+        const manager = worker.manager;
+        if (!manager.running || state.operation !== operation) return;
+        const remaining = deadline - manager.clock.microseconds;
+        if (remaining > 0) {
+            manager.clock.schedule(remaining, AsyncIo.publishResult({io, id, file, operation, result}));
+            manager.eventOcurred();
+        } else {
+            io.complete(id, file, operation, result);
+        }
+    });
+    private static readonly failWork = registerStateCallback('io.failAsync', (completion: AsyncFileCompletion, error: unknown) => {
+        AsyncIo.completeWork(completion)(Integer64.fromInt((error instanceof VfsError ? error.code : Errors.ERROR_ERRNO_IO_ERROR) | 0));
+    });
     private readonly states = new WeakMap<HleFile, FileAsyncState>();
     private defaultPriority = -1;
 
@@ -76,30 +127,7 @@ export class AsyncIo {
         state.workerPriority = priority;
         state.operation = operation;
         operation.worker = worker;
-        worker.kernelEntry = () => {
-            operation.worker = undefined;
-            worker.stop('I/O dispatched');
-            worker.delete();
-            const deadline = manager.clock.microseconds + microseconds;
-            const complete = (result: Integer64) => {
-                if (!manager.running || state.operation !== operation) return;
-                const remaining = deadline - manager.clock.microseconds;
-                if (remaining > 0) {
-                    manager.clock.schedule(remaining, () => this.complete(id, file, operation, result));
-                    manager.eventOcurred();
-                } else {
-                    this.complete(id, file, operation, result);
-                }
-            };
-            const failed = (error: unknown) => complete(Integer64.fromInt((error instanceof VfsError ? error.code : Errors.ERROR_ERRNO_IO_ERROR) | 0));
-            try {
-                const result = run(operation);
-                if (result instanceof PromiseFast) result.thenFast(complete, failed);
-                else complete(result);
-            } catch (error) {
-                failed(error);
-            }
-        };
+        worker.kernelEntry = AsyncIo.dispatchWork({io: this, id, file, worker, operation, state, microseconds, run});
         worker.start();
         if (caller.state.IC && !caller.state.insideInterrupt) manager.dispatchEnabled = true;
         return caller.rescheduleAfterWake(priority < caller.priority, success);
@@ -194,3 +222,5 @@ export class AsyncIo {
         file.close();
     }
 }
+
+registerStateTypes('hle.io', {FileOperation});

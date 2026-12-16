@@ -6,6 +6,7 @@ import {Atrac3plusData1, Atrac3pSpecCodeTab} from "./Atrac3plusData1";
 import {ArrayUtils, BitUtils} from "../../global/math";
 import {Atrac3plusData2} from "./Atrac3plusData2";
 import {Atrac3plusConstants} from "./Atrac3plusConstants";
+import {registerStateTypes} from "../../global/state_callback";
 
 function intArrayOf(...values: number[]) { return new Int32Array(values) }
 function arrayOf<T>(...values: T[]) { return values }
@@ -49,6 +50,8 @@ export class ChannelUnit {
 	setBitReader(br: BitReader) {
 		this.br = br
 	}
+
+	releaseBitReader() { this.br = undefined!; }
 
 	setDsp(dsp: Atrac3plusDsp) {
 		this.dsp = dsp
@@ -1727,3 +1730,5 @@ export class ChannelUnit {
         return vlc.initVLCSparse(maxLen, index, bits, codes, xlat)
     }
 }
+
+registerStateTypes('atrac3plus', {ChannelUnit});

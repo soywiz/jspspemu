@@ -98,6 +98,7 @@ interface StackFrame {
 }
 
 export class Thread {
+    private static readonly sleepAfterCallback = registerStateCallback('thread.sleepAfterCallback', (thread: Thread) => thread.wakeupSleepAsync(AcceptCallbacks.YES));
     private static readonly cancelSleep = registerStateCallback('thread.cancelSleep', (thread: Thread) => {
         thread.wakeupPromise = null;
         thread.wakeupFunc = null;
@@ -112,6 +113,28 @@ export class Thread {
     private static readonly finishPromiseWait = registerStateCallback('thread.finishPromiseWait', (
         {thread, promise, startTime}: {thread: Thread, promise: PromiseFast<any>, startTime?: number}, result: unknown,
     ) => thread.completeWait(promise, result, startTime));
+    private static readonly finishDeviceWork = registerStateCallback('thread.finishDeviceWork', (
+        {thread, promise, resolve, complete}: {thread: Thread, promise: PromiseFast<number>, resolve: (value: number) => void, complete: () => number},
+    ) => {
+        const result = complete();
+        thread.completeWait(promise, result);
+        resolve(result);
+    });
+    private static readonly cancelDeviceWork = registerStateCallback('thread.cancelDeviceWork', (
+        {stopTimer, cancel}: {stopTimer: () => void, cancel?: () => void},
+    ) => {
+        stopTimer();
+        cancel?.();
+    });
+    private static readonly beginDeviceWork = registerStateCallback('thread.beginDeviceWork', (
+        {thread, name, deviceTime, complete, cancel}: {thread: Thread, name: string, deviceTime: number, complete: () => number, cancel?: () => void},
+    ) => {
+        let resolve!: (value: number) => void;
+        const promise = new PromiseFast<number>(finish => { resolve = finish; });
+        const stopTimer = thread.manager.clock.schedule(deviceTime, Thread.finishDeviceWork({thread, promise, resolve, complete}));
+        thread.suspendUntilDone(new WaitingThreadInfo(name, null, promise, AcceptCallbacks.NO, Compensate.NO,
+            Thread.cancelDeviceWork({stopTimer, cancel})));
+    });
     id: number = 0;
 	initialPriority: number = 10;
 	entryPoint: number = 0;
@@ -215,7 +238,7 @@ export class Thread {
 
 	wakeupSleepAsync(callbacks: AcceptCallbacks) {
         if (this.wakeupCount > 0) {
-            if (callbacks === AcceptCallbacks.YES) this.manager.runPendingBeforeWait(this, () => this.wakeupSleepAsync(callbacks));
+            if (callbacks === AcceptCallbacks.YES) this.manager.runPendingBeforeWait(this, Thread.sleepAfterCallback(this));
             this.wakeupCount--;
             return 0;
         }
@@ -431,20 +454,8 @@ export class Thread {
     }
 
     runDeviceWork(name: string, cpuTime: number, deviceTime: number, complete: () => number, cancel?: () => void) {
-        this.busyWork = {remaining: cpuTime, rotateWhenDone: false, cancel, done: () => {
-            let stopTimer!: () => void;
-            const promise = new PromiseFast<number>(resolve => {
-                stopTimer = this.manager.clock.schedule(deviceTime, () => {
-                    const result = complete();
-                    this.completeWait(promise, result);
-                    resolve(result);
-                });
-            });
-            this.suspendUntilDone(new WaitingThreadInfo(name, null, promise, AcceptCallbacks.NO, Compensate.NO, () => {
-                stopTimer();
-                cancel?.();
-            }));
-        }};
+        this.busyWork = {remaining: cpuTime, rotateWhenDone: false, cancel,
+            done: Thread.beginDeviceWork({thread: this, name, deviceTime, complete, cancel})};
         return this.state.throwEndCycles();
     }
 

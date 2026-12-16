@@ -1,3 +1,4 @@
+import {registerStateTypes} from "../../global/state_callback";
 export const wlanFramePayload = 1440;
 
 export class WlanTransmitQueue {
@@ -24,3 +25,5 @@ export class WlanTransmitQueue {
         this.queued = 0;
     }
 }
+
+registerStateTypes('hle.wlan', {WlanTransmitQueue});

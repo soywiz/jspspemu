@@ -1,4 +1,5 @@
 import {downloadFileAsync} from '../global/async';
+import {registerStatePrototype} from '../global/state_callback';
 import {PixelFormat} from './pixelformat';
 
 interface DecoderExports {
@@ -22,6 +23,7 @@ export interface AvcFrame {
 }
 
 let compiledModule: Promise<WebAssembly.Module> | undefined;
+let readyModule: WebAssembly.Module | undefined;
 
 async function loadModule() {
     const url = typeof XMLHttpRequest === 'undefined'
@@ -30,17 +32,33 @@ async function loadModule() {
     return WebAssembly.compile(await downloadFileAsync(url));
 }
 
+function prepareOpenH264() {
+    return compiledModule ??= loadModule().then(module => readyModule = module, error => {
+        compiledModule = undefined;
+        throw error;
+    });
+}
+
+const instances = new WeakMap<OpenH264Decoder, DecoderExports>();
+
 export class OpenH264Decoder {
     private input = 0;
     private capacity = 0;
+    private heap: Uint8Array;
 
-    private constructor(private wasm: DecoderExports, private handle: number) { }
+    private constructor(wasm: DecoderExports, private handle: number) {
+        this.heap = new Uint8Array(wasm.memory.buffer);
+        instances.set(this, wasm);
+    }
 
     static async create() {
-        const module = await (compiledModule ??= loadModule().catch(error => {
-            compiledModule = undefined;
-            throw error;
-        }));
+        const wasm = this.instantiate(await prepareOpenH264());
+        const handle = wasm.ok_decoder_create();
+        if (!handle) throw new Error('Could not create the OpenH264 decoder');
+        return new OpenH264Decoder(wasm, handle);
+    }
+
+    private static instantiate(module: WebAssembly.Module) {
         let wasm!: DecoderExports;
         const view = () => new DataView(wasm.memory.buffer);
         const decoder = new TextDecoder();
@@ -72,38 +90,61 @@ export class OpenH264Decoder {
         });
         wasm = instance.exports as unknown as DecoderExports;
         wasm._initialize();
-        const handle = wasm.ok_decoder_create();
-        if (!handle) throw new Error('Could not create the OpenH264 decoder');
-        return new OpenH264Decoder(wasm, handle);
+        return wasm;
+    }
+
+    private getInstance() {
+        const existing = instances.get(this);
+        if (existing && existing.memory.buffer === this.heap.buffer) return existing;
+        if (!readyModule) throw new Error('The saved OpenH264 decoder is unavailable');
+        const wasm = OpenH264Decoder.instantiate(readyModule);
+        const growth = (this.heap.byteLength - wasm.memory.buffer.byteLength) / 65536;
+        if (growth < 0 || !Number.isInteger(growth)) throw new Error('Invalid OpenH264 memory size');
+        if (growth) wasm.memory.grow(growth);
+        new Uint8Array(wasm.memory.buffer).set(this.heap);
+        this.updateHeap(wasm);
+        instances.set(this, wasm);
+        return wasm;
+    }
+
+    private updateHeap(wasm: DecoderExports) {
+        if (this.heap.buffer !== wasm.memory.buffer) this.heap = new Uint8Array(wasm.memory.buffer);
     }
 
     decode(unit: Uint8Array) {
-        const {wasm} = this;
-        if (unit.length + 4 > this.capacity) {
-            const capacity = Math.max((unit.length + 7) & ~3, this.capacity * 2);
-            const input = wasm.ok_alloc(capacity);
-            if (!input) throw new Error('Could not allocate the OpenH264 input buffer');
-            wasm.ok_free(this.input);
-            this.input = input;
-            this.capacity = capacity;
+        const wasm = this.getInstance();
+        try {
+            if (unit.length + 4 > this.capacity) {
+                const capacity = Math.max((unit.length + 7) & ~3, this.capacity * 2);
+                const input = wasm.ok_alloc(capacity);
+                if (!input) throw new Error('Could not allocate the OpenH264 input buffer');
+                wasm.ok_free(this.input);
+                this.input = input;
+                this.capacity = capacity;
+            }
+            new Uint8Array(wasm.memory.buffer, this.input, unit.length).set(unit);
+            return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(0)) === 1 ? this.readFrame(wasm) : undefined;
+        } finally {
+            this.updateHeap(wasm);
         }
-        new Uint8Array(wasm.memory.buffer, this.input, unit.length).set(unit);
-        return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(0)) === 1 ? this.readFrame() : undefined;
     }
 
     flush() {
-        return this.wasm.ok_decoder_flush(this.handle) === 1 ? this.readFrame() : undefined;
+        const wasm = this.getInstance();
+        try { return wasm.ok_decoder_flush(this.handle) === 1 ? this.readFrame(wasm) : undefined; }
+        finally { this.updateHeap(wasm); }
     }
 
     close() {
         if (!this.handle) return;
-        this.wasm.ok_free(this.input);
-        this.wasm.ok_decoder_destroy(this.handle);
+        const wasm = this.getInstance();
+        wasm.ok_free(this.input);
+        wasm.ok_decoder_destroy(this.handle);
         this.handle = 0;
     }
 
-    private readFrame(): AvcFrame {
-        const {wasm, handle} = this;
+    private readFrame(wasm: DecoderExports): AvcFrame {
+        const {handle} = this;
         const width = wasm.ok_decoder_frame_width(handle);
         const height = wasm.ok_decoder_frame_height(handle);
         if (width <= 0 || width > 720 || height <= 0 || height > 480) throw new Error('Invalid PSP AVC dimensions');
@@ -131,6 +172,8 @@ export class OpenH264Decoder {
         return {width, height, rgba: new Uint8Array(rgba.buffer)};
     }
 }
+
+registerStatePrototype('video.OpenH264Decoder', OpenH264Decoder.prototype, prepareOpenH264);
 
 export function writeVideoPixels(output: Uint8Array, frame: AvcFrame, stride: number, format: PixelFormat) {
     const {rgba, width, height} = frame;

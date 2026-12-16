@@ -6,6 +6,7 @@ import type {AvcAccessUnitInfo} from '../../format/avc';
 import type {Stream} from '../../global/stream';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, U32, nativeFunction} from '../utils';
+import {registerStateTypes} from "../../global/state_callback";
 
 const contextMagic = 0x05100601;
 const recordSize = 0xa4;
@@ -182,3 +183,5 @@ export class MediaAvcContext {
         }
     }
 }
+
+registerStateTypes('hle.avc', {MediaAvcContext});

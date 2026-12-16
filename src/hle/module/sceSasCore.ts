@@ -10,6 +10,7 @@ import {VagSoundSource} from "../../format/vag";
 import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
 import {SasAtrac3Source} from "./SasAtrac3Source";
+import {registerStateTypes} from "../../global/state_callback";
 
 const PSP_SAS_VOL_MAX = 0x1000;
 const PSP_SAS_PITCH_BASE = 0x1000;
@@ -612,3 +613,5 @@ enum OutputMode { STEREO = 0, MULTICHANNEL = 1 }
 enum WaveformEffectType { OFF = -1, ROOM = 0, UNK1 = 1, UNK2 = 2, UNK3 = 3, HALL = 4, SPACE = 5, ECHO = 6, DELAY = 7, PIPE = 8 }
 enum AdsrCurveMode { LINEAR_INCREASE = 0, LINEAR_DECREASE = 1, LINEAR_BENT = 2, EXPONENT_REV = 3, EXPONENT = 4, DIRECT = 5 }
 enum EnvelopePhase { Attack, Decay, Sustain, Release, Off }
+
+registerStateTypes('hle.sas', {SasCore, Voice, PcmSoundSource, Envelope});

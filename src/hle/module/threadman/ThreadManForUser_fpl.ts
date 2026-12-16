@@ -8,6 +8,7 @@ import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
 import {Thread} from "../../manager/thread";
 import {KernelWaitQueue} from "../../manager/waitqueue";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
+import {registerStateCallback, registerStateTypes} from "../../../global/state_callback";
 
 const PRIORITY_ORDER = 0x100;
 const HIGH_MEMORY = 0x4000;
@@ -70,6 +71,9 @@ class FixedPool {
 }
 
 export class ThreadManForUser {
+    private static readonly resumeAllocation = registerStateCallback('fpl.resumeAllocation', (
+        {pool, output}: {pool: FixedPool, output: Stream},
+    ) => pool.allocate(output) ? 0 : undefined);
     constructor(private context: EmulatorContext) { }
 
     private readonly pools = new KernelObjectCollection<FixedPool>(this.context.kernelObjects, KernelObjectType.FixedPool);
@@ -130,7 +134,7 @@ export class ThreadManForUser {
         if (callbacks === undefined) return Errors.ERROR_KERNEL_NO_MEMORY;
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         return pool.waiters.wait(thread, output, timeout, callbacks, {
-            resume: () => pool.allocate(output) ? 0 : undefined,
+            resume: ThreadManForUser.resumeAllocation({pool, output}),
         });
     }
 
@@ -186,3 +190,5 @@ export class ThreadManForUser {
         return 0;
     }
 }
+
+registerStateTypes('hle.thread', {FixedPool});

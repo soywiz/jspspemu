@@ -1,5 +1,6 @@
 import "../emu/global";
 import {Stream} from "../global/stream";
+import {registerStateTypes} from "../global/state_callback";
 import {MathUtils} from "../global/math";
 import {Sample} from "../core/audio";
 import type {SoundSource} from "../hle/module/sceSasCore";
@@ -88,3 +89,5 @@ export class VagSoundSource implements SoundSource {
     get hasMore() { return this.decoder.hasMore; }
     getNextSample(): Sample { return this.decoder.getNextSample(); }
 }
+
+registerStateTypes('vag', {VagDecoder, VagSoundSource});

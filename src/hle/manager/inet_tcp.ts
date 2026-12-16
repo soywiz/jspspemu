@@ -1,3 +1,4 @@
+import {registerStateTypes} from "../../global/state_callback";
 /** Buffers and shutdown state of a TCP endpoint on the emulated loopback network. */
 export class InetTcpEndpoint {
     peer?: InetTcpEndpoint;
@@ -135,3 +136,5 @@ export class InetTcpEndpoint {
         }
     }
 }
+
+registerStateTypes('hle.inet', {InetTcpEndpoint});

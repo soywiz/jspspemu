@@ -2,11 +2,36 @@ import {PspDisplay} from '../src/core/display';
 import {InterruptManager} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
+import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
 import {assert, describe, it} from './@microtest';
 
 describe('PSP vblank', () => {
+    it('uses the current host callback after restoring display state', () => {
+        const freshRuntime = () => {
+            let now = 0;
+            const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!);
+            Object.assign(display, {getCurrentMs: () => now});
+            const bindings = new StateBindings(display, {});
+            let calls = 0;
+            display.setHostVblankCallback(() => { calls++; });
+            return {display, bindings, runFrame: () => {
+                now += 20;
+                display.frame();
+                display.pauseHostTimers();
+                return calls;
+            }};
+        };
+
+        const original = freshRuntime();
+        const bytes = encodeState(original.display, original.bindings, 'display', 0, false);
+        const next = freshRuntime();
+        decodeState(bytes, next.bindings, 'display').restore();
+        assert.equal(next.runFrame(), 1);
+        assert.equal(original.runFrame(), 1);
+    });
+
     it('releases vblank waits without a host frame', async () => {
         const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!);
         const waiter = {delayMicrosecondsAsync: () => Promise.resolve(0)};

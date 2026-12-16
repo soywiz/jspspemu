@@ -12,6 +12,7 @@ import {MemoryPartition} from "../manager/memory";
 import {Thread} from "../manager/thread";
 import {SasAtrac3Source} from "./SasAtrac3Source";
 import {Memory} from "../../core/memory";
+import {registerStateTypes} from "../../global/state_callback";
 
 type Int = number
 
@@ -926,3 +927,5 @@ class AtracID {
         this.guestReadOffset = this.streamed && next + frameBytes > this.guestCapacity ? 0 : next;
     }
 }
+
+registerStateTypes('hle.atrac', {AtracID, Uint8ArrayMem});

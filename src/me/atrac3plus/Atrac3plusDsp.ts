@@ -1,6 +1,7 @@
 import {ChannelUnitContext, IPQFChannelContext, WaveEnvelope, WavesData, WaveSynthParams} from "./Atrac3PlusDtos";
 import {FFT, FloatDSP, SineWin} from "../MeUtils";
 import {Atrac3plusConstants} from "./Atrac3plusConstants";
+import {registerStateTypes} from "../../global/state_callback";
 
 function intArrayOf(...values: number[]) { return new Int32Array(values) }
 function floatArrayOf(...values: number[]) { return new Float32Array(values) }
@@ -353,3 +354,5 @@ export class Atrac3plusDsp {
         }
     }
 }
+
+registerStateTypes('atrac3plus', {Atrac3plusDsp});

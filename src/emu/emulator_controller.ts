@@ -56,7 +56,7 @@ export class EmulatorController {
             if (frameContext !== emulator.context) {
                 frameContext = emulator.context;
                 showDisplay(drawsToDisplay);
-                display.vblank.add(() => {
+                display.setHostVblankCallback(() => {
                     if (!emulator.gpu.freezing.value) showDisplay(driver.drawsToDisplay(display.getFrameBuffer(false)));
                 });
             }

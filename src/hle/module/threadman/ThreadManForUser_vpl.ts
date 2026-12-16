@@ -9,6 +9,7 @@ import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
 import {Thread} from "../../manager/thread";
 import {KernelWaitQueue} from "../../manager/waitqueue";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
+import {registerStateCallback, registerStateTypes} from "../../../global/state_callback";
 
 const PRIORITY_ORDER = 0x100;
 const SKIP_BLOCKED_WAITERS = 0x200;
@@ -156,6 +157,12 @@ class VariablePool {
 }
 
 export class ThreadManForUser {
+    private static readonly allocationTimeout = registerStateCallback('vpl.allocationTimeout', (pool: VariablePool) => {
+        if (pool.strictFifo) pool.handoff(Infinity);
+    });
+    private static readonly resumeAllocation = registerStateCallback('vpl.resumeAllocation', (
+        {pool, size, output}: {pool: VariablePool, size: number, output: Stream | null},
+    ) => pool.allocate(size, output) ? 0 : undefined);
     constructor(private context: EmulatorContext) { }
 
     private readonly pools = new KernelObjectCollection<VariablePool>(this.context.kernelObjects, KernelObjectType.VariablePool);
@@ -209,8 +216,8 @@ export class ThreadManForUser {
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
         return pool.waiters.wait(thread, {size, output}, timeout, callbacks, {
-            timeout: () => { if (pool.strictFifo) pool.handoff(Infinity); },
-            resume: () => pool.allocate(size, output) ? 0 : undefined,
+            timeout: ThreadManForUser.allocationTimeout(pool),
+            resume: ThreadManForUser.resumeAllocation({pool, size, output}),
         });
     }
 
@@ -264,3 +271,5 @@ export class ThreadManForUser {
         return 0;
     }
 }
+
+registerStateTypes('hle.thread', {VariablePool});

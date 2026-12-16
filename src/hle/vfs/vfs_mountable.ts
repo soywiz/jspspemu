@@ -1,6 +1,7 @@
 ﻿import {PromiseFast} from "../../global/utils";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "./vfs";
 import {MemoryVfsEntry} from "./vfs_memory";
+import {registerStateTypes} from "../../global/state_callback";
 
 export class MountableVfs extends Vfs {
 	private mounts: MountableEntry[] = [];
@@ -127,3 +128,5 @@ class MountableEntry {
 //		};
 //	}
 //}
+
+registerStateTypes('hle.vfs', {MountableEntry, MountedDirectory});

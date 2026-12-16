@@ -2,6 +2,7 @@ import "../../emu/global";
 
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
 import {Signal1, WaitingThreadInfo} from "../../global/utils";
+import {registerStateCallback} from "../../global/state_callback";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {Interop} from "./interop";
 import type {Thread} from "./thread";
@@ -15,6 +16,20 @@ export class Callback {
 }
 
 export class CallbackManager {
+    private static readonly finishPending = registerStateCallback('callback.finishPending', (
+        {manager, thread, callback, force, onComplete}: {manager: CallbackManager, thread: Thread,
+            callback: Callback, force: boolean, onComplete?: () => void}, result: number,
+    ) => {
+        if (result !== 0 && manager.get(callback.id) === callback) manager.remove(callback.id);
+        if (force && !manager.beginPending(thread, true, onComplete)) onComplete?.();
+    });
+    private static readonly retryWait = registerStateCallback('callback.retryWait', (
+        {thread, wait}: {thread: Thread, wait: () => number | WaitingThreadInfo<number>},
+    ) => {
+        const result = wait();
+        if (result instanceof WaitingThreadInfo) thread.suspendUntilDone(result);
+        else thread.state.V0 = result;
+    });
     private readonly uids: KernelObjectCollection<Callback>;
     private readonly callbacksByThread = new Map<Thread, Set<Callback>>();
     private readonly normalCallbacks: Array<{callback: number, args: number[], release?: () => void}> = [];
@@ -85,10 +100,7 @@ export class CallbackManager {
         if (!callback) return false;
         const args = [callback.count, callback.notifyArgument, callback.argument];
         callback.count = callback.notifyArgument = 0;
-        thread.beginCallback(callback.funcptr, args, result => {
-            if (result !== 0 && this.get(callback.id) === callback) this.remove(callback.id);
-            if (force && !this.beginPending(thread, true, onComplete)) onComplete?.();
-        });
+        thread.beginCallback(callback.funcptr, args, CallbackManager.finishPending({manager: this, thread, callback, force, onComplete}));
         return true;
     }
 
@@ -102,11 +114,7 @@ export class CallbackManager {
 
     runPendingBeforeWait(thread: Thread, wait: () => number | WaitingThreadInfo<number>) {
         const caller = thread.state;
-        if (this.beginPending(thread, true, () => {
-            const result = wait();
-            if (result instanceof WaitingThreadInfo) thread.suspendUntilDone(result);
-            else thread.state.V0 = result;
-        })) caller.throwEndCycles();
+        if (this.beginPending(thread, true, CallbackManager.retryWait({thread, wait}))) caller.throwEndCycles();
     }
 
     executeLater(callback: number, args: number[], release?: () => void) {

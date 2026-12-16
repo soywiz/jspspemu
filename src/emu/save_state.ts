@@ -1,6 +1,7 @@
 import {InvalidatableCpuFunction, InstructionCache} from "../core/cpu/cpu_core";
 import {PspControllerContributor} from "../core/controller";
 import {BaseAsyncStream} from "../global/stream";
+import {getStateCallback} from "../global/state_callback";
 import {MyStorage} from "../hle/vfs/indexeddb";
 
 // HLE functions and wait callbacks close over live objects. Restore those objects
@@ -14,8 +15,12 @@ export class SaveState {
         const buffers: ArrayBuffer[] = [];
         const weakMaps: WeakMap<object, unknown>[] = [];
         const visit = (value: unknown) => {
-            if (value === null || typeof value !== 'object' || visited.has(value)) return;
+            if (value === null || (typeof value !== 'object' && typeof value !== 'function') || visited.has(value)) return;
             visited.add(value);
+            if (typeof value === 'function') {
+                visit(getStateCallback(value)?.parameters());
+                return;
+            }
 
             if (value instanceof InstructionCache || value instanceof InvalidatableCpuFunction ||
                 value instanceof BaseAsyncStream || value instanceof Promise || value instanceof PspControllerContributor || value instanceof MyStorage ||

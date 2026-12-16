@@ -1,4 +1,5 @@
 import {Stream} from "../global/stream";
+import {registerStatePrototype} from "../global/state_callback";
 
 const native = require('@swf2es/native/mp3') as typeof import('@swf2es/native/mp3');
 
@@ -44,14 +45,15 @@ export function readMp3Frame(bytes: Uint8Array, offset: number): Mp3Frame | unde
 }
 
 export class Mp3Decoder {
-    private readonly decoder = new native.Mp3Decoder();
+    private state?: Uint8Array;
 
-    reset() { this.decoder.reset(); }
+    reset() { this.getDecoder().reset(); }
 
     decode(bytes: Uint8Array, frame: Mp3Frame, output: Stream) {
-        const samples = this.decoder.read(bytes.subarray(frame.offset, frame.offset + frame.length));
-        const source = this.decoder.pcm;
-        const channels = this.decoder.channels;
+        const decoder = this.getDecoder();
+        const samples = decoder.read(bytes.subarray(frame.offset, frame.offset + frame.length));
+        const source = decoder.pcm;
+        const channels = decoder.channels;
         for (let n = 0; n < samples; n++) {
             output.writeInt16(this.toPcm(source[n * channels]));
             output.writeInt16(this.toPcm(source[n * channels + channels - 1]));
@@ -59,7 +61,22 @@ export class Mp3Decoder {
         return samples;
     }
 
+    private getDecoder() {
+        const current = mp3Decoders.get(this);
+        if (current && current.pcm.buffer === this.state?.buffer) return current;
+        const decoder = new native.Mp3Decoder();
+        // The native decoder has fixed linear memory, including the MP3 bit reservoir and synthesis history.
+        const state = new Uint8Array(decoder.pcm.buffer);
+        if (this.state) state.set(this.state);
+        this.state = state;
+        mp3Decoders.set(this, decoder);
+        return decoder;
+    }
+
     private toPcm(sample: number) {
         return Math.max(-32768, Math.min(32767, Math.round(sample * 32768)));
     }
 }
+
+const mp3Decoders = new WeakMap<Mp3Decoder, InstanceType<typeof native.Mp3Decoder>>();
+registerStatePrototype('mp3.Decoder', Mp3Decoder.prototype, prepareMp3);

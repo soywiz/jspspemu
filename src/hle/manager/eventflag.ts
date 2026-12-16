@@ -73,6 +73,10 @@ class EventFlag {
 }
 
 export class EventFlagManager {
+    private static readonly waitAfterCallback = registerStateCallback('eventFlag.waitAfterCallback', (
+        {manager, thread, id, bits, mode, output, timeout, callbacks}: WaitCondition & {manager: EventFlagManager, thread: Thread,
+            id: number, timeout: Stream | null, callbacks: AcceptCallbacks},
+    ) => manager.wait(thread, id, bits, mode, output, timeout, callbacks));
     private static readonly onWaitFinish = registerStateCallback('eventFlag.waitFinish', (
         {flag, output}: {flag: EventFlag, output: Stream | null}, result: number,
     ) => { if (result !== 0) writeOutput(output, flag.currentPattern); });
@@ -129,7 +133,7 @@ export class EventFlagManager {
         const flag = this.flags.get(id);
         if (!flag) return Errors.ERROR_KERNEL_NOT_FOUND_EVENT_FLAG;
         if (pendingCallbacks && flag.matches(bits, mode)) {
-            thread.manager.runPendingBeforeWait(thread, () => this.wait(thread, id, bits, mode, output, timeout, callbacks));
+            thread.manager.runPendingBeforeWait(thread, EventFlagManager.waitAfterCallback({manager: this, thread, id, bits, mode, output, timeout, callbacks}));
         }
         if (flag.match(bits, mode, output)) return 0;
         flag.waiters.cleanup();

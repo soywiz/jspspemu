@@ -6,6 +6,7 @@ import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils
 import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {registerStateTypes} from "../../global/state_callback";
 
 const invalidHandle = 0x80671001;
 const invalidBuffer = 0x80671002;
@@ -374,3 +375,4 @@ export class sceMp3 {
     }
 }
 
+registerStateTypes('hle.mp3', {LowLevelMp3, Mp3Stream});

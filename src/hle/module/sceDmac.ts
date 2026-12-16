@@ -2,8 +2,18 @@
 import {PromiseFast} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {nativeFunction, U32} from "../utils";
+import {registerStateCallback} from "../../global/state_callback";
 
 export class sceDmac {
+    private static readonly finishTransfer = registerStateCallback('dmac.finishTransfer', (
+        {dmac, resolve}: {dmac: sceDmac, resolve: (value: number) => void},
+    ) => {
+        dmac.transfer = undefined;
+        resolve(0);
+    });
+    private static readonly resumeCopy = registerStateCallback('dmac.resumeCopy', (
+        {dmac, destination, source, size}: {dmac: sceDmac, destination: number, source: number, size: number},
+    ) => PromiseFast.ensure(dmac.copy(destination, source, size, false)));
     private transfer?: PromiseFast<number>;
 
 	constructor(private context: EmulatorContext) { }
@@ -18,10 +28,7 @@ export class sceDmac {
         }
         if (this.transfer) {
             if (tryOnly) return SceKernelErrors.ERROR_BUSY;
-            return this.transfer.thenFast(() => {
-                const result = this.copy(destination, source, size, false);
-                return result instanceof PromiseFast ? result : PromiseFast.resolve(result);
-            });
+            return this.transfer.thenFast(sceDmac.resumeCopy({dmac: this, destination, source, size}));
         }
         memory.copy(source, destination, size);
         memory.invalidateDataRange.dispatch(destination, destination + size);
@@ -29,10 +36,7 @@ export class sceDmac {
 
         const microseconds = Math.floor(size / 236);
         this.transfer = new PromiseFast<number>(resolve => {
-            this.context.threadManager.clock.schedule(microseconds, () => {
-                this.transfer = undefined;
-                resolve(0);
-            });
+            this.context.threadManager.clock.schedule(microseconds, sceDmac.finishTransfer({dmac: this, resolve}));
         });
         return this.transfer;
 	}

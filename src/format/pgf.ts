@@ -1,4 +1,5 @@
 import {Stream} from "../global/stream";
+import {registerStateTypes} from "../global/state_callback";
 
 const pgfHeaderSize = 392;
 const revision3ExtraSize = 20;
@@ -322,3 +323,5 @@ export class PgfFont {
             packed(this.characterMap), packed(this.characterPointers)];
     }
 }
+
+registerStateTypes('pgf', {PgfFont});

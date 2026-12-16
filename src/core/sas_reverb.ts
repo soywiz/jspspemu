@@ -1,4 +1,5 @@
 import {MathUtils} from "../global/math";
+import {registerStateTypes} from "../global/state_callback";
 
 const enum Register {
     ApfDelay1, ApfDelay2, Iir, Comb1, Comb2, Comb3, Comb4, Wall,
@@ -158,3 +159,5 @@ export class SasReverb {
         }
     }
 }
+
+registerStateTypes('hle.sas', {SasReverb});

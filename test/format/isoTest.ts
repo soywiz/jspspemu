@@ -7,11 +7,14 @@ export function ref() { } // Workaround to allow typescript to include this modu
 
 import {MemoryAsyncStream, Stream} from "../../src/global/stream";
 import {ArrayBufferUtils} from "../../src/global/utils";
-import {Iso} from "../../src/format/iso";
+import {Iso, SECTOR_SIZE} from "../../src/format/iso";
 import {Emulator} from "../../src/emu/emulator";
+import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
+import {FileManager, HleFile} from "../../src/hle/manager/file";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SeekAnchor} from "../../src/hle/structs";
 import {FileOpenFlags} from "../../src/hle/vfs/vfs";
+import {IsoVfs} from "../../src/hle/vfs/vfs_iso";
 
 describe('iso', () => {
 	let isoData: Uint8Array;
@@ -67,6 +70,41 @@ describe('iso', () => {
             JSON.stringify(["PSP_GAME", "PSP_GAME/PARAM.SFO", "PSP_GAME/SYSDIR", "PSP_GAME/SYSDIR/BOOT.BIN", "PSP_GAME/SYSDIR/EBOOT.BIN"])
         )
 	})
+
+    it('restores open disc files and sector reads against a freshly mounted ISO', async () => {
+        const freshRuntime = async () => {
+            const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+            const fileManager = new FileManager().mount('disc0', new IsoVfs(iso)).mount('umd0', new IsoVfs(iso, true));
+            const root = {fileManager, files: [] as HleFile[]};
+            return {iso, root, bindings: new StateBindings(root, {})};
+        };
+        const original = await freshRuntime();
+        const path = 'PSP_GAME/PARAM.SFO';
+        const node = original.iso.get(path);
+        const files = [
+            {name: `disc0:/${path}`, cursor: 8, blockSize: 1},
+            {name: `disc0:/sce_lbn${node.extent.toString(16)}_size${node.size.toString(16)}`, cursor: 8, blockSize: 1},
+            {name: 'umd0:', cursor: node.extent * SECTOR_SIZE + 8, blockSize: SECTOR_SIZE},
+        ];
+        for (const {name, cursor} of files) {
+            const file = await original.root.fileManager.openAsync(name, FileOpenFlags.Read, 0);
+            file.cursor = cursor;
+            original.root.files.push(file);
+        }
+
+        const expected = new Uint8Array(await node.readChunkAsync(8, 24)).join(',');
+        const bytes = encodeState(original.root, original.bindings, 'PSP00001', 10, true);
+        assert.ok(bytes.byteLength < 8192);
+        const next = await freshRuntime();
+        decodeState(bytes, next.bindings, 'PSP00001').restore();
+        assert.equal(next.root.files.length, files.length);
+        for (const [index, {cursor, blockSize}] of files.entries()) {
+            const file = next.root.files[index];
+            assert.equal(file.cursor, cursor);
+            assert.equal(file.entry.blockSize, blockSize);
+            assert.equal(new Uint8Array(await file.entry.readChunkAsync(file.cursor, 24)).join(','), expected);
+        }
+    });
 
     it('boots from EBOOT.BIN when the disc has a zero-filled BOOT.BIN', async () => {
         const image = new Uint8Array(isoData);

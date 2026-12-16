@@ -5,6 +5,7 @@ import {MemoryVfsEntry} from "./vfs_memory";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from "./vfs";
 import {FileNotFoundError} from "./errors";
 import {nextFatAlias, plainFatName} from "./fat_names";
+import {registerStateTypes} from "../../global/state_callback";
 
 export type UriDirectoryReader = (url: string) => Promise<HostDirectory>;
 
@@ -96,3 +97,5 @@ class UriDirectory extends VfsEntry {
 	stat() { return this.info; }
 	enumerateAsync() { return PromiseFast.resolve(this.children); }
 }
+
+registerStateTypes('hle.vfs', {UriDirectory});

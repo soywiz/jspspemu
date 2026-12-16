@@ -1,5 +1,6 @@
 import {AtracGainInfo} from "./Atrac3PlusDtos";
 import {MemoryUtils} from "../MeUtils";
+import {registerStateTypes} from "../../global/state_callback";
 
 type Int = number
 
@@ -135,3 +136,5 @@ export class Atrac {
         MemoryUtils.arraycopyF(temp, nIn * 2, delayBuf, 0, 46)
     }
 }
+
+registerStateTypes('atrac3plus', {Atrac});

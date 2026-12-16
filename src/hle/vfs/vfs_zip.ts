@@ -1,6 +1,7 @@
 ﻿import {PromiseFast} from "../../global/utils";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsStat} from "./vfs";
 import {Zip, ZipEntry} from "../../format/zip";
+import {registerStateTypes} from "../../global/state_callback";
 
 export class ZipVfs extends Vfs {
 	constructor(private zip: Zip, private writeVfs?: Vfs) {
@@ -41,3 +42,5 @@ class ZipVfsFile extends VfsEntry {
 		return PromiseFast.resolve(this.node.getChildList().map(node => ZipVfsFile.statNode(node)));
 	}
 }
+
+registerStateTypes('hle.vfs', {ZipVfsFile});

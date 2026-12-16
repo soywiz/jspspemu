@@ -10,21 +10,29 @@ import {MathUtils} from "../global/math";
 import {Memory} from "../core/memory";
 import {
     ElfLoader,
+    ElfHeader,
     ElfPspModuleNids,
     ElfProgramHeaderFlags, ElfProgramHeaderType, ElfReloc, ElfRelocType,
+    ElfProgramHeader,
     ElfSectionHeader,
     ElfSectionHeaderFlags,
     ElfSectionHeaderType
 } from "../format/elf";
 import {MipsAssembler} from "../core/cpu/cpu_assembler";
-import {ElfDwarfLoader} from "../format/elf_dwarf";
+import {ElfDwarfLoader, ElfSymbol} from "../format/elf_dwarf";
 import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./manager/memory";
 import {ModuleManager} from "./manager/module";
-import {NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
+import {CpuState, IEmulatorContext, NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
 import {Instruction} from "../core/cpu/cpu_instruction";
 import {ModuleKnownFunctionNamesDatabase} from "./pspmodules_database";
 import {ISymbol, ISymbolLookup} from "../emu/context";
 import {SceKernelErrors} from "./SceKernelErrors";
+import {registerStateCallback, registerStateTypes} from "../global/state_callback";
+
+const unlinkedNative = registerStateCallback('elf.unlinkedNative', (_parameters: undefined) => SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
+const unlinkedSyscall = registerStateCallback('elf.unlinkedSyscall', (_parameters: undefined, _context: IEmulatorContext, state: CpuState) => {
+    state.V0 = SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED;
+});
 
 const console = logger.named('elf.psp');
 
@@ -538,8 +546,8 @@ export class PspElfLoader implements ISymbolLookup {
                 native.name = name ? `${libraryName}:${name}:${nidHex}` : `${libraryName}:${nidHex}`;
                 native.nid = nid;
                 native.firmwareVersion = 150;
-                native.nativeCall = () => SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED;
-                native.call = (_context, state) => { state.V0 = SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED; };
+                native.nativeCall = unlinkedNative(undefined);
+                native.call = unlinkedSyscall(undefined);
                 unresolved.push(native.name);
             }
             registeredNativeFunctions.push(native);
@@ -555,3 +563,6 @@ export class PspElfLoader implements ISymbolLookup {
     private updateModuleVars(moduleImport: ElfPspModuleImport) {
     }
 }
+
+registerStateTypes('hle.loader', {PspElfLoader, ElfPspModuleInfo, ElfPspModuleImport, ElfPspModuleExport});
+registerStateTypes('elf', {ElfLoader, ElfHeader, ElfProgramHeader, ElfSectionHeader, ElfDwarfLoader, ElfSymbol, MipsAssembler, NativeFunction});

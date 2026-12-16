@@ -11,6 +11,9 @@ import {VfsError} from "../../vfs/errors";
 import {Thread} from "../../manager/thread";
 import {HleIoDirent, IOFileModes, SceIoStat, ScePspDateTime, SeekAnchor} from "../../structs";
 import {AsyncIo} from './async_io';
+import type {FileOperation} from './async_io';
+import type {Callback, CallbackManager} from '../../manager/callback';
+import {registerStateCallback, registerStateTypes} from "../../../global/state_callback";
 
 //const console = logger.named('module.IoFileMgrForUser');
 const log = logger.named('module.IoFileMgrForUser');
@@ -32,6 +35,50 @@ class GuestIoFile extends VfsEntry {
 }
 
 export class IoFileMgrForUser {
+    private static readonly registerOpen = registerStateCallback('io.registerOpen', ({io, file}: {io: AsyncIo, file: HleFile}) => io.register(file));
+    private static readonly cancelOpen = registerStateCallback('io.cancelOpen', (file: HleFile) => file.close());
+    private static readonly finishRead = registerStateCallback('io.finishRead', (
+        {module, file, pointer, offset, data}: {module: IoFileMgrForUser, file: HleFile, pointer: number, offset: number, data: ArrayBuffer},
+    ) => module.finishRead(file, pointer, offset, data));
+    private static readonly openAsyncOperation = registerStateCallback('io.openAsyncOperation', (
+        {module, path, flags, mode, thread, file, id}: {module: IoFileMgrForUser, path: string, flags: FileOpenFlags,
+            mode: FileMode, thread: Thread, file: HleFile, id: number}, operation: FileOperation,
+    ) => PromiseFast.resolve().thenFast(() => module.context.fileManager.openAsync(path, flags, mode)).thenFast(opened => {
+        if (!thread.manager.running) opened.close();
+        else file.entry = opened.entry;
+        return Integer64.fromInt(id);
+    }, error => {
+        operation.closeOnCollect = true;
+        return Integer64.fromInt(module.pathError(error) | 0);
+    }));
+    private static readonly closeAsyncOperation = registerStateCallback('io.closeAsyncOperation', (_unused: undefined) => Integer64.ZERO);
+    private static readonly readAsyncOperation = registerStateCallback('io.readAsyncOperation', (
+        {module, thread, file, address, length}: {module: IoFileMgrForUser, thread: Thread, file: HleFile, address: number, length: number},
+    ) => {
+        if (!length) return Integer64.ZERO;
+        const offset = file.cursor;
+        return file.entry.readChunkAsync(offset, length).thenFast(data => {
+            if (thread.manager.running) module.context.memory.writeBytes(address, data);
+            file.cursor = offset + data.byteLength;
+            return Integer64.fromInt(data.byteLength / file.entry.blockSize);
+        });
+    });
+    private static readonly writeAsyncOperation = registerStateCallback('io.writeAsyncOperation', (
+        {module, file, address, length}: {module: IoFileMgrForUser, file: HleFile, address: number, length: number},
+    ) => {
+        if (!length) return Integer64.ZERO;
+        const data = module.context.memory.readArrayBuffer(address, length);
+        return module.write(file, data).thenFast(result => Integer64.fromInt(result | 0));
+    });
+    private static readonly seekAsyncOperation = registerStateCallback('io.seekAsyncOperation', (
+        {module, file, offset, whence}: {module: IoFileMgrForUser, file: HleFile, offset: number, whence: SeekAnchor},
+    ) => Integer64.fromNumber(module.seekFile(file, offset, whence)));
+    private static readonly notifyAsyncCompletion = registerStateCallback('io.notifyAsyncCompletion', (
+        {callbacks, callback, id, argument}: {callbacks: CallbackManager, callback: Callback, id: number, argument: number},
+    ) => {
+        if (callbacks.get(id) === callback) callbacks.notify(id, argument);
+    });
+
 	constructor(private context: EmulatorContext) { }
 
     private readonly guestDrivers = new Map<string, GuestIoDriver>();
@@ -186,8 +233,8 @@ export class IoFileMgrForUser {
             return this.pathError(error);
         }
 		if (file?.onMemoryStick) {
-            const opened = file;
-            return thread.runDeviceWork('sceIoOpen', 6050, 2950, () => this.asyncIo.register(opened), () => opened.close());
+            return thread.runDeviceWork('sceIoOpen', 6050, 2950, IoFileMgrForUser.registerOpen({io: this.asyncIo, file}),
+                IoFileMgrForUser.cancelOpen(file));
         }
         if (file) return this.asyncIo.register(file);
 		return this.openFile(filename, flags, mode).thenFast(result => {
@@ -225,16 +272,8 @@ export class IoFileMgrForUser {
         }
         const file = new HleFile(new VfsEntry(), flags, uri.device.toLowerCase());
         const id = this.asyncIo.register(file);
-        const result = this.asyncIo.start(id, file, thread, 500, operation => PromiseFast.resolve()
-            .thenFast(() => files.openAsync(uri.path, flags, mode))
-            .thenFast(opened => {
-                if (!thread.manager.running) opened.close();
-                else file.entry = opened.entry;
-                return Integer64.fromInt(id);
-            }, error => {
-                operation.closeOnCollect = true;
-                return Integer64.fromInt(this.pathError(error) | 0);
-            }), false, id);
+        const operation = IoFileMgrForUser.openAsyncOperation({module: this, path: uri.path, flags, mode, thread, file, id});
+        const result = this.asyncIo.start(id, file, thread, 500, operation, false, id);
         if (result !== id) this.asyncIo.close(id, file, thread);
         return result;
 	}
@@ -244,7 +283,7 @@ export class IoFileMgrForUser {
         const file = this.getFileById(fileId);
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         if (file.entry instanceof GuestIoFile) return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION;
-        return this.asyncIo.start(fileId, file, thread, 0, () => Integer64.ZERO, true);
+        return this.asyncIo.start(fileId, file, thread, 0, IoFileMgrForUser.closeAsyncOperation(undefined), true);
 	}
 
 
@@ -349,7 +388,8 @@ export class IoFileMgrForUser {
         if (data) {
             const transfer = 320 + data.byteLength / 15.5;
             const overhead = 720 + data.byteLength / 42;
-            return thread.runDeviceWork('sceIoRead', overhead, transfer, () => this.finishRead(file, outputPointer, offset, data));
+            return thread.runDeviceWork('sceIoRead', overhead, transfer,
+                IoFileMgrForUser.finishRead({module: this, file, pointer: outputPointer, offset, data}));
         }
         return this.read(file, outputPointer, byteLength);
 	}
@@ -390,15 +430,8 @@ export class IoFileMgrForUser {
         const byteLength = outputLength * file.entry.blockSize;
         const error = this.bufferError(outputPointer, byteLength);
         if (error) return error;
-        return this.asyncIo.start(fileId, file, thread, Math.max(100, byteLength / 100), () => {
-            if (!outputLength) return Integer64.ZERO;
-            const offset = file.cursor;
-            return file.entry.readChunkAsync(offset, byteLength).thenFast(data => {
-                if (thread.manager.running) this.context.memory.writeBytes(outputPointer, data);
-                file.cursor = offset + data.byteLength;
-                return Integer64.fromInt(data.byteLength / file.entry.blockSize);
-            });
-        });
+        return this.asyncIo.start(fileId, file, thread, Math.max(100, byteLength / 100),
+            IoFileMgrForUser.readAsyncOperation({module: this, file, thread, address: outputPointer, length: byteLength}));
 	}
 
 	@nativeFunction(0x0FACAB19, 150)
@@ -409,11 +442,8 @@ export class IoFileMgrForUser {
         if (!(file.flags & FileOpenFlags.Write)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const error = this.bufferError(address, length);
         if (error) return error;
-        return this.asyncIo.start(fileId, file, thread, Math.max(100, length / 100), () => {
-            if (!length) return Integer64.ZERO;
-            const data = this.context.memory.readArrayBuffer(address, length);
-            return this.write(file, data).thenFast(result => Integer64.fromInt(result | 0));
-        });
+        return this.asyncIo.start(fileId, file, thread, Math.max(100, length / 100),
+            IoFileMgrForUser.writeAsyncOperation({module: this, file, address, length}));
 	}
 
 	@nativeFunction(0xE23EEC33, 150)
@@ -432,9 +462,7 @@ export class IoFileMgrForUser {
 		const callbacks = this.context.callbackManager;
 		const callback = callbacks.get(callbackId);
 		if (!callback) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-		this.getFileById(fileId).onAsyncComplete = () => {
-			if (callbacks.get(callbackId) === callback) callbacks.notify(callbackId, argument);
-		};
+		this.getFileById(fileId).onAsyncComplete = IoFileMgrForUser.notifyAsyncCompletion({callbacks, callback, id: callbackId, argument});
 		return 0;
 	}
 
@@ -538,7 +566,7 @@ export class IoFileMgrForUser {
 		const file = this.getFileById(id);
 		if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
 		if (whence < SeekAnchor.Set || whence > SeekAnchor.End) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
-		return this.asyncIo.start(id, file, thread, 100, () => Integer64.fromNumber(this.seekFile(file, offset, whence)));
+		return this.asyncIo.start(id, file, thread, 100, IoFileMgrForUser.seekAsyncOperation({module: this, file, offset, whence}));
 	}
 
 	@nativeFunction(0x27EB27B8, 150)
@@ -678,3 +706,4 @@ export class IoFileMgrForUser {
 	}
 }
 
+registerStateTypes('hle.io', {GuestIoFile});

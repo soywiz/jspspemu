@@ -1,11 +1,16 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {AcceptCallbacks} from "../../global/utils";
+import {registerStateCallback} from "../../global/state_callback";
 import {EmulatorContext} from "../../emu/context";
 import {Thread} from "../manager/thread";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {I32, nativeFunction, THREAD, U32} from "../utils";
 
 export class sceUmdUser {
+    private static readonly resumeStatWait = registerStateCallback('umd.resumeStatWait', (
+        {umd, state}: {umd: sceUmdUser, state: number},
+    ) => (state & umd.sceUmdGetDriveStat()) ? 0 : undefined);
+
 	constructor(private context: EmulatorContext) { }
 
     private callbackId = 0;
@@ -45,7 +50,7 @@ export class sceUmdUser {
         const delay = !timeout ? null : timeout === 1 && callbacks === AcceptCallbacks.NO ? 25 :
             timeout < 210 ? 240 : timeout;
         return this.waiters.wait(thread, state, delay, callbacks, {
-            resume: () => (state & this.sceUmdGetDriveStat()) ? 0 : undefined,
+            resume: sceUmdUser.resumeStatWait({umd: this, state}),
         });
     }
 

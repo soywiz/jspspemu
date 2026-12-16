@@ -1,3 +1,4 @@
+import {registerStateTypes} from "../global/state_callback";
 interface HrdDelays {
     initialBits: number;
     removalBits: number;
@@ -244,3 +245,5 @@ export class AvcPictureTiming {
         return info;
     }
 }
+
+registerStateTypes('avc', {AvcPictureTiming});

@@ -30,6 +30,25 @@ export class sceAudio {
 		thread.completeWait(promise, result);
 		resolve(result);
 	});
+	private static readonly finishInput = registerStateCallback('audio.finishInput', (
+		{module, count, address, thread, blocking, capture, finish}: {module: sceAudio, count: number, address: number,
+			thread: Thread, blocking: boolean, capture: PromiseFast<number>, finish: (value: number) => void},
+	) => {
+		// With no microphone connected, the emulated capture contains silence.
+		module.context.memory.memset(address, 0, count * 2);
+		module.inputSamples = count;
+		module.inputCapture = null;
+		if (blocking) thread.completeWait(capture, count);
+		finish(count);
+	});
+	private static readonly cancelInput = registerStateCallback('audio.cancelInput', (
+		{module, cancel, finish}: {module: sceAudio, cancel: () => void, finish: (value: number) => void},
+	) => {
+		cancel();
+		module.inputCapture = null;
+		finish(0);
+	});
+	private static readonly inputReady = registerStateCallback('audio.inputReady', (_unused: undefined) => 0);
 	private channels: Channel[] = [];
 	private mixerPhase = 0;
 	private mixerBusyUntil = 0;
@@ -354,7 +373,7 @@ export class sceAudio {
 		if (!this.inputCapture) return 0;
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
-		return new WaitingThreadInfo('sceAudioWaitInputEnd', this, this.inputCapture.thenFast(() => 0), AcceptCallbacks.NO);
+		return new WaitingThreadInfo('sceAudioWaitInputEnd', this, this.inputCapture.thenFast(sceAudio.inputReady(undefined)), AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0xA708C6A6, 150)
@@ -375,26 +394,14 @@ export class sceAudio {
 		if (blocking && (!thread.manager.dispatchEnabled || !thread.state.IC)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 
 		this.inputSamples = 0;
-		let cancel!: () => void;
 		let finish!: (value: number) => void;
-		const capture = new PromiseFast<number>(resolve => {
-			finish = resolve;
-			cancel = thread.manager.clock.schedule(count * 1000000 / frequency, () => {
-				// With no microphone connected, the emulated capture contains silence.
-				memory.memset(address, 0, size);
-				this.inputSamples = count;
-				this.inputCapture = null;
-				if (blocking) thread.completeWait(capture, count);
-				resolve(count);
-			});
-		});
+		const capture = new PromiseFast<number>(resolve => { finish = resolve; });
+		const cancel = thread.manager.clock.schedule(count * 1000000 / frequency,
+			sceAudio.finishInput({module: this, count, address, thread, blocking, capture, finish}));
 		this.inputCapture = capture;
 		if (!blocking) return count;
-		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO, () => {
-			cancel();
-			this.inputCapture = null;
-			finish(0);
-		});
+		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO,
+			sceAudio.cancelInput({module: this, cancel, finish}));
 	}
 }
 

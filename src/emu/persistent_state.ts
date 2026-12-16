@@ -4,11 +4,12 @@ import {InterruptHandler, InterruptHandlers} from "../core/interrupt";
 import {PspGpuCallback} from "../core/gpu/gpu_core";
 import {DisplayFrameState, OptimizedBatch} from "../core/gpu/gpu_vertex";
 import {Integer64} from "../global/int64";
-import {getStateCallback, getStatePrototypes, restoreStateCallback} from "../global/state_callback";
-import {BaseAsyncStream, GrowableStream, Stream} from "../global/stream";
+import {getStateCallback, getStatePrototype, getStateTypeName, getStateTypePreparation, restoreStateCallback} from "../global/state_callback";
+import {BaseAsyncStream, BufferedAsyncStream, GrowableStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../global/stream";
 import {PromiseFast, WaitingThreadInfo} from "../global/utils";
 import {HleDirectory, HleFile, Uri} from "../hle/manager/file";
 import {Callback} from "../hle/manager/callback";
+import type {ModuleWrapper} from "../hle/manager/module";
 import {PspAudioChannel, Sample} from "../core/audio";
 import {KernelWaitQueue} from "../hle/manager/waitqueue";
 import {MyStorage} from "../hle/vfs/indexeddb";
@@ -45,7 +46,7 @@ const views = new Map<string, new (buffer: ArrayBuffer, offset: number, length: 
 ].map(type => [type.name, type] as const));
 const types = Object.entries({Object, InterruptHandler, InterruptHandlers, OptimizedBatch, Integer64, Stream, GrowableStream,
     WaitingThreadInfo, HleFile, HleDirectory, Uri, KernelWaitQueue, Callback, PspAudioChannel, Sample, PspGpuCallback,
-    VfsEntryStream, MemoryVfsEntry});
+    VfsEntry, VfsEntryStream, MemoryVfsEntry, BufferedAsyncStream, MemoryAsyncStream, UrlAsyncStream});
 
 function external(value: object) {
     return value instanceof InstructionCache || value instanceof BaseAsyncStream || value instanceof MyStorage ||
@@ -57,6 +58,8 @@ function external(value: object) {
 function check(condition: unknown): asserts condition {
     if (!condition) throw new Error('Invalid or incompatible save state.');
 }
+
+function launchTypeName(name: string) { return name.replace(/^_+|\d+$/g, ''); }
 
 /** Objects that the current launch owns, including callbacks that close over the emulator. */
 export class StateBindings {
@@ -71,6 +74,10 @@ export class StateBindings {
             if (value) this.visit(value, '<' + path + '>', true);
         }
         this.visit(root, '');
+    }
+
+    bindHleModule(name: string, module: ModuleWrapper) {
+        this.visit(module, '/"moduleManager"/"moduleWrappers"/' + JSON.stringify(name));
     }
 
     private visit(value: unknown, path: string, reference = false) {
@@ -108,15 +115,16 @@ export class StateBindings {
     }
 
     typeName(prototype: object) {
-        return this.typeNames.get(prototype) ?? Array.from(getStatePrototypes()).find(([, type]) => type === prototype)?.[0];
+        return getStateTypeName(prototype) ?? this.typeNames.get(prototype);
     }
 
     prototype(name: string) {
-        return this.types.get(name) ?? Array.from(getStatePrototypes()).find(([key]) => key === name)?.[1];
+        return getStatePrototype(name) ?? this.types.get(name);
     }
 }
 
-export function encodeState(root: object, bindings: StateBindings, game: string, time: number, vblankEnd: boolean, frame?: DisplayFrameState) {
+export function encodeState(root: object, bindings: StateBindings, game: string, time: number, vblankEnd: boolean,
+                            frame?: DisplayFrameState, modules: readonly string[] = []) {
     const ids = new Map<object, number>();
     const nodes: Node[] = [];
     const chunks: Uint8Array[] = [];
@@ -182,7 +190,8 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
             weakMaps.push({map: value, entries, seen: new Set()});
             node = {kind: 'weakmap', entries};
         } else {
-            if (external(value) || value instanceof Promise) throw unsupported(path, value.constructor.name);
+            const portableStream = value instanceof BufferedAsyncStream || value instanceof MemoryAsyncStream || value instanceof UrlAsyncStream;
+            if ((external(value) && !portableStream) || value instanceof Promise) throw unsupported(path, value.constructor.name);
             const prototype = Object.getPrototypeOf(value);
             const type = prototype === null ? '' : bindings.typeName(prototype);
             if (!Array.isArray(value) && type === undefined) throw unsupported(path, prototype.constructor.name);
@@ -216,7 +225,7 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
         }
     }
 
-    const metadata = new TextEncoder().encode(JSON.stringify({version, game, time, vblankEnd, nodes, display}));
+    const metadata = new TextEncoder().encode(JSON.stringify({version, game, time, vblankEnd, nodes, display, modules}));
     check(metadata.length <= maxMetadataSize && metadata.length + chunkSize + 4 <= maxFileSize);
     const result = new Uint8Array(4 + metadata.length + chunkSize);
     new DataView(result.buffer).setUint32(0, metadata.length, true);
@@ -241,13 +250,22 @@ function stateHeader(data: ArrayBuffer, game: string) {
     check(metadata.version === version && metadata.game === game &&
         typeof metadata.time === 'number' && Number.isFinite(metadata.time) && typeof metadata.vblankEnd === 'boolean');
     check(Array.isArray(metadata.nodes) && metadata.nodes.length > 0 && metadata.nodes[0]?.anchor === '');
-    return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + length,
+    const modules: unknown = metadata.modules ?? [];
+    check(Array.isArray(modules) && modules.every(name => typeof name === 'string'));
+    return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + length, modules: modules as string[],
         time: metadata.time as number, vblankEnd: metadata.vblankEnd as boolean};
 }
 
-export async function reopenStateFiles(data: ArrayBuffer, game: string, storage: StorageVfs) {
+export async function prepareStateResources(data: ArrayBuffer, game: string, storage: StorageVfs) {
     const files = new Map<number, VfsEntry>();
-    const {nodes} = stateHeader(data, game);
+    const {nodes, modules} = stateHeader(data, game);
+    const preparations = new Set<() => Promise<unknown>>();
+    for (const node of nodes) {
+        if (node.kind !== 'object') continue;
+        const prepare = getStateTypePreparation(node.prototype);
+        if (prepare) preparations.add(prepare);
+    }
+    await Promise.all(Array.from(preparations, run => run()));
     try {
         for (const [index, node] of nodes.entries()) {
             if (node.kind !== 'cardFile') continue;
@@ -256,7 +274,7 @@ export async function reopenStateFiles(data: ArrayBuffer, game: string, storage:
             files.set(index, entry);
             check(entry instanceof StorageVfsEntry);
         }
-        return files;
+        return {files, modules};
     } catch (error) {
         for (const file of files.values()) file.close();
         throw error;
@@ -354,6 +372,10 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                 return objects[index] = anchor ?? new Set();
             case 'object': {
                 const prototype = node.prototype === '' ? null : bindings.prototype(node.prototype);
+                const launchPrototype = anchor && Object.getPrototypeOf(anchor);
+                // Earlier versions stored esbuild's constructor name even for objects the new launch already owns.
+                if (anchor && launchPrototype !== prototype && !node.prototype.includes('.') && launchPrototype?.constructor?.name &&
+                    launchTypeName(launchPrototype.constructor.name) === launchTypeName(node.prototype)) return objects[index] = anchor;
                 check(prototype !== undefined && (!anchor || Object.getPrototypeOf(anchor) === prototype));
                 return objects[index] = anchor ?? Object.create(prototype);
             }

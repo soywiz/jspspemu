@@ -60,7 +60,7 @@ import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {DropboxVfs, hasDropboxToken} from "../hle/vfs/vfs_dropbox";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {SaveState} from "./save_state";
-import {decodeState, encodeState, reopenStateFiles, StateBindings} from "./persistent_state";
+import {decodeState, encodeState, prepareStateResources, StateBindings} from "./persistent_state";
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
@@ -141,6 +141,7 @@ export class Emulator {
             stdout: this.context.onStdout, stderr: this.context.onStderr, exitPromise: this.threadManager.exitPromise,
             invalidateAll: this.memory.invalidateDataAll, invalidateRange: this.memory.invalidateDataRange,
             inputs: this.controller.hostInputContributors,
+            moduleInitialized: this.moduleManager.onModuleInitialized,
         };
     }
 
@@ -157,11 +158,15 @@ export class Emulator {
                     const state = new SaveState(this.context, Object.values(this.stateReferences()));
                     this.savedState = {state, time, vblankEnd, frame};
                     captured = true;
-                    if (persistent) data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame);
+                    if (persistent) {
+                        data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
+                            this.moduleManager.initializedModules);
+                    }
                 });
                 if (persistent && data) {
                     await this.storageVfs.replaceFilesAsync([{path: persistent.file, data}]);
                     persistent.available = true;
+                    if (this.persistentState === persistent) this.savedState = undefined;
                 } else if (this.canvas) {
                     throw new Error('Persistent storage is unavailable for this launch.');
                 }
@@ -188,11 +193,13 @@ export class Emulator {
                     throw error;
                 }
             }
-            const files = data && persistent ? await reopenStateFiles(data, persistent.game, storage) : undefined;
+            const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage) : undefined;
+            const files = resources?.files;
             let applied = false;
             try {
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(() => {
+                    for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
                     const checkpoint = saved ? {...saved, restore: () => saved.state.restore()} :
                         decodeState(data!, persistent!.bindings, persistent!.game, files);
                     const channels = this.audio.playingChannels.elements.slice();
@@ -434,7 +441,9 @@ export class Emulator {
         const id = this.context.gameId.toUpperCase().replace(/[^A-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'ELF';
         const game = id + '-' + digest + '-' + this.cpuConfig.backend;
         const file = 'PSP/SAVESTATES/' + game + '.state';
-        this.persistentState = {file, game, bindings: new StateBindings(this.context, this.stateReferences()), available: false};
+        const bindings = new StateBindings(this.context, this.stateReferences());
+        this.moduleManager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
+        this.persistentState = {file, game, bindings, available: false};
     }
 
 	public onPic0 = new Signal1<Uint8Array>();
