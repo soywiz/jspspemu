@@ -3,6 +3,7 @@ import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {Atrac3Decoder, Atrac3Mode} from "../../me/atrac3/Atrac3Decoder";
 import {Atrac3PlusUtil, AtracFileInfo} from "../../me/atrac3plus/Atrac3PlusUtil";
 import {Atrac3plusDecoder} from "../../me/atrac3plus/Atrac3plusDecoder";
 import {Atrac3plusConstants, CodecType} from "../../me/atrac3plus/Atrac3plusConstants";
@@ -17,6 +18,14 @@ const atracContextInfoOffset = 128;
 const atracContextStateOffset = atracContextInfoOffset + 21;
 
 function decoderDelay(codec: number) { return codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69; }
+
+function atrac3Mode(info: AtracFileInfo) {
+    const size = info.atracBytesPerFrame;
+    if (info.atracCodingMode === 1) return size === 192 ? Atrac3Mode.JointStereo : undefined;
+    if (info.atracCodingMode !== 0) return undefined;
+    if (size === 192 || size === 152) return Atrac3Mode.Mono;
+    if (size === 384 || size === 304) return Atrac3Mode.Stereo;
+}
 
 const enum AtracBufferState {
     NoData = 1, Loaded = 2, Halfway = 3, Streaming = 4, StreamingLoop = 5, StreamingLoopWithTrailer = 6, LowLevel = 8, Sas = 16,
@@ -80,7 +89,11 @@ export class sceAtrac3plus {
         const id = this.sceAtracGetAtracID(track.codec);
         if (!this.hasById(id)) return id;
         const atrac = this.getAtrac(id);
-        this.setTrack(atrac, track.info, track.data, dataPtr, track.capacity);
+        const error = this.setTrack(atrac, track.info, track.data, dataPtr, track.capacity);
+        if (error) {
+            this.sceAtracReleaseAtracID(id);
+            return this.waitForDecoderSetup(thread, atrac, error);
+        }
         return this.waitForDecoderSetup(thread, atrac, id);
     }
 
@@ -102,8 +115,8 @@ export class sceAtrac3plus {
         const track = this.readTrack(dataPtr, readSize, bufferSize);
         if (typeof track === "number") return track;
         if (track.codec !== id.codec) return 0x80630007;
-        this.setTrack(id, track.info, track.data, dataPtr, track.capacity);
-        return this.waitForDecoderSetup(thread, id, 0);
+        const error = this.setTrack(id, track.info, track.data, dataPtr, track.capacity);
+        return this.waitForDecoderSetup(thread, id, error);
     }
 
     private waitForDecoderSetup(thread: Thread, id: AtracID, result: number) {
@@ -129,6 +142,7 @@ export class sceAtrac3plus {
         const info = new AtracFileInfo();
         const codec = Atrac3PlusUtil.analyzeRiffFile(stream.clone(), 0, length, info);
         if (codec < 0) return codec;
+        if (codec === CodecType.PSP_MODE_AT_3 && atrac3Mode(info) === undefined) return SceKernelErrors.ATRAC_ERROR_BAD_CODEC_PARAMS;
         const samplesPerFrame = this.getMaxSamples(codec as CodecType);
         const declaredSamples = Math.floor(info.inputDataSize / info.atracBytesPerFrame) * samplesPerFrame;
         const start = info.atracSampleOffset || samplesPerFrame;
@@ -163,11 +177,11 @@ export class sceAtrac3plus {
             id.secondBufferAddress = id.secondBufferCapacity = 0;
         }
         id.secondPlaybackEnd = 0;
-        id.decoder.init(info.atracBytesPerFrame, info.atracChannels, 2, 0);
+        id.resetDecoder();
         id.skipSamples = id.firstValidSample % id.frameSamples;
         id.pendingPreroll = Math.floor(id.firstValidSample / id.frameSamples);
         id.codecError = 0;
-        this.decodePreroll(id);
+        const prerollError = this.decodePreroll(id);
         if (id.streamed && info.atracBytesPerFrame > 0) {
             // The ring wraps on a frame boundary. Its trailing partial frame is also visible at offset zero.
             const frameSize = info.atracBytesPerFrame;
@@ -175,6 +189,7 @@ export class sceAtrac3plus {
             if (wrap > 0 && wrap < capacity) this.context.memory.getPointerU8Array(address, capacity).copyWithin(0, wrap);
         }
         if (id.context) this.writeAtracContext(this.atracIDs.indexOf(id), id, true);
+        return id.codec === CodecType.PSP_MODE_AT_3 ? prerollError : 0;
     }
 
     getAtrac(id: Int) { return this.atracIDs[id]!; }
@@ -349,7 +364,6 @@ export class sceAtrac3plus {
             this.writeDecodeResult(samplesNbrAddr, outEndAddr, remainFramesAddr, 0, false, 0);
             return SceKernelErrors.ATRAC_ERROR_BUFFER_IS_EMPTY;
         }
-        if (id.codec !== CodecType.PSP_MODE_AT_3_PLUS) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
         const direct = id.skipSamples === 0 && samples === frameSamples && samplesAddr?.available >= samples * 4;
         const pcm = direct ? samplesAddr : Stream.fromSize(frameSamples * 4);
         const decoded = this.decodeFrame(id, pcm);
@@ -366,7 +380,9 @@ export class sceAtrac3plus {
         id.codecError = 0;
         this.writeDecodeResult(samplesNbrAddr, outEndAddr, remainFramesAddr, samples,
             id.getNumberOfSamplesInNextFrame() === 0, id.remainingFramesStatus);
-        return thread.delay(2300, AcceptCallbacks.NO);
+        const delay = id.atrac3Decoder ? id.atrac3Decoder.mode === Atrac3Mode.Mono ? 685 :
+            970 + Math.floor(id.info.atracBytesPerFrame * 0.44) : 2300;
+        return thread.delay(delay, AcceptCallbacks.NO);
     }
 
     private writeDecodeResult(samplesOut: Stream | null, endOut: Stream | null, framesOut: Stream | null,
@@ -549,7 +565,7 @@ export class sceAtrac3plus {
                 memory.writeInt8(id.context.low + atracContextStateOffset, AtracBufferState.Loaded);
             }
         }
-        if (id.codec === CodecType.PSP_MODE_AT_3_PLUS) id.decoder.init(id.info.atracBytesPerFrame, id.info.atracChannels, 2, 0);
+        id.resetDecoder();
         const result = this.decodePreroll(id);
         return thread.delay(result ? 200 : 3000, AcceptCallbacks.NO, result);
     }
@@ -604,19 +620,29 @@ export class sceAtrac3plus {
 
     private decodeFrame(id: AtracID, output: Stream) {
         const bytes = id.info.atracBytesPerFrame;
-        if (!id.readingSecondBuffer) return id.decoder.decode(id.dataMem, id.readAddr, bytes, output);
-
-        const memory = this.context.memory;
-        const offset = id.fileReadOffset - id.loopEndOffset;
-        if (offset + bytes > id.secondBufferCapacity) return -1;
-        const address = id.secondBufferAddress + offset;
-        if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < bytes) return -1;
-        const frame = new Uint8ArrayMem(memory.getPointerU8Array(address, bytes));
-        return id.decoder.decode(frame, 0, bytes, output);
+        let data = id.dataMem, readOffset = id.readAddr;
+        if (id.readingSecondBuffer) {
+            const memory = this.context.memory;
+            const offset = id.fileReadOffset - id.loopEndOffset;
+            if (offset + bytes > id.secondBufferCapacity) return -1;
+            const address = id.secondBufferAddress + offset;
+            if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < bytes) return -1;
+            data = new Uint8ArrayMem(memory.getPointerU8Array(address, bytes));
+            readOffset = 0;
+        }
+        if (!id.atrac3Decoder) return id.decoder.decode(data, readOffset, bytes, output);
+        const frame = new Uint8Array(bytes);
+        for (let offset = 0; offset < bytes; offset++) frame[offset] = data.read8(readOffset + offset);
+        const size = id.frameSamples * 4;
+        const pcm = output.slice().readBytes(size);
+        const error = id.atrac3Decoder.decode(frame, new DataView(pcm.buffer, pcm.byteOffset, pcm.length), 2);
+        if (error) return -1;
+        output.skip(size);
+        return bytes;
     }
 
     private decodePreroll(id: AtracID) {
-        if (!id.pendingPreroll || id.codec !== CodecType.PSP_MODE_AT_3_PLUS) return 0;
+        if (!id.pendingPreroll) return 0;
         if (id.fileReadOffset < 0) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
         const output = Stream.fromSize(id.frameSamples * 4);
         while (id.pendingPreroll > 0 && id.remainFrames > 0) {
@@ -675,6 +701,7 @@ class AtracID {
     }
 
     decoder = new Atrac3plusDecoder()
+    atrac3Decoder?: Atrac3Decoder;
     context?: MemoryPartition;
     info = new AtracFileInfo()
     atracCurrentSample: Int = 0
@@ -698,6 +725,14 @@ class AtracID {
     guestCapacity = 0;
     guestReadOffset = 0;
     streamed = false;
+
+    resetDecoder() {
+        if (this.codec === CodecType.PSP_MODE_AT_3) {
+            this.atrac3Decoder = new Atrac3Decoder(this.info.atracBytesPerFrame, atrac3Mode(this.info)!);
+        } else {
+            this.decoder.init(this.info.atracBytesPerFrame, this.info.atracChannels, 2, 0);
+        }
+    }
 
     get frameSamples() { return this.getMaxSamples(this.codec); }
     get decoderDelay() { return decoderDelay(this.codec); }
