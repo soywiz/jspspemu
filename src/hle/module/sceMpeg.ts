@@ -540,7 +540,10 @@ class Mpeg {
 			this.units.set(address, {track, unit});
 			this.consumeThrough(track, unit.endOffset);
 		}
-		track.prefetch();
+		track.prefetch(() => {
+			// End-of-stream padding can occupy the last transport sector after the final access unit.
+			this.consumeThrough(track, Math.min(this.bytesWritten, this.streamSize) - track.startOffset);
+		});
 		return unit;
 	}
 
@@ -603,13 +606,13 @@ class MpegTrack {
 		this.readOffset = startOffset;
 	}
 
-	prefetch() {
+	prefetch(onEnd: () => void) {
 		if (!this.reader || !this.active || this.reading || this.ended || this.next) return;
 		this.reading = true;
 		void this.reader.nextFrame().then(frame => {
 			if (!this.active) return;
 			this.ended = !frame;
-			if (!frame) return;
+			if (!frame) return onEnd();
 			if (!this.video) {
 				frame.pts ??= this.nextPts;
 				frame.dts = frame.pts;

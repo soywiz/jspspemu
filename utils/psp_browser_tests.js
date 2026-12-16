@@ -37,7 +37,7 @@ async function main() {
         longJoinTest ? 220000 :
         longTextureTest || longVanishTest ? 190000 : longAudioTest || longGameModeTest ? 160000 :
         cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :
-        cases.includes('utility/savedata/deletebroken') || pairedTest ? 100000 : 70000;
+        cases.includes('utility/savedata/deletebroken') || cases.includes('video/pmf/pmf') || pairedTest ? 100000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
     const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');

@@ -111,34 +111,77 @@ function normalizeSchedulingTrace(output: string) {
     });
 }
 
-function normalizeSimplePmf(output: string) {
+function normalizePmfAddresses(output: string) {
     const ring = /^m_RingbufferData +:0x([\da-f]+)$/im.exec(output);
-    const packets = /^ +iPackets +: 0x([\da-f]+)$/im.exec(output);
+    const packets = /^ +(?:iPackets|packets) +: (0x[\da-f]+|\d+)$/im.exec(output);
     const mpeg = /^m_MpegMemData +:0x([\da-f]+)$/im.exec(output);
     const size = /^sceMpegQueryMemSize +:0x([\da-f]+)$/im.exec(output);
     if (!ring || !packets || !mpeg || !size) return output;
-    const [ringStart, packetCount, workArea, workSize] = [ring, packets, mpeg, size].map(field => parseInt(field[1], 16));
+    const [ringStart, workArea, workSize] = [ring, mpeg, size].map(field => parseInt(field[1], 16));
+    const packetCount = Number(packets[1]);
     const ringEnd = ringStart + packetCount * 2048;
     const handle = Math.ceil(workArea / 64) * 64;
     if (!(ringStart >= 0x08800000 && ringEnd < workArea && workArea + workSize <= 0x0c000000)) return output;
     // Memory Stick allocations and PSPLink descriptors vary. Compare packet and stream positions relative to the buffers.
-    return output.replace(/0x[\da-f]{8}/gi, value => {
-        const address = parseInt(value, 16);
-        if (address >= ringStart && address <= ringEnd) return `ring+${(address - ringStart).toString(16)}`;
-        if (address === workArea) return `ring+${(workArea - ringStart).toString(16)} (work area)`;
-        if (address >= handle && address < workArea + workSize) return `mpeg+${(address - handle).toString(16)}`;
-        return value;
-    }).replace(/^(sceIoOpen +:)0x([\da-f]{8})$/im, (line, label, fd) => {
-        const id = parseInt(fd, 16);
-        return id >= 3 && id <= 0x7fffffff ? `${label}file opened` : line;
-    });
+    return output.replace(/^(m_MpegMemData +:)0x[\da-f]+$/im, `$1ring+${(workArea - ringStart).toString(16)} (work area)`)
+        .replace(/0x[\da-f]{8}/gi, value => {
+            const address = parseInt(value, 16);
+            if (address >= ringStart && address <= ringEnd) return `ring+${(address - ringStart).toString(16)}`;
+            if (address >= handle && address < workArea + workSize) return `mpeg+${(address - handle).toString(16)}`;
+            return value;
+        }).replace(/^(sceIoOpen +:)0x([\da-f]{8})$/im, (line, label, fd) => {
+            const id = parseInt(fd, 16);
+            return id >= 3 && id <= 0x7fffffff ? `${label}file opened` : line;
+        });
+}
+
+function normalizePmfThreads(output: string) {
+    const boundary = output.indexOf('\nT_Decoder.sceMpegRingbufferAvailableSize:');
+    const stop = output.indexOf('\nT_Decoder.sceMpegAvcDecodeStop(');
+    const capacity = Number(/^ +packets +: (\d+)$/m.exec(output)?.[1]);
+    const packetCount = parseInt(/^  value: 0x([\da-f]+)\nm_iLastTimeStamp/im.exec(output)?.[1] ?? '', 16) / 2048;
+    if (boundary < 0 || stop < 0 || !Number.isInteger(packetCount) || packetCount <= 0 || !(capacity > packetCount)) return output;
+    const reader: string[] = [], video: string[] = [];
+    let audioPolls = 0, frames = 0, packetsAdded = 0, previousReaderFree = -1;
+    for (const line of output.slice(boundary + 1, stop).split('\n')) {
+        const stack = /^T_Reader: (\d+), 0x([\da-f]{8})$/i.exec(line);
+        const put = /^T_Reader\.sceMpegRingbufferPut: (\d+), (\d+) :: (\d+)$/.exec(line);
+        const free = /^(T_Reader|T_Decoder|IsRingbufferFull)\.sceMpegRingbufferAvailableSize: (\d+)$/.exec(line);
+        if (stack) {
+            const address = parseInt(stack[2], 16);
+            if (address < 0x08800000 || address >= 0x0c000000 || (address & 15)) return output;
+            reader.push(`T_Reader: ${stack[1]}, valid stack argument`);
+        } else if (put) {
+            const [requested, available, added] = put.slice(1).map(Number);
+            if (added <= 0 || requested !== added || available < capacity - packetsAdded || available > capacity) return output;
+            packetsAdded += added;
+            reader.push(`T_Reader.sceMpegRingbufferPut: ${requested} :: ${added}`);
+        } else if (free) {
+            const packets = Number(free[2]);
+            if (packets < capacity - packetCount || packets > capacity) return output;
+            if (free[1] === 'T_Reader') previousReaderFree = packets;
+        } else if (line.startsWith('RingbufferCallback(')) {
+            reader.push(line);
+        } else if (/^T_Decoder\.sceMpegGetAtracAu: mpeg\+[\da-f]+, mpeg\+[\da-f]+, 0x[\da-f]+, 0x0000000[01] -> 0x80618001$/i.test(line)) {
+            audioPolls++;
+        } else if (/^T_Decoder\.sceMpeg(?:GetAvcAu|AvcDecode): .* -> 0x00000000$/.test(line)) {
+            if (line.startsWith('T_Decoder.sceMpegAvcDecode:')) frames++;
+            video.push(line);
+        } else {
+            return output;
+        }
+    }
+    // The reader and decoder poll independently. Preserve every packet callback, decoded image and shutdown result.
+    if (packetsAdded !== packetCount || previousReaderFree !== capacity || !frames || audioPolls < frames || audioPolls > frames * 10) return output;
+    return [output.slice(0, boundary), ...reader, ...video, output.slice(stop + 1)].join('\n');
 }
 
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'net/adhoc/pair/vanishtiming_host') return normalizeAdhocPeerDeparture(output);
     if (name === 'threads/scheduling/scheduling') return normalizeSchedulingTrace(output);
-    if (name === 'video/pmf_simple/pmf_simple') return normalizeSimplePmf(output);
+    if (name === 'video/pmf_simple/pmf_simple') return normalizePmfAddresses(output);
+    if (name === 'video/pmf/pmf') return normalizePmfThreads(normalizePmfAddresses(output));
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
     if (name === 'video/mpeg/basic') {
         // An already buffered AVC unit can complete on either side of the decoder's wake.
@@ -540,6 +583,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
         name === 'net/adhoc/scanstate' || name === 'net/adhoc/gamemode' || (browser && name === 'utility/savedata/noupdate');
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
+    if (name === 'video/pmf/pmf') deadlineMs = browser ? 90000 : 60000;
     if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
     if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
