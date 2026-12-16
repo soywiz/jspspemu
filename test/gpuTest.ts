@@ -385,6 +385,26 @@ describe('gpu', () => {
         assert.equal(batch().textureData, null);
     });
 
+    it('captures additional mip levels only when the minification filter enables them', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x080004;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TEXADDR1] = 0x40;
+        state.data[GpuOpCodes.TEXBUFWIDTH1] = 0x080004;
+        state.data[GpuOpCodes.TSIZE1] = 0x0101;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.TMODE] = 1 << 16;
+        const buffer = new OptimizedDrawBuffer();
+        const capture = () => buffer.createBatch(state, PrimitiveType.Triangles);
+
+        assert.equal(capture().mipmapData, undefined);
+        state.data[GpuOpCodes.TFLT] = 5; // Linear minification with mipmaps.
+        assert.ok(capture().mipmapData?.[0]?.byteLength);
+        state.data[GpuOpCodes.TFLT] = 1; // Linear minification using level zero.
+        assert.equal(capture().mipmapData, undefined);
+    });
+
     it('uses the palette loaded for each draw in the same submission', () => {
         const address = 0x10000;
         const memory = new TestMemory(address + 64);

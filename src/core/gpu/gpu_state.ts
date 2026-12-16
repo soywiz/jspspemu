@@ -509,7 +509,8 @@ export class TextureState {
 	
 	get swizzled() { return param8(this.data[Op.TMODE], 0) != 0; }
 	get mipmapSeparateClut() { return bool1((this.data[Op.TMODE] >>> 8) & 1); }
-	get mipmapMaxLevel() { return param3(this.data[Op.TMODE], 16); }
+	// TMODE sets the available levels. TFLT enables their use.
+	get mipmapMaxLevel() { return (this.filterMinification & 4) ? param3(this.data[Op.TMODE], 16) : 0; }
 	
 	get filterMinification() { return <TextureFilter>param8(this.data[Op.TFLT], 0); }
 	get filterMagnification() { return <TextureFilter>param8(this.data[Op.TFLT], 8); }
