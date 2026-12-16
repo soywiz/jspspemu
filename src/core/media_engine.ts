@@ -5,10 +5,14 @@ import {MathFloat} from '../global/math';
 import {ProgramExitException} from '../global/utils';
 import {Memory} from './memory';
 import type {WordMmio} from './memory';
+import {AudioFifo} from './audio_fifo';
+import type {PspAudio} from './audio';
 import type {KernelClock} from '../hle/manager/kernelclock';
 
 const bootAddress = 0x1fc00000;
 const sysregAddress = 0x1c100000;
+const interruptAddress = 0x1c300000;
+const protectionAddress = 0x1c000000;
 const resetRegister = 0x4c;
 const resetMediaEngine = 1 << 2;
 const resetVme = 1 << 4;
@@ -42,10 +46,14 @@ class MediaEngineMemory extends Memory {
         return this.vme[offset >>> 2];
     }
 
-    lw(address: number) { return this.local(address) ?? this.shared.lw(address); }
+    lw(address: number) {
+        return this.local(address) ?? this.engine.readMediaWord(address & 0x1ffffffc) ?? this.shared.lw(address);
+    }
     lwu(address: number) { return this.lw(address) >>> 0; }
     sw(address: number, value: number) {
-        if (this.local(address, value) === undefined) this.shared.sw(address, value);
+        if (this.local(address, value) === undefined && !this.engine.writeMediaWord(address & 0x1ffffffc, value)) {
+            this.shared.sw(address, value);
+        }
     }
     lbu(address: number) { return (this.lw(address & ~3) >>> ((address & 3) * 8)) & 0xff; }
     lb(address: number) { return (this.lbu(address) << 24) >> 24; }
@@ -65,13 +73,17 @@ class MediaEngineMemory extends Memory {
 export class MediaEngine implements WordMmio {
     private readonly boot = new Int32Array(0x100000 / 4);
     private readonly system = new Int32Array(0x100 / 4);
+    private readonly protection = new Int32Array(0x50 / 4);
+    private interruptMask = 0;
     private readonly memory: MediaEngineMemory;
+    readonly audioFifo: AudioFifo;
     private state?: CpuState;
     private cancelSlice?: () => void;
-    private lastRun = 0;
+    private time = 0;
 
-    constructor(memory: Memory, private readonly syscalls: SyscallManager, private readonly clock: KernelClock) {
+    constructor(memory: Memory, private readonly syscalls: SyscallManager, private readonly clock: KernelClock, audio: PspAudio) {
         this.memory = new MediaEngineMemory(memory, this);
+        this.audioFifo = new AudioFifo(audio);
         // HLE bootstrap used until software installs its own reset program. Publish
         // the firmware's ready mailbox value before parking the secondary CPU.
         this.boot.set([0x3c1abfc0, 0x241bfffc, 0xaf5b0700, haltOpcode], 0x40 / 4);
@@ -88,6 +100,8 @@ export class MediaEngine implements WordMmio {
         if (bootOffset >= 0 && bootOffset < this.boot.byteLength) return this.boot[bootOffset >>> 2];
         const systemOffset = address - sysregAddress;
         if (systemOffset >= 0 && systemOffset < this.system.byteLength) return this.system[systemOffset >>> 2];
+        const audioOffset = address - AudioFifo.address;
+        if (audioOffset >= 0 && audioOffset < 0x80) return this.audioFifo.read(audioOffset, this.clock.microseconds);
     }
 
     writeWord(address: number, value: number) {
@@ -97,7 +111,12 @@ export class MediaEngine implements WordMmio {
             return true;
         }
         const systemOffset = address - sysregAddress;
-        if (systemOffset < 0 || systemOffset >= this.system.byteLength) return false;
+        if (systemOffset < 0 || systemOffset >= this.system.byteLength) {
+            const audioOffset = address - AudioFifo.address;
+            if (audioOffset < 0 || audioOffset >= 0x80) return false;
+            this.audioFifo.write(audioOffset, value, this.clock.microseconds);
+            return true;
+        }
         const previous = this.system[systemOffset >>> 2];
         this.system[systemOffset >>> 2] = value;
         if (systemOffset === resetRegister) {
@@ -109,10 +128,37 @@ export class MediaEngine implements WordMmio {
             } else if (previous & resetMediaEngine) {
                 this.state = new CpuState(this.memory, this.syscalls, new CpuConfig(true));
                 this.state.setPC(mediaEngineEntry);
-                this.lastRun = this.clock.microseconds;
+                this.interruptMask = 0;
+                this.time = this.clock.microseconds;
                 this.schedule();
             }
         }
+        return true;
+    }
+
+    readMediaWord(address: number) {
+        const protectionOffset = address - protectionAddress;
+        if (protectionOffset >= 0 && protectionOffset < this.protection.byteLength) return this.protection[protectionOffset >>> 2];
+        const audioOffset = address - AudioFifo.address;
+        if (audioOffset >= 0 && audioOffset < 0x80) return this.audioFifo.read(audioOffset, this.time);
+        if (address === interruptAddress) return this.audioFifo.interrupt(this.time) & this.interruptMask;
+        if (address === interruptAddress + 4) return this.audioFifo.interrupt(this.time);
+        if (address === interruptAddress + 8) return this.interruptMask;
+    }
+
+    writeMediaWord(address: number, value: number) {
+        const protectionOffset = address - protectionAddress;
+        if (protectionOffset >= 0 && protectionOffset < this.protection.byteLength) {
+            this.protection[protectionOffset >>> 2] = value;
+            return true;
+        }
+        const audioOffset = address - AudioFifo.address;
+        if (audioOffset >= 0 && audioOffset < 0x80) {
+            this.audioFifo.write(audioOffset, value, this.time);
+            return true;
+        }
+        if (address !== interruptAddress + 8) return false;
+        this.interruptMask = value;
         return true;
     }
 
@@ -125,18 +171,23 @@ export class MediaEngine implements WordMmio {
         const state = this.state;
         if (!state) return;
         const now = this.clock.microseconds;
-        const cycles = Math.min(2 * sliceMicroseconds, now - this.lastRun) * engineClockMHz;
-        this.lastRun = now;
+        const until = Math.min(now, this.time + 2 * sliceMicroseconds);
         try {
-            for (let cycle = 0; cycle < cycles && this.state === state; cycle++) {
+            while (this.time < until && this.state === state) {
                 const opcode = this.memory.fetchInstruction(state.PC);
                 if (opcode === haltOpcode) {
+                    if (!(state.readCop0(12) & 0x400) || !(this.interruptMask & AudioFifo.interrupt)) return;
+                    const resume = this.audioFifo.nextInterrupt(this.time);
+                    if (resume === Infinity) return;
+                    this.time = resume;
+                    if (this.time >= until) break;
                     state.advance_pc();
-                    return;
+                } else {
+                    // An unconditional spin with an empty delay slot has no more work before reset.
+                    if (opcode === 0x1000ffff && this.memory.fetchInstruction(state.PC + 4) === 0) return;
+                    interpretCpuInstruction(state);
                 }
-                // An unconditional spin with an empty delay slot has no more work before reset.
-                if (opcode === 0x1000ffff && this.memory.fetchInstruction(state.PC + 4) === 0) return;
-                interpretCpuInstruction(state);
+                this.time += 1 / engineClockMHz;
             }
         } catch (error) {
             if (!ProgramExitException.is(error)) throw error;

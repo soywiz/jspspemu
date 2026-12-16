@@ -27,6 +27,8 @@ export class Sample {
 }
 
 export class PspAudioChannel {
+	frequency = 44100;
+
 	constructor(public id: number, public audio: PspAudio, readonly clocked = false) {
 	}
 
@@ -102,6 +104,11 @@ export class PspAudio implements Component {
 
     isClockedChannel(id: number) {
         return this.playingChannels.elements.some(channel => channel.id === id && channel.clocked);
+    }
+
+    getChannelFrequency(id: number) {
+        if (this.srcChannel?.channel.id === id) return this.srcChannel.frequency;
+        return this.playingChannels.elements.find(channel => channel.id === id)?.frequency ?? 44100;
     }
 
     onPlayDataAsync = new SignalPromise<number, number, Int16Array, number, number>();

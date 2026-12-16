@@ -249,7 +249,8 @@ export class Emulator {
         this.callbackManager = new CallbackManager(this.interop, this.context.kernelObjects)
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager,
             this.syscallManager, this.cpuConfig, this.followHostTime || !!this.canvas)
-        this.memory.wordMmio = new MediaEngine(this.memory, this.syscallManager, this.threadManager.clock);
+        this.context.mediaEngine = new MediaEngine(this.memory, this.syscallManager, this.threadManager.clock, this.audio);
+        this.memory.wordMmio = this.context.mediaEngine;
         if (previous) {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
             this.threadManager.exitResolve = previous.threadManager.exitResolve;

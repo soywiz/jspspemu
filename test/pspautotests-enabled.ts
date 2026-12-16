@@ -247,6 +247,7 @@ export const enabledPspAutotests: readonly string[] = [
     'jpeg/finish',
     'jpeg/getoutputinfo',
     'jpeg/init',
+    'me/audiofifo/audiofifo',
     'me/vram/vram',
     'misc/dcache',
     'misc/deadbeef',

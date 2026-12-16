@@ -5,6 +5,7 @@ import {Battery} from "../core/battery";
 import {PspRtc} from "../core/rtc";
 import {PspAudio} from "../core/audio";
 import {Memory} from "../core/memory";
+import type {MediaEngine} from "../core/media_engine";
 import {InterruptManager} from "../core/interrupt";
 import {Signal1} from "../global/utils";
 import {PspGpu} from "../core/gpu/gpu_core";
@@ -57,6 +58,7 @@ export class EmulatorContext {
     audio: PspAudio;
     // @ts-ignore
     memory: Memory;
+    mediaEngine!: MediaEngine;
     // @ts-ignore
     fileManager: FileManager;
     // @ts-ignore
