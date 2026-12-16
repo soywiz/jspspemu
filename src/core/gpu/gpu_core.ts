@@ -624,7 +624,7 @@ class PspGpuList {
 
 		switch (vertexInfo.index) {
 			case IndexEnum.Void:
-				this.primOptimizedNoIndex(primitiveType, (drawType == PrimDrawType.BATCH_DRAW_DEGENERATE), vertexSize, vertexInfo, vertexInput);
+				this.primOptimizedNoIndex(primitiveType, drawType, vertexCount, vertexSize, vertexInfo, vertexInput);
 			break;
 			case IndexEnum.Byte:
 			case IndexEnum.Short:
@@ -685,22 +685,31 @@ class PspGpuList {
         return PrimAction.FLUSH_PRIM;
     }
 
-	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawTypeDegenerated: boolean, vertexSize:number, vertexInfo:VertexInfo, vertexInput: Uint8Array) {
+	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawType: PrimDrawType, vertexCount: number,
+	                             vertexSize: number, vertexInfo: VertexInfo, vertexInput: Uint8Array) {
         let current4 = (this.current4 - 1) | 0;
+        const memory = this.memory;
+        const singleDraw = drawType === PrimDrawType.SINGLE_DRAW;
+        const next = singleDraw && this.current4 !== this.stall4 ? memory.readGeWord(this.current4) : 0;
+        // Convert consecutive complete fans to a triangle list so each draw keeps its own anchor.
+        const batchFans = vertexCount >= 3 && (next >>> 24) === Op.PRIM &&
+            param3(next, 16) === PrimitiveType.TriangleFan && param16(next, 0) >= 3;
+        const batchEnd4 = singleDraw && !batchFans ? this.current4 : this.stall4;
+        if (batchFans) this.primBatchPrimitiveType = PrimitiveType.Triangles;
         let batchPrimCount = this.batchPrimCount | 0;
         const drawBuffer = this.gpu.drawBuffer;
         let p2 = 0;
         let vertex2Count = 0;
-        const memory = this.memory;
         let totalVertexCount = 0;
 		let lastVertexCount = 0;
         const isSprite = (primitiveType == PrimitiveType.Sprites);
         primitiveType |= 0;
 		vertexSize |= 0;
-		while (this.stall4 === 0 || current4 !== this.stall4) {
+		while (batchEnd4 === 0 || current4 !== batchEnd4) {
 			p2 = memory.readGeWord(current4) | 0;
 			if ((((p2 >> 24) & 0xFF) != Op.PRIM) || (param3(p2, 16) != primitiveType)) break;
 			vertex2Count = param16(p2, 0) | 0;
+			if (batchFans && vertex2Count < 3) break;
 			lastVertexCount = vertex2Count;
 			if (isSprite) {
 				const pairedCount = vertex2Count & ~1;
@@ -711,8 +720,10 @@ class PspGpuList {
 					this.chargeSpriteClear(endpoints, vertexInfo, vertexSize, pairedCount);
 					drawBuffer.addSpriteVertices(endpoints, pairedCount, vertexInfo);
 				}
+			} else if (batchFans) {
+				drawBuffer.addTriangleFanIndices(vertex2Count);
 			} else {
-				if (drawTypeDegenerated && (batchPrimCount > 0)) drawBuffer.join(vertexSize);
+				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.join(vertexSize);
 				drawBuffer.addVerticesIndices(vertex2Count);
 			}
 			totalVertexCount += vertex2Count;

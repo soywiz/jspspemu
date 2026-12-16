@@ -340,6 +340,22 @@ export class OptimizedDrawBuffer {
 		for (let n = 0; n < vertexCount; n++) this.indices[this.indexOffset++] = this.vertexIndex++;
 	}
 
+	addTriangleFanIndices(vertexCount: number) {
+		const end = this.indexOffset + (vertexCount - 2) * 3;
+		if (end > this.indices.length) {
+			const buffer = new Uint32Array(Math.max(end, this.indices.length * 2));
+			buffer.set(this.getIndices());
+			this.indices = buffer;
+		}
+		const anchor = this.vertexIndex;
+		for (let vertex = 2; vertex < vertexCount; vertex++) {
+			this.indices[this.indexOffset++] = anchor;
+			this.indices[this.indexOffset++] = anchor + vertex - 1;
+			this.indices[this.indexOffset++] = anchor + vertex;
+		}
+		this.vertexIndex += vertexCount;
+	}
+
     repeatNextIndex() {
         this.indices[this.indexOffset++] = this.vertexIndex;
     }

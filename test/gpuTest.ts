@@ -21,6 +21,52 @@ import {PixelFormat} from "../src/core/pixelformat";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('restarts each triangle fan and only carries its own vertices into a continuation', () => {
+        const memory = new TestMemory(1024);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const list = 0x100;
+        const vertices = 0x200;
+        const source = memory.getPointerDataView(vertices, 10 * 12);
+        for (let vertex = 0; vertex < 10; vertex++) source.setFloat32(vertex * 12, vertex, true);
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const fan = command(GpuOpCodes.PRIM, (PrimitiveType.TriangleFan << 16) | 4);
+        const commands = [
+            command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
+            command(GpuOpCodes.VADDR, vertices),
+            fan,
+            fan,
+            command(GpuOpCodes.PRIM, (PrimitiveType.KeepPrevious << 16) | 2),
+            command(GpuOpCodes.END),
+        ];
+        commands.forEach((value, index) => memory.sw(list + index * 4, value));
+
+        const draws: {type: PrimitiveType; positions: number[]}[] = [];
+        gpu.onDrawBatches.add((buffer, batches) => {
+            const data = buffer.getData();
+            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+            const indices = buffer.getIndices();
+            for (const batch of batches) {
+                const positions = Array.from(indices.subarray(batch.indexLow, batch.indexHigh),
+                    index => view.getFloat32(batch.dataLow + index * 12, true));
+                draws.push({type: batch.primType, positions});
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(draws.length, 2);
+            assert.equal(draws[0].type, PrimitiveType.Triangles);
+            assert.equal(draws[0].positions.join(','), '0,1,2,0,2,3,4,5,6,4,6,7');
+            assert.equal(draws[1].type, PrimitiveType.TriangleFan);
+            assert.equal(draws[1].positions.join(','), '4,7,8,9');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('keeps queued primitives on the matrix they were submitted with', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
