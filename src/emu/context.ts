@@ -21,6 +21,7 @@ import type {sceJpeg} from "../hle/module/sceJpeg";
 import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
+import type {MediaAvcContext} from "../hle/module/sceVideocodec";
 
 export interface ISymbol {
 	address: number;
@@ -34,6 +35,7 @@ export interface ISymbolLookup {
 
 export class EmulatorContext {
     readonly kernelObjects = new KernelObjects();
+    readonly avcContexts = new Map<number, MediaAvcContext>();
     // @ts-ignore
     display: IPspDisplay;
     // @ts-ignore

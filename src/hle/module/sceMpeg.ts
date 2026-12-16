@@ -17,6 +17,7 @@ import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../..
 import {Thread} from '../manager/thread';
 import {OutOfMemoryError} from '../manager/memory';
 import type {MemoryPartition} from '../manager/memory';
+import {MediaAvcContext} from './sceVideocodec';
 import {Struct, StructInt32, StructInt32_l, StructUInt32_l} from "../../global/struct";
 
 export class sceMpeg {
@@ -60,8 +61,7 @@ export class sceMpeg {
 	
 	@nativeFunction(0x874624D6, 150)
     @U32 sceMpegFinish(@THREAD thread: Thread) {
-		for (const mpeg of this.mpegs.values()) mpeg.close();
-		this.mpegs.clear();
+		for (const handle of this.mpegs.keys()) this.closeMpeg(handle);
 		return this.finishOperation(thread, 250);
 	}
 
@@ -195,19 +195,31 @@ export class sceMpeg {
 			handle.writeUInt32(ringbufferAddr).writeUInt32(ringBuffer.dataUpperBound);
 		}
 		memory.writeInt32(mpegAddr, handleAddress);
-		this.mpegs.get(handleAddress)?.close();
-		this.mpegs.set(handleAddress, new Mpeg(memory, handleAddress, frameWidth, ringBuffer, mode === 1 && !ringBuffer));
+		this.closeMpeg(handleAddress);
+		let videoCodec: MediaAvcContext | undefined;
+		if (ringBuffer && mode === 0) {
+			videoCodec = new MediaAvcContext(memory, (dataPtr & 0x3fffffff) + 0xb330);
+			this.context.avcContexts.set(videoCodec.address, videoCodec);
+			memory.writeInt32(handleAddress + 0x6c0, videoCodec.address);
+		}
+		this.mpegs.set(handleAddress, new Mpeg(memory, handleAddress, frameWidth, ringBuffer, mode === 1 && !ringBuffer, videoCodec));
 		return this.finishOperation(thread, 29000);
 	}
 
 	@nativeFunction(0x606A4649, 150)
     @U32 sceMpegDelete(@U32 sceMpegPointer: number, @THREAD thread: Thread) {
 		const handle = this.readHandle(sceMpegPointer);
+		if (!this.closeMpeg(handle)) return -1;
+		return this.finishOperation(thread, 40000);
+	}
+
+	private closeMpeg(handle: number) {
 		const mpeg = this.mpegs.get(handle);
-		if (!mpeg) return -1;
+		if (!mpeg) return false;
+		if (mpeg.videoCodec) this.context.avcContexts.delete(mpeg.videoCodec.address);
 		mpeg.close();
 		this.mpegs.delete(handle);
-		return this.finishOperation(thread, 40000);
+		return true;
 	}
 
 	@nativeFunction(0xB5F6DC87, 150)
@@ -376,23 +388,37 @@ export class sceMpeg {
 		const address = buffer.slice().readUInt32();
 		const stride = frameWidth || mpeg.frameWidth;
 		const generation = mpeg.videoGeneration;
+		const streamGeneration = mpeg.generation;
 		mpeg.units.delete(auAddr);
 		auSize.writeUInt32(0);
 		status.slice().writeUInt32(0);
 		const wait = thread.delay(3000, AcceptCallbacks.NO);
 		let cancelled = false;
 		const result = Promise.all([mpeg.decodeVideo(bytes), wait.promise]).then(([frame]) => {
-			if (cancelled || mpeg.videoGeneration !== generation) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
+			if (cancelled || mpeg.videoGeneration !== generation || mpeg.generation !== streamGeneration) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
 			if (mpeg.rawVideo && readyAt !== undefined) {
 				const pictures = mpeg.rawVideo.complete(readyAt, frame, mpeg.decoder);
 				return this.outputVideoFrames(mpeg, pictures, buffer, stride, status);
 			}
+			mpeg.videoCodec?.update(bytes, frame);
 			return this.outputVideo(mpeg, frame, address, stride, status);
 		}, () => SceKernelErrors.ERROR_MPEG_NO_DATA);
 		return new WaitingThreadInfo('sceMpegAvcDecode', mpeg, result, AcceptCallbacks.NO, Compensate.NO, () => {
 			cancelled = true;
 			wait.cancel?.();
 		});
+	}
+
+	@nativeFunction(0x0F6C18D7, 150)
+	@U32 sceMpegAvcDecodeDetail(@U32 mpegAddr: number, @PTR detail: Stream | null) {
+		const codec = this.getMpeg(mpegAddr)?.videoCodec;
+		if (!codec || !detail) return SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE;
+		return codec.copyDetail(detail);
+	}
+
+	@nativeFunction(0xCF3547A2, 150)
+	@U32 sceMpegAvcDecodeDetail2(@U32 mpegAddr: number) {
+		return this.getMpeg(mpegAddr)?.videoCodec?.address ?? SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE;
 	}
 
 	@nativeFunction(0x4571CC64, 150)
@@ -541,7 +567,8 @@ class Mpeg {
 	private bufferedPackets = 0;
 	private readonly readers = new Set<() => void>();
 
-	constructor(private memory: Memory, private handle: number, readonly frameWidth: number, readonly ring?: RingBuffer, raw = false) {
+	constructor(private memory: Memory, private handle: number, readonly frameWidth: number, readonly ring?: RingBuffer, raw = false,
+		readonly videoCodec?: MediaAvcContext) {
 		if (raw) this.rawVideo = new RawAvcVideo();
 	}
 
@@ -598,7 +625,8 @@ class Mpeg {
 
 	flush() {
 		const streams = Array.from(this.streams);
-		this.close();
+		this.clearStreams();
+		if (!this.videoCodec) this.resetVideo();
 		this.bytesWritten = 0;
 		this.bufferedPackets = 0;
 		if (this.ring) this.ring.packetsRead = this.ring.packetsWritten = this.ring.packetsAvail = 0;
@@ -606,13 +634,17 @@ class Mpeg {
 	}
 
 	close() {
+		this.clearStreams();
+		this.resetVideo();
+	}
+
+	private clearStreams() {
 		this.generation++;
 		this.putting = false;
 		for (const track of this.streams.values()) track.active = false;
 		this.streams.clear();
 		this.units.clear();
 		this.notifyReaders();
-		this.resetVideo();
 	}
 
 	resetVideo() {
@@ -620,6 +652,7 @@ class Mpeg {
 		this.decoder?.close();
 		this.decoder = this.opening = undefined;
 		this.rawVideo?.reset();
+		this.videoCodec?.resetOutput();
 	}
 
 	async decodeVideo(bytes: Uint8Array) {
