@@ -172,6 +172,11 @@ class PspGpuList {
     private static readonly finishTimerCallback = registerStateCallback('gpu.finishTimer', (
         {list, handler}: {list: PspGpuList, handler: InterruptHandler},
     ) => list.raiseFinish(handler));
+    private static readonly finishAfterRender = registerStateCallback('gpu.finishAfterRender', (
+        {list, handler}: {list: PspGpuList, handler: InterruptHandler},
+    ) => {
+        if (list.pendingFinish === handler) list.raiseFinish(handler);
+    });
 
     start4 = 0;
     compiledSdkVersion = 0;
@@ -352,6 +357,8 @@ class PspGpuList {
 	private showOpcodes = false;
 	private opcodes: string[] = [];
 	private finish(token: number, nextPC4: number) {
+        // The guest may reuse the render target as list memory as soon as FINISH is reported.
+        this.gpu.finishRenderTargetWrites();
         const handler = this.makeInterrupt(token, nextPC4, true, PspGpuList.finishEntered(this));
         this.current4 = nextPC4;
         this.pendingFinish = handler;
@@ -367,6 +374,10 @@ class PspGpuList {
     private raiseFinish(handler: InterruptHandler) {
         this.finishTimer?.();
         this.finishTimer = undefined;
+        if (this.gpu.renderPending) {
+            this.gpu.waitForRender().thenFast(PspGpuList.finishAfterRender({list: this, handler}));
+            return;
+        }
         if (!handler.address && this.pendingSignals.size === 0) this.status = DisplayListStatus.Completed;
         this.gpu.interrupts.enqueue(handler);
     }
@@ -1294,6 +1305,7 @@ export class PspGpu implements Component {
 	
 	private wv = new WatchValue(true);
     get renderPending() { return !this.wv.value; }
+    waitForRender() { return this.wv.waitUntilValueAsync(true); }
 
 	sync() {
 		this.wv.value = true;
@@ -1361,7 +1373,7 @@ export class PspGpu implements Component {
 				if (this.wv.value && !this.freezing.value && (!clock || (!drawDelay && this.remainingBoundingWork <= 0))) {
 					return this.drawCompletion ?? 0;
 				}
-				const ready = this.wv.waitUntilValueAsync(true);
+				const ready = this.waitForRender();
 				const completion = ready.thenFast(PspGpu.delayDraw({gpu: this, drawDelay}))
 					.thenFast(PspGpu.waitForUnfreeze(this)).thenFast(PspGpu.drawResult(undefined));
 				this.drawCompletion = completion;

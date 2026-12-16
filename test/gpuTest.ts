@@ -23,6 +23,35 @@ import {PixelFormat} from "../src/core/pixelformat";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('keeps a FINISH list pending until the renderer has written its output', () => {
+        const memory = new TestMemory(1024);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const start = 0x100;
+        const vertices = 0x200;
+        const commands = [
+            (GpuOpCodes.VERTEXTYPE << 24) | (NumericEnum.Float << 7),
+            (GpuOpCodes.VADDR << 24) | vertices,
+            (GpuOpCodes.PRIM << 24) | (PrimitiveType.Triangles << 16) | 3,
+            GpuOpCodes.FINISH << 24,
+            GpuOpCodes.END << 24,
+        ];
+        commands.forEach((value, index) => memory.sw(start + index * 4, value));
+        let submitted = false;
+        gpu.onDrawBatches.add(() => { submitted = true; });
+        gpu.register();
+        try {
+            const id = gpu.listEnqueue(start, 0, 0, Stream.INVALID);
+            assert.ok(submitted);
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Drawing);
+
+            gpu.sync();
+            Microtask.execute();
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('executes GE commands on both sides of the display list chunk boundary', () => {
         const memory = new TestMemory(0x20000);
         const stats = new GpuStats();
