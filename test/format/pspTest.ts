@@ -59,4 +59,21 @@ describe('psp', () => {
         assert.equal(await detectFormatAsync(MemoryAsyncStream.fromArrayBuffer(prx.toArrayBuffer())), 'psp');
         assert.equal((await decrypt(prx)).toStringAll(), 'Synthetic PSP PRX payload\n'.repeat(4));
     });
+
+    it('decrypts a type 2 PRX and verifies its header digest', async () => {
+        const prx = Stream.fromBase64(`
+            flBTUAAAAAAAAHN5bnRoZXRpYwAAAAAAAAAAAAAAAAAAAAAAAAAAACEAAACAAQAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAkAAAB0eVQJREOrc9UMWMxIEAG2MVxczuhtXtF/OUEB5FMf4cMFwxm/BEnXG+C4
+            IVHGVbshAAAAgAAAAAAAAAAAAAAAGuqZyHjPTsQ9qnxKmaaYNfATFtkAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAtErO0RCVdOppwJdALVJztaO1PCI4d/UXTW74J1yJfUdIfBg2VZNq/UY+
+            W0LXsTNHOEo2sq7cGIE7y9R79h1SD7pnl1LUi19W2fco1kx9M3W4NHM0
+        `);
+        assert.equal((await decrypt(prx)).toStringAll(), 'Synthetic type 2 PSP PRX payload\n');
+
+        prx.set(0x12c, prx.get(0x12c) ^ 1);
+        const error = await assert.catchExceptionAsync(() => decrypt(prx));
+        assert.equal(error.message, 'Invalid PSP executable header digest');
+    });
 })

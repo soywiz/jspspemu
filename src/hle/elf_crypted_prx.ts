@@ -8,9 +8,10 @@
     UInt8
 } from "../global/struct";
 import {Stream} from "../global/stream";
-import {CommandEnum, hleUtilsBufferCopyWithRange, KIRK_AES128CBC_HEADER, KirkMode} from "../core/kirk/kirk";
-import {g_tagInfo} from "./elf_crypted_prx_keys_144";
+import {CommandEnum, decryptKirkCbc, hleUtilsBufferCopyWithRange, KIRK_AES128CBC_HEADER, KirkMode} from "../core/kirk/kirk";
+import {g_tagInfo, TagInfo} from "./elf_crypted_prx_keys_144";
 import {g_tagInfo2} from "./elf_crypted_prx_keys_16";
+import {sha1Hash} from "./manager/hash";
 
 const sceMagic = 0x4543537e;
 const pspMagic = 0x5053507e;
@@ -59,32 +60,11 @@ class Header extends Struct{
 
 }
 
-function getTagInfo(checkTag: number) {
-	return g_tagInfo.first((item) => item.tag == checkTag);
-}
-
-function getTagInfo2(checkTag: number) {
-	return g_tagInfo2.first((item) => item.tag == checkTag);
-}
-
-function copyFromTo(from: Uint8Array, fromOffset: number, to: Uint8Array, toOffset: number, count: number) {
-	for (let n = 0; n < count; n++) {
-		to[toOffset + n] = from[fromOffset + n];
-	}
-}
-
-function memset(array: Uint8Array, offset: number, count: number, value: number) {
-	for (let n = 0; n < count; n++) array[offset + n] = value;
-}
-
-function decrypt1(pbIn: Stream, header: Header) {
+function decrypt1(pbIn: Stream, header: Header, pti: TagInfo) {
     const cbTotal = pbIn.length;
     const _pbOut = new Uint8Array(cbTotal);
     const pbOut = Stream.fromUint8Array(_pbOut);
     pbOut.slice().writeStream(pbIn);
-
-    const pti = getTagInfo(header.tag);
-    if (!pti) throw(new Error("Can't find tag " + header.tag));
 
 	// build conversion into pbOut
 	pbOut.slice().writeStream(pbIn);
@@ -166,128 +146,65 @@ function decrypt1(pbIn: Stream, header: Header) {
     return pbOut.sliceWithLength(0, header.compressedSize);
 }
 
-/*
-function Scramble(buf: Stream, code: number) {
-	buf[0] = 5;
-	buf[1] = buf[2] = 0;
-	buf[3] = (uint) code;
-	buf[4] = (uint) size;
+function decrypt2(input: Stream, header: Header, key: Uint8Array, code: number) {
+    // PRX type 2 wraps the executable in a KIRK CMD1 packet.
+    const paddedSize = Math.ceil(header.compressedSize / 16) * 16;
+    if (header.compressedOffset + paddedSize > input.length - 0xd0) {
+        throw new Error('Invalid PSP executable payload size');
+    }
+    if (header.sigcheck.some(byte => byte !== 0)) throw new Error('Invalid type 2 PSP executable header');
 
-	if (Kirk.hleUtilsBufferCopyWithRange((byte*) buf, size + 0x14, (byte *) buf, size + 0x14, Kirk.CommandEnum.PSP_KIRK_CMD_DECRYPT) != Kirk.ResultEnum.OK) {
-		return -1;
-	}
+    const seedBlocks = new Uint8Array(0x90);
+    for (let block = 0; block < 9; block++) {
+        const offset = block * 16;
+        seedBlocks.set(key, offset);
+        seedBlocks[offset] = block;
+    }
+    const expandedKey = decryptKirkCbc(seedBlocks, code);
 
-	return 0;
+    const bytes = input.readAllBytes();
+    const pspHeader = bytes.subarray(0, 0x80);
+    const kirkMetadata = bytes.subarray(0xb0, 0xc0);
+    // The encrypted ID, digest and KIRK header are stored out of order.
+    const fields = new Uint8Array(0x60);
+    fields.set(bytes.subarray(0x140, 0x150));
+    fields.set(bytes.subarray(0x12c, 0x140), 0x10);
+    fields.set(bytes.subarray(0x80, 0xb0), 0x24);
+    fields.set(bytes.subarray(0xc0, 0xcc), 0x54);
+    const decoded = decryptKirkCbc(fields, code);
+    const kirkHeader = new Uint8Array(0x40);
+    kirkHeader.set(decoded.subarray(0x24));
+    kirkHeader.set(bytes.subarray(0xcc, 0xd0), 0x3c);
+
+    const signedHeader = Stream.fromSize(0x14c);
+    signedHeader.writeBytes(bytes.subarray(0xd0, 0xd4));
+    signedHeader.writeBytes(expandedKey.subarray(0, 0x10));
+    signedHeader.writeByteRepeated(0, 0x58);
+    signedHeader.writeBytes(decoded.subarray(0, 0x10));
+    signedHeader.writeBytes(kirkHeader);
+    signedHeader.writeBytes(kirkMetadata);
+    signedHeader.writeBytes(pspHeader);
+    const digest = Stream.fromSize(0x14);
+    sha1Hash.digest(signedHeader.sliceFrom(0), signedHeader.length, digest);
+    if (digest.sliceFrom(0).readAllBytes().some((byte, index) => byte !== decoded[0x10 + index])) {
+        throw new Error('Invalid PSP executable header digest');
+    }
+
+    for (let i = 0; i < kirkHeader.length; i++) kirkHeader[i] ^= expandedKey[0x10 + i];
+    const decryptedHeader = decryptKirkCbc(kirkHeader, code);
+    for (let i = 0; i < decryptedHeader.length; i++) decryptedHeader[i] ^= expandedKey[0x50 + i];
+
+    const packet = bytes.slice(0x40);
+    packet.fill(0, 0, 0x90);
+    packet.set(decryptedHeader);
+    packet[0x60] = KirkMode.Cmd1;
+    packet.set(kirkMetadata, 0x70);
+    packet.set(pspHeader, 0x90);
+
+    const payload = Stream.fromSize(header.compressedSize);
+    hleUtilsBufferCopyWithRange(payload, Stream.fromUint8Array(packet), CommandEnum.DECRYPT_PRIVATE);
+    return payload;
 }
-
-function decrypt2(input: Stream) {
-	const size = input.length;
-	let _pbOut = new Uint8Array(size);
-	_pbIn.CopyTo(_pbOut, 0);
-
-	let _tmp1 = new Uint8Array(0x150);
-	let _tmp2 = new Uint8Array(0x90 + 0x14);
-	let _tmp3 = new Uint8Array(0x60 + 0x14);
-
-	let HeaderPointer = (HeaderStruct*) inbuf;
-	this.Header = * (HeaderStruct*) inbuf;
-	let pti = GetTagInfo2(this.Header.Tag);
-	Console.WriteLine("{0}", pti);
-
-				int retsize = * (int *) & inbuf[0xB0];
-
-	PointerUtils.Memset(_tmp1, 0, 0x150);
-	PointerUtils.Memset(_tmp2, 0, 0x90 + 0x14);
-	PointerUtils.Memset(_tmp3, 0, 0x60 + 0x14);
-
-	PointerUtils.Memcpy(outbuf, inbuf, size);
-
-	if (size < 0x160) {
-		throw (new InvalidDataException("buffer not big enough, "));
-	}
-
-	if ((size - 0x150) < retsize) {
-		throw (new InvalidDataException("not enough data, "));
-	}
-
-	PointerUtils.Memcpy(tmp1, outbuf, 0x150);
-
-	for (let i = 0; i < 9; i++) {
-		for (let j = 0; j < 0x10; j++) {
-			_tmp2[0x14 + (i << 4) + j] = pti.key[j];
-		}
-
-		_tmp2[0x14 + (i << 4)] = (byte) i;
-	}
-
-	if (Scramble((uint *) tmp2, 0x90, pti.code) < 0) {
-		throw (new InvalidDataException("error in Scramble#1, "));
-	}
-
-	PointerUtils.Memcpy(outbuf, tmp1 + 0xD0, 0x5C);
-	PointerUtils.Memcpy(outbuf + 0x5C, tmp1 + 0x140, 0x10);
-	PointerUtils.Memcpy(outbuf + 0x6C, tmp1 + 0x12C, 0x14);
-	PointerUtils.Memcpy(outbuf + 0x80, tmp1 + 0x080, 0x30);
-	PointerUtils.Memcpy(outbuf + 0xB0, tmp1 + 0x0C0, 0x10);
-	PointerUtils.Memcpy(outbuf + 0xC0, tmp1 + 0x0B0, 0x10);
-	PointerUtils.Memcpy(outbuf + 0xD0, tmp1 + 0x000, 0x80);
-
-	PointerUtils.Memcpy(tmp3 + 0x14, outbuf + 0x5C, 0x60);
-
-	if (Scramble((uint *) tmp3, 0x60, pti.code) < 0) {
-		throw (new InvalidDataException("error in Scramble#2, "));
-	}
-
-	PointerUtils.Memcpy(outbuf + 0x5C, tmp3, 0x60);
-	PointerUtils.Memcpy(tmp3, outbuf + 0x6C, 0x14);
-	PointerUtils.Memcpy(outbuf + 0x70, outbuf + 0x5C, 0x10);
-	PointerUtils.Memset(outbuf + 0x18, 0, 0x58);
-	PointerUtils.Memcpy(outbuf + 0x04, outbuf, 0x04);
-
-				*((uint *)outbuf) = 0x014C;
-	PointerUtils.Memcpy(outbuf + 0x08, tmp2, 0x10);
-
-	// sha-1
-	if (Kirk.hleUtilsBufferCopyWithRange(outbuf, 3000000, outbuf, 3000000, Core.Crypto.Kirk.CommandEnum.PSP_KIRK_CMD_SHA1_HASH) != Core.Crypto.Kirk.ResultEnum.OK) {
-		throw (new InvalidDataException("error in sceUtilsBufferCopyWithRange 0xB, "));
-	}
-
-	if (PointerUtils.Memcmp(outbuf, tmp3, 0x14) != 0) {
-		throw (new InvalidDataException("WARNING (SHA-1 incorrect), "));
-	}
-	
-	for (let iXOR = 0; iXOR < 0x40; iXOR++) {
-		tmp3[iXOR + 0x14] = (byte)(outbuf[iXOR + 0x80] ^ _tmp2[iXOR + 0x10]);
-	}
-
-	if (Scramble((uint *) tmp3, 0x40, pti.code) != 0) {
-		throw (new InvalidDataException("error in Scramble#3, "));
-	}
-
-	for (let iXOR = 0x3F; iXOR >= 0; iXOR--) {
-		outbuf[iXOR + 0x40] = (byte)(_tmp3[iXOR] ^ _tmp2[iXOR + 0x50]); // uns 8
-	}
-
-	PointerUtils.Memset(outbuf + 0x80, 0, 0x30);
-	*(uint *) & outbuf[0xA0] = 1;
-
-	PointerUtils.Memcpy(outbuf + 0xB0, outbuf + 0xC0, 0x10);
-	PointerUtils.Memset(outbuf + 0xC0, 0, 0x10);
-
-	// the real decryption
-	let ret = Kirk.hleUtilsBufferCopyWithRange(outbuf, size, outbuf + 0x40, size - 0x40, Core.Crypto.Kirk.CommandEnum.PSP_KIRK_CMD_DECRYPT_PRIVATE);
-	if (ret != 0) {
-		throw (new InvalidDataException(String.Format("error in sceUtilsBufferCopyWithRange 0x1 (0x{0:X}), ", ret)));
-	}
-
-	if (retsize < 0x150) {
-		// Fill with 0
-		PointerUtils.Memset(outbuf + retsize, 0, 0x150 - retsize);
-	}
-
-	return _pbOut.Slice(0, retsize).ToArray();
-}
-*/
 
 export async function decrypt(input: Stream) {
     input = input.slice();
@@ -299,9 +216,19 @@ export async function decrypt(input: Stream) {
         input = input.sliceFrom(offset);
         if (input.clone().readUInt32() === elfMagic) return input;
     }
+    if (input.length < Header.struct.length) throw new Error('Truncated PSP executable header');
     const header = Header.struct.read(input.slice());
     if (header.magic !== pspMagic) throw new Error('Invalid PSP executable header');
-    const payload = decrypt1(input.slice(), header);
+    const legacy = g_tagInfo.find(item => item.tag === header.tag);
+    const modern = g_tagInfo2.find(item => item.tag === header.tag);
+    let payload: Stream;
+    if (legacy) {
+        payload = decrypt1(input.slice(), header, legacy);
+    } else if (modern) {
+        payload = decrypt2(input.slice(), header, modern.key, modern.code);
+    } else {
+        throw new Error(`Unsupported PSP executable tag 0x${header.tag.toString(16).padStart(8, '0')}`);
+    }
     if (!(header.compModAttr & 1)) return payload;
     if (header.compModAttr & 0x0f00) throw new Error('Unsupported PSP executable compression');
 
