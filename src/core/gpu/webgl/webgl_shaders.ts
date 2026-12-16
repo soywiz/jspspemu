@@ -138,10 +138,15 @@ uniform int u_framebufferFormat;
     uniform int u_geTextureSpanDirection;
   #endif
 #endif
-#if defined(COLOR_PLANE) || defined(TEXTURE_PLANE) || defined(DITHERING)
+#ifdef SPRITE_TEXTURE_PLANE
+  flat in highp ivec4 v_SpriteTexturePlane;
+  flat in highp vec3 v_SpriteTextureScale;
+#endif
+#if defined(COLOR_PLANE) || defined(TEXTURE_PLANE) || defined(SPRITE_TEXTURE_PLANE) || defined(DITHERING)
   uniform highp vec2 u_gePixelCoordinates;
+  uniform highp vec2 u_gePixelOffset;
   highp vec2 gePixelPosition() {
-    return vec2(gl_FragCoord.x, u_gePixelCoordinates.y - gl_FragCoord.y) / u_gePixelCoordinates.x;
+    return vec2(gl_FragCoord.x, u_gePixelCoordinates.y - gl_FragCoord.y) / u_gePixelCoordinates.x + u_gePixelOffset;
   }
 #endif
 
@@ -416,6 +421,19 @@ void main() {
               uv = uintBitsToFloat(floatBitsToUint(uv) & uvec2(0xffffff00u));
             #endif
           #endif
+        #elif defined(SPRITE_TEXTURE_PLANE)
+          highp vec2 uv = originalRasterSample(v_Texcoord).xy;
+          if (v_SpriteTextureScale.x != 0.0) {
+            highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
+            if (v_SpriteTextureScale.z != 0.0) subpixel = subpixel.yx;
+            highp uvec2 sum = uvec2(v_SpriteTexturePlane.xy) + uvec2(subpixel) * uvec2(v_SpriteTexturePlane.zw);
+            uv = vec2(ivec2(sum) >> 14) * v_SpriteTextureScale.xy;
+            uv = uintBitsToFloat(floatBitsToUint(uv) & uvec2(0xffffff00u));
+            #ifdef MIPMAPS
+              highp vec2 gradient = vec2(abs(v_SpriteTexturePlane.zw)) * v_SpriteTextureScale.xy * u_textureCoordinateScale / 1024.0;
+              autoGradient = max(gradient.x, gradient.y);
+            #endif
+          }
         #elif defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE)
           highp vec2 uv = originalRasterSample(v_Texcoord).xy;
         #else
@@ -585,6 +603,12 @@ uniform highp mat4 u_modelViewProjMatrix;
 uniform int u_enableSkinning;
 #ifdef POINT_PRIMITIVE
   uniform highp vec3 u_pointViewport;
+#endif
+#ifdef SPRITE_TEXTURE_PLANE
+  in highp ivec4 vSpriteTexturePlane;
+  in highp vec3 vSpriteTextureScale;
+  flat out highp ivec4 v_SpriteTexturePlane;
+  flat out highp vec3 v_SpriteTextureScale;
 #endif
 #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)
   uniform highp vec4 u_rasterEdgeBias;
@@ -950,6 +974,10 @@ void DecodeColor4444(inout highp vec4 C)
 
 void main() {
   gl_PointSize = 1.0;
+  #ifdef SPRITE_TEXTURE_PLANE
+    v_SpriteTexturePlane = vSpriteTexturePlane;
+    v_SpriteTextureScale = vSpriteTextureScale;
+  #endif
   #ifdef VERTEX_COLOR
     v_Color = vColor;
     #ifdef OPTIMIZED

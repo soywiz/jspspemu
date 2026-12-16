@@ -21,9 +21,9 @@ import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
-import {ProjectedSpriteBuffer} from "../gpu_sprite";
+import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
 import {clipPrimitives} from '../gpu_clipping';
-import {addViewportCenter, geMatrixDot, geReciprocal, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 
@@ -94,6 +94,7 @@ export class WebGlPspDrawDriver {
 		if (this.cache) this.cache.invalidateWithGl(this.gl);
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
 		this.convertedDataBuffer = null;
+		this.spriteTexturePlaneBuffer = undefined;
 		this.depthReadback = undefined;
 		this.framebufferColor = null;
 		this.stencilTransfer = undefined;
@@ -369,6 +370,8 @@ export class WebGlPspDrawDriver {
 	private optimizedIndexBuffer:WebGLBuffer|null = null;
 	private convertedDataBuffer:WebGLBuffer|null = null;
 	private projectedSprites = new ProjectedSpriteBuffer();
+	private spriteTexturePlanes = new SpriteTexturePlaneBuffer();
+	private spriteTexturePlaneBuffer?: WebGLBuffer;
 	private readonly carriedNormal = new Float32Array([0, 0, 1]);
 	private readonly carriedTexcoord = new Float32Array(2);
 	private morphVertices = new MorphVertexBuffer();
@@ -549,6 +552,37 @@ export class WebGlPspDrawDriver {
         }
     }
 
+    private drawWrappedColorRows(program: WrappedWebGLProgram, target: ColorTarget,
+                                 draw: (x: number, y: number, width: number, height: number) => void) {
+        const gl = this.gl;
+        const {width, height} = this.canvas;
+        const ratio = this.getScaleRatio();
+        const scissor = this.state.clipPlane.scissor;
+        const hasScissor = gl.isEnabled(gl.SCISSOR_TEST);
+        const left = hasScissor ? Math.max(0, scissor.left) : 0;
+        const right = hasScissor ? Math.min(drawWidth, scissor.right + 1) : drawWidth;
+        const top = hasScissor ? Math.max(0, scissor.top) : 0;
+        const bottom = hasScissor ? Math.min(target.rows, scissor.bottom + 1) : target.rows;
+        const shift = program.getUniform('u_gePixelOffset');
+        gl.enable(gl.SCISSOR_TEST);
+        for (let row = Math.floor(left / target.stride); row * target.stride < right; row++) {
+            const start = row * target.stride;
+            const x0 = Math.round(Math.max(0, left - start) * ratio);
+            const x1 = Math.round(Math.min(target.stride, right - start) * ratio);
+            const y0 = Math.max(0, Math.round(height - Math.min(target.rows, bottom + row) * ratio));
+            const y1 = Math.min(height, Math.round(height - (top + row) * ratio));
+            if (x1 <= x0 || y1 <= y0) continue;
+            // A pixel past the color pitch is stored at the start of the following row.
+            gl.viewport(Math.round(-start * ratio), Math.round(-row * ratio), width, height);
+            gl.scissor(x0, y0, x1 - x0, y1 - y0);
+            shift.set2f(start, -row);
+            draw(x0, y0, x1 - x0, y1 - y0);
+        }
+        shift.set2f(0, 0);
+        gl.viewport(0, 0, width, height);
+        this.updateScissor();
+    }
+
     private drawIndexedPrimitives(type: PrimitiveType, indices: Uint32Array, firstIndex: number, endIndex: number,
                                   draw: (mode: number, count: number, offset: number) => void) {
         const gl = this.gl;
@@ -717,13 +751,9 @@ export class WebGlPspDrawDriver {
             if (!setup) return;
             const components = [];
             for (let axis = 0; axis < 3; axis++) {
-                const values = points.map(point => point.stq[axis]);
-                const largest = Math.max(...values.map(Math.abs));
-                // Each perspective component shares its largest vertex exponent across the triangle.
-                const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
-                const coefficients = setup.plane(values.map(value => Math.trunc(value * scale)), true);
-                if (!coefficients) return;
-                components.push({...coefficients, scale: 1 / scale});
+                const plane = geTexturePlane(setup, points.map(point => point.stq[axis]));
+                if (!plane) return;
+                components.push(plane);
             }
             const coverage = projection ? undefined : setup.coverage();
             if (coverage?.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
@@ -850,7 +880,8 @@ export class WebGlPspDrawDriver {
 		const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
 		const blend = state.blending;
 		const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
-		const blendFramebuffer = !state.clearing && blend.enabled && (isSprite || state.drawPixelFormat === PixelFormat.RGBA_5650);
+		const blendFramebuffer = !state.clearing && blend.enabled &&
+			(isSprite || state.dithering.enabled || state.drawPixelFormat === PixelFormat.RGBA_5650);
 		const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
 			factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
 			factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
@@ -942,7 +973,10 @@ export class WebGlPspDrawDriver {
 			(effects & VertexEffects.Mipmaps) && state.texture.levelMode === TextureLevelMode.Auto;
 		const texturePlanes = !vs.transform2D && !vs.hasWeight && !batch.immediate && (effects & VertexEffects.Triangles) && (normalProjection || autoMipmaps)
 			? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
-		if (texturePlanes) effects |= VertexEffects.TexturePlane;
+		const spriteMip = state.texture.mipmap;
+		const spriteTexturePlane = throughSprite && textured && vs.hasTexture && !morph && !batch.immediate &&
+			vs.position !== NumericEnum.Byte && spriteMip.bufferWidth > 0;
+		if (texturePlanes || spriteTexturePlane) effects |= VertexEffects.TexturePlane;
         if (lighting) effects |= VertexEffects.Lighting;
 		if (!projectedSprite && !vs.transform2D && !state.clearing) {
 			if (textured && state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP) {
@@ -1026,6 +1060,16 @@ export class WebGlPspDrawDriver {
 		} else if (textured && program.vTexcoord.location >= 0) {
 			gl.vertexAttrib4f(program.vTexcoord.location, this.carriedTexcoord[0], this.carriedTexcoord[1], 0, 1);
 		}
+		if (spriteTexturePlane) {
+			const planes = this.spriteTexturePlanes.build(input, vs, Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight);
+			this.spriteTexturePlaneBuffer ??= gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteTexturePlaneBuffer);
+			gl.bufferData(gl.ARRAY_BUFFER, planes, gl.STREAM_DRAW);
+			const coefficients = program.getAttrib('vSpriteTexturePlane');
+			coefficients.enable();
+			gl.vertexAttribIPointer(coefficients.location, 4, gl.INT, spriteTexturePlaneStride, 0);
+			this.setAttribute(this.spriteTexturePlaneBuffer, program.getAttrib('vSpriteTextureScale'), 3, gl.FLOAT, spriteTexturePlaneStride, 16);
+		}
 
 		if (vs.hasColor) {
 			if (vs.color == ColorEnum.Color8888) {
@@ -1091,7 +1135,10 @@ export class WebGlPspDrawDriver {
 			gl.stencilOp(gl.KEEP, gl.REPLACE, gl.REPLACE);
 		}
 		const stencilNibbleStep = framebufferStencilBits === 4 ? stencilStep : 0;
-		if (feedback || stencilNibbleStep || texturePlanes) {
+		const colorTarget = syncFramebuffer && throughSprite && !depth && !state.clearing ? this.activeColorTarget : undefined;
+		const wrappedRows = colorTarget && colorTarget.stride < drawWidth &&
+			(!gl.isEnabled(gl.SCISSOR_TEST) || state.clipPlane.scissor.right >= colorTarget.stride);
+		if (feedback || stencilNibbleStep || texturePlanes || wrappedRows) {
 			if (feedback) this.bindFramebufferColor();
 			const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
 			const [left, bottom, scissorWidth, scissorHeight] = feedback && gl.isEnabled(gl.SCISSOR_TEST)
@@ -1101,6 +1148,20 @@ export class WebGlPspDrawDriver {
 			const copyHeight = Math.max(0, Math.min(height, bottom + scissorHeight) - y);
 			let stencilTextureReady = false;
 			let primitiveIndex = 0;
+			const draw = (mode: number, count: number, offset: number, x: number, y: number, copyWidth: number, copyHeight: number) => {
+				if (blendReadsStencil && (!stencilTextureReady || state.stencil.enabled)) {
+					this.stencilTransfer ??= new WebGlStencilTransfer(gl);
+					const stencilTexture = this.stencilTransfer.copyToTexture(width, height, framebufferStencilBits);
+					gl.activeTexture(gl.TEXTURE2);
+					gl.bindTexture(gl.TEXTURE_2D, stencilTexture);
+					gl.activeTexture(gl.TEXTURE3);
+					stencilTextureReady = true;
+				}
+				// A primitive reads the colors written by the previous primitive in the same GE draw.
+				if (feedback && copyWidth && copyHeight) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, x, y, x, y, copyWidth, copyHeight);
+				if (stencilNibbleStep) this.drawStencilNibbleStep(stencilNibbleStep, () => gl.drawElements(mode, count, gl.UNSIGNED_INT, offset));
+				else gl.drawElements(mode, count, gl.UNSIGNED_INT, offset);
+			};
 			this.drawIndexedPrimitives(drawPrimitive, clipped?.indices ?? indices, firstIndex, endIndex, (mode, count, offset) => {
 				if (texturePlanes) {
 					const texturePlane = texturePlanes[primitiveIndex++];
@@ -1117,18 +1178,9 @@ export class WebGlPspDrawDriver {
 						program.getUniform('u_geTextureSpanDirection').set1i(texturePlane.rightEdge ? -1 : 1);
 					}
 				}
-				if (blendReadsStencil && (!stencilTextureReady || state.stencil.enabled)) {
-					this.stencilTransfer ??= new WebGlStencilTransfer(gl);
-					const stencilTexture = this.stencilTransfer.copyToTexture(width, height, framebufferStencilBits);
-					gl.activeTexture(gl.TEXTURE2);
-					gl.bindTexture(gl.TEXTURE_2D, stencilTexture);
-					gl.activeTexture(gl.TEXTURE3);
-					stencilTextureReady = true;
-				}
-				// A primitive reads the colors written by the previous primitive in the same GE draw.
-				if (feedback && copyWidth && copyHeight) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, x, y, x, y, copyWidth, copyHeight);
-				if (stencilNibbleStep) this.drawStencilNibbleStep(stencilNibbleStep, () => gl.drawElements(mode, count, gl.UNSIGNED_INT, offset));
-				else gl.drawElements(mode, count, gl.UNSIGNED_INT, offset);
+				if (wrappedRows) this.drawWrappedColorRows(program, colorTarget,
+					(left, bottom, width, height) => draw(mode, count, offset, left, bottom, width, height));
+				else draw(mode, count, offset, x, y, copyWidth, copyHeight);
 			});
 			if (feedback) gl.activeTexture(gl.TEXTURE0);
 		} else {
@@ -1158,6 +1210,10 @@ export class WebGlPspDrawDriver {
 		if (vs.hasColor) program.vColor.disable();
 		if (batch.immediate) program.getAttrib('vImmediateColorFog').disable();
 		if (hasTextureAttribute) program.vTexcoord.disable();
+		if (spriteTexturePlane) {
+			program.getAttrib('vSpriteTexturePlane').disable();
+			program.getAttrib('vSpriteTextureScale').disable();
+		}
 		if (projectedSprite && (lighting || depth)) program.getAttrib('vSpriteSourcePosition').disable();
 		if (projectedSprite ? lighting : vs.hasNormal) program.vNormal.disable();
 		

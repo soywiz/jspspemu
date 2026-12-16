@@ -67,7 +67,7 @@ export class ShaderCache {
 		if (effects & VertexEffects.Dithering) defines.push('DITHERING 1');
 		if (effects & VertexEffects.FramebufferFeedback) defines.push('FRAMEBUFFER_FEEDBACK 1');
 		if (effects & VertexEffects.ColorPlane) defines.push('COLOR_PLANE 1');
-		if (effects & VertexEffects.TexturePlane) defines.push('TEXTURE_PLANE 1');
+		if (effects & VertexEffects.TexturePlane) defines.push((effects & VertexEffects.ThroughSprite) ? 'SPRITE_TEXTURE_PLANE 1' : 'TEXTURE_PLANE 1');
 		if (vertex.transform2D) defines.push('TRANSFORM_2D 1');
         defines.push(`VERTEX_POSITION ${vertex.position}`);
 		if (vertex.hasColor) defines.push(`VERTEX_COLOR ${vertex.color}`);

@@ -258,7 +258,7 @@ export class PatchBuffer {
             }
         }
         // Submit generated pixels as points for through-mode patches that need no per-primitive framebuffer copy.
-        const framebufferFeedback = state.blending.enabled ? state.drawPixelFormat === PixelFormat.RGBA_5650 :
+        const framebufferFeedback = state.blending.enabled ? state.dithering.enabled || state.drawPixelFormat === PixelFormat.RGBA_5650 :
             (state.data[Op.PMSKC] & 0xffffff) !== 0 || (state.logicOp.enabled && (state.data[Op.LOP] & 15) !== 3);
         if (primitive !== PrimitiveType.Points && format.transform2D && format.colorSize && !state.isTextured &&
             !state.clearing && !framebufferFeedback && !state.stencil.enabled && (!state.culling.enabled || primitive === PrimitiveType.Lines)) {

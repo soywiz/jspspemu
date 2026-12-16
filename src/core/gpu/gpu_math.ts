@@ -79,6 +79,14 @@ export function geTriangleSetup(vertices: readonly {x: number; y: number}[]) {
     return {plane, coverage, rightEdge};
 }
 
+export function geTexturePlane(triangle: NonNullable<ReturnType<typeof geTriangleSetup>>, values: number[]) {
+    // Each perspective component shares its largest vertex exponent across the triangle.
+    const largest = Math.max(...values.map(Math.abs));
+    const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
+    const coefficients = triangle.plane(values.map(value => Math.trunc(value * scale)), true);
+    if (coefficients) return {...coefficients, scale: 1 / scale};
+}
+
 function textureReciprocalTable() {
     // Fit each segment to the reciprocal over its 256 input mantissas, minimizing the
     // largest error after the GE's rounding step. Keep exact powers of two exact.

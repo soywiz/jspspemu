@@ -1,4 +1,4 @@
-import {addViewportCenter, truncateFloat24} from './gpu_math';
+import {addViewportCenter, geTexturePlane, geTriangleSetup, truncateFloat24} from './gpu_math';
 import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
 import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
 
@@ -11,6 +11,58 @@ interface SpriteTextureProjection {
 interface SpriteViewport extends Pick<ViewPort, 'x' | 'y' | 'width' | 'height'> {
     offsetX: number;
     offsetY: number;
+}
+
+export const spriteTexturePlaneStride = 7 * 4;
+
+export class SpriteTexturePlaneBuffer {
+    private words = new Int32Array(0);
+    private scales = new Float32Array(0);
+
+    build(input: Uint8Array, format: VertexInfo, width: number, height: number) {
+        const count = input.length / format.size;
+        const length = count * (spriteTexturePlaneStride / 4);
+        if (this.words.length < length) {
+            this.words = new Int32Array(length);
+            this.scales = new Float32Array(this.words.buffer);
+        }
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const textureScale = format.texture === NumericEnum.Byte ? 128 : 1;
+        for (let first = 0, offset = 0; first < count; first += 4) {
+            const corners = [0, 1, 2, 3].map(corner => {
+                const base = (first + corner) * format.size;
+                const position = base + format.positionOffset;
+                const texture = base + format.textureOffset;
+                return {
+                    x: Math.trunc(readComponent(view, position, format.position) * 16) / 16,
+                    y: Math.trunc(readComponent(view, position + format.positionSize, format.position) * 16) / 16,
+                    s: truncateFloat24(readComponent(view, texture, format.texture, true) / (textureScale * width)),
+                    t: truncateFloat24(readComponent(view, texture + format.textureSize, format.texture, true) / (textureScale * height)),
+                };
+            });
+            const right = corners[0].x < corners[1].x, down = corners[0].y < corners[1].y;
+            const rotated = right !== down;
+            // The expander stores the two guest endpoints, then the corners formed by swapping one axis.
+            const triangle = (right ? down ? [0, 2, 3] : [0, 1, 2] : down ? [2, 0, 1] : [1, 3, 2]).map(corner => corners[corner]);
+            const setup = geTriangleSetup(triangle);
+            const s = setup && geTexturePlane(setup, triangle.map(corner => corner.s));
+            const t = setup && geTexturePlane(setup, triangle.map(corner => corner.t));
+            for (let vertex = 0; vertex < 4; vertex++, offset += spriteTexturePlaneStride / 4) {
+                if (s && t) {
+                    this.words[offset] = s.base;
+                    this.words[offset + 1] = t.base;
+                    this.words[offset + 2] = rotated ? s.dy : s.dx;
+                    this.words[offset + 3] = rotated ? t.dx : t.dy;
+                    this.scales[offset + 4] = s.scale;
+                    this.scales[offset + 5] = t.scale;
+                    this.scales[offset + 6] = Number(rotated);
+                } else {
+                    this.scales[offset + 4] = 0;
+                }
+            }
+        }
+        return this.words.subarray(0, length);
+    }
 }
 
 // Interleaved XYZ, UVQ, and packed color for WebGL. Each rectangle has the
