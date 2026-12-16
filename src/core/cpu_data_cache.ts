@@ -60,6 +60,27 @@ export class CpuDataCache {
         if (slot >= 0) this.maintain(slot, operation);
     }
 
+    readBusBytes(physical: number, bytes: Uint8Array): Uint8Array {
+        if (!bytes.length) return bytes;
+        const end = physical + bytes.length;
+        const firstLine = physical >>> 6;
+        const sets = Math.min(dataCacheSets, ((end - 1) >>> 6) - firstLine + 1);
+        let result = bytes;
+        for (let slotOffset = 0; slotOffset < sets * 2; slotOffset++) {
+            const slot = (firstLine * 2 + slotOffset) & (this.tags.length - 1);
+            const tag = this.tags[slot];
+            if (!(tag & shadowed)) continue;
+            const line = tag & lineMask;
+            const from = Math.max(line, physical);
+            const to = Math.min(line + dataCacheLineSize, end);
+            if (from >= to) continue;
+            if (result === bytes) result = bytes.slice();
+            const shadow = this.shadowAddress(slot) + (from - line);
+            result.set(this.bytes.subarray(shadow, shadow + (to - from)), from - physical);
+        }
+        return result;
+    }
+
     private find(line: number, first: number) {
         if ((this.tags[first] & lineMask) === line) return first;
         return (this.tags[first + 1] & lineMask) === line ? first + 1 : -1;

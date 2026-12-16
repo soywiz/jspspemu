@@ -7,7 +7,7 @@ import {OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
-import {TestMemory} from "../src/core/memory";
+import {create as createMemory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
@@ -23,6 +23,51 @@ import {PixelFormat} from "../src/core/pixelformat";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('uses the uncached bus data for inline clear vertices across cache lines', () => {
+        const memory = createMemory(0x1000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const start = 0x08000100;
+        const vertices = 0x0800023c;
+        const uncached = vertices | 0x40000000;
+        const commands = [
+            (GpuOpCodes.BASE << 24) | 0x80000,
+            (GpuOpCodes.VERTEXTYPE << 24) | (1 << 23) | (NumericEnum.Short << 7) | (ColorEnum.Color8888 << 2),
+            (GpuOpCodes.VADDR << 24) | (vertices & 0xffffff),
+            (GpuOpCodes.CLEAR << 24) | 0x501,
+            (GpuOpCodes.PRIM << 24) | (PrimitiveType.Sprites << 16) | 2,
+            GpuOpCodes.END << 24,
+        ];
+        commands.forEach((value, i) => memory.sw((start | 0x40000000) + i * 4, value));
+        memory.lw(vertices);
+        memory.lw(vertices + 4);
+        memory.sw(uncached, 0x123456);
+        memory.sw(uncached + 12, 0x123456);
+        memory.sh(uncached + 16, 480);
+        memory.sh(uncached + 18, 272);
+        assert.equal(memory.lhu(vertices + 16), 0);
+
+        const corners: string[] = [];
+        gpu.onDrawBatches.add((buffer, [batch]) => {
+            const data = buffer.getData();
+            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+            for (let vertex = 0; vertex < 4; vertex++) {
+                const offset = batch.dataLow + vertex * 12;
+                assert.equal(view.getUint32(offset, true), 0x123456);
+                corners.push([view.getInt16(offset + 4, true), view.getInt16(offset + 6, true)].join(','));
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(start, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(corners.join(' '), '0,0 480,272 480,0 0,272');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('keeps a FINISH list pending until the renderer has written its output', () => {
         const memory = new TestMemory(1024);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());

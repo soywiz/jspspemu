@@ -575,28 +575,32 @@ class PspGpuList {
         const address = state.vertexAddress;
         if (!this.memory.isValidAddress(address)) return true;
         const format = this.vertexInfo.setState(state);
-        const indices = format.hasIndex ? this.readPrimitiveIndices(format.index, count) : undefined;
+        const indices = format.hasIndex ? this.readPrimitiveIndices(format.index, count, false) : undefined;
         if (!indices) state.vertexAddress += format.size * format.realMorphingVertexCount * count;
         this.boundingBox ??= new GpuBoundingBox();
         return this.boundingBox.isVisible(state, format, this.memory.getPointerDataView(address), count, indices);
     }
 
-    private readPrimitiveIndices(type: IndexEnum, count: number): Uint8Array | Uint16Array {
+    private readPrimitiveVertices(address: number, stride: number, count: number, indices?: ArrayLike<number>) {
+        if (indices) {
+            count = 0;
+            for (let i = 0; i < indices.length; i++) count = Math.max(count, indices[i] + 1);
+        }
+        return this.memory.readGeBytes(address, Math.min(stride * count, this.memory.availableAfterAddress(address)));
+    }
+
+    private readPrimitiveIndices(type: IndexEnum, count: number, uncached = true): Uint8Array | Uint16Array {
         const address = this.state.indexAddress;
-        if (type === IndexEnum.Byte) {
-            this.state.indexAddress += count;
-            return this.memory.getPointerU8Array(address, count);
-        }
-        if (type === IndexEnum.Short) {
-            this.state.indexAddress += count * 2;
-            return this.memory.getPointerU16Array(address, count * 2);
-        }
+        const size = count * (1 << (type - 1));
+        this.state.indexAddress += size;
+        const bytes = uncached ? this.memory.readGeBytes(address, size) : this.memory.getPointerU8Array(address, size);
+        if (type === IndexEnum.Byte) return bytes;
+        const words = new Uint16Array(bytes.buffer, bytes.byteOffset, size / 2);
+        if (type === IndexEnum.Short) return words;
 
         // The GE reads four bytes per index and uses only the low 16 bits for PRIM.
-        const words = this.memory.getPointerU16Array(address, count * 4);
         const indices = new Uint16Array(count);
         for (let vertex = 0; vertex < count; vertex++) indices[vertex] = words[vertex * 2];
-        this.state.indexAddress += count * 4;
         return indices;
     }
 
@@ -631,17 +635,17 @@ class PspGpuList {
 			default: stats.otherPrimCount++; break;
 		}
 
-        const vertexInput: Uint8Array = this.memory.getPointerU8Array(vertexAddress);
         const drawType = DRAW_TYPE_CONV[primitiveType];
 
 		switch (vertexInfo.index) {
 			case IndexEnum.Void:
-				this.primOptimizedNoIndex(primitiveType, drawType, vertexCount, vertexSize, vertexInfo, vertexInput);
+				this.primOptimizedNoIndex(primitiveType, drawType, vertexCount, vertexSize, vertexInfo, vertexAddress);
 			break;
 			case IndexEnum.Byte:
 			case IndexEnum.Short:
 			case IndexEnum.Word: {
                 const indices = this.readPrimitiveIndices(vertexInfo.index, vertexCount);
+                const vertexInput = this.readPrimitiveVertices(vertexAddress, vertexSize, vertexCount, indices);
                 this.continuation.remember(vertexInfo, vertexInput, vertexSize, vertexCount, indices);
                 if (primitiveType === PrimitiveType.Sprites) {
                     this.chargeSpriteClear(vertexInput, vertexInfo, vertexSize, vertexCount & ~1, indices);
@@ -660,10 +664,11 @@ class PspGpuList {
     private continuePrimitive(format: VertexInfo, count: number, stride: number) {
         const state = this.state;
         const continuation = this.continuation;
-        const vertices = this.memory.getPointerU8Array(state.vertexAddress);
+        const address = state.vertexAddress;
         const indices = format.hasIndex ? this.readPrimitiveIndices(format.index, count) : undefined;
         if (!indices) state.vertexAddress += count * stride;
         if (continuation.type === PrimitiveType.KeepPrevious || !format.hasPosition) return PrimAction.NOTHING;
+        const vertices = this.readPrimitiveVertices(address, stride, count, indices);
 
         const compatible = continuation.sameLayout(format) || continuation.canWidenPosition(format);
         const carried = compatible ? continuation.count : 0;
@@ -698,7 +703,7 @@ class PspGpuList {
     }
 
 	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawType: PrimDrawType, vertexCount: number,
-	                             vertexSize: number, vertexInfo: VertexInfo, vertexInput: Uint8Array) {
+	                             vertexSize: number, vertexInfo: VertexInfo, vertexAddress: number) {
         let current4 = (this.current4 - 1) | 0;
         const memory = this.memory;
         const singleDraw = drawType === PrimDrawType.SINGLE_DRAW;
@@ -714,6 +719,7 @@ class PspGpuList {
         let vertex2Count = 0;
         let totalVertexCount = 0;
 		let lastVertexCount = 0;
+		let lastSprites: Uint8Array | undefined;
         const isSprite = (primitiveType == PrimitiveType.Sprites);
         primitiveType |= 0;
 		vertexSize |= 0;
@@ -724,13 +730,12 @@ class PspGpuList {
 			if (batchFans && vertex2Count < 3) break;
 			lastVertexCount = vertex2Count;
 			if (isSprite) {
+				const address = vertexAddress + totalVertexCount * vertexSize;
+				lastSprites = this.readPrimitiveVertices(address, vertexSize, vertex2Count);
 				const pairedCount = vertex2Count & ~1;
 				if (pairedCount > 0) {
-					const offset = totalVertexCount * vertexSize;
-					const size = pairedCount * vertexSize;
-					const endpoints = vertexInput.subarray(offset, offset + size);
-					this.chargeSpriteClear(endpoints, vertexInfo, vertexSize, pairedCount);
-					drawBuffer.addSpriteVertices(endpoints, pairedCount, vertexInfo);
+					this.chargeSpriteClear(lastSprites, vertexInfo, vertexSize, pairedCount);
+					drawBuffer.addSpriteVertices(lastSprites, pairedCount, vertexInfo);
 				}
 			} else if (batchFans) {
 				drawBuffer.addTriangleFanIndices(vertex2Count);
@@ -744,12 +749,11 @@ class PspGpuList {
 		}
 
 		this.stats.vertexCount += totalVertexCount;
-		let totalVerticesSize = totalVertexCount * vertexSize;
+		const totalVerticesSize = totalVertexCount * vertexSize;
 		const lastOffset = (totalVertexCount - lastVertexCount) * vertexSize;
-		this.continuation.remember(vertexInfo, vertexInput.subarray(lastOffset), vertexSize, lastVertexCount);
-		if (!isSprite) {
-			drawBuffer.addVerticesData(vertexInput, totalVerticesSize);
-		}
+		const vertices = lastSprites ?? this.readPrimitiveVertices(vertexAddress, vertexSize, totalVertexCount);
+		this.continuation.remember(vertexInfo, lastSprites ?? vertices.subarray(lastOffset), vertexSize, lastVertexCount);
+		if (!isSprite) drawBuffer.addVerticesData(vertices, totalVerticesSize);
 		this.state.vertexAddress += totalVerticesSize;
 		this.batchPrimCount = batchPrimCount;
 		this.current4 = current4;
@@ -838,7 +842,7 @@ class PspGpuList {
 		if (uCount < 4 || vCount < 4) return;
 		const vertexBytes = vertexCount * format.size * format.realMorphingVertexCount;
 		if (this.memory.availableAfterAddress(vertexAddress) < vertexBytes) return;
-		const input = this.memory.getPointerU8Array(vertexAddress, vertexBytes);
+		const input = this.memory.readGeBytes(vertexAddress, vertexBytes);
 		if (!indices) state.vertexAddress += vertexBytes;
 
 		this.patches ??= new PatchBuffer();
