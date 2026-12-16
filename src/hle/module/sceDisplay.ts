@@ -127,6 +127,8 @@ export class sceDisplay {
             if (bufferWidth !== latched.bufferWidth || pixelFormat !== latched.pixelFormat) return SceKernelErrors.ERROR_INVALID_MODE;
         }
         const previous = display.address;
+        // A game can complete a GE list and swap buffers without calling sceGeDrawSync.
+        this.context.gpu.finishRenderTargetWrites();
         display.setFrameBuffer({address, bufferWidth, pixelFormat}, sync === SebufMode.NEXTFRAME);
         display.sync = sync;
         if (display instanceof PspDisplay && previous && address && previous !== address && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {

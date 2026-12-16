@@ -26,6 +26,7 @@ import {clipPrimitives, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
+import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 
 interface ColorTarget {
@@ -433,6 +434,13 @@ export class WebGlPspDrawDriver {
     private depthReadback?: WebGlDepthReadback;
     private depthWriteOffset = 0;
     private depthWriteStride = 0;
+
+    drawsToDisplay(frame: DisplayFrameBuffer) {
+        const target = this.activeColorTarget;
+        return frame.address !== 0 && (!target || (
+            target.address === (frame.address & Memory.MASK) &&
+            target.stride === frame.bufferWidth && target.format === frame.pixelFormat));
+    }
 
     readFramebuffer() {
         const target = this.activeColorTarget;

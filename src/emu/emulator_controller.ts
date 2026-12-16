@@ -20,9 +20,18 @@ export class EmulatorController {
         const emulator = this.emulator;
         const driver = new WebGlPspDrawDriver(webglCanvas, emulator.gpuStats);
         const audio = new Html5Audio2();
+        let frameContext: Emulator['context'] | undefined;
+        let showingWebGl = false;
+        const showDisplay = (webGl: boolean) => {
+            showingWebGl = webGl;
+            emulator.display.setEnabledDisplay(!webGl);
+        };
         this.touch = new Html5Touch(touchControls);
         this.debugOverlay = new DebugOverlay(debugTools, driver, frozen => {
-            if (emulator.gpu) emulator.gpu.freezing.value = frozen;
+            if (emulator.gpu) {
+                emulator.gpu.freezing.value = frozen;
+                if (frozen && frameContext === emulator.context) showDisplay(true);
+            }
         }, () => emulator.gpu.dumpCommands());
 
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
@@ -35,16 +44,27 @@ export class EmulatorController {
         };
         emulator.config.language = Config.detectLanguage();
         driver.register(emulator.memory);
-        let frameContext: Emulator['context'] | undefined;
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
         emulator.restoreDisplayFrame = frame => driver.restoreFrame(frame);
         emulator.onPic0.add(data => Html5Icons.setPic0(data));
         emulator.onDrawBatches.add((drawBufferData, batches) => {
-            emulator.display.setEnabledDisplay(false);
             const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches);
             driver.invalidatedMemoryAll();
             driver.drawBatchesTransfer(transfer);
-            frameContext = emulator.context;
+            const display = emulator.display;
+            const drawsToDisplay = driver.drawsToDisplay(display.getFrameBuffer(false));
+            if (frameContext !== emulator.context) {
+                frameContext = emulator.context;
+                showDisplay(drawsToDisplay);
+                display.vblank.add(() => {
+                    if (!emulator.gpu.freezing.value) showDisplay(driver.drawsToDisplay(display.getFrameBuffer(false)));
+                });
+            }
+            if (showingWebGl && !drawsToDisplay && !emulator.gpu.freezing.value) {
+                // Later draws can replace the WebGL canvas with an offscreen render target.
+                showDisplay(false);
+                display.update();
+            }
             emulator.gpu.sync();
         });
         emulator.audio.onPlayDataAsync.add((id: number, channels: number, data: Int16Array, left: number, right: number) => {

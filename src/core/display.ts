@@ -166,7 +166,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		if (this.canvas) {
             console.info('Canvas');
 			this.context = <CanvasRenderingContext2D>this.canvas.getContext('2d');
-			this.imageData = this.context.createImageData(512, 272);
+			this.imageData = this.context.createImageData(this.canvas.width, this.canvas.height);
 			this.setEnabledDisplay(true);
 		} else {
             console.info('NO Canvas');
@@ -178,17 +178,29 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 	update() {
 		if (!this.context || !this.imageData) return;
 		if (!this.enabled) return;
-        const baseAddress = this.address & 0x0FFFFFFF;
-		if (!baseAddress || !this.memory.isValidAddress(baseAddress) || this.memory.availableAfterAddress(baseAddress) <= 0) {
+        const baseAddress = this.address & Memory.MASK;
+		if (!baseAddress || !this.memory.isValidAddress(baseAddress) || !this.bufferWidth) {
 			this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
 			return;
 		}
 
         const imageData = this.imageData;
-        //const w8 = <Uint8ClampedArray><any>imageData.data;
-        const w8 = <Uint8Array><any>imageData.data;
-        const w32 = ArrayBufferUtils.uint8ToUint32(w8);
-        PixelConverter.decode(this.pixelFormat, this.memory.getPointerU8Array(baseAddress), w32, false);
+        const {width, height} = imageData;
+        const bytesPerPixel = PixelConverter.getSizeInBytes(this.pixelFormat, 1);
+        const rowBytes = width * bytesPerPixel;
+        const pitch = this.bufferWidth * bytesPerPixel;
+        const available = Math.floor(this.memory.availableAfterAddress(baseAddress) / bytesPerPixel) * bytesPerPixel;
+        const size = Math.min(available, (height - 1) * pitch + rowBytes);
+        const source = this.memory.readBytes(baseAddress, size);
+        const pixels = ArrayBufferUtils.uint8ToUint32(imageData.data as unknown as Uint8Array);
+        if (pitch === rowBytes) {
+            PixelConverter.decode(this.pixelFormat, source, pixels, false);
+        } else {
+            for (let y = 0; y < height; y++) {
+                const row = source.subarray(y * pitch, y * pitch + rowBytes);
+                PixelConverter.decode(this.pixelFormat, row, pixels.subarray(y * width, (y + 1) * width), false);
+            }
+        }
 		this.context.putImageData(imageData, 0, 0);
 	}
 
@@ -306,8 +318,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         const waiters = this.vblankWaiters;
         this.vblankWaiters = [];
         this.applyLatchedFrame();
-        this.update();
         this.vblank.dispatch(this.vblankCount);
+        this.update();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);
         this.vblankWaiters.push(...waiters.filter(waiter => waiter.target > this.dispatchedVblank));
 
