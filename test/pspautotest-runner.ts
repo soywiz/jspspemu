@@ -120,6 +120,15 @@ function normalizeOutput(text: string, name: string) {
         // An already buffered AVC unit can complete on either side of the decoder's wake.
         return output.replace(/^\[[rx]\](   sceMpegGetAvcAu: 00000000 \(00000001\))$/gm, '$1');
     }
+    if (name === 'video/psmfplayer/basic') {
+        // The player's control block is allocated in user RAM, so its address depends on the loader.
+        return output.replace(/^(\[r\]   scePsmfPlayerCreate: 00000000) \(psmf=([\da-f]{8}) \*psmf=([\da-f]{8}), \*\*psmf=00000000\)$/m,
+            (line, result, handle, control) => {
+                const address = parseInt(control, 16);
+                return address >= 0x08800000 && address < 0x0c000000 && !(address & 15) && parseInt(handle, 16) === address + 0x210
+                    ? `${result} (valid player control block)` : line;
+            });
+    }
     if (name === 'video/psmfplayer/playmode') {
         // The display starts a few frames apart across runs. Require the measured cadence and
         // verify that the PTS delta accounts for every observed frame transition.

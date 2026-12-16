@@ -9,7 +9,7 @@ import {Stream} from '../../global/stream';
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {SceKernelErrors} from '../SceKernelErrors';
-import {OutOfMemoryError} from '../manager/memory';
+import {MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import {PspThreadAttributes} from '../manager/thread';
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
@@ -35,6 +35,8 @@ const AUDIO_DECODE_US = 2300;
 const LOOP_RESTART_US = 300000;
 const AUDIO_OUTPUT_SIZE = 8192; // 2048 stereo 16-bit samples
 const WARMUP_CALLS = 3;
+const PLAYER_CONTEXT_SIZE = 0x210;
+const INITIAL_VIDEO_UPDATES = 6;
 const PLAYER_RING_SIZE = 500 * PSMF_HEADER_SIZE;
 
 class PsmfMedia {
@@ -71,7 +73,7 @@ class PsmfMedia {
 
 export class scePsmfPlayer {
     private player = 0;
-    private nextPlayer = 1;
+    private playerBlock?: MemoryPartition;
     private source?: PsmfMedia;
     private playback?: PsmfPlayback;
     private workerPriority = MIN_WORKER_PRIORITY;
@@ -103,7 +105,15 @@ export class scePsmfPlayer {
             return this.waitForWorker(thread, SceKernelErrors.ERROR_PSMFPLAYER_INVALID_PARAM);
         }
         if (this.player) return SceKernelErrors.ERROR_MPEG_ALREADY_INITIALIZED;
-        this.player = this.nextPlayer++;
+        try {
+            this.playerBlock = this.context.memoryManager.userPartition.allocateHigh(PLAYER_CONTEXT_SIZE + 4, 'PSMF player', 16);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+            throw error;
+        }
+        this.player = this.playerBlock.low + PLAYER_CONTEXT_SIZE;
+        this.context.memory.memset(this.playerBlock.low, 0, PLAYER_CONTEXT_SIZE);
+        this.context.memory.writeInt32(this.player, this.playerBlock.low);
         this.workerPriority = priority;
         this.tempBuffer = 0;
         this.loop = false;
@@ -116,6 +126,8 @@ export class scePsmfPlayer {
     @I32 scePsmfPlayerDelete(@PTR input: Stream | null, @THREAD thread: Thread) {
         if (!this.isPlayer(input)) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
         this.closeMedia();
+        this.playerBlock?.deallocate();
+        this.playerBlock = undefined;
         this.player = 0;
         input!.writeUInt32(0);
         return this.waitForWorker(thread, 0);
@@ -153,10 +165,10 @@ export class scePsmfPlayer {
     }
 
     @nativeFunction(0xE792CD94, 150)
-    @I32 scePsmfPlayerReleasePsmf(@PTR input: Stream | null) {
+    @I32 scePsmfPlayerReleasePsmf(@PTR input: Stream | null, @THREAD thread: Thread) {
         if (!this.isPlayer(input) || !this.source) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
         this.closeMedia();
-        return 0;
+        return this.waitForWorker(thread, 0, VIDEO_DECODE_US);
     }
 
     @nativeFunction(0x2D0E4E0A, 150)
@@ -196,9 +208,11 @@ export class scePsmfPlayer {
 
     @nativeFunction(0x1078C008, 150)
     @I32 scePsmfPlayerStop(@PTR input: Stream | null, @THREAD thread: Thread) {
-        if (!this.isPlayer(input) || !this.playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        const playback = this.playback;
+        if (!this.isPlayer(input) || !playback) return SceKernelErrors.ERROR_PSMFPLAYER_NOT_INITIALIZED;
+        const needsWorker = !playback.visibleFrame || playback.reading || playback.ended || playback.audioStream >= 0;
         this.closePlayback();
-        return this.waitForWorker(thread, 0, VIDEO_DECODE_US);
+        return needsWorker ? this.waitForWorker(thread, 0, VIDEO_DECODE_US) : 0;
     }
 
     @nativeFunction(0x2BEB1569, 150)
@@ -375,10 +389,11 @@ export class scePsmfPlayer {
         if (bufferWidth < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
         const stride = bufferWidth === 0 ? 512 : bufferWidth & ~1;
         if (stride < playback.track.width) return SceKernelErrors.ERROR_INVALID_VALUE;
-        if (playback.warmup < WARMUP_CALLS) {
+        if (playback.warmup < WARMUP_CALLS && playback.updateSerial < INITIAL_VIDEO_UPDATES) {
             playback.warmup++;
             return SceKernelErrors.ERROR_PSMFPLAYER_NO_MORE_DATA;
         }
+        playback.warmup = WARMUP_CALLS;
 
         const memory = this.context.memory;
         if (!memory.isValidAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
@@ -465,8 +480,8 @@ export class scePsmfPlayer {
                         if (!memory.isValidAddress(this.tempBuffer) || memory.availableAfterAddress(this.tempBuffer) < PSMF_HEADER_SIZE) {
                             return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
                         }
-                        memory.writeBytes(this.tempBuffer, data);
                     }
+                    // The software demuxer reads the header directly from the file buffer.
                     const header = readPsmfHeader(data, available);
                     if (!header) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
                     const media = new PsmfMedia(file.entry, header, offset);
