@@ -27,7 +27,7 @@ export class Texture {
 	
 	private state: GpuState;
 
-	constructor(private gl: WebGL2RenderingContext) {
+	constructor(private gl: WebGL2RenderingContext, private stats: GpuStats) {
 		this.texture = gl.createTexture()!
 		this.state = new GpuState();
 	}
@@ -89,6 +89,7 @@ export class Texture {
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, x + columnWidth, atlasHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
 			for (const image of images) {
 				gl.texSubImage2D(gl.TEXTURE_2D, 0, image.x, image.y, image.width, image.height, gl.RGBA, gl.UNSIGNED_BYTE, image.data);
+				this.stats.webglUploadBytes += image.data.byteLength;
 			}
 		});
 	}
@@ -128,6 +129,7 @@ export class Texture {
 		this._height = height;
 		this._create(() => {
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, ArrayBufferUtils.uint32ToUint8(data));
+			this.stats.webglUploadBytes += width * height * 4;
 		});
 	}
 
@@ -138,6 +140,7 @@ export class Texture {
 		this._height = canvas.height;
 		this._create(() => {
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+			this.stats.webglUploadBytes += canvas.width * canvas.height * 4;
 			//gl.generateMipmap(gl.TEXTURE_2D);
 		});
 	}
@@ -236,7 +239,7 @@ export class TextureHandler {
         const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
         let texture = this.texturesByAddress.get(addressKey);
         if (!texture) {
-            texture = new Texture(gl);
+            texture = new Texture(gl, this.stats);
             this.texturesByAddress.set(addressKey, texture);
         }
 

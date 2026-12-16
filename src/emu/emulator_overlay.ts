@@ -23,6 +23,11 @@ const counters: [CounterKey, string][] = [
     ['hashMemorySize', 'Hashed memory'],
 ];
 
+const webglCounters: [CounterKey, string][] = [
+    ['webglBufferCount', 'WebGL buffers'],
+    ['webglUploadBytes', 'WebGL upload / submission'],
+];
+
 export class DebugOverlay {
     private metrics = document.createElement('dl');
     private actions = document.createElement('div');
@@ -41,7 +46,7 @@ export class DebugOverlay {
         this.actions.className = 'debug-actions';
         root.append(this.metrics, this.actions);
 
-        for (const [key, name] of counters) {
+        for (const [key, name] of [...webglCounters, ...counters]) {
             const item = document.createElement('div');
             const label = document.createElement('dt');
             const value = document.createElement('dd');
@@ -50,9 +55,12 @@ export class DebugOverlay {
             this.metrics.append(item);
             this.values.set(key, value);
         }
-        this.renderStats(driver.stats);
+        this.renderStats(driver.stats, webglCounters);
         driver.stats.onStats.add(stats => {
             if (this.visible) this.renderStats(stats);
+        });
+        driver.onDraw.add(() => {
+            if (this.visible) this.renderStats(driver.stats, webglCounters);
         });
 
         const batchSlider = document.createElement('input');
@@ -90,7 +98,8 @@ export class DebugOverlay {
 
     setVisible(visible: boolean) {
         this.visible = visible;
-        if (!visible) this.setFrozen(false);
+        if (visible) this.renderStats(this.driver.stats, webglCounters);
+        else this.setFrozen(false);
     }
 
     setGameActive(active: boolean) {
@@ -101,12 +110,13 @@ export class DebugOverlay {
         }
     }
 
-    private renderStats(stats: GpuStats) {
-        for (const [key, element] of this.values) {
+    private renderStats(stats: GpuStats, metrics = counters) {
+        for (const [key] of metrics) {
+            const element = this.values.get(key)!;
             const value = stats[key];
             let formatted = numberToSeparator(value);
             if (key === 'timePerFrame') formatted = `${value.toFixed(0)} ms`;
-            if (key === 'hashMemorySize') formatted = numberToFileSize(value);
+            if (key === 'hashMemorySize' || key === 'webglUploadBytes') formatted = numberToFileSize(value);
             if (element.textContent !== formatted) element.textContent = formatted;
         }
     }

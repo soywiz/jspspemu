@@ -15,7 +15,7 @@ import { expandStencilBits, WebGlStencilTransfer } from './webgl_stencil';
 import { FastFloat32Buffer, WrappedWebGLProgram, WrappedWebGLAttrib } from './webgl_utils';
 import {downloadFileAsync} from "../../../global/async";
 import {Stream} from "../../../global/stream";
-import {PromiseFast, Signal1} from "../../../global/utils";
+import {PromiseFast, Signal0, Signal1} from "../../../global/utils";
 import {ClearBufferSet, GL} from "./webgl_enums";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
@@ -52,6 +52,7 @@ interface RasterizedPrimitiveBatch {
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
+    readonly onDraw = new Signal0();
     private gl!: WebGL2RenderingContext;
     private memory!: Memory;
     // @ts-ignore
@@ -91,17 +92,36 @@ export class WebGlPspDrawDriver {
             //failIfMajorPerformanceCaveat: false,
         };
 
+        this.deleteBuffer(this.convertedDataBuffer);
+        this.deleteBuffer(this.spriteTexturePlaneBuffer);
         this.gl = this.canvas.getContext('webgl2', webglOptions) as WebGL2RenderingContext;
 
 		if (this.cache) this.cache.invalidateWithGl(this.gl);
 		if (this.textureHandler) this.textureHandler.invalidateWithGl(this.gl);
 		this.convertedDataBuffer = null;
-		this.spriteTexturePlaneBuffer = undefined;
+		this.spriteTexturePlaneBuffer = null;
 		this.depthReadback = undefined;
 		this.framebufferColor = null;
 		this.stencilTransfer = undefined;
 		this.activeStencil = false;
 		this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+	}
+
+	private createBuffer() {
+		const buffer = this.gl.createBuffer();
+		if (buffer) this.stats.webglBufferCount++;
+		return buffer;
+	}
+
+	private deleteBuffer(buffer: WebGLBuffer | null | undefined) {
+		if (!buffer) return;
+		this.gl.deleteBuffer(buffer);
+		this.stats.webglBufferCount--;
+	}
+
+	private uploadBuffer(target: number, data: ArrayBufferView, usage: number) {
+		this.gl.bufferData(target, data, usage);
+		this.stats.webglUploadBytes += data.byteLength;
 	}
 
 	invalidatedMemoryAll() {
@@ -373,7 +393,7 @@ export class WebGlPspDrawDriver {
 	private convertedDataBuffer:WebGLBuffer|null = null;
 	private projectedSprites = new ProjectedSpriteBuffer();
 	private spriteTexturePlanes = new SpriteTexturePlaneBuffer();
-	private spriteTexturePlaneBuffer?: WebGLBuffer;
+	private spriteTexturePlaneBuffer: WebGLBuffer | null = null;
 	private readonly carriedNormal = new Float32Array([0, 0, 1]);
 	private readonly carriedTexcoord = new Float32Array(2);
 	private morphVertices = new MorphVertexBuffer();
@@ -456,6 +476,7 @@ export class WebGlPspDrawDriver {
 	}
 	
 	drawBatchesTransfer(transfer: BatchesTransfer, syncVram = true) {
+		this.stats.webglUploadBytes = 0;
 		this.lastTransfer = transfer;
 		this.lastTransferNormal.set(this.carriedNormal);
 		this.lastTransferTexcoord.set(this.carriedTexcoord);
@@ -463,14 +484,14 @@ export class WebGlPspDrawDriver {
         const verticesData = new Uint8Array(buffer, transfer.data.data, transfer.data.datasize);
         const indicesData = new Uint32Array(buffer, transfer.data.indices, transfer.data.indicesCount);
         let gl = this.gl;
-		if (!this.optimizedDataBuffer) this.optimizedDataBuffer = gl.createBuffer();
-		if (!this.optimizedIndexBuffer) this.optimizedIndexBuffer = gl.createBuffer();
+		this.optimizedDataBuffer ??= this.createBuffer();
+		this.optimizedIndexBuffer ??= this.createBuffer();
 		let databuffer = this.optimizedDataBuffer;
 		let indexbuffer = this.optimizedIndexBuffer;
 		gl.bindBuffer(gl.ARRAY_BUFFER, databuffer);
-		gl.bufferData(gl.ARRAY_BUFFER, verticesData, gl.DYNAMIC_DRAW);
+		this.uploadBuffer(gl.ARRAY_BUFFER, verticesData, gl.DYNAMIC_DRAW);
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-		gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indicesData, gl.DYNAMIC_DRAW);
+		this.uploadBuffer(gl.ELEMENT_ARRAY_BUFFER, indicesData, gl.DYNAMIC_DRAW);
 		
 		this.textureHandler.startFrame();
 		const batches = transfer.batches.slice(0, this.drawRatio * transfer.batches.length);
@@ -482,6 +503,7 @@ export class WebGlPspDrawDriver {
             this.stageColorReadback();
             this.stageDepthReadback();
         }
+		this.onDraw.dispatch();
 	}
 
     private stageDepthReadback() {
@@ -598,9 +620,9 @@ export class WebGlPspDrawDriver {
             for (let triangle = 0; triangle * 3 < triangles.length; triangle++) {
                 writeTriangleIndices(triangles, triangle * 3, indices, type, first, triangle);
             }
-            this.feedbackIndexBuffer ??= gl.createBuffer();
+            this.feedbackIndexBuffer ??= this.createBuffer();
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.feedbackIndexBuffer);
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STREAM_DRAW);
+            this.uploadBuffer(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STREAM_DRAW);
             mode = gl.TRIANGLES;
             first = 0;
             end = triangles.length;
@@ -870,6 +892,7 @@ export class WebGlPspDrawDriver {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stride);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, lastRow - firstRow + 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        this.stats.webglUploadBytes += width * (lastRow - firstRow + 1) * 4;
         gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
         gl.bindTexture(gl.TEXTURE_2D, null);
 
@@ -900,7 +923,7 @@ export class WebGlPspDrawDriver {
         if (!target || !hostWidth || !hostHeight) return;
         const {address, size, stride, width, rows, bytesPerPixel, format} = target;
 
-        const buffer = this.readbackBuffers.pop() ?? gl.createBuffer();
+        const buffer = this.readbackBuffers.pop() ?? this.createBuffer();
         if (!buffer) return;
         const hostPixels = hostWidth * hostHeight;
         // Stage the color copy on the GPU. Only a guest VRAM access downloads it to JavaScript.
@@ -946,8 +969,8 @@ export class WebGlPspDrawDriver {
         let gl = this.gl;
 		
 		
-		if (!this.optimizedDataBuffer) this.optimizedDataBuffer = gl.createBuffer();
-		if (!this.optimizedIndexBuffer) this.optimizedIndexBuffer = gl.createBuffer();
+		this.optimizedDataBuffer ??= this.createBuffer();
+		this.optimizedIndexBuffer ??= this.createBuffer();
 		let databuffer = this.optimizedDataBuffer!
 		let indexbuffer = this.optimizedIndexBuffer;
 		let vs = this.vs.setState(state);
@@ -1061,10 +1084,10 @@ export class WebGlPspDrawDriver {
 				SpriteExpander.forVertexInfo(vs)(input, sprites, input.byteLength / (2 * vs.size));
 				vertices = sprites;
 			}
-			if (!this.convertedDataBuffer) this.convertedDataBuffer = gl.createBuffer();
+			this.convertedDataBuffer ??= this.createBuffer();
 			databuffer = this.convertedDataBuffer!;
 			gl.bindBuffer(gl.ARRAY_BUFFER, databuffer);
-			gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
+			this.uploadBuffer(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 		}
 		const baseOffset = projectedSprite || morph || rasterized ? 0 : batch.dataLow;
 		const stride = batch.immediate ? immediateVertexStride : !projectedSprite ? vs.size : lighting ? ProjectedSpriteBuffer.litStride :
@@ -1194,9 +1217,9 @@ export class WebGlPspDrawDriver {
 		}
 		if (spriteTexturePlane) {
 			const planes = this.spriteTexturePlanes.build(input, vs, Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight);
-			this.spriteTexturePlaneBuffer ??= gl.createBuffer();
+			this.spriteTexturePlaneBuffer ??= this.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteTexturePlaneBuffer);
-			gl.bufferData(gl.ARRAY_BUFFER, planes, gl.STREAM_DRAW);
+			this.uploadBuffer(gl.ARRAY_BUFFER, planes, gl.STREAM_DRAW);
 			const coefficients = program.getAttrib('vSpriteTexturePlane');
 			coefficients.enable();
 			gl.vertexAttribIPointer(coefficients.location, 4, gl.INT, spriteTexturePlaneStride, 0);
@@ -1253,10 +1276,10 @@ export class WebGlPspDrawDriver {
 		}
 
 		if (clipped) {
-			this.feedbackIndexBuffer ??= gl.createBuffer();
+			this.feedbackIndexBuffer ??= this.createBuffer();
 			indexbuffer = this.feedbackIndexBuffer!;
 			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
-			gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, clipped.indices, gl.STREAM_DRAW);
+			this.uploadBuffer(gl.ELEMENT_ARRAY_BUFFER, clipped.indices, gl.STREAM_DRAW);
 		} else {
 			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexbuffer);
 		}
