@@ -105,7 +105,7 @@ export class Thread {
 	exitStatus: number = SceKernelErrors.ERROR_KERNEL_THREAD_ALREADY_DORMANT;
     onExit?: (status: number) => void;
     kernelEntry?: () => void;
-    private busyWork?: {remaining: number, rotateWhenDone: boolean};
+    private busyWork?: {remaining: number, rotateWhenDone: boolean, done?: () => void, cancel?: () => void};
     running: boolean = false;
     suspended = false;
     hasWaited = false;
@@ -419,6 +419,24 @@ export class Thread {
         return this.state.throwEndCycles();
     }
 
+    runDeviceWork(name: string, cpuTime: number, deviceTime: number, complete: () => number, cancel?: () => void) {
+        this.busyWork = {remaining: cpuTime, rotateWhenDone: false, cancel, done: () => {
+            let stopTimer!: () => void;
+            const promise = new PromiseFast<number>(resolve => {
+                stopTimer = this.manager.clock.schedule(deviceTime, () => {
+                    const result = complete();
+                    this.completeWait(promise, result);
+                    resolve(result);
+                });
+            });
+            this.suspendUntilDone(new WaitingThreadInfo(name, null, promise, AcceptCallbacks.NO, Compensate.NO, () => {
+                stopTimer();
+                cancel?.();
+            }));
+        }};
+        return this.state.throwEndCycles();
+    }
+
     ownsStack(partition: MemoryPartition) {
         return this.stackPartition === partition || this.extendedStackFrames.some(frame => frame.partition === partition);
     }
@@ -535,6 +553,7 @@ export class Thread {
         this.wakeupCount = 0;
         this.wakeupPromise = null;
         this.wakeupFunc = null;
+		this.busyWork?.cancel?.();
 		this.busyWork = undefined;
 		this.manager.mutexes.releaseOwnedBy(this);
 		this.manager.tlsPools.releaseOwnedBy(this);
@@ -561,6 +580,7 @@ export class Thread {
             work.remaining = this.manager.clock.advanceBusyWork(work.remaining);
             if (work.remaining === 0) {
                 this.busyWork = undefined;
+                work.done?.();
                 if (work.rotateWhenDone) this.manager.rotateReadyQueue(this, this.priority);
             }
             return;

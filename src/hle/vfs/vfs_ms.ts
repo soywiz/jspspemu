@@ -10,6 +10,9 @@ import {FileNotFoundError, VfsError} from "./errors";
 import {defaultMemoryStickFreeBytes, memoryStickClusterBytes} from "../config";
 
 export class MemoryStickVfs extends ProxyVfs {
+    openImmediate(path: string, flags: FileOpenFlags, mode: FileMode) {
+        return this.isInserted() ? this.parentVfsList[0].openImmediate(path, flags, mode) : undefined;
+    }
 	constructor(parentVfsList: Vfs[], private callbackManager: CallbackManager, private memory: Memory,
                 private isInserted: () => boolean = () => true,
                 private freeBytes: () => number = () => defaultMemoryStickFreeBytes) {

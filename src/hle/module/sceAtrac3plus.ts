@@ -132,8 +132,11 @@ export class sceAtrac3plus {
     }
 
     private waitForDecoderSetup(thread: Thread, id: AtracID, result: number) {
+        const atrac3 = id.codec === CodecType.PSP_MODE_AT_3;
+        // Buffer setup and submission run on the main CPU. Decoding preroll is Media Engine work.
+        thread.manager.clock.advanceMicroseconds(atrac3 ? 250 : 640);
         if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return result;
-        if (id.codec === CodecType.PSP_MODE_AT_3) return thread.delay(210, AcceptCallbacks.NO, result);
+        if (atrac3) return thread.delay(620, AcceptCallbacks.NO, result);
 
         // The Media Engine initializes the decoder and discards any frames before the first sample.
         const mono = id.info.atracChannels === 1;
@@ -359,6 +362,7 @@ export class sceAtrac3plus {
         if (!this.hasById(idAT)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const id = this.getAtrac(idAT);
         if (!id.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        const firstFrame = id.currentFrame === 0;
 
         const prerollError = this.decodePreroll(id);
         if (prerollError) {
@@ -392,8 +396,10 @@ export class sceAtrac3plus {
         id.codecError = 0;
         this.writeDecodeResult(samplesNbrAddr, outEndAddr, remainFramesAddr, samples,
             id.getNumberOfSamplesInNextFrame() === 0, id.remainingFramesStatus);
-        const delay = id.atrac3Decoder ? id.atrac3Decoder.mode === Atrac3Mode.Mono ? 685 :
-            970 + Math.floor(id.info.atracBytesPerFrame * 0.44) : 2300;
+        const monoAtrac3 = id.atrac3Decoder?.mode === Atrac3Mode.Mono;
+        if (firstFrame && monoAtrac3) thread.manager.clock.advanceMicroseconds(155);
+        const delay = id.atrac3Decoder ? monoAtrac3 ? (firstFrame ? 530 : 685) :
+            970 + Math.floor(id.info.atracBytesPerFrame * 0.44) : firstFrame ? 2800 : 2300;
         return thread.delay(delay, AcceptCallbacks.NO);
     }
 
@@ -412,6 +418,7 @@ export class sceAtrac3plus {
         this.previousSecondBuffers[atID] = {address: atrac.secondBufferAddress, capacity: atrac.secondBufferCapacity};
         atrac.context?.deallocate();
         this.atracIDs[atID] = undefined;
+		this.context.threadManager.clock.advanceMicroseconds(22);
 		return 0;
 	}
 
@@ -464,6 +471,7 @@ export class sceAtrac3plus {
             atrac.secondBufferCapacity = previous.capacity;
         }
 		this.atracIDs[id] = atrac;
+		this.context.threadManager.clock.advanceMicroseconds(23);
 		return id;
 	}
 

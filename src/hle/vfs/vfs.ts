@@ -147,6 +147,7 @@ export class ProxyVfs extends Vfs {
 }
 
 export class VfsEntry {
+    readChunkImmediate(_offset: number, _length: number): ArrayBuffer | undefined { return undefined; }
 	get isDirectory(): boolean {
 		return this.stat().isDirectory;
 	}

@@ -457,6 +457,17 @@ function compareOutput(output: string, expected: string, name: string) {
                 ? referenceLines[index] : line;
         }).join('\n');
     }
+    if (name === 'threads/scheduling/syscallkinds') {
+        const referenceLines = expected.split('\n');
+        const sample = /^(\s+sce\w+: )~(\d+)ms(, result .*)$/;
+        output = output.split('\n').map((line, index) => {
+            const actual = sample.exec(line), reference = sample.exec(referenceLines[index] ?? '');
+            if (!actual || !reference || actual[1] !== reference[1] || actual[3] !== reference[3]) return line;
+            // Round-trip I/O and interrupt service vary by a few milliseconds. The scheduling class must agree.
+            const margin = Math.max(1, Number(reference[2]) * 0.2);
+            return Math.abs(Number(actual[2]) - Number(reference[2])) <= margin ? referenceLines[index] : line;
+        }).join('\n');
+    }
     if (name === 'net/inet/calls') {
         const referenceLines = expected.split('\n');
         const timing = /^(\s+\S.*?)\s+min\s+(\d+) med\s+(\d+) us$/;

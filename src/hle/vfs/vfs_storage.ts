@@ -31,7 +31,9 @@ export class StorageVfs extends Vfs {
     private readonly mountedAt = new Date();
     private db?: Promise<MyStorage>;
     private pending = Promise.resolve();
+    private queued = 0;
     private files = new Map<string, OpenFile>();
+    private readonly recent = new Map<string, OpenFile>();
 
     constructor(private key: string, private directories: readonly string[] = []) { super(); }
 
@@ -44,10 +46,23 @@ export class StorageVfs extends Vfs {
         return this.db ??= indexedDbOpenAsync(this.key, 3, ['files']);
     }
 
-    private enqueue<T>(operation: () => Promise<T>) {
-        const result = this.pending.then(operation);
-        this.pending = result.then(() => {}, () => {});
+    private enqueue<T>(operation: () => Promise<T>, clearRecent = true) {
+        this.queued++;
+        const result = this.pending.then(() => {
+            if (clearRecent) this.recent.clear();
+            return operation();
+        });
+        this.pending = result.then(() => { this.queued--; }, () => { this.queued--; });
         return result;
+    }
+
+    openImmediate(path: string, flags: FileOpenFlags) {
+        if (flags !== FileOpenFlags.Read || this.queued) return undefined;
+        const name = path.replace(/^\/+|\/+$/g, '').toLowerCase();
+        const cached = this.recent.get(name);
+        if (!cached) return undefined;
+        const file = this.files.get(cached.key) ?? cached;
+        return this.openFile(file);
     }
 
     private async paths(db: MyStorage) {
@@ -205,19 +220,25 @@ export class StorageVfs extends Vfs {
             const key = node.key!;
             const file = this.files.get(key) ?? {key, record, handles: 0};
             if (flags & FileOpenFlags.Truncate) {
+                this.recent.delete(record.name.toLowerCase());
                 const truncated = withContent(record, new Uint8Array(0));
                 await db.replaceAsync([[key, truncated]], []);
                 file.record = truncated;
             }
-            file.handles++;
-            this.files.set(key, file);
-            return new StorageVfsEntry(file, (offset, data, truncate) => this.write(file, offset, data, truncate),
-                () => this.release(file));
-        });
+            return this.openFile(file);
+        }, false);
+    }
+
+    private openFile(file: OpenFile) {
+        file.handles++;
+        this.files.set(file.key, file);
+        return new StorageVfsEntry(file, (offset, data, truncate) => this.write(file, offset, data, truncate),
+            () => this.release(file));
     }
 
     private write(file: OpenFile, position: number | undefined, data: ArrayBuffer, truncate: boolean) {
         return this.enqueue(async () => {
+            this.recent.delete(file.record.name.toLowerCase());
             const old = file.record.content;
             const offset = position ?? old.byteLength;
             const size = truncate ? offset + data.byteLength : Math.max(old.byteLength, offset + data.byteLength);
@@ -228,14 +249,22 @@ export class StorageVfs extends Vfs {
             await (await this.database()).replaceAsync([[file.key, record]], []);
             file.record = record;
             return offset + data.byteLength;
-        });
+        }, false);
     }
 
     private release(file: OpenFile) {
         // Keep the shared file record alive through any writes already queued by the handle.
-        void this.enqueue(async () => {
-            if (--file.handles === 0) this.files.delete(file.key);
-        });
+        const close = () => {
+            if (--file.handles !== 0) return;
+            this.files.delete(file.key);
+            if (!file.record.exists || file.record.content.byteLength > 512 * 1024) return;
+            const name = file.record.name.toLowerCase();
+            this.recent.delete(name);
+            if (this.recent.size >= 16) this.recent.delete(this.recent.keys().next().value!);
+            this.recent.set(name, file);
+        };
+        if (this.queued) void this.enqueue(async () => close(), false);
+        else close();
     }
 
     private async enumerate(name: string) {
@@ -396,9 +425,8 @@ class StorageVfsEntry extends VfsEntry {
     constructor(private file: OpenFile, private write: (offset: number | undefined, data: ArrayBuffer, truncate: boolean) => Promise<number>,
         private release: () => void) { super(); }
 
-    readChunkAsync(offset: number, length: number) {
-        return PromiseFast.resolve(this.file.record.content.slice(offset, offset + length).buffer as ArrayBuffer);
-    }
+    readChunkImmediate(offset: number, length: number) { return this.file.record.content.slice(offset, offset + length).buffer; }
+    readChunkAsync(offset: number, length: number) { return PromiseFast.resolve(this.readChunkImmediate(offset, length)); }
 
     writeChunkAsync(offset: number, data: ArrayBuffer, truncate = false) {
         return PromiseFast.fromPromise(this.write(offset, data, truncate)).thenFast(() => data.byteLength);

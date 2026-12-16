@@ -179,12 +179,17 @@ export class IoFileMgrForUser {
         }
         const guest = this.openGuestDriver(thread, this.context.fileManager.cwd.append(new Uri(filename)), flags, mode);
         if (guest !== undefined) return guest;
+        let file: HleFile | undefined;
         try {
-            const file = this.context.fileManager.openImmediate(filename, flags, mode);
-            if (file) return this.asyncIo.register(file);
+            file = this.context.fileManager.openImmediate(filename, flags, mode);
         } catch (error) {
             return this.pathError(error);
         }
+		if (file?.onMemoryStick) {
+            const opened = file;
+            return thread.runDeviceWork('sceIoOpen', 6050, 2950, () => this.asyncIo.register(opened), () => opened.close());
+        }
+        if (file) return this.asyncIo.register(file);
 		return this.openFile(filename, flags, mode).thenFast(result => {
             const str = sprintf('IoFileMgrForUser.sceIoOpen("%s", %d(%s), 0%o)', filename, flags, setToString(FileOpenFlags, flags), mode);
             if (result == SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) {
@@ -269,6 +274,7 @@ export class IoFileMgrForUser {
             });
         }
         const result = this.asyncIo.close(fileId, file, thread);
+        if (result === 0 && file.onMemoryStick) return thread.runKernelWork(104, result, false);
         if (result === 0 && file.device === 'host0' && !this.waitError(thread)) {
             return thread.delay(100, AcceptCallbacks.NO);
         }
@@ -337,6 +343,13 @@ export class IoFileMgrForUser {
         if (file.entry instanceof GuestIoFile) {
             return this.callGuestFile(thread, file.entry, DriverFunction.Read, [outputPointer, outputLength]);
         }
+        const offset = file.cursor;
+        const data = file.onMemoryStick ? file.entry.readChunkImmediate(offset, outputLength) : undefined;
+        if (data) {
+            const transfer = 320 + data.byteLength / 15.5;
+            const overhead = 720 + data.byteLength / 42;
+            return thread.runDeviceWork('sceIoRead', overhead, transfer, () => this.finishRead(file, outputPointer, offset, data));
+        }
         return this.read(file, outputPointer, outputLength);
 	}
 
@@ -358,11 +371,13 @@ export class IoFileMgrForUser {
 
     private read(file: HleFile, address: number, length: number) {
         const offset = file.cursor;
-        return file.entry.readChunkAsync(offset, length).thenFast(data => {
-            this.context.memory.writeBytes(address, data);
-            file.cursor = offset + data.byteLength;
-            return data.byteLength;
-        });
+        return file.entry.readChunkAsync(offset, length).thenFast(data => this.finishRead(file, address, offset, data));
+    }
+
+    private finishRead(file: HleFile, address: number, offset: number, data: ArrayBuffer) {
+        this.context.memory.writeBytes(address, data);
+        file.cursor = offset + data.byteLength;
+        return data.byteLength;
     }
 
 	@nativeFunction(0xA0B5A7C2, 150)

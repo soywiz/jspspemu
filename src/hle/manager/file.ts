@@ -39,6 +39,8 @@ export class HleFile {
 	constructor(public entry: VfsEntry, public flags: FileOpenFlags, readonly device = '') {
 	}
 
+    get onMemoryStick() { return this.device === 'ms0' || this.device === 'fatms0' || this.device === 'mscmhc0'; }
+
 	close() {
 		this.entry.close();
 	}

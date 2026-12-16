@@ -87,6 +87,13 @@ export class ModuleMgrForUser {
 		if (position === 2) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
 		const manager = thread.manager;
 		const canWait = manager.dispatchEnabled && thread.state.IC && !thread.state.insideInterrupt;
+		const resident = canWait ? this.readResidentModule(path) : undefined;
+		if (resident) {
+			const {data, fileSize} = resident;
+			const cpuTime = 7650 + fileSize / 90;
+			const mediumTime = 4200 + fileSize / 9.8;
+			return thread.runDeviceWork('sceKernelLoadModule', cpuTime, mediumTime, () => this.loadModuleData(data, position === 1, thread));
+		}
 		let cancelled = false;
 		let cancelTimer: (() => void) | undefined;
 		const promise = new PromiseFast<number>(resolve => {
@@ -121,9 +128,30 @@ export class ModuleMgrForUser {
 			file.close();
 		}
 		const fileSize = data.length;
-		if (data.available >= 4 && data.clone().readUInt32() === 0x50425000) data = Pbp.fromStream(data).get(PbpNames.PspData);
+		data = this.unwrapPbp(data);
 		if (isWrappedPspExecutable(data)) data = await decrypt(data);
 		return {data, fileSize};
+	}
+
+	private readResidentModule(path: string) {
+		try {
+			const file = this.context.fileManager.openImmediate(path, FileOpenFlags.Read, 0);
+			if (!file) return undefined;
+			try {
+				const bytes = file.onMemoryStick ? file.entry.readChunkImmediate(0, file.entry.size) : undefined;
+				if (!bytes) return undefined;
+				const data = this.unwrapPbp(Stream.fromArrayBuffer(bytes));
+				if (!isWrappedPspExecutable(data)) return {data, fileSize: bytes.byteLength};
+			} finally {
+				file.close();
+			}
+		} catch {
+			// The general loader provides the usual filesystem and executable errors.
+		}
+	}
+
+	private unwrapPbp(data: Stream) {
+		return data.available >= 4 && data.clone().readUInt32() === 0x50425000 ? Pbp.fromStream(data).get(PbpNames.PspData) : data;
 	}
 
 	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread) {

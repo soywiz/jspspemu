@@ -5,7 +5,7 @@ import { Memory } from '../memory';
 import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
-import { OptimizedDrawBuffer, OptimizedBatch } from './gpu_vertex';
+import { OptimizedDrawBuffer, OptimizedBatch, readVertexComponent } from './gpu_vertex';
 import { copyGeTransfer } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
@@ -163,8 +163,8 @@ class PspGpuList {
     private pendingSignals = new Set<InterruptHandler>();
     private suspendedSignal: InterruptHandler | null = null;
     private pendingFinish: InterruptHandler | null = null;
-    private transferDeadline = 0;
-    private transferFinishTimer?: () => void;
+    private operationDeadline = 0;
+    private finishTimer?: () => void;
     private readonly continuation = new PrimitiveContinuation();
     private readonly immediate = new ImmediateVertices();
     private boundingBox?: GpuBoundingBox;
@@ -200,8 +200,8 @@ class PspGpuList {
         this.suspendedSignal = null;
         if (this.pendingFinish) this.pendingFinish.enabled = false;
         this.pendingFinish = null;
-        this.transferFinishTimer?.();
-        this.transferFinishTimer = undefined;
+        this.finishTimer?.();
+        this.finishTimer = undefined;
     }
 
 	private callstack: {return4: number, offset: number, base: number, signal: boolean}[] = [];
@@ -342,17 +342,17 @@ class PspGpuList {
             this.complete();
             this.runner.schedule();
         };
-        const remaining = this.clock ? this.transferDeadline - this.clock.microseconds : 0;
+        const remaining = this.clock ? this.operationDeadline - this.clock.microseconds : 0;
         if (this.clock && remaining > 0) {
-            this.transferFinishTimer = this.clock.schedule(remaining, () => this.raiseFinish(handler));
+            this.finishTimer = this.clock.schedule(remaining, () => this.raiseFinish(handler));
         } else {
             this.raiseFinish(handler);
         }
     }
 
     private raiseFinish(handler: InterruptHandler) {
-        this.transferFinishTimer?.();
-        this.transferFinishTimer = undefined;
+        this.finishTimer?.();
+        this.finishTimer = undefined;
         if (!handler.address && this.pendingSignals.size === 0) this.status = DisplayListStatus.Completed;
         this.gpu.interrupts.enqueue(handler);
     }
@@ -486,7 +486,7 @@ class PspGpuList {
 					const bytes = copyGeTransfer(memory, state.data, p);
 					if (this.clock) {
 						// Estimate block-transfer throughput at the PSP's default GE clock.
-						this.transferDeadline = Math.max(this.transferDeadline, this.clock.microseconds) + bytes * (1.6 / 222);
+						this.operationDeadline = Math.max(this.operationDeadline, this.clock.microseconds) + bytes * (1.6 / 222);
 					}
 					break;
 				}
@@ -618,6 +618,7 @@ class PspGpuList {
                 const indices = this.readPrimitiveIndices(vertexInfo.index, vertexCount);
                 this.continuation.remember(vertexInfo, vertexInput, vertexSize, vertexCount, indices);
                 if (primitiveType === PrimitiveType.Sprites) {
+                    this.chargeSpriteClear(vertexInput, vertexInfo, vertexSize, vertexCount & ~1, indices);
                     this.gpu.drawBuffer.addIndexedSprites(vertexInput, indices, vertexInfo);
                 } else {
                     const totalVertices = this.gpu.drawBuffer.addVerticesIndicesList(indices);
@@ -693,6 +694,7 @@ class PspGpuList {
 					const offset = totalVertexCount * vertexSize;
 					const size = pairedCount * vertexSize;
 					const endpoints = vertexInput.subarray(offset, offset + size);
+					this.chargeSpriteClear(endpoints, vertexInfo, vertexSize, pairedCount);
 					drawBuffer.addSpriteVertices(endpoints, pairedCount, vertexInfo);
 				}
 			} else {
@@ -715,6 +717,32 @@ class PspGpuList {
 		this.batchPrimCount = batchPrimCount;
 		this.current4 = current4;
 	}
+
+    private chargeSpriteClear(vertices: Uint8Array, format: VertexInfo, stride: number, count: number, indices?: ArrayLike<number>) {
+        const clear = this.state.data[Op.CLEAR];
+        if (!this.clock || !(clear & 1) || !format.transform2D || !format.hasPosition) return;
+        const color = (clear & 0x300) !== 0;
+        const depth = (clear & 0x400) !== 0;
+        const scissor = this.state.clipPlane;
+        const data = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+        let pixels = 0;
+        for (let i = 0; i < count; i += 2) {
+            const first = (indices ? indices[i] : i) * stride + format.positionOffset;
+            const second = (indices ? indices[i + 1] : i + 1) * stride + format.positionOffset;
+            if (Math.max(first, second) + format.positionSize * 2 > data.byteLength) continue;
+            const x0 = readVertexComponent(data, first, format.position);
+            const y0 = readVertexComponent(data, first + format.positionSize, format.position);
+            const x1 = readVertexComponent(data, second, format.position);
+            const y1 = readVertexComponent(data, second + format.positionSize, format.position);
+            const width = Math.min(scissor.right + 1, Math.max(x0, x1)) - Math.max(scissor.left, Math.min(x0, x1));
+            const height = Math.min(scissor.bottom + 1, Math.max(y0, y1)) - Math.max(scissor.top, Math.min(y0, y1));
+            pixels += Math.max(0, width) * Math.max(0, height);
+        }
+        if (pixels > 0) {
+            const cyclesPerPixel = Number(color) + (depth ? 0.6 : 0);
+            this.operationDeadline = Math.max(this.operationDeadline, this.clock.microseconds) + pixels * cyclesPerPixel / 222;
+        }
+    }
 
 	private patches?: PatchBuffer;
 
@@ -791,7 +819,7 @@ class PspGpuList {
 	}
 
 	runUntilStall() {
-		if (this.transferFinishTimer && this.pendingFinish && this.clock && this.clock.microseconds >= this.transferDeadline) {
+		if (this.finishTimer && this.pendingFinish && this.clock && this.clock.microseconds >= this.operationDeadline) {
 			this.raiseFinish(this.pendingFinish);
 			return;
 		}
@@ -833,7 +861,7 @@ class PspGpuList {
 		this.invalidSignal = false;
 		this.started = false;
 		this.interrupted = false;
-		this.transferDeadline = 0;
+		this.operationDeadline = 0;
 		this.status = paused ? DisplayListStatus.Paused : DisplayListStatus.Queued;
         this.valid = true;
         this.completed = false;
