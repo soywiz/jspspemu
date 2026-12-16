@@ -22,8 +22,8 @@ import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
-import {clipNearTriangles, clipPrimitives, projectLines} from '../gpu_clipping';
-import {rasterizeThroughLines, rasterizeThroughTriangles} from '../gpu_patch_raster';
+import {clipPrimitives, projectLines, projectTriangles} from '../gpu_clipping';
+import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -47,6 +47,7 @@ interface RasterizedPrimitiveBatch {
     indices: Uint32Array;
     primitive: PrimitiveType.Points;
     lineEnds?: number[];
+    includesFog?: boolean;
 }
 
 let globalDriver: WebGlPspDrawDriver|null = null;
@@ -742,13 +743,13 @@ export class WebGlPspDrawDriver {
     }
 
     private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType,
-                                   depth: boolean, force = false): RasterizedPrimitiveBatch | undefined {
+                                   depth: boolean, force = false, fog?: TriangleFog): RasterizedPrimitiveBatch | undefined {
         const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
         if (!count && !force) return;
         const triangles = new Uint32Array(count * 3);
-        let varied = force;
+        let varied = force || fog !== undefined;
         for (let triangle = 0; triangle < count; triangle++) {
             const start = triangle * 3;
             writeTriangleIndices(triangles, start, indices, type, 0, triangle);
@@ -762,9 +763,9 @@ export class WebGlPspDrawDriver {
             varied = (depth && varies(format.positionOffset + 8)) || (smooth && varies(format.colorOffset));
         }
         if (!varied) return;
-        const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.pixelBuffer(format));
+        const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.pixelBuffer(format), fog);
         if (!pixels) return;
-        return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points};
+        return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points, includesFog: fog !== undefined};
     }
 
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
@@ -997,11 +998,13 @@ export class WebGlPspDrawDriver {
 		if (!vs.hasPosition) return;
 		const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
 		const rasterizable = vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
-			!batch.immediate && !vs.hasWeight && !textured && !state.clearing && !state.stencil.enabled && !fog && !lighting;
-		const rasterizableTriangles = rasterizable && !feedback && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
+			!batch.immediate && !vs.hasWeight && !textured && !state.clearing && !state.stencil.enabled && !lighting;
+		const rasterizableFog = fog && this.enableColors && Number.isFinite(state.fog.far) && Number.isFinite(state.fog.dist);
+		const rasterizableTriangles = rasterizable && (!fog || rasterizableFog) && !feedback &&
+			primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
 		const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
 		let rasterized: RasterizedPrimitiveBatch | undefined;
-		if (rasterizable && linePrimitive) {
+		if (rasterizable && !fog && linePrimitive) {
 			const visible = filtered?.indices ?? drawIndices, type = filtered?.primitive ?? primType;
 			if (vs.transform2D) {
 				rasterized = this.rasterizeLineBatch(input, vs, visible, type);
@@ -1013,11 +1016,14 @@ export class WebGlPspDrawDriver {
 			}
 		} else if (rasterizableTriangles && vs.transform2D && !state.culling.enabled) {
 			rasterized = this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth);
-		} else if (filtered?.crossesNear && filtered.indices.length) {
-			const projected = clipNearTriangles(state, this.transformMatrix, vs, input, filtered.primitive, filtered.indices);
+		} else if (rasterizableTriangles && !vs.transform2D && (filtered?.crossesNear || (drawIndices.length <= 12 && (fog || depth)))) {
+			// Keep larger meshes on the GPU. Small batches can use the GE's fixed-point fog and depth planes.
+			const projected = projectTriangles(state, this.transformMatrix, vs, input, filtered?.primitive ?? primType,
+				filtered?.indices ?? drawIndices, rasterizableFog ? this.worldViewMatrix : undefined);
 			if (projected) {
-				rasterized = this.rasterizeTriangleBatch(projected, vs, this.pointIndices(projected.length / vs.size),
-					PrimitiveType.Triangles, depth, true);
+				const triangleFog = projected.fog ? {factors: projected.fog, color: state.data[Op.FCOL]} : undefined;
+				rasterized = this.rasterizeTriangleBatch(projected.vertices, vs, this.pointIndices(projected.vertices.length / vs.size),
+					PrimitiveType.Triangles, depth, filtered?.crossesNear, triangleFog);
 			}
 		}
 		if (rasterized) {
@@ -1064,7 +1070,7 @@ export class WebGlPspDrawDriver {
 		
 		let effects = textured ? VertexEffects.Texturing : VertexEffects.None;
 		if (batch.immediate) effects |= VertexEffects.Immediate;
-		if (fog) effects |= VertexEffects.Fog;
+		if (fog && !rasterized?.includesFog) effects |= VertexEffects.Fog;
 		if (state.dithering.enabled) effects |= VertexEffects.Dithering;
 		if (feedback) effects |= VertexEffects.FramebufferFeedback;
         if (textured && state.texture.mipmapMaxLevel) effects |= VertexEffects.Mipmaps;

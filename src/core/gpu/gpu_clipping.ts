@@ -101,6 +101,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
 interface ClipVertex {
     coordinates: [number, number, number, number];
     color: number;
+    fog: number;
 }
 
 interface ScreenVertex {
@@ -108,6 +109,7 @@ interface ScreenVertex {
     y: number;
     z: number;
     color: number;
+    fog: number;
 }
 
 function isPastNearPlane({coordinates: [, , z, w]}: ClipVertex) { return z < -w; }
@@ -127,14 +129,16 @@ function nearIntersection(inside: ClipVertex, outside: ClipVertex): ClipVertex {
         const first = (inside.color >>> shift) & 255, last = (outside.color >>> shift) & 255;
         color |= ((first * (256 - weight) + last * weight) >> 8) << shift;
     }
-    return {coordinates, color};
+    const fog = (inside.fog * (256 - weight) + outside.fog * weight) >> 8;
+    return {coordinates, color, fog};
 }
 
-function clipProjector(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array) {
+function clipProjector(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array, fogMatrix?: Float32Array) {
     const source = new DataView(input.buffer, input.byteOffset, input.byteLength);
     const vertices = new Map<number, ClipVertex>();
     const {viewport, offset} = state;
     const depthClamp = state.clipPlane.enabled;
+    const fogEnd = fogMatrix ? state.fog.far : 0, fogSlope = fogMatrix ? state.fog.dist : 0;
 
     const read = (index: number) => {
         let vertex = vertices.get(index);
@@ -145,7 +149,13 @@ function clipProjector(state: GpuState, matrix: Float32Array, format: VertexInfo
             const y = truncateFloat24(source.getFloat32(position + 4, true));
             const z = truncateFloat24(source.getFloat32(position + 8, true));
             const coordinates = [0, 1, 2, 3].map(row => geMatrixDot(matrix, row, x, y, z, 1)) as ClipVertex['coordinates'];
-            vertex = {coordinates, color: source.getUint32(base + format.colorOffset, true)};
+            let fog = 0;
+            if (fogMatrix) {
+                const viewZ = geMatrixDot(fogMatrix, 2, x, y, z, 1);
+                const distance = truncateFloat24(addViewportCenter(viewZ, fogEnd));
+                fog = Math.max(0, Math.min(255, Math.floor(truncateProductFloat24(distance * fogSlope) * 256)));
+            }
+            vertex = {coordinates, color: source.getUint32(base + format.colorOffset, true), fog};
             vertices.set(index, vertex);
         }
         return vertex;
@@ -161,7 +171,7 @@ function clipProjector(state: GpuState, matrix: Float32Array, format: VertexInfo
         const sz = Math.floor(screen(z, viewport.depth, viewport.z));
         if (!depthClamp && !(w > 0 && sz >= 0 && sz <= 65535)) return;
         return {x: Math.floor(sx * 16) / 16 - offset.x, y: Math.floor(sy * 16) / 16 - offset.y,
-            z: Math.max(0, Math.min(65535, sz)), color: vertex.color};
+            z: Math.max(0, Math.min(65535, sz)), color: vertex.color, fog: vertex.fog};
     };
     return {read, project};
 }
@@ -204,14 +214,15 @@ export function projectLines(state: GpuState, matrix: Float32Array, format: Vert
     return output.subarray(0, dest);
 }
 
-export function clipNearTriangles(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array,
-                                  primitive: PrimitiveType, indices: Uint32Array) {
+export function projectTriangles(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array,
+                                 primitive: PrimitiveType, indices: Uint32Array, fogMatrix?: Float32Array) {
     const count = primitive === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
     if (count > 1024) return;
     const ids = new Uint32Array(3);
     const output = new Uint8Array(count * 6 * format.size);
+    const fog = fogMatrix ? new Uint8Array(count * 6) : undefined;
     const data = new DataView(output.buffer);
-    const {read, project} = clipProjector(state, matrix, format, input);
+    const {read, project} = clipProjector(state, matrix, format, input, fogMatrix);
     const flat = state.shadeModel === ShadingModelEnum.Flat;
     const cull = state.culling.enabled ? (state.culling.direction === CullingDirection.ClockWise ? 1 : -1) : 0;
     let dest = 0;
@@ -222,6 +233,7 @@ export function clipNearTriangles(state: GpuState, matrix: Float32Array, format:
         const area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
         if (!area || (cull && Math.sign(area) !== cull)) return;
         for (const vertex of [p, q, r]) {
+            if (fog) fog[dest / format.size] = vertex.fog;
             writeScreenVertex(data, format, dest, vertex, flat ? provokingColor : vertex.color);
             dest += format.size;
         }
@@ -231,10 +243,10 @@ export function clipNearTriangles(state: GpuState, matrix: Float32Array, format:
         writeTriangleIndices(ids, 0, indices, primitive, 0, triangle);
         if (Math.max(...ids) * format.size + format.size > input.length) return;
         const v = Array.from(ids, read);
-        const outside = v.map(isPastNearPlane);
-        const outsideCount = outside.filter(Boolean).length;
         const color = v[2].color;
-        if (outsideCount === 0) {
+        const outside = state.clipPlane.enabled ? v.map(isPastNearPlane) : undefined;
+        const outsideCount = outside?.filter(Boolean).length ?? 0;
+        if (!outside || outsideCount === 0) {
             rasterTriangle(v[0], v[1], v[2], color);
         } else if (outsideCount === 1) {
             // The GE splits the clipped quad from the vertex preceding the removed vertex.
@@ -247,7 +259,7 @@ export function clipNearTriangles(state: GpuState, matrix: Float32Array, format:
             rasterTriangle(a, nearIntersection(a, v[(inside + 1) % 3]), nearIntersection(a, v[(inside + 2) % 3]), color);
         }
     }
-    return output.subarray(0, dest);
+    return {vertices: output.subarray(0, dest), fog: fog?.subarray(0, dest / format.size)};
 }
 
 function comfortablyInside(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number) {

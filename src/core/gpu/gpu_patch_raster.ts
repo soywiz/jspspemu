@@ -105,8 +105,13 @@ export function rasterizeThroughLines(vertices: Uint8Array, indices: Uint16Array
     return buffer.subarray(0, dest);
 }
 
+export interface TriangleFog {
+    factors: Uint8Array;
+    color: number;
+}
+
 export function rasterizeThroughTriangles(vertices: Uint8Array, indices: Uint16Array | Uint32Array, format: VertexInfo,
-                                          smooth: boolean, buffer: Uint8Array) {
+                                          smooth: boolean, buffer: Uint8Array, fog?: TriangleFog) {
     const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
     const output = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     const {size, positionOffset, colorOffset} = format;
@@ -139,6 +144,10 @@ export function rasterizeThroughTriangles(vertices: Uint8Array, indices: Uint16A
         const color = variedColor ? geColorPlane(points) : undefined;
         const z = variedDepth ? triangle.plane([a.z, b.z, c.z], 0) : undefined;
         if ((variedColor && !color) || (variedDepth && !z)) return;
+        const fogValues = fog ? [0, 1, 2].map(corner => fog.factors[indices[index + corner]]) : undefined;
+        const fogPlane = fogValues ? triangle.plane(fogValues, 0) : undefined;
+        if (fogValues && !fogPlane) return;
+        const fogColor = fog ? [0, 8, 16].map(shift => (fog.color >>> shift) & 255) : undefined;
         for (let y = top; y <= bottom; y++) {
             const sy = y * 16 + 8;
             const start0 = edge0.base + edge0.y * sy, start1 = edge1.base + edge1.y * sy, start2 = edge2.base + edge2.y * sy;
@@ -153,6 +162,13 @@ export function rasterizeThroughTriangles(vertices: Uint8Array, indices: Uint16A
                     for (let channel = 0; channel < 4; channel++) {
                         const value = (color.base[channel] + color.dx[channel] * sx + color.dy[channel] * sy) >> 14;
                         output.setUint8(dest + colorOffset + channel, clamp(value, 255));
+                    }
+                }
+                if (fogPlane && fogColor) {
+                    const factor = clamp(Math.floor((fogPlane.base + fogPlane.dx * sx + fogPlane.dy * sy) / 16384), 255);
+                    for (let channel = 0; channel < 3; channel++) {
+                        const offset = dest + colorOffset + channel;
+                        output.setUint8(offset, (output.getUint8(offset) * factor + fogColor[channel] * (255 - factor) + 255) >> 8);
                     }
                 }
                 dest += size;
