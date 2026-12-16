@@ -1,5 +1,5 @@
 import {Stream} from "../../global/stream";
-import {decryptKirkCbc, encryptKirkCbc, savedataFuseKey} from "./kirk";
+import {decryptKirkCbc, encryptKirkCbc, kirkCmac, savedataFuseKey} from "./kirk";
 import {encrypt_aes128_cbc} from "./jsaes2";
 
 export type SavedataCryptMode = 1 | 3 | 5;
@@ -18,7 +18,6 @@ const modes = {
 };
 
 const blockSize = 16;
-const zeroBlock = new Uint8Array(blockSize);
 
 function alignedSize(length: number) { return Math.ceil(length / blockSize) * blockSize; }
 
@@ -27,25 +26,10 @@ function xor(target: Uint8Array, mask?: Uint8Array) {
     return target;
 }
 
-function shiftCmacSubkey(key: Uint8Array) {
-    const reduction = (key[0] & 0x80) === 0 ? 0 : 0x87;
-    for (let index = 0; index < key.length - 1; index++) key[index] = (key[index] << 1) | (key[index + 1] >>> 7);
-    key[key.length - 1] = (key[key.length - 1] << 1) ^ reduction;
-}
-
 function mac(data: Uint8Array, mode: SavedataCryptMode, key?: Uint8Array, fuseKey?: Uint8Array) {
     const settings = modes[mode];
     const seed = fuseKey ? settings.fuseMacSeed : settings.macSeed;
-    const padded = new Uint8Array(Math.max(blockSize, alignedSize(data.length)));
-    padded.set(data);
-    const subkey = encryptKirkCbc(zeroBlock, seed);
-    shiftCmacSubkey(subkey);
-    if (data.length !== padded.length) {
-        padded[data.length] = 0x80;
-        shiftCmacSubkey(subkey);
-    }
-    xor(padded.subarray(padded.length - blockSize), subkey);
-    let tag = xor(encryptKirkCbc(padded, seed).slice(-blockSize), 'macMask' in settings ? settings.macMask : undefined);
+    let tag = xor(kirkCmac(data, seed), 'macMask' in settings ? settings.macMask : undefined);
     if (fuseKey) tag = encryptKirkCbc(encrypt_aes128_cbc(tag, fuseKey), seed);
     if (key) tag = encryptKirkCbc(xor(tag, key), seed);
     return tag;

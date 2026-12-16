@@ -696,6 +696,24 @@ export function decryptKirkCbc(data: Uint8Array, seed: number) {
     return aes_decrypt(data, kirk_4_7_get_key(seed));
 }
 
+export function kirkCmac(data: Uint8Array, seed: number) {
+    const subkey = encryptKirkCbc(new Uint8Array(16), seed);
+    const shiftSubkey = () => {
+        const reduction = (subkey[0] & 0x80) ? 0x87 : 0;
+        for (let i = 0; i < 15; i++) subkey[i] = (subkey[i] << 1) | (subkey[i + 1] >>> 7);
+        subkey[15] = (subkey[15] << 1) ^ reduction;
+    };
+    const padded = new Uint8Array(Math.max(16, Math.ceil(data.length / 16) * 16));
+    padded.set(data);
+    shiftSubkey();
+    if (padded.length !== data.length) {
+        padded[data.length] = 0x80;
+        shiftSubkey();
+    }
+    for (let i = 0; i < 16; i++) padded[padded.length - 16 + i] ^= subkey[i];
+    return encryptKirkCbc(padded, seed).slice(-16);
+}
+
 export function savedataFuseKey() {
     // Use fixed virtual fuse IDs so saves retain the same metadata across emulator sessions.
     const fuse = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0xba, 0xbe, 0xf0, 0x0d]);

@@ -11,10 +11,26 @@ import {Iso, SECTOR_SIZE} from "../../src/format/iso";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {FileManager, HleFile} from "../../src/hle/manager/file";
+import type {Thread} from "../../src/hle/manager/thread";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
+import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {SeekAnchor} from "../../src/hle/structs";
 import {FileOpenFlags} from "../../src/hle/vfs/vfs";
 import {IsoVfs} from "../../src/hle/vfs/vfs_iso";
+import {MemoryVfs} from "../../src/hle/vfs/vfs_memory";
+
+async function collectIoResult(io: IoFileMgrForUser, thread: Thread, handle: number) {
+    const result = Stream.fromSize(8);
+    const deadline = performance.now() + 2000;
+    let status = io.sceIoPollAsync(thread, handle, result);
+    while (status === 1 && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        status = io.sceIoPollAsync(thread, handle, result);
+    }
+    assert.equal(status, 0);
+    result.position = 0;
+    return result.readUInt32();
+}
 
 describe('iso', () => {
 	let isoData: Uint8Array;
@@ -32,24 +48,15 @@ describe('iso', () => {
             const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
             const io = new IoFileMgrForUser(emulator.context);
             const handle = await io.sceIoOpen('umd0:', FileOpenFlags.Read, 0, thread);
-            if (typeof handle !== 'number' || handle < 3) throw new Error('Failed to open the UMD device');
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD device');
             const buffer = thread.stackPartition.low;
             assert.equal(io.sceIoLseek32(handle, 16, SeekAnchor.Set), 16);
             assert.equal(await io.sceIoRead(handle, buffer, 1, thread), 1);
             assert.equal(emulator.memory.getPointerStream(buffer + 1, 5)!.readString(5), 'CD001');
             assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Cursor), 17);
 
-            const result = Stream.fromArrayBuffer(new ArrayBuffer(8));
             assert.equal(io.sceIoReadAsync(thread, handle, buffer, 1), 0);
-            const deadline = performance.now() + 2000;
-            let status = io.sceIoPollAsync(thread, handle, result);
-            while (status === 1 && performance.now() < deadline) {
-                await new Promise(resolve => setTimeout(resolve, 1));
-                status = io.sceIoPollAsync(thread, handle, result);
-            }
-            assert.equal(status, 0);
-            result.position = 0;
-            assert.equal(result.readInt32(), 1);
+            assert.equal(await collectIoResult(io, thread, handle), 1);
             assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Cursor), 18);
 
             const lastSector = (iso.size >>> 11) - 1;
@@ -57,6 +64,41 @@ describe('iso', () => {
             assert.equal(await io.sceIoRead(handle, buffer, 2, thread), 1);
             assert.equal(await io.sceIoRead(handle, buffer, 1, thread), 0);
             assert.equal(io.sceIoClose(handle, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('authenticates and reads PGD data after sceIoIoctlAsync', async () => {
+        // Synthetic PGD with a 67-byte payload and a version key containing bytes 0 through 15.
+        const pgd = Stream.fromBase64(
+            'AFBHRAEAAAABAAAAAAAAACAhIiMkJSYnKCkqKywtLi8AAAAAAAAAAAAAAAAAAAAARiC3pneS76A3YsFr4rKbW1SzksIOPRqj' +
+            'xGkMckqVfyozFBUTTO/WV5VPhpl8swpqAAAAAAAAAAAAAAAAAAAAAHYcmrgnpJogxuBR+incSS5+RVuloZGdzMXnHmxJBk1z' +
+            'ZO9sRBD0uFOqBk89XgwIM9zJ2izESaYi8RLuvXdaAscNdX5v5EQ5N2eyN/J5d6NqgOnC/apaMkwxbQxD8IxeNzmz/kriaRBiEL3wzXn3hck=');
+        const files = new MemoryVfs();
+        await files.writeAllAsync('/vector.pgd', pgd.toArrayBuffer());
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.context.fileManager.mount('host0', files);
+            const thread = emulator.context.threadManager.create('PGD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const handle = await io.sceIoOpen('host0:/vector.pgd', FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the PGD fixture');
+            const address = thread.stackPartition.low;
+            emulator.memory.memset(address, 0, 16);
+            assert.equal(io.sceIoIoctlAsync(handle, 0x04100001, address, 16, 0, 0, thread), 0);
+            assert.equal(await collectIoResult(io, thread, handle), SceKernelErrors.ERROR_PGD_INVALID_HEADER);
+
+            const key = Uint8Array.from({length: 16}, (_, i) => i);
+            emulator.memory.writeBytes(address, key.buffer);
+            assert.equal(io.sceIoIoctlAsync(handle, 0x04100001, address, 16, 0, 0, thread), 0);
+            assert.equal(await collectIoResult(io, thread, handle), 0);
+            assert.equal(io.sceIoLseek32(handle, 19, SeekAnchor.Set), 19);
+            assert.equal(await io.sceIoRead(handle, address, 100, thread), 48);
+            assert.equal(emulator.memory.getPointerU8Array(address, 48).join(','),
+                Uint8Array.from({length: 48}, (_, i) => (i + 19) * 3 + 1).join(','));
+            assert.equal(await io.sceIoRead(handle, address, 1, thread), 0);
         } finally {
             emulator.stop();
         }

@@ -8,6 +8,7 @@ import {HleDirectory, HleFile, Uri} from "../../manager/file";
 import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
 import {FileMode, FileOpenFlags, VfsEntry, VfsStat} from "../../vfs/vfs";
 import {VfsError} from "../../vfs/errors";
+import {PgdVfsFile} from "../../vfs/vfs_pgd";
 import {Thread} from "../../manager/thread";
 import {HleIoDirent, IOFileModes, SceIoStat, ScePspDateTime, SeekAnchor} from "../../structs";
 import {AsyncIo} from './async_io';
@@ -198,6 +199,34 @@ export class IoFileMgrForUser {
         if (this.asyncIo.busy(file)) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
         const input = this.deviceBuffer(inputPointer, inputLength);
         const output = this.deviceBuffer(outputPointer, outputLength);
+        const result = this.ioctl(file, command, input, output);
+        return result instanceof PromiseFast ? result.catch(error => this.pathError(error)) : result;
+    }
+
+    @nativeFunction(0xE95A012B, 150)
+    @I32 sceIoIoctlAsync(@I32 fd: number, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number,
+        @U32 outputPointer: number, @I32 outputLength: number, @THREAD thread: Thread) {
+        const file = this.getFileById(fd);
+        if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        const input = this.deviceBuffer(inputPointer, inputLength);
+        const output = this.deviceBuffer(outputPointer, outputLength);
+        return this.asyncIo.start(fd, file, thread, 100, () => {
+            const result = this.ioctl(file, command, input, output);
+            return result instanceof PromiseFast ? result.thenFast(value => Integer64.fromInt(value)) : Integer64.fromInt(result);
+        });
+    }
+
+    private ioctl(file: HleFile, command: number, input: Stream | null, output: Stream | null) {
+        // The game supplies its PGD key before reading encrypted data from a file.
+        if (command === 0x04100001) {
+            if (input?.available !== 16) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+            return PgdVfsFile.open(file.entry, input.readBytes(16).slice()).thenFast(entry => {
+                file.entry = entry;
+                file.cursor = 0;
+                return 0;
+            });
+        }
+        if (command === 0x04100010) return file.entry.size;
         return file.entry.ioctl(command, input, output);
     }
 
