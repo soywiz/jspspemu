@@ -148,6 +148,8 @@ export class ProxyVfs extends Vfs {
 
 export class VfsEntry {
     readChunkImmediate(_offset: number, _length: number): ArrayBuffer | undefined { return undefined; }
+    // Guest I/O counts and seeks use blocks for raw devices. VFS offsets and lengths stay in bytes.
+    get blockSize(): number { return 1; }
 	get isDirectory(): boolean {
 		return this.stat().isDirectory;
 	}

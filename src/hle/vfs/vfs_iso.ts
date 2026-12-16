@@ -1,7 +1,7 @@
 import {registerStatePrototype} from "../../global/state_callback";
 import {PromiseFast} from "../../global/utils";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from "./vfs";
-import {IIsoNode, Iso} from "../../format/iso";
+import {IIsoNode, Iso, SECTOR_SIZE} from "../../format/iso";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
 
@@ -11,14 +11,24 @@ export class IsoVfs extends Vfs {
 	}
 
 	async openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode): Promise<VfsEntry> {
-        if (this.rawDevice && /[^/]/.test(path) && !(flags & FileOpenFlags._InternalDirOpen)) {
+        if (this.rawDevice && !(flags & FileOpenFlags._InternalDirOpen)) {
             if (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_READ_ONLY, path);
             }
-            return new VfsEntryStream(this.iso);
+            return /[^/]/.test(path) ? new VfsEntryStream(this.iso) : new UmdBlockDevice(this.iso);
         }
         return new IsoVfsFile(this.iso.get(path));
 	}
+}
+
+class UmdBlockDevice extends VfsEntryStream {
+    get blockSize() { return SECTOR_SIZE; }
+    get size() { return Math.floor(super.size / SECTOR_SIZE) * SECTOR_SIZE; }
+
+    readChunkAsync(offset: number, length: number) {
+        const available = Math.min(length, this.size - offset);
+        return available > 0 ? super.readChunkAsync(offset, available) : PromiseFast.resolve(new ArrayBuffer(0));
+    }
 }
 
 class IsoVfsFile extends VfsEntry {
@@ -53,3 +63,4 @@ class IsoVfsFile extends VfsEntry {
 }
 
 registerStatePrototype('IsoVfsFile', IsoVfsFile.prototype);
+registerStatePrototype('UmdBlockDevice', UmdBlockDevice.prototype);

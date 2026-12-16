@@ -23,7 +23,7 @@ import {
 } from "../global/struct";
 import {MathUtils} from "../global/math";
 
-const SECTOR_SIZE = 0x800;
+export const SECTOR_SIZE = 0x800;
 
 class DirectoryRecordDate extends Struct {
 	@StructUInt8 year = 2004;

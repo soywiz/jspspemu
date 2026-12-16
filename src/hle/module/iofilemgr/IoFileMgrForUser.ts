@@ -333,7 +333,8 @@ export class IoFileMgrForUser {
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const waitError = this.waitError(thread);
         if (waitError) return file.device === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
-        const error = this.bufferError(outputPointer, outputLength);
+        const byteLength = outputLength * file.entry.blockSize;
+        const error = this.bufferError(outputPointer, byteLength);
         // The driver rejects a null buffer after rescheduling the caller, even for an empty read.
         if (error === SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT) {
             return thread.delay(100, AcceptCallbacks.NO, error);
@@ -344,13 +345,13 @@ export class IoFileMgrForUser {
             return this.callGuestFile(thread, file.entry, DriverFunction.Read, [outputPointer, outputLength]);
         }
         const offset = file.cursor;
-        const data = file.onMemoryStick ? file.entry.readChunkImmediate(offset, outputLength) : undefined;
+        const data = file.onMemoryStick ? file.entry.readChunkImmediate(offset, byteLength) : undefined;
         if (data) {
             const transfer = 320 + data.byteLength / 15.5;
             const overhead = 720 + data.byteLength / 42;
             return thread.runDeviceWork('sceIoRead', overhead, transfer, () => this.finishRead(file, outputPointer, offset, data));
         }
-        return this.read(file, outputPointer, outputLength);
+        return this.read(file, outputPointer, byteLength);
 	}
 
     private waitError(thread: Thread) {
@@ -377,7 +378,7 @@ export class IoFileMgrForUser {
     private finishRead(file: HleFile, address: number, offset: number, data: ArrayBuffer) {
         this.context.memory.writeBytes(address, data);
         file.cursor = offset + data.byteLength;
-        return data.byteLength;
+        return data.byteLength / file.entry.blockSize;
     }
 
 	@nativeFunction(0xA0B5A7C2, 150)
@@ -386,15 +387,16 @@ export class IoFileMgrForUser {
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         if (this.asyncIo.busy(file)) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
-        const error = this.bufferError(outputPointer, outputLength);
+        const byteLength = outputLength * file.entry.blockSize;
+        const error = this.bufferError(outputPointer, byteLength);
         if (error) return error;
-        return this.asyncIo.start(fileId, file, thread, Math.max(100, outputLength / 100), () => {
+        return this.asyncIo.start(fileId, file, thread, Math.max(100, byteLength / 100), () => {
             if (!outputLength) return Integer64.ZERO;
             const offset = file.cursor;
-            return file.entry.readChunkAsync(offset, outputLength).thenFast(data => {
+            return file.entry.readChunkAsync(offset, byteLength).thenFast(data => {
                 if (thread.manager.running) this.context.memory.writeBytes(outputPointer, data);
                 file.cursor = offset + data.byteLength;
-                return Integer64.fromInt(data.byteLength);
+                return Integer64.fromInt(data.byteLength / file.entry.blockSize);
             });
         });
 	}
@@ -654,6 +656,8 @@ export class IoFileMgrForUser {
     }
 
     private seekFile(file: HleFile, offset: number, whence: number) {
+        const blockSize = file.entry.blockSize;
+        offset *= blockSize;
         let position: number;
         switch (whence) {
 			case SeekAnchor.Set:
@@ -668,9 +672,9 @@ export class IoFileMgrForUser {
             default:
                 return SceKernelErrors.ERROR_KERNEL_INVALID_SEEK_ANCHOR | 0;
 		}
-        if (position < 0 || position > 0xffffffff) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT | 0;
+        if (position < 0 || position > 0xffffffff * blockSize) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT | 0;
         file.cursor = position;
-		return file.cursor;
+		return position / blockSize;
 	}
 }
 
