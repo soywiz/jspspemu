@@ -44,8 +44,8 @@ function coversPixel(u: number, v: number, du: number, dv: number) {
     return Math.max(Math.abs(midU), Math.abs(midV)) < 8 || midU < midV;
 }
 
-export function rasterizeThroughPatchLines(vertices: Uint8Array, indices: Uint16Array, format: VertexInfo,
-                                           smooth: boolean, buffer: Uint8Array) {
+export function rasterizeThroughLines(vertices: Uint8Array, indices: Uint16Array | Uint32Array, format: VertexInfo,
+                                      smooth: boolean, buffer: Uint8Array, antialias = false, ends?: number[]) {
     const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
     const output = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     const {size, positionOffset, colorOffset} = format;
@@ -76,6 +76,7 @@ export function rasterizeThroughPatchLines(vertices: Uint8Array, indices: Uint16
         const lastColor = input.getUint32(last + colorOffset, true);
         const rgba = [0, 8, 16, 24].map(shift => (firstColor >>> shift) & 255);
         const gradient = rgba.map((channel, i) => Math.floor((((lastColor >>> (8 * i)) & 255) - channel) * scale));
+        const coverageSlope = antialias ? Math.floor(-16 * otherDelta * scale) : 0;
 
         for (let major = from; major <= until; major++) {
             const center = major * 16 + 8;
@@ -91,9 +92,15 @@ export function rasterizeThroughPatchLines(vertices: Uint8Array, indices: Uint16
                 for (let channel = 0; channel < 4; channel++) {
                     output.setUint8(dest + colorOffset + channel, clamp(rgba[channel] + Math.floor(gradient[channel] * walk / 16384), 255));
                 }
+                if (antialias) {
+                    // The GE attenuates alpha using the minor-axis distance from the line.
+                    const distance = Math.floor(-offset * 16 + coverageSlope * walk / 16384);
+                    output.setUint8(dest + colorOffset + 3, Math.max(0, 128 - Math.abs(distance)));
+                }
                 dest += size;
             }
         }
+        if (ends && dest / size !== (ends[ends.length - 1] ?? 0)) ends.push(dest / size);
     }
     return buffer.subarray(0, dest);
 }

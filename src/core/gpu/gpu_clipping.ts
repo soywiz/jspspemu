@@ -103,6 +103,15 @@ interface ClipVertex {
     color: number;
 }
 
+interface ScreenVertex {
+    x: number;
+    y: number;
+    z: number;
+    color: number;
+}
+
+function isPastNearPlane({coordinates: [, , z, w]}: ClipVertex) { return z < -w; }
+
 function nearIntersection(inside: ClipVertex, outside: ClipVertex): ClipVertex {
     const a = inside.coordinates, b = outside.coordinates;
     const da = addViewportCenter(a[2], a[3]), db = addViewportCenter(b[2], b[3]);
@@ -121,19 +130,11 @@ function nearIntersection(inside: ClipVertex, outside: ClipVertex): ClipVertex {
     return {coordinates, color};
 }
 
-export function clipNearTriangles(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array,
-                                  primitive: PrimitiveType, indices: Uint32Array) {
-    const count = primitive === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
-    if (count > 1024) return;
-    const ids = new Uint32Array(3);
+function clipProjector(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array) {
     const source = new DataView(input.buffer, input.byteOffset, input.byteLength);
     const vertices = new Map<number, ClipVertex>();
-    const output = new Uint8Array(count * 6 * format.size);
-    const data = new DataView(output.buffer);
     const {viewport, offset} = state;
-    const flat = state.shadeModel === ShadingModelEnum.Flat;
-    const cull = state.culling.enabled ? (state.culling.direction === CullingDirection.ClockWise ? 1 : -1) : 0;
-    let dest = 0;
+    const depthClamp = state.clipPlane.enabled;
 
     const read = (index: number) => {
         let vertex = vertices.get(index);
@@ -157,9 +158,63 @@ export function clipNearTriangles(state: GpuState, matrix: Float32Array, format:
             addViewportCenter(truncateProductFloat24(truncateProductFloat24(coord * inverseW) * size), center);
         const sx = screen(x, viewport.width, viewport.x), sy = screen(y, viewport.height, viewport.y);
         if (!(sx >= 0 && sx < guardBandLimit && sy >= 0 && sy < guardBandLimit)) return;
+        const sz = Math.floor(screen(z, viewport.depth, viewport.z));
+        if (!depthClamp && !(w > 0 && sz >= 0 && sz <= 65535)) return;
         return {x: Math.floor(sx * 16) / 16 - offset.x, y: Math.floor(sy * 16) / 16 - offset.y,
-            z: Math.max(0, Math.min(65535, Math.floor(screen(z, viewport.depth, viewport.z)))), color: vertex.color};
+            z: Math.max(0, Math.min(65535, sz)), color: vertex.color};
     };
+    return {read, project};
+}
+
+function writeScreenVertex(output: DataView, format: VertexInfo, offset: number, vertex: ScreenVertex, color = vertex.color) {
+    const position = offset + format.positionOffset;
+    output.setFloat32(position, vertex.x, true);
+    output.setFloat32(position + 4, vertex.y, true);
+    output.setFloat32(position + 8, vertex.z, true);
+    output.setUint32(offset + format.colorOffset, color, true);
+}
+
+export function projectLines(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array,
+                             primitive: PrimitiveType, indices: Uint32Array) {
+    const step = primitive === PrimitiveType.LineStrip ? 1 : 2;
+    const count = Math.floor((indices.length + step - 2) / step);
+    if (count > 2048) return;
+    const output = new Uint8Array(Math.max(0, count) * 2 * format.size);
+    const data = new DataView(output.buffer);
+    const {read, project} = clipProjector(state, matrix, format, input);
+    const depthClamp = state.clipPlane.enabled;
+    let dest = 0;
+    for (let pair = 0; pair + 1 < indices.length; pair += step) {
+        const first = indices[pair], last = indices[pair + 1];
+        if ((Math.max(first, last) + 1) * format.size > input.length) return;
+        let a = read(first), b = read(last);
+        if (depthClamp) {
+            const firstOutside = isPastNearPlane(a), lastOutside = isPastNearPlane(b);
+            if (firstOutside && lastOutside) continue;
+            if (firstOutside) a = nearIntersection(b, a);
+            if (lastOutside) b = nearIntersection(a, b);
+        }
+        const p = project(a), q = project(b);
+        if (!p || !q) continue;
+        const flatColor = state.shadeModel === ShadingModelEnum.Flat ? read(last).color : undefined;
+        writeScreenVertex(data, format, dest, p, flatColor);
+        writeScreenVertex(data, format, dest + format.size, q, flatColor);
+        dest += 2 * format.size;
+    }
+    return output.subarray(0, dest);
+}
+
+export function clipNearTriangles(state: GpuState, matrix: Float32Array, format: VertexInfo, input: Uint8Array,
+                                  primitive: PrimitiveType, indices: Uint32Array) {
+    const count = primitive === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
+    if (count > 1024) return;
+    const ids = new Uint32Array(3);
+    const output = new Uint8Array(count * 6 * format.size);
+    const data = new DataView(output.buffer);
+    const {read, project} = clipProjector(state, matrix, format, input);
+    const flat = state.shadeModel === ShadingModelEnum.Flat;
+    const cull = state.culling.enabled ? (state.culling.direction === CullingDirection.ClockWise ? 1 : -1) : 0;
+    let dest = 0;
 
     const rasterTriangle = (a: ClipVertex, b: ClipVertex, c: ClipVertex, provokingColor: number) => {
         const p = project(a), q = project(b), r = project(c);
@@ -167,21 +222,16 @@ export function clipNearTriangles(state: GpuState, matrix: Float32Array, format:
         const area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
         if (!area || (cull && Math.sign(area) !== cull)) return;
         for (const vertex of [p, q, r]) {
-            const position = dest + format.positionOffset;
-            data.setFloat32(position, vertex.x, true);
-            data.setFloat32(position + 4, vertex.y, true);
-            data.setFloat32(position + 8, vertex.z, true);
-            data.setUint32(dest + format.colorOffset, flat ? provokingColor : vertex.color, true);
+            writeScreenVertex(data, format, dest, vertex, flat ? provokingColor : vertex.color);
             dest += format.size;
         }
     };
 
-    if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return;
     for (let triangle = 0; triangle < count; triangle++) {
         writeTriangleIndices(ids, 0, indices, primitive, 0, triangle);
         if (Math.max(...ids) * format.size + format.size > input.length) return;
         const v = Array.from(ids, read);
-        const outside = v.map(({coordinates: [, , z, w]}) => z < -w);
+        const outside = v.map(isPastNearPlane);
         const outsideCount = outside.filter(Boolean).length;
         const color = v[2].color;
         if (outsideCount === 0) {

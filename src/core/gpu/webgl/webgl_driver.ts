@@ -22,8 +22,8 @@ import {shader_frag, shader_vert} from "./webgl_shaders";
 import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
-import {clipNearTriangles, clipPrimitives} from '../gpu_clipping';
-import {rasterizeThroughTriangles} from '../gpu_patch_raster';
+import {clipNearTriangles, clipPrimitives, projectLines} from '../gpu_clipping';
+import {rasterizeThroughLines, rasterizeThroughTriangles} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -40,7 +40,14 @@ interface ColorTarget {
 
 const displayWidth = 480;
 const drawWidth = 512;
-const trianglePixelLimit = drawWidth * 272 * 2;
+const rasterPixelLimit = drawWidth * 272 * 2;
+
+interface RasterizedPrimitiveBatch {
+    pixels: Uint8Array;
+    indices: Uint32Array;
+    primitive: PrimitiveType.Points;
+    lineEnds?: number[];
+}
 
 let globalDriver: WebGlPspDrawDriver|null = null;
 export class WebGlPspDrawDriver {
@@ -703,16 +710,39 @@ export class WebGlPspDrawDriver {
         return geColorPlane(points);
     }
 
-    private trianglePixels = new Uint8Array(0);
-    private trianglePixelIndices?: Uint32Array;
+    private rasterPixels = new Uint8Array(0);
+    private rasterPixelIndices?: Uint32Array;
     private readonly clippedVertexFormat = new VertexInfo();
 
     private pointIndices(count: number) {
-        this.trianglePixelIndices ??= Uint32Array.from({length: trianglePixelLimit}, (_, index) => index);
-        return this.trianglePixelIndices.subarray(0, count);
+        this.rasterPixelIndices ??= Uint32Array.from({length: rasterPixelLimit}, (_, index) => index);
+        return this.rasterPixelIndices.subarray(0, count);
     }
 
-    private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType, depth: boolean, force = false) {
+    private pixelBuffer(format: VertexInfo) {
+        const size = rasterPixelLimit * format.size;
+        if (this.rasterPixels.length < size) this.rasterPixels = new Uint8Array(size);
+        return this.rasterPixels;
+    }
+
+    private rasterizeLineBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType): RasterizedPrimitiveBatch | undefined {
+        const step = type === PrimitiveType.LineStrip ? 1 : 2;
+        const lines = new Uint32Array(Math.max(0, Math.floor((indices.length + step - 2) / step)) * 2);
+        for (let index = 0, dest = 0; index + 1 < indices.length; index += step) {
+            const a = indices[index], b = indices[index + 1];
+            if ((Math.max(a, b) + 1) * format.size > input.length) return;
+            lines[dest++] = a;
+            lines[dest++] = b;
+        }
+        const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
+        const antialias = (this.state.data[Op.ANTIALIASENABLE] & 1) !== 0;
+        const lineEnds: number[] = [];
+        const pixels = rasterizeThroughLines(input, lines, format, smooth, this.pixelBuffer(format), antialias, lineEnds);
+        if (pixels) return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points, lineEnds};
+    }
+
+    private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType,
+                                   depth: boolean, force = false): RasterizedPrimitiveBatch | undefined {
         const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
@@ -732,8 +762,7 @@ export class WebGlPspDrawDriver {
             varied = (depth && varies(format.positionOffset + 8)) || (smooth && varies(format.colorOffset));
         }
         if (!varied) return;
-        if (this.trianglePixels.length < trianglePixelLimit * format.size) this.trianglePixels = new Uint8Array(trianglePixelLimit * format.size);
-        const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.trianglePixels);
+        const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.pixelBuffer(format));
         if (!pixels) return;
         return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points};
     }
@@ -927,11 +956,15 @@ export class WebGlPspDrawDriver {
 		const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
 		const blend = state.blending;
 		const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+		const linePrimitive = primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip;
+		const alphaBlend = blend.equation === GuBlendingEquation.Add && blend.functionSource === GuBlendingFactor.GU_SRC_ALPHA &&
+			blend.functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA;
 		const alphaTriangles = primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan &&
-			batch.indexCount <= 48 && blend.equation === GuBlendingEquation.Add &&
-			blend.functionSource === GuBlendingFactor.GU_SRC_ALPHA && blend.functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA;
+			batch.indexCount <= 48 && alphaBlend;
+		const alphaLines = linePrimitive && !textured && !fog && !lighting && vs.position === NumericEnum.Float &&
+			vs.color === ColorEnum.Color8888 && alphaBlend;
 		const blendFramebuffer = !state.clearing && blend.enabled &&
-			(isSprite || state.dithering.enabled || state.drawPixelFormat === PixelFormat.RGBA_5650 || alphaTriangles);
+			(isSprite || state.dithering.enabled || state.drawPixelFormat === PixelFormat.RGBA_5650 || alphaTriangles || alphaLines);
 		const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
 			factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
 			factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
@@ -964,25 +997,37 @@ export class WebGlPspDrawDriver {
 		if (!vs.hasPosition) return;
 		const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
 		const rasterizable = vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
-			!batch.immediate && !vs.hasWeight && !textured && !state.clearing && !feedback && !state.stencil.enabled &&
-			!fog && !lighting && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
-		const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizable);
-		let rasterized;
-		if (rasterizable && vs.transform2D && !state.culling.enabled) {
+			!batch.immediate && !vs.hasWeight && !textured && !state.clearing && !state.stencil.enabled && !fog && !lighting;
+		const rasterizableTriangles = rasterizable && !feedback && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
+		const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
+		let rasterized: RasterizedPrimitiveBatch | undefined;
+		if (rasterizable && linePrimitive) {
+			const visible = filtered?.indices ?? drawIndices, type = filtered?.primitive ?? primType;
+			if (vs.transform2D) {
+				rasterized = this.rasterizeLineBatch(input, vs, visible, type);
+			} else {
+				const projected = projectLines(state, this.transformMatrix, vs, input, type, visible);
+				if (projected) {
+					rasterized = this.rasterizeLineBatch(projected, vs, this.pointIndices(projected.length / vs.size), PrimitiveType.Lines);
+				}
+			}
+		} else if (rasterizableTriangles && vs.transform2D && !state.culling.enabled) {
 			rasterized = this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth);
 		} else if (filtered?.crossesNear && filtered.indices.length) {
 			const projected = clipNearTriangles(state, this.transformMatrix, vs, input, filtered.primitive, filtered.indices);
 			if (projected) {
 				rasterized = this.rasterizeTriangleBatch(projected, vs, this.pointIndices(projected.length / vs.size),
 					PrimitiveType.Triangles, depth, true);
-				if (rasterized) {
-					vs = this.clippedVertexFormat.copyFrom(vs);
-					vs.transform2D = true;
-					vs.value |= 1 << 23;
-				}
 			}
 		}
-		if (rasterized) input = rasterized.pixels;
+		if (rasterized) {
+			input = rasterized.pixels;
+			if (!vs.transform2D) {
+				vs = this.clippedVertexFormat.copyFrom(vs);
+				vs.transform2D = true;
+				vs.value |= 1 << 23;
+			}
+		}
 		const clipped = rasterized ?? filtered;
 		if (clipped && !clipped.indices.length) return;
 		if (syncFramebuffer && depth && (state.clearing || state.depthTest.mask === 0)) this.trackDepthWrite();
@@ -1232,7 +1277,7 @@ export class WebGlPspDrawDriver {
 				if (stencilNibbleStep) this.drawStencilNibbleStep(stencilNibbleStep, () => gl.drawElements(mode, count, gl.UNSIGNED_INT, offset));
 				else gl.drawElements(mode, count, gl.UNSIGNED_INT, offset);
 			};
-			this.drawIndexedPrimitives(drawPrimitive, clipped?.indices ?? indices, firstIndex, endIndex, (mode, count, offset) => {
+			const drawPart = (mode: number, count: number, offset: number) => {
 				if (texturePlanes) {
 					const texturePlane = texturePlanes[primitiveIndex++];
 					const [s, t, q] = texturePlane.components;
@@ -1255,7 +1300,16 @@ export class WebGlPspDrawDriver {
 				if (wrappedRows) this.drawWrappedColorRows(program, colorTarget,
 					(left, bottom, width, height) => draw(mode, count, offset, left, bottom, width, height));
 				else draw(mode, count, offset, x, y, copyWidth, copyHeight);
-			});
+			};
+			if (rasterized?.lineEnds) {
+				let start = 0;
+				for (const end of rasterized.lineEnds) {
+					drawPart(gl.POINTS, end - start, start * Uint32Array.BYTES_PER_ELEMENT);
+					start = end;
+				}
+			} else {
+				this.drawIndexedPrimitives(drawPrimitive, clipped?.indices ?? indices, firstIndex, endIndex, drawPart);
+			}
 			if (feedback) gl.activeTexture(gl.TEXTURE0);
 		} else {
 			const mode = convertPrimitiveType[drawPrimitive];

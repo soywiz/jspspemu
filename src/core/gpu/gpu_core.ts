@@ -31,7 +31,7 @@ const enum PrimDrawType {
 const DRAW_TYPE_CONV = [
     PrimDrawType.BATCH_DRAW, // Points = 0
     PrimDrawType.BATCH_DRAW, // Lines = 1,
-    PrimDrawType.BATCH_DRAW_DEGENERATE, // LineStrip = 2,
+    PrimDrawType.SINGLE_DRAW, // LineStrip = 2. Repeating endpoints still connects separate strips.
     PrimDrawType.BATCH_DRAW, // Triangles = 3,
     PrimDrawType.BATCH_DRAW_DEGENERATE, // TriangleStrip = 4,
     PrimDrawType.SINGLE_DRAW, // TriangleFan = 5,
