@@ -74,6 +74,7 @@ const UDP_RECEIVE_BUFFER = 41600;
 const TCP_BUFFER = 16384;
 const SOCKET_LOOKUP_US = 4;
 const TCP_LOOPBACK_TRANSFER_US = 100;
+const TCP_NONBLOCKING_QUEUE_US = 1000;
 const TCP_CONNECT_REQUEST_US = 110;
 const TCP_CONNECT_REPLY_US = 140;
 const TCP_CONNECT_COMPLETE_US = 250;
@@ -929,19 +930,20 @@ export class sceNetInet {
             if (available < 0) return this.fail(thread, EPIPE);
             if (!available) return undefined;
             const size = Math.min(count, socket.sendBuffer, available);
-            const defer = socket.nonblocking || (flags & MSG_DONTWAIT) ||
+            const nonblocking = socket.nonblocking || (flags & MSG_DONTWAIT);
+            const defer = nonblocking ||
                 (!socket.tcpNoDelay && (endpoint.peer?.buffered ?? 0) > 0);
             const peer = !remote && !endpoint.peer?.buffered ? endpoint.peer : undefined;
             const bytes = input.sliceWithLength(0, size).toArrayBuffer();
+            // Submit the mbuf after copying into it. Nonblocking writes can fill the send queue before TCP drains it.
+            thread.manager.clock.advanceMicroseconds(90 + size / 36 + (size > 192 ? 15 : 0));
             if (remote) remote.write(new Uint8Array(bytes));
             else endpoint.write(bytes, defer ? transfer => {
-                thread.manager.clock.schedule(TCP_LOOPBACK_TRANSFER_US, () => {
+                thread.manager.clock.schedule(nonblocking ? TCP_NONBLOCKING_QUEUE_US : TCP_LOOPBACK_TRANSFER_US, () => {
                     transfer();
                     this.wakeWaiters();
                 });
             } : undefined);
-            // Small writes use the mbuf's inline storage. Larger writes also allocate a cluster.
-            thread.manager.clock.advanceMicroseconds(90 + size / 36 + (size > 192 ? 15 : 0));
             if (peer) peer.readyAt = thread.manager.clock.microseconds + TCP_LOOPBACK_TRANSFER_US;
             this.wakeWaiters();
             return this.succeed(thread, size);
