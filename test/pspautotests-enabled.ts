@@ -303,6 +303,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/socktypes',
     'net/inet/states',
     'net/inet/stats',
+    'net/inet/tcp',
     'net/inet/udp',
     'net/npauth/ticketparam',
     'net/parseuri/edge',

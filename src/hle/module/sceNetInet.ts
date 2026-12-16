@@ -67,6 +67,8 @@ const POLLFD_SIZE = 8;
 const UDP_SEND_BUFFER = 9216;
 const UDP_RECEIVE_BUFFER = 41600;
 const TCP_BUFFER = 16384;
+const TCP_LOOPBACK_TRANSFER_US = 100;
+const TCP_HANDSHAKE_RETRY_US = 500000;
 const SOCKET_BUFFER_LIMIT = 233016;
 const SOCKET_LIMIT = 255;
 const SOCKET_PROTOCOLS = new Map<number, number>([[1, 6], [2, 17], [3, 0], [6, 17], [10, 6]]);
@@ -232,6 +234,7 @@ export class sceNetInet {
         this.sockets.delete(id);
         socket.endpoint?.close(reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
         for (const waiting of socket.listener?.pending ?? []) waiting.endpoint?.close(true);
+        socket.listener = undefined;
         this.wakeWaiters();
         return this.succeed(thread);
     }
@@ -327,7 +330,8 @@ export class sceNetInet {
         if (socket.shutdownDirections === 3) return this.fail(thread, EINVAL);
         if (socket.endpoint) return this.succeed(thread);
         socket.bound ??= {ip: 0, port: this.allocatePort(socket.type, 0)};
-        const capacity = Math.max(1, Math.min(backlog, SOCKET_LIMIT));
+        // BSD admits another completed connection while the queue is at most 150% of the backlog.
+        const capacity = Math.min(SOCKET_LIMIT, Math.floor(Math.max(0, backlog) * 1.5) + 1);
         if (socket.listener) socket.listener.capacity = capacity;
         else socket.listener = {capacity, pending: []};
         return this.succeed(thread);
@@ -386,8 +390,9 @@ export class sceNetInet {
                 (!bound.ip || bound.ip === address.ip);
         });
         const matching = listeners.filter(candidate => candidate.type === socket.type);
-        const listener = (matching.find(candidate => candidate.bound?.ip === address.ip) ?? matching[0])?.listener;
-        if (!listener || listener.pending.length >= listener.capacity) {
+        const listeningSocket = matching.find(candidate => candidate.bound?.ip === address.ip) ?? matching[0];
+        const listener = listeningSocket?.listener;
+        if (!listener || (!socket.nonblocking && listener.pending.length >= listener.capacity)) {
             if (socket.nonblocking) {
                 socket.connectPending = true;
                 // Different stream types do not complete a handshake on the PSP.
@@ -412,12 +417,25 @@ export class sceNetInet {
         child.bound = address;
         child.peer = socket.bound;
         const keepRecords = socket.type === SOCK_STREAM_RECORDS;
-        const client = socket.endpoint = new InetTcpEndpoint(socket.receiveBuffer, keepRecords);
-        const server = child.endpoint = new InetTcpEndpoint(child.receiveBuffer, keepRecords);
+        const client = socket.endpoint = new InetTcpEndpoint(socket.receiveBuffer, keepRecords, socket.sendBuffer);
+        const server = child.endpoint = new InetTcpEndpoint(child.receiveBuffer, keepRecords, child.sendBuffer);
         client.peer = server;
         server.peer = client;
-        listener.pending.push(child);
-        this.wakeWaiters();
+        const clock = thread.manager.clock;
+        const enqueue = () => {
+            if (this.sockets.get(id) !== socket) return;
+            if (listeningSocket.listener !== listener) {
+                server.close(true);
+            } else if (listener.pending.length < listener.capacity) {
+                listener.pending.push(child);
+            } else {
+                // The client saw the SYN-ACK, but the listener's queue dropped the final ACK.
+                clock.schedule(TCP_HANDSHAKE_RETRY_US, enqueue);
+                return;
+            }
+            this.wakeWaiters();
+        };
+        enqueue();
         return socket.nonblocking ? this.fail(thread, EINPROGRESS) : this.succeed(thread);
     }
 
@@ -524,12 +542,14 @@ export class sceNetInet {
             case SO_RCVBUF:
                 if (setting <= 0) return this.fail(thread, EINVAL);
                 if (setting > SOCKET_BUFFER_LIMIT) return this.fail(thread, ENOBUFS);
-                if (option === SO_SNDBUF) socket.sendBuffer = setting;
-                else {
+                if (option === SO_SNDBUF) {
+                    socket.sendBuffer = setting;
+                    if (socket.endpoint) socket.endpoint.sendCapacity = setting;
+                } else {
                     socket.receiveBuffer = setting;
-                    if (socket.endpoint) socket.endpoint.capacity = setting;
-                    this.wakeWaiters();
+                    socket.endpoint?.setReceiveCapacity(setting);
                 }
+                this.wakeWaiters();
                 break;
             case SO_SNDLOWAT: socket.sendLowWater = Math.max(1, setting); break;
             case SO_RCVLOWAT: socket.receiveLowWater = Math.max(1, setting); break;
@@ -574,7 +594,7 @@ export class sceNetInet {
             case SO_LINGER: setting = socket.flags & SO_LINGER; break;
             case SO_TYPE: setting = socket.type; break;
             case SO_ERROR:
-                setting = socket.pendingError;
+                setting = socket.pendingError ? 0x80010000 | socket.pendingError : 0;
                 socket.pendingError = 0;
                 break;
             default:
@@ -653,7 +673,14 @@ export class sceNetInet {
             if (available < 0) return this.fail(thread, EPIPE);
             if (!available) return undefined;
             const size = Math.min(count, socket.sendBuffer, available);
-            endpoint.write(input.sliceWithLength(0, size).toArrayBuffer());
+            const defer = socket.nonblocking || (flags & MSG_DONTWAIT) ||
+                (!socket.tcpNoDelay && (endpoint.peer?.buffered ?? 0) > 0);
+            endpoint.write(input.sliceWithLength(0, size).toArrayBuffer(), defer ? transfer => {
+                thread.manager.clock.schedule(TCP_LOOPBACK_TRANSFER_US, () => {
+                    transfer();
+                    this.wakeWaiters();
+                });
+            } : undefined);
             this.wakeWaiters();
             return this.succeed(thread, size);
         };
