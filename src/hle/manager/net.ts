@@ -44,14 +44,13 @@ export class NetManager {
 	private reconnectTimer?: number;
 	private cancelDiscovery?: () => void;
 	private cancelDiscoveryWatch?: () => void;
-	private pendingPeers?: AdhocPeer[];
-	private discoveredPeers?: AdhocPeer[];
 	private _onmessageSignals = <NumberDictionary<Signal1<NetPacket>>>{};
 	private readonly initialMac = randomLocalMac();
 	mac = this.initialMac;
 
 	get hasActiveRelay() {
-		return !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 || this.cancelDiscoveryWatch !== undefined;
+		return !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 ||
+			this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;
 	}
 
 	joinInfrastructure(bssid: Uint8Array, onLease: (lease?: InetLanLease) => void) {
@@ -79,24 +78,12 @@ export class NetManager {
 	}
 
 	waitForAdhocDiscovery(clock: KernelClock, delay: number) {
-		// The connect callback can reach the game before the first peer beacons are visible.
+		// The local connect callback precedes the first beacon. Join the relay
+		// at the beacon so both consoles see the peer before exchanging data.
 		this.cancelDiscovery?.();
-		const publish = () => {
-			this.cancelDiscovery = undefined;
-			const peers = this.pendingPeers;
-			this.pendingPeers = undefined;
-			this.discoveredPeers = undefined;
-			if (peers) this.setPeers(peers);
-		};
 		this.cancelDiscovery = clock.schedule(delay, () => {
-			if (this.discoveredPeers && this.pendingPeers?.length === 0) {
-				// Publish a beacon received during the join before applying a subsequent departure.
-				this.cancelDiscovery = clock.schedule(10000, publish);
-				this.adhocPeers = this.discoveredPeers;
-				this.onAdhocPeersChanged.dispatch(this.adhocPeers);
-			} else {
-				publish();
-			}
+			this.cancelDiscovery = undefined;
+			this.connectOnce();
 		});
 	}
 
@@ -160,7 +147,7 @@ export class NetManager {
 	}
 
 	connectOnce() {
-		if (this.adhocGroup === undefined || this.relayPaused || this.ws || this.reconnectTimer !== undefined) return;
+		if (this.adhocGroup === undefined || this.cancelDiscovery || this.relayPaused || this.ws || this.reconnectTimer !== undefined) return;
 		const params = new URLSearchParams({
 			group: this.adhocGroup, mac: mac2string(this.mac), product: this.adhocProduct,
 			nickname: this.adhocNickname, channel: String(this.adhocNetwork?.channel ?? this.adhocChannel),
@@ -230,8 +217,6 @@ export class NetManager {
 		this.cancelDiscovery?.();
 		this.cancelDiscovery = undefined;
 		this.cancelDiscoveryWatch?.();
-		this.pendingPeers = undefined;
-		this.discoveredPeers = undefined;
 		this.setPeers([]);
 		this.pauseAdhocTransport();
 	}
@@ -249,11 +234,6 @@ export class NetManager {
 	}
 
 	private setPeers(peers: AdhocPeer[]) {
-		if (this.cancelDiscovery) {
-			this.pendingPeers = peers;
-			if (peers.length) this.discoveredPeers ??= peers;
-			return;
-		}
 		this.adhocPeers = peers;
 		this.onAdhocPeersChanged.dispatch(peers);
 	}

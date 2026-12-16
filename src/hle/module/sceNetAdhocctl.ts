@@ -311,24 +311,16 @@ export class sceNetAdhocctl {
         this.context.threadManager.clock.advanceMicroseconds(20);
         this.scheduleTransition(1000, () => {
             this.state = State.Scan;
-            const seen = new Map<string, AdhocNetwork>();
-            const probe = () => {
+            // A sweep visits a channel once. A group created after that
+            // channel was probed becomes visible on the next scan.
+            this.cancelScan = this.context.netManager.scanAdhocNetworks(networks => {
+                this.scannedNetworks = networks;
+            });
+            this.scheduleTransition(scanDuration - 1000, () => {
                 this.cancelScan?.();
-                this.cancelScan = this.context.netManager.scanAdhocNetworks(networks => {
-                    for (const network of networks) seen.set(`${network.channel}:${mac2string(network.bssid)}`, network);
-                    this.scannedNetworks = [...seen.values()];
-                });
-            };
-            probe();
-            // Radio scans can receive beacons from groups that start during the sweep.
-            this.scheduleTransition(scanDuration - 76000, () => {
-                probe();
-                this.scheduleTransition(75000, () => {
-                    this.cancelScan?.();
-                    this.cancelScan = undefined;
-                    this.state = State.Disconnected;
-                    this.notify(Event.Scan);
-                });
+                this.cancelScan = undefined;
+                this.state = State.Disconnected;
+                this.notify(Event.Scan);
             });
         });
         return 0;

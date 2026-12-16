@@ -300,6 +300,7 @@ export class Matching {
 	private readonly members = new Map<string, {mac: Uint8Array, cancelTimeout: () => void}>();
 	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
 	private nextDataId = 0;
+	private transmitUntil = 0;
 	private cancelHello?: () => void;
 	private cancelPing?: () => void;
 	private parentFirstAt = Infinity;
@@ -393,6 +394,7 @@ export class Matching {
 		this.members.clear();
 		for (const send of this.sending.values()) send.cancel();
 		this.sending.clear();
+		this.transmitUntil = 0;
 
 		if (this.onMessageCancelable) {
 			this.onMessageCancelable.cancel();
@@ -442,6 +444,14 @@ export class Matching {
 		return this.candidates.has(address) || this.members.has(address);
 	}
 
+	// ACKs and matching data share the transmitter. A reply queued by the
+	// receive callback must wait for the acknowledgment to leave the radio.
+	private queueTransmission(bytes: number, send: () => void) {
+		const clock = this.context.threadManager.clock;
+		this.transmitUntil = Math.max(clock.microseconds, this.transmitUntil) + 1350 + bytes * 0.9;
+		clock.schedule(this.transmitUntil - clock.microseconds, send);
+	}
+
 	sendData(mac: Uint8Array, data: Uint8Array) {
 		const address = mac2string(mac);
 		if (!this.members.has(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
@@ -457,8 +467,10 @@ export class Matching {
 		const payload = new Uint8Array(data.length + 4);
 		new DataView(payload.buffer).setUint32(0, id, true);
 		payload.set(data, 4);
-		this.context.threadManager.clock.schedule(1350 + payload.byteLength * 0.9, () => {
-			if (this.sending.get(address)?.id === id) this.sendMessage(Event.Data, mac, payload);
+		this.queueTransmission(payload.byteLength, () => {
+			// AbortSendData stops waiting for the ACK, but the radio has
+			// already accepted this packet. A late ACK is matched by id.
+			if (this.running && this.members.has(address)) this.sendMessage(Event.Data, mac, payload);
 		});
 		return 0;
 	}
@@ -534,7 +546,7 @@ export class Matching {
 				if (!this.members.has(address) || data.length < 4) return;
 				const ack = data.slice(0, 4);
 				const receivingThread = this.eventThread;
-				this.context.threadManager.clock.schedule(1350, () => {
+				this.queueTransmission(ack.byteLength, () => {
 					if (this.eventThread === receivingThread && this.members.has(address)) this.sendMessage(Event.DataConfirm, frommac, ack);
 				});
 				data = data.subarray(4);
