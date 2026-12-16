@@ -2,6 +2,7 @@ import type {CpuState} from './cpu_core';
 import {Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {Memory, WasmMemoryLayout} from '../memory';
+import {dataCacheDirty, dataCacheLineSize, dataCacheRecentOffset, dataCacheSets, dataCacheTagsOffset} from '../cpu_data_cache';
 
 export class CompilationTiming {
     count = 0;
@@ -76,13 +77,41 @@ const stores = ['sb', 'sh', 'sw'] as const;
 const directLoads = [[Op.Load8S, 1], [Op.Load8U, 1], [Op.Load16S, 2], [Op.Load16U, 2], [Op.Load, 4]];
 const directStores = [[Op.Store8, 1], [Op.Store16, 2], [Op.Store, 4]];
 
-function canAccessMemoryDirectly(address: number[], width: number, layout: WasmMemoryLayout) {
+function cachedRamAccess(writing: boolean) {
+    const lineMask = ~(dataCacheLineSize - 1);
+    const dirty = writing ? dataCacheDirty : 0;
+    const wayMatches = (way: number) => [
+        Op.LocalGet, 5, Op.Load, 2, way * 4, ...constant(lineMask | dirty), Op.And,
+        Op.LocalGet, 2, ...constant(lineMask), Op.And, ...constant(dirty), Op.Or, Op.Eq,
+    ];
+    const useWay = (way: number) => [
+        Op.LocalGet, 4, ...constant(dataCacheRecentOffset), Op.Add, ...constant(way), Op.Store8, 0, 0, ...constant(1),
+    ];
+    return [
+        // An uncached alias must resolve the backing line even when a cached copy exists.
+        Op.LocalGet, 3, ...constant(0x40000000), Op.And, Op.Eqz,
+        Op.LocalGet, 3, ...constant(29), Op.ShrU, ...constant(5), Op.Ne, Op.And,
+        Op.If, 0x7f,
+        Op.LocalGet, 2, ...constant(6), Op.ShrU, ...constant(dataCacheSets - 1), Op.And, Op.LocalTee, 4,
+        ...constant(3), Op.Shl, ...constant(dataCacheTagsOffset), Op.Add, Op.LocalSet, 5,
+        ...wayMatches(0), Op.If, 0x7f, ...useWay(0),
+        Op.Else, ...wayMatches(1), Op.If, 0x7f, ...useWay(1), Op.Else, ...constant(0), Op.End,
+        Op.End,
+        Op.Else, ...constant(0), Op.End,
+    ];
+}
+
+function canAccessMemoryDirectly(address: number[], width: number, layout: WasmMemoryLayout, writing = false) {
     const mask = Memory.MASK & ~(width - 1);
     // VRAM accesses can remap an alias or synchronize with the renderer.
     return [
-        ...address, ...constant(mask), Op.And, Op.LocalTee, 2, ...constant(layout.guestSize), Op.LtU,
+        ...address, Op.LocalTee, 3, ...constant(mask), Op.And, Op.LocalTee, 2, ...constant(layout.guestSize), Op.LtU,
         Op.LocalGet, 2, ...constant(Memory.DEFAULT_FRAME_ADDRESS), Op.Sub, ...constant(Memory.VRAM_WINDOW_SIZE), Op.GeU,
         Op.And,
+        Op.If, 0x7f,
+        Op.LocalGet, 2, ...constant(Memory.MAIN_OFFSET), Op.GeU, Op.If, 0x7f,
+        ...cachedRamAccess(writing), Op.Else, ...constant(1), Op.End,
+        Op.Else, ...constant(0), Op.End,
     ];
 }
 
@@ -107,7 +136,7 @@ function encodeInstruction(name: string, instruction: Instruction, layout?: Wasm
         const value = layout ? [
             ...canAccessMemoryDirectly(address, width, layout), Op.If, 0x7f,
             ...guestAddress(layout), opcode, 0, 0,
-            Op.Else, Op.LocalGet, 2, ...constant(load), Op.Call, 0, Op.End,
+            Op.Else, Op.LocalGet, 3, ...constant(load), Op.Call, 0, Op.End,
         ] : [...address, ...constant(load), Op.Call, 0];
         return rt ? assign(rt, value) : [...value, Op.Drop];
     }
@@ -115,9 +144,9 @@ function encodeInstruction(name: string, instruction: Instruction, layout?: Wasm
     if (store !== -1) {
         const [opcode, width] = directStores[store];
         return layout ? [
-            ...canAccessMemoryDirectly(address, width, layout), Op.If, 0x40,
+            ...canAccessMemoryDirectly(address, width, layout, true), Op.If, 0x40,
             ...guestAddress(layout), ...register(rt), opcode, 0, 0,
-            Op.Else, Op.LocalGet, 2, ...register(rt), ...constant(store), Op.Call, 1, Op.End,
+            Op.Else, Op.LocalGet, 3, ...register(rt), ...constant(store), Op.Call, 1, Op.End,
         ] : [...address, ...register(rt), ...constant(store), Op.Call, 1];
     }
     return undefined;
@@ -137,7 +166,7 @@ function field(value: string) { return [value.length, ...Array.from(value, char 
 function moduleBytes(body: number[], condition: number[], delay: number[]) {
     const i32 = 0x7f;
     const code = [
-        1, 2, i32, // Branch condition and aligned guest address, after the iteration budget.
+        1, 5, i32, // Branch condition, physical address, original address, cache set and tag address.
         Op.Loop, 0x40,
         ...body,
         ...condition, Op.LocalSet, 1,

@@ -1,0 +1,92 @@
+export const dataCacheLineSize = 64;
+export const dataCacheSets = 128;
+export const dataCacheTagsOffset = 256;
+export const dataCacheRecentOffset = dataCacheTagsOffset + dataCacheSets * 8;
+export const dataCacheShadowOffset = 4096;
+export const dataCacheDirty = 2;
+
+const shadowed = 1;
+const lineMask = ~(dataCacheLineSize - 1);
+
+export const enum DataCacheOperation { Invalidate, Writeback, WritebackInvalidate }
+
+export class CpuDataCache {
+    private readonly tags: Uint32Array;
+    private readonly recent: Uint8Array;
+
+    constructor(private readonly bytes: Uint8Array, private readonly ramBase: number) {
+        this.tags = new Uint32Array(bytes.buffer, dataCacheTagsOffset, dataCacheSets * 2);
+        this.recent = new Uint8Array(bytes.buffer, dataCacheRecentOffset, dataCacheSets);
+    }
+
+    address(physical: number, uncached: boolean, writing: boolean) {
+        const line = physical & lineMask;
+        const set = (line >>> 6) & (dataCacheSets - 1);
+        const first = set * 2;
+        let slot = this.find(line, first);
+        if (uncached) {
+            if (slot < 0) return this.ramBase + physical;
+            if (writing) this.preserve(slot, line);
+            if (this.tags[slot] & shadowed) return this.shadowAddress(slot) + (physical - line);
+            return this.ramBase + physical;
+        }
+        if (slot < 0) {
+            slot = first + (this.tags[first] ? (this.tags[first + 1] ? this.recent[set] ^ 1 : 1) : 0);
+            this.maintain(slot, DataCacheOperation.WritebackInvalidate);
+            this.tags[slot] = line;
+        }
+        this.recent[set] = slot & 1;
+        if (writing) {
+            this.preserve(slot, line);
+            this.tags[slot] |= dataCacheDirty;
+        }
+        return this.ramBase + physical;
+    }
+
+    apply(operation: DataCacheOperation, from: number, size: number) {
+        if (size <= 0) return;
+        const first = from & lineMask;
+        const end = from + size;
+        for (let slot = 0; slot < this.tags.length; slot++) {
+            const line = this.tags[slot] & lineMask;
+            if (line && line >= first && line < end) this.maintain(slot, operation);
+        }
+    }
+
+    applyLine(operation: DataCacheOperation, physical: number) {
+        const line = physical & lineMask;
+        const set = (line >>> 6) & (dataCacheSets - 1);
+        const slot = this.find(line, set * 2);
+        if (slot >= 0) this.maintain(slot, operation);
+    }
+
+    private find(line: number, first: number) {
+        if ((this.tags[first] & lineMask) === line) return first;
+        return (this.tags[first + 1] & lineMask) === line ? first + 1 : -1;
+    }
+
+    private shadowAddress(slot: number) { return dataCacheShadowOffset + slot * dataCacheLineSize; }
+
+    private preserve(slot: number, line: number) {
+        if (this.tags[slot] & shadowed) return;
+        // The main RAM view remains coherent with HLE. Keep the backing bytes for the CPU's uncached alias.
+        const start = this.ramBase + line;
+        this.bytes.copyWithin(this.shadowAddress(slot), start, start + dataCacheLineSize);
+        this.tags[slot] |= shadowed;
+    }
+
+    private maintain(slot: number, operation: DataCacheOperation) {
+        const tag = this.tags[slot];
+        const line = tag & lineMask;
+        const dirty = (tag & dataCacheDirty) !== 0;
+        if (operation === DataCacheOperation.Writeback) {
+            if (dirty) this.tags[slot] = line;
+            return;
+        }
+        if ((tag & shadowed) && (!dirty || operation === DataCacheOperation.Invalidate)) {
+            const start = this.shadowAddress(slot);
+            this.bytes.copyWithin(this.ramBase + line, start, start + dataCacheLineSize);
+        }
+        this.tags[slot] = 0;
+    }
+}

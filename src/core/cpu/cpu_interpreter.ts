@@ -20,7 +20,7 @@ const switchCode = DecodingTable.createSwitch(Instructions.instance.instructionT
 export const interpretCpuInstruction: (s: CpuState) => void = eval(`(function switchFunction(state) {
     "use strict";
     const pc = state.PC
-    const value = state.memory.lw(pc)
+    const value = state.memory.fetchInstruction(pc)
     state.IDATA = value
     ${switchCode}
 })`)

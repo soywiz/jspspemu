@@ -12,6 +12,7 @@ import {BitUtils, MathFloat, MathUtils} from "../../global/math";
 import {compareNumbers} from "../../global/array";
 import {Integer64} from "../../global/int64";
 import {Memory} from "../memory";
+import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
@@ -1169,7 +1170,12 @@ export class CpuState extends Instruction {
     }
 
 	cache(rs: number, type: number, offset: number) {
-		//if (DebugOnce('state.cache', 100)) console.warn(sprintf('cache opcode! %08X+%d, type: %d', rs, offset, type));
+		const address = (rs + offset) | 0;
+		switch (type) {
+			case 0x19: this.memory.maintainDataCacheLine(DataCacheOperation.Invalidate, address); break;
+			case 0x1a: this.memory.maintainDataCacheLine(DataCacheOperation.Writeback, address); break;
+			case 0x1b: this.memory.maintainDataCacheLine(DataCacheOperation.WritebackInvalidate, address); break;
+		}
 	}
 
     private syscallContinuation?: () => void;
@@ -1402,7 +1408,7 @@ export class CpuState extends Instruction {
     int_maddu() { this.maddu(this.RS, this.RT); this.advance_pc() }
     int_msub() { this.msub(this.RS, this.RT); this.advance_pc() }
     int_msubu() { this.msubu(this.RS, this.RT); this.advance_pc() }
-    int_cache() { this.cache(this.RS, this.RT, this.imm16); this.advance_pc() }
+    int_cache() { this.cache(this.RS, this.rt, this.imm16); this.advance_pc() }
     // Guest memory accesses finish synchronously before the next instruction runs.
     int_sync() { this.advance_pc(); }
     int_syscall() { this.advance_pc(); this.syscall(this.vsyscall) }
@@ -2169,7 +2175,7 @@ export class CpuState extends Instruction {
 
     private skipLikelySlot() {
         const pc = this.PC + 4;
-        const word = this.memory.lw(pc);
+        const word = this.memory.fetchInstruction(pc);
         const opcode = word >>> 26;
         const registerJump = opcode === 0 && ((word & 63) === 8 || (word & 63) === 9);
         this.kernelClock?.advance(1);
@@ -2213,7 +2219,7 @@ export class CpuState extends Instruction {
         this.jumpCall = null;
         let cycles = 0;
         do {
-            this.IDATA = this.memory.lw(this.PC);
+            this.IDATA = this.memory.fetchInstruction(this.PC);
             const name = 'int_' + Instructions.instance.findByData(this.IDATA, this.PC).name;
             const execute = (this as unknown as Record<string, (() => void) | undefined>)[name];
             if (execute) execute.call(this);

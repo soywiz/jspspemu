@@ -3,6 +3,7 @@ import {fields, printf, Signal0, Signal2, sprintf} from "../global/utils";
 import {IType, Pointer} from "../global/struct";
 import {Stream} from "../global/stream";
 import {MathUtils} from "../global/math";
+import {CpuDataCache, DataCacheOperation} from './cpu_data_cache';
 
 function saveAs(data: Blob, fileName: string): void {
     const a = document.createElement("a");
@@ -52,6 +53,9 @@ interface VramRange {
 export abstract class Memory {
     wasmLayout?: WasmMemoryLayout;
     enableWasmMemory(_preserve = true) { }
+    maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
+    maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
+    fetchInstruction(address: number) { return this.lw(address); }
 
     read8(addr: number): number {
         return this.lb(addr)
@@ -541,6 +545,8 @@ export abstract class Memory {
 
 export const MemoryFields = fields<Memory>()
 
+const guestMemoryBase = 65536;
+
 class FastMemory extends Memory {
 	private buffer!: ArrayBuffer;
 	private s8!: Int8Array;
@@ -550,45 +556,45 @@ class FastMemory extends Memory {
 	private s32!: Int32Array;
 	private u32!: Uint32Array;
 	private f32!: Float32Array;
-    private guestBase = 0;
+    private dataCache!: CpuDataCache;
     private triedWasmMemory = false;
 
 	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
 
 	constructor(private size: number) {
 		super();
-		this.setBuffer(new ArrayBuffer(size), 0);
+		this.setBuffer(new ArrayBuffer(guestMemoryBase + size));
 	}
 
-    private setBuffer(buffer: ArrayBuffer, base: number) {
+    private setBuffer(buffer: ArrayBuffer) {
         this.buffer = buffer;
-        this.guestBase = base;
-        this.s8 = new Int8Array(buffer, base, this.size);
-        this.u8 = new Uint8Array(buffer, base, this.size);
-        this.u16 = new Uint16Array(buffer, base, this.size / 2);
-        this.s16 = new Int16Array(buffer, base, this.size / 2);
-        this.s32 = new Int32Array(buffer, base, this.size / 4);
-        this.u32 = new Uint32Array(buffer, base, this.size / 4);
-        this.f32 = new Float32Array(buffer, base, this.size / 4);
+        const size = guestMemoryBase + this.size;
+        this.s8 = new Int8Array(buffer, 0, size);
+        this.u8 = new Uint8Array(buffer, 0, size);
+        this.u16 = new Uint16Array(buffer, 0, size / 2);
+        this.s16 = new Int16Array(buffer, 0, size / 2);
+        this.s32 = new Int32Array(buffer, 0, size / 4);
+        this.u32 = new Uint32Array(buffer, 0, size / 4);
+        this.f32 = new Float32Array(buffer, 0, size / 4);
+        this.dataCache = new CpuDataCache(this.u8, guestMemoryBase);
     }
 
     enableWasmMemory(preserve = true) {
         if (this.triedWasmMemory || typeof WebAssembly === 'undefined') return;
         this.triedWasmMemory = true;
-        // The first Wasm page holds registers for the active compiled loop.
-        const pageSize = 65536;
-        const pages = Math.ceil(this.size / pageSize) + 1;
+        // Keep the register scratch space and cache metadata before PSP memory.
+        const pages = Math.ceil(this.size / guestMemoryBase) + 1;
         let memory: WebAssembly.Memory;
         try {
             memory = new WebAssembly.Memory({initial: pages, maximum: pages});
         } catch {
             return;
         }
-        if (preserve) new Uint8Array(memory.buffer, pageSize, this.size).set(this.u8);
-        this.setBuffer(memory.buffer, pageSize);
+        if (preserve) new Uint8Array(memory.buffer).set(this.u8);
+        this.setBuffer(memory.buffer);
         this.wasmLayout = {
             memory,
-            guestBase: pageSize,
+            guestBase: guestMemoryBase,
             guestSize: this.size,
             registerScratch: new Int32Array(memory.buffer, 0, 32),
         };
@@ -599,6 +605,26 @@ class FastMemory extends Memory {
 	    this.s8.fill(0)
         return this
     }
+
+    protected accessAddress(address: number, size: number, writing = false) {
+        const physical = (address & MASK) & ~(size - 1);
+        if (physical >= Memory.MAIN_OFFSET && physical < this.size - 4) {
+            const uncached = (address & 0x40000000) !== 0 || (address >>> 29) === 5;
+            return this.dataCache.address(physical, uncached, writing);
+        }
+        return guestMemoryBase + super.accessAddress(address, size, writing);
+    }
+
+    maintainDataCache(operation: DataCacheOperation, address = Memory.MAIN_OFFSET, size = this.mainRamSize) {
+        this.dataCache.apply(operation, address & MASK, size);
+    }
+
+    maintainDataCacheLine(operation: DataCacheOperation, address: number) {
+        const physical = address & MASK;
+        if (physical >= Memory.MAIN_OFFSET && physical < this.size - 4) this.dataCache.applyLine(operation, physical);
+    }
+
+    fetchInstruction(address: number) { return this.lw_2((address & MASK) >>> 2) | 0; }
 
     sb(address: number, value: number) { this.u8[this.accessAddress(address, 1, true)] = value; }
 	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2, true) >> 1] = value; }
@@ -613,11 +639,11 @@ class FastMemory extends Memory {
 	lwc1(address: number) { return this.f32[this.accessAddress(address, 4) >> 2]; }
 	lw_2(address: number) {
         if (Memory.isVramAddress(address * 4)) return this.lwu(address * 4);
-        return this.u32[address];
+		return this.u32[(guestMemoryBase >>> 2) + address];
     }
 
 	protected getBuffer(address: number):ArrayBuffer { return this.buffer; }
-	protected getOffsetInBuffer(address: number):number { return this.guestBase + (address & MASK); }
+	protected getOffsetInBuffer(address: number):number { return guestMemoryBase + (address & MASK); }
 
 	availableAfterAddress(address: number): number {
 		if (Memory.isVramAddress(address)) {

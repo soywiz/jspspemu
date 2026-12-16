@@ -6,7 +6,7 @@ export class Instruction {
     constructor(public PC: number, public IDATA: number) {
     }
 
-    static fromMemoryAndPC(memory: Memory, PC: number) { return new Instruction(PC, memory.readInt32(PC)); }
+    static fromMemoryAndPC(memory: Memory, PC: number) { return new Instruction(PC, memory.fetchInstruction(PC)); }
 
     extract(offset: number, length: number) { return BitUtils.extract(this.IDATA, offset, length); }
     extract_s(offset: number, length: number) { return BitUtils.extractSigned(this.IDATA, offset, length); }

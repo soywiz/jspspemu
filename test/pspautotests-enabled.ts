@@ -98,6 +98,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/fpu/roundmode',
     'cpu/icache/icache',
     'cpu/jump/unaligned',
+    'cpu/lsu/cacheop',
     'cpu/lsu/llsc',
     'cpu/lsu/lsu',
     'cpu/vfpu/callout',

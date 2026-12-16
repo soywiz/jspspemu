@@ -4,6 +4,7 @@ import {EmulatorContext} from "../../emu/context";
 import {md5Hash, sha1Hash} from "../manager/hash";
 import {I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
 import {Memory} from "../../core/memory";
+import {DataCacheOperation} from '../../core/cpu_data_cache';
 
 const MT_STATE_WORDS = 624;
 const MT_CONTEXT_BYTES = (1 + MT_STATE_WORDS) * 4;
@@ -146,6 +147,7 @@ export class UtilsForUser {
 		//console.log('sceKernelDcacheWritebackInvalidateRange');
 		if (size > 0x7FFFFFFF) return SceKernelErrors.ERROR_INVALID_SIZE;
 		if (pointer >= 0x80000000) return SceKernelErrors.ERROR_INVALID_POINTER;
+		this.context.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, pointer, size);
 		this.context.memory.invalidateDataRange.dispatch(pointer, pointer + size);
 		return 0;
 	}
@@ -155,6 +157,7 @@ export class UtilsForUser {
 		//console.log('sceKernelDcacheWritebackRange');
 		if (size > 0x7FFFFFFF) return SceKernelErrors.ERROR_INVALID_SIZE;
 		if (pointer >= 0x80000000) return SceKernelErrors.ERROR_INVALID_POINTER;
+		this.context.memory.maintainDataCache(DataCacheOperation.Writeback, pointer, size);
 		this.context.memory.invalidateDataRange.dispatch(pointer, pointer + size);
 		return 0;
 	}
@@ -162,6 +165,7 @@ export class UtilsForUser {
 	@nativeFunction(0x79D1C3FA, 150)
     @U32 sceKernelDcacheWritebackAll() {
 		//console.log('sceKernelDcacheWritebackAll');
+		this.context.memory.maintainDataCache(DataCacheOperation.Writeback);
 		this.context.memory.invalidateDataAll.dispatch();
 		return 0;
 	}
@@ -172,6 +176,7 @@ export class UtilsForUser {
         if (size < 0 || end >= 0x80000000) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (size === 0) return 0;
         if ((pointer | size) & 63) return SceKernelErrors.ERROR_KERNEL_NOT_CACHE_ALIGNED;
+        this.context.memory.maintainDataCache(DataCacheOperation.Invalidate, pointer, size);
         this.context.memory.invalidateDataRange.dispatch(pointer, end);
         return 0;
     }
@@ -179,6 +184,7 @@ export class UtilsForUser {
 	@nativeFunction(0xB435DEC5, 150)
     @U32 sceKernelDcacheWritebackInvalidateAll() {
 		//console.log('sceKernelDcacheWritebackInvalidateAll');
+		this.context.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate);
 		this.context.memory.invalidateDataAll.dispatch();
 		return 0;
 	}
