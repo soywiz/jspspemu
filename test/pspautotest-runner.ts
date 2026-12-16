@@ -326,6 +326,34 @@ function compareOutput(output: string, expected: string, name: string) {
                 Math.abs(median - Number(reference[3])) <= tolerance ? referenceLines[index] : line;
         }).join('\n');
     }
+    if (name === 'net/adhoc/sizes') {
+        const referenceLines = expected.split('\n');
+        const timing = /\bmin\s+(\d+) med\s+(\d+) us/g;
+        const burst = /^(\s+\d+ x \d+ bytes back to back:) (\d+) us in all, slowest (\d+) us, (\d+) failed \(([a-f0-9]+)\)$/;
+        output = output.split('\n').map((line, index) => {
+            const referenceLine = referenceLines[index];
+            if (!referenceLine) return line;
+            const actualBurst = burst.exec(line), referenceBurst = burst.exec(referenceLine);
+            if (actualBurst && referenceBurst && actualBurst[1] === referenceBurst[1] && actualBurst[5] === referenceBurst[5]) {
+                // A burst crosses scheduler and radio frame boundaries. Keep bounds on its elapsed time,
+                // slowest call, and saturated sends, along with the exact queue-full error.
+                const elapsed = Number(actualBurst[2]), slowest = Number(actualBurst[3]);
+                const referenceElapsed = Number(referenceBurst[2]), referenceSlowest = Number(referenceBurst[3]);
+                if (Math.abs(elapsed - referenceElapsed) <= referenceElapsed * 0.25 &&
+                    slowest >= referenceSlowest * 0.5 && slowest <= referenceSlowest * 3 &&
+                    Math.abs(Number(actualBurst[4]) - Number(referenceBurst[4])) <= 6) return referenceLine;
+            }
+            if (line.replace(timing, '') !== referenceLine.replace(timing, '')) return line;
+            const actual = Array.from(line.matchAll(timing)), reference = Array.from(referenceLine.matchAll(timing));
+            if (actual.length !== reference.length) return line;
+            const withinTolerance = (value: number, capture: number) => Math.abs(value - capture) <= Math.max(4, capture * 0.2);
+            return actual.every((sample, position) => {
+                const min = Number(sample[1]), median = Number(sample[2]);
+                return min > 0 && min <= median && withinTolerance(min, Number(reference[position][1])) &&
+                    withinTolerance(median, Number(reference[position][2]));
+            }) ? referenceLine : line;
+        }).join('\n');
+    }
     if (output === expected) return;
 
     const actualLines = difflib.stringAsLines(output);

@@ -282,6 +282,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/adhoc/ptp',
     'net/adhoc/scanstate',
     'net/adhoc/self',
+    'net/adhoc/sizes',
     'net/adhoc/socketids',
     'net/adhoc/term',
     'net/http/http',

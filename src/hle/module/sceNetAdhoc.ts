@@ -14,6 +14,9 @@ const PDP_PACKET_TYPE = 'sceNetAdhocPdpSend';
 const PDP_STAT_SIZE = 20;
 const PTP_STAT_SIZE = 36;
 const SOCKET_LIMIT = 255;
+const WLAN_TX_BYTES = 64 * 1024;
+const WLAN_FRAME_PAYLOAD = 1440;
+const PTP_SEGMENT_PAYLOAD = 1460;
 
 interface PdpDatagram {
     mac: Uint8Array;
@@ -86,6 +89,8 @@ export class sceNetAdhoc {
     private nextPtpPort = 0x1000;
     private remotePackets?: Cancelable;
     private remotePeers?: Cancelable;
+    private readonly wirelessTransmissions: {until: number; bytes: number}[] = [];
+    private wirelessTxBytes = 0;
 
     constructor(private context: EmulatorContext) { }
 
@@ -112,6 +117,8 @@ export class sceNetAdhoc {
         this.nextSocketId = 1;
         this.nextPdpPort = 0x1000;
         this.nextPtpPort = 0x1000;
+        this.wirelessTransmissions.length = 0;
+        this.wirelessTxBytes = 0;
         this.partition?.deallocate();
         this.partition = undefined;
         return 0;
@@ -123,6 +130,7 @@ export class sceNetAdhoc {
         if ((flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         if (!output || count <= 0 || count * 12 > output.available) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        thread.manager.clock.advanceMicroseconds(17 + count * 0.9);
         const descriptors = Array.from({length: count}, (_, index) => {
             const entry = output.sliceWithLength(index * 12, 12);
             return {id: entry.readInt32(), events: entry.readInt32(), output: entry};
@@ -232,7 +240,7 @@ export class sceNetAdhoc {
 
     @nativeFunction(0xABED3790, 150)
     @I32 sceNetAdhocPdpSend(@I32 id: number, @PTR destination: Stream | null, @U32 port: number,
-        @PTR data: Stream | null, @I32 length: number, @U32 _timeout: number, @I32 flag: number) {
+        @PTR data: Stream | null, @I32 length: number, @U32 _timeout: number, @I32 flag: number, @THREAD thread: Thread) {
         if (!destination || destination.available < 6 || (flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         const source = this.pdps.get(id);
@@ -245,9 +253,19 @@ export class sceNetAdhoc {
         port &= 0xFFFF;
         if (!port || port === 0xFFFF) return Errors.ERROR_NET_ADHOC_INVALID_PORT;
         if (length < 0 || length > 65523 || length > (data?.available ?? 0)) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
-        const payload = length ? data!.readBytes(length).slice() : new Uint8Array(0);
         const network = this.context.netManager;
-        if (network.isLocalMac(mac)) {
+        const local = network.isLocalMac(mac);
+        const clock = thread.manager.clock;
+        if (!local && !this.reserveWirelessTransmission(clock.microseconds, length)) {
+            clock.advanceMicroseconds(3);
+            return Errors.ERROR_NET_NO_SPACE;
+        }
+        // Copy the payload and prepare a descriptor for each link-layer fragment.
+        const fragments = Math.max(1, Math.ceil(length / WLAN_FRAME_PAYLOAD));
+        const base = local ? 34 : broadcast ? 56 : 48;
+        clock.advanceMicroseconds(base + length * 0.012 + (fragments - 1) * 10 + (local && length > 128 ? 4 : 0));
+        const payload = length ? data!.readBytes(length).slice() : new Uint8Array(0);
+        if (local) {
             const target = this.pdpAtPort(port);
             if (target) this.queuePdp(target, {mac: source.mac, port: source.port, data: payload});
         } else {
@@ -255,6 +273,21 @@ export class sceNetAdhoc {
             network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
         }
         return 0;
+    }
+
+    private reserveWirelessTransmission(now: number, length: number) {
+        // The driver stages a fragment and its descriptor. The rest of a large datagram streams through that slot.
+        const transmissions = this.wirelessTransmissions;
+        while (transmissions.length && transmissions[0].until <= now) {
+            this.wirelessTxBytes -= transmissions.shift()!.bytes;
+        }
+        const bytes = Math.ceil((Math.min(length, WLAN_FRAME_PAYLOAD) + 192) / 128) * 128;
+        if (this.wirelessTxBytes + bytes > WLAN_TX_BYTES) return false;
+        // Model an 11 Mbit/s link and include the preamble and interframe gap for each fragment.
+        const duration = length * 8 / 11 + 230 * Math.max(1, Math.ceil(length / WLAN_FRAME_PAYLOAD));
+        transmissions.push({until: Math.max(now, transmissions.at(-1)?.until ?? now) + duration, bytes});
+        this.wirelessTxBytes += bytes;
+        return true;
     }
 
     @nativeFunction(0xDFE53E03, 150)
@@ -277,6 +310,7 @@ export class sceNetAdhoc {
             length.writeInt32(packet.data.length);
             if (packet.data.length > capacity) return Errors.ERROR_NET_ADHOC_NOT_ENOUGH_SPACE;
             data.writeBytes(packet.data);
+            thread.manager.clock.advanceMicroseconds(13 + packet.data.length * 0.011);
             socket.datagrams.shift();
             socket.queuedBytes -= packet.data.length;
             return 0;
@@ -520,6 +554,10 @@ export class sceNetAdhoc {
             const writable = socket.remoteConnection?.writableBytes ?? endpoint.writableBytes;
             const count = Math.min(requested - sent, writable);
             if (requested && !count) return undefined;
+            if (!socket.remoteConnection) {
+                const extraSegments = Math.max(0, Math.ceil(count / PTP_SEGMENT_PAYLOAD) - 1);
+                thread.manager.clock.advanceMicroseconds(92 + count * 0.013 + extraSegments * 85 + (count > 128 ? 18 : 0));
+            }
             const bytes = data.readBytes(count).slice();
             if (socket.remoteConnection) {
                 socket.remoteConnection.write(bytes);
@@ -552,6 +590,7 @@ export class sceNetAdhoc {
             if (count && !endpoint.buffered) return undefined;
             const received = endpoint.read(count, false, 1);
             if (!received) return undefined;
+            if (!socket.remoteConnection) thread.manager.clock.advanceMicroseconds(25 + received.length * 0.0122);
             data.writeBytes(received);
             length.writeInt32(received.length);
             socket.remoteConnection?.read(received.length);
