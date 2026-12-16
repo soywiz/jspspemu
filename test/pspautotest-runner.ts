@@ -475,7 +475,7 @@ function compareOutput(output: string, expected: string, name: string) {
         const referenceLines = expected.split('\n');
         const sample = /min\s+(\d+) med\s+(\d+) us/g;
         const burst = /^(  100 x 1024 bytes back to back:) (\d+) us in all, slowest (\d+) us, (\d+) failed \(errno (\d+)\)$/;
-        return output.split('\n').map((line, index) => {
+        output = output.split('\n').map((line, index) => {
             const reference = referenceLines[index] ?? '';
             const sent = burst.exec(line), measured = burst.exec(reference);
             if (sent && measured && sent[1] === measured[1] && sent[5] === measured[5]) {
