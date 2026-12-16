@@ -131,10 +131,13 @@ uniform int u_framebufferFormat;
   uniform highp ivec3 u_geTextureDx;
   uniform highp ivec3 u_geTextureDy;
   uniform highp vec3 u_geTextureScale;
-  #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
+  #ifndef TEXTURE_PROJECTION
     uniform highp ivec3 u_geTextureEdgeBase;
     uniform highp ivec3 u_geTextureEdgeX;
     uniform highp ivec3 u_geTextureEdgeY;
+    uniform highp vec3 u_geRasterExpansion;
+  #endif
+  #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
     uniform int u_geTextureSpanDirection;
   #endif
 #endif
@@ -294,14 +297,27 @@ uniform float time;
 #if defined(TRIANGLE_PRIMITIVE) || defined(THROUGH_SPRITE) || (defined(GE_DEPTH) && defined(LINE_PRIMITIVE))
   uniform highp vec4 u_rasterEdgeBias;
 
+  highp vec2 rasterInterpolationOffset() {
+    highp vec2 offset = u_rasterEdgeBias.zw;
+    #if defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+      offset += (gl_FragCoord.xy - u_geRasterExpansion.xy) * u_geRasterExpansion.z;
+    #endif
+    return offset;
+  }
+
   highp vec4 originalRasterSample(highp vec4 value) {
     // Undo the viewport translation for interpolation using the affine value/w and 1/w planes.
     highp float reciprocalW = gl_FragCoord.w;
     highp vec4 plane = value * reciprocalW;
-    highp vec2 offset = u_rasterEdgeBias.zw;
+    highp vec2 offset = rasterInterpolationOffset();
     plane += dFdx(plane) * offset.x + dFdy(plane) * offset.y;
     reciprocalW += dFdx(reciprocalW) * offset.x + dFdy(reciprocalW) * offset.y;
     return plane / reciprocalW;
+  }
+  highp vec4 originalLinearSample(highp vec4 value) {
+    highp vec4 plane = value * gl_FragCoord.w;
+    highp vec2 offset = rasterInterpolationOffset();
+    return plane + dFdx(plane) * offset.x + dFdy(plane) * offset.y;
   }
 #endif
 
@@ -335,11 +351,13 @@ uniform float time;
     return uintBitsToFloat(floatBitsToUint(vec3(stq) * u_geTextureScale) & uvec3(0xffffff00u));
   }
 
-  #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
+  #ifndef TEXTURE_PROJECTION
     bool insideTextureTriangle(highp int x, highp int y) {
       return all(greaterThanEqual(u_geTextureEdgeBase + x * u_geTextureEdgeX + y * u_geTextureEdgeY, ivec3(0)));
     }
+  #endif
 
+  #if defined(MIPMAPS) && !defined(TEXTURE_PROJECTION)
     highp float textureSpanQ(highp ivec2 subpixel) {
       // The GE takes one mip level per group of four pixels, starting from the edge with the plane anchor.
       highp int first = ((subpixel.x >> 6) << 6) + 8;
@@ -365,7 +383,8 @@ void main() {
     // Multiplying by the fragment's reciprocal W restores screen-linear depth interpolation.
     highp float depth = v_geDepth * gl_FragCoord.w;
     #if defined(TRIANGLE_PRIMITIVE) || defined(LINE_PRIMITIVE) || defined(THROUGH_SPRITE)
-      depth += dFdx(depth) * u_rasterEdgeBias.z + dFdy(depth) * u_rasterEdgeBias.w;
+      highp vec2 offset = rasterInterpolationOffset();
+      depth += dFdx(depth) * offset.x + dFdy(depth) * offset.y;
     #endif
     depth = floor(depth);
     if (!(depth >= u_geDepthLimit.x && depth <= u_geDepthLimit.y)) discard;
@@ -382,7 +401,7 @@ void main() {
     #if defined(VERTEX_COLOR) || defined(LIGHTING)
       fragColor = v_Color;
       #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
-        highp vec4 color = originalRasterSample(v_Color);
+        highp vec4 color = originalLinearSample(v_Color);
         // Allow half a GE interpolation step for WebGL rounding before truncating to bytes.
         color = floor(color * 255.0 + 1.0 / 32768.0) / 255.0;
         fragColor = color;
@@ -445,21 +464,25 @@ void main() {
     #endif
     #if defined(LIGHTING) || defined(IMMEDIATE)
       #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
-        highp vec3 specular = originalRasterSample(vec4(v_Specular, 0.0)).rgb;
+        highp vec3 specular = originalLinearSample(vec4(v_Specular, 0.0)).rgb;
         fragColor.rgb += floor(specular * 255.0 + 1.0 / 65536.0) / 255.0;
       #else
         fragColor.rgb += v_Specular;
       #endif
     #endif
     #ifdef FOG
-      highp float fog = v_Fog;
+      highp float fog = v_Fog * gl_FragCoord.w;
       #ifdef TRIANGLE_PRIMITIVE
-        fog = originalRasterSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
+        fog = originalLinearSample(vec4(v_Fog, 0.0, 0.0, 0.0)).x;
       #endif
-      int factor = int(round(clamp(fog * gl_FragCoord.w, 0.0, 1.0) * 255.0));
+      int factor = int(round(clamp(fog, 0.0, 1.0) * 255.0));
       highp ivec3 lit = ivec3(round(clamp(fragColor.rgb, 0.0, 1.0) * 255.0));
       highp ivec3 fogColor = ivec3(round(u_fogColor.rgb * 255.0));
       fragColor.rgb = vec3((lit * factor + fogColor * (255 - factor) + 255) >> 8) / 255.0;
+    #endif
+    #if defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+      highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
+      if (!insideTextureTriangle(subpixel.x, subpixel.y)) discard;
     #endif
     #ifdef ALPHATEST
       int alpha = int(round(clamp(fragColor.a, 0.0, 1.0) * 255.0)) & alphaTestMask;
@@ -585,17 +608,30 @@ uniform highp mat4 u_modelViewProjMatrix;
   #endif
   #if defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE)
     uniform highp vec4 u_geVertexViewport;
+    #if defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+      uniform highp ivec3 u_geTextureVertexIds;
+      uniform highp vec3 u_geTextureVertexX;
+      uniform highp vec3 u_geTextureVertexY;
+      uniform highp vec3 u_geRasterExpansion;
+    #endif
     highp vec2 geVertexPosition(highp vec4 position, highp vec2 fallback) {
-      highp mat4 rows = transpose(u_modelViewProjMatrix);
-      highp float w = geMatrixRow(position, rows[3]);
-      highp vec2 scale = u_geVertexViewport.xy;
-      if (!(w > 0.0) || any(equal(scale, vec2(0.0)))) return fallback;
-      highp float reciprocalW = geReciprocal(w);
-      highp vec2 center = u_geVertexViewport.zw;
-      highp vec2 screen = vec2(geViewportCoordinate(geMatrixRow(position, rows[0]), reciprocalW, scale.x, center.x),
-                              geViewportCoordinate(geMatrixRow(position, rows[1]), reciprocalW, scale.y, center.y));
-      screen = floor(screen * 16.0) / 16.0;
-      return (screen - center) * vec2(1.0, -1.0) / abs(scale);
+      #if defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+        int vertex = gl_VertexID == u_geTextureVertexIds.x ? 0 : gl_VertexID == u_geTextureVertexIds.y ? 1 : 2;
+        highp vec2 screen = vec2(u_geTextureVertexX[vertex], u_geTextureVertexY[vertex]);
+        highp vec2 center = vec2(dot(u_geTextureVertexX, vec3(1.0 / 3.0)), dot(u_geTextureVertexY, vec3(1.0 / 3.0)));
+        return screen + (screen - center) * u_geRasterExpansion.z;
+      #else
+        highp mat4 rows = transpose(u_modelViewProjMatrix);
+        highp float w = geMatrixRow(position, rows[3]);
+        highp vec2 scale = u_geVertexViewport.xy;
+        if (!(w > 0.0) || any(equal(scale, vec2(0.0)))) return fallback;
+        highp float reciprocalW = geReciprocal(w);
+        highp vec2 center = u_geVertexViewport.zw;
+        highp vec2 screen = vec2(geViewportCoordinate(geMatrixRow(position, rows[0]), reciprocalW, scale.x, center.x),
+                                geViewportCoordinate(geMatrixRow(position, rows[1]), reciprocalW, scale.y, center.y));
+        screen = floor(screen * 16.0) / 16.0;
+        return (screen - center) * vec2(1.0, -1.0) / abs(scale);
+      #endif
     }
   #endif
 #endif
@@ -1153,6 +1189,14 @@ void main() {
     highp vec2 uv = uintBitsToFloat(floatBitsToUint(v_Texcoord.xy) & uvec2(0xffffff00u));
     highp vec2 st = uintBitsToFloat(floatBitsToUint(uv * q) & uvec2(0xffffff00u));
     v_Texcoord = vec4(st, q, 0.0) * gl_Position.w;
+  #endif
+  #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
+    #if defined(VERTEX_COLOR) || defined(LIGHTING)
+      v_Color *= gl_Position.w;
+    #endif
+    #if defined(LIGHTING) || defined(IMMEDIATE)
+      v_Specular *= gl_Position.w;
+    #endif
   #endif
 }
 `

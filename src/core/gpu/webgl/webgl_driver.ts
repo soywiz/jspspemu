@@ -755,9 +755,27 @@ export class WebGlPspDrawDriver {
                 if (!plane) return;
                 components.push(plane);
             }
-            const coverage = projection ? undefined : setup.coverage();
-            if (coverage?.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
-            planes.push({components, coverage, rightEdge: setup.rightEdge});
+            if (projection) {
+                planes.push({components});
+                continue;
+            }
+            const coverage = setup.coverage();
+            if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
+            const {viewport, offset} = this.state;
+            const x = points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
+            const y = points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
+            const [a, b, c] = points;
+            const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+            const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
+                Math.hypot(c.x - b.x, c.y - b.y));
+            // Expand each edge by at least one GE subpixel when possible. The fragment shader
+            // applies the GE edge equations, so WebGL can submit pixels on either side of a shared edge.
+            const expansion = Math.min(1, 3 / 16 * longestEdge / twiceArea);
+            const canvasScale = this.getScaleRatio();
+            const centerX = (a.x + b.x + c.x) / 3 * canvasScale;
+            const centerY = this.canvas.height - (a.y + b.y + c.y) / 3 * canvasScale;
+            planes.push({components, raster: {coverage, rightEdge: setup.rightEdge, ids: triangleIndices.slice(), x, y,
+                expansion, centerX, centerY}});
         }
         return planes;
     }
@@ -1173,12 +1191,16 @@ export class WebGlPspDrawDriver {
 					program.getUniform('u_geTextureDx').set3i(s.dx | 0, t.dx | 0, q.dx | 0);
 					program.getUniform('u_geTextureDy').set3i(s.dy | 0, t.dy | 0, q.dy | 0);
 					program.getUniform('u_geTextureScale').set3f(s.scale, t.scale, q.scale);
-					if (texturePlane.coverage) {
-						const [a, b, c] = texturePlane.coverage;
+					if (texturePlane.raster) {
+						const {coverage: [a, b, c], ids, x, y, centerX, centerY, expansion, rightEdge} = texturePlane.raster;
+						program.getUniform('u_geTextureVertexIds').set3i(ids[0], ids[1], ids[2]);
+						program.getUniform('u_geTextureVertexX').set3f(x[0], x[1], x[2]);
+						program.getUniform('u_geTextureVertexY').set3f(y[0], y[1], y[2]);
+						program.getUniform('u_geRasterExpansion').set3f(centerX, centerY, expansion);
 						program.getUniform('u_geTextureEdgeBase').set3i(a.base, b.base, c.base);
 						program.getUniform('u_geTextureEdgeX').set3i(a.x, b.x, c.x);
 						program.getUniform('u_geTextureEdgeY').set3i(a.y, b.y, c.y);
-						program.getUniform('u_geTextureSpanDirection').set1i(texturePlane.rightEdge ? -1 : 1);
+						program.getUniform('u_geTextureSpanDirection').set1i(rightEdge ? -1 : 1);
 					}
 				}
 				if (wrappedRows) this.drawWrappedColorRows(program, colorTarget,
