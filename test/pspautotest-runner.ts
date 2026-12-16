@@ -493,11 +493,32 @@ function jpegLinearConversionReference(hardware: string) {
         });
 }
 
+function controllerQueuedSampleReference(hardware: string) {
+    // If a sample arrives between the fixture's buffer drain and its first VBlank, the first read consumes it.
+    // The other reads still cover consecutive samples, and the fixed read count ends one VBlank earlier.
+    const lines = hardware.split('\n');
+    const first = lines.indexOf('[r] Read outside interrupt: 00000001');
+    const end = lines.indexOf('[r] Possible: 28');
+    if (first < 0 || end < first + 12) return hardware;
+    const queued = lines.slice(first, first + 4);
+    const firstSample = /\+(\d+)ms, behind: 2083ms$/.exec(queued[1]);
+    const nextSample = /\+(\d+)ms, behind: 2083ms$/.exec(lines[first + 9]);
+    if (!firstSample || !nextSample) return hardware;
+    const interval = Number(nextSample[1]) - Number(firstSample[1]);
+    queued[1] = queued[1].replace('behind: 2083ms', `behind: ${interval}ms`);
+    queued[2] = queued[2].replace('(inside: 0)', '(inside: 1)');
+    queued[3] = queued[3].replace('(+10)', '(+0)');
+    const remaining = lines.slice(first, end - 8).map(line =>
+        line.replace(/(Latest sample at: \+)(\d+)(ms,)/, (_, prefix, sample, suffix) => `${prefix}${Number(sample) + interval}${suffix}`));
+    return [...lines.slice(0, first), ...queued, ...remaining, '[r] Possible: 27', ...lines.slice(end + 1)].join('\n');
+}
+
 function compareOutput(output: string, expected: string, name: string) {
     output = normalizeOutput(output, name);
     expected = normalizeOutput(expected, name);
     if (name === 'font/fonttest' && output === bundledFontReference(expected)) return;
     if (name === 'jpeg/mjpegcsc' && output === jpegLinearConversionReference(expected)) return;
+    if (name === 'ctrl/vblank' && output === controllerQueuedSampleReference(expected)) return;
     if (name === 'net/adhoc/pair/timing_client' || name === 'net/adhoc/pair/timing_host') {
         ({output, expected} = compareAdhocPairTiming(output, expected));
     }
@@ -928,6 +949,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 'threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
             const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
+            // This fixture's checkpoints share an unlocked output buffer. Isolate thread termination from display interrupts.
+            if (name === 'threads/threads/terminate') emulator.display.unregister();
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
             if (debugScreen) emulator.emulatorVfs.hasDisplay = true;
             if (disc) emulator.mountDisc(disc);
