@@ -395,11 +395,6 @@ class PspGpuList {
 			!atStall && this.status !== DisplayListStatus.Paused;
 	}
 	
-	private gpuHang() {
-		console.error('GPU hang!');
-		debugger;
-	}
-
 	private runUntilStallInner() {
 		let memory = this.memory;
 		//let showOpcodes = this.showOpcodes;
@@ -410,18 +405,12 @@ class PspGpuList {
 		let localPrimCount = 0;
 		let stats = this.stats;
 		//let startTime = 0;
-		loop: while (stall4 === 0 || current4 !== stall4) {
+		loop: while (totalCommandsLocal < 30000 && (stall4 === 0 || current4 !== stall4)) {
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
 			let instruction = memory.readGeWord(instructionPC4);
 			let op = (instruction >> 24) & 0xFF;
 			let p = instruction & 0xFFFFFF;
-			
-			if (totalCommandsLocal >= 30000) {
-				this.gpuHang();
-				totalCommandsLocal = 0;
-				break;
-			}
 			
 			if (dumpFrameCommands) {
 				dumpFrameCommandsList.push(`${Op[op]}:${addressToHex(p)}`);

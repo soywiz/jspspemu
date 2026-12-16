@@ -21,6 +21,27 @@ import {PixelFormat} from "../src/core/pixelformat";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('executes GE commands on both sides of the display list chunk boundary', () => {
+        const memory = new TestMemory(0x20000);
+        const stats = new GpuStats();
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), stats);
+        const start = 0x100;
+        const boundary = start + 29999 * 4;
+        memory.sw(boundary, (GpuOpCodes.BONEMATRIXDATA << 24) | (MathFloat.reinterpretFloatAsInt(2) >>> 8));
+        memory.sw(boundary + 4, (GpuOpCodes.BONEMATRIXDATA << 24) | (MathFloat.reinterpretFloatAsInt(3) >>> 8));
+        memory.sw(boundary + 8, GpuOpCodes.END << 24);
+
+        gpu.register();
+        try {
+            gpu.listEnqueue(start, 0, 0, Stream.INVALID);
+            assert.equal(gpu.state.skinning.boneMatrices[0][0], 2);
+            assert.equal(gpu.state.skinning.boneMatrices[0][1], 3);
+            assert.equal(stats.totalCommands, 30002);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('restarts each triangle fan and only carries its own vertices into a continuation', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
