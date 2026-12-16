@@ -605,6 +605,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/primitives/trianglefan',
     'gpu/primitives/triangles',
     'gpu/primitives/trianglestrip',
+    'gpu/reflection/reflection',
     'gpu/rendertarget/copy',
     'gpu/rendertarget/depal',
     'gpu/simple/simple',

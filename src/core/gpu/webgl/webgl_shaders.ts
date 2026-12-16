@@ -383,8 +383,8 @@ void main() {
       fragColor = v_Color;
       #if defined(TRIANGLE_PRIMITIVE) && !defined(FLAT_SHADING)
         highp vec4 color = originalRasterSample(v_Color);
-        // The GE truncates interpolated colors to whole channels before texturing or blending.
-        color = floor(color * 255.0 + 1.0 / 65536.0) / 255.0;
+        // Allow half a GE interpolation step for WebGL rounding before truncating to bytes.
+        color = floor(color * 255.0 + 1.0 / 32768.0) / 255.0;
         fragColor = color;
       #endif
       #ifdef COLOR_PLANE

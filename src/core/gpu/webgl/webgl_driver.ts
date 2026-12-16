@@ -880,8 +880,11 @@ export class WebGlPspDrawDriver {
 		const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
 		const blend = state.blending;
 		const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+		const alphaTriangles = primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan &&
+			batch.indexCount <= 48 && blend.equation === GuBlendingEquation.Add &&
+			blend.functionSource === GuBlendingFactor.GU_SRC_ALPHA && blend.functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA;
 		const blendFramebuffer = !state.clearing && blend.enabled &&
-			(isSprite || state.dithering.enabled || state.drawPixelFormat === PixelFormat.RGBA_5650);
+			(isSprite || state.dithering.enabled || state.drawPixelFormat === PixelFormat.RGBA_5650 || alphaTriangles);
 		const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
 			factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
 			factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
@@ -969,9 +972,9 @@ export class WebGlPspDrawDriver {
 		if (plane) effects |= VertexEffects.ColorPlane;
 		const normalProjection = textureProjection && vs.hasNormal &&
 			state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL;
-		const autoMipmaps = state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS && vs.hasTexture &&
-			(effects & VertexEffects.Mipmaps) && state.texture.levelMode === TextureLevelMode.Auto;
-		const texturePlanes = !vs.transform2D && !vs.hasWeight && !batch.immediate && (effects & VertexEffects.Triangles) && (normalProjection || autoMipmaps)
+		const directTexture = textured && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS && vs.hasTexture &&
+			(!(effects & VertexEffects.Mipmaps) || state.texture.levelMode === TextureLevelMode.Auto);
+		const texturePlanes = !vs.transform2D && !vs.hasWeight && !batch.immediate && (effects & VertexEffects.Triangles) && (normalProjection || directTexture)
 			? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
 		const spriteMip = state.texture.mipmap;
 		const spriteTexturePlane = throughSprite && textured && vs.hasTexture && !morph && !batch.immediate &&
