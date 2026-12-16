@@ -93,6 +93,7 @@ interface InetAddress {
 interface Datagram {
     data: ArrayBuffer;
     from: InetAddress;
+    readyAt?: number;
 }
 
 interface InetSocket {
@@ -183,6 +184,7 @@ export class sceNetInet {
         if (this.initialized) return SceKernelErrors.ERROR_NET_INET_ALREADY_INITIALIZED;
         this.initialized = true;
         this.errno = new WeakMap();
+        this.context.threadManager.clock.advanceMicroseconds(690);
         return 0;
     }
 
@@ -198,6 +200,7 @@ export class sceNetInet {
         this.wirelessTx.clear();
         this.nextSocket = 1;
         this.nextPort = 49152;
+        this.context.threadManager.clock.advanceMicroseconds(142);
         this.wakeWaiters();
         return 0;
     }
@@ -309,6 +312,7 @@ export class sceNetInet {
         const socket = this.socketForCall(id, thread, reset ? 32 : 21);
         if (!socket) return this.fail(thread, EBADF);
         if (socket.endpoint) thread.manager.clock.advanceMicroseconds(reset ? 62 : 54);
+        else if (!reset && (socket.type === SOCK_STREAM || socket.type === SOCK_STREAM_RECORDS)) thread.manager.clock.advanceMicroseconds(15);
         this.sockets.delete(id);
         this.closeSocket(socket, reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
         for (const waiting of socket.listener?.pending ?? []) this.closeSocket(waiting, true);
@@ -378,6 +382,13 @@ export class sceNetInet {
 
     private canWait(thread: Thread) {
         return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled;
+    }
+
+    private serviceIngress(socket: InetSocket, thread: Thread) {
+        const ready = socket.endpoint?.readyAt ?? socket.datagrams[0]?.readyAt;
+        if (ready === undefined) return;
+        const clock = thread.manager.clock;
+        if (ready > clock.microseconds) clock.advanceMicroseconds(ready - clock.microseconds);
     }
 
     private readinessWork(count: number, firstId: number, scannedWords = 0) {
@@ -920,6 +931,7 @@ export class sceNetInet {
             const size = Math.min(count, socket.sendBuffer, available);
             const defer = socket.nonblocking || (flags & MSG_DONTWAIT) ||
                 (!socket.tcpNoDelay && (endpoint.peer?.buffered ?? 0) > 0);
+            const peer = !remote && !endpoint.peer?.buffered ? endpoint.peer : undefined;
             const bytes = input.sliceWithLength(0, size).toArrayBuffer();
             if (remote) remote.write(new Uint8Array(bytes));
             else endpoint.write(bytes, defer ? transfer => {
@@ -930,6 +942,7 @@ export class sceNetInet {
             } : undefined);
             // Small writes use the mbuf's inline storage. Larger writes also allocate a cluster.
             thread.manager.clock.advanceMicroseconds(90 + size / 36 + (size > 192 ? 15 : 0));
+            if (peer) peer.readyAt = thread.manager.clock.microseconds + TCP_LOOPBACK_TRANSFER_US;
             this.wakeWaiters();
             return this.succeed(thread, size);
         };
@@ -971,15 +984,15 @@ export class sceNetInet {
         if (!target && (loopback || address.ip === sourceIp) && socket.peer) {
             socket.pendingError = ECONNREFUSED;
             this.wakeWaiters();
-        } else if (target) this.enqueueDatagram(target, from, data);
+        } else if (target) this.enqueueDatagram(target, from, data, loopback ? clock.microseconds + 120 : undefined);
         return this.succeed(thread, count);
     }
 
-    private enqueueDatagram(socket: InetSocket, from: InetAddress, data: ArrayBuffer) {
+    private enqueueDatagram(socket: InetSocket, from: InetAddress, data: ArrayBuffer, readyAt?: number) {
         if (socket.peer && (socket.peer.ip !== from.ip || socket.peer.port !== from.port)) return;
         const cost = data.byteLength + SOCKADDR_SIZE;
         if (socket.queuedBytes + cost > socket.receiveBuffer) return;
-        socket.datagrams.push({data, from});
+        socket.datagrams.push({data, from, readyAt});
         socket.queuedBytes += cost;
         this.wakeWaiters();
     }
@@ -1056,6 +1069,7 @@ export class sceNetInet {
                 }
                 const bytes = endpoint.read(count, peek, minimum);
                 if (!bytes) return undefined;
+                this.serviceIngress(socket, thread);
                 thread.manager.clock.advanceMicroseconds(44 + bytes.length / 74 + (bytes.length > 4096 ? 36 : 0));
                 output(bytes, socket.peer, bytes.length);
                 if (!peek) {
@@ -1071,6 +1085,7 @@ export class sceNetInet {
                 return this.fail(thread, error);
             }
             if (!packet) return undefined;
+            this.serviceIngress(socket, thread);
             const size = Math.min(count, packet.data.byteLength);
             const release = packet.data.byteLength > 1024 && !peek ? 8 + packet.data.byteLength / 380 : 0;
             thread.manager.clock.advanceMicroseconds(28 + size / 92 + release);
@@ -1121,6 +1136,7 @@ export class sceNetInet {
                 const socket = this.sockets.get(id);
                 if (!socket) return this.fail(thread, EBADF);
                 if (readable && this.canRead(socket)) {
+                    this.serviceIngress(socket, thread);
                     result[0][word] |= bit;
                     ready++;
                 }
@@ -1171,7 +1187,10 @@ export class sceNetInet {
                 let returned = 0;
                 if (!socket) returned = POLLNVAL;
                 else {
-                    if ((events & POLLIN) && this.canRead(socket)) returned |= POLLIN;
+                    if ((events & POLLIN) && this.canRead(socket)) {
+                        this.serviceIngress(socket, thread);
+                        returned |= POLLIN;
+                    }
                     if ((events & POLLOUT) && this.canWrite(socket)) returned |= POLLOUT;
                 }
                 result.slice().writeUInt16(returned);

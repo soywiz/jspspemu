@@ -6,6 +6,7 @@ export class InetTcpEndpoint {
     endOfStream = false;
     reset = false;
     buffered = 0;
+    readyAt = 0;
     private outgoingBytes = 0;
     private writeAfterClose = false;
     private readonly chunks: Uint8Array[] = [];

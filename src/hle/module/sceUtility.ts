@@ -999,7 +999,9 @@ export class sceUtility {
 	@nativeFunction(0x1579A159, 150)
     @U32 sceUtilityLoadNetModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id < 1 || id > 7) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
-		return this.delayUtilityCall(thread, 25000, this.loadModule(PspModule.PSP_MODULE_NET_COMMON + id - 1, 'net'));
+		const module = PspModule.PSP_MODULE_NET_COMMON + id - 1;
+		const duration = [51400, 151100, 216800][id - 1] ?? 25000;
+		return this.delayUtilityCall(thread, duration, this.loadModule(module, 'net'));
 	}
 
 	@nativeFunction(0x64D50C56, 150)

@@ -25,6 +25,7 @@ export class sceNetResolver {
 	@I32 sceNetResolverInit() {
 		if (this.initialized) return Errors.ERROR_ALREADY;
 		this.initialized = true;
+		this.context.threadManager.clock.advanceMicroseconds(4);
 		return 0;
 	}
 
@@ -34,6 +35,7 @@ export class sceNetResolver {
 		for (const request of this.resolvers.values()) request?.cancel?.();
 		this.resolvers.clear();
 		this.nextId = 1;
+		this.context.threadManager.clock.advanceMicroseconds(4);
 		return 0;
 	}
 
@@ -123,18 +125,24 @@ export class sceNetResolver {
 		if (!async && !this.canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		const request: ResolverRequest = {};
 		const clock = thread.manager.clock;
+		const wireDeadline = clock.eventMicroseconds + 4200;
 		this.resolvers.set(id, request);
 		const promise = request.promise = new PromiseFast<number>(resolve => {
+			let cancelResponse: (() => void) | undefined;
 			const complete = (code: number) => {
 				cancelLookup();
 				cancelTimer();
+				cancelResponse?.();
 				request.cancel = undefined;
 				request.result = code;
 				if (!async) this.resolvers.set(id, null);
 				resolve(code);
 			};
-			const cancelLookup = lan.lookup(name.toLowerCase(), reverse, result => complete(result === undefined
-				? Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER : result === null ? Errors.ERROR_NET_RESOLVER_INVALID_HOST : store(result)));
+			const cancelLookup = lan.lookup(name.toLowerCase(), reverse, result => {
+				if (result === undefined) complete(Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER);
+				else cancelResponse = clock.schedule(Math.max(0, wireDeadline - clock.eventMicroseconds),
+					() => complete(result === null ? Errors.ERROR_NET_RESOLVER_INVALID_HOST : store(result)));
+			});
 			const deadline = Math.min(60, Math.max(1, timeout) * (Math.max(0, retries) + 1)) * 1000000;
 			const cancelTimer = clock.schedule(deadline, () => complete(Errors.ERROR_NET_RESOLVER_TIMEOUT));
 			request.cancel = () => complete(Errors.ERROR_NET_RESOLVER_STOPPED);

@@ -725,4 +725,5 @@ export const browserPspAutotests: readonly string[] = [
     'net/inet/pair/lan_client',
     'net/inet/pair/lan_host',
     'net/inet/sizes',
+    'net/inet/timing',
 ];

@@ -28,6 +28,7 @@ async function main() {
     const longAudioTest = cases.includes('audio/sascore/adsrcurve') || cases.includes('audio/reverb/volume');
     const longTextureTest = cases.length === 0 || cases.includes('gpu/texcolors/dxt5');
     const pairedTest = cases.some(name => /^net\/(?:adhoc|inet)\/pair\//.test(name));
+    const wifiTiming = cases.includes('net/inet/sizes') || cases.includes('net/inet/timing');
     // Secureversion opens and shuts down hundreds of PSP utility dialogs.
     const longJoinTest = !cases.length || cases.some(name => name.startsWith('net/adhoc/pair/joinrace_'));
     const longGameModeTest = cases.some(name => name.startsWith('net/adhoc/pair/gamemodesync_'));
@@ -37,7 +38,7 @@ async function main() {
         longJoinTest ? 220000 :
         longTextureTest || longVanishTest ? 190000 : longAudioTest || longGameModeTest ? 160000 :
         cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :
-        cases.includes('utility/savedata/deletebroken') || cases.includes('video/pmf/pmf') || pairedTest ? 100000 : 70000;
+        cases.includes('utility/savedata/deletebroken') || cases.includes('video/pmf/pmf') || pairedTest || wifiTiming ? 100000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
         args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
     const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');
@@ -117,7 +118,7 @@ async function main() {
     });
     // Use a local DNS zone so the infrastructure tests need no public network access.
     const resolveName = (name, reverse) => !reverse && name === 'www.ppsspp.org' ? '192.0.2.40' : null;
-    const needsRelay = !cases.length || pairedTest || cases.includes('net/inet/sizes') || cases.includes('net/inet/timing');
+    const needsRelay = !cases.length || pairedTest || wifiTiming;
     const relay = needsRelay ? connectToServer(server, {resolveName}) : undefined;
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');

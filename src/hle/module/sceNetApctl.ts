@@ -5,7 +5,7 @@ import type {WlanAccessPoint} from "../config";
 import {formatIPv4} from '../manager/inet_lan';
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
-import {I32, nativeFunction, PTR, STRING, U32} from "../utils";
+import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 
 const enum State { Disconnected, Scanning, Joining, GettingIp, GotIp }
 const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, GotIp, Disconnect, Error, ScanSsidComplete = 11 }
@@ -18,6 +18,7 @@ export class sceNetApctl {
     private state = State.Disconnected;
     private cancelOperation?: () => void;
     private connected?: WlanAccessPoint;
+    private readonly knownAccessPoints = new Set<WlanAccessPoint>();
     private eventThread?: Thread;
     private readonly pendingCallbacks: Array<{address: number, args: number[]}> = [];
     private readonly handlers = new Map<number, {address: number, argument: number}>();
@@ -44,6 +45,7 @@ export class sceNetApctl {
             throw error;
         }
         this.initialized = true;
+        manager.clock.advanceMicroseconds(185);
         return 0;
     }
 
@@ -63,6 +65,7 @@ export class sceNetApctl {
         this.context.netManager.leaveInfrastructure();
         this.state = State.Disconnected;
         this.initialized = false;
+        this.context.threadManager.clock.advanceMicroseconds(146);
         return 0;
     }
 
@@ -74,21 +77,24 @@ export class sceNetApctl {
             return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
         }
         memory.sw(address, this.state);
+        this.context.threadManager.clock.advanceMicroseconds(0.18);
         return 0;
     }
 
     @nativeFunction(0xCFB957C6, 150)
-    @I32 sceNetApctlConnect(@I32 profile: number) {
+    @I32 sceNetApctlConnect(@I32 profile: number, @THREAD thread: Thread) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         if (profile < 0) return Errors.ERROR_NETPARAM_BAD_CONFIG_ID;
         const config = this.context.config;
         const ssid = config.wlanProfiles[profile];
         if (ssid === undefined) return Errors.ERROR_NETPARAM_BAD_NETCONF;
         if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
+        const accessPoint = config.wlanAccessPoints.find(entry => entry.ssid === ssid);
+        const known = accessPoint !== undefined && this.knownAccessPoints.has(accessPoint);
+        const association = accessPoint?.localNetwork ? known ? 2420000 : 2570000 : 350000;
         this.notify(State.Joining, Event.ConnectRequest);
-        this.schedule(350000, () => {
+        this.schedule(association, () => {
             const network = this.context.netManager;
-            const accessPoint = config.wlanAccessPoints.find(entry => entry.ssid === ssid);
             if (network.adhocGroup !== undefined || !accessPoint) {
                 this.notify(State.Disconnected, Event.Error, network.adhocGroup !== undefined
                     ? Errors.ERROR_WLAN_ALREADY_IN_USE : 0x80410a07);
@@ -100,14 +106,21 @@ export class sceNetApctl {
             if (accessPoint.localNetwork) network.joinInfrastructure(accessPoint.bssid, lease => {
                 if (this.connected !== accessPoint) return;
                 if (lease) {
-                    if (this.state === State.GettingIp) this.notify(State.GotIp, Event.GotIp);
+                    if (this.cancelOperation) return;
+                    const dhcp = known ? 1150000 : 4050000;
+                    this.schedule(dhcp, () => {
+                        this.knownAccessPoints.add(accessPoint);
+                        this.notify(State.GotIp, Event.GotIp);
+                    });
                 } else {
+                    this.cancelOperation?.();
+                    this.cancelOperation = undefined;
                     this.connected = undefined;
                     this.notify(State.Disconnected, Event.Error, Errors.ERROR_NET_APCTL_NOT_CONNECTED);
                 }
             });
         });
-        return 0;
+        return accessPoint?.localNetwork ? thread.runKernelWork(11150, 0, false) : 0;
     }
 
     @nativeFunction(0x24FE91A1, 150)
@@ -117,7 +130,7 @@ export class sceNetApctl {
         this.cancelOperation = undefined;
         this.scanQueued = this.scanningBySsid = false;
         if (this.state !== State.Disconnected) {
-            this.schedule(60000, () => {
+            this.schedule(this.connected?.localNetwork ? 1080000 : 60000, () => {
                 this.connected = undefined;
                 this.context.netManager.leaveInfrastructure();
                 this.notify(State.Disconnected, Event.Disconnect);
@@ -136,6 +149,7 @@ export class sceNetApctl {
         const size = [64, 6, 32, 4, 4, 1, 1, 1, 16, 16, 16, 16, 16][code];
         if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
         if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+        this.context.threadManager.clock.advanceMicroseconds(8.2);
         switch (code) {
             case 0:
             case 2:

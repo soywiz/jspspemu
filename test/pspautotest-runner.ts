@@ -498,6 +498,44 @@ function compareOutput(output: string, expected: string, name: string) {
             }) ? reference : line;
         }).join('\n');
     }
+    if (name === 'net/inet/timing') {
+        const referenceLines = expected.split('\n');
+        const sample = /^(\s+.*?)\s+n=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/;
+        const repeated = /^(\s+.*?)\s+(\d+\.\d+) us each \((\d+) calls\)$/;
+        const event = /^(\s+\+)\s*(\d+) us(: state .*)$/;
+        const duration = /^(\s+.*?)\s*(\d+) us$/;
+        output = output.split('\n').map((line, index) => {
+            const reference = referenceLines[index] ?? '';
+            const actual = sample.exec(line), captured = sample.exec(reference);
+            if (actual && captured && actual[1] === captured[1] && actual[2] === captured[2]) {
+                const [min, median, average, max] = actual.slice(3).map(Number);
+                const [first, typical, , last] = captured.slice(3).map(Number);
+                const lower = first - Math.max(3, first * 0.16);
+                const upper = last > typical * 2 ? last : typical + Math.max(3, typical * 0.17);
+                // The captured minima bound the fastest path. The scheduler can move a request within the observed range.
+                return min >= lower && min <= Math.min(median, average) && max >= Math.max(median, average) &&
+                    median <= upper && average <= Math.max(last + 10, upper) && max <= Math.max(last + 150, last * 2)
+                    ? reference : line;
+            }
+            const batch = repeated.exec(line), batchRef = repeated.exec(reference);
+            if (batch && batchRef && batch[1] === batchRef[1] && batch[3] === batchRef[3]) {
+                const typical = Number(batchRef[2]);
+                return Number(batch[2]) > 0 && Math.abs(Number(batch[2]) - typical) <= Math.max(1.1, typical / 5) ? reference : line;
+            }
+            const transition = event.exec(line), transitionRef = event.exec(reference);
+            if (transition && transitionRef && transition[3] === transitionRef[3]) {
+                const microseconds = Number(transitionRef[2]);
+                return Math.abs(Number(transition[2]) - microseconds) <= Math.max(1000, microseconds / 10) ? reference : line;
+            }
+            const single = duration.exec(line), singleRef = duration.exec(reference);
+            if (single && singleRef && single[1].trim() === singleRef[1].trim()) {
+                const typical = Number(singleRef[2]);
+                const margin = Math.max(3, typical * (typical < 1000 ? 0.3 : 1 / 6));
+                return Number(single[2]) > 0 && Math.abs(Number(single[2]) - typical) <= margin ? reference : line;
+            }
+            return line;
+        }).join('\n');
+    }
     if (name === 'net/adhoc/sizes') {
         const referenceLines = expected.split('\n');
         const timing = /\bmin\s+(\d+) med\s+(\d+) us/g;
@@ -612,6 +650,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     if (name === 'video/pmf/pmf') deadlineMs = browser ? 90000 : 60000;
     const paired = browser && /^net\/(?:adhoc|inet)\/pair\//.test(name);
+    const wifiTiming = name === 'net/inet/sizes' || name === 'net/inet/timing';
+    if (wifiTiming) deadlineMs = 90000;
     if (paired) deadlineMs = 90000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
     if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
@@ -631,13 +671,13 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
     // A paired test exchanges packets in real time across two browser frames.
     const memory = name === 'threads/threads/create' ? createMemory(64 * 1024 * 1024) : undefined;
-    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired);
+    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired || (browser && wifiTiming));
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;
     emulator.config.nickname = 'shadow';
     emulator.config.wlanPowerSave = false;
-    if (name.startsWith('net/inet/pair/lan_') || name === 'net/inet/sizes' || name === 'net/inet/timing') {
+    if (name.startsWith('net/inet/pair/lan_') || wifiTiming) {
         emulator.config.wlanAccessPoints = [{ssid: 'PSP LAN', bssid: Uint8Array.of(2, 0, 0, 0, 0, 3),
             channel: 6, strength: 90, security: 0, localNetwork: true}];
         emulator.config.wlanProfiles[1] = 'PSP LAN';

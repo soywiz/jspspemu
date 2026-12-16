@@ -2,7 +2,8 @@
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {FBYTES, I32, nativeFunction, PTR} from "../utils";
+import type {Thread} from '../manager/thread';
+import {FBYTES, I32, nativeFunction, PTR, THREAD} from "../utils";
 
 export class sceNet {
 	private poolSize = 0;
@@ -14,17 +15,20 @@ export class sceNet {
         @I32 calloutprio: number,
         @I32 calloutstack: number,
         @I32 netintrprio: number,
-        @I32 netintrstack: number
+        @I32 netintrstack: number,
+        @THREAD thread: Thread
     ) {
 		if (memoryPoolSize <= 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE;
 		if (calloutprio < 8 || calloutprio > 0x77 || netintrprio < 8 || netintrprio > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
 		this.poolSize = Math.max(0, memoryPoolSize - 0x20);
+		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
 		return 0;
 	}
 
 	@nativeFunction(0x281928A9, 150)
-	@I32 sceNetTerm() {
+	@I32 sceNetTerm(@THREAD thread: Thread) {
 		this.poolSize = 0;
+		thread.manager.clock.advanceMicroseconds(240);
 		return 0;
 	}
 
