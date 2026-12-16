@@ -2785,7 +2785,20 @@ export class FunctionGenerator {
 				}
 
                 this.instructionAst.forgetPrefixes();
-				PC += 4;
+                if (!labels[PC + 4]) {
+                    PC += 4;
+                } else if (!type.isJumpNoLink && !di.isUnconditional) {
+                    // Entering a delay slot directly runs it as an ordinary instruction.
+                    // A branch falling through has already handled the slot and must skip that copy.
+                    if (nextAddress <= info.max) {
+                        info.labels[nextAddress] = true;
+                        labels[nextAddress] ??= ast.label(nextAddress);
+                        func.add(ast.sjump(ast.raw('true'), nextAddress));
+                    } else {
+                        func.add(ast.raw(`${state_PC} = ${nextAddressHex}; ${state_jumpCall} = null;`));
+                        func.add(ast._return());
+                    }
+                }
 			}
 		}
         const code = func.toJs();

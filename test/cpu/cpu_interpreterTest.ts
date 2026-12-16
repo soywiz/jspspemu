@@ -116,4 +116,36 @@ describe("cpu_interpreter", () => {
             assert.equal(state.RA, 0);
         }
     });
+
+    it('can enter a branch delay slot directly and executes it at most once per path', () => {
+        const memory = new TestMemory(1024);
+        const entry = 0x100;
+        const program = [
+            0x10200002, // beq r1, r0, slot
+            0x24630001, // addiu r3, r3, 1
+            0x10400002, // beq r2, r0, end (also tested as beql)
+            0x24630002, // slot: addiu r3, r3, 2
+            0x24630004, // addiu r3, r3, 4
+            0x03e00008, // end: jr ra
+            0x24630008, // addiu r3, r3, 8
+        ];
+        program.forEach((word, index) => memory.sw(entry + index * 4, word));
+
+        for (const likely of [false, true]) {
+            memory.sw(entry + 8, likely ? 0x50400002 : program[2]);
+            for (const backend of ['interpreter', 'javascript', 'wasm'] as const) {
+                const config = new CpuConfig();
+                config.backend = backend;
+                for (const [first, second, result] of [[0, 0, 15], [1, 0, 11], [1, 1, likely ? 13 : 15]]) {
+                    const state = new CpuState(memory, new SyscallManager({}), config);
+                    state.setPC(entry);
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setGPR(1, first);
+                    state.setGPR(2, second);
+                    CpuExecutor.executeAtPC(state);
+                    assert.equal(state.getGPR(3), result);
+                }
+            }
+        }
+    });
 })
