@@ -9,6 +9,7 @@ import {SasReverb} from "../../core/sas_reverb";
 import {VagSoundSource} from "../../format/vag";
 import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
+import {SasAtrac3Source} from "./SasAtrac3Source";
 
 const PSP_SAS_VOL_MAX = 0x1000;
 const PSP_SAS_PITCH_BASE = 0x1000;
@@ -70,26 +71,68 @@ export class sceSasCore {
 	@nativeFunction(0x99944089, 150)
     @U32 __sceSasSetVoice(@I32 sasCorePointer: number, @I32 voiceId: number, @U32 address: number, @I32 bytes: number, @I32 loop: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		if (voice.source instanceof SasAtrac3Source) return SceKernelErrors.ERROR_SAS_ATRAC3_ALREADY_SET;
 		if (bytes === 0 || (bytes & 15) !== 0) return SceKernelErrors.ERROR_SAS_INVALID_ADPCM_SIZE;
 		if (loop !== 0 && loop !== 1) return SceKernelErrors.ERROR_SAS_INVALID_LOOP_POS;
 		const memory = this.context.memory;
 		if (!memory.isValidAddress(address)) return 0;
 		const length = Math.max(0, Math.min(bytes, memory.availableAfterAddress(address))) & ~15;
 		const stream = memory.getPointerStream(address, length);
-		if (stream && stream !== Stream.INVALID) this.getSasCoreVoice(sasCorePointer, voiceId).setSource(VagSoundSource.fromSasBlocks(stream, loop !== 0));
+		if (stream && stream !== Stream.INVALID) voice.setSource(VagSoundSource.fromSasBlocks(stream, loop !== 0));
 		return 0;
 	}
 
 	@nativeFunction(0xE1CD9561, 150)
     @U32 __sceSasSetVoicePCM(@I32 sasCorePointer: number, @I32 voiceId: number, @U32 address: number, @I32 samples: number, @I32 loop: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		const voice = this.getSasCoreVoice(sasCorePointer, voiceId);
+		if (voice.source instanceof SasAtrac3Source) return SceKernelErrors.ERROR_SAS_ATRAC3_ALREADY_SET;
 		if (samples <= 0 || samples > 0x10000) return SceKernelErrors.ERROR_SAS_INVALID_SIZE;
 		if (loop >= samples) return SceKernelErrors.ERROR_SAS_INVALID_LOOP_POS;
 		const memory = this.context.memory;
 		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < samples * 2) return 0;
 		const stream = memory.getPointerStream(address, samples * 2);
-		if (stream && stream !== Stream.INVALID) this.getSasCoreVoice(sasCorePointer, voiceId).setSource(new PcmSoundSource(stream, loop));
+		if (stream && stream !== Stream.INVALID) voice.setSource(new PcmSoundSource(stream, loop));
 		return 0;
+	}
+
+	@nativeFunction(0x4AA9EAD6, 150)
+    @U32 __sceSasSetVoiceATRAC3(@U32 core: number, @I32 voiceId: number, @U32 atracContext: number) {
+		const voice = this.core.voices[voiceId];
+		if (!voice) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		if (voice.source instanceof SasAtrac3Source) return SceKernelErrors.ERROR_SAS_ATRAC3_ALREADY_SET;
+		const source = this.context.atrac?.createSasSource(atracContext);
+		if (!source) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
+		voice.setSource(source);
+		this.writeAtracVoicePointer(core, voiceId, atracContext);
+		return 0;
+	}
+
+	@nativeFunction(0x7497EA85, 150)
+    @U32 __sceSasConcatenateATRAC3(@U32 core: number, @I32 voiceId: number, @U32 data: number, @I32 size: number) {
+		const voice = this.core.voices[voiceId];
+		if (!voice) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		return voice.source instanceof SasAtrac3Source
+			? voice.source.concatenate(data, size) : SceKernelErrors.ERROR_SAS_ATRAC3_NOT_SET;
+	}
+
+	@nativeFunction(0xF6107F00, 150)
+    @U32 __sceSasUnsetATRAC3(@U32 core: number, @I32 voiceId: number) {
+		const voice = this.core.voices[voiceId];
+		if (!voice) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		if (!(voice.source instanceof SasAtrac3Source)) return SceKernelErrors.ERROR_SAS_ATRAC3_NOT_SET;
+		voice.setSource(null);
+		voice.on = voice.playing = voice.paused = false;
+		voice.envelope.end();
+		this.writeAtracVoicePointer(core, voiceId, 0);
+		return 0;
+	}
+
+	private writeAtracVoicePointer(core: number, voiceId: number, address: number) {
+		const memory = this.context.memory;
+		const slot = core + 20 + voiceId * SAS_VOICE_STRIDE;
+		if (memory.isValidAddress(slot) && memory.availableAfterAddress(slot) >= 4) memory.writeInt32(slot, address);
 	}
 
 	@nativeFunction(0x50A14DFC, 150)
@@ -416,7 +459,7 @@ class Voice {
 		this.envelope.keyOff();
 	}
 
-	setSource(source: SoundSource) {
+	setSource(source: SoundSource | null) {
 		this.source = source;
 		this.resetSource();
 	}

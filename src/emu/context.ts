@@ -18,6 +18,7 @@ import {FileManager} from "../hle/manager/file";
 import {Interop} from "../hle/manager/interop";
 import type {sceJpeg} from "../hle/module/sceJpeg";
 import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
+import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
 
 export interface ISymbol {
@@ -75,6 +76,7 @@ export class EmulatorContext {
     compiledSdkVersion = 0;
     jpeg?: sceJpeg;
     audiocodec?: sceAudiocodec;
+    atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;
     loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;
     showSystemMessage?: (message: string, yesNo: boolean) => boolean;

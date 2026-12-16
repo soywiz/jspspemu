@@ -10,6 +10,8 @@ import {Atrac3plusConstants, CodecType} from "../../me/atrac3plus/Atrac3plusCons
 import {IMemory} from "../../me/MeUtils";
 import {MemoryPartition} from "../manager/memory";
 import {Thread} from "../manager/thread";
+import {SasAtrac3Source} from "./SasAtrac3Source";
+import {Memory} from "../../core/memory";
 
 type Int = number
 
@@ -32,7 +34,17 @@ const enum AtracBufferState {
 }
 
 export class sceAtrac3plus {
-	constructor(private context: EmulatorContext) { }
+	constructor(private context: EmulatorContext) {
+        context.atrac = this;
+    }
+
+    createSasSource(address: number) {
+        const physical = address & Memory.MASK;
+        const id = this.atracIDs.find(slot => slot?.context?.low === physical);
+        if (!id || !id.atrac3Decoder || id.atrac3Decoder.mode !== Atrac3Mode.Mono) return;
+        if (this.getBufferState(id) !== AtracBufferState.Sas) return;
+        return new SasAtrac3Source(this.context.memory, physical, id.info.atracBytesPerFrame);
+    }
 
     getMaxSamples(codecType: CodecType) {
         switch (codecType) {
@@ -207,7 +219,7 @@ export class sceAtrac3plus {
             }
             this.context.memory.memset(id.context.low, 0, atracContextSize);
         }
-        this.writeAtracContext(atID, id, create);
+        if (create || this.getBufferState(id) !== AtracBufferState.Sas) this.writeAtracContext(atID, id, create);
         return id.context!.low;
     }
 
@@ -396,6 +408,7 @@ export class sceAtrac3plus {
     @U32 sceAtracReleaseAtracID(@I32 atID: number) {
 		if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const atrac = this.getAtrac(atID);
+        if (this.getBufferState(atrac) === AtracBufferState.Sas) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         this.previousSecondBuffers[atID] = {address: atrac.secondBufferAddress, capacity: atrac.secondBufferCapacity};
         atrac.context?.deallocate();
         this.atracIDs[atID] = undefined;
