@@ -321,7 +321,7 @@ uniform float time;
   }
 #endif
 
-#if defined(TEXTURE_PROJECTION) || (defined(VERTEX_TEXTURE) && defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D))
+#if defined(TEXTURE_PROJECTION) || (defined(VERTEX_TEXTURE) && defined(TRIANGLE_PRIMITIVE) && (!defined(TRANSFORM_2D) || defined(TEXTURE_PLANE)))
   ${geReciprocalShader}
 
   highp vec3 perspectiveTextureSample(highp vec3 value) {
@@ -419,7 +419,7 @@ void main() {
       if (u_enableTextures != 0) {
         highp float lodQ = gl_FragCoord.w;
         highp float autoGradient = -1.0;
-        #if defined(TEXTURE_PROJECTION) || (defined(TRIANGLE_PRIMITIVE) && !defined(TRANSFORM_2D))
+        #if defined(TEXTURE_PROJECTION) || (defined(TRIANGLE_PRIMITIVE) && (!defined(TRANSFORM_2D) || defined(TEXTURE_PLANE)))
           #ifdef TEXTURE_PLANE
             highp ivec2 subpixel = ivec2(floor(gePixelPosition() * 16.0));
             highp vec3 texcoord = texturePlaneSample(subpixel);
@@ -566,6 +566,19 @@ uniform highp mat4 u_modelViewProjMatrix;
 #ifdef GE_DEPTH
   out highp float v_geDepth;
 #endif
+#if defined(TRIANGLE_PRIMITIVE) && defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+  uniform highp ivec3 u_geTextureVertexIds;
+  uniform highp vec3 u_geTextureVertexX;
+  uniform highp vec3 u_geTextureVertexY;
+  uniform highp vec3 u_geRasterExpansion;
+
+  highp vec2 geTextureVertexPosition() {
+    int vertex = gl_VertexID == u_geTextureVertexIds.x ? 0 : gl_VertexID == u_geTextureVertexIds.y ? 1 : 2;
+    highp vec2 screen = vec2(u_geTextureVertexX[vertex], u_geTextureVertexY[vertex]);
+    highp vec2 center = vec2(dot(u_geTextureVertexX, vec3(1.0 / 3.0)), dot(u_geTextureVertexY, vec3(1.0 / 3.0)));
+    return screen + (screen - center) * u_geRasterExpansion.z;
+  }
+#endif
 #if !defined(TRANSFORM_2D) && (defined(GE_DEPTH) || defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE) || defined(LIGHTING))
     ${geReciprocalShader}
 
@@ -609,18 +622,9 @@ uniform highp mat4 u_modelViewProjMatrix;
   #endif
   #if defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE)
     uniform highp vec4 u_geVertexViewport;
-    #if defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
-      uniform highp ivec3 u_geTextureVertexIds;
-      uniform highp vec3 u_geTextureVertexX;
-      uniform highp vec3 u_geTextureVertexY;
-      uniform highp vec3 u_geRasterExpansion;
-    #endif
     highp vec2 geVertexPosition(highp vec4 position, highp vec2 fallback) {
-      #if defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
-        int vertex = gl_VertexID == u_geTextureVertexIds.x ? 0 : gl_VertexID == u_geTextureVertexIds.y ? 1 : 2;
-        highp vec2 screen = vec2(u_geTextureVertexX[vertex], u_geTextureVertexY[vertex]);
-        highp vec2 center = vec2(dot(u_geTextureVertexX, vec3(1.0 / 3.0)), dot(u_geTextureVertexY, vec3(1.0 / 3.0)));
-        return screen + (screen - center) * u_geRasterExpansion.z;
+      #if defined(TRIANGLE_PRIMITIVE) && defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+        return geTextureVertexPosition();
       #else
         highp mat4 rows = transpose(u_modelViewProjMatrix);
         highp float w = geMatrixRow(position, rows[3]);
@@ -1098,7 +1102,11 @@ void main() {
     #endif
 
     gl_Position = u_modelViewProjMatrix * pos;
-    #ifndef TRANSFORM_2D
+    #ifdef TRANSFORM_2D
+      #if defined(TRIANGLE_PRIMITIVE) && defined(TEXTURE_PLANE) && !defined(TEXTURE_PROJECTION)
+        gl_Position.xy = geTextureVertexPosition() * gl_Position.w;
+      #endif
+    #else
       if (u_geDepthClamp == 1 && gl_Position.w < 0.0 && gl_Position.z == -gl_Position.w) gl_Position *= -1.0;
       gl_Position.xy *= u_viewportSign;
       #if defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE)

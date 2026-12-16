@@ -779,8 +779,10 @@ export class WebGlPspDrawDriver {
         const matrix = new Float32Array(16);
         if (projection) mat4.from4x3(matrix, texture.matrix);
         const mip = texture.mipmap;
-        const ratio = mip.textureWidth / Math.min(mip.textureWidth, mip.bufferWidth);
-        const divisor = vertex.texture === NumericEnum.Byte ? 128 : vertex.texture === NumericEnum.Short ? 32768 : 1;
+        const rowWidth = Math.min(mip.textureWidth, mip.bufferWidth);
+        if (!rowWidth) return;
+        const ratio = mip.textureWidth / rowWidth;
+        const divisor = vertex.texture === NumericEnum.Byte ? 128 : vertex.texture === NumericEnum.Short && !vertex.transform2D ? 32768 : 1;
         const normal = new Float32Array(3);
         const triangleIndices = new Uint32Array(3);
         const planes = [];
@@ -800,8 +802,9 @@ export class WebGlPspDrawDriver {
                 } else {
                     const u = readVertexComponent(view, base + vertex.textureOffset, vertex.texture, true) / divisor;
                     const v = readVertexComponent(view, base + vertex.textureOffset + vertex.textureSize, vertex.texture, true) / divisor;
-                    coordinates = [addViewportCenter(truncateFloat24(u * texture.scaleU), texture.offsetU) * ratio,
-                        addViewportCenter(truncateFloat24(v * texture.scaleV), texture.offsetV), 1];
+                    coordinates = vertex.transform2D ? [u, v, 1] :
+                        [addViewportCenter(truncateFloat24(u * texture.scaleU), texture.offsetU) * ratio,
+                            addViewportCenter(truncateFloat24(v * texture.scaleV), texture.offsetV), 1];
                 }
                 const stq = coordinates.map(value => truncateFloat24(truncateFloat24(value) * point.reciprocalW));
                 points.push({...point, stq});
@@ -812,6 +815,8 @@ export class WebGlPspDrawDriver {
             for (let axis = 0; axis < 3; axis++) {
                 const plane = geTexturePlane(setup, points.map(point => point.stq[axis]));
                 if (!plane) return;
+                // Through-mode vertices carry texel coordinates. Normalize only after setting up the plane.
+                if (vertex.transform2D && axis < 2) plane.scale /= axis ? mip.textureHeight : rowWidth;
                 components.push(plane);
             }
             if (projection) {
@@ -821,8 +826,10 @@ export class WebGlPspDrawDriver {
             const coverage = setup.coverage();
             if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
             const {viewport, offset} = this.state;
-            const x = points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
-            const y = points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
+            const x = vertex.transform2D ? points.map(point => point.x * 2 / drawWidth - 1) :
+                points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
+            const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / 272) :
+                points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
             const [a, b, c] = points;
             const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
             const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
@@ -1002,6 +1009,7 @@ export class WebGlPspDrawDriver {
 		const rasterizableFog = fog && this.enableColors && Number.isFinite(state.fog.far) && Number.isFinite(state.fog.dist);
 		const rasterizableTriangles = rasterizable && (!fog || rasterizableFog) && !feedback &&
 			primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
+		const largeViewport = Math.abs(state.viewport.width) > drawWidth / 2 || Math.abs(state.viewport.height) > 272 / 2;
 		const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
 		let rasterized: RasterizedPrimitiveBatch | undefined;
 		if (rasterizable && !fog && linePrimitive) {
@@ -1016,14 +1024,15 @@ export class WebGlPspDrawDriver {
 			}
 		} else if (rasterizableTriangles && vs.transform2D && !state.culling.enabled) {
 			rasterized = this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth);
-		} else if (rasterizableTriangles && !vs.transform2D && (filtered?.crossesNear || (drawIndices.length <= 12 && (fog || depth)))) {
+		} else if (rasterizableTriangles && !vs.transform2D &&
+			(filtered?.crossesNear || (drawIndices.length <= 12 && (fog || depth || largeViewport)))) {
 			// Keep larger meshes on the GPU. Small batches can use the GE's fixed-point fog and depth planes.
 			const projected = projectTriangles(state, this.transformMatrix, vs, input, filtered?.primitive ?? primType,
 				filtered?.indices ?? drawIndices, rasterizableFog ? this.worldViewMatrix : undefined);
 			if (projected) {
 				const triangleFog = projected.fog ? {factors: projected.fog, color: state.data[Op.FCOL]} : undefined;
 				rasterized = this.rasterizeTriangleBatch(projected.vertices, vs, this.pointIndices(projected.vertices.length / vs.size),
-					PrimitiveType.Triangles, depth, filtered?.crossesNear, triangleFog);
+					PrimitiveType.Triangles, depth, filtered?.crossesNear || largeViewport, triangleFog);
 			}
 		}
 		if (rasterized) {
@@ -1090,9 +1099,10 @@ export class WebGlPspDrawDriver {
 		if (plane) effects |= VertexEffects.ColorPlane;
 		const normalProjection = textureProjection && vs.hasNormal &&
 			state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL;
-		const directTexture = textured && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS && vs.hasTexture &&
+		const directTexture = textured && (vs.transform2D || state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS) && vs.hasTexture &&
 			(!(effects & VertexEffects.Mipmaps) || state.texture.levelMode === TextureLevelMode.Auto);
-		const texturePlanes = !vs.transform2D && !vs.hasWeight && !batch.immediate && (effects & VertexEffects.Triangles) && (normalProjection || directTexture)
+		const texturePlanes = !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
+			(effects & VertexEffects.Triangles) && (normalProjection || directTexture)
 			? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
 		const spriteMip = state.texture.mipmap;
 		const spriteTexturePlane = throughSprite && textured && vs.hasTexture && !morph && !batch.immediate &&
@@ -1155,7 +1165,8 @@ export class WebGlPspDrawDriver {
             const viewportWidth = vs.transform2D ? this.canvas.width : Math.abs(state.viewport.width * 2) * ratio;
             const viewportHeight = vs.transform2D ? this.canvas.height : Math.abs(state.viewport.height * 2) * ratio;
             const line = (effects & VertexEffects.Lines) !== 0;
-            const step = !vs.transform2D && !line && vs.position === NumericEnum.Float ? 0 : 1 / 16;
+            const exactEdges = texturePlanes && !textureProjection;
+            const step = exactEdges || (!vs.transform2D && !line && vs.position === NumericEnum.Float) ? 0 : 1 / 16;
             const x = throughSprite ? 0 : line ? step : -step;
             const y = line ? 0 : step * (throughSprite ? ratio : 1);
             program.getUniform('u_rasterEdgeBias').set4f(viewportWidth > 0 ? 2 * x / viewportWidth : 0,
