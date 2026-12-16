@@ -7,7 +7,7 @@ import {OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
-import {create as createMemory, TestMemory} from "../src/core/memory";
+import {create as createMemory, Memory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
@@ -118,6 +118,47 @@ describe('gpu', () => {
 
             gpu.sync();
             Microtask.execute();
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('applies a GE buffer copy after earlier draws to the destination', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const list = 0x08000100;
+        const source = 0x08000200;
+        const frame = Memory.DEFAULT_FRAME_ADDRESS;
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const commands = [
+            command(GpuOpCodes.BASE, 0x80000),
+            command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
+            command(GpuOpCodes.VADDR, 0x300),
+            command(GpuOpCodes.FRAMEBUFWIDTH, 0x40008),
+            command(GpuOpCodes.PSM, PixelFormat.RGBA_8888),
+            command(GpuOpCodes.PRIM, (PrimitiveType.Triangles << 16) | 3),
+            command(GpuOpCodes.TRXSBP, source & 0xffffff),
+            command(GpuOpCodes.TRXSBW, 0x80008),
+            command(GpuOpCodes.TRXDBW, 0x40008),
+            command(GpuOpCodes.TRXKICK, 1),
+            command(GpuOpCodes.FINISH),
+            command(GpuOpCodes.END),
+        ];
+        commands.forEach((value, i) => memory.sw((list | 0x40000000) + i * 4, value));
+        memory.sw(source | 0x40000000, 0x12345678);
+        let destinationAtSubmission: number | undefined;
+        gpu.onDrawBatches.add(() => { destinationAtSubmission = memory.lwu(frame); });
+        gpu.register();
+        try {
+            const id = gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            assert.equal(destinationAtSubmission, 0);
+            assert.ok(gpu.renderPending);
+
+            memory.sw(frame, 0xfedcba98); // The earlier rendering reaches VRAM before the copy.
+            gpu.sync();
+            Microtask.execute();
+            assert.equal(memory.lwu(frame), 0x12345678);
             assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
         } finally {
             gpu.unregister();

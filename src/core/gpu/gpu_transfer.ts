@@ -1,13 +1,22 @@
 import {Memory} from '../memory';
 import {GpuOpCodes as Op} from './gpu_opcodes';
 
+function transferUsesVram(strideAndAddress: number) {
+    const upperAddress = (strideAndAddress << 8) & 0x0F000000;
+    return upperAddress === Memory.DEFAULT_FRAME_ADDRESS;
+}
+
+export function geTransferUsesVram(data: Uint32Array) {
+    return transferUsesVram(data[Op.TRXSBW]) || transferUsesVram(data[Op.TRXDBW]);
+}
+
 function transferRegion(address: number, strideAndAddress: number, position: number, pixelSize: number) {
     const base = (address & 0xFFFFF0) | ((strideAndAddress << 8) & 0x0F000000);
     const stride = strideAndAddress & 0x7F8;
     const rowBytes = stride > 0x400 ? 0 : stride * pixelSize;
     const x = (position & 0x3FF) * pixelSize;
     const y = (position >> 10) & 0x3FF;
-    const vram = base >= Memory.DEFAULT_FRAME_ADDRESS && base < Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_WINDOW_SIZE * 2;
+    const vram = transferUsesVram(strideAndAddress);
     return {start: base + y * rowBytes + x, rowBytes, vram};
 }
 

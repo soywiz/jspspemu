@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, readVertexComponent } from './gpu_vertex';
-import { copyGeTransfer } from './gpu_transfer';
+import { copyGeTransfer, geTransferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -509,6 +509,11 @@ class PspGpuList {
 					break;
 				case Op.TRXKICK: {
 					this.finishPrimBatch();
+					if (geTransferUsesVram(state.data) && this.gpu.finishRenderTargetWrites()) {
+						// Run the copy once earlier draws are visible in VRAM.
+						current4 = instructionPC4;
+						break loop;
+					}
 					const bytes = copyGeTransfer(memory, state.data, p);
 					if (this.clock) {
 						// Estimate block-transfer throughput at the PSP's default GE clock.
