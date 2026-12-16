@@ -34,7 +34,7 @@ export class SpriteExpander {
 	static forVertexInfo(vi: VertexInfo):SpriteExpanderFunc {
         const hash = vi.hash;
         if (!this.cache.has(hash)) {
-			this.cache.set(hash, <SpriteExpanderFunc>eval(`(function read_${vi.describe()}(input, output, count) { ${this.readAllCode(vi)} })`));
+			this.cache.set(hash, <SpriteExpanderFunc>(0, eval)(`(function read_${vi.describe()}(input, output, count) { ${this.readAllCode(vi)} })`));
 		}
 		return this.cache.get(hash)!;
 	}

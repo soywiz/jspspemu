@@ -1133,7 +1133,7 @@ if (typeof window.document != 'undefined') {
 		const requestId = event.data.requestId;
 		const args = event.data.args;
 		try {
-			eval(event.data.code);
+			(0, eval)(event.data.code);
 		} catch (e) {
 			console.error(e);
 			args = [];
@@ -1144,7 +1144,7 @@ if (typeof window.document != 'undefined') {
 	executeCommandAsync = (code: string, args: ArrayBuffer[]) => {
 		return new PromiseFast<ArrayBuffer[]>((resolve, reject) => {
 			try {
-				eval(code);
+				(0, eval)(code);
 			} catch (e) {
 				console.error(e);
 				args = [];

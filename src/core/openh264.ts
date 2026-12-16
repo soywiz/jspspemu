@@ -27,7 +27,7 @@ let readyModule: WebAssembly.Module | undefined;
 
 async function loadModule() {
     const url = typeof XMLHttpRequest === 'undefined'
-        ? eval('require').resolve('@enaium/openh264-kmp/openh264_wasm.wasm', {paths: [__dirname, process.cwd()]})
+        ? (0, eval)('require').resolve('@enaium/openh264-kmp/openh264_wasm.wasm', {paths: [__dirname, process.cwd()]})
         : 'data/codecs/openh264.wasm';
     return WebAssembly.compile(await downloadFileAsync(url));
 }
