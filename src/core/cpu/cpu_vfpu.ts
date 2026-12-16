@@ -1,4 +1,6 @@
 import {MathFloat} from "../../global/math";
+import {arcSineSegments, exponentSegments, logarithmSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments,
+    squareRootSegments} from './cpu_vfpu_tables';
 
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
 
@@ -13,6 +15,8 @@ const FLOAT_SIGN = 0x80000000;
 const FLOAT_INFINITY = 0x7f800000;
 const VFPU_NAN = 0x7f800001;
 const MIN_NORMAL = 0x00800000;
+const FRACTION_MASK = 0x007fffff;
+const QUARTER_TURN = 0x00800000;
 
 export function vfpuFlushDenormal(bits: number) {
     return (bits & FLOAT_INFINITY) === 0 ? bits & FLOAT_SIGN : bits;
@@ -25,12 +29,50 @@ export function vfpuArithmeticBits(value: number, nanSign = 0) {
     return MathFloat.reinterpretFloatAsInt(value);
 }
 
+function quadraticWeight(remainder: number) {
+    // The squarer uses only the upper ten bits of the offset within a segment.
+    const distance = (remainder >>> 6) - 512;
+    return Math.ceil(distance * distance / 256);
+}
+
+function interpolate(table: Int32Array, index: number, fields = 3) {
+    const start = (index >>> 16) * fields;
+    const remainder = index & 0xffff;
+    const linear = Math.floor(table[start + 1] * remainder / 131072);
+    const quadratic = Math.floor(table[start + 2] * quadraticWeight(remainder) / 512);
+    return table[start] + linear + quadratic;
+}
+
+function interpolateAngle(table: Int32Array, index: number, fractionalBits: number, mask: number) {
+    const shift = table[(index >>> 16) * 4 + 3];
+    // The VFPU truncates the scaled fixed-point result before converting it to float.
+    const fixed = Math.floor((interpolate(table, index, 4) & mask) * 2 ** shift);
+    return MathFloat.reinterpretFloatAsInt(fixed / 2 ** fractionalBits);
+}
+
+function logarithm(magnitude: number) {
+    const exponent = (magnitude >>> 23) - 127;
+    const fraction = magnitude & FRACTION_MASK;
+    const start = (fraction >>> 16) * 3;
+    const remainder = fraction & 0xffff;
+    // The fractional part uses a coarser grid when it is added to a larger integer exponent.
+    const precision = exponent < 0 ? 128 : 2 ** Math.max(0, 31 - Math.clz32(exponent));
+    const curvature = logarithmSegments[start + 2];
+    const roundedCurvature = Math.trunc(curvature / precision) * precision;
+    const base = (logarithmSegments[start] + 2 * (curvature - roundedCurvature)) & -precision;
+    const quadratic = Math.floor(roundedCurvature * quadraticWeight(remainder) / 512) & -precision;
+    const step = precision * 4;
+    const slope = logarithmSegments[start + 1] & -step;
+    const mantissa = (base + quadratic + slope * remainder / 131072) / step;
+    const rounded = exponent < 0 ? Math.ceil(mantissa) : Math.floor(mantissa);
+    const absolute = Math.abs(exponent + rounded * step / 16777216);
+    return MathFloat.reinterpretFloatAsInt(absolute) | (exponent < 0 ? FLOAT_SIGN : 0);
+}
+
 export function vfpuMathBits(bits: number, operation: VfpuMathOperation): number {
     const magnitude = bits & ~FLOAT_SIGN;
     const sign = bits & FLOAT_SIGN;
     const value = MathFloat.reinterpretIntAsFloat(bits);
-    // Approximate the VFPU math units, which discard low significand bits.
-    const approximate = (result: number) => vfpuFlushDenormal(MathFloat.reinterpretFloatAsInt(result)) & ~3;
     switch (operation) {
         case VfpuMathOperation.Sine: return vfpuTrigBits(bits, VfpuTrigOperation.Sine);
         case VfpuMathOperation.Cosine: return vfpuTrigBits(bits, VfpuTrigOperation.Cosine);
@@ -39,37 +81,46 @@ export function vfpuMathBits(bits: number, operation: VfpuMathOperation): number
         case VfpuMathOperation.Reciprocal:
             if (magnitude < MIN_NORMAL) return sign | FLOAT_INFINITY;
             if (magnitude > FLOAT_INFINITY) return sign | VFPU_NAN;
-            return approximate(1 / value);
-        case VfpuMathOperation.ReciprocalSqrt:
+            if (magnitude > 0x7e800000) return sign;
+            return sign | ((interpolate(reciprocalSegments, magnitude & FRACTION_MASK) + 0x3f800000 - (magnitude & FLOAT_INFINITY)) & ~3);
+        case VfpuMathOperation.ReciprocalSqrt: {
             if (magnitude < MIN_NORMAL) return sign | FLOAT_INFINITY;
             if (sign || magnitude > FLOAT_INFINITY) return sign | VFPU_NAN;
-            return approximate(1 / Math.sqrt(value));
-        case VfpuMathOperation.Sqrt:
+            if (magnitude === FLOAT_INFINITY) return 0;
+            const normalized = (magnitude + MIN_NORMAL) >>> 1;
+            const exponent = (normalized & FLOAT_INFINITY) - 0x20000000;
+            return (interpolate(reciprocalSqrtSegments, normalized & FRACTION_MASK) - exponent) & ~3;
+        }
+        case VfpuMathOperation.Sqrt: {
             if (magnitude < MIN_NORMAL) return 0;
             if (sign || magnitude > FLOAT_INFINITY) return VFPU_NAN;
-            return approximate(Math.sqrt(value));
-        case VfpuMathOperation.Log2: {
+            if (magnitude === FLOAT_INFINITY) return FLOAT_INFINITY;
+            const normalized = (magnitude + MIN_NORMAL) >>> 1;
+            const exponent = (normalized & FLOAT_INFINITY) - 0x20000000;
+            return (interpolate(squareRootSegments, normalized & FRACTION_MASK) + exponent) & ~3;
+        }
+        case VfpuMathOperation.Log2:
             if (magnitude < MIN_NORMAL) return FLOAT_SIGN | FLOAT_INFINITY;
             if (sign || magnitude > FLOAT_INFINITY) return VFPU_NAN;
             if (magnitude === FLOAT_INFINITY) return FLOAT_INFINITY;
-            const exponent = (magnitude >>> 23) - 127;
-            const precision = exponent < 0 ? 15 : 22 - Math.max(0, 31 - Math.clz32(exponent));
-            const scale = 2 ** precision;
-            return MathFloat.reinterpretFloatAsInt(Math.trunc(Math.fround(Math.log2(value)) * scale) / scale);
-        }
+            return logarithm(magnitude);
         case VfpuMathOperation.ReciprocalExp2: return vfpuMathBits(bits ^ FLOAT_SIGN, VfpuMathOperation.Exp2);
         case VfpuMathOperation.Exp2: {
             if (magnitude < MIN_NORMAL) return 0x3f800000;
             if (magnitude > FLOAT_INFINITY) return VFPU_NAN;
             if (value <= -126) return 0;
-            const step = 0x800000;
-            const argument = (Math.trunc(value * step) - Number(value < 0)) / step;
-            return approximate(2 ** argument);
+            if (value >= 128) return FLOAT_INFINITY;
+            const fixed = Math.trunc(value * MIN_NORMAL) - Number(value < 0);
+            const fraction = fixed & FRACTION_MASK;
+            const positive = fraction ? interpolate(exponentSegments, fraction) & ~3 : 0x3f800000;
+            return positive + (fixed & ~FRACTION_MASK);
         }
         case VfpuMathOperation.ArcSine: {
             if (magnitude > 0x3f800000) return sign | VFPU_NAN;
-            const phase = Math.floor(Math.abs(value) * 0x800000) / 0x800000;
-            return sign | approximate(Math.asin(phase) * (2 / Math.PI));
+            const phase = Math.floor(Math.abs(value) * QUARTER_TURN);
+            if (phase === 0) return sign;
+            if (phase === QUARTER_TURN) return sign | 0x3f800000;
+            return sign | interpolateAngle(arcSineSegments, phase, 30, phase < 65536 ? ~1 : ~3);
         }
     }
 }
@@ -92,18 +143,15 @@ export function vfpuTrigBits(bits: number, operation: VfpuTrigOperation) {
     } else if (!(shift >= 25 && shift < 32) && (exponent & 0x9f) !== 0x9f) {
         fixed = significand << shift;
     }
-    const phase = (fixed & 0x1ffffff) / 0x800000;
-    const halfTurn = phase % 2;
-    if (phase >= 2) outputSign ^= sign;
-    if (cosine && halfTurn >= 1) outputSign ^= sign;
-    const acuteAngle = Math.min(halfTurn, 2 - halfTurn);
-    const sineAngle = cosine ? 1 - acuteAngle : acuteAngle;
+    const phase = fixed & (4 * QUARTER_TURN - 1);
+    const halfTurn = phase & (2 * QUARTER_TURN - 1);
+    if (phase >= 2 * QUARTER_TURN) outputSign ^= sign;
+    if (cosine && halfTurn >= QUARTER_TURN) outputSign ^= sign;
+    const acuteAngle = Math.min(halfTurn, 2 * QUARTER_TURN - halfTurn);
+    const sineAngle = cosine ? QUARTER_TURN - acuteAngle : acuteAngle;
     if (sineAngle === 0) return outputSign;
-    if (sineAngle === 1) return outputSign | 0x3f800000;
-    const sine = Math.sin(sineAngle * (Math.PI / 2));
-    const rounded = MathFloat.reinterpretFloatAsInt(sine);
-    const truncated = rounded - Number(Math.fround(sine) > sine);
-    return outputSign | (truncated & ~3);
+    if (sineAngle === QUARTER_TURN) return outputSign | 0x3f800000;
+    return outputSign | interpolateAngle(sineSegments, QUARTER_TURN - sineAngle, 28, ~3);
 }
 
 export const enum VfpuPackOperation {

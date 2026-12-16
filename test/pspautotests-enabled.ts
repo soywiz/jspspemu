@@ -104,6 +104,7 @@ export const enabledPspAutotests: readonly string[] = [
     'cpu/vfpu/colors',
     'cpu/vfpu/convert',
     'cpu/vfpu/convert_scaled',
+    'cpu/vfpu/exact',
     'cpu/vfpu/fcr31',
     'cpu/vfpu/gum',
     'cpu/vfpu/matrix',
