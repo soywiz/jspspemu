@@ -39,6 +39,7 @@ import {MemoryManager} from "../hle/manager/memory";
 import {FileManager, Uri} from "../hle/manager/file";
 import {PspGpu} from "../core/gpu/gpu_core";
 import {CpuConfig, SyscallManager} from "../core/cpu/cpu_core";
+import {MediaEngine} from "../core/media_engine";
 import {PspThreadAttributes, ThreadManager} from "../hle/manager/thread";
 import {NetManager} from "../hle/manager/net";
 import {ModuleManager} from "../hle/manager/module";
@@ -248,6 +249,7 @@ export class Emulator {
         this.callbackManager = new CallbackManager(this.interop, this.context.kernelObjects)
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager,
             this.syscallManager, this.cpuConfig, this.followHostTime || !!this.canvas)
+        this.memory.wordMmio = new MediaEngine(this.memory, this.syscallManager, this.threadManager.clock);
         if (previous) {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
             this.threadManager.exitResolve = previous.threadManager.exitResolve;

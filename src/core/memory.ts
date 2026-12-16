@@ -50,8 +50,14 @@ interface VramRange {
     end: number;
 }
 
+export interface WordMmio {
+    readWord(address: number): number | undefined;
+    writeWord(address: number, value: number): boolean;
+}
+
 export abstract class Memory {
     wasmLayout?: WasmMemoryLayout;
+    wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
     maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
     maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
@@ -628,14 +634,29 @@ class FastMemory extends Memory {
 
     sb(address: number, value: number) { this.u8[this.accessAddress(address, 1, true)] = value; }
 	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2, true) >> 1] = value; }
-	sw(address: number, value: number) { this.u32[this.accessAddress(address, 4, true) >> 2] = value; }
+	sw(address: number, value: number) {
+        if ((address & 0x10000000) && this.wordMmio?.writeWord(address & 0x1ffffffc, value)) return;
+        this.u32[this.accessAddress(address, 4, true) >> 2] = value;
+    }
 	swc1(address: number, value: number) { this.f32[this.accessAddress(address, 4, true) >> 2] = value; }
 	lb(address: number) { return this.s8[this.accessAddress(address, 1)]; }
 	lbu(address: number) { return this.u8[this.accessAddress(address, 1)]; }
 	lh(address: number) { return this.s16[this.accessAddress(address, 2) >> 1]; }
 	lhu(address: number) { return this.u16[this.accessAddress(address, 2) >> 1]; }
-	lw(address: number) { return this.s32[this.accessAddress(address, 4) >> 2]; }
-	lwu(address: number) { return this.u32[this.accessAddress(address, 4) >> 2]; }
+	lw(address: number) {
+        if (address & 0x10000000) {
+            const value = this.wordMmio?.readWord(address & 0x1ffffffc);
+            if (value !== undefined) return value | 0;
+        }
+        return this.s32[this.accessAddress(address, 4) >> 2];
+    }
+	lwu(address: number) {
+        if (address & 0x10000000) {
+            const value = this.wordMmio?.readWord(address & 0x1ffffffc);
+            if (value !== undefined) return value >>> 0;
+        }
+        return this.u32[this.accessAddress(address, 4) >> 2];
+    }
 	lwc1(address: number) { return this.f32[this.accessAddress(address, 4) >> 2]; }
 	lw_2(address: number) {
         if (Memory.isVramAddress(address * 4)) return this.lwu(address * 4);
@@ -753,6 +774,7 @@ class LowMemory extends Memory {
 		return this.getMemRange(offset)!.sh(offset, value);
 	}
 	sw(address: number, value: number) {
+        if ((address & 0x10000000) && this.wordMmio?.writeWord(address & 0x1ffffffc, value)) return;
 		const offset = this.accessAddress(address, 4, true);
 		return this.getMemRange(offset)!.sw(offset, value);
 	}
@@ -777,10 +799,18 @@ class LowMemory extends Memory {
 		return this.getMemRange(offset)!.lhu(offset);
 	}
 	lw(address: number) {
+        if (address & 0x10000000) {
+            const value = this.wordMmio?.readWord(address & 0x1ffffffc);
+            if (value !== undefined) return value | 0;
+        }
 		const offset = this.accessAddress(address, 4);
 		return this.getMemRange(offset)!.lw(offset);
 	}
 	lwu(address: number) {
+        if (address & 0x10000000) {
+            const value = this.wordMmio?.readWord(address & 0x1ffffffc);
+            if (value !== undefined) return value >>> 0;
+        }
 		const offset = this.accessAddress(address, 4);
 		return this.getMemRange(offset)!.lwu(offset);
 	}
