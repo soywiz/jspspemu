@@ -724,4 +724,5 @@ export const browserPspAutotests: readonly string[] = [
     'net/adhoc/pair/vanishtiming_host',
     'net/inet/pair/lan_client',
     'net/inet/pair/lan_host',
+    'net/inet/sizes',
 ];

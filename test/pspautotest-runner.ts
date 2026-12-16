@@ -471,6 +471,33 @@ function compareOutput(output: string, expected: string, name: string) {
                 Math.abs(median - Number(reference[3])) <= tolerance ? referenceLines[index] : line;
         }).join('\n');
     }
+    if (name === 'net/inet/sizes') {
+        const referenceLines = expected.split('\n');
+        const sample = /min\s+(\d+) med\s+(\d+) us/g;
+        const burst = /^(  100 x 1024 bytes back to back:) (\d+) us in all, slowest (\d+) us, (\d+) failed \(errno (\d+)\)$/;
+        return output.split('\n').map((line, index) => {
+            const reference = referenceLines[index] ?? '';
+            const sent = burst.exec(line), measured = burst.exec(reference);
+            if (sent && measured && sent[1] === measured[1] && sent[5] === measured[5]) {
+                // Radio queue service varies with scheduling, but the driver must hit ENOBUFS during the burst.
+                const [total, slowest, failed] = sent.slice(2, 5).map(Number);
+                return Math.abs(total - Number(measured[2])) <= 2200 && slowest >= 120 && slowest <= 260 &&
+                    Math.abs(failed - Number(measured[4])) <= 6 ? reference : line;
+            }
+            const descriptors = /^  \(sockets (\d+) to (\d+)\)$/.exec(line);
+            if (descriptors && /^  \(sockets \d+ to \d+\)$/.test(reference)) {
+                return Number(descriptors[1]) > 0 && Number(descriptors[2]) - Number(descriptors[1]) === 63 ? reference : line;
+            }
+            const samples = line.match(sample) ?? [], capture = reference.match(sample) ?? [];
+            if (!samples.length || samples.length !== capture.length || line.replace(sample, '<time>') !== reference.replace(sample, '<time>')) return line;
+            return samples.every((time, sampleIndex) => {
+                const [minimum, median] = time.match(/\d+/g)!.map(Number);
+                const [fast, typical] = capture[sampleIndex].match(/\d+/g)!.map(Number);
+                const margin = Math.max(3, typical / 5);
+                return minimum > 0 && minimum <= median && minimum >= fast - margin && Math.abs(median - typical) <= margin;
+            }) ? reference : line;
+        }).join('\n');
+    }
     if (name === 'net/adhoc/sizes') {
         const referenceLines = expected.split('\n');
         const timing = /\bmin\s+(\d+) med\s+(\d+) us/g;
@@ -610,7 +637,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     emulator.config.language = PspLanguages.ENGLISH;
     emulator.config.nickname = 'shadow';
     emulator.config.wlanPowerSave = false;
-    if (name.startsWith('net/inet/pair/lan_')) {
+    if (name.startsWith('net/inet/pair/lan_') || name === 'net/inet/sizes' || name === 'net/inet/timing') {
         emulator.config.wlanAccessPoints = [{ssid: 'PSP LAN', bssid: Uint8Array.of(2, 0, 0, 0, 0, 3),
             channel: 6, strength: 90, security: 0, localNetwork: true}];
         emulator.config.wlanProfiles[1] = 'PSP LAN';

@@ -8,6 +8,7 @@ import type {InetLan, InetLanPacket} from '../manager/inet_lan';
 import {decodePtp, encodePtp, PtpMessage, RemotePtpConnection} from '../manager/adhoc_ptp';
 import {readInetMessage} from "../manager/inet_message";
 import {KernelWaitQueue} from "../manager/waitqueue";
+import {WlanTransmitQueue} from '../manager/wlan_tx';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 
 const AF_INET = 2;
@@ -78,6 +79,8 @@ const TCP_CONNECT_REPLY_US = 140;
 const TCP_CONNECT_COMPLETE_US = 250;
 const TCP_HANDSHAKE_RETRY_US = 500000;
 const LAN_CONNECT_TIMEOUT_US = 2500000;
+const WLAN_TX_BYTES = 44 * 1024;
+const WLAN_UDP_PAYLOAD = 1472;
 const SOCKET_BUFFER_LIMIT = 233016;
 const SOCKET_LIMIT = 255;
 const SOCKET_PROTOCOLS = new Map<number, number>([[1, 6], [2, 17], [3, 0], [6, 17], [10, 6]]);
@@ -145,6 +148,7 @@ export class sceNetInet {
     private wakingWaiters = false;
     private nextLanSession = 1;
     private readonly lanSessions = new Map<string, LanTcpSession>();
+    private readonly wirelessTx = new WlanTransmitQueue(WLAN_TX_BYTES);
 
     constructor(private context: EmulatorContext) {
         const network = context.netManager;
@@ -165,6 +169,7 @@ export class sceNetInet {
     }
 
     disconnectLan(lan: InetLan, ip?: number) {
+        if (ip === undefined) this.wirelessTx.clear();
         for (const session of this.lanSessions.values()) {
             if (session.lan !== lan || (ip !== undefined && session.peer.ip !== ip)) continue;
             if (session.socket.connectPending) this.refuseLanConnect(session);
@@ -190,6 +195,7 @@ export class sceNetInet {
             this.releaseLanTcp(session, true);
         }
         this.sockets.clear();
+        this.wirelessTx.clear();
         this.nextSocket = 1;
         this.nextPort = 49152;
         this.wakeWaiters();
@@ -212,8 +218,18 @@ export class sceNetInet {
 
     private socketForCall(id: number, thread: Thread, work = SOCKET_LOOKUP_US) {
         const socket = this.sockets.get(id);
-        thread.manager.clock.advanceMicroseconds(socket ? work : SOCKET_LOOKUP_US);
+        const lookup = socket && this.sockets.size > 9 ? Math.floor(this.socketPosition(id) / 9) : 0;
+        thread.manager.clock.advanceMicroseconds(socket ? work + lookup : SOCKET_LOOKUP_US);
         return socket;
+    }
+
+    private socketPosition(id: number) {
+        let position = 0;
+        for (const candidate of this.sockets.keys()) {
+            if (candidate === id) return position;
+            position++;
+        }
+        return 0;
     }
 
     abortThread(thread: Thread) {
@@ -362,6 +378,14 @@ export class sceNetInet {
 
     private canWait(thread: Thread) {
         return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled;
+    }
+
+    private readinessWork(count: number, firstId: number, scannedWords = 0) {
+        const leadingSockets = this.socketPosition(firstId);
+        // Traversing PCB chains gets more expensive once their hot entries no longer fit in cache.
+        const overflow = Math.max(0, count - 16);
+        const scan = scannedWords ? 2 + scannedWords * 2 + Math.min(count, 32) * 0.85 - Math.max(0, count - 32) * 0.5 : 0;
+        return 9 + count * (2.5 + 0.053 * count + leadingSockets / 5) + overflow ** 3 * 0.003 + scan;
     }
 
     private waitForSocket(thread: Thread, socketId: number, check: () => number | undefined, timeout: number) {
@@ -857,6 +881,7 @@ export class sceNetInet {
         const destination = this.context.memory.getPointerStream(msg.name);
         if (msg.name && (!destination || destination === Stream.INVALID)) return this.fail(thread, EFAULT);
         if (!this.isStream(socket) && msg.size > Math.min(socket.sendBuffer, 65507)) return this.fail(thread, EMSGSIZE);
+        thread.manager.clock.advanceMicroseconds(1 + msg.vectors.length * 0.6);
         const count = this.isStream(socket) ? Math.min(msg.size, socket.sendBuffer) : msg.size;
         const data = Stream.fromSize(count);
         for (const vector of msg.vectors) {
@@ -903,6 +928,8 @@ export class sceNetInet {
                     this.wakeWaiters();
                 });
             } : undefined);
+            // Small writes use the mbuf's inline storage. Larger writes also allocate a cluster.
+            thread.manager.clock.advanceMicroseconds(90 + size / 36 + (size > 192 ? 15 : 0));
             this.wakeWaiters();
             return this.succeed(thread, size);
         };
@@ -925,6 +952,17 @@ export class sceNetInet {
         socket.bound ??= {ip: sourceIp, port: this.allocatePort(socket.type, sourceIp)};
         const from = {ip: socket.bound.ip || sourceIp, port: socket.bound.port};
         if (!loopback && from.ip !== sourceIp) return this.fail(thread, EADDRNOTAVAIL);
+        const clock = thread.manager.clock;
+        if (loopback) {
+            clock.advanceMicroseconds(count <= 192 ? 73 + count / 24 : 118 + count / 51);
+        } else {
+            if (!this.wirelessTx.reserve(clock.microseconds, count)) {
+                clock.advanceMicroseconds(16);
+                return this.fail(thread, ENOBUFS);
+            }
+            const fragments = Math.max(1, Math.ceil(count / WLAN_UDP_PAYLOAD));
+            clock.advanceMicroseconds(118 + count * 0.024 + (fragments - 1) * 22 + (count > 192 ? 12 : 0));
+        }
         const data = count ? input!.sliceWithLength(0, count).toArrayBuffer() : new ArrayBuffer(0);
         if (!loopback && address.ip !== sourceIp && !lan!.send('udp', address.ip, from.port, address.port, new Uint8Array(data))) {
             return this.fail(thread, ENETUNREACH);
@@ -965,7 +1003,10 @@ export class sceNetInet {
         if (from && (!fromLength || fromLength.available < 4 ||
             from.available < Math.min(fromLength.slice().readUInt32(), SOCKADDR_SIZE))) return this.fail(thread, EFAULT);
         return this.receive(id, socket, count, flags, (bytes, source) => {
-            if (from && source) writeAddress(from, fromLength!, source);
+            if (from && source) {
+                thread.manager.clock.advanceMicroseconds(2);
+                writeAddress(from, fromLength!, source);
+            }
             if (bytes.length) output!.writeBytes(bytes);
         }, thread);
     }
@@ -980,6 +1021,7 @@ export class sceNetInet {
         if (!endpoint && socket.type !== SOCK_DGRAM) return this.fail(thread, EOPNOTSUPP);
         const msg = readInetMessage(this.context.memory, header);
         if (typeof msg === 'number') return this.fail(thread, msg);
+        thread.manager.clock.advanceMicroseconds(6 + msg.vectors.length);
         const from = this.context.memory.getPointerStream(msg.name);
         if (!endpoint && msg.name && (!from || from === Stream.INVALID ||
             from.available < Math.min(msg.nameLength, SOCKADDR_SIZE))) return this.fail(thread, EFAULT);
@@ -1014,6 +1056,7 @@ export class sceNetInet {
                 }
                 const bytes = endpoint.read(count, peek, minimum);
                 if (!bytes) return undefined;
+                thread.manager.clock.advanceMicroseconds(44 + bytes.length / 74 + (bytes.length > 4096 ? 36 : 0));
                 output(bytes, socket.peer, bytes.length);
                 if (!peek) {
                     socket.lanTcp?.transport?.read(bytes.length);
@@ -1029,6 +1072,8 @@ export class sceNetInet {
             }
             if (!packet) return undefined;
             const size = Math.min(count, packet.data.byteLength);
+            const release = packet.data.byteLength > 1024 && !peek ? 8 + packet.data.byteLength / 380 : 0;
+            thread.manager.clock.advanceMicroseconds(28 + size / 92 + release);
             output(new Uint8Array(packet.data, 0, size), packet.from, packet.data.byteLength);
             if (!peek) {
                 socket.datagrams.shift();
@@ -1039,6 +1084,7 @@ export class sceNetInet {
         const result = read();
         if (result !== undefined) return result;
         if (nonblocking) return this.fail(thread, EAGAIN);
+        if (socket.receiveTimeout) thread.manager.clock.advanceMicroseconds(120);
         return this.waitForSocket(thread, id, read, socket.receiveTimeout);
     }
 
@@ -1061,7 +1107,9 @@ export class sceNetInet {
         const clear = () => {
             for (const set of sets) if (set) set.slice().writeBytes(new Uint8Array(words * 4));
         };
+        let examined = 0, firstId = 0;
         const check = () => {
+            examined = 0;
             const result = sets.map(() => new Uint32Array(words));
             let ready = 0;
             for (let id = 0; id < count; id++) {
@@ -1069,6 +1117,7 @@ export class sceNetInet {
                 const readable = (requested[0]?.[word] ?? 0) & bit;
                 const writable = (requested[1]?.[word] ?? 0) & bit;
                 if (!readable && !writable && !((requested[2]?.[word] ?? 0) & bit)) continue;
+                if (!examined++) firstId = id;
                 const socket = this.sockets.get(id);
                 if (!socket) return this.fail(thread, EBADF);
                 if (readable && this.canRead(socket)) {
@@ -1087,11 +1136,13 @@ export class sceNetInet {
             return this.succeed(thread, ready);
         };
         const ready = check();
+        thread.manager.clock.advanceMicroseconds(this.readinessWork(examined, firstId, words) - (ready && ready > 0 ? 4 : 0));
         if (ready !== undefined) return ready;
         if (wait === 0 || thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) {
             clear();
             return this.succeed(thread);
         }
+        if (wait !== null) thread.manager.clock.advanceMicroseconds(130);
         return this.waiters.wait(thread, {check}, wait, AcceptCallbacks.NO, {
             timeoutResult: 0,
             finish: result => {
@@ -1112,6 +1163,7 @@ export class sceNetInet {
             const entry = descriptors!.sliceFrom(index * POLLFD_SIZE);
             return {id: entry.readInt32(), events: entry.readUInt16(), result: entry};
         });
+        const firstId = requested.reduce((first, entry) => Math.min(first, entry.id), Infinity);
         const check = () => {
             let ready = 0;
             for (const {id, events, result} of requested) {
@@ -1128,10 +1180,12 @@ export class sceNetInet {
             return ready ? this.succeed(thread, ready) : undefined;
         };
         const ready = check();
+        thread.manager.clock.advanceMicroseconds(this.readinessWork(count, count ? firstId : 0) - (ready ? 4 : 0));
         if (ready !== undefined) return ready;
         if (timeout === 0 || thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) {
             return this.succeed(thread);
         }
+        if (timeout > 0) thread.manager.clock.advanceMicroseconds(125);
         return this.waiters.wait(thread, {check}, timeout < 0 ? null : timeout * 1000, AcceptCallbacks.NO, {
             timeoutResult: 0,
             finish: result => { if (result === 0) this.succeed(thread); },

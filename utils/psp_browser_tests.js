@@ -117,7 +117,8 @@ async function main() {
     });
     // Use a local DNS zone so the infrastructure tests need no public network access.
     const resolveName = (name, reverse) => !reverse && name === 'www.ppsspp.org' ? '192.0.2.40' : null;
-    const relay = (!cases.length || pairedTest) ? connectToServer(server, {resolveName}) : undefined;
+    const needsRelay = !cases.length || pairedTest || cases.includes('net/inet/sizes') || cases.includes('net/inet/timing');
+    const relay = needsRelay ? connectToServer(server, {resolveName}) : undefined;
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
 

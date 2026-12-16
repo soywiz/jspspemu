@@ -6,6 +6,7 @@ import {InetTcpEndpoint} from "../manager/inet_tcp";
 import {MemoryPartition} from "../manager/memory";
 import {AdhocPeer, NetPacket} from "../manager/net";
 import {KernelWaitQueue} from "../manager/waitqueue";
+import {wlanFramePayload, WlanTransmitQueue} from '../manager/wlan_tx';
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
@@ -15,7 +16,6 @@ const PDP_STAT_SIZE = 20;
 const PTP_STAT_SIZE = 36;
 const SOCKET_LIMIT = 255;
 const WLAN_TX_BYTES = 64 * 1024;
-const WLAN_FRAME_PAYLOAD = 1440;
 const PTP_SEGMENT_PAYLOAD = 1460;
 
 interface PdpDatagram {
@@ -91,8 +91,7 @@ export class sceNetAdhoc {
     private nextPtpPort = 0x1000;
     private remotePackets?: Cancelable;
     private remotePeers?: Cancelable;
-    private readonly wirelessTransmissions: {until: number; bytes: number}[] = [];
-    private wirelessTxBytes = 0;
+    private readonly wirelessTx = new WlanTransmitQueue(WLAN_TX_BYTES);
 
     constructor(private context: EmulatorContext) { }
 
@@ -119,8 +118,7 @@ export class sceNetAdhoc {
         this.nextSocketId = 1;
         this.nextPdpPort = 0x1000;
         this.nextPtpPort = 0x1000;
-        this.wirelessTransmissions.length = 0;
-        this.wirelessTxBytes = 0;
+        this.wirelessTx.clear();
         this.partition?.deallocate();
         this.partition = undefined;
         return 0;
@@ -258,12 +256,12 @@ export class sceNetAdhoc {
         const network = this.context.netManager;
         const local = network.isLocalMac(mac);
         const clock = thread.manager.clock;
-        if (!local && !this.reserveWirelessTransmission(clock.microseconds, length)) {
+        if (!local && !this.wirelessTx.reserve(clock.microseconds, length)) {
             clock.advanceMicroseconds(3);
             return Errors.ERROR_NET_NO_SPACE;
         }
         // Copy the payload and prepare a descriptor for each link-layer fragment.
-        const fragments = Math.max(1, Math.ceil(length / WLAN_FRAME_PAYLOAD));
+        const fragments = Math.max(1, Math.ceil(length / wlanFramePayload));
         const base = local ? 34 : broadcast ? 56 : 48;
         clock.advanceMicroseconds(base + length * 0.012 + (fragments - 1) * 10 + (local && length > 128 ? 4 : 0));
         const payload = length ? data!.readBytes(length).slice() : new Uint8Array(0);
@@ -275,22 +273,6 @@ export class sceNetAdhoc {
             network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
         }
         return 0;
-    }
-
-    private reserveWirelessTransmission(now: number, length: number) {
-        // The driver stages a fragment and its descriptor. The rest of a large datagram streams through that slot.
-        const transmissions = this.wirelessTransmissions;
-        while (transmissions.length && transmissions[0].until <= now) {
-            this.wirelessTxBytes -= transmissions.shift()!.bytes;
-        }
-        const bytes = Math.ceil((Math.min(length, WLAN_FRAME_PAYLOAD) + 192) / 128) * 128;
-        if (this.wirelessTxBytes + bytes > WLAN_TX_BYTES) return false;
-        // Model an 11 Mbit/s link and include the preamble and interframe gap for each fragment.
-        const duration = length * 8 / 11 + 230 * Math.max(1, Math.ceil(length / WLAN_FRAME_PAYLOAD));
-        const last = transmissions[transmissions.length - 1];
-        transmissions.push({until: Math.max(now, last?.until ?? now) + duration, bytes});
-        this.wirelessTxBytes += bytes;
-        return true;
     }
 
     @nativeFunction(0xDFE53E03, 150)
