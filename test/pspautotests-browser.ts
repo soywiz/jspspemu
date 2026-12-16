@@ -5,6 +5,7 @@ import {WebGlPspDrawDriver} from "../src/core/gpu/webgl/webgl_driver";
 import {Emulator} from "../src/emu/emulator";
 import {browserPspAutotests} from "./pspautotests-enabled";
 import {pspViewportHeight, pspViewportWidth, runPspAutotest} from "./pspautotest-runner";
+import {pspAutotestPair, selectPspAutotestShard} from "./pspautotest-shard";
 
 function createRenderer(emulator: Emulator) {
     const canvas = document.createElement('canvas');
@@ -64,7 +65,7 @@ function runInFrame(test: string, backend: CpuBackend): Promise<TestResult> {
 }
 
 async function run() {
-    const config: {cases: string[]; backends: CpuBackend[]} = JSON.parse(document.getElementById('config')!.textContent!);
+    const config: {cases: string[]; backends: CpuBackend[]; shard?: string} = JSON.parse(document.getElementById('config')!.textContent!);
     const params = new URLSearchParams(location.search);
     const pairTest = params.get('pairTest');
     const frameBackend = config.backends.find(backend => backend === params.get('backend'));
@@ -73,11 +74,11 @@ async function run() {
         return;
     }
 
-    const cases = config.cases.length ? config.cases : browserPspAutotests;
+    const cases = selectPspAutotestShard(config.cases.length ? config.cases : browserPspAutotests, config.shard);
     for (const backend of config.backends) {
         const startedPairs = new Set<string>();
         for (const test of cases) {
-            const pair = /^(net\/(?:adhoc|inet)\/pair\/[\w-]+)_(?:host|client)$/.exec(test)?.[1];
+            const pair = pspAutotestPair(test);
             if (pair && startedPairs.has(pair)) continue;
             if (pair) startedPairs.add(pair);
             const results = pair
@@ -91,4 +92,7 @@ async function run() {
     await fetch('/result', {method: 'POST', body: JSON.stringify({finished: true})});
 }
 
-void run();
+void run().catch(error => fetch('/result', {
+    method: 'POST',
+    body: JSON.stringify({finished: true, error: error instanceof Error ? error.message : String(error)}),
+}));

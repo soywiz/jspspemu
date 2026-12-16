@@ -25,6 +25,7 @@ async function main() {
     const dataRoot = path.join(root, 'data');
     const args = process.argv.slice(2);
     const cases = args.filter(arg => arg.startsWith('--psp-test=')).map(arg => arg.slice('--psp-test='.length));
+    const shard = args.find(arg => arg.startsWith('--shard='))?.slice('--shard='.length);
     const longAudioTest = cases.includes('audio/sascore/adsrcurve') || cases.includes('audio/reverb/volume');
     const longTextureTest = cases.length === 0 || cases.includes('gpu/texcolors/dxt5');
     const pairedTest = cases.some(name => /^net\/(?:adhoc|inet)\/pair\//.test(name));
@@ -41,8 +42,8 @@ async function main() {
         cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :
         cases.includes('utility/savedata/deletebroken') || cases.includes('video/pmf/pmf') || pairedTest || wifiTiming ? 100000 : 70000;
     const backends = args.includes('--interpreted') ? ['interpreter'] :
-        args.includes('--wasm') ? ['wasm'] : ['interpreter', 'javascript', 'wasm'];
-    const config = JSON.stringify({cases, backends}).replace(/</g, '\\u003c');
+        args.includes('--wasm') ? ['wasm'] : args.includes('--dynarec') ? ['javascript'] : ['interpreter', 'javascript', 'wasm'];
+    const config = JSON.stringify({cases, backends, shard}).replace(/</g, '\\u003c');
     const {outputFiles} = await esbuild.build({
         entryPoints: [path.join(root, 'test/pspautotests-browser.ts')],
         platform: 'browser',
@@ -71,7 +72,8 @@ async function main() {
                 const result = JSON.parse(body);
                 response.writeHead(204).end();
                 if (result.finished) {
-                    done();
+                    if (result.error) fail(new Error(result.error));
+                    else done();
                 } else {
                     if (result.error) {
                         failed++;

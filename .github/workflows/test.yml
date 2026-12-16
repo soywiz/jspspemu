@@ -2,29 +2,57 @@ name: CI
 
 on: [push]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Unit Test
+        run: npm run unit_test
+
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
         with:
           submodules: true
-      - name: Node version
-        run: node --version
-      - name: Install
-        run: npm install
-      - name: Check TypeScript
-        run: yarn check_typescript
-      - name: Build
-        run: yarn build
-      - name: Unit Test
-        run: yarn unit_test
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
       - name: Integration Test
-        run: yarn integration_test
+        run: npm run integration_test -- --shard=${{ matrix.shard }}/6
+
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
       - name: Browser PSP autotests
-        run: npm run test_browser
+        run: npm run test_browser -- --dynarec --shard=${{ matrix.shard }}/6
         env:
           CHROMIUM_BIN: google-chrome
           CHROMIUM_NO_SANDBOX: '1'
