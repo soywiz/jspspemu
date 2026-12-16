@@ -243,6 +243,7 @@ export const enabledPspAutotests: readonly string[] = [
     'jpeg/create',
     'jpeg/decode',
     'jpeg/decodes',
+    'jpeg/decodeycbcr',
     'jpeg/decodeycbcrs',
     'jpeg/delete',
     'jpeg/finish',

@@ -11,6 +11,7 @@ export class sceJpeg {
     private converted = false;
     private frameWidth = 0;
     private frameHeight = 0;
+    private planarDestination?: {address: number; capacity: number; lumaOffset: number};
 
     constructor(private context: EmulatorContext) {
         context.jpeg = this;
@@ -21,6 +22,7 @@ export class sceJpeg {
         this.decoderCreated = false;
         this.converted = false;
         this.frameWidth = this.frameHeight = 0;
+        this.planarDestination = undefined;
     }
 
     @nativeFunction(0xAC9E70E6, 271)
@@ -52,6 +54,7 @@ export class sceJpeg {
         if (!this.initialized || this.decoderCreated) return SceKernelErrors.ERROR_JPEG_INVALID_STATE;
         this.initialized = false;
         this.converted = false;
+        this.planarDestination = undefined;
         return this.delay(thread, 120);
     }
 
@@ -116,7 +119,8 @@ export class sceJpeg {
         if (!planar && !this.initialized) return this.delay(thread, decodeTime, SceKernelErrors.ERROR_NOT_INITIALIZED);
         if (planar && outputSize < ycbcrSize) return this.delay(thread, decodeTime, SceKernelErrors.ERROR_JPEG_OUT_OF_MEMORY);
         const writeSize = planar ? ycbcrSize : ((height - 1) * this.frameWidth + width) * 4;
-        if (!output || !memory.isValidAddress(output) || writeSize > memory.availableAfterAddress(output)) {
+        const resumeLuma = output === 0 && planar && !planar.successive;
+        if (!resumeLuma && (!output || !memory.isValidAddress(output) || writeSize > memory.availableAfterAddress(output))) {
             return this.delay(thread, decodeTime, planar?.successive ? SceKernelErrors.ERROR_JPEG_INVALID_OUTPUT : SceKernelErrors.ERROR_INVALID_POINTER);
         }
 
@@ -140,7 +144,8 @@ export class sceJpeg {
                     planes[lumaSize + chromaSize + chroma] = pixels[source + 2];
                 }
             }
-            memory.writeUint8Array(output, planes);
+            if (!planar.successive) this.writePlanarOutput(output, outputSize, planes, width, height);
+            else memory.writeUint8Array(output, planes);
         } else {
             for (let index = 3; index < pixels.length; index += 4) pixels[index] = 0;
             const rowBytes = width * 4;
@@ -149,6 +154,24 @@ export class sceJpeg {
             }
         }
         return this.delay(thread, decodeTime + Math.floor(lumaSize / 110), (width << 16) | height);
+    }
+
+    private writePlanarOutput(output: number, outputSize: number, planes: Uint8Array, width: number, height: number) {
+        const memory = this.context.memory;
+        // The ME's 4:2:0 luma write cursor remains in the final 16-row MCU band after a decode.
+        const advance = (Math.floor((height - 1) / 16) * 16 + 1) * width;
+        if (output) {
+            memory.writeUint8Array(output, planes);
+            this.planarDestination = {address: output, capacity: Math.min(outputSize, memory.availableAfterAddress(output)), lumaOffset: advance};
+            return;
+        }
+
+        // A null destination leaves the old luma DMA register in place. Limit continuation to the declared buffer.
+        const transfer = this.planarDestination;
+        if (!transfer) return;
+        const available = Math.min(transfer.capacity, outputSize) - transfer.lumaOffset;
+        if (available > 0) memory.writeUint8Array(transfer.address + transfer.lumaOffset, planes.subarray(0, Math.min(available, width * height)));
+        transfer.lumaOffset += advance;
     }
 
     @nativeFunction(0x67F0ED84, 271)
