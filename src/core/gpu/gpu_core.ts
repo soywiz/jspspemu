@@ -391,7 +391,7 @@ class PspGpuList {
 
     private get hasMoreInstructions() {
 		const atStall = this.activeStall4 !== 0 && this.current4 === this.activeStall4;
-		return this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.invalidSignal &&
+		return !this.gpu.renderPending && this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.invalidSignal &&
 			!atStall && this.status !== DisplayListStatus.Paused;
 	}
 	
@@ -420,7 +420,11 @@ class PspGpuList {
 				case Op.PRIM: {
                     if (this.gpu.textureReadsRenderTarget(state)) {
                         this.finishPrimBatch();
-                        this.gpu.finishRenderTargetWrites();
+                        if (this.gpu.finishRenderTargetWrites()) {
+                            // Retry this instruction once WebGPU has made the texture visible in VRAM.
+                            current4 = instructionPC4;
+                            break loop;
+                        }
                     }
                     this.current4 = current4;
 					localPrimCount++;
@@ -435,6 +439,11 @@ class PspGpuList {
 				}
 				case Op.VAP:
 					this.finishPrimBatch();
+                    if (this.immediate.usesTexture(p) && this.gpu.textureReadsRenderTarget(state, true) &&
+                            this.gpu.finishRenderTargetWrites()) {
+                        current4 = instructionPC4;
+                        break loop;
+                    }
 					localPrimCount += this.drawImmediate(p);
 					break;
 				case Op.VSCX: case Op.VSCY: case Op.VSCZ:
@@ -443,7 +452,10 @@ class PspGpuList {
 				case Op.BEZIER:
 				case Op.SPLINE:
 					this.finishPrimBatch();
-					if (this.gpu.textureReadsRenderTarget(state)) this.gpu.finishRenderTargetWrites();
+					if (this.gpu.textureReadsRenderTarget(state) && this.gpu.finishRenderTargetWrites()) {
+                        current4 = instructionPC4;
+                        break loop;
+                    }
 					localPrimCount++;
 					this.drawPatch(p, op === Op.SPLINE);
 					break;
@@ -776,7 +788,6 @@ class PspGpuList {
 			[Op.DITHERENABLE, Number((flags & ImmediateFlags.Dither) !== 0)],
 		];
 		const buffer = this.gpu.drawBuffer;
-		if ((flags & ImmediateFlags.Texture) && this.gpu.textureReadsRenderTarget(state, true)) this.gpu.finishRenderTargetWrites();
 		buffer.addVerticesData(bytes, bytes.length);
 		if (primitive === PrimitiveType.Sprites) buffer.addVerticesIndicesSprite(2);
 		else buffer.addVerticesIndices(count);
@@ -1048,30 +1059,25 @@ export class PspGpu implements Component {
         {gpu, completion}: {gpu: PspGpu, completion: PromiseFast<number>},
     ) => {
         if (gpu.drawCompletion === completion) gpu.drawCompletion = undefined;
+        if (gpu.hostOnlyDraw === completion) gpu.hostOnlyDraw = undefined;
     });
 
     readonly drawBuffer = new OptimizedDrawBuffer();
     // Minimum guest time for a draw submission to finish when the host already rendered it.
     private static readonly DRAW_SYNC_US = 6;
     private drawCompletion?: PromiseFast<number>;
+    private hostOnlyDraw?: PromiseFast<number>;
+
+    isHostOnlyDraw(result: unknown) {
+        return this.hostOnlyDraw !== undefined && result === this.hostOnlyDraw;
+    }
     private boundingDeadline = 0;
-    //private gl: WebGLRenderingContext;
 	private listRunner: PspGpuListRunner;
 	callbacks = new UidCollection<PspGpuCallback>(1);
 	private vblankSubscription?: Cancelable;
 
 	constructor(private memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats,
 	            private clock?: EmulatedClock) {
-		/*
-		try {
-			this.driver = new WebGlPspDrawDriver(memory, display, canvas);
-		} catch (e) {
-			this.driver = new _driver.BaseDrawDriver();
-		}
-		globalDriver = this.driver;
-		*/
-		//this.driver = new Context2dPspDrawDriver(memory, canvas);
-
 		this.listRunner = new PspGpuListRunner(memory, this.stats, this, clock);
     }
 
@@ -1246,7 +1252,7 @@ export class PspGpu implements Component {
 		return false;
 	}
 
-	finishRenderTargetWrites() { this.presentBatches(); }
+	finishRenderTargetWrites() { return this.presentBatches() && this.renderPending; }
 
 	queueBatch(batch:OptimizedBatch) {
 		this.batches.push(batch);
@@ -1286,9 +1292,12 @@ export class PspGpu implements Component {
 	
 	public onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
 	
-	private wv = new WatchValue(false);
+	private wv = new WatchValue(true);
+    get renderPending() { return !this.wv.value; }
+
 	sync() {
 		this.wv.value = true;
+        if (this.listRunner.current) this.listRunner.schedule();
 	}
 	
 	public freezing = new WatchValue(false);
@@ -1347,15 +1356,18 @@ export class PspGpu implements Component {
 		try {
 			const drawDelay = this.drawSyncDelay();
 			const presented = this.presentBatches();
-			if (presented || this.remainingBoundingWork > 0) {
+			if (presented || this.renderPending || this.remainingBoundingWork > 0) {
 				const clock = this.clock;
 				if (this.wv.value && !this.freezing.value && (!clock || (!drawDelay && this.remainingBoundingWork <= 0))) {
 					return this.drawCompletion ?? 0;
 				}
-				const ready = presented ? this.wv.waitUntilValueAsync(true) : PromiseFast.resolve();
+				const ready = this.wv.waitUntilValueAsync(true);
 				const completion = ready.thenFast(PspGpu.delayDraw({gpu: this, drawDelay}))
 					.thenFast(PspGpu.waitForUnfreeze(this)).thenFast(PspGpu.drawResult(undefined));
 				this.drawCompletion = completion;
+                if (presented && !drawDelay && this.remainingBoundingWork <= 0 && !this.freezing.value) {
+                    this.hostOnlyDraw = completion;
+                }
 				completion.thenFast(PspGpu.clearDrawCompletion({gpu: this, completion}));
 				return completion;
 			}
@@ -1373,7 +1385,10 @@ export class PspGpu implements Component {
 		if (syncType === SyncType.Peek) {
 			this.listRunner.runPending();
 			const list = this.listRunner.current;
-			if (!list) return this.remainingBoundingWork > 0 ? DisplayListStatus.Drawing : DisplayListStatus.Completed;
+			if (!list) {
+                this.presentBatches();
+                return this.renderPending || this.remainingBoundingWork > 0 ? DisplayListStatus.Drawing : DisplayListStatus.Completed;
+            }
             if (list.status === DisplayListStatus.Completed && !this.listRunner.hasQueuedLists) return DisplayListStatus.Completed;
 			return this.listRunner.isStalled ? DisplayListStatus.Stalling : DisplayListStatus.Drawing;
 		}

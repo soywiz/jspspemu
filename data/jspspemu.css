@@ -26,7 +26,7 @@ html, body {
 	top: 0;
 }
 
-#canvas, #webgl_canvas {
+#canvas, #webgpu_canvas {
 	position: absolute;
 	top: 0;
 	left: 0;

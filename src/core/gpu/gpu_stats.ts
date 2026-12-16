@@ -16,8 +16,8 @@ export class GpuStats {
     otherPrimCount = 0;
     hashMemoryCount = 0;
     hashMemorySize = 0;
-    webglBufferCount = 0;
-    webglUploadBytes = 0;
+    webgpuBufferCount = 0;
+    webgpuUploadBytes = 0;
 
     constructor() {
     }

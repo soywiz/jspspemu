@@ -1,0 +1,69 @@
+import {mat4} from "../../../global/math";
+
+// The CPU and both shader stages share this layout. Each field starts at a
+// 16-byte boundary, including the individual mip levels and light vectors.
+const layout = {
+    mvp: 'mat4x4f', world: 'mat4x4f', view: 'mat4x4f', texMatrix: 'mat4x4f',
+    bones: 'array<mat4x4f, 8>', lights: 'array<Light, 4>',
+    globalAmbient: 'vec4f', ambient: 'vec4f', diffuse: 'vec4f', specular: 'vec4f', emissive: 'vec4f',
+    lighting: 'vec4i', shade: 'vec4i', carriedNormal: 'vec4f', carriedUV: 'vec4f',
+    fogColor: 'vec4f', fog: 'vec4f',
+    geometry: 'vec4u', offsets: 'vec4u', formats: 'vec4u', weights: 'vec4u',
+    viewport: 'vec4f', screen: 'vec4f', pixel: 'vec4f', bias: 'vec4f', depth: 'vec4f',
+    colorBase: 'vec4i', colorDx: 'vec4i', colorDy: 'vec4i',
+    textureBase: 'vec4i', textureDx: 'vec4i', textureDy: 'vec4i', textureScale: 'vec4f',
+    edgeBase: 'vec4i', edgeX: 'vec4i', edgeY: 'vec4i',
+    vertexIds: 'vec4u', vertexX: 'vec4f', vertexY: 'vec4f', expansion: 'vec4f',
+    textureMode: 'vec4i', textureEnv: 'vec4i', filterMode: 'vec4i', mip: 'vec4i',
+    mipRects: 'array<vec4i, 8>', mipScales: 'array<vec4f, 8>',
+    blend: 'vec4i', fixSource: 'vec4i', fixDest: 'vec4i', writeMask: 'vec4i',
+    dither: 'vec4i', alphaTest: 'vec4i', framebuffer: 'vec4i',
+} as const;
+
+type Field = keyof typeof layout;
+const offsets = {} as Record<Field, number>;
+let size = 0;
+for (const name of Object.keys(layout) as Field[]) {
+    offsets[name] = size;
+    const type = layout[name];
+    const count = Number(/, (\d+)>/.exec(type)?.[1] ?? 1);
+    size += count * (type.includes('mat4') ? 16 : type.includes('Light') ? 24 : 4);
+}
+
+export const parameterStruct = `
+struct Light {
+    position: vec4f, spotDirection: vec4f, attenuation: vec4f,
+    ambient: vec4f, diffuse: vec4f, specular: vec4f,
+}
+struct Draw {
+    ${Object.entries(layout).map(([field, type]) => field + ': ' + type + ',').join('\n    ')}
+}`;
+
+export class DrawParameters {
+    readonly words = new Uint32Array(size);
+    private floats = new Float32Array(this.words.buffer);
+
+    int(name: Field, x: number, y = 0, z = 0, w = 0) {
+        const i = offsets[name];
+        this.words[i] = x;
+        this.words[i + 1] = y;
+        this.words[i + 2] = z;
+        this.words[i + 3] = w;
+    }
+
+    float(name: Field, x: number, y = 0, z = 0, w = 0, index = 0) {
+        const i = offsets[name] + index * 4;
+        this.floats[i] = x;
+        this.floats[i + 1] = y;
+        this.floats[i + 2] = z;
+        this.floats[i + 3] = w;
+    }
+
+    matrix(name: 'world' | 'view' | 'mvp' | 'texMatrix' | 'bones', values: Float32Array, index = 0) {
+        const i = offsets[name] + index * 16;
+        if (values.length === 16) this.floats.set(values, i);
+        else mat4.from4x3(this.floats.subarray(i, i + 16), values);
+    }
+
+    setMipRects(rects: Int32Array) { this.words.set(rects, offsets.mipRects); }
+}

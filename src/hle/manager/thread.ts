@@ -739,14 +739,39 @@ export class ThreadManager implements Component {
         this.callbackManager.runPendingBeforeWait(thread, wait);
     }
 
+    // A snapshot must not serialize the host-side pause itself.
+    private static readonly snapshotPauses = new WeakSet<ThreadManager>();
+    pauseForSnapshot() {
+        ThreadManager.snapshotPauses.add(this);
+        return () => {
+            ThreadManager.snapshotPauses.delete(this);
+            this.eventOcurred();
+        };
+    }
+
+    private hostPending = false;
+
+    // Host GPU readback can be asynchronous even when the guest syscall completes
+    // immediately. Resume the caller without yielding its turn to an equal-priority thread.
+    waitForHost(thread: Thread, completion: PromiseFast<number>): never {
+        this.hostPending = true;
+        completion.thenFast(value => {
+            thread.state.V0 = value;
+            this.hostPending = false;
+            this.eventOcurred();
+        });
+        return thread.state.throwEndCycles(true);
+    }
+
 	eventOcurredCallback() {
 		if (!this.running) return;
 
         this.enqueued = false;
+        if (ThreadManager.snapshotPauses.has(this)) return;
         this.clock.leaveIdle();
         const start = window.performance.now();
 
-        while (true) {
+        while (!this.hostPending) {
 			if (this.threads.elements.length > 0) {
 				this.interruptManager.execute(this.threads.elements[0].state);
 			}
@@ -802,6 +827,7 @@ export class ThreadManager implements Component {
                 return;
 			}
         }
+        if (this.hostPending) return;
         if (this.exitWhenThreadsFinish && !this.threads.elements.length) this.exitGame();
         else this.clock.idle();
     }

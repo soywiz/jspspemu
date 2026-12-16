@@ -85,7 +85,7 @@ export class Emulator {
     // @ts-ignore
 	canvas: HTMLCanvasElement;
     // @ts-ignore
-	webgl_canvas: HTMLCanvasElement;
+	webgpu_canvas: HTMLCanvasElement;
     // @ts-ignore
 	display: PspDisplay;
     // @ts-ignore
@@ -136,7 +136,7 @@ export class Emulator {
 
     private stateReferences() {
         return {
-            canvas: this.canvas, webglCanvas: this.webgl_canvas, symbols: this.context.symbolLookup, cpuConfig: this.cpuConfig,
+            canvas: this.canvas, webgpuCanvas: this.webgpu_canvas, symbols: this.context.symbolLookup, cpuConfig: this.cpuConfig,
             gpuStats: this.gpuStats, drawBatches: this.gpu.onDrawBatches, storage: this.storageVfs,
             audioStart: this.audio.onStart, audioStop: this.audio.onStop, audioData: this.audio.onPlayDataAsync,
             stdout: this.context.onStdout, stderr: this.context.onStderr, exitPromise: this.threadManager.exitPromise,
@@ -234,37 +234,43 @@ export class Emulator {
         vblankEnd: boolean, rewindMs: number, frame?: DisplayFrameState
     } | void) {
         const context = this.context;
-        const timeout = performance.now() + 1000;
+        const timeout = performance.now() + 5000;
         await waitAsync(0);
-        while (true) {
-            if (this.frameRequest === undefined || context !== this.context ||
-                    !context.symbolLookup || this.threadManager.exitPromise.settled) {
-                throw new Error('Start a game before saving or loading a state.');
-            }
-            if (this.netManager.hasActiveRelay) throw new Error('Save states are unavailable during network play.');
-            if (!Microtask.callbacks.length && !PromiseFast.hasPendingHostWork && !this.gpu.freezing.value) {
-                const vblankEnd = this.display.pauseHostTimers();
-                this.controller.pauseHostSampling();
-                const clock = this.threadManager.clock;
-                const wasIdle = clock.isIdle;
-                clock.leaveIdle();
-                let restored;
-                try {
-                    restored = operation(vblankEnd);
-                } finally {
-                    if (restored) {
-                        clock.resetHostTiming();
-                        this.threadManager.eventOcurred();
-                    }
-                    else if (wasIdle) clock.idle();
-                    this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
-                    this.controller.resumeHostSampling(restored?.rewindMs);
+        // A game can start another frame as soon as the WebGPU readback finishes.
+        // Let pending callbacks drain without scheduling more guest work.
+        let resume: (() => void) | undefined;
+        try {
+            while (true) {
+                if (this.frameRequest === undefined || context !== this.context ||
+                        !context.symbolLookup || this.threadManager.exitPromise.settled) {
+                    throw new Error('Start a game before saving or loading a state.');
                 }
-                if (restored?.frame) this.restoreDisplayFrame?.(restored.frame);
-                return;
+                if (this.netManager.hasActiveRelay) throw new Error('Save states are unavailable during network play.');
+                if (this.gpu.renderPending) resume ??= this.threadManager.pauseForSnapshot();
+                if (!Microtask.callbacks.length && !PromiseFast.hasPendingHostWork && !this.gpu.renderPending && !this.gpu.freezing.value) break;
+                if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
+                await waitAsync(16);
             }
-            if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
-            await waitAsync(16);
+            const vblankEnd = this.display.pauseHostTimers();
+            this.controller.pauseHostSampling();
+            const clock = this.threadManager.clock;
+            const wasIdle = clock.isIdle;
+            clock.leaveIdle();
+            let restored;
+            try {
+                restored = operation(vblankEnd);
+            } finally {
+                if (restored) {
+                    clock.resetHostTiming();
+                    this.threadManager.eventOcurred();
+                }
+                else if (wasIdle) clock.idle();
+                this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
+                this.controller.resumeHostSampling(restored?.rewindMs);
+            }
+            if (restored?.frame) this.restoreDisplayFrame?.(restored.frame);
+        } finally {
+            resume?.();
         }
     }
 
@@ -329,7 +335,7 @@ export class Emulator {
         this.controller = new PspController(clock)
         this.controller.addContributors(...contributors)
         this.controller.register()
-        this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgl_canvas, clock)
+        this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgpu_canvas, clock)
         this.gpu = new PspGpu(this.memory, this.display, this.interruptManager, this.gpuStats, this.threadManager.clock)
         this.gpu.onDrawBatches.add((data, batches) => {
             if (this.onDrawBatches.length) this.onDrawBatches.dispatch(data, batches);

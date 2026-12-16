@@ -1,0 +1,654 @@
+import {parameterStruct} from './parameters';
+
+export enum Effect {
+    Through = 1, Projected = 2, Sprite = 4, Point = 8, Triangle = 16, Flat = 32,
+    Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
+    Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
+    Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144,
+}
+
+export const geShader = /* wgsl */ `
+${parameterStruct}
+${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
+    .map(([name, value]) => 'const ' + name + ' = ' + value + 'u;').join('\n')}
+
+@group(0) @binding(0) var<uniform> p: Draw;
+@group(0) @binding(1) var<storage, read> vertices: array<u32>;
+@group(0) @binding(2) var<storage, read> segments: array<vec2i>;
+@group(1) @binding(0) var image: texture_2d<f32>;
+@group(1) @binding(1) var previousColor: texture_2d<f32>;
+@group(1) @binding(2) var previousStencil: texture_2d<u32>;
+
+fn has(flag: u32) -> bool { return (p.geometry.w & flag) != 0u; }
+
+struct Varyings {
+    @builtin(position) position: vec4f,
+    // GE colors vary linearly in screen space, independent of clip W.
+    @location(0) @interpolate(linear) color: vec4f,
+    @location(1) @interpolate(linear) secondary: vec3f,
+    @location(2) uv: vec3f,
+    @location(3) depthFog: vec2f,
+    @location(4) @interpolate(flat) flatColor: vec4f,
+    @location(5) @interpolate(flat) flatSpecular: vec3f,
+    @location(6) @interpolate(flat) spritePlane: vec4i,
+    @location(7) @interpolate(flat) spriteBasis: vec3f,
+    @location(8) @interpolate(flat) spriteUV: vec4f,
+}
+
+// GE vertex strides need only byte or halfword alignment. Pulling attributes
+// from the packed stream avoids padding every guest vertex on the CPU.
+fn word(address: u32) -> u32 {
+    return vertices[address >> 2u] >> ((address & 3u) * 8u);
+}
+fn component(address: u32, kind: u32, unsigned: bool) -> f32 {
+    let v = word(address);
+    if (kind == 1u) { return select(f32(i32(v << 24u) >> 24u), f32(v & 255u), unsigned); }
+    if (kind == 2u) { return select(f32(i32(v << 16u) >> 16u), f32(v & 65535u), unsigned); }
+    return bitcast<f32>(v);
+}
+fn xyz(address: u32, kind: u32) -> vec3f {
+    let step = 1u << (kind - 1u);
+    return vec3f(component(address, kind, false), component(address + step, kind, false),
+                 component(address + 2u * step, kind, false));
+}
+fn scale(kind: u32) -> f32 {
+    return select(select(1.0, 32768.0, kind == 2u), 128.0, kind == 1u);
+}
+fn vertexColor(address: u32, kind: u32) -> vec4f {
+    if (kind < 4u) { return p.ambient; }
+    let bits = word(address);
+    if (kind == 7u) { return unpack4x8unorm(bits); }
+    if (kind == 6u) {
+        return vec4f((vec4u(bits) >> vec4u(0,4,8,12)) & vec4u(15)) / 15.0;
+    }
+    let shifts = select(vec3u(0,5,10), vec3u(0,5,11), kind == 4u);
+    let widths = select(vec3u(5), vec3u(5,6,5), kind == 4u);
+    let rgb = (vec3u(bits) >> shifts) & ((vec3u(1) << widths) - 1u);
+    let expanded = (rgb << (8u - widths)) | (rgb >> (2u * widths - 8u));
+    return vec4f(vec3f(expanded) / 255.0, select(0.0, 1.0, kind == 4u || (bits & 32768u) != 0u));
+}
+fn skin(base: u32, v: vec4f) -> vec4f {
+    var total = 0.0;
+    var result = vec4f(0);
+    for (var i = 0u; i < p.weights.x; i++) {
+        let weight = component(base + p.weights.y + i * p.weights.z, p.weights.w, false);
+        result += (p.bones[i] * v) * weight;
+        total += weight;
+    }
+    if (total == 0.0) { return v; }
+    return result / total;
+}
+
+fn truncate24(v: f32) -> f32 { return bitcast<f32>(bitcast<u32>(v) & 0xffffff00u); }
+fn float24(v: vec3f) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(v) & vec3u(0xffffff00u)); }
+fn exponents(v: vec4f) -> vec4f {
+    return vec4f((bitcast<vec4u>(v) >> vec4u(23)) & vec4u(255)) - 127.0;
+}
+fn reciprocal(q: f32) -> f32 {
+    let bits = bitcast<u32>(q);
+    let exponent = i32((bits >> 23u) & 255u);
+    if (exponent == 0 || exponent == 255) { return 1.0 / q; }
+    let mantissa = (bits >> 8u) & 32767u;
+    let segment = segments[mantissa >> 8u];
+    let value = (64 * segment.x + 63 + segment.y * i32(mantissa & 255u)) >> 7u;
+    return sign(q) * f32(value) * exp2(f32(111 - exponent));
+}
+fn reciprocalSqrt(value: f32) -> f32 {
+    let bits = bitcast<u32>(value);
+    let exponent = i32((bits >> 23u) & 255u) - 127;
+    if (exponent == -127 || exponent == 128) { return inverseSqrt(value); }
+    let mantissa = (bits >> 8u) & 32767u;
+    let segment = segments[128 + ((exponent & 1) << 7u) + i32(mantissa >> 8u)];
+    let result = (64 * segment.x + 63 + segment.y * i32(mantissa & 255u)) >> 7u;
+    return f32(result) * exp2(f32(-16 - (exponent >> 1u)));
+}
+
+// Products are aligned to the largest exponent before the GE adds them.
+fn matrixRow(v: vec4f, row: vec4f) -> f32 {
+    let e = select(vec4f(-256), exponents(v) + exponents(row), v * row != vec4f(0));
+    let largest = max(max(e.x, e.y), max(e.z, e.w));
+    if (largest < -111.0 || largest >= 143.0) { return truncate24(dot(v, row)); }
+    let weight = exp2(largest - 15.0);
+    let a = bitcast<vec4f>(bitcast<vec4u>(v) & vec4u(0xffffff00u));
+    let b = bitcast<vec4f>(bitcast<vec4u>(row) & vec4u(0xffffff00u));
+    let terms = trunc(a * b / weight);
+    return truncate24((terms.x + terms.y + terms.z + terms.w) * weight);
+}
+fn viewportCoordinate(v: f32, q: f32, factor: f32, center: f32) -> f32 {
+    let scaled = truncate24(truncate24(v * q) * factor);
+    let largest = max(abs(scaled), abs(center));
+    let e = i32((bitcast<u32>(largest) >> 23u) & 255u);
+    if (e < 16 || e == 255) { return scaled + center; }
+    let weight = exp2(f32(e - 142));
+    return (trunc(scaled / weight) + trunc(center / weight)) * weight;
+}
+fn unit(v: vec3f) -> vec3f {
+    let l = dot(v,v);
+    if (l > 0.0) { return v * inverseSqrt(l); }
+    return vec3f(0);
+}
+fn lightDot(a: vec3f, b: vec3f) -> f32 {
+    return matrixRow(vec4f(a, 0), vec4f(b, 0));
+}
+fn lightDirection(v: vec3f) -> vec3f {
+    let l = lightDot(v,v);
+    if (l > 0.0) { return float24(v * reciprocalSqrt(l)); }
+    return vec3f(0,0,1);
+}
+fn lightOffset(pos: vec3f, light: vec3f) -> vec3f {
+    let translation = p.world[3].xyz;
+    let e = max(exponents(vec4f(light,0)), exponents(vec4f(translation,0))).xyz;
+    let weight = exp2(max(vec3f(-126), e - 15.0));
+    let offset = float24((trunc(light / weight) - trunc(translation / weight)) * weight);
+    let rows = transpose(p.world);
+    let v = vec4f(pos,1);
+    return vec3f(matrixRow(v, vec4f(-rows[0].xyz, offset.x)), matrixRow(v, vec4f(-rows[1].xyz, offset.y)),
+                 matrixRow(v, vec4f(-rows[2].xyz, offset.z)));
+}
+fn lightDistance(squared: f32) -> f32 {
+    let bits = bitcast<u32>(sqrt(squared)) & 0xffffff00u;
+    let value = bitcast<f32>(bits);
+    let leading = bitcast<f32>(bits & 0x7f800000u);
+    let remainder = value - leading;
+    if (squared - leading * leading < remainder * (2.0 * leading + remainder)) {
+        return bitcast<f32>(bits - 256u);
+    }
+    return value;
+}
+fn lightPower(base: f32, exponent: f32) -> f32 {
+    let bits = bitcast<u32>(exponent);
+    if ((bits & 0x80000000u) != 0u || exponent == 0.0) { return 1.0; }
+    if (!(base > 0.0)) { return 0.0; }
+    let power = bitcast<f32>(min(bits, bitcast<u32>(496.0)) & 0xfff80000u);
+    let value = (f32(bitcast<i32>(min(base, 1.0)) - 0x3f800000) / 8388608.0) * power;
+    return exp2(floor(value)) * (1.0 + fract(value));
+}
+fn lightProduct(a: vec4f, b: vec4f) -> vec4i {
+    return ((2 * vec4i(round(a * 255.0)) + 1) * (2 * vec4i(round(b * 255.0)) + 1)) >> vec4u(10);
+}
+fn scaleLight(rgb: vec3i, factor: f32) -> vec3i {
+    return ((2 * rgb + 1) * (2 * i32(saturate(factor) * 256.0) + 1)) >> vec3u(10);
+}
+fn illuminate(pos: vec3f, sourceNormal: vec3f, eye: vec3f, result: ptr<function, Varyings>) {
+    let rows = transpose(p.world);
+    let n = vec4f(sourceNormal,0);
+    var normal = vec3f(matrixRow(n,rows[0]), matrixRow(n,rows[1]), matrixRow(n,rows[2]));
+    let squared = lightDot(normal,normal);
+    var inv = 1.0;
+    if (squared > 0.0) { inv = reciprocalSqrt(squared); } else { normal = vec3f(0,0,1); }
+    let color = (*result).color;
+    let ambient = select(p.ambient, color, (p.lighting.x & 1) != 0);
+    let diffuse = select(p.diffuse, color, (p.lighting.x & 2) != 0);
+    let specular = select(p.specular, color, (p.lighting.x & 4) != 0);
+    let primary = lightProduct(p.globalAmbient, ambient);
+    var rgb = primary.rgb + vec3i(round(p.emissive.rgb * 255.0));
+    var secondary = vec3i(0);
+    for (var i = 0; i < 4; i++) {
+        let light = p.lights[i];
+        if (light.ambient.w == 0.0) { continue; }
+        let kind = light.position.w;
+        var direction = lightDirection(light.position.xyz);
+        var attenuation = 1.0;
+        var spot = 1.0;
+        if (kind != 0.0) {
+            let delta = float24(lightOffset(pos, light.position.xyz));
+            direction = lightDirection(delta);
+            let d = lightDistance(lightDot(delta,delta));
+            let factor = dot(light.attenuation.xyz, vec3f(1, d, dot(delta,delta)));
+            attenuation = select(0.0, min(1.0, 1.0 / factor), factor > 0.0);
+        }
+        if (kind >= 2.0) {
+            var v = light.spotDirection.xyz;
+            let bits = bitcast<vec3u>(v);
+            let saturated = (bits & vec3u(0x7f800000u)) == vec3u(0x7f800000u);
+            if (any(saturated)) {
+                let signs = bitcast<vec3f>((bits & vec3u(0x80000000u)) | vec3u(0x3f800000u));
+                v = select(vec3f(0), signs, saturated);
+            }
+            let l = lightDot(v,v);
+            let cosine = select(0.0, truncate24(lightDot(direction,v) * reciprocalSqrt(l)), l > 0.0);
+            let cutoffBits = bitcast<u32>(light.spotDirection.w);
+            let cutoff = select(light.spotDirection.w, 0.0, cutoffBits > 0xff800000u);
+            spot = select(0.0, lightPower(cosine, light.attenuation.w), cosine >= cutoff);
+        }
+        let facing = truncate24(lightDot(normal, direction) * inv);
+        var lambert = max(0.0, facing);
+        if (light.diffuse.w == 2.0) { lambert = lightPower(lambert, p.fog.z); }
+        rgb += scaleLight(scaleLight(lightProduct(light.ambient, ambient).rgb, attenuation), spot);
+        let diffuseColor = scaleLight(lightProduct(light.diffuse, diffuse).rgb, lambert);
+        rgb += scaleLight(scaleLight(diffuseColor, attenuation), spot);
+        if (light.diffuse.w == 1.0 && facing >= 0.0) {
+            let highlight = truncate24(lightDot(normal, lightDirection(direction + eye)) * inv);
+            let shine = scaleLight(lightProduct(light.specular, specular).rgb, lightPower(highlight, p.fog.z));
+            secondary += scaleLight(scaleLight(shine, attenuation), spot);
+        }
+    }
+    if (p.lighting.y == 0) { rgb += secondary; }
+    else { (*result).secondary = saturate(vec3f(secondary) / 255.0); }
+    (*result).color = saturate(vec4f(vec4i(rgb,primary.a)) / 255.0);
+}
+fn shade(index: i32, pos: vec3f, normal: vec3f, eye: vec3f) -> f32 {
+    let light = p.lights[index];
+    var direction = unit(light.position.xyz - select(pos, vec3f(0), light.position.w == 0.0));
+    if (light.diffuse.w == 1.0) { direction = unit(direction + eye); }
+    return 0.5 * (dot(direction, normal) + 1.0);
+}
+
+// ProjectedSpriteBuffer aligns coverage to whole pixels and adjusts both
+// endpoints' UVs. Recover that exact span instead of interpolating rounded
+// clip coordinates, which can move a fragment across a 1/16-texel boundary.
+fn projectedCorner(base: u32) -> vec4f {
+    let pos = xyz(base,3u).xy * p.screen.xy + p.screen.zw;
+    let pixel = round(pos * vec2f(256,-136) + vec2f(256,136));
+    let uv = xyz(base + p.offsets.y,3u).xy / scale(p.formats.y);
+    return vec4f(pixel,(p.texMatrix * vec4f(uv,0,1)).xy);
+}
+
+@vertex fn vertexMain(@builtin(vertex_index) id: u32, @builtin(instance_index) instance: u32) -> Varyings {
+    var out: Varyings;
+    let base = p.geometry.x + id * p.geometry.y;
+    let kind = p.formats.x;
+    var pos = vec4f(xyz(base + p.offsets.x, select(kind, 3u, has(Projected))), 1);
+    var normal = p.carriedNormal.xyz;
+    var uv = p.carriedUV.xyz;
+    out.color = vertexColor(base + p.offsets.z, p.formats.z);
+    if (has(Immediate)) {
+        let v = unpack4x8unorm(word(base + p.geometry.z));
+        out.secondary = v.rgb;
+        out.depthFog.y = v.a;
+    }
+    if (has(SpritePlane)) {
+        let start = p.geometry.z + id * 7u;
+        out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
+        out.spriteBasis = bitcast<vec3f>(vec3u(vertices[start+4], vertices[start+5], vertices[start+6]));
+    }
+    if (has(Textured) && (p.formats.y != 0u || (has(Projected) && has(Projection)))) {
+        let addr = base + p.offsets.y;
+        let t = p.formats.y;
+        if (has(Projected)) { uv = xyz(addr, 3u); }
+        else { uv = vec3f(component(addr, t, true), component(addr + (1u << (t - 1u)), t, true), 0); }
+        if (!has(Projected) || !has(Projection)) {
+            let finite = (bitcast<vec3u>(uv) & vec3u(0x7f800000u)) != vec3u(0x7f800000u);
+            uv = select(vec3f(0),uv,finite);
+            if (t == 1u || (t == 2u && !has(Through))) { uv /= scale(t); }
+        }
+    }
+
+    var clip: vec4f;
+    if (has(Projected)) {
+        clip = vec4f(pos.xy * p.screen.xy + p.screen.zw, pos.z, 1);
+        if (has(Lighting | Depth | Fog)) { pos = vec4f(xyz(base + 28u, 3u), 1); }
+        if (has(Lighting)) { normal = xyz(base + 40u, 3u); }
+    } else {
+        if (has(Through)) {
+            if (kind == 1u) { pos = vec4f(0,0,0,1); }
+            if (kind == 2u && pos.z < 0.0) { pos.z += 65536.0; }
+            if (kind == 3u) {
+                pos = vec4f(trunc(pos.xy * 16.0) / 16.0, select(0.0, trunc(min(pos.z,65535.0)), pos.z > 0.0), 1);
+            }
+            if (has(Point)) { pos = vec4f(floor(pos.xy) + 0.5, pos.zw); }
+        } else { pos = vec4f(pos.xyz / scale(kind), 1); }
+        if (p.weights.x > 0u) { pos = skin(base,pos); }
+        if (p.formats.w != 0u && has(Lighting | Environment | Projection)) {
+            normal = xyz(base + p.offsets.w, p.formats.w) / scale(p.formats.w);
+            if (p.weights.x > 0u) { normal = skin(base, vec4f(normal,0)).xyz; }
+        }
+        clip = p.mvp * pos;
+        var xy = clip.xy;
+        if (!has(Through)) {
+            if (has(ClampDepth) && clip.w < 0.0 && clip.z == -clip.w) { clip *= -1.0; }
+            xy = clip.xy * select(vec2f(1), vec2f(-1), p.viewport.xy * vec2f(1,-1) < vec2f(0));
+            if (has(Triangle | Point) && clip.w > 0.0) {
+                let rows = transpose(p.mvp);
+                let w = matrixRow(pos,rows[3]);
+                if (w > 0.0 && all(p.viewport.xy != vec2f(0))) {
+                    let q = reciprocal(w);
+                    let screen = vec2f(viewportCoordinate(matrixRow(pos,rows[0]), q, p.viewport.x, p.viewport.z),
+                                       viewportCoordinate(matrixRow(pos,rows[1]), q, p.viewport.y, p.viewport.w));
+                    xy = (floor(screen * 16.0) / 16.0 - p.viewport.zw) * vec2f(1,-1) / abs(p.viewport.xy) * clip.w;
+                }
+            }
+            if (has(Point)) {
+                let flips = vec2f(2,-2);
+                let size = abs(p.viewport.xy) * 2.0;
+                let screen = (xy / (flips * clip.w) + 0.5) * size;
+                let center = floor(floor(screen * 16.0 + 0.5) / 16.0) + 0.5;
+                xy = (center / size - 0.5) * flips * clip.w;
+            }
+        }
+        if (has(TexturePlane) && !has(Projection)) {
+            let i = select(select(2, 1, id == p.vertexIds.y), 0, id == p.vertexIds.x);
+            let screen = vec2f(p.vertexX[i], p.vertexY[i]);
+            let center = vec2f(dot(p.vertexX.xyz,vec3f(1.0/3.0)),dot(p.vertexY.xyz,vec3f(1.0/3.0)));
+            xy = (screen + (screen - center) * p.expansion.z) * clip.w;
+        }
+        xy += p.bias.xy * clip.w;
+        if (!has(Through)) { xy = xy * p.screen.xy + clip.w * p.screen.zw; }
+        clip = vec4f(xy, clip.zw);
+    }
+    // WebGPU clips at z=0. Keep just the near-plane intersection for GE-clamped geometry.
+    var z = (clip.z + clip.w) * 0.5;
+    if (!has(Through) && p.weights.w == 0u) {
+        z = select(clip.w * 0.5, z / 256.0, has(ClampDepth));
+    }
+    var shift = -p.pixel.zw;
+    if (has(Point)) {
+        // WebGPU points cover one host pixel. Instances fill the scaled PSP pixel.
+        let ratio = u32(p.pixel.x);
+        shift += (vec2f(f32(instance % ratio),f32(instance / ratio)) + 0.5) / p.pixel.x - 0.5;
+    }
+    out.position = vec4f(clip.xy + shift * vec2f(2.0/512.0,-2.0/272.0) * clip.w, z, clip.w);
+    if (has(Depth)) {
+        var depth = pos.z;
+        if (!has(Through)) {
+            let rows = transpose(p.mvp);
+            depth = floor(viewportCoordinate(matrixRow(pos,rows[2]), reciprocal(matrixRow(pos,rows[3])), p.depth.x, p.depth.y));
+            if (has(ClampDepth)) { depth = clamp(depth, 0.0, 65535.0); }
+        }
+        out.depthFog.x = depth * clip.w;
+    }
+
+    let world = p.world * pos;
+    if (has(Fog) && !has(Immediate)) {
+        let fogDepth = truncate24((p.view * world).z + p.fog.x);
+        let fog = select(fogDepth * p.fog.y, 0.0, fogDepth == 0.0 || p.fog.y == 0.0);
+        let bits = bitcast<u32>(fog);
+        let factor = select(min(255.0,floor(256.0 * fog)), 255.0, bits >= 0x3f800000u);
+        out.depthFog.y = select(factor / 255.0, 0.0, (bits & 0x80000000u) != 0u) * clip.w;
+    }
+    if (p.lighting.z != 0) { normal = -normal; }
+    let eye = unit(transpose(p.view)[2].xyz);
+    if (has(Lighting)) { illuminate(pos.xyz,normal,eye,&out); }
+    if (has(Textured)) {
+        if (has(Projection)) {
+            if (has(Projected)) { out.uv = uv; }
+            else {
+                var source = pos.xyz;
+                if (p.shade.z == 1) { source = vec3f(uv.xy,0); }
+                if (p.shade.z == 2) { source = unit(normal); }
+                if (p.shade.z == 3) { source = normal; }
+                out.uv = (p.texMatrix * vec4f(source,1)).xyz;
+            }
+        } else {
+            out.uv = (p.texMatrix * vec4f(uv,1)).xyz;
+            if (has(Projected) && p.formats.y != 0u) {
+                let first = p.geometry.x + (id & ~3u) * p.geometry.y;
+                let a = projectedCorner(first);
+                let b = projectedCorner(first + p.geometry.y);
+                let span = b.xy - a.xy;
+                let rotate = span.x * span.y < 0.0;
+                out.spriteBasis = vec3f(a.xy,select(0.0,1.0,rotate));
+                out.spriteUV = vec4f(a.zw,(b.zw-a.zw) / select(span,span.yx,rotate));
+            }
+            if (has(Environment)) {
+                let n = unit((p.world * vec4f(normal,0)).xyz);
+                out.uv = vec3f(shade(p.shade.x,world.xyz,n,eye), shade(p.shade.y,world.xyz,n,eye),0);
+            }
+            if (has(Triangle) && !has(Through)) {
+                let q = reciprocal(matrixRow(pos,transpose(p.mvp)[3]));
+                out.uv = vec3f(float24(float24(out.uv) * q).xy, q) * clip.w;
+            }
+        }
+    }
+    out.flatColor = out.color;
+    out.flatSpecular = out.secondary;
+    return out;
+}
+
+fn wrapTexel(coord: i32, size: i32, mode: i32) -> i32 {
+    if (mode != 0) { return clamp(coord, 0, size - 1); }
+    return select(size - 1 - ((-1 - coord) % size), coord % size, coord >= 0);
+}
+fn texel(coord: vec2i, rect: vec4i) -> vec4i {
+    let xy = vec2i(wrapTexel(coord.x,rect.z,p.filterMode.z),wrapTexel(coord.y,rect.w,p.filterMode.w));
+    return vec4i(round(textureLoad(image, xy + rect.xy, 0) * 255.0));
+}
+fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
+    let rect = p.mipRects[level];
+    if (rect.z == 0) { return vec4i(0); }
+    let scaled = uv * p.mipScales[level].xy * 16.0;
+    let fixed = vec2i(select(vec2f(0), scaled, abs(scaled) < vec2f(2147483648.0)));
+    if (!bilinear) { return texel(fixed >> vec2u(4), rect); }
+    // Both filtering passes truncate to bytes and use four fractional bits.
+    let whole = (fixed - 8) >> vec2u(4);
+    let f = (fixed - 8) & vec2i(15);
+    let top = (texel(whole,rect) * (16-f.x) + texel(whole + vec2i(1,0),rect) * f.x) >> vec4u(4);
+    let bottom = (texel(whole + vec2i(0,1),rect) * (16-f.x) + texel(whole + vec2i(1,1),rect) * f.x) >> vec4u(4);
+    return (top * (16-f.y) + bottom * f.y) >> vec4u(4);
+}
+fn lodLog(v: f32) -> i32 { return i32((bitcast<u32>(v) >> 19u) & 4095u) - 2032; }
+fn sampleTexture(uv: vec2f, q: f32, gradient: f32) -> vec4i {
+    let coord = uv * p.mipScales[0].xy;
+    let dx = dpdx(coord);
+    let dy = dpdy(coord);
+    if (p.mip.x == 0) {
+        let minifying = max(length(dx),length(dy)) > 1.0;
+        return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,minifying) != 0);
+    }
+    var detail = p.mip.z;
+    if (p.mip.y == 0) {
+        let slope = max(abs(dx),abs(dy));
+        detail += select(lodLog(max(slope.x,slope.y)),lodLog(gradient) - lodLog(q),gradient >= 0.0);
+    } else if (p.mip.y == 2) {
+        detail += 16 + lodLog(p.mipScales[0].z) - lodLog(q);
+    }
+    let bilinear = select(p.filterMode.y,p.filterMode.x,detail > 0) != 0;
+    let lod = clamp(detail, 0, p.mip.x * 16);
+    let level = (lod + select(0,8,p.mip.w == 0)) >> 4u;
+    let fraction = select(0,lod & 15,p.mip.w != 0);
+    let color = sampleLevel(uv,level,bilinear);
+    if (fraction == 0) { return color; }
+    return (color * (16 - fraction) + sampleLevel(uv,level+1,bilinear) * fraction) >> vec4u(4);
+}
+fn combine(color: vec4i, sample: vec4i) -> vec4i {
+    if (p.textureMode.w == 0) { return sample; }
+    let mode = p.textureMode.x;
+    let scaleRGB = p.textureMode.z;
+    var alpha = color.a;
+    if (p.textureMode.y != 0 && mode != 1) {
+        alpha = select(((color.a + 1) * sample.a) >> 8u, sample.a, mode == 3);
+    }
+    var rgb: vec3i;
+    switch mode {
+        case 0: { rgb = ((color.rgb + 1) * sample.rgb * scaleRGB) >> vec3u(8); }
+        case 1: {
+            rgb = sample.rgb * scaleRGB;
+            if (p.textureMode.y != 0) {
+                rgb = (((color.rgb + 1) * (255-sample.a) + (sample.rgb + 1) * sample.a) * scaleRGB) >> vec3u(8);
+            }
+        }
+        case 2: { rgb = (((255-sample.rgb) * color.rgb + sample.rgb * p.textureEnv.rgb + 255) * scaleRGB) >> vec3u(8); }
+        case 3: { rgb = sample.rgb * scaleRGB; }
+        default: { rgb = (color.rgb + sample.rgb) * scaleRGB; }
+    }
+    return vec4i(min(rgb,vec3i(255)),alpha);
+}
+fn planeAt(pixel: vec2i) -> vec3f {
+    let sum = p.textureBase.xyz + pixel.x * p.textureDx.xyz + pixel.y * p.textureDy.xyz;
+    return float24(vec3f(sum >> vec3u(14)) * p.textureScale.xyz);
+}
+fn inside(pixel: vec2i) -> bool {
+    return all(p.edgeBase.xyz + pixel.x * p.edgeX.xyz + pixel.y * p.edgeY.xyz >= vec3i(0));
+}
+fn spanQ(pixel: vec2i) -> f32 {
+    // Mip selection is shared by a span of four pixels from the plane anchor.
+    let first = ((pixel.x >> 6u) << 6u) + 8;
+    let start = select(first+48,first,p.edgeBase.w > 0);
+    let step = p.edgeBase.w * 16;
+    var x = start + step;
+    if (!inside(vec2i(x,pixel.y))) {
+        for (var lane = 0; lane < 4; lane++) {
+            let candidate = start + lane * step;
+            if (inside(vec2i(candidate,pixel.y))) { x = candidate; break; }
+        }
+    }
+    return planeAt(vec2i(x,pixel.y)).z;
+}
+fn blendFactor(mode: i32, other: vec3i, src: i32, dst: i32, fixed: vec3i) -> vec3i {
+    switch mode {
+        case 0: { return other; }
+        case 1: { return 255 - other; }
+        case 2: { return vec3i(src); }
+        case 3: { return vec3i(255-src); }
+        case 4: { return vec3i(dst); }
+        case 5: { return vec3i(255-dst); }
+        case 6: { return vec3i(2*src); }
+        case 7: { return vec3i(255-2*src); }
+        case 8: { return vec3i(2*dst); }
+        case 9: { return vec3i(255-2*dst); }
+        default: { return fixed; }
+    }
+}
+fn term(color: vec3i, factor: vec3i) -> vec3i {
+    return sign(factor) * (((color*2+1) * (abs(factor)*2+1)) >> vec3u(10));
+}
+fn blendColor(src: vec4i, dst: vec3i, alpha: i32) -> vec3i {
+    let op = p.blend.z;
+    if (op < 0) { return src.rgb; }
+    if (op == 3) { return min(src.rgb,dst); }
+    if (op == 4) { return max(src.rgb,dst); }
+    if (op == 5) { return abs(src.rgb-dst); }
+    let lhs = term(src.rgb,blendFactor(p.blend.x,dst,src.a,alpha,p.fixSource.rgb));
+    let rhs = term(dst,blendFactor(p.blend.y,src.rgb,src.a,alpha,p.fixDest.rgb));
+    if (op == 1) { return lhs - rhs; }
+    if (op == 2) { return rhs - lhs; }
+    return lhs + rhs;
+}
+fn logicColor(src: vec3i, dst: vec3i) -> vec3i {
+    switch p.blend.w {
+        case 0: { return vec3i(0); }
+        case 1: { return src & dst; }
+        case 2: { return src & ~dst; }
+        case 3: { return src; }
+        case 4: { return ~src & dst; }
+        case 5: { return dst; }
+        case 6: { return src ^ dst; }
+        case 7: { return src | dst; }
+        case 8: { return ~(src | dst); }
+        case 9: { return ~(src ^ dst); }
+        case 10: { return ~dst; }
+        case 11: { return src | ~dst; }
+        case 12: { return ~src; }
+        case 13: { return ~src | dst; }
+        case 14: { return ~(src & dst); }
+        default: { return vec3i(255); }
+    }
+}
+fn alphaPass(a: i32) -> bool {
+    let alpha = a & p.alphaTest.z;
+    let reference = p.alphaTest.y & p.alphaTest.z;
+    switch p.alphaTest.x {
+        case 0: { return false; }
+        case 2: { return alpha == reference; }
+        case 3: { return alpha != reference; }
+        case 4: { return alpha < reference; }
+        case 5: { return alpha <= reference; }
+        case 6: { return alpha > reference; }
+        case 7: { return alpha >= reference; }
+        default: { return true; }
+    }
+}
+
+struct Fragment {
+    @location(0) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment fn fragmentMain(v: Varyings) -> Fragment {
+    let pixel = v.position.xy / p.pixel.x + p.pixel.zw;
+    let subpixel = vec2i(floor(pixel * 16.0));
+    let q = v.position.w;
+    // Undo the edge bias in the affine planes. Screen Y grows downwards.
+    var offset = p.bias.zw * vec2f(1,-1);
+    if (has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
+    var depthFog = v.depthFog * q;
+    depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y;
+    let depth = floor(depthFog.x);
+    var color = select(v.color,v.flatColor,has(Flat));
+    var specular = select(v.secondary,v.flatSpecular,has(Flat));
+    if (has(Triangle) && !has(Flat)) {
+        color += dpdx(color) * offset.x + dpdy(color) * offset.y;
+        color = floor(color * 255.0 + 1.0/32768.0) / 255.0;
+        specular += dpdx(specular) * offset.x + dpdy(specular) * offset.y;
+        specular = floor(specular * 255.0 + 1.0/65536.0) / 255.0;
+    }
+    var rgba = vec4i(round(saturate(color) * 255.0));
+    if (has(ColorPlane)) {
+        let plane = p.colorBase + subpixel.x * p.colorDx + subpixel.y * p.colorDy;
+        rgba = clamp(plane >> vec4u(14),vec4i(0),vec4i(255));
+    }
+    if (has(Textured)) {
+        var uv = v.uv.xy;
+        var lodQ = q;
+        var gradient = -1.0;
+        if (has(Projection) || (has(Triangle) && (!has(Through) || has(TexturePlane)))) {
+            var stq = v.uv;
+            if (has(TexturePlane)) {
+                stq = planeAt(subpixel);
+                if (p.mip.x > 0 && !has(Projection)) {
+                    lodQ = spanQ(subpixel);
+                    let slope = vec2f(max(abs(p.textureDx.xy),abs(p.textureDy.xy))) * p.textureScale.xy * p.mipScales[0].xy / 1024.0;
+                    gradient = max(slope.x,slope.y);
+                }
+            } else if (has(Triangle)) {
+                let plane = stq * q;
+                let dx = dpdx(plane);
+                let dy = dpdy(plane);
+                stq = plane + dx * offset.x + dy * offset.y;
+                let truncated = bitcast<vec3f>(bitcast<vec3u>(stq) & vec3u(0xfffffe00u));
+                stq = select(stq,truncated,abs(dx) + abs(dy) == vec3f(0));
+            }
+            uv = select(vec2f(0),vec2f(1.0-1.0/65536.0),has(Projection));
+            if (stq.z > 0.0) { uv = stq.xy * reciprocal(stq.z); }
+            if (has(TexturePlane) && !has(Projection)) { uv = float24(vec3f(uv,0)).xy; }
+        } else if (has(Projected) && p.formats.y != 0u) {
+            let delta = pixel - v.spriteBasis.xy;
+            uv = v.spriteUV.xy + select(delta,delta.yx,v.spriteBasis.z != 0.0) * v.spriteUV.zw;
+        } else if (has(Triangle) || (has(Sprite) && has(Through))) {
+            let plane = vec3f(uv * q, q);
+            let corrected = plane + dpdx(plane) * offset.x + dpdy(plane) * offset.y;
+            uv = corrected.xy / corrected.z;
+            if (has(SpritePlane) && v.spriteBasis.x != 0.0) {
+                let coord = select(subpixel,subpixel.yx,v.spriteBasis.z != 0.0);
+                let sum = v.spritePlane.xy + coord * v.spritePlane.zw;
+                uv = float24(vec3f(vec2f(sum >> vec2u(14)) * v.spriteBasis.xy,0)).xy;
+                let slope = vec2f(abs(v.spritePlane.zw)) * v.spriteBasis.xy * p.mipScales[0].xy / 1024.0;
+                gradient = max(slope.x,slope.y);
+            }
+        }
+        rgba = combine(rgba,sampleTexture(uv,lodQ,gradient));
+    }
+    if (has(Depth) && !(depth >= p.depth.z && depth <= p.depth.w)) { discard; }
+    if (has(TexturePlane) && !has(Projection) && !inside(subpixel)) { discard; }
+    if (!alphaPass(rgba.a) || (p.alphaTest.w != 0 && (rgba.a & p.alphaTest.w) == 0)) { discard; }
+    var rgb = clamp(rgba.rgb + vec3i(round(specular * 255.0)),vec3i(0),vec3i(255));
+    if (has(Fog)) {
+        let factor = i32(round(saturate(depthFog.y) * 255.0));
+        rgb = (rgb * factor + vec3i(round(p.fogColor.rgb * 255.0)) * (255-factor) + 255) >> vec3u(8);
+    }
+    var dest = vec3i(0);
+    if (has(Feedback)) {
+        let xy = vec2i(v.position.xy);
+        dest = vec3i(round(textureLoad(previousColor,xy,0).rgb * 255.0));
+        var alpha = 0;
+        if (p.framebuffer.y != 0) { alpha = i32(textureLoad(previousStencil,xy,0).x); }
+        rgb = blendColor(vec4i(rgb,rgba.a),dest,alpha);
+    }
+    if (has(Dither)) {
+        let cell = vec2u(floor(pixel)) & vec2u(3);
+        let nibble = (p.dither[cell.y] >> (cell.x * 4u)) & 15;
+        rgb += select(nibble - 16,nibble,nibble < 8);
+    }
+    rgb = clamp(rgb,vec3i(0),vec3i(255));
+    if (has(Feedback)) {
+        rgb = logicColor(rgb,dest);
+        rgb = ((rgb & ~p.writeMask.rgb) | (dest & p.writeMask.rgb)) & vec3i(255);
+    }
+    if (p.framebuffer.x == 2) {
+        rgb = (rgb >> vec3u(4)) * 17;
+    } else if (p.framebuffer.x < 2) {
+        let bits = select(vec3u(5),vec3u(5,6,5),p.framebuffer.x == 0);
+        rgb = ((rgb >> (8u - bits)) << (8u - bits)) | (rgb >> bits);
+    }
+    return Fragment(vec4f(vec4i(rgb,rgba.a)) / 255.0, depth / 65535.0);
+}
+`;

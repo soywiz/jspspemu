@@ -2,15 +2,17 @@
 
 import {assert, before, after, it, describe} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
-import {ColorEnum, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
+import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
 import {TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
-import {TextureHandler} from "../src/core/gpu/webgl/webgl_texture";
-import {WrappedWebGLProgram} from "../src/core/gpu/webgl/webgl_utils";
+import {TextureHandler} from "../src/core/gpu/webgpu/texture";
+import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
+import {pipelineState} from "../src/core/gpu/webgpu/commands";
+import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
@@ -208,16 +210,62 @@ describe('gpu', () => {
         }
     });
 
+    it('keeps draw sync pending until WebGPU finishes a vblank submission', async () => {
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(new TestMemory(1024), display, new InterruptManager(), new GpuStats());
+        const frame = gpu.drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles);
+        let submissions = 0;
+        gpu.onDrawBatches.add(() => submissions++);
+        gpu.register();
+        try {
+            gpu.queueBatch(frame);
+            display.vblank.dispatch(1);
+            assert.equal(gpu.drawSync(SyncType.Peek), DisplayListStatus.Drawing);
+            const done = gpu.finishDrawSync();
+            assert.ok(typeof done !== 'number');
+            assert.equal(submissions, 1);
+            gpu.sync();
+            Microtask.execute();
+            assert.equal(await done, 0);
+            assert.equal(gpu.drawSync(SyncType.Peek), DisplayListStatus.Completed);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('flushes completed GE commands on a draw status poll without a vblank', () => {
+        const gpu = new PspGpu(new TestMemory(1024), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        gpu.queueBatch(gpu.drawBuffer.createBatch(new GpuState(), PrimitiveType.Sprites));
+        assert.equal(gpu.drawSync(SyncType.Peek), DisplayListStatus.Drawing);
+        assert.ok(gpu.renderPending);
+        gpu.sync();
+        assert.equal(gpu.drawSync(SyncType.Peek), DisplayListStatus.Completed);
+    });
+
+    it('maps GE color blend factors to the opposite WebGPU input', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 1 << 4;
+        const {blend} = pipelineState(state, PrimitiveType.Triangles, false);
+        assert.equal(blend?.srcFactor, 'dst');
+        assert.equal(blend?.dstFactor, 'one-minus-src');
+    });
+
+    it('preserves GE winding and last-vertex flat shading in WebGPU lists', () => {
+        const input = Uint32Array.of(7, 0, 3, 65535);
+        assert.equal(primitiveIndices(PrimitiveType.TriangleFan, input, false).join(), '7,0,3,7,3,65535');
+        assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, input, true).join(), '3,7,0,65535,3,0');
+        assert.equal(primitiveIndices(PrimitiveType.LineStrip, input, true).join(), '0,7,3,0,65535,3');
+        assert.equal(input.join(), '7,0,3,65535');
+    });
+
     it('validates unchanged textures only once per submission', () => {
         let uploads = 0;
-        const gl = {
-            createTexture: () => ({}),
-            bindTexture() {},
-            activeTexture() {},
-            texParameteri() {},
-            texImage2D() { uploads++; },
-        } as unknown as WebGL2RenderingContext;
-        const program = {getUniform: () => ({set1i() {}, set2f() {}})} as unknown as WrappedWebGLProgram;
+        const device = {
+            createTexture: () => ({createView: () => ({})}),
+            queue: {writeTexture() { uploads++; }},
+        } as unknown as GPUDevice;
+        const params = new DrawParameters();
         const state = new GpuState();
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
         state.data[GpuOpCodes.TSIZE0] = 0x0202;
@@ -225,18 +273,18 @@ describe('gpu', () => {
         const batch = {textureLow: 16, textureHigh: 80, clutLow: 0, clutHigh: 0} as OptimizedBatchTransfer;
         const buffer = new ArrayBuffer(80);
         const stats = new GpuStats();
-        const textures = new TextureHandler(gl, stats);
-        const bind = () => textures.bindTexture(program, state, true, buffer, batch);
+        const textures = new TextureHandler(device, stats);
+        const bind = () => textures.bindTexture(params, state, true, buffer, batch);
 
         bind();
-        textures.invalidatedMemoryAll();
+        textures.startFrame();
         bind();
         bind();
         assert.equal(stats.hashMemoryCount, 2);
         assert.equal(uploads, 1);
 
         new Uint8Array(buffer)[16] = 255;
-        textures.invalidatedMemoryAll();
+        textures.startFrame();
         bind();
         assert.equal(stats.hashMemoryCount, 3);
         assert.equal(uploads, 2);
@@ -287,19 +335,15 @@ describe('gpu', () => {
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, [first, second, third]);
         new Uint8Array(transfer.buffer)[transfer.batches[0].textureLow] = 0;
         const uploaded: number[] = [];
-        const gl = {
-            createTexture: () => ({}),
-            bindTexture() {},
-            activeTexture() {},
-            texParameteri() {},
-            texImage2D(...args: unknown[]) {
-                const pixels = args[8] as Uint8Array;
+        const device = {
+            createTexture: () => ({createView: () => ({})}),
+            queue: {writeTexture(_destination: unknown, pixels: Uint8Array) {
                 uploaded.push(new DataView(pixels.buffer, pixels.byteOffset).getUint32(0, true));
-            },
-        } as unknown as WebGL2RenderingContext;
-        const program = {getUniform: () => ({set1i() {}, set2f() {}})} as unknown as WrappedWebGLProgram;
-        const textures = new TextureHandler(gl, new GpuStats());
-        for (const batch of transfer.batches) textures.bindTexture(program, state, true, transfer.buffer, batch);
+            }},
+        } as unknown as GPUDevice;
+        const params = new DrawParameters();
+        const textures = new TextureHandler(device, new GpuStats());
+        for (const batch of transfer.batches) textures.bindTexture(params, state, true, transfer.buffer, batch);
         assert.equal(uploaded.join(','), [0xFF112233, 0xFF445566].join(','));
     });
 

@@ -1,0 +1,842 @@
+import {GPUTextureUsage} from './flags';
+import "../../../emu/global";
+import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
+    GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
+    TextureMapMode, TextureProjectionMapMode, GuBlendingFactor} from '../gpu_state';
+import {GpuStats} from '../gpu_stats';
+import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
+import {GpuOpCodes as Op} from '../gpu_opcodes';
+import {TextureHandler} from './texture';
+import {Signal0} from "../../../global/utils";
+import {mat4, MAT4_3_IDX} from "../../../global/math";
+import {BatchesTransfer, DisplayFrameState, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
+import {MorphVertexBuffer} from "../gpu_morph";
+import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
+import {clipPrimitives, projectLines, projectTriangles} from '../gpu_clipping';
+import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
+import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {Memory} from "../../memory";
+import type {DisplayFrameBuffer} from "../../display";
+import {PixelConverter, PixelFormat} from "../../pixelformat";
+import {Commands, Clear, expandStencilBits, pipelineState, PipelineState, Rect, stencilReference} from './commands';
+import {Framebuffer, drawWidth, drawHeight} from './framebuffer';
+import {Effect} from './shaders';
+
+const rasterPixelLimit = drawWidth * drawHeight * 2;
+
+interface RasterizedPrimitiveBatch {
+    pixels: Uint8Array;
+    indices: Uint32Array;
+    primitive: PrimitiveType.Points;
+    lineEnds?: number[];
+    includesFog?: boolean;
+}
+
+// WebGPU has no triangle fan and uses the first vertex for flat attributes.
+// Expand connected primitives and rotate triangles without changing winding.
+export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat: boolean) {
+    if (type === PrimitiveType.LineStrip || (type === PrimitiveType.Lines && flat)) {
+        const step = type === PrimitiveType.LineStrip ? 1 : 2;
+        const result = new Uint32Array(Math.max(0, Math.floor((indices.length + step - 2) / step)) * 2);
+        for (let i = 0, j = 0; i + 1 < indices.length; i += step) {
+            result[j++] = indices[i + Number(flat)];
+            result[j++] = indices[i + Number(!flat)];
+        }
+        return result;
+    }
+    if (type !== PrimitiveType.TriangleFan && type !== PrimitiveType.TriangleStrip &&
+        !(flat && type === PrimitiveType.Triangles)) return indices;
+    const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0,indices.length - 2);
+    const result = new Uint32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+        const start = 3 * i;
+        writeTriangleIndices(result, start, indices, type, 0, i);
+        if (flat) {
+            const last = result[start + 2];
+            result[start + 2] = result[start + 1];
+            result[start + 1] = result[start];
+            result[start] = last;
+        }
+    }
+    return result;
+}
+
+export class WebGpuPspDrawDriver {
+    readonly onDraw = new Signal0();
+    private readonly commands: Commands;
+    private readonly textures: TextureHandler;
+    private frame!: Framebuffer;
+    private readonly state = new GpuState();
+    private readonly vs = new VertexInfo();
+    private readonly projectedSprites = new ProjectedSpriteBuffer();
+    private readonly spriteTexturePlanes = new SpriteTexturePlaneBuffer();
+    private readonly carriedNormal = new Float32Array([0, 0, 1]);
+    private readonly carriedTexcoord = new Float32Array(2);
+    private readonly morphVertices = new MorphVertexBuffer();
+    private readonly lastTransferNormal = new Float32Array(3);
+    private readonly lastTransferTexcoord = new Float32Array(2);
+    private lastTransfer: BatchesTransfer | null = null;
+    private visibleWidth = 480;
+    private disposed = false;
+    private failure?: Error;
+    enableColors = true;
+    enableTextures = true;
+    enableSkinning = true;
+    enableBilinear = true;
+    antialiasing = false;
+    drawRatio = 1;
+
+    static async create(canvas: HTMLCanvasElement | OffscreenCanvas, stats: GpuStats, memory: Memory) {
+        const adapter = await navigator.gpu?.requestAdapter();
+        if (!adapter) throw new Error('WebGPU is unavailable. Check your GPU driver and use HTTPS or localhost in a browser.');
+        const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
+        if (!context) throw new Error('Cannot initialize the WebGPU canvas.');
+        const device = await adapter.requestDevice();
+        try {
+            context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque',
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST});
+            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context);
+            await driver.commands.validate();
+            return driver;
+        } catch (error) {
+            device.destroy();
+            throw error;
+        }
+    }
+
+    private constructor(private canvas: HTMLCanvasElement | OffscreenCanvas, readonly stats: GpuStats, private memory: Memory,
+                        private device: GPUDevice, private context: GPUCanvasContext) {
+        device.addEventListener('uncapturederror', event => {
+            this.failure ??= new Error(event.error.message);
+        });
+        device.lost.then(info => {
+            if (!this.disposed) this.failure ??= new Error('WebGPU device lost: ' + info.message);
+        });
+        this.commands = new Commands(device, stats);
+        this.textures = new TextureHandler(device, stats);
+        this.setFramebufferSize(canvas.width, canvas.height);
+        mat4.ortho(this.transformMatrix2d, 0, drawWidth, drawHeight, 0, 0, -0xFFFF);
+    }
+
+    async reset() {
+        await this.pending;
+        if (!this.lastTransfer) return;
+        this.lastTransfer = null;
+        this.carriedNormal.set([0, 0, 1]);
+        this.carriedTexcoord.fill(0);
+        this.textures.dispose();
+        this.resize();
+    }
+
+    dispose() {
+        this.disposed = true;
+        this.textures.dispose();
+        this.frame.dispose();
+        this.commands.dispose();
+        this.context.unconfigure();
+        this.device.destroy();
+    }
+
+    setFramebufferSize(width: number, height: number) {
+        this.visibleWidth = width;
+        this.canvas.width = Math.round(width * drawWidth / 480);
+        this.canvas.height = height;
+        if (this.pending) this.resizeRequested = true;
+        else this.resize();
+    }
+
+    getFramebufferSize() { return {width: this.visibleWidth, height: this.canvas.height}; }
+    private getScaleRatio() { return this.canvas.width / drawWidth * (this.antialiasing ? 2 : 1); }
+    private resize() {
+        this.resizeRequested = false;
+        this.frame?.dispose();
+        this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing);
+    }
+
+    presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
+    readFramebuffer() { return this.frame.readFramebuffer(); }
+
+    captureFrame(): DisplayFrameState {
+        return {
+            transfer: this.lastTransfer,
+            normal: this.carriedNormal.slice(),
+            texcoord: this.carriedTexcoord.slice(),
+            transferNormal: this.lastTransferNormal.slice(),
+            transferTexcoord: this.lastTransferTexcoord.slice(),
+        };
+    }
+
+    restoreFrame(frame: DisplayFrameState) {
+        this.lastTransfer = frame.transfer;
+        this.lastTransferNormal.set(frame.transferNormal);
+        this.lastTransferTexcoord.set(frame.transferTexcoord);
+        this.carriedNormal.set(frame.normal);
+        this.carriedTexcoord.set(frame.texcoord);
+        this.redrawLastTransfer();
+    }
+
+    redrawLastTransfer(): void {
+        if (!this.lastTransfer) return;
+        if (this.pending) { this.redrawRequested = true; return; }
+        const currentNormal = this.carriedNormal.slice();
+        const currentTexcoord = this.carriedTexcoord.slice();
+        this.carriedNormal.set(this.lastTransferNormal);
+        this.carriedTexcoord.set(this.lastTransferTexcoord);
+        try {
+            this.render(this.lastTransfer, false).catch(error => console.error('GE redraw failed', error));
+        } finally {
+            this.carriedNormal.set(currentNormal);
+            this.carriedTexcoord.set(currentTexcoord);
+        }
+    }
+
+
+    projectionMatrix = mat4.create();
+    viewMatrix = mat4.create();
+    worldMatrix = mat4.create();
+    private worldViewMatrix = mat4.create();
+    transformMatrix = mat4.create();
+    transformMatrix2d = mat4.create();
+
+    private setMatrices(projectionMatrix: Float32Array, viewMatrix: Float32Array, worldMatrix: Float32Array) {
+        if (projectionMatrix.every((value, index) => value === this.projectionMatrix[index]) &&
+            viewMatrix.every((value, index) => value === this.viewMatrix[MAT4_3_IDX[index]]) &&
+            worldMatrix.every((value, index) => value === this.worldMatrix[MAT4_3_IDX[index]])) return;
+        mat4.from4x4(this.projectionMatrix, projectionMatrix);
+        mat4.from4x3(this.viewMatrix, viewMatrix);
+        mat4.from4x3(this.worldMatrix, worldMatrix);
+
+        multiplyGeMatrices(this.worldViewMatrix, this.viewMatrix, this.worldMatrix);
+        multiplyGeMatrices(this.transformMatrix, this.projectionMatrix, this.worldViewMatrix);
+    }
+
+
+    private unconditionalStencilStep(): number {
+        const {stencil, depthTest, clearing} = this.state;
+        if (clearing || !stencil.enabled || stencil.func !== TestFunctionEnum.Always) return 0;
+        if (depthTest.enabled && stencil.zfail !== stencil.zpass) return 0;
+        if (stencil.zpass === StencilOperationEnum.Increment) return 1;
+        if (stencil.zpass === StencilOperationEnum.Decrement) return -1;
+        return 0;
+    }
+
+
+    private clearStencilAlpha(input: Uint8Array, vertex: VertexInfo, stride: number, bits: number) {
+        if (!vertex.hasColor) return expandStencilBits(Math.round(this.state.ambientModelColor.a * 255), bits);
+        const data = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const format = vertex.color - ColorEnum.Color5650;
+        let stencil: number | undefined;
+        for (let offset = vertex.colorOffset; offset + vertex.colorSize <= input.length; offset += stride) {
+            const rgba = vertex.color === ColorEnum.Color8888 ? data.getUint32(offset, true) :
+                PixelConverter.unpackToRGBA(format, data.getUint16(offset, true));
+            const value = expandStencilBits(rgba >>> 24, bits);
+            if (stencil !== undefined && stencil !== value) return undefined;
+            stencil = value;
+        }
+        return stencil;
+    }
+
+    private trianglePosition(view: DataView, vertex: VertexInfo, index: number) {
+        const base = index * vertex.size;
+        if (base + vertex.size > view.byteLength) return;
+        const matrix = this.transformMatrix;
+        const {viewport, offset} = this.state;
+        const position = base + vertex.positionOffset;
+        const positionType = vertex.position;
+        const scale = vertex.transform2D ? 1 : positionType === NumericEnum.Byte ? 128 : positionType === NumericEnum.Short ? 32768 : 1;
+        const x = readVertexComponent(view, position, positionType) / scale;
+        const y = readVertexComponent(view, position + vertex.positionSize, positionType) / scale;
+        if (vertex.transform2D) return {x: Math.trunc(x * 16) / 16, y: Math.trunc(y * 16) / 16, reciprocalW: 1};
+        const z = truncateFloat24(readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale);
+        const tx = truncateFloat24(x), ty = truncateFloat24(y);
+        const w = geMatrixDot(matrix, 3, tx, ty, z, 1);
+        if (!(w > 0) || !Number.isFinite(w)) return;
+        const reciprocalW = geReciprocal(w);
+        const ndcX = truncateFloat24(geMatrixDot(matrix, 0, tx, ty, z, 1) * reciprocalW);
+        const ndcY = truncateFloat24(geMatrixDot(matrix, 1, tx, ty, z, 1) * reciprocalW);
+        const screenX = addViewportCenter(truncateFloat24(ndcX * viewport.width), viewport.x);
+        const screenY = addViewportCenter(truncateFloat24(ndcY * viewport.height), viewport.y);
+        return {x: Math.floor(screenX * 16) / 16 - offset.x, y: Math.floor(screenY * 16) / 16 - offset.y, reciprocalW};
+    }
+
+    private triangleColorPlane(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const points: {x: number; y: number; color: number}[] = [];
+        for (const index of indices) {
+            const point = this.trianglePosition(view, vertex, index);
+            if (!point) return;
+            const colorOffset = index * vertex.size + vertex.colorOffset;
+            const color = vertex.color === ColorEnum.Color8888 ? view.getUint32(colorOffset, true) :
+                PixelConverter.unpackToRGBA(vertex.color - ColorEnum.Color5650, view.getUint16(colorOffset, true));
+            points.push({...point, color});
+        }
+        if (points.every(point => point.color === points[0].color)) return;
+        return geColorPlane(points);
+    }
+
+    private rasterPixels = new Uint8Array(0);
+    private rasterPixelIndices?: Uint32Array;
+    private readonly clippedVertexFormat = new VertexInfo();
+
+    private pointIndices(count: number) {
+        this.rasterPixelIndices ??= Uint32Array.from({length: rasterPixelLimit}, (_, index) => index);
+        return this.rasterPixelIndices.subarray(0, count);
+    }
+
+    private pixelBuffer(format: VertexInfo) {
+        const size = rasterPixelLimit * format.size;
+        if (this.rasterPixels.length < size) this.rasterPixels = new Uint8Array(size);
+        return this.rasterPixels;
+    }
+
+    private rasterizeLineBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType): RasterizedPrimitiveBatch | undefined {
+        const step = type === PrimitiveType.LineStrip ? 1 : 2;
+        const lines = new Uint32Array(Math.max(0, Math.floor((indices.length + step - 2) / step)) * 2);
+        for (let index = 0, dest = 0; index + 1 < indices.length; index += step) {
+            const a = indices[index], b = indices[index + 1];
+            if ((Math.max(a, b) + 1) * format.size > input.length) return;
+            lines[dest++] = a;
+            lines[dest++] = b;
+        }
+        const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
+        const antialias = (this.state.data[Op.ANTIALIASENABLE] & 1) !== 0;
+        const lineEnds: number[] = [];
+        const pixels = rasterizeThroughLines(input, lines, format, smooth, this.pixelBuffer(format), antialias, lineEnds);
+        if (pixels) return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points, lineEnds};
+    }
+
+    private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType,
+                                   depth: boolean, force = false, fog?: TriangleFog): RasterizedPrimitiveBatch | undefined {
+        const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
+        if (!count && !force) return;
+        const triangles = new Uint32Array(count * 3);
+        let varied = force || fog !== undefined;
+        for (let triangle = 0; triangle < count; triangle++) {
+            const start = triangle * 3;
+            writeTriangleIndices(triangles, start, indices, type, 0, triangle);
+            const a = triangles[start] * format.size, b = triangles[start + 1] * format.size, c = triangles[start + 2] * format.size;
+            if (Math.max(a, b, c) + format.size > input.length) return;
+            if (varied) continue;
+            const varies = (offset: number) => {
+                const first = view.getUint32(a + offset, true);
+                return first !== view.getUint32(b + offset, true) || first !== view.getUint32(c + offset, true);
+            };
+            varied = (depth && varies(format.positionOffset + 8)) || (smooth && varies(format.colorOffset));
+        }
+        if (!varied) return;
+        const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.pixelBuffer(format), fog);
+        if (!pixels) return;
+        return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points, includesFog: fog !== undefined};
+    }
+
+    private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
+                                  projection: boolean) {
+        const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
+        const count = connected ? indices.length - 2 : Math.floor(indices.length / 3);
+        // Keep larger meshes batched in WebGPU rather than submitting a draw per triangle.
+        if (count < 1 || count > (projection ? 2 : 16)) return;
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const texture = this.state.texture;
+        const matrix = new Float32Array(16);
+        if (projection) mat4.from4x3(matrix, texture.matrix);
+        const mip = texture.mipmap;
+        const rowWidth = Math.min(mip.textureWidth, mip.bufferWidth);
+        if (!rowWidth) return;
+        const ratio = mip.textureWidth / rowWidth;
+        const divisor = vertex.texture === NumericEnum.Byte ? 128 : vertex.texture === NumericEnum.Short && !vertex.transform2D ? 32768 : 1;
+        const normal = new Float32Array(3);
+        const triangleIndices = new Uint32Array(3);
+        const planes = [];
+        for (let triangle = 0; triangle < count; triangle++) {
+            writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
+            const points = [];
+            for (const index of triangleIndices) {
+                const point = this.trianglePosition(view, vertex, index);
+                if (!point) return;
+                const base = index * vertex.size;
+                let coordinates: number[];
+                if (projection) {
+                    readVertexNormal(normal, view, base, vertex);
+                    const [x, y, z] = normal;
+                    const scale = (vertex.reversedNormal ? -1 : 1) / (Math.hypot(x, y, z) || 1);
+                    coordinates = [0, 1, 2].map(row => geMatrixDot(matrix, row, x * scale, y * scale, z * scale, 1));
+                } else {
+                    const u = readVertexComponent(view, base + vertex.textureOffset, vertex.texture, true) / divisor;
+                    const v = readVertexComponent(view, base + vertex.textureOffset + vertex.textureSize, vertex.texture, true) / divisor;
+                    coordinates = vertex.transform2D ? [u, v, 1] :
+                        [addViewportCenter(truncateFloat24(u * texture.scaleU), texture.offsetU) * ratio,
+                            addViewportCenter(truncateFloat24(v * texture.scaleV), texture.offsetV), 1];
+                }
+                const stq = coordinates.map(value => truncateFloat24(truncateFloat24(value) * point.reciprocalW));
+                points.push({...point, stq});
+            }
+            const setup = geTriangleSetup(points);
+            if (!setup) return;
+            const components = [];
+            for (let axis = 0; axis < 3; axis++) {
+                const plane = geTexturePlane(setup, points.map(point => point.stq[axis]));
+                if (!plane) return;
+                // Through-mode vertices carry texel coordinates. Normalize only after setting up the plane.
+                if (vertex.transform2D && axis < 2) plane.scale /= axis ? mip.textureHeight : rowWidth;
+                components.push(plane);
+            }
+            if (projection) {
+                planes.push({components});
+                continue;
+            }
+            const coverage = setup.coverage();
+            if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
+            const {viewport, offset} = this.state;
+            const x = vertex.transform2D ? points.map(point => point.x * 2 / drawWidth - 1) :
+                points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
+            const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / 272) :
+                points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
+            const [a, b, c] = points;
+            const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+            const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
+                Math.hypot(c.x - b.x, c.y - b.y));
+            // Expand each edge by at least one GE subpixel when possible. The fragment shader
+            // applies the GE edge equations, so WebGPU can submit pixels on either side of a shared edge.
+            const expansion = Math.min(1, 3 / 16 * longestEdge / twiceArea);
+            const canvasScale = this.getScaleRatio();
+            const centerX = (a.x + b.x + c.x) / 3 * canvasScale;
+            const centerY = (a.y + b.y + c.y) / 3 * canvasScale;
+            planes.push({components, raster: {coverage, rightEdge: setup.rightEdge, ids: triangleIndices.slice(), x, y,
+                expansion, centerX, centerY}});
+        }
+        return planes;
+    }
+
+    private pending?: Promise<void>;
+    private redrawRequested = false;
+    private resizeRequested = false;
+
+    async drawBatchesTransfer(transfer: BatchesTransfer) {
+        while (this.pending) await this.pending;
+        if (this.disposed) return;
+        if (this.failure) throw this.failure;
+        this.lastTransfer = transfer;
+        this.lastTransferNormal.set(this.carriedNormal);
+        this.lastTransferTexcoord.set(this.carriedTexcoord);
+        try {
+            await (this.pending = this.render(transfer, true));
+            if (this.failure) throw this.failure;
+        } finally {
+            this.pending = undefined;
+            if (this.redrawRequested && !this.disposed) {
+                this.redrawRequested = false;
+                this.redrawLastTransfer();
+            }
+        }
+    }
+
+    private async render(transfer: BatchesTransfer, sync: boolean) {
+        if (this.resizeRequested || this.frame.ratio !== this.getScaleRatio()) this.resize();
+        const {buffer, data, batches} = transfer;
+        const vertices = new Uint8Array(buffer, data.data, data.datasize);
+        const indices = new Uint32Array(buffer, data.indices, data.indicesCount);
+        const state = this.state;
+        this.stats.webgpuUploadBytes = 0;
+        this.textures.startFrame();
+        this.commands.begin(this.frame);
+        const count = Math.floor(batches.length * this.drawRatio);
+        for (let i = 0; i < count; i++) {
+            const batch = batches[i];
+            state.writeData(new Uint32Array(buffer, batch.stateOffset, 512));
+            if (sync) {
+                const writesDepth = state.clearing ? !!(state.clearFlags & Clear.Depth) :
+                    state.depthTest.enabled && !state.depthTest.mask;
+                if (i && this.frame.changesTarget(state, writesDepth)) {
+                    this.commands.submit(false, true);
+                    await this.frame.readback();
+                    if (this.disposed) return;
+                    this.commands.begin(this.frame);
+                }
+                this.frame.select(state, writesDepth);
+            }
+            this.drawOptimized(buffer, batch, vertices, indices);
+        }
+        // Offscreen consumers have no PSP display swap callback.
+        const offscreen = typeof OffscreenCanvas !== 'undefined' && this.canvas instanceof OffscreenCanvas;
+        this.commands.submit(!sync || offscreen, sync && count > 0);
+        this.textures.endFrame();
+        if (sync && count > 0) await this.frame.readback();
+        this.onDraw.dispatch();
+    }
+
+    private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array) {
+        const state = this.state;
+        this.setMatrices(state.projectionMatrix, state.viewMatrix, state.worldMatrix);
+        let vs = this.vs.setState(state);
+        const primType = batch.primType;
+        const isSprite = primType === PrimitiveType.Sprites;
+        const throughSprite = isSprite && vs.transform2D;
+        const projectedSprite = isSprite && !vs.transform2D;
+        const lighting = !vs.transform2D && state.lightning.enabled;
+        const depth = state.clearing ? (state.clearFlags & Clear.Depth) !== 0 : state.depthTest.enabled;
+        const fog = state.fog.enabled && !state.clearing && (batch.immediate || !vs.transform2D);
+        const spriteSource = depth || fog;
+        const textured = state.isTextured && this.enableTextures;
+        const colorMask = state.data[Op.PMSKC] & 0xffffff;
+        const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
+        const blend = state.blending;
+        const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+        const linePrimitive = primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip;
+        const alphaBlend = blend.equation === GuBlendingEquation.Add && blend.functionSource === GuBlendingFactor.GU_SRC_ALPHA &&
+            blend.functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA;
+        const alphaTriangles = primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan &&
+            batch.indexCount <= 48 && alphaBlend;
+        const alphaLines = linePrimitive && !textured && !fog && !lighting && vs.position === NumericEnum.Float &&
+            vs.color === ColorEnum.Color8888 && alphaBlend;
+        const blendFramebuffer = !state.clearing && blend.enabled &&
+            (isSprite || blend.equation === GuBlendingEquation.Abs || blend.functionSource >= GuBlendingFactor.GU_DST_ALPHA ||
+             blend.functionDestination >= GuBlendingFactor.GU_DST_ALPHA || state.dithering.enabled ||
+             state.drawPixelFormat === PixelFormat.RGBA_5650 || alphaTriangles || alphaLines);
+        const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
+            factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
+            factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
+        const blendReadsStencil = blendFramebuffer && framebufferStencilBits > 0 && blend.equation <= GuBlendingEquation.ReverseSubstract &&
+            (usesDestAlpha(blend.functionSource) || usesDestAlpha(blend.functionDestination));
+        const feedback = blendFramebuffer || (!state.clearing && !state.blending.enabled && (colorMask !== 0 || logicOp !== 3));
+
+        const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
+        const morph = vs.realMorphingVertexCount > 1;
+        let input: Uint8Array = verticesData.subarray(batch.dataLow, batch.dataHigh);
+        if (morph) {
+            input = this.morphVertices.blend(input, vs, state);
+            vs = this.morphVertices.format;
+        }
+        const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
+        if (!batch.immediate && (vs.hasNormal || vs.hasTexture) && input.length >= vs.size) {
+            const last = isSprite ? input.length / vs.size - (projectedSprite || morph ? 1 : 3) : indices[batch.indexHigh - 1];
+            if (last * vs.size < input.length && last >= 0) {
+                const vertices = new DataView(input.buffer, input.byteOffset, input.byteLength);
+                if (vs.hasNormal) readVertexNormal(this.carriedNormal, vertices, last * vs.size, vs, bones);
+                if (vs.hasTexture) {
+                    const start = last * vs.size + vs.textureOffset;
+                    const scale = vs.texture === NumericEnum.Byte ? 128 : vs.texture === NumericEnum.Short && !vs.transform2D ? 32768 : 1;
+                    for (let axis = 0; axis < 2; axis++) {
+                        this.carriedTexcoord[axis] = readVertexComponent(vertices, start + axis * vs.textureSize, vs.texture, true) / scale;
+                    }
+                }
+            }
+        }
+        if (!vs.hasPosition) return;
+        const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
+        const rasterizable = vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
+            !batch.immediate && !vs.hasWeight && !textured && !state.clearing && !state.stencil.enabled && !lighting;
+        const rasterizableFog = fog && this.enableColors && Number.isFinite(state.fog.far) && Number.isFinite(state.fog.dist);
+        const rasterizableTriangles = rasterizable && (!fog || rasterizableFog) && !feedback &&
+            primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
+        const largeViewport = Math.abs(state.viewport.width) > drawWidth / 2 || Math.abs(state.viewport.height) > 272 / 2;
+        const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
+        let rasterized: RasterizedPrimitiveBatch | undefined;
+        if (rasterizable && !fog && linePrimitive) {
+            const visible = filtered?.indices ?? drawIndices, type = filtered?.primitive ?? primType;
+            if (vs.transform2D) {
+                rasterized = this.rasterizeLineBatch(input, vs, visible, type);
+            } else {
+                const projected = projectLines(state, this.transformMatrix, vs, input, type, visible);
+                if (projected) {
+                    rasterized = this.rasterizeLineBatch(projected, vs, this.pointIndices(projected.length / vs.size), PrimitiveType.Lines);
+                }
+            }
+        } else if (rasterizableTriangles && vs.transform2D && !state.culling.enabled) {
+            rasterized = this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth);
+        } else if (rasterizableTriangles && !vs.transform2D &&
+            (filtered?.crossesNear || (drawIndices.length <= 12 && (fog || depth || largeViewport)))) {
+            // Keep larger meshes on the GPU. Small batches can use the GE's fixed-point fog and depth planes.
+            const projected = projectTriangles(state, this.transformMatrix, vs, input, filtered?.primitive ?? primType,
+                filtered?.indices ?? drawIndices, rasterizableFog ? this.worldViewMatrix : undefined);
+            if (projected) {
+                const triangleFog = projected.fog ? {factors: projected.fog, color: state.data[Op.FCOL]} : undefined;
+                rasterized = this.rasterizeTriangleBatch(projected.vertices, vs, this.pointIndices(projected.vertices.length / vs.size),
+                    PrimitiveType.Triangles, depth, filtered?.crossesNear || largeViewport, triangleFog);
+            }
+        }
+        if (rasterized) {
+            input = rasterized.pixels;
+            if (!vs.transform2D) {
+                vs = this.clippedVertexFormat.copyFrom(vs);
+                vs.transform2D = true;
+                vs.value |= 1 << 23;
+            }
+        }
+        const clipped = rasterized ?? filtered;
+        if (clipped && !clipped.indices.length) return;
+
+        let vertices: ArrayBufferView = input;
+        if (projectedSprite || morph || rasterized) {
+            if (projectedSprite) {
+                const viewport = state.viewport;
+                const spriteViewport = {x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height,
+                    offsetX: state.offset.x, offsetY: state.offset.y};
+                vertices = this.projectedSprites.expand(input, vs, this.transformMatrix, spriteViewport, bones,
+                    lighting ? this.carriedNormal : undefined, textureProjection ? {
+                        state: state.texture, carriedNormal: this.carriedNormal, carriedTexcoord: this.carriedTexcoord,
+                    } : undefined, spriteSource);
+            } else if (isSprite) {
+                const sprites = new Uint8Array(input.byteLength * 2);
+                SpriteExpander.forVertexInfo(vs)(input, sprites, input.byteLength / (2 * vs.size));
+                vertices = sprites;
+            }
+        }
+        const stride = batch.immediate ? immediateVertexStride : !projectedSprite ? vs.size : lighting ? ProjectedSpriteBuffer.litStride :
+            spriteSource ? ProjectedSpriteBuffer.withSourceStride : ProjectedSpriteBuffer.stride;
+        const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
+        const textureOffset = projectedSprite ? ProjectedSpriteBuffer.textureOffset : vs.textureOffset;
+        const colorOffset = projectedSprite ? ProjectedSpriteBuffer.colorOffset : vs.colorOffset;
+
+        const drawPrimitive = clipped?.primitive ?? primType;
+        const triangle = drawPrimitive >= PrimitiveType.Triangles && drawPrimitive <= PrimitiveType.TriangleFan;
+        const line = drawPrimitive === PrimitiveType.Lines || drawPrimitive === PrimitiveType.LineStrip;
+        const flat = (triangle || line) && state.shadeModel === ShadingModelEnum.Flat;
+        const plane = batch.immediate ? batch.immediateColorPlane :
+            batch.indexCount === 3 && triangle && !flat && vs.hasColor && !vs.hasWeight && !lighting &&
+            !(vs.transform2D && vs.position === NumericEnum.Byte) ? this.triangleColorPlane(input, vs, drawIndices) : undefined;
+        const normalProjection = textureProjection && vs.hasNormal &&
+            state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL;
+        const directTexture = textured && (vs.transform2D || state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS) && vs.hasTexture &&
+            (!state.texture.mipmapMaxLevel || state.texture.levelMode === TextureLevelMode.Auto);
+        const texturePlanes = !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
+            triangle && (normalProjection || directTexture)
+            ? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
+        const spriteMip = state.texture.mipmap;
+        const spriteTexturePlane = throughSprite && textured && vs.hasTexture && !morph && !batch.immediate &&
+            vs.position !== NumericEnum.Byte && spriteMip.bufferWidth > 0;
+        const params = this.commands.params;
+        const texture = state.texture;
+        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear, data, batch) : undefined;
+        const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
+            Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
+        const elements = primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
+        const geometry = this.commands.load(vertices, elements, planes, image);
+        const point = drawPrimitive === PrimitiveType.Points;
+        const environment = textured && !vs.transform2D && !projectedSprite && texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP;
+        let effects = 0;
+        if (vs.transform2D) effects |= Effect.Through;
+        if (projectedSprite) effects |= Effect.Projected;
+        if (isSprite) effects |= Effect.Sprite;
+        if (point) effects |= Effect.Point;
+        if (triangle) effects |= Effect.Triangle;
+        if (flat) effects |= Effect.Flat;
+        if (lighting) effects |= Effect.Lighting;
+        if (fog && !rasterized?.includesFog) effects |= Effect.Fog;
+        if (environment) effects |= Effect.Environment;
+        if (textureProjection) effects |= Effect.Projection;
+        if (batch.immediate) effects |= Effect.Immediate;
+        if (image) effects |= Effect.Textured;
+        if (plane) effects |= Effect.ColorPlane;
+        if (texturePlanes) effects |= Effect.TexturePlane;
+        if (spriteTexturePlane) effects |= Effect.SpritePlane;
+        if (feedback) effects |= Effect.Feedback;
+        if (state.dithering.enabled) effects |= Effect.Dither;
+        if (depth) effects |= Effect.Depth;
+        if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;
+
+        params.int('geometry', geometry.start, stride, batch.immediate ? immediateColorFogOffset : geometry.plane, effects);
+        params.int('offsets', positionOffset, textureOffset, colorOffset, vs.normalOffset);
+        params.int('formats', vs.position, vs.texture, vs.color, vs.normal);
+        const weights = !projectedSprite && this.enableSkinning ? vs.realWeightCount : 0;
+        params.int('weights', weights, vs.weightOffset, vs.weightSize, vs.weight);
+        for (let i = 0; i < weights; i++) params.matrix('bones', state.skinning.boneMatrices[i], i);
+        params.matrix('mvp', vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
+        const {viewport, offset, depthTest, alphaTest} = state;
+        params.float('depth', viewport.depth, viewport.z, state.clearing ? 0 : depthTest.minZ, state.clearing ? 65535 : depthTest.maxZ);
+        params.float('viewport', viewport.width, viewport.height, viewport.x, viewport.y);
+        const width = Math.abs(viewport.width * 2), height = Math.abs(viewport.height * 2);
+        params.float('screen', (projectedSprite ? viewport.width * 2 : width) / drawWidth,
+            (projectedSprite ? -viewport.height * 2 : height) / drawHeight,
+            (viewport.x - offset.x) * 2 / drawWidth - 1, 1 - (viewport.y - offset.y) * 2 / drawHeight);
+        const ratio = this.frame.ratio;
+        const step = (texturePlanes && !textureProjection) || (!vs.transform2D && !line && vs.position === NumericEnum.Float) ||
+            projectedSprite || point ? 0 : 1 / 16;
+        const x = throughSprite ? 0 : line ? step : -step;
+        // WebGPU covers the top/left edges of a primitive. Keep sprite edges on
+        // their exact subpixels and put integer lines inside the addressed row.
+        const y = throughSprite ? 0 : line ? -step : step;
+        params.float('bias', 2 * x / ((vs.transform2D ? drawWidth : width || 1) * ratio),
+            2 * y / ((vs.transform2D ? drawHeight : height || 1) * ratio), x, y);
+        params.int('alphaTest', !state.clearing && alphaTest.enabled ? alphaTest.func : TestFunctionEnum.Always,
+            alphaTest.value, alphaTest.mask);
+        params.int('framebuffer', state.clearing || !blend.enabled || blendFramebuffer ? state.drawPixelFormat :
+            PixelFormat.RGBA_8888, Number(blendReadsStencil));
+        const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>
+            params.int(name, value & 255, (value >>> 8) & 255, (value >>> 16) & 255);
+        if (feedback) {
+            params.int('blend', blend.functionSource, blend.functionDestination, blendFramebuffer ? blend.equation : -1, logicOp);
+            rgb('fixSource', state.data[Op.SFIX]);
+            rgb('fixDest', state.data[Op.DFIX]);
+            rgb('writeMask', colorMask);
+        }
+        if (state.dithering.enabled) {
+            params.int('dither', state.data[Op.DTH0], state.data[Op.DTH1], state.data[Op.DTH2], state.data[Op.DTH3]);
+        }
+        if (plane) {
+            params.int('colorBase', ...plane.base);
+            params.int('colorDx', ...plane.dx);
+            params.int('colorDy', ...plane.dy);
+        }
+        if (textured) {
+            params.float('carriedUV', this.carriedTexcoord[0], this.carriedTexcoord[1]);
+            params.int('textureMode', texture.effect, Number(texture.hasAlpha), texture.fragment2X ? 2 : 1, Number(this.enableColors));
+            rgb('textureEnv', state.data[Op.TEC]);
+            if (textureProjection) params.matrix('texMatrix', texture.matrix.subarray(0,12));
+            else {
+                const width = Math.min(spriteMip.textureWidth,spriteMip.bufferWidth);
+                const matrix = this.texMat;
+                mat4.identity(matrix);
+                if (vs.transform2D) {
+                    matrix[0] = 1 / width;
+                    matrix[5] = 1 / spriteMip.textureHeight;
+                } else if (texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS) {
+                    const uRatio = spriteMip.textureWidth / width;
+                    matrix[0] = texture.scaleU * uRatio;
+                    matrix[5] = texture.scaleV;
+                    matrix[12] = texture.offsetU * uRatio;
+                    matrix[13] = texture.offsetV;
+                }
+                params.matrix('texMatrix', matrix);
+            }
+        }
+        this.vertexEffects(vs, effects);
+        const pipeline = pipelineState(state, drawPrimitive, feedback);
+        const stencilBits = state.clearing && (state.clearFlags & Clear.Stencil) ? framebufferStencilBits : 0;
+        const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
+        let reference = stencilBits ? this.clearStencilAlpha(input, vs, stride, stencilBits) : stencilReference(state);
+        if (stencilStep && framebufferStencilBits === 1) {
+            reference = stencilStep > 0 ? 255 : 0;
+            pipeline.stencil = {depthFailOp: 'replace', passOp: 'replace'};
+        }
+        const nibble = framebufferStencilBits === 4 ? stencilStep : 0;
+        const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
+        const regions = this.regions(wrap);
+        let primitive = 0;
+        const draw = (start: number, count: number) => {
+            if (texturePlanes) {
+                const {components: [s,t,q], raster} = texturePlanes[primitive++];
+                params.int('textureBase', s.base,t.base,q.base);
+                params.int('textureDx', s.dx,t.dx,q.dx);
+                params.int('textureDy', s.dy,t.dy,q.dy);
+                params.float('textureScale', s.scale,t.scale,q.scale);
+                if (raster) {
+                    const {coverage: [a,b,c], ids, x, y, centerX, centerY, expansion, rightEdge} = raster;
+                    params.int('vertexIds', ids[0],ids[1],ids[2]);
+                    params.float('vertexX', x[0],x[1],x[2]);
+                    params.float('vertexY', y[0],y[1],y[2]);
+                    params.float('expansion', centerX,centerY,expansion);
+                    params.int('edgeBase', a.base,b.base,c.base,rightEdge ? -1 : 1);
+                    params.int('edgeX', a.x,b.x,c.x);
+                    params.int('edgeY', a.y,b.y,c.y);
+                }
+            }
+            for (const {rect, left, row} of regions) {
+                params.float('pixel', ratio, this.frame.height, left, -row);
+                if (feedback) this.commands.feedback(rect, blendReadsStencil);
+                if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
+                else this.commands.draw(pipeline, rect, start, count, reference ?? 0);
+                if (reference === undefined) {
+                    // Clear sprites with varying alpha supply stencil values per pixel.
+                    for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {
+                        if (state.data[Op.PMSKA] & bit) continue;
+                        const expanded = expandStencilBits(bit, stencilBits);
+                        params.int('alphaTest', TestFunctionEnum.Always, 0, 0, bit);
+                        this.commands.draw({...pipeline, writeMask: 0, depthWriteEnabled: false,
+                            stencilWriteMask: expanded}, rect, start, count, expanded);
+                    }
+                    params.int('alphaTest', TestFunctionEnum.Always);
+                }
+            }
+        };
+        if (feedback || nibble || texturePlanes || wrap) {
+            if (rasterized?.lineEnds) {
+                let start = 0;
+                for (const end of rasterized.lineEnds) {
+                    if (end > start) draw(start, end - start);
+                    start = end;
+                }
+            } else {
+                const count = isSprite ? 6 : triangle ? 3 : point ? 1 : 2;
+                for (let start = 0; start + count <= elements.length; start += count) draw(start, count);
+            }
+        } else draw(0, elements.length);
+    }
+
+    private readonly texMat = mat4.create();
+    private vertexEffects(vs: VertexInfo, effects: number) {
+        const {state, commands: {params}} = this;
+        const color = (name: 'ambient' | 'globalAmbient' | 'diffuse' | 'specular' | 'emissive' | 'fogColor', c: Color) =>
+            params.float(name,c.r,c.g,c.b,c.a);
+        color('ambient', state.ambientModelColor);
+        if (!(effects & (Effect.Fog | Effect.Lighting | Effect.Environment | Effect.Projection))) return;
+        params.matrix('world', this.worldMatrix);
+        params.matrix('view', this.viewMatrix);
+        params.float('carriedNormal', this.carriedNormal[0], this.carriedNormal[1], this.carriedNormal[2]);
+        params.float('fog', state.fog.far, state.fog.dist, state.lightning.specularPower);
+        params.int('lighting', vs.hasColor ? state.materialUpdate : 0, state.lightning.lightModel, Number(vs.reversedNormal));
+        params.int('shade', state.texture.shadeU, state.texture.shadeV, state.texture.textureProjectionMapMode);
+        if (effects & Effect.Fog) color('fogColor', state.fog.color);
+        if (effects & Effect.Lighting) {
+            color('globalAmbient', state.lightning.ambientLightColor);
+            color('diffuse', state.diffuseModelColor);
+            color('specular', state.specularModelColor);
+            color('emissive', state.emissiveModelColor);
+        }
+        if (effects & (Effect.Lighting | Effect.Environment)) {
+            for (const light of state.lightning.lights) {
+                const i = light.index * 6;
+                params.float('lights', light.px, light.py, light.pz, light.type, i);
+                params.float('lights', light.dx, light.dy, light.dz, light.spotCutoff, i + 1);
+                params.float('lights', light.constantAttenuation, light.linearAttenuation, light.quadraticAttenuation, light.spotExponent, i + 2);
+                const a = light.ambientColor, d = light.diffuseColor, s = light.specularColor;
+                params.float('lights', a.r,a.g,a.b,Number(light.enabled),i + 3);
+                params.float('lights', d.r,d.g,d.b,light.kind,i + 4);
+                params.float('lights', s.r,s.g,s.b,1,i + 5);
+            }
+        }
+    }
+
+    private regions(wrap: boolean) {
+        const {frame, state} = this;
+        const scissor = state.clipPlane;
+        const enabled = state.data[Op.SCISSOR1] || state.data[Op.SCISSOR2] || scissor.enabled;
+        const left = enabled ? scissor.left : 0, top = enabled ? scissor.top : 0;
+        const right = enabled ? Math.min(drawWidth, scissor.right + 1) : drawWidth;
+        const bottom = enabled ? Math.min(drawHeight, scissor.bottom + 1) : drawHeight;
+        const stride = wrap ? frame.colorStride : drawWidth;
+        const regions = [];
+        for (let row = Math.floor(left / stride); row * stride < right; row++) {
+            // Beyond the color pitch the GE continues at the start of the next row.
+            const start = row * stride;
+            const x = Math.max(0, left - start) * frame.ratio;
+            const y = (top + row) * frame.ratio;
+            const width = Math.min(stride, right - start) * frame.ratio - x;
+            const height = Math.min(wrap ? frame.rows : drawHeight, bottom + row) * frame.ratio - y;
+            if (width > 0 && height > 0) regions.push({rect: {x,y,width,height}, left: start, row});
+        }
+        return regions;
+    }
+
+    private drawNibble(pipeline: PipelineState, rect: Rect, first: number, count: number, step: number) {
+        // RGBA4444 keeps the low copy available for comparisons while the high nibble changes.
+        this.commands.draw({...pipeline, stencil: undefined, stencilWriteMask: 0}, rect, first, count, 0);
+        const mask = (~this.state.data[Op.PMSKA] >>> 4) & 15;
+        const update: PipelineState = {...pipeline, writeMask: 0, depthCompare: 'always', depthWriteEnabled: false,
+            stencilReadMask: 15, stencil: {compare: 'equal', passOp: 'invert'}};
+        for (let old = 0; old < 16; old++) {
+            const next = Math.max(0, Math.min(15,old + step));
+            update.stencilWriteMask = ((old ^ next) & mask) << 4;
+            if (update.stencilWriteMask) this.commands.draw(update,rect,first,count,old);
+        }
+        update.stencil = {compare: 'equal', passOp: 'replace'};
+        for (let bit = 1; bit < 16; bit <<= 1) {
+            if (!(mask & bit)) continue;
+            update.stencilReadMask = bit << 4;
+            update.stencilWriteMask = bit;
+            this.commands.draw(update,rect,first,count,0);
+            this.commands.draw(update,rect,first,count,bit * 17);
+        }
+    }
+}

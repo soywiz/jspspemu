@@ -13,6 +13,17 @@ const addToCounter = registerStateCallback('test.saveState.add', (counter: {valu
 });
 
 describe('save states', () => {
+    it('rebinds the display canvas in states saved before the WebGPU migration', () => {
+        const previous = {webglcanvas: {}};
+        const bindings = new StateBindings(previous, {webglCanvas: previous.webglcanvas});
+        const data = encodeState(previous, bindings, 'test', 0, false);
+        const canvas = {};
+        const current = {webgpuCanvas: canvas};
+        decodeState(data, new StateBindings(current, {webgpuCanvas: canvas}), 'test').restore();
+        assert.equal(current.webgpuCanvas, canvas);
+        assert.ok(!('webglcanvas' in current));
+    });
+
     it('resumes a SAS VAG voice created after the runtime started', () => {
         const freshRuntime = () => {
             const root = {source: null as VagSoundSource | null, samples: new Uint8Array(32)};

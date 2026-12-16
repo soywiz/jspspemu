@@ -285,7 +285,7 @@ export class OptimizedDrawBuffer {
 	data = new Uint8Array(2 * 1024 * 1024);
 	private indexedSpriteEndpoints = new Uint8Array(0);
 	private dataOffset = 0;
-	// In WebGL 2, the maximum value of an element type restarts the primitive.
+	// Keep the full 16-bit guest index range when expanding strips and sprites.
 	// Use 32-bit elements so vertex 65535 of a full sprite batch remains drawable.
 	indices = new Uint32Array(512 * 1024);
 	private indexOffset = 0;

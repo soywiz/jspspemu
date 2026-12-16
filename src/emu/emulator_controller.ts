@@ -1,4 +1,4 @@
-import { WebGlPspDrawDriver } from '../core/gpu/webgl/webgl_driver';
+import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
 import { CpuBackend } from '../core/cpu/cpu_core';
 import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
 import { OptimizedDrawBufferTransfer } from '../core/gpu/gpu_vertex';
@@ -12,60 +12,74 @@ import { Emulator } from './emulator';
 import { DebugOverlay } from './emulator_overlay';
 
 export class EmulatorController {
-    private emulator = new Emulator();
+    static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
+        const emulator = new Emulator();
+        const driver = await WebGpuPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory);
+        return new EmulatorController(emulator, driver, canvas, webgpuCanvas, touchControls, debugTools);
+    }
+
     private touch: Html5Touch;
     private debugOverlay: DebugOverlay;
 
-    constructor(canvas: HTMLCanvasElement, webglCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
-        const emulator = this.emulator;
-        const driver = new WebGlPspDrawDriver(webglCanvas, emulator.gpuStats);
+    private constructor(private emulator: Emulator, private driver: WebGpuPspDrawDriver, canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
         const audio = new Html5Audio2();
         let frameContext: Emulator['context'] | undefined;
-        let showingWebGl = false;
-        const showDisplay = (webGl: boolean) => {
-            showingWebGl = webGl;
-            emulator.display.setEnabledDisplay(!webGl);
+        let showingWebGpu = false;
+        const showDisplay = (webGpu: boolean) => {
+            showingWebGpu = webGpu;
+            emulator.display.setEnabledDisplay(!webGpu);
         };
         this.touch = new Html5Touch(touchControls);
         this.debugOverlay = new DebugOverlay(debugTools, driver, frozen => {
             if (emulator.gpu) {
                 emulator.gpu.freezing.value = frozen;
-                if (frozen && frameContext === emulator.context) showDisplay(true);
+                if (frozen && frameContext === emulator.context) {
+                    driver.redrawLastTransfer();
+                    showDisplay(true);
+                }
             }
         }, () => emulator.gpu.dumpCommands());
 
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
         emulator.canvas = canvas;
-        emulator.webgl_canvas = webglCanvas;
+        emulator.webgpu_canvas = webgpuCanvas;
         emulator.showSystemMessage = (message, yesNo) => {
             if (yesNo) return window.confirm(message);
             window.alert(message);
             return true;
         };
         emulator.config.language = Config.detectLanguage();
-        driver.register(emulator.memory);
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
         emulator.restoreDisplayFrame = frame => driver.restoreFrame(frame);
         emulator.onPic0.add(data => Html5Icons.setPic0(data));
-        emulator.onDrawBatches.add((drawBufferData, batches) => {
-            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches);
-            driver.invalidatedMemoryAll();
-            driver.drawBatchesTransfer(transfer);
+        emulator.onDrawBatches.add(async (drawBufferData, batches) => {
+            const gpu = emulator.gpu;
             const display = emulator.display;
-            const drawsToDisplay = driver.drawsToDisplay(display.getFrameBuffer(false));
+            if (frameContext === emulator.context && !gpu.freezing.value) {
+                showDisplay(driver.presentDisplay(display.getFrameBuffer(false)));
+            }
+            try {
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches);
+                await driver.drawBatchesTransfer(transfer);
+            } catch (error) {
+                console.error('GE rendering failed', error);
+                this.stop();
+                emulator.showSystemMessage?.(String(error), false);
+                return;
+            }
+            if (gpu !== emulator.gpu) return;
             if (frameContext !== emulator.context) {
                 frameContext = emulator.context;
-                showDisplay(drawsToDisplay);
                 display.setHostVblankCallback(() => {
-                    if (!emulator.gpu.freezing.value) showDisplay(driver.drawsToDisplay(display.getFrameBuffer(false)));
+                    if (!gpu.freezing.value) showDisplay(driver.presentDisplay(display.getFrameBuffer(false)));
                 });
             }
-            if (showingWebGl && !drawsToDisplay && !emulator.gpu.freezing.value) {
-                // Later draws can replace the WebGL canvas with an offscreen render target.
-                showDisplay(false);
-                display.update();
+            if (!gpu.freezing.value) {
+                const wasShowingWebGpu = showingWebGpu;
+                showDisplay(driver.presentDisplay(display.getFrameBuffer(false)));
+                if (wasShowingWebGpu && !showingWebGpu) display.update();
             }
-            emulator.gpu.sync();
+            gpu.sync();
         });
         emulator.audio.onPlayDataAsync.add((id: number, channels: number, data: Int16Array, left: number, right: number) => {
             return audio.playDataAsync(id, channels, ArrayBufferUtils.cloneInt16Array(data), left, right,
@@ -83,6 +97,7 @@ export class EmulatorController {
 
     async load(source: string | File, backend: CpuBackend) {
         this.stop();
+        await this.driver.reset();
         this.emulator.cpuConfig.backend = backend;
         this.emulator.cpuConfig.compilation = new CpuCompilationStats();
         if (typeof source === 'string') {

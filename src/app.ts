@@ -112,11 +112,19 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
     backend.value = configuredBackend;
 }
 
-function initializeController() {
-    return controller ??= new EmulatorController(
-        element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgl_canvas'),
-        touchControls, element('debug-overlay'),
-    );
+let initializing: Promise<EmulatorController> | undefined;
+async function initializeController() {
+    if (controller) return controller;
+    try {
+        initializing ??= EmulatorController.create(
+            element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
+            touchControls, element('debug-overlay'),
+        );
+        controller = await initializing;
+        return controller;
+    } finally {
+        initializing = undefined;
+    }
 }
 
 function updateTouchControls() {
@@ -204,7 +212,7 @@ async function load(source: string | File) {
 
     try {
         const url = typeof source === 'string' ? webUrl(source) : undefined;
-        const emulator = initializeController();
+        const emulator = await initializeController();
         emulator.showDeveloperTools(developerPanel.open);
         const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend);
         const name = url ? urlGameName(url) : (source as File).name;
@@ -377,7 +385,7 @@ document.addEventListener('keydown', event => {
 updateFullscreen();
 
 element('show-controls').addEventListener('click', () => element<HTMLDialogElement>('controls-dialog').showModal());
-developerToggle.addEventListener('click', () => {
+developerToggle.addEventListener('click', async () => {
     if (developerPanel.open) {
         developerPanel.close();
         return;
@@ -386,12 +394,12 @@ developerToggle.addEventListener('click', () => {
     developerToggle.setAttribute('aria-expanded', 'true');
     if (!controller) {
         try {
-            initializeController();
+            await initializeController();
         } catch (error) {
             element('debug-overlay').textContent = error instanceof Error ? error.message : 'Unable to initialize developer tools.';
         }
     }
-    controller?.showDeveloperTools(true);
+    controller?.showDeveloperTools(developerPanel.open);
 });
 developerPanel.addEventListener('close', () => {
     developerToggle.setAttribute('aria-expanded', 'false');

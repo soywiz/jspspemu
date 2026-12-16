@@ -1,5 +1,5 @@
 import {MemoryAsyncStream, Stream} from "../src/global/stream";
-import {downloadFileAsync, HostDirectory, statFileAsync} from "../src/global/async";
+import {downloadFileAsync, statFileAsync} from "../src/global/async";
 import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 import {difflib} from "../src/util/difflib";
 import {Emulator} from "../src/emu/emulator";
@@ -18,11 +18,6 @@ import {Iso} from "../src/format/iso";
 const upstreamRoot = 'data/pspautotests-disabled';
 const umdTestImage = upstreamRoot + '/demos/cube.iso';
 const umdDirectoryImage = 'data/fixtures/umd-directory.iso';
-
-async function readBrowserDirectory(url: string): Promise<HostDirectory> {
-    const data = await downloadFileAsync(`${url}?directory`);
-    return JSON.parse(new TextDecoder().decode(data));
-}
 
 const timeoutMs = 30000;
 let storageId = 0;
@@ -859,7 +854,7 @@ function compareScreenshot(pixels: Uint8Array, reference: ArrayBuffer) {
 }
 
 export async function runPspAutotest(name: string, backend: CpuBackend,
-    createRenderer?: (emulator: Emulator) => ScreenshotRenderer) {
+    createRenderer?: (emulator: Emulator) => Promise<ScreenshotRenderer>) {
     if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(name) || name.split('/').some(part => part === '..' || part === '.')) {
         throw new Error(`Invalid PSP autotest path: ${name}`);
     }
@@ -873,20 +868,21 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     ]);
     // The alignment test reads pixels from the PSP debug screen after swapping the framebuffer.
     const debugScreen = name === 'gpu/simple/simple';
-    if ((hasReferenceImage || debugScreen) && !createRenderer) throw new Error('Run this PSP autotest with the browser renderer');
+    if ((hasReferenceImage || debugScreen) && !createRenderer) throw new Error('Run this PSP autotest with WebGPU');
     const expectedImage = hasReferenceImage ? await downloadFileAsync(basePath + '.expected.bmp') : null;
     const discImage = name === 'umd/raw_access/raw_access' ? umdTestImage : name === 'umd/io/umd_io' ? umdDirectoryImage : undefined;
     const disc = discImage
         ? await Iso.fromStreamAsync(MemoryAsyncStream.fromArrayBuffer(await downloadFileAsync(discImage)))
         : null;
     const expected = Stream.fromArrayBuffer(reference).readString(reference.byteLength);
-    // These cases repeat operations with guest waits. Nested browser timers also slow savedata polling.
-    const browser = typeof document !== 'undefined';
+    // These cases repeat operations with guest waits.
     const needsExtraTime = name === 'utility/msgdialog/dialog' || name === 'video/psmfplayer/start' ||
-        name === 'net/adhoc/scanstate' || name === 'net/adhoc/gamemode' || (browser && name === 'utility/savedata/noupdate');
-    let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
-    if (name === 'video/pmf/pmf') deadlineMs = browser ? 90000 : 60000;
-    const paired = browser && /^net\/(?:adhoc|inet)\/pair\//.test(name);
+        name === 'net/adhoc/scanstate' || name === 'net/adhoc/discover' ||
+        name === 'audio/atrac/stream' || name === 'audio/atrac/sasstream';
+    // Software WebGPU can compile several pipeline variants during a single draw sweep.
+    let deadlineMs = createRenderer ? 90000 : needsExtraTime ? 60000 : timeoutMs;
+    if (name === 'video/pmf/pmf' || name === 'video/psmfplayer/configplayer') deadlineMs = 60000;
+    const paired = /^net\/(?:adhoc|inet)\/pair\//.test(name);
     const wifiTiming = name === 'net/inet/sizes' || name === 'net/inet/timing';
     const adhocTiming = name === 'net/adhoc/timing' || name.startsWith('net/adhoc/pair/timing_');
     if (wifiTiming) deadlineMs = 90000;
@@ -896,21 +892,20 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
     // The client spends at least 95 seconds disconnected across these ten rounds.
     if (name.startsWith('net/adhoc/pair/vanishtiming_')) deadlineMs = 180000;
-    if (name === 'net/adhoc/abandon') deadlineMs = browser ? 300000 : 120000;
-    if (name === 'net/adhoc/scanstate' && browser) deadlineMs = 120000;
-    if (name === 'utility/savedata/deletebroken') deadlineMs = browser ? 90000 : 60000;
-    if (name === 'utility/savedata/loaddata') deadlineMs = browser ? 120000 : 60000;
-    if (name === 'utility/savedata/secureversion') deadlineMs = browser ? 240000 : 150000;
+    if (name === 'net/adhoc/abandon' || name === 'net/adhoc/gamemode') deadlineMs = 150000;
+    if (name === 'utility/savedata/deletebroken') deadlineMs = 60000;
+    if (name === 'utility/savedata/loaddata') deadlineMs = 60000;
+    if (name === 'utility/savedata/secureversion') deadlineMs = 150000;
     // These audio cases wait for thousands of SAS grains, each with a separate Media Engine delay.
-    if (name === 'audio/sascore/adsrcurve' || name === 'audio/reverb/volume') deadlineMs = browser ? 150000 : 60000;
+    if (name === 'audio/sascore/adsrcurve' || name === 'audio/reverb/volume') deadlineMs = 150000;
     // The DXT5 sweep draws and reads the framebuffer thousands of times.
-    if (name === 'gpu/texcolors/dxt5' && browser) deadlineMs = 180000;
+    if (name === 'gpu/texcolors/dxt5') deadlineMs = 180000;
     // Validate the full VRAM mirrors at each of the five translation widths.
     if (name === 'gpu/ge/edramswizzle') deadlineMs = 60000;
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
-    // A paired test exchanges packets in real time across two browser frames.
+    // A paired test exchanges packets in real time across two consoles.
     const memory = name === 'threads/threads/create' ? createMemory(64 * 1024 * 1024) : undefined;
-    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired || (browser && (wifiTiming || adhocTiming)));
+    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired || wifiTiming || adhocTiming);
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;
@@ -938,17 +933,16 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (name === 'utility/savedata/sizes' || name === 'utility/savedata/getsize') {
         emulator.config.memoryStickFreeBytes = 16 * 1024 ** 3 - 5 * 1024;
     }
-    const renderer = createRenderer?.(emulator);
+    const renderer = await createRenderer?.(emulator);
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const run = async () => {
-            const directoryReader = browser ? readBrowserDirectory : undefined;
             // These fixtures depend on PSPLink's command line or open paths relative to its host directory.
             const usesHostDirectory = ['audio/audiocodec/basic', 'audio/audiocodec/context', 'io/io/io',
                 'threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
             const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
-            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
+            await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', undefined, guestPath);
             // This fixture's checkpoints share an unlocked output buffer. Isolate thread termination from display interrupts.
             if (name === 'threads/threads/terminate') emulator.display.unregister();
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
@@ -958,11 +952,11 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 const mount = new MemoryVfs();
                 emulator.fileManager.mount('disc0', mount).mount('umd0', mount);
             }
-            const hostFiles = new UriVfs(upstreamRoot, false, directoryReader);
+            const hostFiles = new UriVfs(upstreamRoot, false);
             if (name === 'io/io/io') {
                 const hostStorage = new StorageVfs(`psp_autotest_host_${backend}_${storageId}`, ['tests', 'tests/io', 'tests/io/io']);
                 emulator.fileManager.mount('host0', new MemoryStickVfs([hostStorage, hostFiles], emulator.context.callbackManager, emulator.memory));
-                emulator.fileManager.mount('flash0', new UriVfs('data/flash0', false, directoryReader));
+                emulator.fileManager.mount('flash0', new UriVfs('data/flash0', false));
             } else if (debugScreen) {
                 emulator.fileManager.mount('host0', new ProxyVfs([new MemoryVfs(), hostFiles]));
             } else {

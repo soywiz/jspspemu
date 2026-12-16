@@ -65,6 +65,11 @@ export class ImmediateVertices {
         this.vertices.length = this.count = 0;
     }
 
+    usesTexture(parameter: number) {
+        const flags = ((parameter >>> 8) & 7) === PrimitiveType.KeepPrevious ? this.flags : parameter;
+        return !!(flags & ImmediateFlags.Texture);
+    }
+
     add(state: GpuState, parameter: number) {
         const type = (parameter >>> 8) & 7;
         if (type !== PrimitiveType.KeepPrevious) {

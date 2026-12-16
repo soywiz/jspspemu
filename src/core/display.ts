@@ -163,7 +163,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     }
 
 	constructor(public memory: Memory, private interruptManager: InterruptManager, public canvas: HTMLCanvasElement,
-                private webglcanvas: HTMLCanvasElement, private clock?: EmulatedClock) {
+                private webgpuCanvas: HTMLCanvasElement, private clock?: EmulatedClock) {
 		super();
 		if (this.canvas) {
             console.info('Canvas');
@@ -210,10 +210,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		//console.log(`display.setEnabledDisplay:${enable}`);
 		this.enabled = enable;
 		if (this.canvas) this.canvas.style.display = enable ? 'block' : 'none';
-		if (this.webglcanvas) this.webglcanvas.style.display = !enable ? 'block' : 'none';
+		if (this.webgpuCanvas) this.webgpuCanvas.style.display = !enable ? 'block' : 'none';
 
-		//this.canvas.style.display = 'none';
-		//this.webglcanvas.style.display = 'block';
 	}
 
     setHostVblankCallback(callback: () => void) {

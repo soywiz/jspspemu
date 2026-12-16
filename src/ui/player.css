@@ -128,7 +128,7 @@ main.shell { display: grid; min-height: 0; padding-block: 12px; }
     background: #090a0d;
 }
 .screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-#webgl_canvas { display: none; width: calc(100% * 512 / 480); }
+#webgpu_canvas { display: none; width: calc(100% * 512 / 480); }
 .screen-message { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; text-align: center; padding: 12px; background: radial-gradient(ellipse at 50% 50%, #181822, #0d0e13 76%); }
 .screen-message::before {
     content: '';

@@ -1,4 +1,4 @@
-export const enabledPspAutotests: readonly string[] = [
+const headlessPspAutotests: readonly string[] = [
     'audio/audiocodec/at3errors',
     'audio/audiocodec/at3param',
     'audio/audiocodec/basic',
@@ -579,7 +579,7 @@ export const enabledPspAutotests: readonly string[] = [
     'video/psmfplayer/update',
 ];
 
-export const browserPspAutotests: readonly string[] = [
+const renderedPspAutotests: readonly string[] = [
     'gpu/clut/address',
     'gpu/clut/masks',
     'gpu/clut/offset',
@@ -662,6 +662,9 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/vertices/colors',
     'gpu/vertices/morph',
     'gpu/vertices/texcoords',
+];
+
+const networkPspAutotests = [
     'net/adhoc/pair/basic_client',
     'net/adhoc/pair/basic_host',
     'net/adhoc/pair/discover_client',
@@ -740,3 +743,10 @@ export const browserPspAutotests: readonly string[] = [
     'net/inet/sizes',
     'net/inet/timing',
 ];
+
+export const enabledPspAutotests = [...headlessPspAutotests, ...renderedPspAutotests, ...networkPspAutotests];
+
+export function needsWebGpu(test: string) {
+    // Unlisted GPU fixtures selected with --psp-test can also require screenshots.
+    return test.startsWith('gpu/') && !headlessPspAutotests.includes(test);
+}

@@ -209,10 +209,14 @@ export abstract class Memory {
         }
     }
 
+    hasCpuVramWrites(start: number, size: number) {
+        return this.cpuVramWrites.some(range => range.start < start + size && range.end > start);
+    }
+
     takeCpuVramWrites(start: number, size: number) {
         const end = start + size;
         const ranges = this.cpuVramWrites;
-        if (!ranges.some(range => range.start < end && range.end > start)) return undefined;
+        if (!this.hasCpuVramWrites(start, size)) return undefined;
         let dirtyStart = end;
         let dirtyEnd = start;
         this.cpuVramWrites = [];

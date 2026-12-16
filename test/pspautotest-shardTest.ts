@@ -1,4 +1,5 @@
 import {assert, describe, it} from "./@microtest";
+import {enabledPspAutotests} from "./pspautotests-enabled";
 import {selectPspAutotestShard} from "./pspautotest-shard";
 
 describe('PSP autotest shards', () => {
@@ -8,6 +9,13 @@ describe('PSP autotest shards', () => {
         assert.equal(selectPspAutotestShard(tests), tests);
         assert.equal(selectPspAutotestShard(tests, '1/2').join(','), 'gpu/first,gpu/second');
         assert.equal(selectPspAutotestShard(tests, '2/2').join(','), 'net/adhoc/pair/basic_client,net/adhoc/pair/basic_host');
+    });
+
+    it('runs each enabled test exactly once across the six integration shards', () => {
+        const shards = Array.from({length: 6}, (_, i) => selectPspAutotestShard(enabledPspAutotests, `${i + 1}/6`));
+        const cases = shards.flat();
+        assert.equal(new Set(cases).size, enabledPspAutotests.length);
+        assert.equal(cases.sort().join(','), enabledPspAutotests.slice().sort().join(','));
     });
 
     it('rejects invalid and empty shards', async () => {

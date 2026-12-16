@@ -4,7 +4,7 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 
 ## Repository map
 
-- `src/app.ts`, `src/ui/player.css`, and `dist/index.html` define the browser interface. `src/emu/emulator_controller.ts` connects it to WebGL, audio, input, and the optional GPU developer panel.
+- `src/app.ts`, `src/ui/player.css`, and `dist/index.html` define the browser interface. `src/emu/emulator_controller.ts` connects it to WebGPU, audio, input, and the optional GPU developer panel.
 - `src/emu/emulator.ts` owns the shared emulator lifecycle. `src/headless.ts` is the Node.js entry point.
 - `src/core/` implements the CPU, GPU, memory, and other emulated hardware. `src/hle/` implements PSP system modules and virtual filesystems. `src/format/` parses file formats.
 - `test/` contains the test suites. `data/pspautotests` contains the legacy integration fixtures. `data/pspautotests-disabled` contains the upstream PSP autotest catalog used by PPSSPP. `data/samples` contains browser demo assets.
@@ -21,9 +21,9 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 - Run `npm run build` or `pnpm build` to type-check, bundle the app, and prepare its static assets. With pnpm, use `pnpm install --frozen-lockfile` first. Publish the entire `dist/` directory, including its `samples/` and `data/` subdirectories. Run `npm run serve` for local browser testing and use the URL it prints.
 - Add automated tests for bug fixes and behavior changes. A regression test should fail before the fix and pass afterward. Reuse the existing test suites and fixtures when possible.
 - Run `npm test` for both test suites. Use `npm run unit_test` or `npm run integration_test` to run a suite separately.
-- Run `pnpm test_browser` for PSP autotests that compare rendered frames on all three CPU backends. Set `CHROMIUM_BIN` if Chromium uses a different executable name.
+- Integration tests require Deno 2.9.9 or later and a WebGPU adapter. Linux CI uses Mesa Vulkan (lavapipe). Run `npm run integration_test -- --shard=1/6` for one shard or `npm run integration_test -- --psp-test=gpu/primitives/lines` for one case. Deno renders directly to an OffscreenCanvas and runs paired consoles in workers.
 - For CPU changes, run `npm run test_interpreted`. For changes to the experimental Wasm backend, run `npm test -- --wasm`.
-- For player changes, check the affected flows in a browser with WebGL 2. Use a bundled demo to verify rendering and exercise any affected loading, input, or developer-panel controls.
+- For player changes, check the affected flows in a browser with WebGPU. Use a bundled demo to verify rendering and exercise any affected loading, input, or developer-panel controls.
 
 ## Working in the codebase
 

@@ -132,7 +132,11 @@ export class sceGe_user {
             const error = this.waitError(thread);
             if (error) return error;
         }
-        return this.waitForSync(thread, 'sceGeDrawSync', this.context.gpu.drawSync(syncType), Compensate.YES);
+        const result = this.context.gpu.drawSync(syncType);
+        if (result instanceof PromiseFast && this.context.gpu.isHostOnlyDraw(result)) {
+            return thread.manager.waitForHost(thread, result);
+        }
+        return this.waitForSync(thread, 'sceGeDrawSync', result, Compensate.YES);
 	}
 
     private waitForSync(thread: Thread, name: string, result: number | PromiseFast<number> | Signal1<number | Error>, compensate: Compensate) {

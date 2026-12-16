@@ -17,33 +17,32 @@ In order to compile as you edit, please read next section `Building from source`
 
 ### Building from source:
 
-First install node.js >= 14: <https://nodejs.org/>
-
-You can use yarn to execute tasks.
-
-#### To build a bundle js:
+Install Node.js 22 and the locked dependencies. Build and serve the player with
 
 ```bash
-yarn build
+npm ci
+npm run build
+npm run serve
 ```
 
-#### To watch and serve:
+Open the local URL printed by the server.
+
+#### Tests
+
+Install [Deno](https://deno.com/) 2.9.9 or later for integration tests. They use WebGPU directly on an `OffscreenCanvas`. Linux systems without a hardware GPU can use Mesa's software Vulkan driver (`mesa-vulkan-drivers` on Ubuntu). Paired network tests run two isolated consoles against a local relay.
 
 ```bash
-yarn serve
+git submodule update --init --recursive
+npm test
+npm run integration_test -- --shard=1/6
+npm run integration_test -- --psp-test=gpu/primitives/lines
 ```
 
-Open <http://127.0.0.1:9000/> in a browser to start using it
-
-#### To launch tests:
-
-```bash
-yarn test
-```
+CI runs one integration suite split across six shards on the JavaScript dynarec. Append `--interpreted` or `--wasm` to an integration command to select another CPU backend.
 
 ### Compatibility:
 
-The browser player requires WebGL 2.
+The browser player requires WebGPU and a secure context (HTTPS or localhost).
 
 Use **Save state (F2)** and **Load state (F3)** in the display toolbar to rewind the current offline game. The **Controls** dialog lists both shortcuts. Starting another game or reloading the page clears the quick-save slot. In-game Memory Stick saves use their own storage.
 
@@ -60,7 +59,7 @@ You can reference some samples like this:
 * <https://jspspemu.soywiz.com/#samples/TrigWars.zip>
 * <https://jspspemu.soywiz.com/#samples/Doom.zip>
 
-It uses promises, Typed Arrays, Audio API, Canvas, WebGL 2, FullScreen API, File API, Web Workers, WebSockets and the Gamepad API.
+It uses promises, Typed Arrays, Audio API, Canvas, WebGPU, FullScreen API, File API, Web Workers, WebSockets and the Gamepad API.
 It will use FileSystem API / IndexedDB too.
 
 At this point it can run some demos and homebrew games.

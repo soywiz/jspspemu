@@ -1,4 +1,4 @@
-import { WebGlPspDrawDriver } from '../core/gpu/webgl/webgl_driver';
+import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
 import { GpuStats } from '../core/gpu/gpu_stats';
 import { numberToFileSize, numberToSeparator } from '../global/utils';
 import { dropboxClient } from '../hle/vfs/vfs_dropbox';
@@ -23,9 +23,9 @@ const counters: [CounterKey, string][] = [
     ['hashMemorySize', 'Hashed memory'],
 ];
 
-const webglCounters: [CounterKey, string][] = [
-    ['webglBufferCount', 'WebGL buffers'],
-    ['webglUploadBytes', 'WebGL upload / submission'],
+const webgpuCounters: [CounterKey, string][] = [
+    ['webgpuBufferCount', 'WebGPU buffers'],
+    ['webgpuUploadBytes', 'WebGPU upload / submission'],
 ];
 
 export class DebugOverlay {
@@ -38,7 +38,7 @@ export class DebugOverlay {
 
     constructor(
         root: HTMLElement,
-        private driver: WebGlPspDrawDriver,
+        private driver: WebGpuPspDrawDriver,
         private freezeGpu: (freeze: boolean) => void,
         dumpCommands: () => void,
     ) {
@@ -46,7 +46,7 @@ export class DebugOverlay {
         this.actions.className = 'debug-actions';
         root.append(this.metrics, this.actions);
 
-        for (const [key, name] of [...webglCounters, ...counters]) {
+        for (const [key, name] of [...webgpuCounters, ...counters]) {
             const item = document.createElement('div');
             const label = document.createElement('dt');
             const value = document.createElement('dd');
@@ -55,12 +55,12 @@ export class DebugOverlay {
             this.metrics.append(item);
             this.values.set(key, value);
         }
-        this.renderStats(driver.stats, webglCounters);
+        this.renderStats(driver.stats, webgpuCounters);
         driver.stats.onStats.add(stats => {
             if (this.visible) this.renderStats(stats);
         });
         driver.onDraw.add(() => {
-            if (this.visible) this.renderStats(driver.stats, webglCounters);
+            if (this.visible) this.renderStats(driver.stats, webgpuCounters);
         });
 
         const batchSlider = document.createElement('input');
@@ -98,7 +98,7 @@ export class DebugOverlay {
 
     setVisible(visible: boolean) {
         this.visible = visible;
-        if (visible) this.renderStats(this.driver.stats, webglCounters);
+        if (visible) this.renderStats(this.driver.stats, webgpuCounters);
         else this.setFrozen(false);
     }
 
@@ -116,7 +116,7 @@ export class DebugOverlay {
             const value = stats[key];
             let formatted = numberToSeparator(value);
             if (key === 'timePerFrame') formatted = `${value.toFixed(0)} ms`;
-            if (key === 'hashMemorySize' || key === 'webglUploadBytes') formatted = numberToFileSize(value);
+            if (key === 'hashMemorySize' || key === 'webgpuUploadBytes') formatted = numberToFileSize(value);
             if (element.textContent !== formatted) element.textContent = formatted;
         }
     }

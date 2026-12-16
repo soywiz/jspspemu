@@ -1,0 +1,171 @@
+import {GPUTextureUsage} from './flags';
+import {GpuStats} from '../gpu_stats';
+import {ArrayBufferUtils} from "../../../global/utils";
+import {GpuState, TextureState} from "../gpu_state";
+import {PixelConverter, PixelFormat} from "../../pixelformat";
+import {OptimizedBatchTransfer} from "../gpu_vertex";
+import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
+import {DrawParameters} from "./parameters";
+
+class Texture {
+    valid = false;
+    hash = '';
+    decodeKey = '';
+    paletteOffset = -1;
+    readonly mipRects = new Int32Array(8 * 4);
+    resource?: GPUTexture;
+    view!: GPUTextureView;
+    lastUsed = 0;
+
+    constructor(private device: GPUDevice, private stats: GpuStats) {}
+
+    updateFromState(state: GpuState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array) {
+        const textureState = state.texture;
+        const clutState = state.texture.clut;
+
+        let clut: Uint32Array | null = null;
+        if (textureState.hasClut) {
+            const paletteFormat = clutState.pixelFormat;
+            const colorBytes = PixelConverter.getSizeInBytes(paletteFormat, 1);
+            clut = PixelConverter.decode(paletteFormat, clutData, new Uint32Array(clutData.length / colorBytes));
+        }
+
+        this.mipRects.fill(0);
+        // GE mip levels can have arbitrary dimensions, so pack them as independent rectangles.
+        let atlasHeight = 0, columnWidth = 0, x = 0, y = 0;
+        const images: {x: number; y: number; width: number; height: number; data: Uint8Array}[] = [];
+        for (let level = 0; level < sources.length; level++) {
+            const source = sources[level];
+            if (!source) continue;
+            const {sampledWidth: width, sampledHeight: height} = textureState.mipmaps[level];
+            if (y + height > 2048) {
+                x += columnWidth;
+                y = 0;
+                columnWidth = 0;
+            }
+            this.mipRects.set([x, y, width, height], level * 4);
+            const rgba = this.decodeLevel(textureState, level, source, clut);
+            images.push({x, y, width, height, data: ArrayBufferUtils.uint32ToUint8(rgba)});
+            y += height;
+            columnWidth = Math.max(columnWidth, width);
+            atlasHeight = Math.max(atlasHeight, y);
+        }
+
+        // A palette can change between draws in the same command buffer.
+        // Leave the previous texture intact until submission.
+        this.resource = this.device.createTexture({
+            size: [x + columnWidth, atlasHeight], format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        this.view = this.resource.createView();
+        for (const image of images) {
+            this.device.queue.writeTexture({texture: this.resource, origin: [image.x, image.y]},
+                image.data, {bytesPerRow: image.width * 4}, [image.width, image.height]);
+            this.stats.webgpuUploadBytes += image.data.byteLength;
+        }
+    }
+
+    private decodeLevel(texture: TextureState, level: number, source: Uint8Array, clut: Uint32Array | null) {
+        const mip = texture.mipmaps[level];
+        const {sampledWidth: width, sampledHeight: height, rowStride: stride} = mip;
+        const format = texture.pixelFormat;
+        const compressed = dxtBlockSize(format) !== 0;
+        const data = new Uint8Array(mip.sizeInBytes);
+        data.set(source);
+        if (texture.swizzled && !compressed) PixelConverter.unswizzleInline(format, data, stride, height);
+
+        const {indexOffset, shift, mask} = texture.clut;
+        const bankOffset = !texture.mipmapSeparateClut ? 0 : format === PixelFormat.PALETTE_T4 ? level * 16 : (level & 1) * 256;
+        const rgba = compressed ? decodeDxt(format, data, stride, height, texture.hasAlpha) :
+            PixelConverter.decode(format, data, new Uint32Array(stride * height), texture.hasAlpha, clut, indexOffset, shift, mask, bankOffset);
+        if (width < stride) {
+            for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * stride, row * stride + width);
+        }
+        return rgba.subarray(0, width * height);
+    }
+
+}
+
+export class TextureHandler {
+    private readonly texturesByAddress = new Map<string, Texture>();
+    private readonly retired: GPUTexture[] = [];
+    private frame = 0;
+    constructor(private device: GPUDevice, public stats: GpuStats) {}
+
+    startFrame() {
+        this.frame++;
+        for (const [key, texture] of this.texturesByAddress) {
+            texture.valid = false;
+            if (this.frame - texture.lastUsed > 120) {
+                this.texturesByAddress.delete(key);
+                texture.resource?.destroy();
+            }
+        }
+    }
+
+    endFrame() {
+        for (const texture of this.retired) texture.destroy();
+        this.retired.length = 0;
+    }
+
+    dispose() {
+        this.endFrame();
+        for (const texture of this.texturesByAddress.values()) texture.resource?.destroy();
+        this.texturesByAddress.clear();
+    }
+
+    bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
+        const textureState = state.texture;
+        const mipmap = textureState.mipmap;
+
+        if (mipmap.bufferWidth == 0) return;
+        if (mipmap.textureWidth == 0) return;
+        if (mipmap.textureHeight == 0) return;
+
+        const hasClut = textureState.hasClut;
+        const clutAddress = hasClut ? textureState.clut.address : 0;
+        const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
+        let texture = this.texturesByAddress.get(addressKey);
+        if (!texture) {
+            texture = new Texture(this.device, this.stats);
+            this.texturesByAddress.set(addressKey, texture);
+        }
+
+        const decodeKey = textureState.getDecodeKey();
+        const paletteOffset = hasClut ? batch.clutLow : -1;
+        if (!texture.valid || texture.decodeKey !== decodeKey || texture.paletteOffset !== paletteOffset) {
+            const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
+            const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
+            const sources = [textureData, ...(batch.mipmapRanges ?? []).map(range =>
+                range.length ? new Uint8Array(buffer, range.offset, range.length) : null)];
+            const hash = `${sources.map(source => source ? ArrayBufferUtils.hashFast(source) : '').join('/')}:${hasClut ? ArrayBufferUtils.hashFast(clutData) : 0}`;
+            this.stats.hashMemoryCount++;
+            const size = sources.reduce((bytes, source) => bytes + (source?.byteLength ?? 0), 0);
+            this.stats.hashMemorySize += size;
+
+
+            if (texture.hash !== hash || texture.decodeKey !== decodeKey) {
+                if (texture.resource) this.retired.push(texture.resource);
+                texture.updateFromState(state, sources, clutData);
+                texture.hash = hash;
+                texture.decodeKey = decodeKey;
+            }
+            // A cache hit validates the texture for the rest of this submission too.
+            texture.paletteOffset = paletteOffset;
+            texture.valid = true;
+        }
+
+        texture.lastUsed = this.frame;
+        params.int('filterMode', Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
+            Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
+        params.int('mip', textureState.mipmapMaxLevel, textureState.levelMode, textureState.mipmapBias,
+            (textureState.filterMinification >>> 1) & 1);
+        params.setMipRects(texture.mipRects);
+        for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
+            const mip = textureState.mipmaps[level];
+            params.float('mipScales', Math.min(mip.textureWidth, mip.rowStride), mip.textureHeight,
+                textureState.slopeLevel, 0, level);
+        }
+        return texture.view;
+    }
+}

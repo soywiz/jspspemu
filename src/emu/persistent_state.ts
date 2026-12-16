@@ -312,7 +312,9 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     function create(index: number): object {
         if (objects[index]) return objects[index];
         const node = nodes[index];
-        const anchor = node.anchor === undefined ? undefined : bindings.objects.get(node.anchor);
+        // Older quick saves reference the canvas by the previous renderer's name.
+        const name = node.anchor === '<webglCanvas>' ? '<webgpuCanvas>' : node.anchor;
+        const anchor = name === undefined ? undefined : bindings.objects.get(name);
         check(node.anchor === undefined || anchor !== undefined);
         switch (node.kind) {
             case 'reference':
@@ -394,6 +396,8 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                 check(node.kind !== 'array' || (Number.isSafeInteger(node.length) && node.length >= 0 && node.length <= 0xffffffff));
                 const properties = new Map(node.properties.map(([key, value, flags]) => {
                     check(typeof key === 'string' && (node.kind !== 'array' || key !== 'length') && Number.isInteger(flags) && flags >= 0 && flags <= 7);
+                    if (key === 'webglcanvas' && Array.isArray(value) && typeof value[0] === 'number' &&
+                        nodes[value[0]]?.anchor === '<webglCanvas>') key = 'webgpuCanvas';
                     return [key, {value: read(value), writable: !!(flags & 1), enumerable: !!(flags & 2), configurable: !!(flags & 4)}];
                 }));
                 // Baseline properties can include readonly data from frozen constants.

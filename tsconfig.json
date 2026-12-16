@@ -7,7 +7,7 @@
     "strictNullChecks": true,
     "incremental": true,
     "target": "es6",
-    "lib": ["ES2015", "ES2021.Intl", "DOM", "DOM.Iterable", "WebWorker.ImportScripts", "ScriptHost"],
+    "lib": ["ES2019", "ES2021.Intl", "DOM", "DOM.Iterable", "WebWorker.ImportScripts", "ScriptHost"],
     "module": "preserve",
     "moduleResolution": "bundler",
     "allowArbitraryExtensions": true,
@@ -25,6 +25,7 @@
     "src/headless.ts",
     "src/at3decoder.ts",
     "test/_alltests.ts",
-    "test/pspautotests-browser.ts"
+    "test/pspautotest-worker.ts",
+    "test/saveStateMediaTest.ts"
   ]
 }

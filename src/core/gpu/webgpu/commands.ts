@@ -1,0 +1,246 @@
+import {GPUTextureUsage, GPUBufferUsage, GPUShaderStage} from './flags';
+import {GpuStats} from '../gpu_stats';
+import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum} from '../gpu_state';
+import {GpuOpCodes as Op} from '../gpu_opcodes';
+import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
+import {PixelConverter} from '../../pixelformat';
+import {depthFormat, Framebuffer} from './framebuffer';
+import {DrawParameters} from './parameters';
+import {geShader} from './shaders';
+
+export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
+export function expandStencilBits(value: number, bits: number) {
+    if (bits === 1) return value & 0x80 ? 255 : 0;
+    if (bits === 4) return (value & 0xf0) | (value >>> 4);
+    return value;
+}
+
+const compare: GPUCompareFunction[] = ['never','always','equal','not-equal','less','less-equal','greater','greater-equal'];
+const operations: GPUStencilOperation[] = ['keep','zero','replace','invert','increment-clamp','decrement-clamp'];
+// The GE color factors refer to the opposite input. Fixed colors and doubled
+// alpha use the feedback path so they can be evaluated in integer precision.
+const sourceFactors: GPUBlendFactor[] = ['dst','one-minus-dst','src-alpha','one-minus-src-alpha'];
+const destinationFactors: GPUBlendFactor[] = ['src','one-minus-src','src-alpha','one-minus-src-alpha'];
+const blendOps: GPUBlendOperation[] = ['add','subtract','reverse-subtract','min','max'];
+
+export interface PipelineState {
+    topology: GPUPrimitiveTopology;
+    cullMode: GPUCullMode;
+    blend?: GPUBlendComponent;
+    writeMask: number;
+    depthWriteEnabled: boolean;
+    depthCompare: GPUCompareFunction;
+    stencil?: GPUStencilFaceState;
+    stencilReadMask: number;
+    stencilWriteMask: number;
+}
+
+export function pipelineState(state: GpuState, primitive: PrimitiveType, feedback: boolean): PipelineState {
+    const {clearing, clearFlags, culling, depthTest, stencil, blending} = state;
+    const cull = !clearing && culling.enabled && primitive !== PrimitiveType.Sprites;
+    const bits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
+    const clearStencil = !!(clearing && (clearFlags & Clear.Stencil) && bits);
+    const clearDepth = !!(clearing && (clearFlags & Clear.Depth));
+    const depth = !clearing && depthTest.enabled;
+    const useStencil = !clearing && stencil.enabled;
+    let blend: GPUBlendComponent | undefined;
+    if (!clearing && blending.enabled && !feedback) {
+        const operation = blendOps[blending.equation] ?? 'add';
+        const minMax = operation === 'min' || operation === 'max';
+        blend = {operation, srcFactor: minMax ? 'one' : sourceFactors[blending.functionSource],
+            dstFactor: minMax ? 'one' : destinationFactors[blending.functionDestination]};
+    }
+    return {
+        topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
+        cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
+        blend, writeMask: !clearing || (clearFlags & Clear.Color) ? 7 : 0,
+        depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
+        depthCompare: depth ? compare[depthTest.func & 7] : 'always',
+        stencil: clearStencil ? {passOp: 'replace'} : useStencil ? {
+            compare: compare[stencil.func & 7], failOp: operations[stencil.fail],
+            depthFailOp: operations[stencil.zfail], passOp: operations[stencil.zpass],
+        } : undefined,
+        stencilReadMask: useStencil ? stencil.funcMask : 255,
+        stencilWriteMask: bits && (useStencil || clearStencil) ? ~expandStencilBits(state.data[Op.PMSKA] & 255, bits) & 255 : 0,
+    };
+}
+
+export function stencilReference(state: GpuState) {
+    const {stencil} = state;
+    return stencil.func === TestFunctionEnum.Always ?
+        expandStencilBits(stencil.funcRef, PixelConverter.framebufferStencilBits(state.drawPixelFormat)) : stencil.funcRef;
+}
+
+export interface Rect { x: number; y: number; width: number; height: number }
+
+export class Commands {
+    readonly params = new DrawParameters();
+    private readonly module: GPUShaderModule;
+    private readonly layout: GPUPipelineLayout;
+    private readonly inputs: GPUBindGroupLayout;
+    private readonly images: GPUBindGroupLayout;
+    private readonly pipelines = new Map<string, GPURenderPipeline>();
+    private readonly constants: GPUBuffer;
+    private readonly uniforms: GPUBuffer;
+    private readonly uniformData = new Uint32Array(512 * 1024);
+    private uniformOffset = 0;
+    private geometry!: GPUBuffer;
+    private bytes!: Uint8Array;
+    private byteOffset = 0;
+    private group!: GPUBindGroup;
+    private readonly placeholder: GPUTexture;
+    private readonly empty: GPUTextureView;
+    private textures = new WeakMap<GPUTextureView, GPUBindGroup>();
+    private frame!: Framebuffer;
+    private encoder!: GPUCommandEncoder;
+    private pass?: GPURenderPassEncoder;
+    private indexStart = 0;
+    private image!: GPUBindGroup;
+
+    constructor(private device: GPUDevice, private stats: GpuStats) {
+        this.module = device.createShaderModule({label: 'PSP GE', code: geShader});
+        const vertex = GPUShaderStage.VERTEX, fragment = GPUShaderStage.FRAGMENT;
+        this.inputs = device.createBindGroupLayout({entries: [
+            {binding: 0, visibility: vertex | fragment, buffer: {hasDynamicOffset: true, minBindingSize: this.params.words.byteLength}},
+            {binding: 1, visibility: vertex, buffer: {type: 'read-only-storage'}},
+            {binding: 2, visibility: vertex | fragment, buffer: {type: 'read-only-storage'}},
+        ]});
+        this.images = device.createBindGroupLayout({entries: [
+            {binding: 0, visibility: fragment, texture: {}},
+            {binding: 1, visibility: fragment, texture: {}},
+            {binding: 2, visibility: fragment, texture: {sampleType: 'uint'}},
+        ]});
+        this.layout = device.createPipelineLayout({bindGroupLayouts: [this.inputs, this.images]});
+        const table = new Int32Array([...geReciprocalTable, ...geReciprocalSqrtTable].flat());
+        this.constants = device.createBuffer({size: table.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+        device.queue.writeBuffer(this.constants, 0, table);
+        this.uniforms = device.createBuffer({size: this.uniformData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+        this.allocate(4 * 1024 * 1024);
+        this.placeholder = device.createTexture({size: [1,1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING});
+        this.empty = this.placeholder.createView();
+        stats.webgpuBufferCount += 3;
+    }
+
+    async validate() {
+        const info = await this.module.getCompilationInfo();
+        const errors = info.messages.filter(m => m.type === 'error');
+        if (errors.length) throw new Error(errors.map(m => 'GE shader line ' + m.lineNum + ': ' + m.message).join('\n'));
+    }
+
+    private allocate(size: number) {
+        this.geometry?.destroy();
+        this.bytes = new Uint8Array(size);
+        this.geometry = this.device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST});
+        this.group = this.device.createBindGroup({layout: this.inputs, entries: [
+            {binding: 0, resource: {buffer: this.uniforms, size: this.params.words.byteLength}},
+            {binding: 1, resource: {buffer: this.geometry}},
+            {binding: 2, resource: {buffer: this.constants}},
+        ]});
+    }
+
+    private pipeline(state: PipelineState) {
+        const key = JSON.stringify(state);
+        let pipeline = this.pipelines.get(key);
+        if (!pipeline) {
+            const {topology, cullMode, blend, writeMask, stencil, ...depth} = state;
+            pipeline = this.device.createRenderPipeline({
+                layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain'},
+                fragment: {module: this.module, entryPoint: 'fragmentMain', targets: [{
+                    format: 'rgba8unorm', writeMask, blend: blend && {color: blend, alpha: {}},
+                }]},
+                primitive: {topology, cullMode},
+                depthStencil: {format: depthFormat, stencilFront: stencil, stencilBack: stencil, ...depth},
+            });
+            this.pipelines.set(key, pipeline);
+        }
+        return pipeline;
+    }
+
+    begin(frame: Framebuffer) {
+        if (this.frame !== frame) this.textures = new WeakMap();
+        this.frame = frame;
+        this.encoder = this.device.createCommandEncoder();
+        this.byteOffset = this.uniformOffset = 0;
+    }
+
+    load(vertices: ArrayBufferView, indices: Uint32Array, planes: Int32Array | undefined, image = this.empty) {
+        const required = ((vertices.byteLength + 3) & ~3) + indices.byteLength + (planes?.byteLength ?? 0);
+        if (this.byteOffset + required > this.bytes.length) {
+            this.submit();
+            this.begin(this.frame);
+            if (required > this.bytes.length) this.allocate(required);
+        }
+        const start = this.append(vertices);
+        const plane = planes ? this.append(planes) / 4 : 0;
+        this.indexStart = this.append(indices) / 4;
+        let group = this.textures.get(image);
+        if (!group) {
+            group = this.device.createBindGroup({layout: this.images, entries: [
+                {binding: 0, resource: image},
+                {binding: 1, resource: this.frame.previousColor.createView()},
+                {binding: 2, resource: this.frame.previousDepth.createView({aspect: 'stencil-only'})},
+            ]});
+            this.textures.set(image, group);
+        }
+        this.image = group;
+        return {start, plane};
+    }
+
+    private append(view: ArrayBufferView) {
+        const start = this.byteOffset;
+        this.bytes.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength), start);
+        this.byteOffset += (view.byteLength + 3) & ~3;
+        return start;
+    }
+
+    private endPass() {
+        this.pass?.end();
+        this.pass = undefined;
+    }
+
+    feedback(rect: Rect, stencil: boolean) {
+        this.endPass();
+        const frame = this.frame;
+        const origin = [rect.x, rect.y];
+        this.encoder.copyTextureToTexture({texture: frame.color, origin}, {texture: frame.previousColor, origin}, [rect.width,rect.height]);
+        if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
+    }
+
+    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number) {
+        if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {
+            this.submit();
+            this.encoder = this.device.createCommandEncoder();
+            this.uniformOffset = 0;
+        }
+        this.uniformData.set(this.params.words, this.uniformOffset / 4);
+        const pass = this.pass ??= this.encoder.beginRenderPass(this.frame.pass);
+        pass.setPipeline(this.pipeline(state));
+        pass.setScissorRect(rect.x,rect.y,rect.width,rect.height);
+        pass.setStencilReference(reference);
+        pass.setBindGroup(0, this.group, [this.uniformOffset]);
+        pass.setBindGroup(1, this.image);
+        pass.setIndexBuffer(this.geometry, 'uint32');
+        const instances = state.topology === 'point-list' ? this.frame.ratio ** 2 : 1;
+        pass.drawIndexed(count, instances, this.indexStart + first);
+        this.uniformOffset = (this.uniformOffset + this.params.words.byteLength + 255) & ~255;
+    }
+
+    submit(present = false, readback = false) {
+        this.endPass();
+        if (readback) this.frame.stage(this.encoder);
+        if (present) this.frame.present(this.encoder);
+        const queue = this.device.queue;
+        if (this.byteOffset) queue.writeBuffer(this.geometry, 0, this.bytes, 0, this.byteOffset);
+        if (this.uniformOffset) queue.writeBuffer(this.uniforms, 0, this.uniformData, 0, this.uniformOffset / 4);
+        this.stats.webgpuUploadBytes += this.byteOffset + this.uniformOffset;
+        queue.submit([this.encoder.finish()]);
+    }
+
+    dispose() {
+        this.uniforms.destroy();
+        this.geometry.destroy();
+        this.constants.destroy();
+        this.placeholder.destroy();
+        this.stats.webgpuBufferCount -= 3;
+    }
+}

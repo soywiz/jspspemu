@@ -1,0 +1,296 @@
+import {GPUTextureUsage, GPUBufferUsage, GPUMapMode} from './flags';
+import {Memory} from '../../memory';
+import {PixelConverter, PixelFormat} from '../../pixelformat';
+import {GpuState} from '../gpu_state';
+import {GpuStats} from '../gpu_stats';
+import type {DisplayFrameBuffer} from '../../display';
+
+export const drawWidth = 512;
+export const drawHeight = 272;
+export const depthFormat = 'depth24plus-stencil8';
+
+function colorTarget(state: GpuState) {
+    const format = state.drawPixelFormat;
+    if (format > PixelFormat.RGBA_8888) return;
+    const bytes = PixelConverter.getSizeInBytes(format, 1);
+    const stride = state.frameBuffer.width & 0x7fc;
+    const offset = state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
+    const width = Math.min(drawWidth, stride);
+    const rows = Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
+    if (!width || !rows) return;
+    return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes,
+        size: (stride * (rows - 1) + width) * bytes};
+}
+type ColorTarget = NonNullable<ReturnType<typeof colorTarget>>;
+
+const transferShader = /* wgsl */ `
+@group(0) @binding(0) var color: texture_2d<f32>;
+@group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var stencil: texture_2d<u32>;
+@group(0) @binding(3) var<storage, read_write> pixels: array<u32>;
+
+@compute @workgroup_size(8, 8)
+fn pack(@builtin(global_invocation_id) id: vec3u) {
+    let ratio = textureDimensions(color).x / 512u;
+    let pos = id.xy * ratio + ratio / 2u;
+    let index = id.y * 512u + id.x;
+    let rgb = textureLoad(color, pos, 0).rgb;
+    let alpha = textureLoad(stencil, pos, 0).x;
+    pixels[index] = pack4x8unorm(vec4f(rgb,0)) | (alpha << 24u);
+    pixels[512u * 272u + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
+}
+
+@vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0, 1);
+}
+@fragment fn resolve(@builtin(position) coord: vec4f) -> @location(0) vec4f {
+    let xy = vec2i(coord.xy) * 2;
+    return (textureLoad(color,xy,0) + textureLoad(color,xy+vec2i(1,0),0) +
+            textureLoad(color,xy+vec2i(0,1),0) + textureLoad(color,xy+vec2i(1,1),0)) * 0.25;
+}
+`;
+
+// Render offscreen. The swap chain image expires on presentation, while GE
+// color, depth and stencil contents survive until overwritten by the guest.
+export class Framebuffer {
+    readonly color: GPUTexture;
+    readonly depth: GPUTexture;
+    readonly previousColor: GPUTexture;
+    readonly previousDepth: GPUTexture;
+    readonly pass: GPURenderPassDescriptor;
+    readonly width: number;
+    readonly height: number;
+    private readonly packed: GPUBuffer;
+    private readonly mapped: GPUBuffer;
+    private readonly pack: GPUComputePipeline;
+    private readonly packGroup: GPUBindGroup;
+    private readonly resolve?: GPURenderPipeline;
+    private readonly resolveGroup?: GPUBindGroup;
+    private readonly uploadPixels = new Uint32Array(drawWidth * drawHeight);
+    private readonly uploadStencil: Uint8Array;
+    private readonly scaled: Uint32Array;
+    private target?: ColorTarget;
+    private presented?: ColorTarget;
+    private readyToPresent = false;
+    private depthOffset = 0;
+    private depthStride = 0;
+    private lastPixels?: Uint32Array;
+    private disposed = false;
+
+    constructor(private device: GPUDevice, private context: GPUCanvasContext, private memory: Memory,
+                private stats: GpuStats, readonly ratio: number, supersample: boolean) {
+        this.width = drawWidth * ratio;
+        this.height = drawHeight * ratio;
+        this.uploadStencil = new Uint8Array(this.width * this.height);
+        this.scaled = new Uint32Array(this.width * this.height);
+        const size = [this.width, this.height];
+        const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+        const attachments = usage | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+        this.color = device.createTexture({size, format: 'rgba8unorm', usage: attachments});
+        this.depth = device.createTexture({size, format: depthFormat, usage: attachments});
+        this.previousColor = device.createTexture({size, format: 'rgba8unorm', usage});
+        this.previousDepth = device.createTexture({size, format: depthFormat, usage});
+        this.pass = {
+            colorAttachments: [{view: this.color.createView(), loadOp: 'load', storeOp: 'store'}],
+            depthStencilAttachment: {view: this.depth.createView(), depthLoadOp: 'load', depthStoreOp: 'store',
+                stencilLoadOp: 'load', stencilStoreOp: 'store'},
+        };
+        const bytes = drawWidth * drawHeight * 8;
+        this.packed = device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+        this.mapped = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+        stats.webgpuBufferCount += 2;
+        const module = device.createShaderModule({code: transferShader});
+        this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
+        this.packGroup = device.createBindGroup({layout: this.pack.getBindGroupLayout(0), entries: [
+            {binding: 0, resource: this.color.createView()},
+            {binding: 1, resource: this.depth.createView({aspect: 'depth-only'})},
+            {binding: 2, resource: this.depth.createView({aspect: 'stencil-only'})},
+            {binding: 3, resource: {buffer: this.packed}},
+        ]});
+        if (supersample) {
+            this.resolve = device.createRenderPipeline({layout: 'auto', vertex: {module, entryPoint: 'corner'},
+                fragment: {module, entryPoint: 'resolve', targets: [{format: 'rgba8unorm'}]}});
+            this.resolveGroup = device.createBindGroup({layout: this.resolve.getBindGroupLayout(0),
+                entries: [{binding: 0, resource: this.color.createView()}]});
+        }
+        const encoder = device.createCommandEncoder();
+        encoder.beginRenderPass({...this.pass, depthStencilAttachment: {...this.pass.depthStencilAttachment!,
+            depthLoadOp: 'clear', depthClearValue: 1}}).end();
+        device.queue.submit([encoder.finish()]);
+    }
+
+    // Keep the front buffer on the canvas while the GE draws the back buffer.
+    // Present once the display latches its address, including swaps at vblank.
+    presentDisplay(frame: DisplayFrameBuffer) {
+        const matches = (target?: ColorTarget) => target && target.address === (frame.address & Memory.MASK) &&
+            target.stride === frame.bufferWidth && target.format === frame.pixelFormat &&
+            !this.memory.hasCpuVramWrites(target.address, target.size);
+        if (this.readyToPresent && matches(this.target)) {
+            const encoder = this.device.createCommandEncoder();
+            this.present(encoder);
+            this.device.queue.submit([encoder.finish()]);
+        }
+        return !!matches(this.presented);
+    }
+
+    get colorStride() { return this.target?.stride ?? drawWidth; }
+    get rows() { return this.target?.rows ?? drawHeight; }
+
+    changesTarget(state: GpuState, writesDepth: boolean) {
+        const next = colorTarget(state);
+        return next?.address !== this.target?.address || next?.format !== this.target?.format ||
+            next?.stride !== this.target?.stride || (writesDepth && this.depthStride !== 0 &&
+            (this.depthOffset !== (state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16)) ||
+             this.depthStride !== state.depthTest.bufferStride));
+    }
+
+    select(state: GpuState, writesDepth: boolean) {
+        this.readyToPresent = false;
+        const restore = this.changesTarget(state, false);
+        if (restore) this.target = colorTarget(state);
+        if (writesDepth) {
+            this.depthOffset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
+            this.depthStride = state.depthTest.bufferStride;
+        }
+        const target = this.target;
+        if (!target) return;
+        const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
+        if (!restore && !dirty) return;
+        const {address, size, width, rows, stride, format, bytes} = target;
+        const source = this.memory.getPointerU8Array(address, size);
+        const rgba = bytes === 4 ? new Uint32Array(source.buffer, source.byteOffset, size / 4) :
+            PixelConverter.decode(format, source, this.uploadPixels.length >= size / 2
+                ? this.uploadPixels.subarray(0, size / 2) : new Uint32Array(size / 2));
+        const hostWidth = width * this.ratio, hostHeight = rows * this.ratio;
+        for (let y = 0; y < hostHeight; y++) {
+            const row = Math.floor(y / this.ratio) * stride;
+            for (let x = 0; x < hostWidth; x++) {
+                const pixel = rgba[row + Math.floor(x / this.ratio)];
+                this.scaled[y * this.width + x] = pixel;
+                this.uploadStencil[y * this.width + x] = pixel >>> 24;
+            }
+        }
+        this.device.queue.writeTexture({texture: this.color}, this.scaled, {bytesPerRow: this.width * 4}, [hostWidth, hostHeight]);
+        this.stats.webgpuUploadBytes += hostWidth * hostHeight * 4;
+        if (PixelConverter.framebufferStencilBits(format)) {
+            this.device.queue.writeTexture({texture: this.depth, aspect: 'stencil-only'}, this.uploadStencil,
+                {bytesPerRow: this.width}, [this.width, this.height]);
+            this.stats.webgpuUploadBytes += this.uploadStencil.byteLength;
+        }
+    }
+
+    present(encoder: GPUCommandEncoder) {
+        this.presented = this.target;
+        this.readyToPresent = false;
+        const texture = this.context.getCurrentTexture();
+        if (this.resolve) {
+            const pass = encoder.beginRenderPass({colorAttachments: [
+                {view: texture.createView(), loadOp: 'clear', storeOp: 'store'},
+            ]});
+            pass.setPipeline(this.resolve);
+            pass.setBindGroup(0, this.resolveGroup!);
+            pass.draw(3);
+            pass.end();
+        } else {
+            encoder.copyTextureToTexture({texture: this.color}, {texture}, [this.width, this.height]);
+        }
+    }
+
+    stage(encoder: GPUCommandEncoder) {
+        this.readyToPresent = true;
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(this.pack);
+        pass.setBindGroup(0, this.packGroup);
+        pass.dispatchWorkgroups(drawWidth / 8, drawHeight / 8);
+        pass.end();
+        encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
+    }
+
+    async readback() {
+        await this.mapped.mapAsync(GPUMapMode.READ);
+        if (this.disposed) return;
+        const data = new Uint32Array(this.mapped.getMappedRange()).slice();
+        this.mapped.unmap();
+        this.lastPixels = data;
+        // Guest memory access is synchronous. Finish mapping before signalling
+        // draw completion, but defer format conversion until the CPU reads VRAM.
+        if (this.target) this.storeColor(this.target, data);
+        if (this.depthStride) {
+            this.storeDepth(this.depthOffset, this.depthStride, data.subarray(drawWidth * drawHeight));
+            this.depthStride = 0;
+        }
+    }
+
+    private storeColor(target: ColorTarget, data: Uint32Array) {
+        const {address, size, stride, width, rows, bytes, format} = target;
+        this.memory.deferVramWrite(address, size, stride * bytes, destination => {
+            if (!destination) return;
+            const pixels = bytes === 4 ? new Uint32Array(destination.buffer, destination.byteOffset, size / 4)
+                : new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
+            for (let y = 0; y < rows; y++) {
+                if (bytes === 4) {
+                    pixels.set(data.subarray(y * drawWidth, y * drawWidth + width), y * stride);
+                } else {
+                    for (let x = 0; x < width; x++) {
+                        const pixel = data[y * drawWidth + x];
+                        pixels[y * stride + x] = PixelConverter.packFramebufferColor(format, pixel, 0, pixel >>> 24);
+                    }
+                }
+            }
+        });
+    }
+
+    private storeDepth(offset: number, stride: number, data: Uint32Array) {
+        const memory = this.memory;
+        const width = Math.min(drawWidth, stride);
+        const rows = Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * 2)));
+        if (!width || !rows) return;
+        // Depth words use the deswizzled eDRAM mirror.
+        const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
+        const rowBytes = stride * 2;
+        const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
+        memory.deferVramWrite(range.start, range.size, rowBytes, destination => {
+            if (!destination) return;
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < width;) {
+                    const virtual = address + y * rowBytes + x * 2;
+                    const run = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
+                    let physical = memory.mapVramAddress(virtual) - range.start;
+                    for (let n = 0; n < run; n++, physical += 2) {
+                        const z = data[y * drawWidth + x + n];
+                        destination[physical] = z;
+                        destination[physical + 1] = z >>> 8;
+                    }
+                    x += run;
+                }
+            }
+        }, address);
+    }
+
+    readFramebuffer() {
+        const pixels = new Uint32Array(480 * drawHeight);
+        const target = this.target;
+        let source = this.lastPixels;
+        let pitch = drawWidth;
+        if (target) {
+            const bytes = this.memory.getPointerU8Array(target.address, target.size);
+            source = PixelConverter.decode(target.format, bytes, new Uint32Array(target.size / target.bytes));
+            pitch = target.stride;
+        }
+        if (source) for (let y = 0; y < drawHeight; y++) {
+            pixels.set(source.subarray(y * pitch, y * pitch + 480), (drawHeight - 1 - y) * 480);
+        }
+        return new Uint8Array(pixels.buffer);
+    }
+
+    dispose() {
+        this.disposed = true;
+        this.color.destroy();
+        this.depth.destroy();
+        this.previousColor.destroy();
+        this.previousDepth.destroy();
+        this.packed.destroy();
+        this.mapped.destroy();
+        this.stats.webgpuBufferCount -= 2;
+    }
+}

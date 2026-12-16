@@ -65,7 +65,7 @@ export class SpriteTexturePlaneBuffer {
     }
 }
 
-// Interleaved XYZ, UVQ, and packed color for WebGL. Each rectangle has the
+// Interleaved XYZ, UVQ, and packed color for WebGPU. Each rectangle has the
 // same corner order as OptimizedDrawBuffer.addVerticesIndicesSprite.
 export class ProjectedSpriteBuffer {
     static readonly positionOffset = 0;
