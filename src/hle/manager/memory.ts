@@ -110,7 +110,8 @@ export class MemoryPartition {
 
 	private allocateLowHigh(size: number, low: boolean, name: string, alignment: number) {
         const childs = this.childPartitions
-        for (let n = 0; n < childs.length; n++) {
+        for (let index = 0; index < childs.length; index++) {
+            const n = low ? index : childs.length - 1 - index;
             const child = childs[n]
             if (child.allocated) continue
             if (child.size < size) continue

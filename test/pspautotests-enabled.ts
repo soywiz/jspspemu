@@ -333,6 +333,7 @@ export const enabledPspAutotests: readonly string[] = [
     'sysmem/partition',
     'sysmem/partitions',
     'sysmem/querymeminfo',
+    'sysmem/sysmem',
     'sysmem/volatile',
     'threads/alarm/alarm',
     'threads/alarm/cancel/cancel',

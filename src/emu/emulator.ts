@@ -463,12 +463,26 @@ export class Emulator {
 
                 // "ms0:/PSP/GAME/virtual/EBOOT.PBP"
                 const kernel = (moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
-                const thread = this.threadManager.create('main', moduleInfo.pc, 10, undefined,
+                const thread = this.threadManager.create('main', moduleInfo.pc, 10, kernel ? 0x1000 : 0x40000,
                     kernel ? PspThreadAttributes.Kernel : 0, kernel ? this.memoryManager.kernelPartition : this.memoryManager.stackPartition);
                 thread.id = this.threadManager.threadUids.allocate(thread);
+                if (kernel) {
+                    thread.state.setGPR(4, argument.length);
+                    thread.state.setGPR(5, argument.length ? argumentsPartition.low : 0);
+                } else {
+                    const result = thread.prepareStart(argument.length, argumentsPartition.low);
+                    if (result !== 0) {
+                        thread.delete();
+                        this.threadManager.threadUids.remove(thread.id);
+                        throw new Error(`Cannot start the PSP module (${result >>> 0})`);
+                    }
+                    // The CRT may leave its main thread running after the startup thread returns.
+                    thread.onExit = () => {
+                        thread.delete();
+                        this.threadManager.threadUids.remove(thread.id);
+                    };
+                }
                 thread.state.GP = moduleInfo.gp
-                thread.state.setGPR(4, argument.length)
-                thread.state.setGPR(5, argument.length ? argumentsPartition.low : 0)
                 this.threadManager.exitWhenThreadsFinish = replacing;
                 thread.start();
                 return;
