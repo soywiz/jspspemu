@@ -9,6 +9,7 @@ import {
     Signal2
 } from "../global/utils";
 import {EmulatorContext} from "./context";
+import {MathUtils} from "../global/math";
 import {getMemoryInstance, Memory} from "../core/memory";
 import {PspRtc} from "../core/rtc";
 import {InterruptManager} from "../core/interrupt";
@@ -553,7 +554,8 @@ export class Emulator {
 
                 // "ms0:/PSP/GAME/virtual/EBOOT.PBP"
                 const kernel = (moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
-                const thread = this.threadManager.create('main', moduleInfo.pc, 10, kernel ? 0x1000 : 0x40000,
+                const startupStackSize = pspElf.getLifecycleThreadParameters(true)?.stackSize || (kernel ? 0x1000 : 0x40000);
+                const thread = this.threadManager.create('main', moduleInfo.pc, 10, MathUtils.nextAligned(startupStackSize, 0x100),
                     kernel ? PspThreadAttributes.Kernel : 0, kernel ? this.memoryManager.kernelPartition : this.memoryManager.stackPartition);
                 thread.id = this.threadManager.threadUids.allocate(thread);
                 if (kernel) {

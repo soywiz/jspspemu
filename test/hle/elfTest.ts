@@ -2,15 +2,16 @@
 import {assert, before, after, it, describe} from "../@microtest";
 import {downloadFileAsync} from "../../src/global/async";
 import { DummyPspDisplay } from '../../src/core/display';
-import { PspElfLoader } from '../../src/hle/elf_psp';
+import { ElfPspModuleExport, PspElfLoader } from '../../src/hle/elf_psp';
 import { EmulatorContext } from '../../src/emu/context';
-import {Stream} from "../../src/global/stream";
+import {Emulator} from "../../src/emu/emulator";
+import {MemoryAsyncStream, Stream} from "../../src/global/stream";
 import {getMemoryInstance} from "../../src/core/memory";
 import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
 import {MemoryManager} from "../../src/hle/manager/memory";
 import {SyscallManager} from "../../src/core/cpu/cpu_core";
 import {ModuleManager} from "../../src/hle/manager/module";
-import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfType} from "../../src/format/elf";
+import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfType} from "../../src/format/elf";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -37,6 +38,41 @@ describe('elf', () => {
         const elf = new PspElfLoader(memory, memoryManager, moduleManager, syscallManager);
         elf.load(stream);
         assert.ok(true)
+    });
+
+    it('uses the executable startup thread stack size when booting', async () => {
+        const address = 0x08810000;
+        const entry = address + 0x40;
+        const exports = address + 0x50;
+        const exportTable = address + 0x60;
+        const threadParameters = address + 0x70;
+        const image = Stream.fromSize(0x180);
+        image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+        image.position = 16;
+        image.writeUInt16(ElfType.Executable).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1).writeUInt32(entry)
+            .writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
+            .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1);
+        image.position = ElfHeader.struct.length;
+        ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+            type: ElfProgramHeaderType.Load, offset: 0x100, virtualAddress: address, psysicalAddress: 0x100,
+            fileSize: 0x80, memorySize: 0x80,
+        }));
+        image.sliceFrom(0x124).writeUInt32(exports).writeUInt32(exports + ElfPspModuleExport.struct.length);
+        image.sliceFrom(0x140).writeUInt32(0x1000ffff); // Branch to self while the test inspects the startup thread.
+        ElfPspModuleExport.struct.write(image.sliceFrom(0x150), Object.assign(new ElfPspModuleExport(), {
+            flags: 0x8000, entrySize: 4, variableCount: 1, exports: exportTable,
+        }));
+        image.sliceFrom(0x160).writeUInt32(ElfPspModuleNids.MODULE_START_THREAD_PARAMETER).writeUInt32(threadParameters);
+        image.sliceFrom(0x170).writeUInt32(3).writeUInt32(0).writeUInt32(0x400).writeUInt32(0);
+
+        const emulator = new Emulator();
+        try {
+            await emulator.loadAndExecuteAsync(new MemoryAsyncStream(image.toArrayBuffer()), 'startup.elf');
+            const thread = emulator.context.threadManager.threads.elements.find(thread => thread.name === 'main');
+            assert.equal(thread?.stackPartition.size, 0x400);
+        } finally {
+            emulator.stop();
+        }
     });
 
     it('loads packed PRX relocations against another segment', () => {
