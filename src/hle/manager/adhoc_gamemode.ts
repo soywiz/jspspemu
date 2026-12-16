@@ -4,7 +4,7 @@ import {Cancelable, mac2string} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 
 export const ADHOC_GAME_MODE_PORT = 0x8000;
-const gameModeUpdateInterval = 15000;
+const gameModeUpdateInterval = 13300;
 const broadcast = new Uint8Array(6);
 
 interface Replica {
@@ -57,7 +57,13 @@ export class AdhocGameModeData {
         if (!this.listener) return Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
         if (!this.master) return Errors.ERROR_NET_ADHOC_GAME_MODE_NOT_CREATED;
         const {buffer, snapshot} = this.master;
-        snapshot.set(buffer.slice().readBytes(snapshot.length));
+        const source = buffer.slice().readBytes(snapshot.length);
+        const changed = snapshot.some((value, index) => value !== source[index]);
+        snapshot.set(source);
+        // Publishing a new image prepares a radio update, while repeated calls for the same image only copy it.
+        const host = this.isCoordinator;
+        const prepare = changed ? (host ? 115 : 90) : 0;
+        this.context.threadManager.clock.advanceMicroseconds((host ? 96 : 60) + snapshot.length * 0.035 + prepare);
         return 0;
     }
 
@@ -102,6 +108,7 @@ export class AdhocGameModeData {
         if (!this.listener) return Errors.ERROR_NET_ADHOC_NOT_IN_GAME_MODE;
         const replica = this.replicas.get(id);
         if (!replica) return Errors.ERROR_NET_ADHOC_GAME_MODE_NOT_CREATED;
+        this.context.threadManager.clock.advanceMicroseconds((this.isCoordinator ? 10.5 : 6.5) + replica.buffer.available * 0.006);
         const data = replica.latest;
         if (information && information.available >= 16) {
             information.sliceFrom(4).writeUInt32(Number(!!data)).writeUInt32(replica.timestamp)
@@ -115,4 +122,9 @@ export class AdhocGameModeData {
     }
 
     deleteReplica(id: number) { return this.replicas.delete(id) ? 0 : Errors.ERROR_NET_ADHOC_GAME_MODE_NOT_CREATED; }
+
+    private get isCoordinator() {
+        const network = this.context.netManager;
+        return !!network.adhocNetwork && network.isLocalMac(network.adhocNetwork.bssid);
+    }
 }

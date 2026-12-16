@@ -25,6 +25,7 @@ export class sceNetAdhocMatching {
 		if (this.poolSize !== undefined) return Errors.ERROR_NET_MATCHING_ALREADY_INITIALIZED;
 		if (memSize < 0x20) return Errors.ERROR_NET_MATCHING_NO_SPACE;
 		this.poolSize = memSize - 0x20;
+		this.context.threadManager.clock.advanceMicroseconds(91);
 		return 0;
 	}
 
@@ -36,6 +37,7 @@ export class sceNetAdhocMatching {
 		this.poolSize = undefined;
 		this.nextId = 1;
 		this.nextPort = 0x1000;
+		this.context.threadManager.clock.advanceMicroseconds(36);
 		return 0;
 	}
 
@@ -87,6 +89,7 @@ export class sceNetAdhocMatching {
 		const matching = new Matching(this.context, mode, maxPeers, port, bufSize, helloDelay, pingDelay, initCount, msgDelay, callback);
 		matching.id = id;
 		this.matchings.set(id, matching);
+		this.context.threadManager.clock.advanceMicroseconds(54);
 		return matching.id;
 	}
 
@@ -140,6 +143,7 @@ export class sceNetAdhocMatching {
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) return Errors.ERROR_NET_MATCHING_RUNNING;
 		this.matchings.delete(matchingId);
+		this.context.threadManager.clock.advanceMicroseconds(10);
 		return 0;
 	}
 
@@ -169,7 +173,9 @@ export class sceNetAdhocMatching {
 		if (evthPartition < 1 || evthPartition > 6 || inthPartition < 1 || inthPartition > 6) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (optLen < 0 || optLen > (optData?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		matching.hello = optLen ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
-		return matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition]);
+		const result = matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition]);
+		if (result === 0) this.context.threadManager.clock.advanceMicroseconds(413);
+		return result;
 	}
 
 	@nativeFunction(0xB5D96C2A, 150)
@@ -178,6 +184,7 @@ export class sceNetAdhocMatching {
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
 		if (!length || length.available < 4) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
+		this.context.threadManager.clock.advanceMicroseconds(1);
 		const hello = matching.hello;
 		const optionSize = hello.length ? hello.length + 16 : 0;
 		if (!output) {
@@ -202,6 +209,7 @@ export class sceNetAdhocMatching {
 		if (matching.mode === Mode.Client) return Errors.ERROR_NET_MATCHING_INVALID_MODE;
 		if (length < 0 || length > (data?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		matching.hello = length ? data!.readBytes(length).slice() : new Uint8Array(0);
+		this.context.threadManager.clock.advanceMicroseconds(13 + length * 0.01);
 		return 0;
 	}
 
@@ -212,6 +220,7 @@ export class sceNetAdhocMatching {
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
 		if (!size || size.available < 4) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
 		const members = matching.getMembers();
+		this.context.threadManager.clock.advanceMicroseconds(3.5 + members.length * 0.55);
 		if (!address) {
 			size.writeInt32(members.length * MEMBER_SIZE);
 			return 0;
@@ -260,6 +269,7 @@ export class sceNetAdhocMatching {
     @I32 sceNetAdhocMatchingStop(@I32 matchingId: number) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
+		if (matching.running) this.context.threadManager.clock.advanceMicroseconds(369);
         matching.stop();
 		return 0;
 	}
@@ -436,6 +446,7 @@ export class Matching {
 		if (!this.members.has(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
 		if (this.sending.has(address)) return Errors.ERROR_NET_MATCHING_DATA_BUSY;
 		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
+		this.context.threadManager.clock.advanceMicroseconds(150 + data.byteLength * 0.015);
 		const id = this.nextDataId++ >>> 0;
 		const cancel = this.context.threadManager.clock.schedule(timeout, () => {
 			this.sending.delete(address);
@@ -445,7 +456,9 @@ export class Matching {
 		const payload = new Uint8Array(data.length + 4);
 		new DataView(payload.buffer).setUint32(0, id, true);
 		payload.set(data, 4);
-		this.sendMessage(Event.Data, mac, payload);
+		this.context.threadManager.clock.schedule(1350 + payload.byteLength * 0.9, () => {
+			if (this.sending.get(address)?.id === id) this.sendMessage(Event.Data, mac, payload);
+		});
 		return 0;
 	}
 
@@ -518,7 +531,11 @@ export class Matching {
 				break;
 			case Event.Data:
 				if (!this.members.has(address) || data.length < 4) return;
-				this.sendMessage(Event.DataConfirm, frommac, data.subarray(0, 4));
+				const ack = data.slice(0, 4);
+				const receivingThread = this.eventThread;
+				this.context.threadManager.clock.schedule(1350, () => {
+					if (this.eventThread === receivingThread && this.members.has(address)) this.sendMessage(Event.DataConfirm, frommac, ack);
+				});
 				data = data.subarray(4);
 				break;
 			case Event.DataConfirm:

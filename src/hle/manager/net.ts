@@ -78,7 +78,7 @@ export class NetManager {
 		return address.length === 6 && [this.mac, this.initialMac].some(mac => address.every((byte, index) => byte === mac[index]));
 	}
 
-	waitForAdhocDiscovery(clock: KernelClock) {
+	waitForAdhocDiscovery(clock: KernelClock, delay: number) {
 		// The connect callback can reach the game before the first peer beacons are visible.
 		this.cancelDiscovery?.();
 		const publish = () => {
@@ -88,7 +88,7 @@ export class NetManager {
 			this.discoveredPeers = undefined;
 			if (peers) this.setPeers(peers);
 		};
-		this.cancelDiscovery = clock.schedule(50000, () => {
+		this.cancelDiscovery = clock.schedule(delay, () => {
 			if (this.discoveredPeers && this.pendingPeers?.length === 0) {
 				// Publish a beacon received during the join before applying a subsequent departure.
 				this.cancelDiscovery = clock.schedule(10000, publish);

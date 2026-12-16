@@ -410,7 +410,7 @@ export class ThreadManForUser {
 
 	@nativeFunction(0x82BC5777, 150)
     @I64 sceKernelGetSystemTimeWide() {
-		//console.warn('Not implemented ThreadManForUser.sceKernelGetSystemTimeLow');
+		this.context.threadManager.clock.advanceMicroseconds(0.8);
 		return Integer64.fromNumber(this._getCurrentMicroseconds());
 	}
 

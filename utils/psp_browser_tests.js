@@ -33,8 +33,9 @@ async function main() {
     const longJoinTest = !cases.length || cases.some(name => name.startsWith('net/adhoc/pair/joinrace_'));
     const longGameModeTest = cases.some(name => name.startsWith('net/adhoc/pair/gamemodesync_'));
     const longVanishTest = cases.some(name => name.startsWith('net/adhoc/pair/vanishtiming_'));
+    const adhocTiming = !cases.length || cases.some(name => name === 'net/adhoc/timing' || name.startsWith('net/adhoc/pair/timing_'));
     const watchdogMs = cases.includes('net/adhoc/abandon') ? 310000 :
-        cases.includes('utility/savedata/secureversion') ? 250000 :
+        cases.includes('utility/savedata/secureversion') || adhocTiming ? 250000 :
         longJoinTest ? 220000 :
         longTextureTest || longVanishTest ? 190000 : longAudioTest || longGameModeTest ? 160000 :
         cases.includes('utility/savedata/loaddata') || cases.includes('net/adhoc/scanstate') ? 130000 :

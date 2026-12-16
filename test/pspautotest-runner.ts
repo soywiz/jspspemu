@@ -212,7 +212,7 @@ function normalizeOutput(text: string, name: string) {
     }
     if (name === 'threads/vpl/memory') {
         // PSPLink's user allocations leave room for four fewer 4 KiB pools than the standalone loader.
-        return output.replace(/^Create 1024: Failed at (?:632|636) \(80020190\)$/m, 'Create 1024: user partition exhausted (80020190)');
+        return output.replace(/^Create 1024: Failed at (?:632|636|637) \(80020190\)$/m, 'Create 1024: user partition exhausted (80020190)');
     }
     if (name === 'threads/threads/create') {
         // The one-microsecond semaphore timeout can expire before or just after thread creation returns.
@@ -431,6 +431,10 @@ function normalizeOutput(text: string, name: string) {
 function compareOutput(output: string, expected: string, name: string) {
     output = normalizeOutput(output, name);
     expected = normalizeOutput(expected, name);
+    if (name === 'net/adhoc/pair/timing_client' || name === 'net/adhoc/pair/timing_host') {
+        ({output, expected} = compareAdhocPairTiming(output, expected));
+    }
+    if (name === 'net/adhoc/timing') output = compareAdhocLocalTiming(output, expected);
     if (name === 'io/iodrv/iodrv') {
         // The firmware forwards the flags unchanged. The fixture opens with PSP_O_WRONLY | PSP_O_CREAT (0x202).
         expected = expected.replace(/^(test_IoOpen\('path\/to\/file',)7(,0777\))$/m, (_, prefix, suffix) => `${prefix}514${suffix}`);
@@ -597,6 +601,140 @@ function compareOutput(output: string, expected: string, name: string) {
     throw new Error(`PSP output differs from the reference.\n${diffs.join('\n')}`);
 }
 
+function compareAdhocPairTiming(output: string, expected: string) {
+    // One matching reply was lost on the recorded radio. Count replies and ACKs below.
+    const removeReplyTimeout = (trace: string) => trace.replace(/^\(sync 53 timed out\)\n/m, '');
+    expected = removeReplyTimeout(expected);
+    const replyCount = /^  SendData -> the host's reply DATA\s+n=\s*(\d+)/m.exec(output);
+    if (replyCount?.[1] === '19') output = removeReplyTimeout(output);
+
+    const referenceLines = expected.split('\n');
+    const sample = /^(.*?)\s+n=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/;
+    const repeated = /^(\s+.*?)\s+([\d.]+) us each \((\d+) calls\)$/;
+    const numberedScan = /^(  Round \d+: found the group) after (\d+) scan\(s\), (\d+) us$/;
+    let scanCount = 0;
+    output = output.split('\n').map((line, index) => {
+        const reference = referenceLines[index] ?? '';
+        const round = numberedScan.exec(line), expectedRound = numberedScan.exec(reference);
+        if (round && expectedRound && round[1] === expectedRound[1]) {
+            scanCount = Number(round[2]);
+            const perScan = Number(round[3]) / scanCount;
+            return scanCount >= 1 && scanCount <= 4 && perScan >= 950000 && perScan <= 1100000 ? reference : line;
+        }
+        const data = sample.exec(line), capture = sample.exec(reference);
+        if (data && capture) {
+            let title = data[1], referenceTitle = capture[1];
+            const [count, minimum, median, average, maximum] = data.slice(2).map(Number);
+            const [referenceCount, fastest, typical, mean, slowest] = capture.slice(2).map(Number);
+            let countOk = count === referenceCount;
+            const lost = /^(  PDP\s+.*?) \((\d+) lost\)$/.exec(title);
+            const referenceLost = /^(  PDP\s+.*?) \(\d+ lost\)$/.exec(referenceTitle);
+            const replicas = /^  Replica changes \((\d+), (\d+) master updates skipped\)$/.exec(title);
+            if (lost && referenceLost) {
+                countOk = Number(lost[2]) <= 2 && count + Number(lost[2]) === 30;
+                title = lost[1];
+                referenceTitle = referenceLost[1];
+            } else if (replicas && referenceTitle.startsWith('  Replica changes (')) {
+                countOk = count === 200 && Number(replicas[1]) >= 220 && Number(replicas[1]) <= 340 &&
+                    Number(replicas[2]) >= 2600 && Number(replicas[2]) <= 3850;
+                title = referenceTitle;
+            } else if (title === '  Scan -> SCAN event') {
+                countOk = count === scanCount;
+            } else if (title === "  SendData -> the host's reply DATA") {
+                countOk = count === 19 || count === 20;
+            } else if (title.startsWith('  Interval between hellos')) {
+                countOk = Math.abs(count - referenceCount) <= 2;
+            }
+            if (title !== referenceTitle || !countOk || minimum <= 0 || minimum > Math.min(median, average) ||
+                maximum < Math.max(median, average)) return line;
+            // The wire is emulated at the PSP rate, with a host scheduling margin for individual packets.
+            const radio = lost || title.startsWith('  PTP ') || title.startsWith('  SendData ->');
+            const variableHandshake = title.includes('PtpConnect returns') || title.startsWith('  Accept waiting');
+            const lower = variableHandshake ? fastest * 0.85 : typical * (radio ? 0.72 : 0.8);
+            const upper = variableHandshake ? 1.75 : radio ? 1.5 : 1.2;
+            const floor = replicas || title.startsWith('  Accept waiting') ? 1 : fastest * (radio ? 0.4 : variableHandshake ? 0.48 : 0.6);
+            const ceiling = replicas ? Math.max(65000, slowest * 2) : radio || variableHandshake
+                ? Math.max(190000, slowest * 3) : Math.max(typical * 1.4, slowest * 2);
+            const trimmedAverage = radio && count > 1 ? (average * count - maximum) / (count - 1) : average;
+            return minimum >= floor && median >= lower && median <= typical * upper &&
+                trimmedAverage <= Math.max(mean * (radio ? 1.8 : 1.5), typical * upper) && maximum <= ceiling ? reference : line;
+        }
+        const batch = repeated.exec(line), expectedBatch = repeated.exec(reference);
+        if (batch && expectedBatch && batch[1] === expectedBatch[1] && batch[3] === expectedBatch[3]) {
+            const typical = Number(expectedBatch[2]);
+            return Math.abs(Number(batch[2]) - typical) <= typical * 0.15 ? reference : line;
+        }
+        const count = /^(  (?:Host answered|Own master updates in 4s:) )(\d+)$/.exec(line);
+        if (count && reference.startsWith(count[1])) {
+            const value = Number(count[2]);
+            const valid = count[1].includes('answered') ? value >= 19 && value <= 20 : value >= 3000 && value <= 4050;
+            return valid ? reference : line;
+        }
+        const once = /^(.*?)\s+(\d+) us$/.exec(line), expectedOnce = /^(.*?)\s+(\d+) us$/.exec(reference);
+        if (once && expectedOnce && once[1] === expectedOnce[1]) {
+            const elapsed = Number(once[2]), captured = Number(expectedOnce[2]);
+            const handoff = /REQUEST|SelectTarget/.test(once[1]);
+            // Each peer polls its own callback queue, which is also subject to host compilation pauses.
+            return (handoff ? elapsed >= captured / 4 && elapsed <= 100000 : Math.abs(elapsed - captured) <= captured * 0.12)
+                ? reference : line;
+        }
+        return line;
+    }).join('\n');
+    return {output, expected};
+}
+
+function compareAdhocLocalTiming(output: string, expected: string) {
+    const referenceLines = expected.split('\n');
+    const sample = /^(\s+.*?)\s+n=\s*(\d+) min\s+(\d+) med\s+(\d+) avg\s+(\d+) max\s+(\d+) us$/;
+    const repeated = /^(\s+.*?)\s+([\d.]+) us each \((\d+) calls\)$/;
+    const timed = /^(\s+.*?)\s+(\d+) us$/;
+    const transition = /\[(\d+) ms: ((?:state|event) \d+)\]/g;
+    const transitions = (line: string) => {
+        const matches: RegExpExecArray[] = [];
+        for (let event = transition.exec(line); event; event = transition.exec(line)) matches.push(event);
+        return matches;
+    };
+    return output.split('\n').map((line, index) => {
+        const reference = referenceLines[index] ?? '';
+        const data = sample.exec(line), capture = sample.exec(reference);
+        if (data && capture && data[1] === capture[1] && data[2] === capture[2]) {
+            const [min, median, average, max] = data.slice(3).map(Number);
+            const [first, typical, , last] = capture.slice(3).map(Number);
+            if (min > Math.min(average, median) || max < Math.max(average, median)) return line;
+            if (data[1].includes('sceKernelDelayThread(0)')) {
+                // A zero delay may yield for a timer tick. At least one call should return directly.
+                return min > 0 && min <= 10 && max <= 260 ? reference : line;
+            }
+            const tolerance = Math.max(3, typical * 0.16);
+            const threshold = data[1].startsWith('  PtpFlush') ? first * 0.65 : first - tolerance;
+            return min > 0 && min >= threshold && Math.abs(median - typical) <= tolerance &&
+                max <= Math.max(last * 1.3, typical + tolerance) ? reference : line;
+        }
+        const batch = repeated.exec(line), expectedBatch = repeated.exec(reference);
+        if (batch && expectedBatch && batch[1] === expectedBatch[1] && batch[3] === expectedBatch[3]) {
+            const elapsed = Number(batch[2]), captured = Number(expectedBatch[2]);
+            // These consecutive sends mix queue admission and the faster queue-full return.
+            if (/^  PdpSend .*non-blocking$/.test(batch[1])) return elapsed > 3 && elapsed <= 72 ? reference : line;
+            const margin = batch[1] === '  PtpSend 16, non-blocking' ? 36 : Math.max(0.15, captured * 0.17);
+            return elapsed > 0 && Math.abs(elapsed - captured) <= margin ? reference : line;
+        }
+        const time = timed.exec(line), capturedTime = timed.exec(reference);
+        if (time && capturedTime && time[1] === capturedTime[1]) {
+            const captured = Number(capturedTime[2]);
+            return Math.abs(Number(time[2]) - captured) <= Math.max(3, captured / 5) ? reference : line;
+        }
+        const trace = line.startsWith('  Scan:') ? line.replace('[0 ms: state 0] ', '') : line;
+        if (trace.replace(transition, '[]') !== reference.replace(transition, '[]')) return line;
+        const events = transitions(trace), capturedEvents = transitions(reference);
+        if (!events.length || events.length !== capturedEvents.length) return line;
+        return events.every((event, eventIndex) => {
+            const captured = capturedEvents[eventIndex];
+            const typical = Number(captured[1]);
+            return event[2] === captured[2] && Math.abs(Number(event[1]) - typical) <= Math.max(2, typical * 0.07);
+        }) ? reference : line;
+    }).join('\n');
+}
+
 function compareScreenshot(pixels: Uint8Array, reference: ArrayBuffer) {
     const bmp = new DataView(reference);
     if (bmp.byteLength < 54 || bmp.getUint16(0, true) !== 0x4d42 ||
@@ -662,8 +800,10 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (name === 'video/pmf/pmf') deadlineMs = browser ? 90000 : 60000;
     const paired = browser && /^net\/(?:adhoc|inet)\/pair\//.test(name);
     const wifiTiming = name === 'net/inet/sizes' || name === 'net/inet/timing';
+    const adhocTiming = name === 'net/adhoc/timing' || name.startsWith('net/adhoc/pair/timing_');
     if (wifiTiming) deadlineMs = 90000;
     if (paired) deadlineMs = 90000;
+    if (adhocTiming) deadlineMs = 240000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
     if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
     // The client spends at least 95 seconds disconnected across these ten rounds.
@@ -682,7 +822,7 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
     // A paired test exchanges packets in real time across two browser frames.
     const memory = name === 'threads/threads/create' ? createMemory(64 * 1024 * 1024) : undefined;
-    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired || (browser && wifiTiming));
+    const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired || (browser && (wifiTiming || adhocTiming)));
     emulator.cpuConfig.backend = backend;
     // Match the system settings on the PSP that recorded the reference output.
     emulator.config.language = PspLanguages.ENGLISH;

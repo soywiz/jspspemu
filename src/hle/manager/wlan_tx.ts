@@ -10,12 +10,13 @@ export class WlanTransmitQueue {
         while (this.pending.length && this.pending[0].until <= now) this.queued -= this.pending.shift()!.bytes;
         // The driver owns a descriptor and a staging fragment while the datagram is on the radio.
         const bytes = Math.ceil((Math.min(length, wlanFramePayload) + 192) / 128) * 128;
-        if (this.queued + bytes > this.capacity) return false;
+        if (this.queued + bytes > this.capacity) return undefined;
         const duration = length * 8 / 11 + 230 * Math.max(1, Math.ceil(length / wlanFramePayload));
         const previous = this.pending[this.pending.length - 1];
-        this.pending.push({until: Math.max(now, previous?.until ?? now) + duration, bytes});
+        const until = Math.max(now, previous?.until ?? now) + duration;
+        this.pending.push({until, bytes});
         this.queued += bytes;
-        return true;
+        return until;
     }
 
     clear() {

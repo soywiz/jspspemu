@@ -102,6 +102,7 @@ export class sceNetAdhoc {
         const network = this.context.netManager;
         this.remotePackets = network.onPacket.add(packet => this.receivePtpPacket(packet));
         this.remotePeers = network.onAdhocPeersChanged.add(peers => this.updatePtpPeers(peers));
+        this.context.threadManager.clock.advanceMicroseconds(31);
         return 0;
     }
 
@@ -121,6 +122,7 @@ export class sceNetAdhoc {
         this.wirelessTx.clear();
         this.partition?.deallocate();
         this.partition = undefined;
+        this.context.threadManager.clock.advanceMicroseconds(9);
         return 0;
     }
 
@@ -223,6 +225,7 @@ export class sceNetAdhoc {
             }),
         };
         this.pdps.set(id, socket);
+        this.context.threadManager.clock.advanceMicroseconds(23);
         return id;
     }
 
@@ -235,6 +238,7 @@ export class sceNetAdhoc {
         socket.listener.cancel();
         this.pdps.delete(id);
         this.wakeSocketWaiters();
+        this.context.threadManager.clock.advanceMicroseconds(12);
         return 0;
     }
 
@@ -256,7 +260,13 @@ export class sceNetAdhoc {
         const network = this.context.netManager;
         const local = network.isLocalMac(mac);
         const clock = thread.manager.clock;
-        if (!local && !this.wirelessTx.reserve(clock.microseconds, length)) {
+        if (!flag && !local && !broadcast && !network.adhocPeers.some(peer => peer.mac.every((byte, index) => byte === mac[index]))) {
+            clock.advanceMicroseconds(8.5);
+            return 0;
+        }
+        const now = clock.microseconds;
+        const transmittedAt = local ? now : this.wirelessTx.reserve(now, length);
+        if (transmittedAt === undefined) {
             clock.advanceMicroseconds(3);
             return Errors.ERROR_NET_NO_SPACE;
         }
@@ -268,9 +278,13 @@ export class sceNetAdhoc {
         if (local) {
             const target = this.pdpAtPort(port);
             if (target) this.queuePdp(target, {mac: source.mac, port: source.port, data: payload});
-        } else {
+        } else if (network.adhocGroup !== undefined && network.hasActiveRelay) {
             // The legacy relay uses an all-zero destination for broadcast.
-            network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
+            const group = network.adhocGroup;
+            const receiverWork = 1000 + length * 0.8;
+            clock.schedule(transmittedAt + receiverWork - clock.microseconds, () => {
+                if (network.adhocGroup === group) network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
+            });
         }
         return 0;
     }
@@ -283,6 +297,7 @@ export class sceNetAdhoc {
         const socket = this.pdps.get(id);
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         if ((mac && mac.available < 6) || (port && port.available < 2)) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        if (!socket.datagrams.length) thread.manager.clock.advanceMicroseconds(2.3);
 
         const read = () => {
             if (this.pdps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
@@ -308,6 +323,7 @@ export class sceNetAdhoc {
     @I32 sceNetAdhocGetPdpStat(@PTR size: Stream | null, @U32 output: number) {
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         if (!size || size.available < 4) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
+        this.context.threadManager.clock.advanceMicroseconds(1);
         if (!output) {
             size.writeInt32(this.pdps.size * PDP_STAT_SIZE);
             return 0;
@@ -350,7 +366,8 @@ export class sceNetAdhoc {
         const result = check();
         if (result !== undefined) return result;
         if (flag || !thread.state.IC || thread.state.insideInterrupt || !thread.manager.dispatchEnabled) return Errors.ERROR_NET_ADHOC_WOULD_BLOCK;
-        return this.socketWaiters.wait(thread, check, timeout || null, AcceptCallbacks.NO, {timeoutResult: Errors.ERROR_NET_ADHOC_TIMEOUT});
+        const timeoutWithDriver = timeout > 1 ? Math.max(309, timeout + 100) : timeout;
+        return this.socketWaiters.wait(thread, check, timeoutWithDriver || null, AcceptCallbacks.NO, {timeoutResult: Errors.ERROR_NET_ADHOC_TIMEOUT});
     }
 
     private wakeSocketWaiters() {
@@ -415,7 +432,7 @@ export class sceNetAdhoc {
 
     @nativeFunction(0x877F6D66, 150)
     @I32 sceNetAdhocPtpOpen(@PTR local: Stream | null, @U32 localPort: number, @PTR remote: Stream | null,
-        @U32 remotePort: number, @I32 bufferSize: number, @U32 retryInterval: number, @I32 retries: number, @I32 flag: number) {
+        @U32 remotePort: number, @I32 bufferSize: number, @U32 retryInterval: number, @I32 retries: number, @I32 flag: number, @THREAD thread: Thread) {
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         if (!local || local.available < 6 || !remote || remote.available < 6 || flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
@@ -440,11 +457,13 @@ export class sceNetAdhoc {
         const socket: PtpSocket = {mac, port, peerMac, peerPort: remotePort, capacity, alerts: 0, backlog: 0,
             retryInterval: interval, retryTimeout: this.ptpRetryTimeout(interval, retries)};
         this.ptps.set(id, socket);
+        thread.manager.clock.advanceMicroseconds(108);
         if (network.isLocalMac(peerMac)) {
             const listener = Array.from(this.ptps.values()).find(other => other.port === remotePort && other.pending);
             if (listener?.pending && listener.pending.length < listener.backlog) {
                 socket.endpoint = new InetTcpEndpoint(capacity, false);
                 const endpoint = new InetTcpEndpoint(listener.capacity, false);
+                endpoint.readyAt = thread.manager.clock.microseconds + 350;
                 endpoint.peer = socket.endpoint;
                 socket.endpoint.peer = endpoint;
                 listener.pending.push({
@@ -481,6 +500,7 @@ export class sceNetAdhoc {
             alerts: 0, backlog: Math.max(1, backlog), pending: [],
             retryInterval: interval, retryTimeout: this.ptpRetryTimeout(interval, retries),
         });
+        this.context.threadManager.clock.advanceMicroseconds(24);
         return id;
     }
 
@@ -491,6 +511,11 @@ export class sceNetAdhoc {
         const socket = this.ptps.get(id);
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         if (socket.pending) return Errors.ERROR_NET_ADHOC_NOT_OPENED;
+        thread.manager.clock.advanceMicroseconds(7);
+        if (!flag && !socket.endpoint && !socket.cancelConnect && this.context.netManager.isLocalMac(socket.peerMac) &&
+            thread.state.IC && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
+            return thread.delay(195, AcceptCallbacks.NO, Errors.ERROR_NET_ADHOC_CONNECTION_REFUSED);
+        }
         return this.pollOrWait(() => {
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (socket.endpoint?.peer) return 0;
@@ -509,12 +534,16 @@ export class sceNetAdhoc {
         if (!listener) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         const pending = listener.pending;
         if (!pending) return Errors.ERROR_NET_ADHOC_NOT_LISTENING;
+        thread.manager.clock.advanceMicroseconds(4);
         return this.pollOrWait(() => {
             if (this.ptps.get(id) !== listener) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (listener.alerts & SocketAlert.Accept) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             if (!pending.length) return undefined;
             if (this.socketLimitReached()) return Errors.ERROR_NET_ADHOC_NO_SOCKET_IDS;
             const socket = pending.shift()!;
+            if (socket.endpoint && !socket.remoteConnection && !flag) {
+                thread.manager.clock.advanceMicroseconds(Math.max(0, socket.endpoint.readyAt - thread.manager.clock.microseconds));
+            }
             socket.retryEpoch = thread.manager.clock.microseconds;
             const acceptedId = this.nextSocketId++;
             this.ptps.set(acceptedId, socket);
@@ -553,6 +582,7 @@ export class sceNetAdhoc {
                 socket.remoteConnection.write(bytes);
                 this.updatePtpPeer(socket, this.context.netManager.adhocPeers);
             } else {
+                if (endpoint.peer) endpoint.peer.readyAt = thread.manager.clock.microseconds + 171;
                 endpoint.write(bytes.buffer);
             }
             sent += count;
@@ -571,6 +601,7 @@ export class sceNetAdhoc {
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         const endpoint = socket.endpoint;
         if (!endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
+        if (!endpoint.buffered) thread.manager.clock.advanceMicroseconds(2.25);
         const count = Math.min(length.slice().readInt32(), data.available);
         if (count < 0) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
         return this.pollOrWait(() => {
@@ -580,7 +611,10 @@ export class sceNetAdhoc {
             if (count && !endpoint.buffered) return undefined;
             const received = endpoint.read(count, false, 1);
             if (!received) return undefined;
-            if (!socket.remoteConnection) thread.manager.clock.advanceMicroseconds(25 + received.length * 0.0122);
+            if (!socket.remoteConnection) {
+                const transfer = flag ? 0 : Math.max(0, endpoint.readyAt - thread.manager.clock.microseconds);
+                thread.manager.clock.advanceMicroseconds(transfer + 25 + received.length * 0.0122);
+            }
             data.writeBytes(received);
             length.writeInt32(received.length);
             socket.remoteConnection?.read(received.length);
@@ -597,6 +631,9 @@ export class sceNetAdhoc {
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         const endpoint = socket.endpoint;
         if (!endpoint) return Errors.ERROR_NET_ADHOC_NOT_CONNECTED;
+        if (!flag && !socket.remoteConnection && endpoint.peer) {
+            thread.manager.clock.advanceMicroseconds(25 + Math.max(0, endpoint.peer.readyAt - thread.manager.clock.microseconds));
+        }
         return this.pollOrWait(() => {
             if (this.ptps.get(id) !== socket) return Errors.ERROR_NET_ADHOC_SOCKET_DELETED;
             if (!endpoint.peer) return Errors.ERROR_NET_ADHOC_DISCONNECTED;
@@ -610,6 +647,7 @@ export class sceNetAdhoc {
         if (flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         const socket = this.ptps.get(id);
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
+        if (socket.endpoint?.peer) this.context.threadManager.clock.advanceMicroseconds(60);
         this.ptps.delete(id);
         this.closePtp(socket);
         this.wakeSocketWaiters();
@@ -621,6 +659,7 @@ export class sceNetAdhoc {
         if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         if (!size || size.available < 4) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         const sockets = [...this.ptps];
+        this.context.threadManager.clock.advanceMicroseconds(0.6 + sockets.length * 0.55);
         for (const socket of this.ptps.values()) {
             for (const pending of socket.pending ?? []) sockets.push([-1, pending]);
         }
@@ -677,7 +716,8 @@ export class sceNetAdhoc {
                 }
             });
         };
-        attempt();
+        // Start the radio handshake after the initial probe has waited for an idle medium.
+        socket.cancelConnect = clock.schedule(2400, attempt);
     }
 
     private ptpRetryTimeout(interval: number, retries: number) {
@@ -769,7 +809,8 @@ export class sceNetAdhoc {
     private attachRemotePtp(socket: PtpSocket, peerCapacity: number) {
         const clock = this.context.threadManager.clock;
         const connection = new RemotePtpConnection(socket.capacity, peerCapacity, clock,
-            (message, payload) => this.sendPtpPacket(socket, message, payload), () => this.wakeSocketWaiters());
+            (message, payload) => this.sendPtpPacket(socket, message, payload), () => this.wakeSocketWaiters(),
+            {data: length => 2450 + length * 1.95, acknowledgement: length => 1300 + length * 0.6});
         socket.remoteConnection = connection;
         socket.endpoint = connection.endpoint;
         socket.retryEpoch = clock.microseconds;

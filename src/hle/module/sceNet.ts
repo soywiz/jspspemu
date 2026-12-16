@@ -84,6 +84,7 @@ export class sceNet {
 	@I32 sceNetGetLocalEtherAddr(@FBYTES(6) macOut: Uint8Array) {
 		if (this.context.netManager.adhocGroup === undefined) return SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
 		macOut.set(this.context.netManager.mac);
+		this.context.threadManager.clock.advanceMicroseconds(1.2);
 		return 0;
 	}
 
