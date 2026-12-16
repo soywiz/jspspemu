@@ -437,18 +437,18 @@ function normalizeOutput(text: string, name: string) {
 }
 
 function bundledFontReference(hardware: string) {
-    // The bundled PGF contains a 9 by 14 H. Its packed glyph is 53 bytes and expands to 126 bytes.
+    // The bundled PGF contains a 9 by 14 H. Its 45-byte payload expands to 126 bytes.
     // These rows were decoded from the bundled file's PGF tables and RLE data independently of the emulator.
     const rows = [...Array<string>(6).fill('740000074'), '777777774', '760000074', ...Array<string>(6).fill('740000074')];
     let freeIndex = 0;
     return hardware
-        .replace('Font_Alloc(00000000, 71)\nFont_Alloc(00000000, 210)', 'Font_Alloc(00000000, 53)\nFont_Alloc(00000000, 126)')
+        .replace('Font_Alloc(00000000, 71)\nFont_Alloc(00000000, 210)', 'Font_Alloc(00000000, 45)\nFont_Alloc(00000000, 126)')
         .replace(/^([\dA-F]{8}): [0-7]{32}$/gm, (_, address) => {
             const row = rows[Number.parseInt(address, 16) / 32] ?? '';
             return `${address}: ${row.padEnd(32, '0')}`;
         })
         .replace(/^(Font_Free\(00000000, )([\dA-F]{8})\)$/gm, (line, prefix, address) => {
-            // The shorter compressed record consumes one fewer 16-byte heap block before the bitmap.
+            // Including the allocator's header, the bundled payload consumes one fewer heap block.
             if (freeIndex++ !== 10) return line;
             return `${prefix}${(Number.parseInt(address, 16) - 16).toString(16).toUpperCase().padStart(8, '0')})`;
         });

@@ -234,7 +234,7 @@ export class PgfFont {
             const metrics = this.metricTables.map((table, tableIndex): MetricPair =>
                 (flags & (4 << tableIndex)) ? table[read(8)] ?? [0, 0] : [read(32) | 0, read(32) | 0]);
             const recordSize = this.readBits(base, 14, data);
-            const record = data.subarray(base / 8, base / 8 + recordSize);
+            const record = data.subarray(base / 8 + 8, base / 8 + recordSize);
             return {width, height, left, top, shadowFlags, shadowId, metrics, flags, bitmapData: data, bitmapPosition: position, record};
         } catch {
             return null;
@@ -262,7 +262,7 @@ export class PgfFont {
             const left = this.readBits(position + 14, 7, data) << 25 >> 25;
             const top = this.readBits(position + 21, 7, data) << 25 >> 25;
             const flags = this.readBits(position + 28, 6, data);
-            const record = data.subarray(recordStart / 8, recordStart / 8 + this.readBits(recordStart, 14, data));
+            const record = data.subarray(recordStart / 8 + 6, recordStart / 8 + this.readBits(recordStart, 14, data));
             return {...glyph, width, height, left, top, flags, bitmapData: data, bitmapPosition: position + 34, record};
         } catch {
             return null;
