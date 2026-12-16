@@ -399,7 +399,7 @@ class PspGpuList {
 		loop: while (stall4 === 0 || current4 !== stall4) {
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
-			let instruction = memory.lw_2(instructionPC4);
+			let instruction = memory.readGeWord(instructionPC4);
 			let op = (instruction >> 24) & 0xFF;
 			let p = instruction & 0xFFFFFF;
 			
@@ -450,7 +450,7 @@ class PspGpuList {
 					break;
 				case Op.END: {
 					this.finishPrimBatch();
-					const previous = memory.lw_2(instructionPC4 - 1);
+					const previous = memory.readGeWord(instructionPC4 - 1);
 					if ((previous >>> 24) === Op.SIGNAL) {
 						current4 = this.executeSignal(previous, p, current4);
 						if (!this.valid || this.suspendedSignal || this.invalidSignal || this.status === DisplayListStatus.Paused) break loop;
@@ -683,7 +683,7 @@ class PspGpuList {
         primitiveType |= 0;
 		vertexSize |= 0;
 		while (this.stall4 === 0 || current4 !== this.stall4) {
-			p2 = memory.lw_2(current4) | 0;
+			p2 = memory.readGeWord(current4) | 0;
 			if ((((p2 >> 24) & 0xFF) != Op.PRIM) || (param3(p2, 16) != primitiveType)) break;
 			vertex2Count = param16(p2, 0) | 0;
 			lastVertexCount = vertex2Count;

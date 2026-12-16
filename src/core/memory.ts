@@ -62,6 +62,7 @@ export abstract class Memory {
     maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
     maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
     fetchInstruction(address: number) { return this.lw(address); }
+    readGeWord(address4: number) { return this.lw_2(address4); }
 
     read8(addr: number): number {
         return this.lb(addr)
@@ -631,6 +632,10 @@ class FastMemory extends Memory {
     }
 
     fetchInstruction(address: number) { return this.lw_2((address & MASK) >>> 2) | 0; }
+    readGeWord(address4: number) {
+        // GE command fetches see bus memory, including writes through an uncached CPU alias.
+        return this.lwu(0x40000000 | (address4 << 2));
+    }
 
     sb(address: number, value: number) { this.u8[this.accessAddress(address, 1, true)] = value; }
 	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2, true) >> 1] = value; }
