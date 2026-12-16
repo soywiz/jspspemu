@@ -67,7 +67,11 @@ const POLLFD_SIZE = 8;
 const UDP_SEND_BUFFER = 9216;
 const UDP_RECEIVE_BUFFER = 41600;
 const TCP_BUFFER = 16384;
+const SOCKET_LOOKUP_US = 4;
 const TCP_LOOPBACK_TRANSFER_US = 100;
+const TCP_CONNECT_REQUEST_US = 110;
+const TCP_CONNECT_REPLY_US = 140;
+const TCP_CONNECT_COMPLETE_US = 250;
 const TCP_HANDSHAKE_RETRY_US = 500000;
 const SOCKET_BUFFER_LIMIT = 233016;
 const SOCKET_LIMIT = 255;
@@ -157,6 +161,12 @@ export class sceNetInet {
         return result;
     }
 
+    private socketForCall(id: number, thread: Thread, work = SOCKET_LOOKUP_US) {
+        const socket = this.sockets.get(id);
+        thread.manager.clock.advanceMicroseconds(socket ? work : SOCKET_LOOKUP_US);
+        return socket;
+    }
+
     abortThread(thread: Thread) {
         this.waiters.cleanup();
         for (const waiter of this.waiters.entries.slice()) {
@@ -214,6 +224,8 @@ export class sceNetInet {
         if (family !== AF_INET || supported === undefined || (protocol !== 0 && protocol !== supported)) {
             return this.fail(thread, EPROTONOSUPPORT);
         }
+        // Approximate the measured PSP kernel work of allocating a socket and its protocol state.
+        thread.manager.clock.advanceMicroseconds(type === SOCK_STREAM || type === SOCK_STREAM_RECORDS ? 45 : 32);
         return this.registerSocket(this.createSocket(type), thread);
     }
 
@@ -229,8 +241,9 @@ export class sceNetInet {
 
     private close(id: number, reset: boolean, thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, reset ? 32 : 21);
         if (!socket) return this.fail(thread, EBADF);
+        if (socket.endpoint) thread.manager.clock.advanceMicroseconds(reset ? 62 : 54);
         this.sockets.delete(id);
         socket.endpoint?.close(reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
         for (const waiting of socket.listener?.pending ?? []) waiting.endpoint?.close(true);
@@ -294,7 +307,7 @@ export class sceNetInet {
     @nativeFunction(0x1A33F9AE, 150)
     @I32 sceNetInetBind(@I32 id: number, @PTR input: Stream | null, @I32 length: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 35);
         if (!socket) return this.fail(thread, EBADF);
         if (socket.bound || length !== SOCKADDR_SIZE) return this.fail(thread, EINVAL);
         if (!input || input.available < length) return this.fail(thread, EFAULT);
@@ -315,7 +328,7 @@ export class sceNetInet {
     @nativeFunction(0x162E6FD5, 150)
     @I32 sceNetInetGetsockname(@I32 id: number, @PTR output: Stream | null, @PTR length: Stream | null, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 26);
         if (!socket) return this.fail(thread, EBADF);
         if (!output || !length || !writeAddress(output, length, socket.bound ?? {ip: 0, port: 0})) return this.fail(thread, EFAULT);
         return this.succeed(thread);
@@ -324,7 +337,7 @@ export class sceNetInet {
     @nativeFunction(0xD10A1A7A, 150)
     @I32 sceNetInetListen(@I32 id: number, @I32 backlog: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 9);
         if (!socket) return this.fail(thread, EBADF);
         if (!this.isStream(socket)) return this.fail(thread, EOPNOTSUPP);
         if (socket.shutdownDirections === 3) return this.fail(thread, EINVAL);
@@ -340,7 +353,7 @@ export class sceNetInet {
     @nativeFunction(0xDB094E1B, 150)
     @I32 sceNetInetAccept(@I32 id: number, @PTR output: Stream | null, @PTR length: Stream | null, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread);
         if (!socket) return this.fail(thread, EBADF);
         if (!this.isStream(socket)) return this.fail(thread, EOPNOTSUPP);
         const listener = socket.listener;
@@ -352,6 +365,7 @@ export class sceNetInet {
             if (this.sockets.size >= SOCKET_LIMIT) return this.fail(thread, EMFILE);
             if (output && (!length || !writeAddress(output, length, child.peer!))) return this.fail(thread, EFAULT);
             listener.pending.shift();
+            thread.manager.clock.advanceMicroseconds(output ? 38 : 37);
             return this.registerSocket(child, thread);
         };
         const result = accept();
@@ -363,7 +377,7 @@ export class sceNetInet {
     @nativeFunction(0x410B34AA, 150)
     @I32 sceNetInetConnect(@I32 id: number, @PTR input: Stream | null, @I32 length: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread);
         if (!socket) return this.fail(thread, EBADF);
         if (socket.type !== SOCK_DGRAM && !this.isStream(socket)) return this.fail(thread, EOPNOTSUPP);
         if (length !== SOCKADDR_SIZE) return this.fail(thread, EINVAL);
@@ -372,6 +386,7 @@ export class sceNetInet {
         if (!address) return this.fail(thread, EAFNOSUPPORT);
         if (!this.isLoopback(address.ip)) return this.fail(thread, ENETUNREACH);
         if (this.isStream(socket)) return this.connectStream(id, socket, address, thread);
+        thread.manager.clock.advanceMicroseconds(26);
         socket.bound ??= {ip: LOOPBACK, port: this.allocatePort(socket.type, LOOPBACK)};
         if (!socket.bound.ip) socket.bound.ip = LOOPBACK;
         socket.peer = address;
@@ -384,6 +399,8 @@ export class sceNetInet {
         if (socket.listener) return this.fail(thread, EOPNOTSUPP);
         if (socket.connectPending) return this.fail(thread, EALREADY);
         if (socket.endpoint) return this.fail(thread, EISCONN);
+        const clock = thread.manager.clock;
+        clock.advanceMicroseconds(TCP_CONNECT_REQUEST_US - SOCKET_LOOKUP_US);
         const listeners = Array.from(this.sockets.values()).filter(candidate => {
             const bound = candidate.bound;
             return candidate.listener && bound?.port === address.port &&
@@ -407,6 +424,7 @@ export class sceNetInet {
                 }
                 return this.fail(thread, EINPROGRESS);
             }
+            clock.advanceMicroseconds(TCP_CONNECT_REPLY_US);
             socket.connectFailed = true;
             return this.fail(thread, ECONNREFUSED);
         }
@@ -421,7 +439,7 @@ export class sceNetInet {
         const server = child.endpoint = new InetTcpEndpoint(child.receiveBuffer, keepRecords, child.sendBuffer);
         client.peer = server;
         server.peer = client;
-        const clock = thread.manager.clock;
+        if (!socket.nonblocking) clock.advanceMicroseconds(TCP_CONNECT_REPLY_US + TCP_CONNECT_COMPLETE_US);
         const enqueue = () => {
             if (this.sockets.get(id) !== socket) return;
             if (listeningSocket.listener !== listener) {
@@ -442,10 +460,11 @@ export class sceNetInet {
     @nativeFunction(0x4CFE4E56, 150)
     @I32 sceNetInetShutdown(@I32 id: number, @I32 how: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 11);
         if (!socket) return this.fail(thread, EBADF);
         if (how < 0 || how > 2) return this.fail(thread, EINVAL);
         if (!socket.endpoint && how === 2 && socket.shutdownDirections === 3) return this.fail(thread, EINVAL);
+        if (socket.endpoint && how !== 0) thread.manager.clock.advanceMicroseconds(50);
         socket.shutdownDirections |= how + 1;
         socket.endpoint?.shutdown(how !== 1, how !== 0);
         this.wakeWaiters();
@@ -455,7 +474,7 @@ export class sceNetInet {
     @nativeFunction(0x80A21ABD, 150)
     @I32 sceNetInetSocketAbort(@I32 id: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 7);
         if (!socket) return this.fail(thread, EBADF);
         socket.connectPending = false;
         this.waiters.cleanup();
@@ -484,6 +503,7 @@ export class sceNetInet {
             tcp ? this.isStream(socket) : socket.type === SOCK_DGRAM).reverse();
         const entrySize = tcp ? 28 : 24;
         const count = output ? Math.min(sockets.length, Math.floor(capacity / entrySize)) : 0;
+        thread.manager.clock.advanceMicroseconds(1.5 + sockets.length / 20 + count * 0.55);
         if (count) {
             const memory = this.context.memory;
             const bytes = count * entrySize;
@@ -511,10 +531,11 @@ export class sceNetInet {
     @nativeFunction(0xE247B6D6, 150)
     @I32 sceNetInetGetpeername(@I32 id: number, @PTR output: Stream | null, @PTR length: Stream | null, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread);
         if (!socket) return this.fail(thread, EBADF);
         if (!socket.peer || (socket.endpoint && !socket.endpoint.peer)) return this.fail(thread, ENOTCONN);
         if (!output || !length || !writeAddress(output, length, socket.peer)) return this.fail(thread, EFAULT);
+        thread.manager.clock.advanceMicroseconds(21);
         return this.succeed(thread);
     }
 
@@ -522,7 +543,7 @@ export class sceNetInet {
     @I32 sceNetInetSetsockopt(@I32 id: number, @I32 level: number, @I32 option: number, @PTR value: Stream | null,
                             @I32 length: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 22);
         if (!socket) return this.fail(thread, EBADF);
         if (length < 4) return this.fail(thread, EINVAL);
         if (!value || value.available < 4) return this.fail(thread, EFAULT);
@@ -573,7 +594,7 @@ export class sceNetInet {
     @I32 sceNetInetGetsockopt(@I32 id: number, @I32 level: number, @I32 option: number, @PTR value: Stream | null,
                             @PTR length: Stream | null, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 20);
         if (!socket) return this.fail(thread, EBADF);
         if (!length || length.available < 4 || !value) return this.fail(thread, EFAULT);
         const capacity = level === SOL_SOCKET && option === SO_LINGER ? 8 : 4;
@@ -613,7 +634,7 @@ export class sceNetInet {
     @I32 sceNetInetSendto(@I32 id: number, @PTR input: Stream | null, @I32 count: number, @I32 _flags: number,
                         @PTR destination: Stream | null, @I32 length: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread);
         if (!socket) return this.fail(thread, EBADF);
         if (socket.type !== SOCK_DGRAM) return this.fail(thread, EOPNOTSUPP);
         if (!destination) {
@@ -653,7 +674,7 @@ export class sceNetInet {
     @nativeFunction(0x7AA671BC, 150)
     @I32 sceNetInetSend(@I32 id: number, @PTR input: Stream | null, @I32 count: number, @I32 flags: number, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread, 5);
         if (!socket) return this.fail(thread, EBADF);
         if (this.isStream(socket)) return this.sendStream(id, socket, input, count, flags, thread);
         if (socket.type !== SOCK_DGRAM) return this.fail(thread, EOPNOTSUPP);
@@ -721,7 +742,7 @@ export class sceNetInet {
     @I32 sceNetInetRecvfrom(@I32 id: number, @PTR output: Stream | null, @I32 count: number, @I32 flags: number,
                           @PTR from: Stream | null, @PTR fromLength: Stream | null, @THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return -1;
-        const socket = this.sockets.get(id);
+        const socket = this.socketForCall(id, thread);
         if (!socket) return this.fail(thread, EBADF);
         const endpoint = socket.endpoint;
         if (this.isStream(socket) && !endpoint) return this.fail(thread, ENOTCONN);
@@ -904,6 +925,7 @@ export class sceNetInet {
     @nativeFunction(0xFBABE411, 150)
     @I32 sceNetInetGetErrno(@THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
+        thread.manager.clock.advanceMicroseconds(1.5);
         return this.errno.get(thread) ?? SceKernelErrors.ERROR_NET_NO_SPACE;
     }
 
@@ -922,14 +944,15 @@ export class sceNetInet {
 
     @nativeFunction(0x1BDF5D13, 150)
     @I32 sceNetInetInetAton(@STRING input: string | null, @PTR output: Stream | null, @THREAD thread: Thread) {
-        thread.manager.clock.advanceMicroseconds(3);
-        return writeIPv4(input, output, false);
+        const result = writeIPv4(input, output, false);
+        thread.manager.clock.advanceMicroseconds(result ? 3 : 1);
+        return result;
     }
 
     @nativeFunction(0xE30B8C19, 150)
     @I32 sceNetInetInetPton(@I32 family: number, @STRING input: string | null, @PTR output: Stream | null,
                           @THREAD thread: Thread) {
-        thread.manager.clock.advanceMicroseconds(3);
+        thread.manager.clock.advanceMicroseconds(4);
         if (family !== AF_INET) {
             this.errno.set(thread, EAFNOSUPPORT);
             return -1;
@@ -940,13 +963,14 @@ export class sceNetInet {
     @nativeFunction(0xD0792666, 150)
     @U32 sceNetInetInetNtop(@I32 family: number, @PTR input: Stream | null, @U32 output: number, @U32 size: number,
                           @THREAD thread: Thread) {
-        thread.manager.clock.advanceMicroseconds(3);
+        thread.manager.clock.advanceMicroseconds(2);
         if (family !== AF_INET) {
             this.errno.set(thread, EAFNOSUPPORT);
             return 0;
         }
         if (!input || input.available < 4) return 0;
         const address = input.readBytes(4).join('.');
+        thread.manager.clock.advanceMicroseconds(5);
         const length = address.length + 1;
         if (size < length) {
             this.errno.set(thread, ENOSPC);

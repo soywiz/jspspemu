@@ -291,6 +291,7 @@ export const enabledPspAutotests: readonly string[] = [
     'net/inet/apscan2',
     'net/inet/bind',
     'net/inet/blocking',
+    'net/inet/calls',
     'net/inet/errnothread',
     'net/inet/errors',
     'net/inet/limits',

@@ -312,6 +312,20 @@ function compareOutput(output: string, expected: string, name: string) {
                 ? referenceLines[index] : line;
         }).join('\n');
     }
+    if (name === 'net/inet/calls') {
+        const referenceLines = expected.split('\n');
+        const timing = /^(\s+\S.*?)\s+min\s+(\d+) med\s+(\d+) us$/;
+        output = output.split('\n').map((line, index) => {
+            const actual = timing.exec(line);
+            const reference = timing.exec(referenceLines[index] ?? '');
+            if (!actual || !reference || actual[1] !== reference[1]) return line;
+            const minimum = Number(actual[2]), median = Number(actual[3]);
+            // Preserve both measured statistics while allowing PSP clock rounding and loopback scheduling jitter.
+            const tolerance = Math.max(2, Math.ceil(Number(reference[3]) / 40));
+            return minimum > 0 && median >= minimum && Math.abs(minimum - Number(reference[2])) <= tolerance &&
+                Math.abs(median - Number(reference[3])) <= tolerance ? referenceLines[index] : line;
+        }).join('\n');
+    }
     if (output === expected) return;
 
     const actualLines = difflib.stringAsLines(output);
