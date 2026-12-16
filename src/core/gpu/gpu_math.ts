@@ -58,15 +58,16 @@ export function geTriangleSetup(vertices: readonly {x: number; y: number}[]) {
     const edge = (bottom.x - top.x) * (middle.y - top.y) - (bottom.y - top.y) * (middle.x - top.x);
     const rightEdge = edge > 0 && top.y < middle.y && middle.y < bottom.y;
     const [anchor] = points.slice().sort((left, right) => (rightEdge ? right.x - left.x : left.x - right.x) || left.y - right.y);
-    const plane = (values: readonly number[], useTriangleBounds = false) => {
+    const plane = (values: readonly number[], triangleMargin?: number) => {
         const ba = values[1] - values[0], ca = values[2] - values[0];
         // The GE steps the fixed-point plane in 1/16-pixel increments.
         const dx = Math.floor((ba * cy - ca * by) * scale);
         const dy = Math.floor((ca * bx - ba * cx) * scale);
         const base = values[anchor.index] * 16384 - dx * anchor.x - dy * anchor.y;
-        const limit = useTriangleBounds
-            ? Math.max(...points.map(point => Math.abs(base + dx * point.x + dy * point.y))) + 64 * (Math.abs(dx) + Math.abs(dy))
-            : Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy);
+        // Mipmap selection also samples the plane outside the triangle, within a four-pixel span.
+        const limit = triangleMargin === undefined
+            ? Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy)
+            : Math.max(...points.map(point => Math.abs(base + dx * point.x + dy * point.y))) + triangleMargin * (Math.abs(dx) + Math.abs(dy));
         if (limit < 0x80000000) return {base, dx, dy};
     };
     const coverage = () => points.map((p, edge) => {
@@ -83,7 +84,7 @@ export function geTexturePlane(triangle: NonNullable<ReturnType<typeof geTriangl
     // Each perspective component shares its largest vertex exponent across the triangle.
     const largest = Math.max(...values.map(Math.abs));
     const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
-    const coefficients = triangle.plane(values.map(value => Math.trunc(value * scale)), true);
+    const coefficients = triangle.plane(values.map(value => Math.trunc(value * scale)), 64);
     if (coefficients) return {...coefficients, scale: 1 / scale};
 }
 

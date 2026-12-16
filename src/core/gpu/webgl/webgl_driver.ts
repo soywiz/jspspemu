@@ -23,6 +23,7 @@ import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertex
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
 import {clipPrimitives} from '../gpu_clipping';
+import {rasterizeThroughTriangles} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -39,6 +40,7 @@ interface ColorTarget {
 
 const displayWidth = 480;
 const drawWidth = 512;
+const trianglePixelLimit = drawWidth * 272 * 2;
 
 function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
     const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
@@ -709,6 +711,36 @@ export class WebGlPspDrawDriver {
         return geColorPlane(points);
     }
 
+    private trianglePixels = new Uint8Array(0);
+    private trianglePixelIndices?: Uint32Array;
+
+    private rasterizeTriangleBatch(input: Uint8Array, format: VertexInfo, indices: Uint32Array, type: PrimitiveType, depth: boolean) {
+        const smooth = this.state.shadeModel !== ShadingModelEnum.Flat;
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
+        if (!count) return;
+        const triangles = new Uint32Array(count * 3);
+        let varied = false;
+        for (let triangle = 0; triangle < count; triangle++) {
+            const start = triangle * 3;
+            writeTriangleIndices(triangles, start, indices, type, 0, triangle);
+            const a = triangles[start] * format.size, b = triangles[start + 1] * format.size, c = triangles[start + 2] * format.size;
+            if (Math.max(a, b, c) + format.size > input.length) return;
+            if (varied) continue;
+            const varies = (offset: number) => {
+                const first = view.getUint32(a + offset, true);
+                return first !== view.getUint32(b + offset, true) || first !== view.getUint32(c + offset, true);
+            };
+            varied = (depth && varies(format.positionOffset + 8)) || (smooth && varies(format.colorOffset));
+        }
+        if (!varied) return;
+        if (this.trianglePixels.length < trianglePixelLimit * format.size) this.trianglePixels = new Uint8Array(trianglePixelLimit * format.size);
+        const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.trianglePixels);
+        if (!pixels) return;
+        this.trianglePixelIndices ??= Uint32Array.from({length: trianglePixelLimit}, (_, index) => index);
+        return {pixels, indices: this.trianglePixelIndices.subarray(0, pixels.length / format.size), primitive: PrimitiveType.Points};
+    }
+
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
                                   projection: boolean) {
         const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
@@ -934,10 +966,16 @@ export class WebGlPspDrawDriver {
 		}
 		if (!vs.hasPosition) return;
 		const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
-		const clipped = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices);
+		// Reuse the GE's fixed-point triangle rasterizer for bounded, untextured through-mode batches.
+		const rasterized = vs.transform2D && vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
+			!batch.immediate && !vs.hasWeight && !textured && !state.clearing && !feedback && !state.stencil.enabled &&
+			!state.culling.enabled && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan
+			? this.rasterizeTriangleBatch(input, vs, drawIndices, primType, depth) : undefined;
+		if (rasterized) input = rasterized.pixels;
+		const clipped = rasterized ?? clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices);
 		if (clipped && !clipped.indices.length) return;
 		if (syncFramebuffer && depth && (state.clearing || state.depthTest.mask === 0)) this.trackDepthWrite();
-		if (projectedSprite || morph) {
+		if (projectedSprite || morph || rasterized) {
 			let vertices: ArrayBufferView = input;
 			if (projectedSprite) {
 				const viewport = state.viewport;
@@ -957,7 +995,7 @@ export class WebGlPspDrawDriver {
 			gl.bindBuffer(gl.ARRAY_BUFFER, databuffer);
 			gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 		}
-		const baseOffset = projectedSprite || morph ? 0 : batch.dataLow;
+		const baseOffset = projectedSprite || morph || rasterized ? 0 : batch.dataLow;
 		const stride = batch.immediate ? immediateVertexStride : !projectedSprite ? vs.size : lighting ? ProjectedSpriteBuffer.litStride :
 			spriteSource ? ProjectedSpriteBuffer.withSourceStride : ProjectedSpriteBuffer.stride;
 		const positionOffset = projectedSprite ? ProjectedSpriteBuffer.positionOffset : vs.positionOffset;
@@ -977,9 +1015,9 @@ export class WebGlPspDrawDriver {
         if (depth) effects |= VertexEffects.Depth;
         if (textureProjection) effects |= VertexEffects.TextureProjection;
         if (throughSprite) effects |= VertexEffects.ThroughSprite;
-        if (primType === PrimitiveType.Points) effects |= VertexEffects.Points;
-        if (primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip) effects |= VertexEffects.Lines;
-        if (primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
+        if (drawPrimitive === PrimitiveType.Points) effects |= VertexEffects.Points;
+        if (drawPrimitive === PrimitiveType.Lines || drawPrimitive === PrimitiveType.LineStrip) effects |= VertexEffects.Lines;
+        if (drawPrimitive >= PrimitiveType.Triangles && drawPrimitive <= PrimitiveType.TriangleFan) effects |= VertexEffects.Triangles;
         if ((effects & (VertexEffects.Lines | VertexEffects.Triangles)) && state.shadeModel === ShadingModelEnum.Flat) {
             effects |= VertexEffects.FlatShading;
         }

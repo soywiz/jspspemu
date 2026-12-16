@@ -98,8 +98,8 @@ export function rasterizeThroughPatchLines(vertices: Uint8Array, indices: Uint16
     return buffer.subarray(0, dest);
 }
 
-export function rasterizeThroughPatchTriangles(vertices: Uint8Array, indices: Uint16Array, format: VertexInfo,
-                                               smooth: boolean, buffer: Uint8Array) {
+export function rasterizeThroughTriangles(vertices: Uint8Array, indices: Uint16Array | Uint32Array, format: VertexInfo,
+                                          smooth: boolean, buffer: Uint8Array) {
     const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
     const output = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     const {size, positionOffset, colorOffset} = format;
@@ -130,7 +130,7 @@ export function rasterizeThroughPatchTriangles(vertices: Uint8Array, indices: Ui
         const variedColor = smooth && (a.color !== c.color || b.color !== c.color);
         const variedDepth = a.z !== c.z || b.z !== c.z;
         const color = variedColor ? geColorPlane(points) : undefined;
-        const z = variedDepth ? triangle.plane([a.z, b.z, c.z]) : undefined;
+        const z = variedDepth ? triangle.plane([a.z, b.z, c.z], 0) : undefined;
         if ((variedColor && !color) || (variedDepth && !z)) return;
         for (let y = top; y <= bottom; y++) {
             const sy = y * 16 + 8;

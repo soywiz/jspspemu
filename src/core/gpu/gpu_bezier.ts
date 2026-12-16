@@ -1,7 +1,7 @@
 import {MathFloat} from '../../global/math';
 import {PixelConverter, PixelFormat} from '../pixelformat';
 import {GpuOpCodes as Op} from './gpu_opcodes';
-import {rasterizeThroughPatchLines, rasterizeThroughPatchTriangles} from './gpu_patch_raster';
+import {rasterizeThroughPatchLines, rasterizeThroughTriangles} from './gpu_patch_raster';
 import {MorphVertexBuffer} from './gpu_morph';
 import {ColorEnum, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, TextureMapMode, VertexInfo} from './gpu_state';
 import {readVertexComponent} from './gpu_vertex';
@@ -263,7 +263,7 @@ export class PatchBuffer {
         if (primitive !== PrimitiveType.Points && format.transform2D && format.colorSize && !state.isTextured &&
             !state.clearing && !framebufferFeedback && !state.stencil.enabled && (!state.culling.enabled || primitive === PrimitiveType.Lines)) {
             if (this.pixels.length < maxPatchVertices * format.size) this.pixels = new Uint8Array(maxPatchVertices * format.size);
-            const rasterize = primitive === PrimitiveType.Lines ? rasterizeThroughPatchLines : rasterizeThroughPatchTriangles;
+            const rasterize = primitive === PrimitiveType.Lines ? rasterizeThroughPatchLines : rasterizeThroughTriangles;
             const pixels = rasterize(vertices, elements, format, state.shadeModel !== ShadingModelEnum.Flat, this.pixels);
             if (pixels?.length) {
                 const last = elements[elements.length - 1] * format.size;

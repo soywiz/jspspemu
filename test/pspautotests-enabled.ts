@@ -581,6 +581,7 @@ export const browserPspAutotests: readonly string[] = [
     'gpu/dither/dither',
     'gpu/exact/lighting',
     'gpu/exact/pixel',
+    'gpu/exact/planes',
     'gpu/exact/texture',
     'gpu/filtering/linear',
     'gpu/filtering/mipmaplinear',
