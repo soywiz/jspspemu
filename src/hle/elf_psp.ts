@@ -269,14 +269,17 @@ export class PspElfLoader implements ISymbolLookup {
     }
 
 	private relocateFromHeaders() {
+        const packed = this.elfLoader.programHeaders.findIndex(header => header.type === ElfProgramHeaderType.Reloc2);
+        if (packed >= 0) {
+            this.relocatePacked(packed);
+            return;
+        }
         const RelocProgramIndex = 0;
         this.elfLoader.programHeaders.forEach((programHeader) => {
 			switch (programHeader.type) {
 				case ElfProgramHeaderType.Reloc1:
 					console.warn("SKIPPING Elf.ProgramHeader.TypeEnum.Reloc1!");
 					break;
-				case ElfProgramHeaderType.Reloc2:
-					throw ("Not implemented");
 			}
 		});
 
@@ -301,6 +304,95 @@ export class PspElfLoader implements ISymbolLookup {
 			}
 		});
 	}
+
+    private relocatePacked(index: number) {
+        const {programHeaders, stream} = this.elfLoader;
+        const {offset, fileSize} = programHeaders[index];
+        if (fileSize < 6 || offset + fileSize > stream.length) throw new Error('Invalid packed PSP relocation segment');
+        const commands = stream.sliceWithLength(offset, fileSize);
+        commands.position = 2;
+        const flagBits = commands.readUInt8();
+        const typeBits = commands.readUInt8();
+        const segmentBits = Math.max(1, Math.ceil(Math.log2(index)));
+        const typeShift = flagBits + segmentBits;
+        const deltaShift = typeShift + typeBits;
+        if (deltaShift > 16) throw new Error('Invalid packed PSP relocation fields');
+        const readTable = () => {
+            const length = commands.clone().readUInt8();
+            if (!length || length > commands.available) throw new Error('Invalid packed PSP relocation table');
+            return commands.readBytes(length);
+        };
+        const flags = readTable();
+        const types = readTable();
+        const flagMask = (1 << flagBits) - 1;
+        const segmentMask = (1 << segmentBits) - 1;
+        const typeMask = (1 << typeBits) - 1;
+        let destinationSegment = 0;
+        let destinationOffset = 0;
+        let lowImmediate = 0;
+        let previousType = -1;
+        while (commands.available) {
+            const command = commands.readUInt16();
+            const flag = flags[command & flagMask];
+            const type = types[(command >>> typeShift) & typeMask];
+            const segment = (command >>> flagBits) & segmentMask;
+            if (flag === undefined || type === undefined) throw new Error('Invalid packed PSP relocation table index');
+            const offsetEncoding = flag & 6;
+            if (!(flag & 1)) {
+                destinationSegment = segment;
+                if (offsetEncoding === 0) destinationOffset = command >>> typeShift;
+                else if (offsetEncoding === 4) destinationOffset = commands.readUInt32();
+                else throw new Error('Invalid packed PSP relocation base');
+                continue;
+            }
+
+            const delta = (command << 16 >> 16) >> deltaShift;
+            switch (offsetEncoding) {
+                case 0: destinationOffset += delta; break;
+                case 2: destinationOffset += (delta << 16) | commands.readUInt16(); break;
+                case 4: destinationOffset = commands.readUInt32(); break;
+                default: throw new Error('Invalid packed PSP relocation offset');
+            }
+
+            switch (flag & 0x38) {
+                case 0: lowImmediate = 0; break;
+                // Consecutive HI16 entries can share a signed low half.
+                case 8: if (previousType !== 4) lowImmediate = 0; break;
+                case 16: lowImmediate = commands.readInt16(); break;
+                default: throw new Error('Invalid packed PSP relocation low immediate');
+            }
+            previousType = type;
+            const destination = programHeaders[destinationSegment];
+            const target = programHeaders[segment];
+            if (destination?.type !== ElfProgramHeaderType.Load || target?.type !== ElfProgramHeaderType.Load ||
+                destinationOffset < 0 || destinationOffset + 4 > destination.memorySize || (destinationOffset & 3)) {
+                throw new Error('Packed PSP relocation points outside a load segment');
+            }
+            if (type === 0) continue;
+
+            const address = this.baseAddress + destination.virtualAddress + destinationOffset;
+            const targetBase = this.baseAddress + target.virtualAddress;
+            const word = this.memory.readUInt32(address);
+            let relocated: number;
+            switch (type) {
+                case 1:
+                case 5: relocated = (word & 0xffff0000) | ((word + targetBase) & 0xffff); break;
+                case 2: relocated = word + targetBase; break;
+                case 3:
+                case 6:
+                case 7: {
+                    const opcode = type === 6 ? 0x08000000 : type === 7 ? 0x0c000000 : (word & 0xfc000000);
+                    relocated = opcode | ((word + (targetBase >>> 2)) & 0x03ffffff);
+                    break;
+                }
+                case 4:
+                    relocated = (word & 0xffff0000) | (((word << 16) + lowImmediate + targetBase + 0x8000) >>> 16);
+                    break;
+                default: throw new Error(`Unsupported packed PSP relocation type ${type}`);
+            }
+            this.memory.writeInt32(address, relocated);
+        }
+    }
 
 	private relocateRelocs(relocs: ElfReloc[]) {
 		const baseAddress = this.baseAddress;
