@@ -19,10 +19,37 @@ import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
 import {PixelFormat} from "../src/core/pixelformat";
+import {readFileSync} from "fs";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {
+        const [header, ...lines] = readFileSync('data/samples/Data/world.txt', 'utf8').split(/\r?\n/)
+            .map(line => line.trim()).filter(line => line && !line.startsWith('//'));
+        const vertices = lines.map(line => line.split(/\s+/).map(Number));
+        assert.equal(vertices.length, Number(header.split(/\s+/)[1]) * 3);
+
+        const area = [0, 0];
+        for (let i = 0; i < vertices.length; i += 3) {
+            const triangle = vertices.slice(i, i + 3);
+            const [a, b, c] = triangle;
+            const height = a[1];
+            if (!triangle.every(vertex => vertex[1] === height)) continue;
+            // A corner outside the GE's screen range can discard an entire triangle.
+            const x = triangle.map(vertex => vertex[0]);
+            const z = triangle.map(vertex => vertex[2]);
+            assert.ok(Math.max(...x) - Math.min(...x) <= 3);
+            assert.ok(Math.max(...z) - Math.min(...z) <= 3);
+            for (const [x, , z, u, v] of triangle) {
+                assert.equal(u, x + 3);
+                assert.equal(v, 3 - z);
+            }
+            area[height] += Math.abs((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])) / 2;
+        }
+        assert.equal(area.join(','), '36,36');
+    });
+
     it('uses the uncached bus data for inline clear vertices across cache lines', () => {
         const memory = createMemory(0x1000);
         const display = new DummyPspDisplay();
