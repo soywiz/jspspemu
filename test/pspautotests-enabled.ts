@@ -1,4 +1,6 @@
 export const enabledPspAutotests: readonly string[] = [
+    'audio/audiocodec/at3errors',
+    'audio/audiocodec/at3param',
     'audio/atrac/addstreamdata',
     'audio/atrac/atractest',
     'audio/atrac/decode',

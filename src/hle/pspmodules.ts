@@ -7,6 +7,7 @@ import * as LoadExecForUser from './module/LoadExecForUser';
 import * as ModuleMgrForUser from './module/ModuleMgrForUser';
 import * as sceAtrac3plus from './module/sceAtrac3plus';
 import * as sceAudio from './module/sceAudio';
+import * as sceAudiocodec from './module/sceAudiocodec';
 import * as sceCcc from './module/sceCcc';
 import * as sceCtrl from './module/sceCtrl';
 import * as sceDisplay from './module/sceDisplay';
@@ -84,6 +85,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(ModuleMgrForUser);
 	manager.registerModule(sceAtrac3plus);
 	manager.registerModule(sceAudio);
+	manager.registerModule(sceAudiocodec);
 	manager.registerModule(sceCcc);
 	manager.registerModule(sceCtrl);
 	manager.registerModule(sceDisplay);

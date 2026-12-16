@@ -74,7 +74,10 @@ export class sceUtility {
 	private unloadModule(module: PspModule, kind: keyof typeof moduleLoadErrors) {
 		if (PspModule[module] === undefined) return moduleLoadErrors[kind].badId;
 		if (!this.loadedModules.delete(module)) return moduleLoadErrors[kind].unloaded;
-		if (module === PspModule.PSP_MODULE_AV_AVCODEC) this.context.jpeg?.reset();
+		if (module === PspModule.PSP_MODULE_AV_AVCODEC) {
+			this.context.jpeg?.reset();
+			this.context.audiocodec?.reset();
+		}
 		return 0;
 	}
 

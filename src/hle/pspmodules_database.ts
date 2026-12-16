@@ -53,6 +53,8 @@ export const ModuleKnownFunctionNamesDatabase: any = {
     "sceAudiocodec": {
         "0x29681260": "sceAudiocodecReleaseEDRAM",
         "0x3A20A200": "sceAudiocodecGetEDRAM",
+        "0x3DD7EE1A": "sceAudiocodecInitMono",
+        "0x59176A0F": "sceAudiocodecGetBlockSize",
         "0x5B37EB1D": "sceAudiocodecInit",
         "0x70A703F8": "sceAudiocodecDecode",
         "0x8ACA11D5": "sceAudiocodecGetInfo",

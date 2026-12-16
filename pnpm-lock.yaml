@@ -17,6 +17,9 @@ importers:
       '@types/node':
         specifier: 14.14.35
         version: 14.14.35
+      carta3:
+        specifier: 0.6.2
+        version: 0.6.2
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -317,6 +320,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  carta3@0.6.2:
+    resolution: {integrity: sha512-IXnyhs+lHcP/F9r8Gn6JX+yI8vXG7mpI0Jo5NIrnZbeXvGWN1IwSLrayc5nWlyry+BDTM4US6aNNkOGbnGFfvg==}
+    engines: {node: '>=20.16.0'}
+    hasBin: true
+
   esbuild@0.28.2:
     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
     engines: {node: '>=18'}
@@ -487,6 +495,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
+
+  carta3@0.6.2: {}
 
   esbuild@0.28.2:
     optionalDependencies:
