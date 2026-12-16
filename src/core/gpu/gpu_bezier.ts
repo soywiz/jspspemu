@@ -1,5 +1,6 @@
 import {MathFloat} from '../../global/math';
 import {PixelConverter, PixelFormat} from '../pixelformat';
+import {addViewportCenter, geDifferenceOfProducts} from './gpu_math';
 import {GpuOpCodes as Op} from './gpu_opcodes';
 import {rasterizeThroughLines, rasterizeThroughTriangles} from './gpu_patch_raster';
 import {MorphVertexBuffer} from './gpu_morph';
@@ -220,15 +221,15 @@ export class PatchBuffer {
                         }
                         if (columnTangents && rowTangents) {
                             for (let axis = 0; axis < 3; axis++) {
-                                tangentU[axis] = rowTangents[axis * 2 + 1] - rowTangents[axis * 2];
+                                tangentU[axis] = addViewportCenter(rowTangents[axis * 2 + 1], -rowTangents[axis * 2]);
                                 const control = u.start * 6 + axis * 2;
-                                tangentV[axis] = cubic(columnTangents, control + 1, 6, u.weights, lerpPosition) -
-                                    cubic(columnTangents, control, 6, u.weights, lerpPosition);
+                                tangentV[axis] = addViewportCenter(cubic(columnTangents, control + 1, 6, u.weights, lerpPosition),
+                                    -cubic(columnTangents, control, 6, u.weights, lerpPosition));
                             }
                             for (let axis = 0; axis < 3; axis++) {
                                 const a = (axis + 1) % 3, b = (axis + 2) % 3;
                                 output.setFloat32(base + format.normalOffset + axis * 4,
-                                    facing * (tangentU[a] * tangentV[b] - tangentU[b] * tangentV[a]), true);
+                                    facing * geDifferenceOfProducts(tangentU[a], tangentV[b], tangentU[b], tangentV[a]), true);
                             }
                         }
                     }

@@ -603,7 +603,8 @@ uniform highp mat4 u_modelViewProjMatrix;
       highp mat4 rows = transpose(u_modelViewProjMatrix);
       highp float w = geMatrixRow(position, rows[3]);
       highp float z = geMatrixRow(position, rows[2]);
-      return floor(geViewportCoordinate(z, geReciprocal(w), u_geDepthViewport.x, u_geDepthViewport.y));
+      highp float depth = floor(geViewportCoordinate(z, geReciprocal(w), u_geDepthViewport.x, u_geDepthViewport.y));
+      return u_geDepthClamp == 1 ? clamp(depth, 0.0, 65535.0) : depth;
     }
   #endif
   #if defined(TRIANGLE_PRIMITIVE) || defined(POINT_PRIMITIVE)
@@ -794,6 +795,11 @@ uniform int u_enableSkinning;
     return uintBitsToFloat(floatBitsToUint(sum) & 0xffffff00u);
   }
 
+  highp vec3 lightDirection(highp vec3 delta) {
+    highp float lengthSquared = lightDot(delta, delta);
+    return lengthSquared > 0.0 ? geFloat24(delta * geReciprocalSqrt(lengthSquared)) : vec3(0.0, 0.0, 1.0);
+  }
+
   highp float lightDistance(highp float squaredLength) {
     highp uint bits = floatBitsToUint(sqrt(squaredLength)) & 0xffffff00u;
     highp float distance = uintBitsToFloat(bits);
@@ -819,6 +825,14 @@ uniform int u_enableSkinning;
   }
 
   void applyLighting(highp vec3 position, highp vec3 normal, highp vec3 viewDirection) {
+    highp mat4 rows = transpose(u_worldMatrix);
+    highp vec4 sourceNormal = vec4(normal, 0.0);
+    normal = vec3(geMatrixRow(sourceNormal, rows[0]), geMatrixRow(sourceNormal, rows[1]),
+                  geMatrixRow(sourceNormal, rows[2]));
+    highp float lengthSquared = lightDot(normal, normal);
+    highp float normalReciprocal = 1.0;
+    if (lengthSquared > 0.0) normalReciprocal = geReciprocalSqrt(lengthSquared);
+    else normal = vec3(0.0, 0.0, 1.0);
     vec4 vertexColor = u_materialAmbient;
     #ifdef VERTEX_COLOR
       vertexColor = v_Color;
@@ -834,7 +848,7 @@ uniform int u_enableSkinning;
       if (light.ambient.w == 0.0) continue;
       float type = light.position.w;
       highp vec3 delta = type == 0.0 ? light.position.xyz : lightOffset(position, light.position.xyz);
-      highp vec3 direction = unitVector(delta);
+      highp vec3 direction = lightDirection(delta);
       highp float attenuation = 1.0;
       highp float spot = 1.0;
       if (type != 0.0) {
@@ -854,7 +868,7 @@ uniform int u_enableSkinning;
         if (isnan(cutoff) && (floatBitsToUint(cutoff) & 0x80000000u) != 0u) cutoff = 0.0;
         spot = cosine >= cutoff ? lightPower(cosine, light.attenuation.w) : 0.0;
       }
-      highp float facing = dot(normal, direction);
+      highp float facing = truncateFloat24(lightDot(normal, direction) * normalReciprocal);
       highp float lambert = max(0.0, facing);
       if (light.diffuse.w == 2.0) lambert = lightPower(lambert, u_specularPower);
       highp ivec3 ambientColor = lightColorProduct(light.ambient, ambient).rgb;
@@ -862,7 +876,7 @@ uniform int u_enableSkinning;
       primary.rgb += scaleLight(scaleLight(ambientColor, attenuation), spot);
       primary.rgb += scaleLight(scaleLight(diffuseColor, attenuation), spot);
       if (light.diffuse.w == 1.0 && facing >= 0.0) {
-        highp float highlight = dot(normal, unitVector(direction + viewDirection));
+        highp float highlight = truncateFloat24(lightDot(normal, lightDirection(direction + viewDirection)) * normalReciprocal);
         highp ivec3 specularColor = scaleLight(lightColorProduct(light.specular, specular).rgb, lightPower(highlight, u_specularPower));
         secondary += scaleLight(scaleLight(specularColor, attenuation), spot);
       }
@@ -1148,9 +1162,9 @@ void main() {
   #endif
   #if defined(LIGHTING) || defined(ENVIRONMENT_MAP) || (defined(TEXTURE_PROJECTION) && !defined(PROJECTED_SPRITE))
     #ifdef PROJECTED_SPRITE
-      vec3 normal = vNormal.xyz;
+      highp vec3 normal = vNormal.xyz;
     #elif defined(VERTEX_NORMAL)
-      vec3 normal = vNormal.xyz;
+      highp vec3 normal = vNormal.xyz;
       #if VERTEX_NORMAL == TYPE_BYTE
         normal /= 128.0;
       #elif VERTEX_NORMAL == TYPE_SHORT
@@ -1160,7 +1174,7 @@ void main() {
         if (u_enableSkinning != 0) normal = performSkinning(vec4(normal, 0.0)).xyz;
       #endif
     #else
-      vec3 normal = u_carriedNormal;
+      highp vec3 normal = u_carriedNormal;
     #endif
     if (u_reverseNormal != 0) normal = -normal;
   #endif
@@ -1172,13 +1186,13 @@ void main() {
     v_Texcoord = u_texMatrix * vec4(texSource, 1.0);
   #endif
   #if defined(LIGHTING) || defined(ENVIRONMENT_MAP)
-    normal = unitVector(mat3(u_worldMatrix) * normal);
     vec3 viewDirection = unitVector(vec3(u_viewMatrix[0].z, u_viewMatrix[1].z, u_viewMatrix[2].z));
 
     #ifdef LIGHTING
       applyLighting(pos.xyz, normal, viewDirection);
     #endif
     #ifdef ENVIRONMENT_MAP
+      normal = unitVector(mat3(u_worldMatrix) * normal);
       v_Texcoord = vec4(shadeCoordinate(u_shadeU, worldPosition.xyz, normal, viewDirection),
                        shadeCoordinate(u_shadeV, worldPosition.xyz, normal, viewDirection), 0.0, 1.0);
     #endif

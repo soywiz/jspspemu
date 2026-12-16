@@ -24,6 +24,13 @@ function productExponent(left: number, right: number) {
         + ((MathFloat.reinterpretFloatAsInt(right) >>> 23) & 255);
 }
 
+export function geDifferenceOfProducts(a: number, b: number, c: number, d: number) {
+    const exponent = Math.max(productExponent(a, b), productExponent(c, d));
+    if (exponent === -Infinity) return 0;
+    const scale = 2 ** (269 - exponent);
+    return truncateFloat24((Math.trunc(a * b * scale) - Math.trunc(c * d * scale)) / scale);
+}
+
 export function geMatrixDot(matrix: Float32Array, row: number, x: number, y: number, z: number, w: number) {
     const a = matrix[row], b = matrix[row + 4], c = matrix[row + 8], d = matrix[row + 12];
     const exponent = Math.max(productExponent(a, x), productExponent(b, y), productExponent(c, z), productExponent(d, w));
