@@ -405,6 +405,7 @@ export class _Microtask {
 	queued: boolean = false;
 	callbacks: MicrotaskCallback[] = [];
 	timeout: number = -1
+	useMessageChannel = typeof document !== 'undefined';
 	private channel?: MessageChannel;
 	private taskId = 0;
 
@@ -434,7 +435,7 @@ export class _Microtask {
         this.queued = true
         this._cancelTimeout()
         // A posted task yields to browser I/O without adding another nested timer to guest waits.
-        if (typeof document !== 'undefined' && typeof MessageChannel !== 'undefined') {
+        if (this.useMessageChannel && typeof MessageChannel !== 'undefined') {
             if (!this.channel) {
                 this.channel = new MessageChannel();
                 this.channel.port1.onmessage = ({data}) => {

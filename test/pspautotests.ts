@@ -28,8 +28,6 @@ async function runConsoles(names: string[], backend: CpuBackend, origin?: string
 
 async function runNetworkTest(names: string[], backend: CpuBackend) {
     const server = createServer();
-    // Deno omits Origin on WebSocket upgrades. Only supply it for this loopback test server.
-    server.on('upgrade', request => request.headers.origin ??= origin);
     const resolveName = (name: string, reverse: boolean) => !reverse && name === 'www.ppsspp.org' ? '192.0.2.40' : null;
     const relay = connectToServer(server, {resolveName});
     server.listen(0, '127.0.0.1');

@@ -1,6 +1,6 @@
 import "../src/emu/global";
 import {parentPort, workerData} from "worker_threads";
-import {LoggerLevel, loggerPolicies} from "../src/global/utils";
+import {LoggerLevel, loggerPolicies, Microtask} from "../src/global/utils";
 import {pspViewportHeight, pspViewportWidth, runPspAutotest} from "./pspautotest-runner";
 import {needsWebGpu} from "./pspautotests-enabled";
 import {OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
@@ -33,6 +33,17 @@ async function createRenderer(emulator: Emulator) {
 loggerPolicies.minLogLevel = LoggerLevel.WARN;
 const {name, backend, origin} = workerData;
 Object.defineProperty(globalThis, "location", {value: origin ? new URL(origin) : undefined});
+if (origin) {
+    // Match browser scheduling and disable Nagle on the loopback connection.
+    // A delayed ACK can otherwise turn a frame-sized exchange into a 40 ms wait.
+    Microtask.useMessageChannel = true;
+    class RelaySocket extends require("ws").WebSocket {
+        constructor(url: string, protocol: string) {
+            super(url, protocol, {origin});
+        }
+    }
+    Object.defineProperty(globalThis, "WebSocket", {value: RelaySocket});
+}
 runPspAutotest(name, backend, needsWebGpu(name) ? createRenderer : undefined).then(
     () => parentPort!.postMessage({}),
     error => parentPort!.postMessage({error: error instanceof Error ? error.stack : String(error)}),
