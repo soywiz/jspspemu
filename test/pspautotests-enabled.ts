@@ -543,6 +543,7 @@ export const enabledPspAutotests: readonly string[] = [
     'video/mpeg/ringbuffer/destruct',
     'video/mpeg/ringbuffer/memsize',
     'video/mpeg/ringbuffer/packnum',
+    'video/pmf_simple/pmf_simple',
     'video/psmfplayer/basic',
     'video/psmfplayer/break',
     'video/psmfplayer/configplayer',

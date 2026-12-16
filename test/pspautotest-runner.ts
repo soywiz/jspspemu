@@ -111,10 +111,34 @@ function normalizeSchedulingTrace(output: string) {
     });
 }
 
+function normalizeSimplePmf(output: string) {
+    const ring = /^m_RingbufferData +:0x([\da-f]+)$/im.exec(output);
+    const packets = /^ +iPackets +: 0x([\da-f]+)$/im.exec(output);
+    const mpeg = /^m_MpegMemData +:0x([\da-f]+)$/im.exec(output);
+    const size = /^sceMpegQueryMemSize +:0x([\da-f]+)$/im.exec(output);
+    if (!ring || !packets || !mpeg || !size) return output;
+    const [ringStart, packetCount, workArea, workSize] = [ring, packets, mpeg, size].map(field => parseInt(field[1], 16));
+    const ringEnd = ringStart + packetCount * 2048;
+    const handle = Math.ceil(workArea / 64) * 64;
+    if (!(ringStart >= 0x08800000 && ringEnd < workArea && workArea + workSize <= 0x0c000000)) return output;
+    // Memory Stick allocations and PSPLink descriptors vary. Compare packet and stream positions relative to the buffers.
+    return output.replace(/0x[\da-f]{8}/gi, value => {
+        const address = parseInt(value, 16);
+        if (address >= ringStart && address <= ringEnd) return `ring+${(address - ringStart).toString(16)}`;
+        if (address === workArea) return `ring+${(workArea - ringStart).toString(16)} (work area)`;
+        if (address >= handle && address < workArea + workSize) return `mpeg+${(address - handle).toString(16)}`;
+        return value;
+    }).replace(/^(sceIoOpen +:)0x([\da-f]{8})$/im, (line, label, fd) => {
+        const id = parseInt(fd, 16);
+        return id >= 3 && id <= 0x7fffffff ? `${label}file opened` : line;
+    });
+}
+
 function normalizeOutput(text: string, name: string) {
     const output = text.replace(/(\r\n|\r)/g, '\n').replace(/[\r\n\s]+$/gm, '');
     if (name === 'net/adhoc/pair/vanishtiming_host') return normalizeAdhocPeerDeparture(output);
     if (name === 'threads/scheduling/scheduling') return normalizeSchedulingTrace(output);
+    if (name === 'video/pmf_simple/pmf_simple') return normalizeSimplePmf(output);
     if (name === 'threads/threads/profiler') return output.replace(/^\[x\/\d+\]/gm, '[x]');
     if (name === 'video/mpeg/basic') {
         // An already buffered AVC unit can complete on either side of the decoder's wake.

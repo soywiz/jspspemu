@@ -5,11 +5,12 @@ import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import type {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoPixels} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
-import {PSMF_AUDIO_DURATION, PsmfAtracReader, PsmfProgramReader, PsmfVideoReader} from '../../format/psmf';
+import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader, PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfAccessUnit} from '../../format/psmf';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {Atrac3plusConstants} from '../../me/atrac3plus/Atrac3plusConstants';
 import { SceKernelErrors } from '../SceKernelErrors';
+import {MathUtils} from '../../global/math';
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {Thread} from '../manager/thread';
@@ -45,7 +46,9 @@ export class sceMpeg {
 		const offset = buffer.sliceFrom(8).readUInt32BE();
 		const size = buffer.sliceFrom(12).readUInt32BE();
 		const pts = buffer.length < 0x5a ? 90000 : buffer.sliceFrom(0x54).readUInt16BE() * 0x100000000 + buffer.sliceFrom(0x56).readUInt32BE();
-		return {offset, size, pts};
+		const tracks = buffer.length >= PSMF_HEADER_SIZE ?
+			readPsmfHeader(this.context.memory.readArrayBuffer(bufferAddr, PSMF_HEADER_SIZE), offset + size) : undefined;
+		return {offset, size, pts, audio: tracks?.audio};
 	}
 
 	@nativeFunction(0x21FF80E4, 150)
@@ -56,6 +59,7 @@ export class sceMpeg {
 		if (!header || !output || output.available < 4) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		mpeg.streamSize = header.size;
 		mpeg.startPts = header.pts;
+		mpeg.audioStreams = header.audio;
 		output.writeUInt32(header.offset);
 		return 0;
 	}
@@ -150,7 +154,7 @@ export class sceMpeg {
 		if (!memory.isValidAddress(dataPtr) || memory.availableAfterAddress(dataPtr) < size) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 		const data = ringbufferAddr ? memory.getPointerStream(ringbufferAddr) : null;
 		if (ringbufferAddr && (!data || data.available < RingBuffer.struct.length - 4)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
-		const handleAddress = dataPtr + 0x30;
+		const handleAddress = MathUtils.nextAligned(dataPtr, 64);
 		const handle = memory.getPointerStream(handleAddress, 24)!;
 		handle.writeString('LIBMPEG\0' + '001\0');
 		handle.writeInt32(-1);
@@ -182,8 +186,8 @@ export class sceMpeg {
             return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         }
         const ringbuffer = RingBuffer.struct.createProxy(buffer);
-        if (!this.getMpeg(ringbuffer.mpeg)) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
-        return ringbuffer.packets - ringbuffer.packetsAvail;
+        const mpeg = this.getMpeg(ringbuffer.mpeg);
+        return mpeg ? mpeg.availablePackets(ringbuffer) : SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
 	}
 
 	@nativeFunction(0xD7A29F46, 150)
@@ -235,7 +239,7 @@ export class sceMpeg {
 		if (ring.packets <= 0 || !ring.callback_addr) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const mpeg = this.getMpeg(ring.mpeg);
 		if (!mpeg?.ring) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
-		const requested = Math.min(numPackets, available, ring.packets - ring.packetsAvail);
+		const requested = Math.min(numPackets, available, mpeg.availablePackets(ring));
 		if (requested <= 0 || mpeg.putting) return 0;
 		const generation = mpeg.generation;
 		const gp = buffer.available >= RingBuffer.struct.length ? ring.gp : thread.state.GP;
@@ -247,7 +251,7 @@ export class sceMpeg {
 		};
 		const put = () => {
 			const offset = ring.packetsWritten % ring.packets;
-			const count = Math.min(requested - total, ring.packets - offset, ring.packets - ring.packetsAvail);
+			const count = Math.min(requested - total, ring.packets - offset, mpeg.availablePackets(ring));
 			if (count <= 0) return finish(0);
 			const address = ring.data + offset * sceMpeg.RING_BUFFER_PACKET_SIZE;
 			const memory = this.context.memory;
@@ -289,6 +293,7 @@ export class sceMpeg {
 		if (!mpeg || !au || au.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const track = mpeg.streams.get(streamId);
 		if (!track || track.video !== video || !track.reader) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		if (!mpeg.hasTrack(track)) return SceKernelErrors.ERROR_MPEG_NO_DATA;
 		const write = (unit: PsmfAccessUnit) => {
 			writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
 			au.sliceFrom(20).writeUInt32(unit.bytes.length);
@@ -382,6 +387,7 @@ export class sceMpeg {
 		const prepared = mpeg?.units.get(auAddr);
 		const size = Atrac3plusConstants.ATRAC3P_FRAME_SAMPLES * 4;
 		if (!mpeg) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		if (initialize !== 0 && initialize !== 1) return this.finishOperation(thread, 2300, SceKernelErrors.ERROR_AVCODEC_DECODE_FAILED);
 		if (!prepared || prepared.track.video) return this.finishOperation(thread, 2300, SceKernelErrors.ERROR_AVCODEC_INVALID_DATA);
 		if (!buffer || buffer.available < size) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		mpeg.units.delete(auAddr);
@@ -420,12 +426,14 @@ class Mpeg {
 	pixelFormat = PixelFormat.RGBA_8888;
 	startPts = 90000;
 	streamSize = Number.MAX_SAFE_INTEGER;
+	audioStreams?: number[];
 	generation = 0;
 	videoGeneration = 0;
 	putting = false;
 	decoder?: OpenH264Decoder;
 	private opening?: Promise<OpenH264Decoder>;
 	private bytesWritten = 0;
+	private bufferedPackets = 0;
 	private readonly readers = new Set<() => void>();
 
 	constructor(private memory: Memory, private handle: number, readonly frameWidth: number, readonly ring?: RingBuffer) { }
@@ -440,7 +448,7 @@ class Mpeg {
 	}
 
 	private openTrack(type: StreamType, num: number) {
-		const offset = Math.max(0, this.bytesWritten - (this.ring?.packetsAvail ?? 0) * sceMpeg.RING_BUFFER_PACKET_SIZE);
+		const offset = Math.max(0, this.bytesWritten - this.bufferedPackets * sceMpeg.RING_BUFFER_PACKET_SIZE);
 		const track = new MpegTrack(type, num, offset, this.startPts);
 		const streamId = 0xe0 | num;
 		let foundTrack = false;
@@ -452,6 +460,14 @@ class Mpeg {
 		if (track.video) track.reader = new PsmfVideoReader(program, streamId);
 		else if (type === StreamType.Atrac || type === StreamType.Audio) track.reader = new PsmfAtracReader(program, num);
 		return track;
+	}
+
+	hasTrack(track: MpegTrack) {
+		return track.video || !this.audioStreams || this.audioStreams.includes(track.num);
+	}
+
+	availablePackets(ring: RingBuffer) {
+		return ring.packets - (this.bytesWritten ? this.bufferedPackets : ring.packetsAvail);
 	}
 
 	unregisterStream(id: number) {
@@ -477,6 +493,7 @@ class Mpeg {
 		const streams = Array.from(this.streams);
 		this.close();
 		this.bytesWritten = 0;
+		this.bufferedPackets = 0;
 		if (this.ring) this.ring.packetsRead = this.ring.packetsWritten = this.ring.packetsAvail = 0;
 		for (const [id, track] of streams) this.streams.set(id, this.openTrack(track.type, track.num));
 	}
@@ -534,6 +551,7 @@ class Mpeg {
 
 	addPackets(count: number) {
 		const ring = this.ring!;
+		ring.packetsRead += count;
 		ring.packetsWritten += count;
 		this.bytesWritten += count * sceMpeg.RING_BUFFER_PACKET_SIZE;
 		this.updateAvailablePackets();
@@ -549,9 +567,11 @@ class Mpeg {
 		const ring = this.ring;
 		if (!ring) return;
 		let oldest = this.bytesWritten;
-		for (const track of this.streams.values()) if (track.reader) oldest = Math.min(oldest, track.readOffset);
-		ring.packetsRead = Math.floor(oldest / sceMpeg.RING_BUFFER_PACKET_SIZE);
-		ring.packetsAvail = ring.packetsWritten - ring.packetsRead;
+		for (const track of this.streams.values()) {
+			if (track.reader && this.hasTrack(track)) oldest = Math.min(oldest, track.readOffset);
+		}
+		// The ring's public counters record input. The Media Engine owns the decoded packet cursor.
+		this.bufferedPackets = ring.packetsWritten - Math.floor(oldest / sceMpeg.RING_BUFFER_PACKET_SIZE);
 	}
 
 	private async read(track: MpegTrack, offset: number, size: number) {
