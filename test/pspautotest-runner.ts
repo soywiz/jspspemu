@@ -343,15 +343,18 @@ function compareOutput(output: string, expected: string, name: string) {
                     slowest >= referenceSlowest * 0.5 && slowest <= referenceSlowest * 3 &&
                     Math.abs(Number(actualBurst[4]) - Number(referenceBurst[4])) <= 6) return referenceLine;
             }
-            if (line.replace(timing, '') !== referenceLine.replace(timing, '')) return line;
-            const actual = Array.from(line.matchAll(timing)), reference = Array.from(referenceLine.matchAll(timing));
+            const actual = line.split(timing), reference = referenceLine.split(timing);
             if (actual.length !== reference.length) return line;
             const withinTolerance = (value: number, capture: number) => Math.abs(value - capture) <= Math.max(4, capture * 0.2);
-            return actual.every((sample, position) => {
-                const min = Number(sample[1]), median = Number(sample[2]);
-                return min > 0 && min <= median && withinTolerance(min, Number(reference[position][1])) &&
-                    withinTolerance(median, Number(reference[position][2]));
-            }) ? referenceLine : line;
+            // Capturing groups keep the two numbers between unchanged pieces of text.
+            for (let position = 0; position < actual.length; position += 3) {
+                if (actual[position] !== reference[position]) return line;
+                if (position + 2 >= actual.length) continue;
+                const min = Number(actual[position + 1]), median = Number(actual[position + 2]);
+                if (!(min > 0 && min <= median && withinTolerance(min, Number(reference[position + 1])) &&
+                    withinTolerance(median, Number(reference[position + 2])))) return line;
+            }
+            return referenceLine;
         }).join('\n');
     }
     if (output === expected) return;

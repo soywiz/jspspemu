@@ -285,7 +285,8 @@ export class sceNetAdhoc {
         if (this.wirelessTxBytes + bytes > WLAN_TX_BYTES) return false;
         // Model an 11 Mbit/s link and include the preamble and interframe gap for each fragment.
         const duration = length * 8 / 11 + 230 * Math.max(1, Math.ceil(length / WLAN_FRAME_PAYLOAD));
-        transmissions.push({until: Math.max(now, transmissions.at(-1)?.until ?? now) + duration, bytes});
+        const last = transmissions[transmissions.length - 1];
+        transmissions.push({until: Math.max(now, last?.until ?? now) + duration, bytes});
         this.wirelessTxBytes += bytes;
         return true;
     }
