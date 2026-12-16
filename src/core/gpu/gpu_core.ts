@@ -11,6 +11,7 @@ import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
 import {Stream} from "../../global/stream";
+import {registerStateCallback} from "../../global/state_callback";
 import {addressToHex, Cancelable, Microtask, PromiseFast, Signal1, Signal2, UidCollection, WatchValue} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {CpuState} from "../cpu/cpu_core";
@@ -148,6 +149,30 @@ class PrimitiveContinuation {
 }
 
 class PspGpuList {
+    private static readonly signalExit = registerStateCallback('gpu.signalExit', (
+        {list, handler}: {list: PspGpuList, handler: InterruptHandler},
+    ) => {
+        list.pendingSignals.delete(handler);
+        if (list.suspendedSignal === handler) {
+            list.suspendedSignal = null;
+            list.runner.schedule();
+        }
+    });
+    private static readonly finishEntered = registerStateCallback('gpu.finishEntered', (list: PspGpuList) => {
+        list.status = DisplayListStatus.Completed;
+    });
+    private static readonly finishExit = registerStateCallback('gpu.finishExit', (
+        {list, handler}: {list: PspGpuList, handler: InterruptHandler},
+    ) => {
+        if (list.pendingFinish !== handler) return;
+        list.pendingFinish = null;
+        list.complete();
+        list.runner.schedule();
+    });
+    private static readonly finishTimerCallback = registerStateCallback('gpu.finishTimer', (
+        {list, handler}: {list: PspGpuList, handler: InterruptHandler},
+    ) => list.raiseFinish(handler));
+
     start4 = 0;
     compiledSdkVersion = 0;
     current4: number = 0
@@ -285,13 +310,7 @@ class PspGpuList {
         const handler = this.makeInterrupt(token, pc4, false);
         if (!handler.address) return;
         if (type === GeSignal.Suspend) this.suspendedSignal = handler;
-        handler.onExit = () => {
-            this.pendingSignals.delete(handler);
-            if (this.suspendedSignal === handler) {
-                this.suspendedSignal = null;
-                this.runner.schedule();
-            }
-        };
+        handler.onExit = PspGpuList.signalExit({list: this, handler});
         this.pendingSignals.add(handler);
         // CONTINUE lets the GE reach the next stall or FINISH while the interrupt is pending.
         if (type === GeSignal.Continue) this.gpu.interrupts.queueHandler(handler);
@@ -333,18 +352,13 @@ class PspGpuList {
 	private showOpcodes = false;
 	private opcodes: string[] = [];
 	private finish(token: number, nextPC4: number) {
-        const handler = this.makeInterrupt(token, nextPC4, true, () => { this.status = DisplayListStatus.Completed; });
+        const handler = this.makeInterrupt(token, nextPC4, true, PspGpuList.finishEntered(this));
         this.current4 = nextPC4;
         this.pendingFinish = handler;
-        handler.onExit = () => {
-            if (this.pendingFinish !== handler) return;
-            this.pendingFinish = null;
-            this.complete();
-            this.runner.schedule();
-        };
+        handler.onExit = PspGpuList.finishExit({list: this, handler});
         const remaining = this.clock ? this.operationDeadline - this.clock.microseconds : 0;
         if (this.clock && remaining > 0) {
-            this.finishTimer = this.clock.schedule(remaining, () => this.raiseFinish(handler));
+            this.finishTimer = this.clock.schedule(remaining, PspGpuList.finishTimerCallback({list: this, handler}));
         } else {
             this.raiseFinish(handler);
         }
@@ -1015,6 +1029,27 @@ export class PspGpuCallback {
 }
 
 export class PspGpu implements Component {
+    private static readonly prepareInterrupt = registerStateCallback('gpu.prepareInterrupt', (pc: number, state: CpuState) => state.setGPR(6, pc));
+    private static readonly interruptEntered = registerStateCallback('gpu.interruptEntered', (
+        {gpu, id, callback, handler, onEnter}: {gpu: PspGpu, id: number, callback: PspGpuCallback | undefined,
+            handler: InterruptHandler, onEnter?: () => void},
+    ) => {
+        if (gpu.callbacks.get(id) !== callback) handler.address = 0;
+        onEnter?.();
+    });
+    private static readonly delayDraw = registerStateCallback('gpu.delayDraw', ({gpu, drawDelay}: {gpu: PspGpu, drawDelay: number}) => {
+        const clock = gpu.clock;
+        const delay = Math.max(drawDelay, gpu.remainingBoundingWork);
+        return clock && delay > 0 ? new PromiseFast<void>(resolve => clock.schedule(delay, resolve)) : PromiseFast.resolve();
+    });
+    private static readonly waitForUnfreeze = registerStateCallback('gpu.waitForUnfreeze', (gpu: PspGpu) => gpu.freezing.waitUntilValueAsync(false));
+    private static readonly drawResult = registerStateCallback('gpu.drawResult', (_unused: undefined) => 0);
+    private static readonly clearDrawCompletion = registerStateCallback('gpu.clearDrawCompletion', (
+        {gpu, completion}: {gpu: PspGpu, completion: PromiseFast<number>},
+    ) => {
+        if (gpu.drawCompletion === completion) gpu.drawCompletion = undefined;
+    });
+
     readonly drawBuffer = new OptimizedDrawBuffer();
     // Minimum guest time for a draw submission to finish when the host already rendered it.
     private static readonly DRAW_SYNC_US = 6;
@@ -1049,12 +1084,9 @@ export class PspGpu implements Component {
             handler.address = finish ? callback.finishFunction : callback.signalFunction;
             handler.firstArgument = token;
             handler.argument = finish ? callback.finishArgument : callback.signalArgument;
-            handler.prepare = state => state.setGPR(6, pc);
+            handler.prepare = PspGpu.prepareInterrupt(pc);
         }
-        handler.onEnter = () => {
-            if (this.callbacks.get(id) !== callback) handler.address = 0;
-            onEnter?.();
-        };
+        handler.onEnter = PspGpu.interruptEntered({gpu: this, id, callback, handler, onEnter});
         return handler;
     }
 	
@@ -1321,18 +1353,14 @@ export class PspGpu implements Component {
 					return this.drawCompletion ?? 0;
 				}
 				const ready = presented ? this.wv.waitUntilValueAsync(true) : PromiseFast.resolve();
-				const completion = ready.thenFast(() => {
-					const delay = Math.max(drawDelay, this.remainingBoundingWork);
-					return clock && delay > 0 ? new PromiseFast<void>(resolve => clock.schedule(delay, resolve)) : PromiseFast.resolve();
-				}).thenFast(() => this.freezing.waitUntilValueAsync(false)).thenFast(() => 0);
+				const completion = ready.thenFast(PspGpu.delayDraw({gpu: this, drawDelay}))
+					.thenFast(PspGpu.waitForUnfreeze(this)).thenFast(PspGpu.drawResult(undefined));
 				this.drawCompletion = completion;
-				completion.thenFast(() => {
-					if (this.drawCompletion === completion) this.drawCompletion = undefined;
-				});
+				completion.thenFast(PspGpu.clearDrawCompletion({gpu: this, completion}));
 				return completion;
 			}
 			if (this.drawCompletion) return this.drawCompletion;
-			return this.freezing.value ? this.freezing.waitUntilValueAsync(false).thenFast(() => 0) : 0;
+			return this.freezing.value ? this.freezing.waitUntilValueAsync(false).thenFast(PspGpu.drawResult(undefined)) : 0;
 		} catch (error) {
 			const failure = error as Error;
 			EmulatorUI.openMessageAsync(failure.stack || failure.message);

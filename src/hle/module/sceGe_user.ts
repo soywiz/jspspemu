@@ -9,8 +9,20 @@ import {PspGpuCallback} from "../../core/gpu/gpu_core";
 import {SyncType} from "../../core/gpu/gpu_state";
 import {GpuOpCodes as Op} from "../../core/gpu/gpu_opcodes";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {registerStateCallback} from "../../global/state_callback";
 
 export class sceGe_user {
+    private static readonly finishSync = registerStateCallback('ge.finishSync', (
+        {thread, promise, resolve, reject, start}: {thread: Thread, promise: PromiseFast<number>,
+            resolve: (status: number) => void, reject: (error: unknown) => void, start?: number}, status: number | Error,
+    ) => {
+        if (typeof status !== 'number') return reject(status);
+        // GE interrupts wake guest threads before the scheduler chooses another runnable thread.
+        thread.completeWait(promise, status, start);
+        resolve(status);
+    });
+    private static readonly cancelSync = registerStateCallback('ge.cancelSync', (subscription: Cancelable) => subscription.cancel());
+
     constructor(private context: EmulatorContext) {
 	}
 
@@ -127,17 +139,12 @@ export class sceGe_user {
         if (typeof result === 'number') return result;
         const gpu = this.context.gpu;
         if (result instanceof PromiseFast) return new WaitingThreadInfo(name, gpu, result, AcceptCallbacks.NO, compensate);
-        let subscription!: Cancelable;
+        let resolve!: (status: number) => void;
+        let reject!: (error: unknown) => void;
         const start = compensate === Compensate.YES ? performance.now() : undefined;
-        const promise = new PromiseFast<number>((resolve, reject) => {
-            subscription = result.add(status => {
-                if (typeof status !== 'number') return reject(status);
-                // GE interrupts wake guest threads before the scheduler chooses another runnable thread.
-                thread.completeWait(promise, status, start);
-                resolve(status);
-            });
-        });
-        return new WaitingThreadInfo(name, gpu, promise, AcceptCallbacks.NO, Compensate.NO, () => subscription.cancel());
+        const promise = new PromiseFast<number>((finish, fail) => { resolve = finish; reject = fail; });
+        const subscription = result.add(sceGe_user.finishSync({thread, promise, resolve, reject, start}));
+        return new WaitingThreadInfo(name, gpu, promise, AcceptCallbacks.NO, Compensate.NO, sceGe_user.cancelSync(subscription));
     }
 
 	private waitError(thread: Thread) {

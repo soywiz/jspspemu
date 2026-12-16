@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../../core/interrupt";
 import {Integer64} from "../../global/int64";
@@ -24,6 +25,27 @@ class VTimer {
 }
 
 export class VTimerManager {
+    private static readonly prepareTimer = registerStateCallback('vTimer.prepare', (
+        {manager, id, timer}: {manager: VTimerManager, id: number, timer: VTimer}, state: CpuState,
+    ) => manager.prepareHandler(id, timer, state));
+    private static readonly finishTimer = registerStateCallback('vTimer.finish', (
+        {manager, id, timer, handler}: {manager: VTimerManager, id: number, timer: VTimer, handler: InterruptHandler}, result: number,
+    ) => {
+        manager.executingId = 0;
+        if (!handler.enabled) return;
+        if (result === 0) timer.address = 0;
+        else timer.schedule = timer.schedule.add(Integer64.fromUnsignedInt(result));
+        manager.arm(id, timer);
+    });
+    private static readonly enqueueTimer = registerStateCallback('vTimer.enqueue', (
+        {interrupts, handler}: {interrupts: InterruptManager, handler: InterruptHandler},
+    ) => interrupts.enqueue(handler));
+    private static readonly cancelTimer = registerStateCallback('vTimer.cancel', (
+        {handler, cancel}: {handler: InterruptHandler, cancel: () => void},
+    ) => {
+        handler.enabled = false;
+        cancel();
+    });
     // Keep virtual timer IDs distinct from the ordinary thread IDs.
     private readonly timers: KernelObjectCollection<VTimer>;
     private executingId = 0;
@@ -145,19 +167,10 @@ export class VTimerManager {
         const handler = new InterruptHandler(id, PspInterrupts.PSP_SYSTIMER1_INT);
         handler.address = timer.address;
         handler.enabled = true;
-        handler.prepare = state => this.prepareHandler(id, timer, state);
-        handler.onResult = result => {
-            this.executingId = 0;
-            if (!handler.enabled) return;
-            if (result === 0) timer.address = 0;
-            else timer.schedule = timer.schedule.add(Integer64.fromUnsignedInt(result));
-            this.arm(id, timer);
-        };
-        const cancel = this.clock.schedule(delay, () => this.interrupts.enqueue(handler));
-        timer.disarm = () => {
-            handler.enabled = false;
-            cancel();
-        };
+        handler.prepare = VTimerManager.prepareTimer({manager: this, id, timer});
+        handler.onResult = VTimerManager.finishTimer({manager: this, id, timer, handler});
+        const cancel = this.clock.schedule(delay, VTimerManager.enqueueTimer({interrupts: this.interrupts, handler}));
+        timer.disarm = VTimerManager.cancelTimer({handler, cancel});
     }
 
     private prepareHandler(id: number, timer: VTimer, state: CpuState) {
@@ -176,3 +189,5 @@ export class VTimerManager {
         this.executingId = id;
     }
 }
+
+registerStatePrototype('VTimer', VTimer.prototype);

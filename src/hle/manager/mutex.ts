@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
@@ -62,6 +63,12 @@ class Mutex {
 }
 
 export class MutexManager {
+    private static readonly resumeLock = registerStateCallback('mutex.resumeLock', (
+        {mutex, thread, count}: {mutex: Mutex, thread: Thread, count: number},
+    ) => {
+        const result = mutex.acquire(thread, count);
+        return result === Errors.ERROR_KERNEL_MUTEX_LOCKED ? undefined : result;
+    });
     private readonly mutexes: KernelObjectCollection<Mutex>;
 
     constructor(registry: KernelObjects) {
@@ -94,10 +101,7 @@ export class MutexManager {
         if (result !== Errors.ERROR_KERNEL_MUTEX_LOCKED) return result;
         if (timeout && timeout.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         return mutex.waiters.wait(thread, count, timeout, callbacks, {
-            resume: () => {
-                const result = mutex.acquire(thread, count);
-                return result === Errors.ERROR_KERNEL_MUTEX_LOCKED ? undefined : result;
-            },
+            resume: MutexManager.resumeLock({mutex, thread, count}),
         });
     }
 
@@ -157,3 +161,5 @@ export class MutexManager {
         for (const mutex of this.mutexes.list()) mutex.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, -Infinity, false);
     }
 }
+
+registerStatePrototype('Mutex', Mutex.prototype);

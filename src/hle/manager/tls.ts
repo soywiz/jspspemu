@@ -1,3 +1,4 @@
+import {registerStatePrototype} from "../../global/state_callback";
 import type {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
@@ -198,3 +199,5 @@ export class TlsPoolManager {
         this.slots.fill(null);
     }
 }
+
+registerStatePrototype('TlsPool', TlsPool.prototype);

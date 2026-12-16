@@ -35,13 +35,16 @@ export class EmulatorController {
         };
         emulator.config.language = Config.detectLanguage();
         driver.register(emulator.memory);
-        emulator.captureDisplayFrame = () => driver.captureFrame();
+        let frameContext: Emulator['context'] | undefined;
+        emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
+        emulator.restoreDisplayFrame = frame => driver.restoreFrame(frame);
         emulator.onPic0.add(data => Html5Icons.setPic0(data));
         emulator.onDrawBatches.add((drawBufferData, batches) => {
             emulator.display.setEnabledDisplay(false);
             const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches);
             driver.invalidatedMemoryAll();
             driver.drawBatchesTransfer(transfer);
+            frameContext = emulator.context;
             emulator.gpu.sync();
         });
         emulator.audio.onPlayDataAsync.add((id: number, channels: number, data: Int16Array, left: number, right: number) => {

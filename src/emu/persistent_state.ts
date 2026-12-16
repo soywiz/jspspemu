@@ -1,0 +1,453 @@
+import {InstructionCache, InvalidatableCpuFunction} from "../core/cpu/cpu_core";
+import {PspControllerContributor} from "../core/controller";
+import {InterruptHandler, InterruptHandlers} from "../core/interrupt";
+import {PspGpuCallback} from "../core/gpu/gpu_core";
+import {DisplayFrameState, OptimizedBatch} from "../core/gpu/gpu_vertex";
+import {Integer64} from "../global/int64";
+import {getStateCallback, getStatePrototypes, restoreStateCallback} from "../global/state_callback";
+import {BaseAsyncStream, GrowableStream, Stream} from "../global/stream";
+import {PromiseFast, WaitingThreadInfo} from "../global/utils";
+import {HleDirectory, HleFile, Uri} from "../hle/manager/file";
+import {Callback} from "../hle/manager/callback";
+import {PspAudioChannel, Sample} from "../core/audio";
+import {KernelWaitQueue} from "../hle/manager/waitqueue";
+import {MyStorage} from "../hle/vfs/indexeddb";
+import {FileOpenFlags, VfsEntry, VfsEntryStream} from "../hle/vfs/vfs";
+import {StorageVfs, StorageVfsEntry} from "../hle/vfs/vfs_storage";
+import {MemoryVfsEntry} from "../hle/vfs/vfs_memory";
+
+type Value = string | number | boolean | null | [number] | [string];
+type Properties = [string, Value, number][];
+type Entries = [Value, Value][];
+type Page = [offset: number, size: number];
+type Node = (
+    {kind: 'object', prototype: string, properties: Properties} |
+    {kind: 'array', length: number, properties: Properties} |
+    {kind: 'map' | 'weakmap', entries: Entries} |
+    {kind: 'set', values: Value[]} |
+    {kind: 'date', time: Value} |
+    {kind: 'buffer', size: number, pages: Page[]} |
+    {kind: 'view', type: string, buffer: Value, offset: number, length: number} |
+    {kind: 'wasm', buffer: Value} |
+    {kind: 'cardFile', path: string} |
+    {kind: 'reference'} |
+    {kind: 'callback', name: string, parameters: Value}
+) & {anchor?: string};
+
+const version = 1;
+const pageSize = 4096;
+const maxFileSize = 256 * 1024 * 1024;
+const maxBufferBytes = 512 * 1024 * 1024;
+const maxMetadataSize = 16 * 1024 * 1024;
+const views = new Map<string, new (buffer: ArrayBuffer, offset: number, length: number) => ArrayBufferView>([
+    Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Uint8Array, Uint8ClampedArray, Uint16Array, Uint32Array, DataView,
+].map(type => [type.name, type] as const));
+const types = Object.entries({Object, InterruptHandler, InterruptHandlers, OptimizedBatch, Integer64, Stream, GrowableStream,
+    WaitingThreadInfo, HleFile, HleDirectory, Uri, KernelWaitQueue, Callback, PspAudioChannel, Sample, PspGpuCallback,
+    VfsEntryStream, MemoryVfsEntry});
+
+function external(value: object) {
+    return value instanceof InstructionCache || value instanceof BaseAsyncStream || value instanceof MyStorage ||
+        value instanceof PspControllerContributor ||
+        (typeof CanvasRenderingContext2D !== 'undefined' && value instanceof CanvasRenderingContext2D) ||
+        (typeof ImageData !== 'undefined' && value instanceof ImageData);
+}
+
+function check(condition: unknown): asserts condition {
+    if (!condition) throw new Error('Invalid or incompatible save state.');
+}
+
+/** Objects that the current launch owns, including callbacks that close over the emulator. */
+export class StateBindings {
+    readonly names = new Map<object, string>();
+    readonly objects = new Map<string, object>();
+    readonly external = new Set<object>();
+    readonly types = new Map<string, object>(types.map(([name, type]) => [name, type.prototype]));
+    readonly typeNames = new Map<object, string>(types.map(([name, type]) => [type.prototype, name]));
+
+    constructor(root: object, live: Record<string, object | undefined>) {
+        for (const [path, value] of Object.entries(live)) {
+            if (value) this.visit(value, '<' + path + '>', true);
+        }
+        this.visit(root, '');
+    }
+
+    private visit(value: unknown, path: string, reference = false) {
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function') || this.names.has(value)) return;
+        this.names.set(value, path);
+        this.objects.set(path, value);
+        if (reference || typeof value === 'function' || external(value) || value instanceof Promise) {
+            this.external.add(value);
+            return;
+        }
+        if (ArrayBuffer.isView(value) || value instanceof WebAssembly.Memory) {
+            this.visit(value.buffer, path + '/buffer');
+        } else if (value instanceof Map || value instanceof Set) {
+            let index = 0;
+            for (const entry of value) {
+                if (value instanceof Map) {
+                    this.visit(entry[0], path + '/key/' + index);
+                    this.visit(entry[1], path + '/value/' + index);
+                } else {
+                    this.visit(entry, path + '/value/' + index);
+                }
+                index++;
+            }
+        } else if (!(value instanceof ArrayBuffer || value instanceof WeakMap || value instanceof Date)) {
+            const prototype = Object.getPrototypeOf(value);
+            const name = prototype?.constructor?.name;
+            if (name && !this.types.has(name)) {
+                this.types.set(name, prototype);
+                this.typeNames.set(prototype, name);
+            }
+            for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+                this.visit(descriptor.value, path + '/' + JSON.stringify(key));
+            }
+        }
+    }
+
+    typeName(prototype: object) {
+        return this.typeNames.get(prototype) ?? Array.from(getStatePrototypes()).find(([, type]) => type === prototype)?.[0];
+    }
+
+    prototype(name: string) {
+        return this.types.get(name) ?? Array.from(getStatePrototypes()).find(([key]) => key === name)?.[1];
+    }
+}
+
+export function encodeState(root: object, bindings: StateBindings, game: string, time: number, vblankEnd: boolean, frame?: DisplayFrameState) {
+    const ids = new Map<object, number>();
+    const nodes: Node[] = [];
+    const chunks: Uint8Array[] = [];
+    let chunkSize = 0;
+    const weakMaps: {map: WeakMap<object, unknown>, entries: Entries, seen: Set<object>}[] = [];
+
+    function encode(value: unknown, path: string): Value {
+        if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+        if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0) ? value : [Object.is(value, -0) ? '-0' : String(value)];
+        if (value === undefined) return ['undefined'];
+        if (value instanceof InvalidatableCpuFunction) return null;
+        if (typeof value !== 'object' && typeof value !== 'function') throw unsupported(path, typeof value);
+        const previous = ids.get(value);
+        if (previous !== undefined) return [previous];
+
+        const id = nodes.length;
+        ids.set(value, id);
+        nodes.push(null!);
+        const anchor = bindings.names.get(value);
+        let node: Node;
+        if (bindings.external.has(value)) {
+            node = {kind: 'reference'};
+        } else if (value instanceof StorageVfsEntry) {
+            if (!value.openPath) throw unsupported(path, 'closed Memory Stick file');
+            node = {kind: 'cardFile', path: value.openPath};
+        } else if (typeof value === 'function') {
+            const callback = getStateCallback(value);
+            if (!callback) throw unsupported(path, 'callback');
+            node = {kind: 'callback', name: callback.name, parameters: encode(callback.parameters(), path + '/parameters')};
+        } else if (ArrayBuffer.isView(value)) {
+            node = {kind: 'view', type: value.constructor.name, buffer: encode(value.buffer, path + '/buffer'),
+                offset: value.byteOffset, length: value instanceof DataView ? value.byteLength : (value as Uint8Array).length};
+        } else if (value instanceof ArrayBuffer) {
+            const pages: Page[] = [];
+            const bytes = new Uint8Array(value);
+            const stride = bytes.length < 1024 * 1024 ? Math.max(1, bytes.length) : pageSize;
+            const words = stride === pageSize && bytes.length % 4 === 0 ? new Uint32Array(value) : undefined;
+            for (let offset = 0; offset < bytes.length; offset += stride) {
+                const end = Math.min(offset + stride, bytes.length);
+                if (words) {
+                    let word = offset / 4;
+                    while (word < end / 4 && words[word] === 0) word++;
+                    if (word === end / 4) continue;
+                }
+                const chunk = bytes.slice(offset, end);
+                chunks.push(chunk);
+                pages.push([offset, chunk.length]);
+                chunkSize += chunk.length;
+                check(chunkSize <= maxFileSize);
+            }
+            node = {kind: 'buffer', size: bytes.length, pages};
+        } else if (value instanceof WebAssembly.Memory) {
+            node = {kind: 'wasm', buffer: encode(value.buffer, path + '/buffer')};
+        } else if (value instanceof Date) {
+            node = {kind: 'date', time: encode(value.getTime(), path)};
+        } else if (value instanceof Map) {
+            node = {kind: 'map', entries: Array.from(value, ([key, item]) =>
+                [encode(key, path + '/key'), encode(item, path + '/value')])};
+        } else if (value instanceof Set) {
+            node = {kind: 'set', values: Array.from(value, item => encode(item, path + '/value'))};
+        } else if (value instanceof WeakMap) {
+            const entries: Entries = [];
+            weakMaps.push({map: value, entries, seen: new Set()});
+            node = {kind: 'weakmap', entries};
+        } else {
+            if (external(value) || value instanceof Promise) throw unsupported(path, value.constructor.name);
+            const prototype = Object.getPrototypeOf(value);
+            const type = prototype === null ? '' : bindings.typeName(prototype);
+            if (!Array.isArray(value) && type === undefined) throw unsupported(path, prototype.constructor.name);
+            const properties: Properties = [];
+            for (const key of Reflect.ownKeys(value)) {
+                if (typeof key !== 'string') throw unsupported(path, 'symbol property');
+                if (Array.isArray(value) && key === 'length') continue;
+                const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+                if (!('value' in descriptor)) throw unsupported(path + '/' + key, 'accessor');
+                const item = key === '_promise' && value instanceof PromiseFast && value.settled ? undefined : descriptor.value;
+                const flags = Number(descriptor.writable) | (Number(descriptor.enumerable) << 1) | (Number(descriptor.configurable) << 2);
+                properties.push([key, encode(item, path + '/' + key), flags]);
+            }
+            node = Array.isArray(value) ? {kind: 'array', length: value.length, properties} : {kind: 'object', prototype: type!, properties};
+        }
+        nodes[id] = Object.assign(node, {anchor});
+        return [id];
+    }
+
+    encode(root, 'emulator');
+    const display = encode(frame, 'display frame');
+    let visited = 0;
+    while (visited !== ids.size) {
+        visited = ids.size;
+        for (const {map, entries, seen} of weakMaps) {
+            for (const [key, id] of ids) {
+                if (seen.has(key)) continue;
+                seen.add(key);
+                if (map.has(key)) entries.push([[id], encode(map.get(key), 'weak map')]);
+            }
+        }
+    }
+
+    const metadata = new TextEncoder().encode(JSON.stringify({version, game, time, vblankEnd, nodes, display}));
+    check(metadata.length <= maxMetadataSize && metadata.length + chunkSize + 4 <= maxFileSize);
+    const result = new Uint8Array(4 + metadata.length + chunkSize);
+    new DataView(result.buffer).setUint32(0, metadata.length, true);
+    result.set(metadata, 4);
+    let offset = 4 + metadata.length;
+    for (const chunk of chunks) {
+        result.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return result.buffer;
+}
+
+function unsupported(path: string, type: string) {
+    return new Error(`The current state cannot be saved to the Memory Stick (${type} at ${path}).`);
+}
+
+function stateHeader(data: ArrayBuffer, game: string) {
+    check(data.byteLength >= 4 && data.byteLength <= maxFileSize);
+    const length = new DataView(data).getUint32(0, true);
+    check(length <= maxMetadataSize && length <= data.byteLength - 4);
+    const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)));
+    check(metadata.version === version && metadata.game === game &&
+        typeof metadata.time === 'number' && Number.isFinite(metadata.time) && typeof metadata.vblankEnd === 'boolean');
+    check(Array.isArray(metadata.nodes) && metadata.nodes.length > 0 && metadata.nodes[0]?.anchor === '');
+    return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + length,
+        time: metadata.time as number, vblankEnd: metadata.vblankEnd as boolean};
+}
+
+export async function reopenStateFiles(data: ArrayBuffer, game: string, storage: StorageVfs) {
+    const files = new Map<number, VfsEntry>();
+    const {nodes} = stateHeader(data, game);
+    try {
+        for (const [index, node] of nodes.entries()) {
+            if (node.kind !== 'cardFile') continue;
+            check(typeof node.path === 'string' && node.path.length > 0);
+            const entry = await storage.openPromiseAsync(node.path, FileOpenFlags.Read, 0);
+            files.set(index, entry);
+            check(entry instanceof StorageVfsEntry);
+        }
+        return files;
+    } catch (error) {
+        for (const file of files.values()) file.close();
+        throw error;
+    }
+}
+
+export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>) {
+    const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
+    const objects: object[] = [];
+    const actions: (() => void)[] = [];
+    const assigned = new Set<object>();
+    let cursor = start;
+    let bufferBytes = 0;
+
+    function read(value: Value): any {
+        if (!Array.isArray(value)) {
+            check(value === null || ['string', 'number', 'boolean'].includes(typeof value));
+            return value;
+        }
+        const [key] = value;
+        if (typeof key === 'number') {
+            check(Number.isInteger(key) && key >= 0 && key < nodes.length);
+            return create(key);
+        }
+        switch (key) {
+            case 'undefined': return undefined;
+            case '-0': return -0;
+            case 'NaN': return NaN;
+            case 'Infinity': return Infinity;
+            case '-Infinity': return -Infinity;
+            default: throw new Error('Invalid save state value.');
+        }
+    }
+
+    function create(index: number): object {
+        if (objects[index]) return objects[index];
+        const node = nodes[index];
+        const anchor = node.anchor === undefined ? undefined : bindings.objects.get(node.anchor);
+        check(node.anchor === undefined || anchor !== undefined);
+        switch (node.kind) {
+            case 'reference':
+                check(anchor && bindings.external.has(anchor));
+                return objects[index] = anchor;
+            case 'cardFile': {
+                const file = files?.get(index);
+                check(file instanceof StorageVfsEntry && file.openPath === node.path);
+                return objects[index] = file;
+            }
+            case 'callback':
+                check(!anchor);
+                return objects[index] = restoreStateCallback(node.name, () => read(node.parameters));
+            case 'buffer': {
+                check(Number.isSafeInteger(node.size) && node.size >= 0);
+                bufferBytes += node.size;
+                check(bufferBytes <= maxBufferBytes);
+                const buffer = anchor ?? new ArrayBuffer(node.size);
+                check(buffer instanceof ArrayBuffer && buffer.byteLength === node.size);
+                return objects[index] = buffer;
+            }
+            case 'wasm': {
+                check(node.buffer instanceof Array && typeof node.buffer[0] === 'number');
+                const buffer = read(node.buffer);
+                if (anchor) {
+                    check(anchor instanceof WebAssembly.Memory && anchor.buffer === buffer);
+                    return objects[index] = anchor;
+                }
+                throw new Error('The saved WebAssembly memory is unavailable in this session.');
+            }
+            case 'view': {
+                const view = views.get(node.type);
+                const buffer = read(node.buffer);
+                check(view && buffer instanceof ArrayBuffer);
+                check(Number.isSafeInteger(node.offset) && Number.isSafeInteger(node.length) && node.offset >= 0 && node.length >= 0);
+                if (anchor) {
+                    check(ArrayBuffer.isView(anchor) && anchor.constructor === view && anchor.buffer === buffer &&
+                        anchor.byteOffset === node.offset && (anchor instanceof DataView ? anchor.byteLength : (anchor as Uint8Array).length) === node.length);
+                    return objects[index] = anchor;
+                }
+                return objects[index] = new view(buffer, node.offset, node.length);
+            }
+            case 'date':
+                check(!anchor || anchor instanceof Date);
+                return objects[index] = anchor ?? new Date(0);
+            case 'array':
+                check(!anchor || Array.isArray(anchor));
+                return objects[index] = anchor ?? [];
+            case 'map':
+                check(!anchor || anchor instanceof Map);
+                return objects[index] = anchor ?? new Map();
+            case 'weakmap':
+                check(!anchor || anchor instanceof WeakMap);
+                return objects[index] = anchor ?? new WeakMap();
+            case 'set':
+                check(!anchor || anchor instanceof Set);
+                return objects[index] = anchor ?? new Set();
+            case 'object': {
+                const prototype = node.prototype === '' ? null : bindings.prototype(node.prototype);
+                check(prototype !== undefined && (!anchor || Object.getPrototypeOf(anchor) === prototype));
+                return objects[index] = anchor ?? Object.create(prototype);
+            }
+            default: throw new Error('Unknown save state object.');
+        }
+    }
+
+    for (let index = 0; index < nodes.length; index++) {
+        const node = nodes[index];
+        const target = create(index);
+        check(!assigned.has(target) && (node.kind === 'reference' || !bindings.external.has(target)));
+        assigned.add(target);
+        switch (node.kind) {
+            case 'array':
+            case 'object': {
+                check(node.kind !== 'array' || (Number.isSafeInteger(node.length) && node.length >= 0 && node.length <= 0xffffffff));
+                const properties = new Map(node.properties.map(([key, value, flags]) => {
+                    check(typeof key === 'string' && (node.kind !== 'array' || key !== 'length') && Number.isInteger(flags) && flags >= 0 && flags <= 7);
+                    return [key, {value: read(value), writable: !!(flags & 1), enumerable: !!(flags & 2), configurable: !!(flags & 4)}];
+                }));
+                // Baseline properties can include readonly data from frozen constants.
+                for (const key of Reflect.ownKeys(target)) {
+                    const old = Object.getOwnPropertyDescriptor(target, key)!;
+                    if (node.kind === 'array' && key === 'length') continue;
+                    check(typeof key === 'string');
+                    const next = properties.get(key);
+                    check(old.configurable || (next && 'value' in old && !next.configurable && old.enumerable === next.enumerable &&
+                        (old.writable || (!next.writable && Object.is(old.value, next.value)))));
+                }
+                check(Object.isExtensible(target) || Array.from(properties.keys()).every(key => Object.prototype.hasOwnProperty.call(target, key)));
+                actions.push(() => {
+                    for (const key of Object.getOwnPropertyNames(target)) {
+                        if (!properties.has(key) && (node.kind !== 'array' || key !== 'length')) Reflect.deleteProperty(target, key);
+                    }
+                    for (const [key, descriptor] of properties) Object.defineProperty(target, key, descriptor);
+                    if (node.kind === 'array') (target as unknown[]).length = node.length;
+                });
+                break;
+            }
+            case 'buffer': {
+                const pages = node.pages.map(([offset, size]) => {
+                    check(Number.isSafeInteger(offset) && Number.isSafeInteger(size) &&
+                        offset >= 0 && size >= 0 && offset + size <= node.size && cursor + size <= data.byteLength);
+                    const bytes = new Uint8Array(data, cursor, size);
+                    cursor += size;
+                    return {offset, bytes};
+                });
+                actions.push(() => {
+                    const buffer = new Uint8Array(target as ArrayBuffer);
+                    buffer.fill(0);
+                    for (const {offset, bytes} of pages) buffer.set(bytes, offset);
+                });
+                break;
+            }
+            case 'date': {
+                const time = read(node.time);
+                check(typeof time === 'number');
+                actions.push(() => (target as Date).setTime(time));
+                break;
+            }
+            case 'map':
+            case 'weakmap': {
+                const entries = node.entries.map(([key, value]) => [read(key), read(value)] as const);
+                if (node.kind === 'weakmap') {
+                    check(entries.every(([key]) => key !== null && (typeof key === 'object' || typeof key === 'function')));
+                    actions.push(() => {
+                        const map = target as WeakMap<object, unknown>;
+                        for (const key of objects) map.delete(key);
+                        for (const [key, value] of entries) map.set(key, value);
+                    });
+                } else {
+                    actions.push(() => {
+                        const map = target as Map<unknown, unknown>;
+                        map.clear();
+                        for (const [key, value] of entries) map.set(key, value);
+                    });
+                }
+                break;
+            }
+            case 'set': {
+                const values = node.values.map(read);
+                actions.push(() => {
+                    const set = target as Set<unknown>;
+                    set.clear();
+                    for (const value of values) set.add(value);
+                });
+                break;
+            }
+            case 'callback':
+                read(node.parameters);
+                break;
+        }
+    }
+    check(cursor === data.byteLength);
+    return {time, vblankEnd, frame: read(display) as DisplayFrameState | undefined,
+        restore: () => actions.forEach(apply => apply())};
+}

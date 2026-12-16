@@ -140,7 +140,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     private clockRunning = false;
     private cancelVblank?: () => void;
     private cancelVblankEnd?: () => void;
-    private vblankWaiters: Array<{target: number, resolve: (result: number) => void}> = [];
+    private vblankWaiters: Array<{target: number, thread?: ThreadWaiter, resolve: (result: number) => void}> = [];
     private lastVblankByThread = new WeakMap<ThreadWaiter, number>();
 
     private getCurrentMs() { return this.clock ? this.clock.microseconds / 1000 : performance.now(); }
@@ -319,7 +319,10 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         clock?.advanceMicroseconds(handler ? PspDisplay.VBLANK_HANDLER_EXIT_US : PspDisplay.VBLANK_NO_HANDLER_US);
         if (ready.length > 0) {
             clock?.advanceMicroseconds(PspDisplay.VBLANK_WAKE_US + PspDisplay.VBLANK_EXTRA_WAITER_US * (ready.length - 1));
-            for (const waiter of ready) waiter.resolve(0);
+            for (const waiter of ready) {
+                if (waiter.thread) this.lastVblankByThread.set(waiter.thread, this.dispatchedVblank);
+                waiter.resolve(0);
+            }
         }
         this.scheduleVblankEnd(this.dispatchedVblank);
     }
@@ -360,10 +363,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
     private waitForVblank(target: number, thread?: ThreadWaiter) {
         const addWaiter = (resolve: (result: number) => void) => {
-            this.vblankWaiters.push({target, resolve: result => {
-                if (thread) this.lastVblankByThread.set(thread, this.dispatchedVblank);
-                resolve(result);
-            }});
+            this.vblankWaiters.push({target, thread, resolve});
         };
         return this.clock || this.canvas ? new PromiseFast<number>(addWaiter) : new Promise<number>(addWaiter);
     }

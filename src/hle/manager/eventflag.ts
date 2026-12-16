@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
@@ -72,6 +73,12 @@ class EventFlag {
 }
 
 export class EventFlagManager {
+    private static readonly onWaitFinish = registerStateCallback('eventFlag.waitFinish', (
+        {flag, output}: {flag: EventFlag, output: Stream | null}, result: number,
+    ) => { if (result !== 0) writeOutput(output, flag.currentPattern); });
+    private static readonly onWaitResume = registerStateCallback('eventFlag.waitResume', (
+        {flag, bits, mode, output}: {flag: EventFlag} & WaitCondition,
+    ) => flag.match(bits, mode, output) ? 0 : undefined);
     private readonly flags: KernelObjectCollection<EventFlag>;
 
     constructor(registry: KernelObjects) {
@@ -130,8 +137,8 @@ export class EventFlagManager {
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (!pendingCallbacks && timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
         return flag.waiters.wait(thread, {bits, mode, output}, timeout, callbacks, {
-            finish: result => { if (result !== 0) writeOutput(output, flag.currentPattern); },
-            resume: () => flag.match(bits, mode, output) ? 0 : undefined,
+            finish: EventFlagManager.onWaitFinish({flag, output}),
+            resume: EventFlagManager.onWaitResume({flag, bits, mode, output}),
         });
     }
 
@@ -168,3 +175,5 @@ export class EventFlagManager {
         for (const flag of this.flags.list()) flag.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, -Infinity, false);
     }
 }
+
+registerStatePrototype('EventFlag', EventFlag.prototype);

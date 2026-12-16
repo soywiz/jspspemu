@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import type {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
@@ -38,6 +39,17 @@ class Transfer {
 }
 
 class MessagePipe {
+    private static readonly resumeTransfer = registerStateCallback('messagePipe.resumeTransfer', (
+        {pipe, transfer, sending, thread}: {pipe: MessagePipe, transfer: Transfer, sending: boolean, thread: Thread},
+    ) => {
+        if (pipe.capacity) {
+            pipe.drainBufferedWaiters(sending, thread);
+            return undefined;
+        }
+        pipe.exchangeWithWaiters(transfer, sending, thread);
+        transfer.writeCount();
+        return transfer.complete ? 0 : undefined;
+    });
     readonly senders = new KernelWaitQueue<Transfer>(this, 'sceKernelSendMsgPipe');
     readonly receivers = new KernelWaitQueue<Transfer>(this, 'sceKernelReceiveMsgPipe');
     private readonly bytes: Uint8Array;
@@ -156,15 +168,7 @@ class MessagePipe {
         }
         const queue = sending ? this.senders : this.receivers;
         return queue.wait(thread, transfer, timeout, callbacks, {
-            resume: () => {
-                if (this.capacity) {
-                    this.drainBufferedWaiters(sending, thread);
-                    return undefined;
-                }
-                this.exchangeWithWaiters(transfer, sending, thread);
-                transfer.writeCount();
-                return transfer.complete ? 0 : undefined;
-            },
+            resume: MessagePipe.resumeTransfer({pipe: this, transfer, sending, thread}),
         });
     }
 
@@ -271,3 +275,6 @@ export class MessagePipeManager {
         for (const pipe of this.pipes.list()) pipe.destroy(false);
     }
 }
+
+registerStatePrototype('Transfer', Transfer.prototype);
+registerStatePrototype('MessagePipe', MessagePipe.prototype);

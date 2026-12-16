@@ -1,3 +1,5 @@
+import {registerStateCallback} from "../../global/state_callback";
+
 interface Timer {
     deadline: number;
     run: () => void;
@@ -9,6 +11,10 @@ const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
 
 export class KernelClock {
+    private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
+        const index = clock.timers.indexOf(timer);
+        if (index >= 0) clock.timers.splice(index, 1);
+    });
     // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
     private cycles = 0;
     private cpuCycleScale = 1;
@@ -58,10 +64,7 @@ export class KernelClock {
             if (this.timeUntilDeadline <= 0) this.wakeScheduler();
             else this.idle();
         }
-        return () => {
-            const index = this.timers.indexOf(timer);
-            if (index >= 0) this.timers.splice(index, 1);
-        };
+        return KernelClock.cancelScheduled({clock: this, timer});
     }
 
     runDue() {

@@ -1,4 +1,5 @@
-﻿import {PromiseFast} from "../../global/utils";
+import {registerStatePrototype} from "../../global/state_callback";
+import {PromiseFast} from "../../global/utils";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from "./vfs";
 import {IIsoNode, Iso} from "../../format/iso";
 import {SceKernelErrors} from "../SceKernelErrors";
@@ -50,3 +51,5 @@ class IsoVfsFile extends VfsEntry {
 		return PromiseFast.resolve(this.node.childs.map(node => IsoVfsFile.statNode(node)));
 	}
 }
+
+registerStatePrototype('IsoVfsFile', IsoVfsFile.prototype);

@@ -1,6 +1,7 @@
 import {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, InterruptManager, PspInterrupts} from "../../core/interrupt";
 import {Integer64} from "../../global/int64";
+import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
 import {SceKernelErrors} from "../SceKernelErrors";
@@ -21,6 +22,28 @@ interface Alarm {
 }
 
 export class AlarmManager {
+    private static readonly dispatchAlarm = registerStateCallback('alarm.dispatch', (
+        {manager, alarm}: {manager: AlarmManager, alarm: Alarm},
+    ) => {
+        manager.clock.advance(interruptEntryCycles);
+        manager.interrupts.enqueue(alarm.handler);
+    });
+    private static readonly finishAlarm = registerStateCallback('alarm.finish', (
+        {manager, alarm, id}: {manager: AlarmManager, alarm: Alarm, id: number}, result: number,
+    ) => {
+        manager.clock.advance(interruptReturnCycles);
+        if (!alarm.handler.enabled) return;
+        if (result <= 0) {
+            manager.cancel(id);
+            return;
+        }
+        const now = manager.clock.microseconds;
+        // Repeat from the previous deadline while it is still possible to keep the cadence.
+        const next = alarm.deadline.getNumber() + result;
+        const timeout = next > now ? next - now : result;
+        alarm.deadline = Integer64.fromNumber(now + timeout);
+        manager.arm(alarm, timeout);
+    });
     private readonly alarms: KernelObjectCollection<Alarm>;
 
     constructor(private clock: KernelClock, private interrupts: InterruptManager, registry: KernelObjects) {
@@ -43,20 +66,7 @@ export class AlarmManager {
             cancelTimer: () => {},
         };
         const id = this.alarms.allocate(alarm);
-        handler.onResult = result => {
-            this.clock.advance(interruptReturnCycles);
-            if (!handler.enabled) return;
-            if (result <= 0) {
-                this.cancel(id);
-                return;
-            }
-            const now = this.clock.microseconds;
-            // Repeat from the previous deadline while it is still possible to keep the cadence.
-            const next = alarm.deadline.getNumber() + result;
-            const timeout = next > now ? next - now : result;
-            alarm.deadline = Integer64.fromNumber(now + timeout);
-            this.arm(alarm, timeout);
-        };
+        handler.onResult = AlarmManager.finishAlarm({manager: this, alarm, id});
         const delayUs = delay.high < 0 ? maximumDelay : delay.getNumber();
         // The timer has a minimum arming delay and status reports the requested deadline.
         this.arm(alarm, Math.max(minimumFirstDelay, Math.min(delayUs, maximumDelay)));
@@ -87,9 +97,6 @@ export class AlarmManager {
     }
 
     private arm(alarm: Alarm, delay: number) {
-        alarm.cancelTimer = this.clock.schedule(delay, () => {
-            this.clock.advance(interruptEntryCycles);
-            this.interrupts.enqueue(alarm.handler);
-        });
+        alarm.cancelTimer = this.clock.schedule(delay, AlarmManager.dispatchAlarm({manager: this, alarm}));
     }
 }

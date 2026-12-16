@@ -33,6 +33,7 @@ export class StorageVfs extends Vfs {
     private pending = Promise.resolve();
     private queued = 0;
     private files = new Map<string, OpenFile>();
+    private entries = new Set<StorageVfsEntry>();
     private readonly recent = new Map<string, OpenFile>();
 
     constructor(private key: string, private directories: readonly string[] = []) { super(); }
@@ -232,9 +233,15 @@ export class StorageVfs extends Vfs {
     private openFile(file: OpenFile) {
         file.handles++;
         this.files.set(file.key, file);
-        return new StorageVfsEntry(file, (offset, data, truncate) => this.write(file, offset, data, truncate),
-            () => this.release(file));
+        const entry = new StorageVfsEntry(file, (offset, data, truncate) => this.write(file, offset, data, truncate), () => {
+            this.entries.delete(entry);
+            this.release(file);
+        });
+        this.entries.add(entry);
+        return entry;
     }
+
+    getOpenFileEntries() { return Array.from(this.entries); }
 
     private write(file: OpenFile, position: number | undefined, data: ArrayBuffer, truncate: boolean) {
         return this.enqueue(async () => {
@@ -419,11 +426,13 @@ class StorageDirectory extends VfsEntry {
     enumerateAsync() { return PromiseFast.fromPromise(this.enumerate()); }
 }
 
-class StorageVfsEntry extends VfsEntry {
+export class StorageVfsEntry extends VfsEntry {
     private closed = false;
 
     constructor(private file: OpenFile, private write: (offset: number | undefined, data: ArrayBuffer, truncate: boolean) => Promise<number>,
         private release: () => void) { super(); }
+
+    get openPath() { return this.closed ? undefined : this.file.record.name; }
 
     readChunkImmediate(offset: number, length: number) { return this.file.record.content.slice(offset, offset + length).buffer; }
     readChunkAsync(offset: number, length: number) { return PromiseFast.resolve(this.readChunkImmediate(offset, length)); }

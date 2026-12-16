@@ -1,9 +1,29 @@
 import {PspAudio, SrcChannel} from "../../core/audio";
 import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
+import {registerStateCallback} from "../../global/state_callback";
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {Thread} from "./thread";
+
+const finishSrc = registerStateCallback('audio.finishSrc', (
+    {channel, audio, thread, result, promise, resolve}: {channel: SrcChannel, audio: PspAudio,
+        thread: Thread, result: number, promise: PromiseFast<number>, resolve: (value: number) => void},
+) => {
+    channel.waiting = false;
+    const active = audio.getSrcChannel(thread.manager.clock.microseconds);
+    const status = active === channel ? result : SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
+    if (active === channel) channel.completion = false;
+    thread.completeWait(promise, status);
+    resolve(status);
+});
+
+export const cancelAudioWait = registerStateCallback('audio.cancelWait', (
+    {cancel, channel}: {cancel: () => void, channel: {waiting: boolean}},
+) => {
+    cancel();
+    channel.waiting = false;
+});
 
 function queueSrc(channel: SrcChannel, now: number, volume: number, buffer: Stream) {
 	if (!channel.queuedUntil.length) channel.completion = true;
@@ -38,19 +58,9 @@ export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null
 	}
 
 	channel.waiting = true;
-	let cancel!: () => void;
-	const promise = new PromiseFast<number>(resolve => {
-		cancel = clock.schedule(deadline - now, () => {
-			channel.waiting = false;
-			const active = audio.getSrcChannel(clock.microseconds);
-			const status = active === channel ? result : SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
-			if (active === channel) channel.completion = false;
-			thread.completeWait(promise, status);
-			resolve(status);
-		});
-	});
-	return new WaitingThreadInfo('sceAudioSRCOutputBlocking', channel, promise, AcceptCallbacks.NO, Compensate.NO, () => {
-		cancel();
-		channel.waiting = false;
-	});
+	let resolve!: (value: number) => void;
+	const promise = new PromiseFast<number>(finish => { resolve = finish; });
+	const cancel = clock.schedule(deadline - now, finishSrc({channel, audio, thread, result, promise, resolve}));
+	return new WaitingThreadInfo('sceAudioSRCOutputBlocking', channel, promise, AcceptCallbacks.NO, Compensate.NO,
+		cancelAudioWait({cancel, channel}));
 }

@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz} from "../../global/struct";
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
@@ -19,6 +20,15 @@ class SemaphoreInfo extends Struct {
 }
 
 class Semaphore {
+    private static readonly onTimeout = registerStateCallback('semaphore.timeout', (semaphore: Semaphore) => {
+        semaphore.waiters.cleanup();
+        if (!(semaphore.attributes & PRIORITY_ORDER)) semaphore.wakeAvailable(-Infinity, true);
+    });
+    private static readonly onResume = registerStateCallback('semaphore.resume', ({semaphore, count}: {semaphore: Semaphore, count: number}) => {
+        if (count > semaphore.currentCount) return undefined;
+        semaphore.currentCount -= count;
+        return 0;
+    });
     currentCount: number;
     readonly waiters = new KernelWaitQueue<number>(this, 'sceKernelWaitSema');
     get waitingCount() { return this.waiters.entries.length; }
@@ -38,15 +48,8 @@ class Semaphore {
 
     wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
         return this.waiters.wait(thread, count, timeout, callbacks, {
-            timeout: () => {
-                this.waiters.cleanup();
-                if (!(this.attributes & PRIORITY_ORDER)) this.wakeAvailable(-Infinity, true);
-            },
-            resume: () => {
-                if (count > this.currentCount) return undefined;
-                this.currentCount -= count;
-                return 0;
-            },
+            timeout: Semaphore.onTimeout(this),
+            resume: Semaphore.onResume({semaphore: this, count}),
         });
     }
 
@@ -154,3 +157,5 @@ export class SemaphoreManager {
         for (const semaphore of this.semaphores.list()) semaphore.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, -Infinity, false);
     }
 }
+
+registerStatePrototype('Semaphore', Semaphore.prototype);

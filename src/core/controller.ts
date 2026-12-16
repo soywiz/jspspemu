@@ -9,11 +9,13 @@ import {
 import {MathUtils} from "../global/math";
 import {Component, EmulatedClock} from "./component";
 import {Stream} from "../global/stream";
+import {registerStateCallback} from "../global/state_callback";
 import {PromiseFast} from "../global/utils";
 
 export const CTRL_SAMPLE_CAPACITY = 64;
 
 export class PspController implements IPspController {
+    private static readonly sampleTimer = registerStateCallback('controller.sampleTimer', (controller: PspController) => controller.sampleDue());
     data = new SceCtrlData()
     samplingMode = 0;
     private cycle = 0;
@@ -44,6 +46,8 @@ export class PspController implements IPspController {
     }
 
     getContributors() { return this.contributors.slice(); }
+
+    get hostInputContributors() { return this.contributors as readonly PspControllerContributor[]; }
 
     addContributors(...contributors: PspControllerContributor[]) {
         this.contributors.push(...contributors)
@@ -87,26 +91,40 @@ export class PspController implements IPspController {
         this.scheduleSample();
     }
 
+    pauseHostSampling() {
+        if (this.clock) return;
+        this.cancelSample?.();
+        this.cancelSample = undefined;
+    }
+
+    resumeHostSampling(rewindMs = 0) {
+        if (this.clock || !this.registered || !this.cycle) return;
+        this.nextSampleTime += rewindMs * 1000;
+        this.scheduleSample();
+    }
+
     private scheduleSample() {
         const delay = this.nextSampleTime - this.currentMicroseconds;
-        const sample = () => {
-            this.cancelSample = undefined;
-            const now = this.currentMicroseconds;
-            const due = Math.floor((now - this.nextSampleTime) / this.cycle) + 1;
-            const missed = Math.max(0, due - CTRL_SAMPLE_CAPACITY);
-            this.nextSampleTime += missed * this.cycle;
-            this.latchSamplingCount += missed;
-            for (let i = missed; i < due; i++) {
-                this.sample(this.nextSampleTime >>> 0);
-                this.nextSampleTime += this.cycle;
-            }
-            this.scheduleSample();
-        };
+        const sample = PspController.sampleTimer(this);
         if (this.clock) this.cancelSample = this.clock.schedule(Math.max(1, delay), sample);
         else {
             const timer = setTimeout(sample, Math.max(0, Math.ceil(delay / 1000)));
             this.cancelSample = () => clearTimeout(timer);
         }
+    }
+
+    private sampleDue() {
+        this.cancelSample = undefined;
+        const now = this.currentMicroseconds;
+        const due = Math.floor((now - this.nextSampleTime) / this.cycle) + 1;
+        const missed = Math.max(0, due - CTRL_SAMPLE_CAPACITY);
+        this.nextSampleTime += missed * this.cycle;
+        this.latchSamplingCount += missed;
+        for (let i = missed; i < due; i++) {
+            this.sample(this.nextSampleTime >>> 0);
+            this.nextSampleTime += this.cycle;
+        }
+        this.scheduleSample();
     }
 
     private sample(timeStamp: number) {

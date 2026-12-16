@@ -13,6 +13,7 @@ import {waitAsync} from "../../global/async";
 import {Integer64} from "../../global/int64";
 import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./memory";
 import {
     CpuConfig,
@@ -96,6 +97,20 @@ interface StackFrame {
 }
 
 export class Thread {
+    private static readonly cancelSleep = registerStateCallback('thread.cancelSleep', (thread: Thread) => {
+        thread.wakeupPromise = null;
+        thread.wakeupFunc = null;
+    });
+    private static readonly finishDelay = registerStateCallback('thread.finishDelay', (
+        {thread, promise, resolve, result}: {thread: Thread, promise: PromiseFast<number | Integer64>,
+            resolve: (value: number | Integer64) => void, result: number | Integer64},
+    ) => {
+        thread.completeWait(promise, result);
+        resolve(result);
+    });
+    private static readonly finishPromiseWait = registerStateCallback('thread.finishPromiseWait', (
+        {thread, promise, startTime}: {thread: Thread, promise: PromiseFast<any>, startTime?: number}, result: unknown,
+    ) => thread.completeWait(promise, result, startTime));
     id: number = 0;
 	initialPriority: number = 10;
 	entryPoint: number = 0;
@@ -201,10 +216,7 @@ export class Thread {
             this.wakeupCount--;
             return 0;
         }
-        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks, Compensate.NO, () => {
-            this.wakeupPromise = null;
-            this.wakeupFunc = null;
-        });
+        return new WaitingThreadInfo('sceKernelSleepThread', this, this.getWakeupPromise(), callbacks, Compensate.NO, Thread.cancelSleep(this));
 	}
 
 	wakeup() {
@@ -229,13 +241,9 @@ export class Thread {
 	delay<T extends number | Integer64>(microseconds: number, callbacks: AcceptCallbacks, result: T): WaitingThreadInfo<T>;
 	delay(microseconds: number, callbacks: AcceptCallbacks, result: number | Integer64 = 0) {
         const delay = Math.max(microseconds, 200) + 10;
-        let cancel!: () => void;
-        const promise = new PromiseFast<number | Integer64>(resolve => {
-            cancel = this.manager.clock.schedule(delay, () => {
-                this.completeWait(promise, result);
-                resolve(result);
-            });
-        });
+        let resolve!: (value: number | Integer64) => void;
+        const promise = new PromiseFast<number | Integer64>(finish => { resolve = finish; });
+        const cancel = this.manager.clock.schedule(delay, Thread.finishDelay({thread: this, promise, resolve, result}));
         return new WaitingThreadInfo('sceKernelDelayThread', this, promise, callbacks, Compensate.NO, cancel);
     }
 
@@ -306,7 +314,7 @@ export class Thread {
 
 		//console.log(promise);
 
-        promise.thenFast(result => this.completeWait(promise, result, compensate === Compensate.YES ? startTime : undefined));
+        promise.thenFast(Thread.finishPromiseWait({thread: this, promise, startTime: compensate === Compensate.YES ? startTime : undefined}));
     }
 
     completeWait(promise: PromiseFast<any>, result: any, startTime?: number) {
@@ -592,6 +600,8 @@ export class Thread {
         CpuExecutor.executeAtPC(this.state, performance.now() + 4)
     }
 }
+
+registerStatePrototype('Thread', Thread.prototype);
 
 export class ThreadManager implements Component {
     readonly threadUids: KernelObjectCollection<Thread>;

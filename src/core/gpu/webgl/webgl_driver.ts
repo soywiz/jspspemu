@@ -19,7 +19,7 @@ import {PromiseFast, Signal0, Signal1} from "../../../global/utils";
 import {ClearBufferSet, GL} from "./webgl_enums";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {shader_frag, shader_vert} from "./webgl_shaders";
-import {BatchesTransfer, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
+import {BatchesTransfer, DisplayFrameState, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
 import {clipPrimitives, projectLines, projectTriangles} from '../gpu_clipping';
@@ -444,21 +444,24 @@ export class WebGlPspDrawDriver {
         return pixels;
     }
 
-    captureFrame() {
-        const transfer = this.lastTransfer;
-        const normal = this.carriedNormal.slice();
-        const texcoord = this.carriedTexcoord.slice();
-        const transferNormal = this.lastTransferNormal.slice();
-        const transferTexcoord = this.lastTransferTexcoord.slice();
-        return () => {
-            this.invalidatedMemoryAll();
-            this.lastTransfer = transfer;
-            this.lastTransferNormal.set(transferNormal);
-            this.lastTransferTexcoord.set(transferTexcoord);
-            this.carriedNormal.set(normal);
-            this.carriedTexcoord.set(texcoord);
-            this.redrawLastTransfer();
+    captureFrame(): DisplayFrameState {
+        return {
+            transfer: this.lastTransfer,
+            normal: this.carriedNormal.slice(),
+            texcoord: this.carriedTexcoord.slice(),
+            transferNormal: this.lastTransferNormal.slice(),
+            transferTexcoord: this.lastTransferTexcoord.slice(),
         };
+    }
+
+    restoreFrame(frame: DisplayFrameState) {
+        this.invalidatedMemoryAll();
+        this.lastTransfer = frame.transfer;
+        this.lastTransferNormal.set(frame.transferNormal);
+        this.lastTransferTexcoord.set(frame.transferTexcoord);
+        this.carriedNormal.set(frame.normal);
+        this.carriedTexcoord.set(frame.texcoord);
+        this.redrawLastTransfer();
     }
 	
 	redrawLastTransfer(): void {

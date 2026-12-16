@@ -188,7 +188,7 @@ function webUrl(value: string) {
 }
 
 async function load(source: string | File) {
-    if (loading) return;
+    if (loading || changingState) return;
 
     loading = true;
     launchSequence++;

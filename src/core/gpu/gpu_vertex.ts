@@ -195,6 +195,14 @@ export interface BatchesTransfer {
 	batches: OptimizedBatchTransfer[];
 }
 
+export interface DisplayFrameState {
+    transfer: BatchesTransfer | null;
+    normal: Float32Array;
+    texcoord: Float32Array;
+    transferNormal: Float32Array;
+    transferTexcoord: Float32Array;
+}
+
 export class OptimizedDrawBufferTransfer {
 	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[]):BatchesTransfer {
 		const chunks: { offset: number, size: number, data: ArrayBufferView }[] = [];

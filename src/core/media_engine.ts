@@ -2,6 +2,7 @@ import {CpuConfig, CpuState} from './cpu/cpu_core';
 import type {SyscallManager} from './cpu/cpu_core';
 import {interpretCpuInstruction} from './cpu/cpu_interpreter';
 import {MathFloat} from '../global/math';
+import {registerStateCallback} from '../global/state_callback';
 import {ProgramExitException} from '../global/utils';
 import {Memory} from './memory';
 import type {WordMmio} from './memory';
@@ -71,6 +72,7 @@ class MediaEngineMemory extends Memory {
 }
 
 export class MediaEngine implements WordMmio {
+    private static readonly runSlice = registerStateCallback('mediaEngine.runSlice', (engine: MediaEngine) => engine.run());
     private readonly boot = new Int32Array(0x100000 / 4);
     private readonly system = new Int32Array(0x100 / 4);
     private readonly protection = new Int32Array(0x50 / 4);
@@ -163,7 +165,7 @@ export class MediaEngine implements WordMmio {
     }
 
     private schedule() {
-        this.cancelSlice = this.clock.schedule(sliceMicroseconds, () => this.run());
+        this.cancelSlice = this.clock.schedule(sliceMicroseconds, MediaEngine.runSlice(this));
     }
 
     private run() {

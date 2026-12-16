@@ -2,6 +2,7 @@ import "./window"
 import "./array"
 import "./math"
 import {BitUtils, MathFloat, MathUtils} from "./math";
+import {registerStateCallback, registerStatePrototype} from "./state_callback";
 
 const _self: any = (typeof window != 'undefined') ? window : self;
 
@@ -857,18 +858,22 @@ export class Signal2Cancelable<T1, T2> implements Cancelable {
 }
 
 export class WatchValue<T> {
+    private static readonly finishWait = registerStateCallback('watchValue.finishWait', (
+        wait: {expected: unknown, resolve: () => void, subscription?: Cancelable}, changed: unknown,
+    ) => {
+        if (changed == wait.expected) {
+            wait.subscription?.cancel();
+            wait.resolve();
+        }
+    });
 	private _value:T;
 	onChanged:Signal1<T> = new Signal1<T>();
 	constructor(value:T) { this._value = value; }
 	waitUntilValueAsync(expectedValue:T) {
 		if (this.value == expectedValue) return PromiseFast.resolve();
-		return new PromiseFast((resolve, reject) => {
-			let cancelable = this.onChanged.add(changed => {
-				if (changed == expectedValue) {
-					cancelable.cancel();
-					resolve();
-				}
-			});
+		return new PromiseFast(resolve => {
+			const wait: {expected: unknown, resolve: () => void, subscription?: Cancelable} = {expected: expectedValue, resolve};
+			wait.subscription = this.onChanged.add(WatchValue.finishWait(wait));
 		});
 	}
 	set value(value:T) {
@@ -1202,6 +1207,24 @@ Promise.prototype.thenFast = Promise.prototype.then;
 
 // Note that this class is used since Promise.then is not executed immediately and that could lead to performance issues on critical paths
 export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
+    private static readonly bindResolve = registerStateCallback('promise.resolve', (promise: PromiseFast<any>, value?: any) => promise._resolve(value));
+    private static readonly bindReject = registerStateCallback('promise.reject', (promise: PromiseFast<any>, error: unknown) => promise._reject(error));
+    private static readonly bindContinuation = registerStateCallback('promise.continue', (
+        {promise, run}: {promise: PromiseFast<any>, run: (value: any) => any}, value: any,
+    ) => {
+        try {
+            const result = run(value);
+            if (result instanceof PromiseFast) {
+                promise.source = result;
+                result.thenFast(PromiseFast.bindResolve(promise), PromiseFast.bindReject(promise));
+            } else {
+                promise._resolve(result);
+            }
+        } catch (error) {
+            promise._reject(error);
+        }
+    });
+
     private static pendingHostWork = 0;
     static get hasPendingHostWork() { return this.pendingHostWork > 0; }
     get settled() { return this._solved; }
@@ -1310,9 +1333,8 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 		});
 	}
 
-	constructor(callback: (resolve: (value?: T) => void, reject: (error: unknown) => void) => void) {
-        // @ts-ignore
-		callback(this._resolve.bind(this), this._reject.bind(this));
+	constructor(callback?: (resolve: (value?: T) => void, reject: (error: unknown) => void) => void) {
+		callback?.(PromiseFast.bindResolve(this), PromiseFast.bindReject(this));
 	}
 
 	private _promise?: Promise<T>
@@ -1353,43 +1375,9 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 	thenFast<Q>(resolved: (value: T) => PromiseFast<Q>, rejected?: (error: Error) => void): PromiseFast<Q>;
 	thenFast<Q>(resolved: (value: T) => Q, rejected?: (error: Error) => void): PromiseFast<Q>;
 	thenFast<Q>(resolved: (value: T) => PromiseFast<Q>, rejected?: (value: Error) => any): PromiseFast<Q> {
-        const promise = new PromiseFast<any>((resolve, reject) => {
-			if (resolved) {
-				this._resolvedCallbacks.push((a: any) => {
-					try {
-                        const result = resolved(a);
-						if (result instanceof PromiseFast) {
-                            promise.source = result;
-							result.thenFast(resolve, reject);
-						} else {
-							resolve(result);
-						}
-					} catch (e) {
-						reject(e);
-					}
-				});
-			} else {
-				this._resolvedCallbacks.push(resolve);
-			}
-
-			if (rejected) {
-				this._rejectedCallbacks.push((a: any) => {
-					try {
-                        const result = rejected(a);
-						if (result instanceof PromiseFast) {
-                            promise.source = result;
-							result.thenFast(resolve, reject);
-						} else {
-							resolve(result);
-						}
-					} catch (e) {
-						reject(e);
-					}
-				});
-			} else {
-				this._rejectedCallbacks.push(reject);
-			}
-		});
+        const promise = new PromiseFast<any>();
+        this._resolvedCallbacks.push(resolved ? PromiseFast.bindContinuation({promise, run: resolved}) : PromiseFast.bindResolve(promise));
+        this._rejectedCallbacks.push(rejected ? PromiseFast.bindContinuation({promise, run: rejected}) : PromiseFast.bindReject(promise));
         promise.source = this;
         this.continuations.push(promise);
 		this._queueCheck();
@@ -1423,6 +1411,8 @@ export class PromiseFast<T> implements Thenable<T>, PromiseLike<T> {
 		}
 	}
 }
+
+registerStatePrototype('PromiseFast', PromiseFast.prototype);
 
 export class DomHelp {
 	constructor(e:HTMLElement);

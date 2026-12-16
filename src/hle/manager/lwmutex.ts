@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {KernelObjectCollection, KernelObjects, KernelObjectType} from "./kernelobjects";
@@ -11,16 +12,25 @@ const recursive = 0x200;
 const priorityOrder = 0x100;
 
 class LwMutex {
+    private static readonly writeCount = registerStateCallback('lwMutex.writeCount', (
+        {memory, address}: {memory: Memory, address: number}, count: number,
+    ) => memory.writeInt32(address + 12, count));
     readonly waiters: KernelWaitQueue<number>;
 
     constructor(memory: Memory, readonly address: number, readonly name: string,
                 readonly attributes: number, readonly initialCount: number) {
         this.waiters = new KernelWaitQueue<number>(this, 'sceKernelLockLwMutex',
-            count => memory.writeInt32(this.address + 12, count));
+            LwMutex.writeCount({memory, address}));
     }
 }
 
 export class LwMutexManager {
+    private static readonly resumeLock = registerStateCallback('lwMutex.resumeLock', (
+        {manager, thread, area, count}: {manager: LwMutexManager, thread: Thread, area: Stream, count: number},
+    ) => {
+        const result = manager.acquire(thread, area, count);
+        return result === Errors.ERROR_KERNEL_LWMUTEX_LOCKED ? undefined : result;
+    });
     private readonly mutexes: KernelObjectCollection<LwMutex>;
 
     constructor(private memory: Memory, registry: KernelObjects) {
@@ -95,10 +105,7 @@ export class LwMutexManager {
         if (!mutex) return Errors.ERROR_KERNEL_LWMUTEX_NOT_FOUND;
         if (timeout && timeout.available < 4) return Errors.ERROR_ACCESS_ERROR;
         return mutex.waiters.wait(thread, count, timeout, callbacks, {
-            resume: () => {
-                const result = this.acquire(thread, area, count);
-                return result === Errors.ERROR_KERNEL_LWMUTEX_LOCKED ? undefined : result;
-            },
+            resume: LwMutexManager.resumeLock({manager: this, thread, area, count}),
         });
     }
 
@@ -164,3 +171,5 @@ export class LwMutexManager {
         }
     }
 }
+
+registerStatePrototype('LwMutex', LwMutex.prototype);

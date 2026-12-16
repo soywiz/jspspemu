@@ -2,16 +2,34 @@
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {MathUtils} from "../../global/math";
+import {registerStateCallback} from "../../global/state_callback";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {isValidSrcFrequency, PspAudioChannel} from "../../core/audio";
 import {Thread} from "../manager/thread";
-import {outputSrc} from "../manager/audio";
+import {cancelAudioWait, outputSrc} from "../manager/audio";
 
 const mixerBlockSize = 64;
 const mixerBlockTime = mixerBlockSize * 1000000 / 44100;
 
 export class sceAudio {
+	private static readonly stopDriver = registerStateCallback('audio.stopDriver', (
+		{channel, driver, deadline}: {channel: Channel, driver: PspAudioChannel, deadline: number},
+	) => {
+		if (channel.allocated || channel.channel !== driver || channel.bufferEnd + mixerBlockTime > deadline) return;
+		driver.stop();
+		channel.channel = null;
+	});
+	private static readonly finishOutput = registerStateCallback('audio.finishOutput', (
+		{module, channel, leftVolume, rightVolume, buffer, thread, promise, resolve}: {module: sceAudio, channel: Channel,
+			leftVolume: number, rightVolume: number, buffer: Stream | null, thread: Thread, promise: PromiseFast<number>,
+			resolve: (value: number) => void},
+	) => {
+		channel.waiting = false;
+		const result = module.queuePcm(channel, leftVolume, rightVolume, buffer, thread);
+		thread.completeWait(promise, result);
+		resolve(result);
+	});
 	private channels: Channel[] = [];
 	private mixerPhase = 0;
 	private mixerBusyUntil = 0;
@@ -52,11 +70,7 @@ export class sceAudio {
 		if (!driver) return;
 		const clock = this.context.threadManager.clock;
 		const deadline = channel.bufferEnd + mixerBlockTime;
-		const stop = () => {
-			if (channel.allocated || channel.channel !== driver || channel.bufferEnd + mixerBlockTime > deadline) return;
-			driver.stop();
-			channel.channel = null;
-		};
+		const stop = sceAudio.stopDriver({channel, driver, deadline});
 		if (!channel.bufferSamples || deadline <= clock.microseconds) stop();
 		else clock.schedule(deadline - clock.microseconds, stop);
 	}
@@ -247,19 +261,11 @@ export class sceAudio {
 		const wait = buffer ? delay : Math.max(0, Math.min(delay, (blocks - 1) * mixerBlockTime));
 
 		channel.waiting = true;
-		let cancel!: () => void;
-		const promise = new PromiseFast<number>(resolve => {
-			cancel = clock.schedule(wait, () => {
-				channel.waiting = false;
-				const result = this.queuePcm(channel, leftVolume, rightVolume, buffer, thread);
-				thread.completeWait(promise, result);
-				resolve(result);
-			});
-		});
-		return new WaitingThreadInfo('sceAudioOutputBlocking', channel, promise, AcceptCallbacks.NO, Compensate.NO, () => {
-			cancel();
-			channel.waiting = false;
-		});
+		let resolve!: (value: number) => void;
+		const promise = new PromiseFast<number>(finish => { resolve = finish; });
+		const cancel = clock.schedule(wait, sceAudio.finishOutput({module: this, channel, leftVolume, rightVolume, buffer, thread, promise, resolve}));
+		return new WaitingThreadInfo('sceAudioOutputBlocking', channel, promise, AcceptCallbacks.NO, Compensate.NO,
+			cancelAudioWait({cancel, channel}));
 	}
 
 	@nativeFunction(0x13F592BC, 150)

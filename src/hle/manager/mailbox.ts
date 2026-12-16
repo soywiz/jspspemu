@@ -1,3 +1,4 @@
+import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import type {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {Struct, StructInt32, StructStructStringz, StructUInt32} from "../../global/struct";
@@ -143,6 +144,9 @@ class Mailbox {
 }
 
 export class MailboxManager {
+    private static readonly resumeReceive = registerStateCallback('mailbox.resumeReceive', (
+        {mailbox, output}: {mailbox: Mailbox, output: Stream | null},
+    ) => mailbox.hasMessages ? mailbox.receive(output) : undefined);
     private readonly mailboxes: KernelObjectCollection<Mailbox>;
 
     constructor(private memory: Memory, registry: KernelObjects) {
@@ -180,7 +184,7 @@ export class MailboxManager {
         if ((output && output.available < 4) || (timeout && timeout.available < 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (mailbox.hasMessages) return mailbox.receive(output);
         return mailbox.waiters.wait(thread, output, timeout, callbacks, {
-            resume: () => mailbox.hasMessages ? mailbox.receive(output) : undefined,
+            resume: MailboxManager.resumeReceive({mailbox, output}),
         });
     }
 
@@ -201,3 +205,5 @@ export class MailboxManager {
         for (const mailbox of this.mailboxes.list()) mailbox.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, -Infinity, false);
     }
 }
+
+registerStatePrototype('Mailbox', Mailbox.prototype);

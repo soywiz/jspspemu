@@ -34,7 +34,7 @@ import {decrypt} from "../hle/elf_crypted_prx";
 import {Zip} from "../format/zip";
 import {Iso} from "../format/iso";
 import {ElfPspModuleInfoAtributesEnum, PspElfLoader, PspModuleState} from "../hle/elf_psp";
-import {OptimizedBatch, OptimizedDrawBuffer} from "../core/gpu/gpu_vertex";
+import {DisplayFrameState, OptimizedBatch, OptimizedDrawBuffer} from "../core/gpu/gpu_vertex";
 import {MemoryManager} from "../hle/manager/memory";
 import {FileManager, Uri} from "../hle/manager/file";
 import {PspGpu} from "../core/gpu/gpu_core";
@@ -60,7 +60,10 @@ import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {DropboxVfs, hasDropboxToken} from "../hle/vfs/vfs_dropbox";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {SaveState} from "./save_state";
+import {decodeState, encodeState, reopenStateFiles, StateBindings} from "./persistent_state";
 import {waitAsync} from "../global/async";
+import {sha1Hash} from "../hle/manager/hash";
+import {FileNotFoundError} from "../hle/vfs/errors";
 
 const console = logger.named('emulator');
 
@@ -122,86 +125,144 @@ export class Emulator {
 		this.memory = memory;
 	}
 
-    private savedState?: {state: SaveState, time: number, vblankEnd: boolean, restoreFrame?: () => void};
+    private savedState?: {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState};
     private stateOperationRunning = false;
-    captureDisplayFrame?: () => () => void;
+    private persistentState?: {file: string, game: string, bindings: StateBindings, available: boolean};
+    captureDisplayFrame?: () => DisplayFrameState | undefined;
+    restoreDisplayFrame?: (frame: DisplayFrameState) => void;
 
-    get hasSavedState() { return this.savedState !== undefined; }
+    get hasSavedState() { return this.savedState !== undefined || !!this.persistentState?.available; }
+
+    private stateReferences() {
+        return {
+            canvas: this.canvas, webglCanvas: this.webgl_canvas, symbols: this.context.symbolLookup, cpuConfig: this.cpuConfig,
+            gpuStats: this.gpuStats, drawBatches: this.gpu.onDrawBatches, storage: this.storageVfs,
+            audioStart: this.audio.onStart, audioStop: this.audio.onStop, audioData: this.audio.onPlayDataAsync,
+            stdout: this.context.onStdout, stderr: this.context.onStderr, exitPromise: this.threadManager.exitPromise,
+            invalidateAll: this.memory.invalidateDataAll, invalidateRange: this.memory.invalidateDataRange,
+            inputs: this.controller.hostInputContributors,
+        };
+    }
 
     async saveState() {
-        await this.atStateBoundary(vblankEnd => {
-            const time = performance.now();
-            this.memory.flushVramWrites();
-            const state = new SaveState(this.context, [
-                this.canvas, this.webgl_canvas, this.context.symbolLookup, this.cpuConfig,
-                this.gpuStats, this.gpu.onDrawBatches, this.storageVfs,
-                this.audio.onStart, this.audio.onStop, this.audio.onPlayDataAsync,
-                this.context.onStdout, this.context.onStderr, this.threadManager.exitPromise,
-                this.memory.invalidateDataAll, this.memory.invalidateDataRange,
-            ]);
-            this.savedState = {state, time, vblankEnd, restoreFrame: this.captureDisplayFrame?.()};
+        await this.runStateOperation(async () => {
+            const persistent = this.persistentState;
+            let data: ArrayBuffer | undefined;
+            let captured = false;
+            try {
+                await this.atStateBoundary(vblankEnd => {
+                    const time = performance.now();
+                    this.memory.flushVramWrites();
+                    const frame = this.captureDisplayFrame?.();
+                    const state = new SaveState(this.context, Object.values(this.stateReferences()));
+                    this.savedState = {state, time, vblankEnd, frame};
+                    captured = true;
+                    if (persistent) data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame);
+                });
+                if (persistent && data) {
+                    await this.storageVfs.replaceFilesAsync([{path: persistent.file, data}]);
+                    persistent.available = true;
+                } else if (this.canvas) {
+                    throw new Error('Persistent storage is unavailable for this launch.');
+                }
+            } catch (error) {
+                if (!captured) throw error;
+                console.warn('Could not write save state to Memory Stick', error);
+                throw new Error('State saved for this session only. It could not be written to the Memory Stick.');
+            }
         });
     }
 
     async loadState() {
-        const saved = this.savedState;
-        if (!saved) throw new Error('Save a state for this game first.');
-        await this.atStateBoundary(() => {
-            const channels = this.audio.playingChannels.elements.slice();
-            this.memory.flushVramWrites();
-            saved.state.restore();
-            this.threadManager.invalidateCode();
-            this.memory.invalidateDataAll.dispatch();
-            for (const channel of channels) this.audio.onStop.dispatch(channel.id);
-            for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
-            return {vblankEnd: saved.vblankEnd, rewindMs: performance.now() - saved.time, restoreFrame: saved.restoreFrame};
+        await this.runStateOperation(async () => {
+            const context = this.context;
+            const saved = this.savedState;
+            const persistent = this.persistentState;
+            const storage = this.storageVfs;
+            if (!saved && !persistent?.available) throw new Error('Save a state for this game first.');
+            let data: ArrayBuffer | undefined;
+            if (!saved && persistent) {
+                try { data = await storage.readAllAsync(persistent.file); }
+                catch (error) {
+                    if (error instanceof FileNotFoundError) persistent.available = false;
+                    throw error;
+                }
+            }
+            const files = data && persistent ? await reopenStateFiles(data, persistent.game, storage) : undefined;
+            let applied = false;
+            try {
+                if (context !== this.context) throw new Error('The active game changed.');
+                await this.atStateBoundary(() => {
+                    const checkpoint = saved ? {...saved, restore: () => saved.state.restore()} :
+                        decodeState(data!, persistent!.bindings, persistent!.game, files);
+                    const channels = this.audio.playingChannels.elements.slice();
+                    this.memory.flushVramWrites();
+                    checkpoint.restore();
+                    applied = true;
+                    if (files) {
+                        const restoredFiles = new Set(files.values());
+                        for (const entry of storage.getOpenFileEntries()) if (!restoredFiles.has(entry)) entry.close();
+                    }
+                    this.threadManager.invalidateCode();
+                    this.memory.invalidateDataAll.dispatch();
+                    for (const channel of channels) this.audio.onStop.dispatch(channel.id);
+                    for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
+                    return {vblankEnd: checkpoint.vblankEnd, rewindMs: performance.now() - checkpoint.time, frame: checkpoint.frame};
+                });
+            } finally {
+                if (!applied && files) for (const file of files.values()) file.close();
+            }
         });
     }
 
-    private async atStateBoundary(operation: (vblankEnd: boolean) => {
-        vblankEnd: boolean, rewindMs: number, restoreFrame?: () => void
-    } | void) {
+    private async runStateOperation(operation: () => Promise<void>) {
         if (this.stateOperationRunning) throw new Error('A state operation is already in progress.');
         this.stateOperationRunning = true;
+        try { await operation(); }
+        finally { this.stateOperationRunning = false; }
+    }
+
+    private async atStateBoundary(operation: (vblankEnd: boolean) => {
+        vblankEnd: boolean, rewindMs: number, frame?: DisplayFrameState
+    } | void) {
         const context = this.context;
         const timeout = performance.now() + 1000;
-        try {
-            await waitAsync(0);
-            while (true) {
-                if (this.frameRequest === undefined || context !== this.context ||
-                        !context.symbolLookup || this.threadManager.exitPromise.settled) {
-                    throw new Error('Start a game before saving or loading a state.');
-                }
-                if (this.netManager.hasActiveRelay) throw new Error('Save states are unavailable during network play.');
-                if (!Microtask.callbacks.length && !PromiseFast.hasPendingHostWork && !this.gpu.freezing.value) {
-                    const vblankEnd = this.display.pauseHostTimers();
-                    const clock = this.threadManager.clock;
-                    const wasIdle = clock.isIdle;
-                    clock.leaveIdle();
-                    let restored;
-                    try {
-                        restored = operation(vblankEnd);
-                    } finally {
-                        if (restored) {
-                            clock.resetHostTiming();
-                            this.threadManager.eventOcurred();
-                        }
-                        else if (wasIdle) clock.idle();
-                        this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
-                    }
-                    restored?.restoreFrame?.();
-                    return;
-                }
-                if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
-                await waitAsync(16);
+        await waitAsync(0);
+        while (true) {
+            if (this.frameRequest === undefined || context !== this.context ||
+                    !context.symbolLookup || this.threadManager.exitPromise.settled) {
+                throw new Error('Start a game before saving or loading a state.');
             }
-        } finally {
-            this.stateOperationRunning = false;
+            if (this.netManager.hasActiveRelay) throw new Error('Save states are unavailable during network play.');
+            if (!Microtask.callbacks.length && !PromiseFast.hasPendingHostWork && !this.gpu.freezing.value) {
+                const vblankEnd = this.display.pauseHostTimers();
+                this.controller.pauseHostSampling();
+                const clock = this.threadManager.clock;
+                const wasIdle = clock.isIdle;
+                clock.leaveIdle();
+                let restored;
+                try {
+                    restored = operation(vblankEnd);
+                } finally {
+                    if (restored) {
+                        clock.resetHostTiming();
+                        this.threadManager.eventOcurred();
+                    }
+                    else if (wasIdle) clock.idle();
+                    this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
+                    this.controller.resumeHostSampling(restored?.rewindMs);
+                }
+                if (restored?.frame) this.restoreDisplayFrame?.(restored.frame);
+                return;
+            }
+            if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
+            await waitAsync(16);
         }
     }
 
     stop() {
         this.savedState = undefined;
+        this.persistentState = undefined;
         if (this.frameRequest === undefined) return
         cancelAnimationFrame(this.frameRequest)
         this.frameRequest = undefined
@@ -274,7 +335,7 @@ export class Emulator {
         } else {
             this.emulatorVfs = new EmulatorVfs(this.context);
             this.ms0Vfs = new MountableVfs().mountVfs('/', new MemoryVfs());
-            this.storageVfs = new StorageVfs(this.storageKey, ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA']);
+            this.storageVfs = new StorageVfs(this.storageKey, ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA', 'PSP/SAVESTATES']);
             this.fileManager.mount('host0', new MemoryVfs()).mount('flash0', new UriVfs('data/flash0'));
         }
 
@@ -354,11 +415,27 @@ export class Emulator {
     }
 
 	private gameTitle: string = '';
+    private discId?: string;
 
 	private processParamsPsf(psf: Psf) {
 		this.gameTitle = psf.entriesByName['TITLE'];
+        const discId = psf.entriesByName['DISC_ID'];
+        if (!this.discId && typeof discId === 'string' && /^[A-Z]{4}-?\d{5}$/i.test(discId.trim())) {
+            this.discId = discId.trim().replace('-', '').toUpperCase();
+        }
 		console.log(psf.entriesByName);
 	}
+
+    private preparePersistedState(executable: ArrayBuffer) {
+        if (typeof indexedDB === 'undefined') return;
+        const hash = Stream.fromSize(20);
+        sha1Hash.digest(Stream.fromArrayBuffer(executable), executable.byteLength, hash);
+        const digest = Array.from(hash.toUInt8Array(), byte => byte.toString(16).padStart(2, '0')).join('');
+        const id = this.context.gameId.toUpperCase().replace(/[^A-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'ELF';
+        const game = id + '-' + digest + '-' + this.cpuConfig.backend;
+        const file = 'PSP/SAVESTATES/' + game + '.state';
+        this.persistentState = {file, game, bindings: new StateBindings(this.context, this.stateReferences()), available: false};
+    }
 
 	public onPic0 = new Signal1<Uint8Array>();
 	public onPic1 = new Signal1<Uint8Array>();
@@ -460,7 +537,7 @@ export class Emulator {
                 pspElf.state = PspModuleState.Started
                 this.context.symbolLookup = pspElf
                 this.context.gameTitle = this.gameTitle
-                this.context.gameId = pspElf.moduleInfo.name
+                this.context.gameId = this.discId ?? pspElf.moduleInfo.name;
                 const moduleInfo = pspElf.moduleInfo
 
                 //this.memory.dump(); debugger;
@@ -488,6 +565,7 @@ export class Emulator {
                 }
                 thread.state.GP = moduleInfo.gp
                 this.threadManager.exitWhenThreadsFinish = replacing;
+                if (!replacing) this.preparePersistedState(executableArrayBuffer);
                 thread.start();
                 return;
             }
@@ -533,6 +611,7 @@ export class Emulator {
 		url = String(url);
 
 		this.gameTitle = '';
+		this.discId = undefined;
 		this.loadIcon0(Stream.fromArray([]));
 		this.loadPic1(Stream.fromArray([]));
 		try {
@@ -540,7 +619,10 @@ export class Emulator {
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
-            return await this._loadAndExecuteAsync(asyncStream, guestPath);
+            const result = await this._loadAndExecuteAsync(asyncStream, guestPath);
+            const persistent = this.persistentState;
+            if (persistent) persistent.available = await this.storageVfs.existsPromiseAsync(persistent.file);
+            return result;
         } catch (e) {
 			console.error(e);
 			if (e instanceof Error && e.stack) console.error(e.stack);

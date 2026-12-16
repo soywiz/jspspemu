@@ -1,9 +1,64 @@
 import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
 import {Emulator} from "../src/emu/emulator";
+import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
+import {registerStateCallback} from "../src/global/state_callback";
 import {AcceptCallbacks, WaitingThreadInfo} from "../src/global/utils";
 import {assert, describe, it} from "./@microtest";
 
+const addToCounter = registerStateCallback('test.saveState.add', (counter: {value: number}, amount: number) => {
+    counter.value += amount;
+});
+
 describe('save states', () => {
+    it('rebinds a persisted graph to a new runtime and preserves shared memory', () => {
+        const freshRuntime = () => {
+            const memory = new Uint8Array(2 * 1024 * 1024);
+            const counter = {value: 0};
+            const root = {
+                memory, counter, readCounter: () => counter.value,
+                add: undefined as ((amount: number) => void) | undefined,
+                views: new Map<object, Uint8Array>(), weak: new WeakMap<object, Uint8Array>(),
+            };
+            return {root, memory, bindings: new StateBindings(root, {})};
+        };
+
+        const original = freshRuntime();
+        const view = original.memory.subarray(4096, 4100);
+        view[0] = 45;
+        original.root.counter.value = 52;
+        original.root.views.set(original.root.counter, view);
+        original.root.weak.set(original.root.counter, view);
+        original.root.add = addToCounter(original.root.counter);
+        const bytes = encodeState(original.root, original.bindings, 'PSP00001', 10, true);
+        assert.ok(bytes.byteLength < 8192);
+
+        const next = freshRuntime();
+        next.memory[8192] = 21;
+        const checkpoint = decodeState(bytes, next.bindings, 'PSP00001');
+        assert.equal(next.memory[8192], 21);
+        checkpoint.restore();
+        assert.equal(next.memory[4096], 45);
+        assert.equal(next.memory[8192], 0);
+        const restoredView = next.root.views.get(next.root.counter);
+        assert.ok(restoredView === next.root.weak.get(next.root.counter));
+        assert.ok(restoredView?.buffer === next.memory.buffer);
+        next.root.add!(8);
+        assert.equal(next.root.readCounter(), 60);
+        assert.equal(original.root.readCounter(), 52);
+    });
+
+    it('rejects a checkpoint for a different game before restoring it', () => {
+        const root = {value: 21};
+        const bindings = new StateBindings(root, {});
+        const bytes = encodeState(root, bindings, 'PSP00001', 10, false);
+        root.value = 63;
+        let failed = false;
+        try { decodeState(bytes, bindings, 'PSP00002'); }
+        catch { failed = true; }
+        assert.ok(failed);
+        assert.equal(root.value, 63);
+    });
+
     it('restores guest memory and a pending kernel wait after the semaphore changes', async () => {
         const emulator = new Emulator();
         emulator.start();
