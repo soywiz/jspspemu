@@ -36,7 +36,7 @@ interface TestResult {
 
 async function runCase(test: string, backend: CpuBackend): Promise<TestResult> {
     try {
-        await runPspAutotest(test, backend, test.startsWith('net/adhoc/pair/') ? undefined : createRenderer);
+        await runPspAutotest(test, backend, /^net\/(?:adhoc|inet)\/pair\//.test(test) ? undefined : createRenderer);
         return {test, backend};
     } catch (reason) {
         return {test, backend, error: String(reason)};
@@ -77,7 +77,7 @@ async function run() {
     for (const backend of config.backends) {
         const startedPairs = new Set<string>();
         for (const test of cases) {
-            const pair = /^(net\/adhoc\/pair\/[\w-]+)_(?:host|client)$/.exec(test)?.[1];
+            const pair = /^(net\/(?:adhoc|inet)\/pair\/[\w-]+)_(?:host|client)$/.exec(test)?.[1];
             if (pair && startedPairs.has(pair)) continue;
             if (pair) startedPairs.add(pair);
             const results = pair

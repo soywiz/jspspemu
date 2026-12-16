@@ -210,6 +210,7 @@ export class Emulator {
         this.audio.unregister()
         this.threadManager.unregister()
         this.netManager.leaveAdhocGroup()
+        this.netManager.leaveInfrastructure()
 	}
 
     private frameRequest: number | undefined

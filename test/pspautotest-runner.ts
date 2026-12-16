@@ -584,7 +584,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         name === 'net/adhoc/scanstate' || name === 'net/adhoc/gamemode' || (browser && name === 'utility/savedata/noupdate');
     let deadlineMs = needsExtraTime ? 60000 : timeoutMs;
     if (name === 'video/pmf/pmf') deadlineMs = browser ? 90000 : 60000;
-    if (name.startsWith('net/adhoc/pair/')) deadlineMs = 90000;
+    const paired = browser && /^net\/(?:adhoc|inet)\/pair\//.test(name);
+    if (paired) deadlineMs = 90000;
     if (name.startsWith('net/adhoc/pair/joinrace_')) deadlineMs = 210000;
     if (name.startsWith('net/adhoc/pair/gamemodesync_')) deadlineMs = 150000;
     // The client spends at least 95 seconds disconnected across these ten rounds.
@@ -602,7 +603,6 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     if (name === 'gpu/ge/edramswizzle') deadlineMs = 60000;
     // Each PSP capture starts with its own Memory Stick, including when a previous run times out.
     // A paired test exchanges packets in real time across two browser frames.
-    const paired = browser && name.startsWith('net/adhoc/pair/');
     const memory = name === 'threads/threads/create' ? createMemory(64 * 1024 * 1024) : undefined;
     const emulator = new Emulator(memory, `psp_autotest_${backend}_${name.replace(/\//g, '_')}_${++storageId}`, paired);
     emulator.cpuConfig.backend = backend;
@@ -610,6 +610,11 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
     emulator.config.language = PspLanguages.ENGLISH;
     emulator.config.nickname = 'shadow';
     emulator.config.wlanPowerSave = false;
+    if (name.startsWith('net/inet/pair/lan_')) {
+        emulator.config.wlanAccessPoints = [{ssid: 'PSP LAN', bssid: Uint8Array.of(2, 0, 0, 0, 0, 3),
+            channel: 6, strength: 90, security: 0, localNetwork: true}];
+        emulator.config.wlanProfiles[1] = 'PSP LAN';
+    }
     if (name === 'net/adhoc/scanstate') emulator.config.adhocChannel = 1;
     if (name === 'net/adhoc/apctl' || ['net/inet/apscan', 'net/inet/apscan2', 'net/inet/offline'].includes(name)) {
         emulator.config.wlanAccessPoints = [

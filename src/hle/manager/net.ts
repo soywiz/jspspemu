@@ -2,6 +2,8 @@
 import {Stream} from "../../global/stream";
 import type {KernelClock} from "./kernelclock";
 import type {sceNetInet} from "../module/sceNetInet";
+import {InetLan} from './inet_lan';
+import type {InetLanLease} from './inet_lan';
 
 export interface NetPacket {
 	port: number;
@@ -26,6 +28,7 @@ export interface AdhocPeer {
 export class NetManager {
 	inet?: sceNetInet;
 	infrastructureActive = false;
+	lan?: InetLan;
 	adhocGroup?: string;
 	adhocNetwork?: AdhocNetwork;
 	adhocPeers: AdhocPeer[] = [];
@@ -48,7 +51,27 @@ export class NetManager {
 	mac = this.initialMac;
 
 	get hasActiveRelay() {
-		return !!this.ws || this.reconnectTimer !== undefined || this.scanSockets.size > 0 || this.cancelDiscoveryWatch !== undefined;
+		return !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 || this.cancelDiscoveryWatch !== undefined;
+	}
+
+	joinInfrastructure(bssid: Uint8Array, onLease: (lease?: InetLanLease) => void) {
+		this.lan?.close();
+		const socket = this.openRelay(new URLSearchParams({lan: mac2string(bssid)}));
+		if (!socket) return;
+		this.lan = new InetLan(socket, lease => {
+			if (!lease) this.leaveInfrastructure();
+			onLease(lease);
+		});
+		this.inet?.attachLan(this.lan);
+	}
+
+	leaveInfrastructure() {
+		if (this.lan) {
+			this.inet?.disconnectLan(this.lan);
+			this.lan.close();
+		}
+		this.lan = undefined;
+		this.infrastructureActive = false;
 	}
 
 	isLocalMac(address: Uint8Array) {

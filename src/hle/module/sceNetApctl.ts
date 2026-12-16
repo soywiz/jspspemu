@@ -2,12 +2,13 @@
 import {Stream} from "../../global/stream";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {WlanAccessPoint} from "../config";
+import {formatIPv4} from '../manager/inet_lan';
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, STRING, U32} from "../utils";
 
-const enum State { Disconnected, Scanning, Joining, GettingIp }
-const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, Disconnect = 5, Error, ScanSsidComplete = 11 }
+const enum State { Disconnected, Scanning, Joining, GettingIp, GotIp }
+const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, GotIp, Disconnect, Error, ScanSsidComplete = 11 }
 
 const accessPointLimit = 19;
 const scanDuration = 1600000;
@@ -59,7 +60,7 @@ export class sceNetApctl {
         this.eventThread = undefined;
         if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopThread(thread);
         this.connected = undefined;
-        this.context.netManager.infrastructureActive = false;
+        this.context.netManager.leaveInfrastructure();
         this.state = State.Disconnected;
         this.initialized = false;
         return 0;
@@ -96,6 +97,15 @@ export class sceNetApctl {
             this.connected = accessPoint;
             network.infrastructureActive = true;
             this.notify(State.GettingIp, Event.Established);
+            if (accessPoint.localNetwork) network.joinInfrastructure(accessPoint.bssid, lease => {
+                if (this.connected !== accessPoint) return;
+                if (lease) {
+                    if (this.state === State.GettingIp) this.notify(State.GotIp, Event.GotIp);
+                } else {
+                    this.connected = undefined;
+                    this.notify(State.Disconnected, Event.Error, Errors.ERROR_NET_APCTL_NOT_CONNECTED);
+                }
+            });
         });
         return 0;
     }
@@ -109,7 +119,7 @@ export class sceNetApctl {
         if (this.state !== State.Disconnected) {
             this.schedule(60000, () => {
                 this.connected = undefined;
-                this.context.netManager.infrastructureActive = false;
+                this.context.netManager.leaveInfrastructure();
                 this.notify(State.Disconnected, Event.Disconnect);
             });
         }
@@ -121,15 +131,22 @@ export class sceNetApctl {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         const entry = this.connected;
         if (!entry) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
-        if (code >= 8 && code <= 12) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
-        const size = [64, 6, 32, 4, 4, 1, 1, 1][code];
+        const lease = this.context.netManager.lan?.lease;
+        if (code >= 8 && code <= 12 && !lease) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
+        const size = [64, 6, 32, 4, 4, 1, 1, 1, 16, 16, 16, 16, 16][code];
         if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
         if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
         switch (code) {
             case 0:
-            case 2: {
+            case 2:
+            case 8:
+            case 9:
+            case 10:
+            case 11:
+            case 12: {
                 const name = new Uint8Array(size);
-                new TextEncoder().encodeInto(entry.ssid, name);
+                const text = code < 8 ? entry.ssid : formatIPv4([lease!.ip, lease!.mask, lease!.gateway, lease!.gateway, 0][code - 8]);
+                new TextEncoder().encodeInto(text, name);
                 output.writeBytes(name);
                 break;
             }

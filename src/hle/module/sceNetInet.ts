@@ -4,6 +4,8 @@ import {AcceptCallbacks} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import type {Thread} from "../manager/thread";
 import {InetTcpEndpoint} from "../manager/inet_tcp";
+import type {InetLan, InetLanPacket} from '../manager/inet_lan';
+import {decodePtp, encodePtp, PtpMessage, RemotePtpConnection} from '../manager/adhoc_ptp';
 import {readInetMessage} from "../manager/inet_message";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -17,6 +19,7 @@ const SOCKADDR_SIZE = 16;
 const EINTR = 4;
 const EBADF = 9;
 const EAGAIN = 11;
+const EACCES = 13;
 const EFAULT = 14;
 const EINVAL = 22;
 const EMFILE = 24;
@@ -44,9 +47,10 @@ const IP_TTL = 4;
 const TCP_NODELAY = 1;
 const SOL_SOCKET = 0xffff;
 const SO_REUSEADDR = 0x4;
+const SO_BROADCAST = 0x20;
 const SO_LINGER = 0x80;
 const SO_REUSEPORT = 0x200;
-const SOCKET_FLAG_OPTIONS = new Set([0x1, SO_REUSEADDR, 0x8, 0x10, 0x20, 0x100, SO_REUSEPORT]);
+const SOCKET_FLAG_OPTIONS = new Set([0x1, SO_REUSEADDR, 0x8, 0x10, SO_BROADCAST, 0x100, SO_REUSEPORT]);
 const SO_SNDBUF = 0x1001;
 const SO_RCVBUF = 0x1002;
 const SO_SNDLOWAT = 0x1003;
@@ -73,6 +77,7 @@ const TCP_CONNECT_REQUEST_US = 110;
 const TCP_CONNECT_REPLY_US = 140;
 const TCP_CONNECT_COMPLETE_US = 250;
 const TCP_HANDSHAKE_RETRY_US = 500000;
+const LAN_CONNECT_TIMEOUT_US = 2500000;
 const SOCKET_BUFFER_LIMIT = 233016;
 const SOCKET_LIMIT = 255;
 const SOCKET_PROTOCOLS = new Map<number, number>([[1, 6], [2, 17], [3, 0], [6, 17], [10, 6]]);
@@ -93,6 +98,7 @@ interface InetSocket {
     peer?: InetAddress;
     pendingError: number;
     endpoint?: InetTcpEndpoint;
+    lanTcp?: LanTcpSession;
     listener?: {capacity: number; pending: InetSocket[]};
     connectFailed: boolean;
     connectPending: boolean;
@@ -112,6 +118,18 @@ interface InetSocket {
     queuedBytes: number;
 }
 
+interface LanTcpSession {
+    key: string;
+    socket: InetSocket;
+    peer: InetAddress;
+    id: number;
+    localPort: number;
+    lan: InetLan;
+    transport?: RemotePtpConnection;
+    cancelTimeout?: () => void;
+    closing?: 'write' | 'all';
+}
+
 interface InetWait {
     check: () => number | undefined;
     socketId?: number;
@@ -125,8 +143,35 @@ export class sceNetInet {
     private nextSocket = 1;
     private nextPort = 49152;
     private wakingWaiters = false;
+    private nextLanSession = 1;
+    private readonly lanSessions = new Map<string, LanTcpSession>();
 
-    constructor(private context: EmulatorContext) { context.netManager.inet = this; }
+    constructor(private context: EmulatorContext) {
+        const network = context.netManager;
+        network.inet = this;
+        if (network.lan) this.attachLan(network.lan);
+    }
+
+    attachLan(lan: InetLan) {
+        lan.onPacket.add(packet => {
+            if (!this.initialized || this.context.netManager.lan !== lan || !lan.lease) return;
+            if (packet.protocol === 'tcp') this.receiveLanTcp(lan, packet);
+            else {
+                const target = this.matchingSocket(SOCK_DGRAM, lan.lease.ip, packet.port);
+                if (target) this.enqueueDatagram(target, {ip: packet.from, port: packet.sourcePort}, packet.data.slice().buffer);
+            }
+        });
+        lan.onDeparture.add(ip => this.disconnectLan(lan, ip));
+    }
+
+    disconnectLan(lan: InetLan, ip?: number) {
+        for (const session of this.lanSessions.values()) {
+            if (session.lan !== lan || (ip !== undefined && session.peer.ip !== ip)) continue;
+            if (session.socket.connectPending) this.refuseLanConnect(session);
+            else this.releaseLanTcp(session, false);
+        }
+        this.wakeWaiters();
+    }
 
     @nativeFunction(0x17943399, 150)
     @I32 sceNetInetInit() {
@@ -140,6 +185,10 @@ export class sceNetInet {
     @I32 sceNetInetTerm() {
         this.initialized = false;
         this.errno = new WeakMap();
+        for (const session of this.lanSessions.values()) {
+            this.sendLanTcp(session, PtpMessage.Close, 2);
+            this.releaseLanTcp(session, true);
+        }
         this.sockets.clear();
         this.nextSocket = 1;
         this.nextPort = 49152;
@@ -245,11 +294,23 @@ export class sceNetInet {
         if (!socket) return this.fail(thread, EBADF);
         if (socket.endpoint) thread.manager.clock.advanceMicroseconds(reset ? 62 : 54);
         this.sockets.delete(id);
-        socket.endpoint?.close(reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
-        for (const waiting of socket.listener?.pending ?? []) waiting.endpoint?.close(true);
+        this.closeSocket(socket, reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
+        for (const waiting of socket.listener?.pending ?? []) this.closeSocket(waiting, true);
         socket.listener = undefined;
         this.wakeWaiters();
         return this.succeed(thread);
+    }
+
+    private closeSocket(socket: InetSocket, reset: boolean) {
+        const session = socket.lanTcp;
+        if (!session) return socket.endpoint?.close(reset);
+        if (reset || !session.transport) {
+            this.sendLanTcp(session, PtpMessage.Close, 2);
+            this.releaseLanTcp(session, reset);
+        } else {
+            session.closing = 'all';
+            this.finishLanWrite(session);
+        }
     }
 
     private matchingSocket(type: number, ip: number, port: number) {
@@ -286,7 +347,13 @@ export class sceNetInet {
     private canWrite(socket: InetSocket) {
         const endpoint = socket.endpoint;
         return socket.type === SOCK_DGRAM || socket.pendingError !== 0 ||
-            Boolean(endpoint && (endpoint.endOfStream || endpoint.writableBytes >= Math.min(socket.sendLowWater, socket.sendBuffer)));
+            Boolean(endpoint && (endpoint.endOfStream || this.writableBytes(socket, endpoint) >= Math.min(socket.sendLowWater, socket.sendBuffer)));
+    }
+
+    private writableBytes(socket: InetSocket, endpoint: InetTcpEndpoint) {
+        const writable = endpoint.writableBytes;
+        const transport = socket.lanTcp?.transport;
+        return transport && writable >= 0 ? Math.max(0, socket.sendBuffer - transport.inFlight) : writable;
     }
 
     private isStream(socket: InetSocket) {
@@ -312,7 +379,9 @@ export class sceNetInet {
         if (socket.bound || length !== SOCKADDR_SIZE) return this.fail(thread, EINVAL);
         if (!input || input.available < length) return this.fail(thread, EFAULT);
         const address = readAddress(input);
-        if (!address || (address.ip !== 0 && !this.isLoopback(address.ip))) return this.fail(thread, EADDRNOTAVAIL);
+        if (!address || (address.ip !== 0 && !this.isLoopback(address.ip) && address.ip !== this.context.netManager.lan?.lease?.ip)) {
+            return this.fail(thread, EADDRNOTAVAIL);
+        }
         for (const other of this.sockets.values()) {
             const bound = other.bound;
             if (other.type !== socket.type || bound?.port !== address.port) continue;
@@ -384,14 +453,138 @@ export class sceNetInet {
         if (!input || input.available < length) return this.fail(thread, EFAULT);
         const address = readAddress(input);
         if (!address) return this.fail(thread, EAFNOSUPPORT);
-        if (!this.isLoopback(address.ip)) return this.fail(thread, ENETUNREACH);
-        if (this.isStream(socket)) return this.connectStream(id, socket, address, thread);
+        const loopback = this.isLoopback(address.ip);
+        const lan = this.context.netManager.lan;
+        if (!loopback && !lan?.isOnNetwork(address.ip)) return this.fail(thread, ENETUNREACH);
+        if (this.isStream(socket)) {
+            return loopback ? this.connectStream(id, socket, address, thread) : this.connectLanTcp(lan!, id, socket, address, thread);
+        }
         thread.manager.clock.advanceMicroseconds(26);
-        socket.bound ??= {ip: LOOPBACK, port: this.allocatePort(socket.type, LOOPBACK)};
-        if (!socket.bound.ip) socket.bound.ip = LOOPBACK;
+        const sourceIp = loopback ? LOOPBACK : lan!.lease!.ip;
+        socket.bound ??= {ip: sourceIp, port: this.allocatePort(socket.type, sourceIp)};
+        if (!socket.bound.ip) socket.bound.ip = sourceIp;
         socket.peer = address;
         socket.pendingError = 0;
         return this.succeed(thread);
+    }
+
+    private lanTcpKey(peer: InetAddress, port: number, id: number) { return `${peer.ip}:${peer.port}:${port}:${id}`; }
+
+    private connectLanTcp(lan: InetLan, id: number, socket: InetSocket, address: InetAddress, thread: Thread) {
+        if (socket.type !== SOCK_STREAM || socket.listener) return this.fail(thread, EOPNOTSUPP);
+        if (socket.shutdownDirections === 3 || socket.connectFailed) return this.fail(thread, EINVAL);
+        if (socket.connectPending) return this.fail(thread, EALREADY);
+        if (socket.endpoint) return this.fail(thread, EISCONN);
+        const ip = lan.lease!.ip;
+        socket.bound ??= {ip, port: this.allocatePort(socket.type, ip)};
+        if (socket.bound.ip && socket.bound.ip !== ip) return this.fail(thread, EADDRNOTAVAIL);
+        socket.bound.ip = ip;
+        socket.peer = address;
+        socket.connectPending = true;
+        const session = this.registerLanTcp(lan, socket, this.nextLanSession++ >>> 0);
+        session.cancelTimeout = thread.manager.clock.schedule(LAN_CONNECT_TIMEOUT_US, () => {
+            this.refuseLanConnect(session);
+            this.wakeWaiters();
+        });
+        this.sendLanTcp(session, PtpMessage.Open, socket.receiveBuffer);
+        if (socket.nonblocking || !this.canWait(thread)) return this.fail(thread, EINPROGRESS);
+        return this.waiters.wait(thread, {socketId: id, check: () => {
+            if (this.sockets.get(id) !== socket) return this.fail(thread, EBADF);
+            if (socket.connectPending) return undefined;
+            return socket.endpoint ? this.succeed(thread) : this.fail(thread, ECONNREFUSED);
+        }}, null, AcceptCallbacks.NO);
+    }
+
+    private registerLanTcp(lan: InetLan, socket: InetSocket, id: number) {
+        const peer = socket.peer!, localPort = socket.bound!.port;
+        const key = this.lanTcpKey(peer, localPort, id);
+        const session: LanTcpSession = {key, socket, peer, id, localPort, lan};
+        this.lanSessions.set(key, session);
+        socket.lanTcp = session;
+        return session;
+    }
+
+    private sendLanTcp(session: LanTcpSession, message: PtpMessage, data: number | Uint8Array = 0) {
+        session.lan.send('tcp', session.peer.ip, session.localPort, session.peer.port, encodePtp(message, session.id, data));
+    }
+
+    private establishLanTcp(session: LanTcpSession, capacity: number) {
+        const socket = session.socket;
+        session.cancelTimeout?.();
+        session.cancelTimeout = undefined;
+        session.transport = new RemotePtpConnection(socket.receiveBuffer, Math.min(capacity, SOCKET_BUFFER_LIMIT),
+            this.context.threadManager.clock, (message, data) => this.sendLanTcp(session, message, data), () => this.wakeWaiters());
+        socket.endpoint = session.transport.endpoint;
+        socket.connectPending = false;
+    }
+
+    private receiveLanTcp(lan: InetLan, packet: InetLanPacket) {
+        const segment = decodePtp(packet.data);
+        if (!segment) return;
+        const {message, session: id, value, data} = segment;
+        const peer = {ip: packet.from, port: packet.sourcePort};
+        const session = this.lanSessions.get(this.lanTcpKey(peer, packet.port, id));
+        if (message === PtpMessage.Open) {
+            if (session) return;
+            const ip = lan.lease!.ip;
+            const listener = Array.from(this.sockets.values()).find(socket =>
+                socket.type === SOCK_STREAM && socket.listener && socket.bound?.port === packet.port &&
+                (!socket.bound.ip || socket.bound.ip === ip))?.listener;
+            if (!listener || listener.pending.length >= listener.capacity || !value) {
+                lan.send('tcp', peer.ip, packet.port, peer.port, encodePtp(PtpMessage.Refuse, id));
+                return;
+            }
+            const child = this.createSocket(SOCK_STREAM);
+            child.bound = {ip, port: packet.port};
+            child.peer = peer;
+            const accepted = this.registerLanTcp(lan, child, id);
+            this.establishLanTcp(accepted, value);
+            listener.pending.push(child);
+            this.sendLanTcp(accepted, PtpMessage.Accept, child.receiveBuffer);
+        } else if (session) {
+            const transport = session.transport;
+            if (message === PtpMessage.Accept && !transport && value) this.establishLanTcp(session, value);
+            else if (message === PtpMessage.Refuse && !transport) this.refuseLanConnect(session);
+            else if (transport) {
+                switch (message) {
+                    case PtpMessage.Data: transport.receive(data); break;
+                    case PtpMessage.Acknowledge: transport.acknowledge(value); this.finishLanWrite(session); break;
+                    case PtpMessage.Read: transport.releaseRemoteBuffer(value); break;
+                    case PtpMessage.Close:
+                        if (value === 2) this.releaseLanTcp(session, true);
+                        else transport.endReceive(() => {
+                            if (value === 1) transport.endpoint.endOfStream = true;
+                            else this.releaseLanTcp(session, false);
+                            this.wakeWaiters();
+                        });
+                        break;
+                }
+            }
+        }
+        this.wakeWaiters();
+    }
+
+    private refuseLanConnect(session: LanTcpSession) {
+        session.socket.connectFailed = true;
+        session.socket.pendingError = ECONNREFUSED;
+        this.releaseLanTcp(session, false);
+    }
+
+    private finishLanWrite(session: LanTcpSession) {
+        if (!session.closing || session.transport?.inFlight) return;
+        const closing = session.closing;
+        session.closing = undefined;
+        this.sendLanTcp(session, PtpMessage.Close, closing === 'write' ? 1 : 0);
+        if (closing === 'all') this.releaseLanTcp(session, false);
+    }
+
+    private releaseLanTcp(session: LanTcpSession, reset: boolean) {
+        this.lanSessions.delete(session.key);
+        session.cancelTimeout?.();
+        session.socket.connectPending = false;
+        session.socket.lanTcp = undefined;
+        session.transport?.close();
+        if (reset && session.socket.endpoint) session.socket.endpoint.reset = true;
     }
 
     private connectStream(id: number, socket: InetSocket, address: InetAddress, thread: Thread) {
@@ -467,6 +660,10 @@ export class sceNetInet {
         if (socket.endpoint && how !== 0) thread.manager.clock.advanceMicroseconds(50);
         socket.shutdownDirections |= how + 1;
         socket.endpoint?.shutdown(how !== 1, how !== 0);
+        if (socket.lanTcp && how !== 0) {
+            socket.lanTcp.closing = 'write';
+            this.finishLanWrite(socket.lanTcp);
+        }
         this.wakeWaiters();
         return this.succeed(thread);
     }
@@ -476,6 +673,7 @@ export class sceNetInet {
         if (!this.hasNetworkStackSpace(thread)) return -1;
         const socket = this.socketForCall(id, thread, 7);
         if (!socket) return this.fail(thread, EBADF);
+        if (socket.connectPending && socket.lanTcp) this.closeSocket(socket, true);
         socket.connectPending = false;
         this.waiters.cleanup();
         for (const waiter of this.waiters.entries.slice()) {
@@ -690,13 +888,16 @@ export class sceNetInet {
         if (!input || input.available < count) return this.fail(thread, EFAULT);
         const send = () => {
             if (this.sockets.get(id) !== socket) return this.fail(thread, EBADF);
-            const available = endpoint.writableBytes;
+            const remote = socket.lanTcp?.transport;
+            const available = this.writableBytes(socket, endpoint);
             if (available < 0) return this.fail(thread, EPIPE);
             if (!available) return undefined;
             const size = Math.min(count, socket.sendBuffer, available);
             const defer = socket.nonblocking || (flags & MSG_DONTWAIT) ||
                 (!socket.tcpNoDelay && (endpoint.peer?.buffered ?? 0) > 0);
-            endpoint.write(input.sliceWithLength(0, size).toArrayBuffer(), defer ? transfer => {
+            const bytes = input.sliceWithLength(0, size).toArrayBuffer();
+            if (remote) remote.write(new Uint8Array(bytes));
+            else endpoint.write(bytes, defer ? transfer => {
                 thread.manager.clock.schedule(TCP_LOOPBACK_TRANSFER_US, () => {
                     transfer();
                     this.wakeWaiters();
@@ -715,22 +916,34 @@ export class sceNetInet {
         if (count < 0 || !address.port) return this.fail(thread, EINVAL);
         if (count > Math.min(socket.sendBuffer, 65507)) return this.fail(thread, EMSGSIZE);
         if (count && (!input || input.available < count)) return this.fail(thread, EFAULT);
-        if (!this.isLoopback(address.ip)) return this.fail(thread, ENETUNREACH);
-        socket.bound ??= {ip: LOOPBACK, port: this.allocatePort(socket.type, LOOPBACK)};
-        const from = {ip: socket.bound.ip || LOOPBACK, port: socket.bound.port};
-        const target = this.matchingSocket(SOCK_DGRAM, address.ip, address.port);
-        const cost = count + SOCKADDR_SIZE;
-        if (!target && socket.peer) {
+        const lan = this.context.netManager.lan;
+        const loopback = this.isLoopback(address.ip);
+        const broadcast = !loopback && !!lan?.lease && lan.isBroadcast(address.ip);
+        if (!loopback && !broadcast && !lan?.isOnNetwork(address.ip)) return this.fail(thread, ENETUNREACH);
+        if (broadcast && !(socket.flags & SO_BROADCAST)) return this.fail(thread, EACCES);
+        const sourceIp = loopback ? LOOPBACK : lan!.lease!.ip;
+        socket.bound ??= {ip: sourceIp, port: this.allocatePort(socket.type, sourceIp)};
+        const from = {ip: socket.bound.ip || sourceIp, port: socket.bound.port};
+        if (!loopback && from.ip !== sourceIp) return this.fail(thread, EADDRNOTAVAIL);
+        const data = count ? input!.sliceWithLength(0, count).toArrayBuffer() : new ArrayBuffer(0);
+        if (!loopback && address.ip !== sourceIp && !lan!.send('udp', address.ip, from.port, address.port, new Uint8Array(data))) {
+            return this.fail(thread, ENETUNREACH);
+        }
+        const target = loopback || address.ip === sourceIp || broadcast ? this.matchingSocket(SOCK_DGRAM, broadcast ? sourceIp : address.ip, address.port) : undefined;
+        if (!target && (loopback || address.ip === sourceIp) && socket.peer) {
             socket.pendingError = ECONNREFUSED;
             this.wakeWaiters();
-        } else if (target && target.queuedBytes + cost <= target.receiveBuffer &&
-            (!target.peer || (target.peer.ip === from.ip && target.peer.port === from.port))) {
-            const data = count ? input!.sliceWithLength(0, count).toArrayBuffer() : new ArrayBuffer(0);
-            target.datagrams.push({data, from});
-            target.queuedBytes += cost;
-            this.wakeWaiters();
-        }
+        } else if (target) this.enqueueDatagram(target, from, data);
         return this.succeed(thread, count);
+    }
+
+    private enqueueDatagram(socket: InetSocket, from: InetAddress, data: ArrayBuffer) {
+        if (socket.peer && (socket.peer.ip !== from.ip || socket.peer.port !== from.port)) return;
+        const cost = data.byteLength + SOCKADDR_SIZE;
+        if (socket.queuedBytes + cost > socket.receiveBuffer) return;
+        socket.datagrams.push({data, from});
+        socket.queuedBytes += cost;
+        this.wakeWaiters();
     }
 
     @nativeFunction(0xCDA85C99, 150)
@@ -802,7 +1015,10 @@ export class sceNetInet {
                 const bytes = endpoint.read(count, peek, minimum);
                 if (!bytes) return undefined;
                 output(bytes, socket.peer, bytes.length);
-                if (!peek) this.wakeWaiters();
+                if (!peek) {
+                    socket.lanTcp?.transport?.read(bytes.length);
+                    this.wakeWaiters();
+                }
                 return this.succeed(thread, bytes.length);
             }
             const packet = socket.datagrams[0];
@@ -1000,7 +1216,7 @@ function writeAddress(output: Stream, length: Stream, address: InetAddress) {
     return true;
 }
 
-function parseIPv4(input: string | null, decimalOnly: boolean) {
+export function parseIPv4(input: string | null, decimalOnly: boolean) {
     if (!input) return undefined;
     // Both PSP parsers stop at ASCII whitespace. The legacy form lets the last part fill the remaining bytes.
     const parts = input.split(/[ \t\r\n\v\f]/, 1)[0].split('.');

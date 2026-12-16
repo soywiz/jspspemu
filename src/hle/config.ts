@@ -15,6 +15,7 @@ export interface WlanAccessPoint {
 	channel: number;
 	strength: number;
 	security: number;
+	localNetwork?: boolean;
 }
 
 export class Config {

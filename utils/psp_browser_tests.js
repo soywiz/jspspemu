@@ -27,7 +27,7 @@ async function main() {
     const cases = args.filter(arg => arg.startsWith('--psp-test=')).map(arg => arg.slice('--psp-test='.length));
     const longAudioTest = cases.includes('audio/sascore/adsrcurve') || cases.includes('audio/reverb/volume');
     const longTextureTest = cases.length === 0 || cases.includes('gpu/texcolors/dxt5');
-    const pairedTest = cases.some(name => name.startsWith('net/adhoc/pair/'));
+    const pairedTest = cases.some(name => /^net\/(?:adhoc|inet)\/pair\//.test(name));
     // Secureversion opens and shuts down hundreds of PSP utility dialogs.
     const longJoinTest = !cases.length || cases.some(name => name.startsWith('net/adhoc/pair/joinrace_'));
     const longGameModeTest = cases.some(name => name.startsWith('net/adhoc/pair/gamemodesync_'));
@@ -115,7 +115,9 @@ async function main() {
             else response.writeHead(500).end();
         }
     });
-    const relay = (!cases.length || pairedTest) ? connectToServer(server) : undefined;
+    // Use a local DNS zone so the infrastructure tests need no public network access.
+    const resolveName = (name, reverse) => !reverse && name === 'www.ppsspp.org' ? '192.0.2.40' : null;
+    const relay = (!cases.length || pairedTest) ? connectToServer(server, {resolveName}) : undefined;
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
 
