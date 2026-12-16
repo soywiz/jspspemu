@@ -27,6 +27,10 @@ Minifire rendered and alternated framebuffers in all three modes, including at a
 
 ## JavaScript control flow
 
+The JavaScript dynarec compiles a contiguous region from the current PC, up to 128 instructions or two local backward branches. A branch and its delay slot stay together. The compiler follows fallthrough and links branches within the region. A distant target is compiled on demand.
+
+A call's return address or a cached entry normally starts a separate region. If a short loop crosses that boundary, the compiler keeps the loop together so each iteration can run in JavaScript without returning to the CPU dispatcher. A thread resuming at an uncached interior PC can still compile a short overlapping region. The cache tracks the extent of each region so a write followed by an instruction cache invalidation also discards overlapping translations.
+
 The dynarec builds a control-flow graph from basic blocks, preserving the code that runs only on a taken branch. The relooper orders strongly connected components, emits single-entry cycles as native loops, and repeats that analysis inside loop bodies. Branch arms with private block sequences become `if`/`else` sections. Other forward edges use labeled blocks. A loop and `switch` dispatch only the remaining multi-entry components and exceptionally deep cyclic regions.
 
 The table compares the JavaScript dynarec at `8903c41` with the new relooper. Each column is the median of five alternating fresh-page runs of `compilerPerf.pbp` at its default 222 MHz setting, using the same headless Chromium and SwiftShader setup. Generated function counts and source size include the full page session. Wall time and long tasks cover the benchmark from the Cross press to the final score on the canvas.

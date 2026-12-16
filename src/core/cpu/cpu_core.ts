@@ -33,9 +33,6 @@ const DEBUG_FUNCGEN = false;
 const DEBUG_NATIVEFUNC = false;
 //const DEBUG_NATIVEFUNC = true;
 
-const BUILD_FUNC_ON_REFERENCED = true;
-//const BUILD_FUNC_ON_REFERENCED = false;
-
 export class BaseCustomType implements IType<number> {
     read(stream: Stream): any { return stream.readUInt32LE(); }
     write(stream: Stream, value: any): void { stream.writeUInt32LE(value); }
@@ -2332,10 +2329,10 @@ class PspInstructionStm extends ANodeStm {
 }
 
 interface FunctionInfo {
-	start: number;
-	min: number;
-	max: number;
-	labels: NumberDictionary<boolean>;
+    start: number;
+    max: number; // Last instruction, including any delay slot.
+    labels: NumberDictionary<boolean>;
+    instructions: DecodedInstruction[];
 }
 
 type ICpuFunction = (state: CpuState) => void;
@@ -2360,8 +2357,9 @@ export class InvalidatableCpuFunction {
 export class InstructionCache {
 	functionGenerator: FunctionGenerator;
 	private cache: NumberDictionary<InvalidatableCpuFunction> = {};
-	private functions: NumberDictionary<FunctionGeneratorResult | undefined> = {};
-	private examinedAddress: NumberDictionary<boolean> = {};
+    // Exclusive end PCs suffice for invalidation. The cache handles own the
+    // generated functions, so the source and decoded words can be released.
+    private readonly compiledEnds = new Map<number, number>();
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
 
@@ -2370,35 +2368,27 @@ export class InstructionCache {
 		this.createBind = this.create.bind(this);
 	}
 
-	invalidateAll() {
-		this.wasmLoops.clear();
-		for (let pc in this.examinedAddress) {
-			delete this.examinedAddress[pc];
-		}
-		for (let pc in this.cache) {
-			this.cache[pc].invalidate();
-			delete this.functions[pc];
-		}
-	}
+    invalidateAll() {
+        this.wasmLoops.clear();
+        this.compiledEnds.clear();
+        for (const pc in this.cache) this.cache[pc].invalidate();
+    }
 
-	invalidateRange(from: number, to: number) {
+    invalidateRange(from: number, to: number) {
         for (const [start, loop] of this.wasmLoops) {
             if (loop.start < to && loop.end > from) this.wasmLoops.delete(start);
         }
-        for (const start in this.functions) {
-            const func = this.functions[start];
-            if (func && func.info.min < to && func.info.max + 4 > from) {
-                this.cache[start]?.invalidate();
-                delete this.functions[start];
-                delete this.examinedAddress[start];
+        for (const [start, end] of this.compiledEnds) {
+            if (start < to && end > from) {
+                this.cache[start].invalidate();
+                this.compiledEnds.delete(start);
             }
         }
-		for (let pc = from; pc < to; pc += 4) {
-			if (this.cache[pc]) this.cache[pc].invalidate();
-			delete this.examinedAddress[pc];
-			delete this.functions[pc];
-		}
-	}
+    }
+
+    isCompiled(pc: number) {
+        return this.compiledEnds.has(pc);
+    }
 
     getWasmLoop(address: number, info: FunctionInfo) {
         if (this.config?.backend !== 'wasm' || typeof WebAssembly === 'undefined') return undefined;
@@ -2415,38 +2405,22 @@ export class InstructionCache {
         return loop;
     }
 
-	private create(address: number, level:number): CpuFunctionWithArgs {
+    private create(address: number, level: number): CpuFunctionWithArgs {
         const start = performance.now();
-		this.examinedAddress[address] = true;
-		// @TODO: check if we have a function in this range already range already!
-        const info = this.functionGenerator.getFunctionInfo(address, level);
-        //let func = this.functions[info.min];
-        let func = this.functions[info.start];
-        if (func === undefined) {
-			//console.log(`Creating function ${addressToHex(address)}`);
-			//this.functions[info.min] = func = this.functionGenerator.getFunction(info);
-			this.functions[info.start] = undefined;
-			this.functions[info.start] = func = this.functionGenerator.getFunction(info, level);
-
-			if (DEBUG_FUNCGEN) {
-				console.log('****************************************');
-				console.log('****************************************');
-				console.log(func.info);
-				console.log(func.code.code);
-			}
-		}
+        const result = this.functionGenerator.create(address, level);
+        this.compiledEnds.set(address, result.info.max + 4);
+        if (DEBUG_FUNCGEN) {
+            console.log(result.info);
+            console.log(result.code.code);
+        }
         this.config?.compilation.javascript.record(performance.now() - start);
-		return func!.fargs;
-	}
+        return result.fargs;
+    }
 
 	getFunction(address: number, level:number): InvalidatableCpuFunction {
 		address &= Memory.MASK;
 		if (!this.cache[address]) {
 			this.cache[address] = new InvalidatableCpuFunction(address, this.createBind);
-		}
-		if (BUILD_FUNC_ON_REFERENCED) {
-			//if (level <= 1 && !this.examinedAddress[address]) this.create(address, level);
-			//if (!this.examinedAddress[address]) this.create(address, level);
 		}
 		return this.cache[address];
 	}
@@ -2466,10 +2440,9 @@ export class FunctionGenerator {
 	//private instructionGenerartorsByName = <StringDictionary<Function>>{ };
 	private instructionUsageCount: StringDictionary<number> = {};
 
-	enableJumpBranch = true;
-	//enableJumpBranch = false;
-	//supportsTailCallOptimization = true;
-	//supportsTailCallOptimization = false;
+    // Bound the cost of a cold entry, including a resume at an interior PC.
+    private static readonly maxInstructions = 128;
+    private static readonly maxBackEdges = 2;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, public instructionCache: InstructionCache) {
 	}
@@ -2514,13 +2487,13 @@ export class FunctionGenerator {
         const start = performance.now();
         const code = this.getFunctionCode(info, level);
         try {
-			//const func = <ICpuFunction>(new Function('state', 'args', `"use strict";${code.code}`));
             const startHex = addressToHex(info.start);
             const func: ICpuFunction = <ICpuFunction>(new Function('args', `return function func_${startHex}(state) { "use strict"; ${code.code} }`)(code.args));
             const result = new FunctionGeneratorResult(func, code, info, new CpuFunctionWithArgs(func, code.args));
-            const end = performance.now();
-            const elapsed = end - start;
-            if (elapsed >= 20) console.warn(`generated function ${startHex} in ${end - start} ms. ${addressToHex(info.min)}-${addressToHex(info.max)} : ${addressToHex(info.start)} : instructions:${(info.max - info.start) / 4}`);
+            const elapsed = performance.now() - start;
+            if (elapsed >= 20) {
+                console.warn(`generated function ${startHex}-${addressToHex(info.max)} in ${elapsed.toFixed(2)} ms (${info.instructions.length} instructions)`);
+            }
 			return result;
 		} catch (e) {
 			console.info('code:\n', code.code);
@@ -2530,83 +2503,68 @@ export class FunctionGenerator {
 		}
 	}
 	
-	getFunctionInfo(address: number, level: number): FunctionInfo {
-		if (address == CpuSpecialAddresses.EXIT_THREAD) return { start: address, min: address, max: address + 4, labels: {} };
-        if (address == CpuSpecialAddresses.EXIT_INTERRUPT || address == CpuSpecialAddresses.EXIT_CALLBACK ||
-            address == CpuSpecialAddresses.EXIT_EXTENDED_STACK) {
-            return { start: address, min: address, max: address + 4, labels: {} };
+    getFunctionInfo(address: number, level: number): FunctionInfo {
+        if (address === 0) throw new ProgramExitException("Trying to execute 0x00000000");
+        const instructions: DecodedInstruction[] = [];
+        const labels: NumberDictionary<boolean> = {[address]: true};
+        if (address === CpuSpecialAddresses.EXIT_THREAD || address === CpuSpecialAddresses.EXIT_INTERRUPT ||
+            address === CpuSpecialAddresses.EXIT_CALLBACK || address === CpuSpecialAddresses.EXIT_EXTENDED_STACK) {
+            return {start: address, max: address, labels, instructions};
         }
-		if (address == 0x00000000) throw new ProgramExitException("Trying to execute 0x00000000");
 
-		const explored: NumberDictionary<Boolean> = {};
-		const explore = [address];
-		const info: FunctionInfo = { start: address, min: address, max: address, labels: {} };
-		const MAX_EXPLORE = 20000;
-        //const MAX_EXPLORE = 50000;
-        let exploredCount = 0;
-
-        function addToExplore(pc: number) {
-			if (explored[pc]) return;
-			explored[pc] = true;
-			explore.push(pc);
-		}
-
-		while (explore.length > 0) {
-            const PC = explore.shift()!;
-            const di = this.decodeInstruction(PC);
+        // Follow fallthrough only. Forward branches stay local if their target
+        // is on this path. Never compile the gap to a distant target.
+        const branches: DecodedInstruction[] = [];
+        const limit = address + FunctionGenerator.maxInstructions * 4;
+        let backEdges = 0;
+        let continuation: number | undefined;
+        let pc = address;
+        while (pc < limit) {
+            // Prefer a handoff to an existing entry, but keep looking for a
+            // loop across it. A timer can resume right at the loop's branch.
+            if (continuation === undefined && pc !== address && this.instructionCache.isCompiled(pc)) continuation = pc;
+            const di = this.decodeInstruction(pc);
             const type = di.type;
-            info.min = Math.min(info.min, PC);
-			info.max = Math.max(info.max, PC + 4); // delayed branch
-			// The interpreter resolves both branches before dispatching to the next address.
-			if (type.hasDelayedBranch && this.decodeInstruction(PC + 4).type.hasDelayedBranch) continue;
-			
-			//printf("PC: %08X: %s", PC, di.type.name);
-			if (++exploredCount >= MAX_EXPLORE) {
-                let disassembler = new MipsDisassembler();
-                disassembler.dump(this.memory, info.min, 4, console.error)
-                console.error("...")
-                disassembler.dump(this.memory, info.max - 4 * 4, 4, console.error)
-                console.error(this)
-			    throw new ProgramExitException(`Function too big ${exploredCount}`);
+            if (type.hasDelayedBranch && pc + 4 >= limit) break;
+            instructions.push(di);
+            pc += 4;
+            if (type.isBreak || type.name === 'eret' || type.isSyscall) break;
+            if (!type.hasDelayedBranch) continue;
+
+            // Always keep both words of a delay pair in the same region.
+            const slot = this.decodeInstruction(pc);
+            instructions.push(slot);
+            pc += 4;
+            if (slot.type.hasDelayedBranch || (type.isJumpNoLink && type.isRegister)) break;
+
+            // A suspended call resumes at its return address. Make that a
+            // separate cache entry unless a local loop crosses the call.
+            if (type.isCall) {
+                continuation ??= pc;
+                continue;
             }
+            branches.push(di);
+            const target = di.targetAddress;
+            if (target >= address && target <= di.PC) {
+                if (continuation !== undefined && target < continuation) continuation = undefined;
+                backEdges++;
+            }
+            if (di.isUnconditional || backEdges >= FunctionGenerator.maxBackEdges) break;
+        }
 
-            let exploreNext = true;
-            const exploreTarget = type.isBranch && !type.isRegister;
-
-            //if (this.enableJumpBranch && type.isFixedAddressJump && !explored[di.targetAddress]) exploreTarget = true;
-			if (type.isBreak || type.name === 'eret') exploreNext = false;
-			if (type.isJumpNoLink) exploreNext = false;
-			if (di.isUnconditional) exploreNext = false;
-			
-			// It is a local jump, a long loop for example
-			
-			if (exploreTarget) {
-				if (di.targetAddress >= info.min - 8) {
-					info.labels[di.targetAddress] = true;
-					if (exploreNext) info.labels[PC + 8] = true;
-					addToExplore(di.targetAddress);
-				}
-			}
-			if (exploreNext) {
-				addToExplore(PC + 4);
-			}
-		}
-
-		info.labels[info.start] = true;
-		info.labels[info.min] = true;
-
-		return info;
-	}
-	
-	private detectSyscallCall(pc: number): number {
-        const di = this.decodeInstruction(pc);
-        const di2 = this.decodeInstruction(pc + 4);
-        if (di.type.name == 'jr' && di2.type.name == 'syscall') {
-			return di2.instruction.vsyscall;
-		} else {
-			return -1;
-		}
-	}
+        if (continuation !== undefined) {
+            pc = continuation;
+            instructions.length = (pc - address) / 4;
+        }
+        // A direct target can be a delay slot. Only a nested branch at
+        // the end needs its own region to fetch its missing delay slot.
+        const labelEnd = instructions[instructions.length - 1].type.hasDelayedBranch ? pc - 4 : pc;
+        for (const branch of branches) {
+            const target = branch.targetAddress;
+            if (branch.PC < pc && target >= address && target < labelEnd) labels[target] = true;
+        }
+        return {start: address, max: pc - 4, labels, instructions};
+    }
 
 	getFunctionCode(info: FunctionInfo, level:number): FunctionCode {
         const args: any = {};
@@ -2621,7 +2579,7 @@ export class FunctionGenerator {
 
         const func = ast.func(
             info.start,
-            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0, doJumps = false; const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;`),
+            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0; const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;`),
             ast.raw_stm(`${state_jumpCall} = null; return;`),
             []
         );
@@ -2629,25 +2587,17 @@ export class FunctionGenerator {
         const labels: NumberDictionary<ANodeStmLabel> = {};
         for (let labelPC in info.labels) labels[labelPC] = ast.label(<number><any>labelPC);
 
-		if (info.min != info.start) {
-			func.add(ast.sjump(ast.raw('true'), info.start));
-		}
+        const instructions = info.instructions;
+        if (instructions.length === 2 && instructions[0].type.name === 'jr' && instructions[1].type.isSyscall) {
+            const syscallId = instructions[1].instruction.vsyscall;
+            return new FunctionCode(`
+                /* ${this.syscallManager.getName(syscallId)} at ${addressToHex(info.start)} */
+                ${state_PC} = ${state_RA}; ${state_jumpCall} = null;
+                state.syscall(${syscallId});
+                return;
+            `, args);
+        }
 
-		if ((info.max - info.min) == 4) {
-            const syscallId = this.detectSyscallCall(info.min);
-            if (syscallId >= 0) {
-				return new FunctionCode(
-					`
-					/* ${this.syscallManager.getName(syscallId)} at ${addressToHex(info.start)} */
-					${state_PC} = ${state_RA}; ${state_jumpCall} = null;
-					state.syscall(${syscallId});
-					return;
-					`,
-					args
-				);
-			}
-		}
-		
 		let cycles = 0;
 
 		function createCycles(PC:number) {
@@ -2656,7 +2606,7 @@ export class FunctionGenerator {
 			return out;
 		}
 			
-		for (let PC = info.min; PC <= info.max; PC += 4) {
+		for (let PC = info.start; PC <= info.max; PC += 4) {
             if (labels[PC]) {
                 this.instructionAst.forgetPrefixes();
                 if (cycles) func.add(createCycles(PC));
@@ -2671,7 +2621,7 @@ export class FunctionGenerator {
                     continue;
                 }
             }
-            const di = this.decodeInstruction(PC);
+            const di = instructions[(PC - info.start) / 4];
             const type = di.type;
             const ins = this.generatePspInstruction(di);
             let delayedSlotInstruction: PspInstructionStm;
@@ -2691,11 +2641,11 @@ export class FunctionGenerator {
 				func.add(ins);
 			} else {
                 func.add(createCycles(PC));
-                const di2 = this.decodeInstruction(PC + 4);
+                const di2 = instructions[(PC - info.start) / 4 + 1];
                 if (di2.type.hasDelayedBranch) {
                     func.add(ast.raw(`state.interpretBranchPair(${PC}); return;`));
                     this.instructionAst.forgetPrefixes();
-                    if (!labels[PC + 4]) PC += 4;
+                    PC += 4;
                     continue;
                 }
                 // Charge the branch and its delay slot together without yielding between them.
@@ -2725,7 +2675,7 @@ export class FunctionGenerator {
                         func.add(ast.raw(`expectedRA = ${state_RA} = ${nextAddressHex};`));
                         func.add(delayedCode);
                         func.add(ast.raw(`args.${cachefuncName}.execute(state);`));
-                        func.add(ast.raw(`if (${state_PC} != expectedRA) { doJumps = true; break loop_label; }`))
+                        func.add(ast.raw(`if (${state_PC} != expectedRA) break loop_label;`))
                     }
 				} else if (type.isJal) { // jalr, bgezal...
 					const cachefuncName = `cachefunc_${addressToHex(PC)}`; args[cachefuncName] = null;
@@ -2739,7 +2689,7 @@ export class FunctionGenerator {
 					func.add(ast.raw(`args.${cachefuncName}.execute(state);`));
 					func.add(ast.raw(`while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.execute(state);`));
 					func.add(ast.raw(`if (${state_PC} != expectedRA) { ${state_jumpCall} = null; return; }`));
-					func.add(ast.raw('}'));
+					func.add(ast.raw(`} else { ${state_PC} = ${nextAddressHex}; }`));
 				} else if (type.isJumpNoLink) {
 					//func.add(ast.raw('state.jumpCall = state.getFunction(state.PC = BRANCHPC);'));
 					if (type.name == 'jr') {
@@ -2770,7 +2720,6 @@ export class FunctionGenerator {
 							func.add(delayedCode);
 							func.add(ast.sjump(ast.raw('BRANCHFLAG'), targetAddress));
 						}
-						func.add(createCycles(nextAddress));
 					} else {
 						func.add(ins);
 						func.add(delayedCode);
@@ -2780,8 +2729,7 @@ export class FunctionGenerator {
 						func.add(ast.raw(`return;`));
 						func.add(ast.raw(`}`));
 					}
-					//func.add(ast.raw(`} else {`));
-					//func.add(ast.raw(`state.PC = ${nextAddressHex};`));
+					func.add(createCycles(nextAddress));
 				}
 
                 this.instructionAst.forgetPrefixes();
@@ -2801,15 +2749,10 @@ export class FunctionGenerator {
                 }
 			}
 		}
-        const code = func.toJs();
-        args.code = code + `
-            if (doJumps) {
-                while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.execute(state);
-                ${state_jumpCall} = null;
-                return;
-            }
-        `;
-		return new FunctionCode(code, args);
+        // The fallthrough edge can now leave the region before a return.
+        // Flush the last straight-line run and resume at the next guest PC.
+        if (cycles) func.add(createCycles(info.max + 4));
+        return new FunctionCode(func.toJs(), args);
 	}
 }
 

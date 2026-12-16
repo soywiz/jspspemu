@@ -30,6 +30,7 @@ import './saveStateTest';
 import './hle/elfTest';
 import './promisetest';
 import './cpu/cpu_interpreterTest';
+import './cpu/cpu_dynarecTest';
 import './cpu/cpu_wasmTest';
 import './displayTest';
 import './codegen/reloopertest';

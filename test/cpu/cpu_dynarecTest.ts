@@ -1,0 +1,163 @@
+import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {TestMemory} from '../../src/core/memory';
+import {CpuBreakException} from '../../src/global/utils';
+import {assert, describe, it} from '../@microtest';
+
+describe('Dynarec regions', () => {
+    const entry = 0x100;
+    const add = 0x24210001; // addiu r1, r1, 1
+    const ret = 0x03e00008; // jr ra
+
+    function cpu() {
+        const state = new CpuState(new TestMemory(0x20000), new SyscallManager({}), new CpuConfig());
+        state.setPC(entry);
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        return state;
+    }
+
+    it('bounds long runs and reuses the next compiled region when resuming inside one', () => {
+        const state = cpu();
+        const end = entry + 21000 * 4;
+        for (let pc = entry; pc < end; pc += 4) state.memory.sw(pc, add);
+        state.memory.sw(end, ret);
+        state.memory.sw(end + 4, add);
+        state.getFunction(entry).execute(state);
+        const boundary = state.PC;
+        assert.ok(boundary > entry + 4 && boundary <= entry + 128 * 4);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 21001);
+
+        const compiled = state.config.compilation.javascript.count;
+        state.setPC(entry + 4);
+        state.setGPR(1, 0);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 21000);
+        assert.equal(state.config.compilation.javascript.count, compiled + 1);
+
+        state.memory.sw(boundary, 0x24210003); // addiu r1, r1, 3
+        state.icache.invalidateRange(boundary, boundary + 4);
+        state.setPC(entry);
+        state.setGPR(1, 0);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 21003);
+        assert.equal(state.config.compilation.javascript.count, compiled + 2);
+    });
+
+    it('leaves distant conditional targets to the dispatcher and annuls an untaken likely slot', () => {
+        const state = cpu();
+        const target = entry + 0x4000;
+        state.memory.sw(entry, 0x50400000 | ((target - entry - 4) >> 2)); // beql r2, zero, target
+        state.memory.sw(entry + 4, add);
+        state.memory.sw(entry + 8, ret);
+        state.memory.sw(entry + 12, 0);
+        state.memory.sw(target, ret);
+        state.memory.sw(target + 4, add);
+        state.setGPR(2, 1);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 0);
+        const compiled = state.config.compilation.javascript.count;
+        state.setPC(entry);
+        state.setGPR(2, 0);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 2);
+        assert.equal(state.config.compilation.javascript.count, compiled + 1);
+    });
+
+    it('keeps a short loop local after resuming for the first time at the back edge', () => {
+        const state = cpu();
+        state.memory.sw(entry, 0x2421ffff); // addiu r1, r1, -1
+        state.memory.sw(entry + 4, 0x1420fffe); // bne r1, zero, entry
+        state.memory.sw(entry + 8, 0x24420001); // addiu r2, r2, 1
+        state.memory.sw(entry + 12, ret);
+        state.memory.sw(entry + 16, 0);
+        state.setGPR(1, 10);
+        state.setPC(entry + 4);
+        state.getFunction(entry + 4).execute(state);
+        assert.equal(state.PC, entry);
+        state.getFunction(entry).execute(state);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(state.getGPR(1), 0);
+        assert.equal(state.getGPR(2), 11);
+    });
+
+    it('compiles a suspended call continuation only when the guest resumes', () => {
+        const state = cpu();
+        const callee = 0x200;
+        state.memory.sw(entry, 0x0c000000 | (callee >> 2)); // jal callee
+        state.memory.sw(entry + 4, 0x26100001); // addiu s0, s0, 1
+        state.memory.sw(entry + 8, 0x02200008); // jr s1
+        state.memory.sw(entry + 12, 0x26100002); // addiu s0, s0, 2
+        state.memory.sw(callee, ret);
+        state.memory.sw(callee + 4, 0x0000000c); // syscall 0
+        state.syscallManager.call = () => state.throwEndCycles();
+        state.setGPR(17, CpuSpecialAddresses.EXIT_INTERRUPT);
+        const generator = state.icache.functionGenerator;
+        assert.equal(generator.getFunctionInfo(entry, 0).max, entry + 4);
+        for (let run = 1; run <= 2; run++) {
+            state.setPC(entry);
+            try {
+                CpuExecutor.executeAtPC(state);
+                throw new Error('Expected the syscall to suspend the guest');
+            } catch (error) {
+                if (!CpuBreakException.is(error)) throw error;
+            }
+            assert.equal(state.PC, entry + 8);
+            assert.equal(state.getGPR(16), run * 3 - 2);
+            CpuExecutor.executeAtPC(state);
+            assert.equal(state.getGPR(16), run * 3);
+            assert.equal(state.config.compilation.javascript.count, 4);
+        }
+    });
+
+    it('hands off after two local back edges and falls through a conditional call', () => {
+        const state = cpu();
+        const words = [
+            0x1420ffff, 0x24420001, // bne r1, zero, self / addiu r2, r2, 1
+            0x1420ffff, 0x24420001, // same, both branches fall through
+            0x04300004, 0x24420001, // bltzal r1, target / addiu r2, r2, 1
+            0x02200008, 0,          // jr s1 / nop
+        ];
+        words.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+        state.setGPR(17, CpuSpecialAddresses.EXIT_INTERRUPT);
+        state.getFunction(entry).execute(state);
+        assert.equal(state.PC, entry + 16);
+        state.getFunction(state.PC).execute(state);
+        assert.equal(state.PC, entry + 24);
+        assert.equal(state.getGPR(2), 3);
+    });
+
+    it('enters a return delay slot locally without performing the return', () => {
+        const state = cpu();
+        state.memory.sw(entry, 0x10200002); // beq r1, zero, entry + 12
+        state.memory.sw(entry + 4, add);
+        state.memory.sw(entry + 8, ret);
+        state.memory.sw(entry + 12, add);
+        const region = state.getFunction(entry);
+        region.execute(state);
+        assert.equal(state.PC, entry + 16);
+        assert.equal(state.getGPR(1), 2);
+        state.setPC(entry);
+        region.execute(state);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(state.getGPR(1), 4);
+    });
+
+    it('keeps a branch and its delay instruction together at a region boundary', () => {
+        const state = cpu();
+        for (let pc = entry; pc < entry + 1024 * 4; pc += 4) state.memory.sw(pc, add);
+        const boundary = state.icache.functionGenerator.getFunctionInfo(entry, 0).max + 4;
+        state.memory.sw(boundary - 4, 0x14400002); // bne r2, zero, boundary + 8
+        state.memory.sw(boundary, add);
+        state.memory.sw(boundary + 4, add);
+        state.memory.sw(boundary + 8, ret);
+        state.memory.sw(boundary + 12, 0);
+        for (const taken of [0, 1]) {
+            state.setPC(entry);
+            state.setGPR(1, 0);
+            state.setGPR(2, taken);
+            CpuExecutor.executeAtPC(state);
+            assert.equal(state.getGPR(1), (boundary - entry) / 4 + 1 - taken);
+        }
+    });
+});

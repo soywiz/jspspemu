@@ -78,7 +78,9 @@ export class DecodedInstruction {
             case 'j':
             case 'b':
                 return true;
-            // @TODO: Check beq rX, rX
+            case 'beq':
+            case 'beql':
+                return this.instruction.rs === this.instruction.rt;
         }
         return false;
     }
