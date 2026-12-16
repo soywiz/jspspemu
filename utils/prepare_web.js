@@ -51,6 +51,13 @@ for (const name of ['LICENSE', 'LICENSE.third-party']) {
     copyAsset(path.join(decoderPackage, name), path.join(dist, 'licenses', 'swf2es-native', name));
 }
 
+const atrac3Decoder = path.dirname(require.resolve('carta3/package.json'));
+copyAsset(path.join(atrac3Decoder, 'LICENSE'), path.join(dist, 'licenses', 'carta3', 'LICENSE'));
+
 const avcDecoder = require.resolve('@enaium/openh264-kmp/openh264_wasm.wasm');
 copyAsset(avcDecoder, path.join(dist, 'data', 'codecs', 'openh264.wasm'));
 copyAsset(path.join(path.dirname(avcDecoder), 'LICENSE'), path.join(dist, 'licenses', 'openh264', 'LICENSE'));
+
+for (const name of ['LICENSE-MIT', 'LICENSE-APACHE']) {
+    copyAsset(path.join(root, 'src', 'me', 'aac', name), path.join(dist, 'licenses', 'aac', name));
+}

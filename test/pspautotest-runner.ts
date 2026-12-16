@@ -441,7 +441,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         const run = async () => {
             const directoryReader = browser ? readBrowserDirectory : undefined;
             // These fixtures depend on PSPLink's command line or open paths relative to its host directory.
-            const usesHostDirectory = ['io/io/io', 'threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
+            const usesHostDirectory = ['audio/audiocodec/basic', 'audio/audiocodec/context', 'io/io/io',
+                'threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
             const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', directoryReader, guestPath);
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
