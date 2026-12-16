@@ -21,6 +21,7 @@ import './hle/memorymanagerTest';
 import './hle/mpegTest';
 import './hle/vfsTest';
 import './hle/savedataTest';
+import './hle/threadTest';
 import './util/utilsTest';
 import './testasm';
 import './gpuTest';

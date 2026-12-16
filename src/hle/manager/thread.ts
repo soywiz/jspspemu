@@ -542,7 +542,7 @@ export class Thread {
     start() {
 		this.readyOrder = this.manager.nextReadyOrder();
 		this.running = true;
-		console.info('starting thread ', this.name);
+		console.debug('starting thread ', this.name);
 		this.manager.threads.add(this);
 		this.manager.eventOcurred();
     }
@@ -581,7 +581,7 @@ export class Thread {
 		this.manager.tlsPools.releaseOwnedBy(this);
 		this.exitWaiters.finishAll(this.exitStatus, this.priority);
 		//debugger;
-		console.info('stopping thread ', this.name, 'reason:', reason);
+		console.debug('stopping thread ', this.name, 'reason:', reason);
 		this.manager.threads.delete(this);
 		const onExit = this.onExit;
 		this.onExit = undefined;
