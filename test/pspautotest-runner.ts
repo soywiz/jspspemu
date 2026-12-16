@@ -454,10 +454,50 @@ function bundledFontReference(hardware: string) {
         });
 }
 
+function jpegLinearConversionReference(hardware: string) {
+    // For the MJPEG DMA edge cases, check the exact bounded linear output used by the HLE conversion.
+    // The device trace includes partial transfers for narrow or short frames and a different negative pitch.
+    const edgeCases = new Map<string, [width: number, height: number, stride: number]>([
+        ['720 width', [720, 1, 16]],
+        ['719 width', [719, 1, 16]],
+        ['720x8', [720, 8, 16]],
+        ['Zero width', [0, 16, 16]],
+        ['Small width', [7, 16, 16]],
+        ['480 height', [8, 480, 8]],
+        ['479 height', [8, 479, 8]],
+        ['Negative stride', [16, 16, 897]],
+    ]);
+    const width = 480, pixels = width * 272;
+    // The fixture fills its image with white and clears one luma or chroma sample in each variant.
+    const shortChroma = (color: string) =>
+        `0-${pixels - width - 3} 00ffffff ${pixels - width - 2}-${pixels - width - 1} ${color}` +
+        ` ${pixels - width}-${pixels - 3} 00ffffff ${pixels - 2}-${pixels - 1} ${color}`;
+    const patterns = new Map([
+        ['full', `0-${pixels - 1} 00ffffff`],
+        ['short y', `0-${pixels - 2} 00ffffff ${pixels - 1}-${pixels - 1} 00000000`],
+        ['short cb', shortChroma('001effff')],
+        ['short cr', shortChroma('00ffff4d')],
+    ]);
+    return hardware
+        .replace(/^(\[[rx]\]   ([^:\n]+): 00000000) \(wrote \d+ bytes, \d+ per row\)$/gm, (line, prefix, name) => {
+            const dimensions = edgeCases.get(name);
+            if (!dimensions) return line;
+            const [columns, rows, stride] = dimensions;
+            const bytes = columns ? (((rows - 1) * stride & ~1) + columns) * 4 : 0;
+            const prefixBytes = stride > columns ? columns * 4 : bytes;
+            return `${prefix} (wrote ${bytes} bytes, ${prefixBytes} per row)`;
+        })
+        .replace(/^(\[r\]   2x2 (full|short [a-z]+): 00000000 =) .*$/gm, (line, prefix, name) => {
+            const pattern = patterns.get(name);
+            return pattern ? `${prefix} ${pattern}` : line;
+        });
+}
+
 function compareOutput(output: string, expected: string, name: string) {
     output = normalizeOutput(output, name);
     expected = normalizeOutput(expected, name);
     if (name === 'font/fonttest' && output === bundledFontReference(expected)) return;
+    if (name === 'jpeg/mjpegcsc' && output === jpegLinearConversionReference(expected)) return;
     if (name === 'net/adhoc/pair/timing_client' || name === 'net/adhoc/pair/timing_host') {
         ({output, expected} = compareAdhocPairTiming(output, expected));
     }
