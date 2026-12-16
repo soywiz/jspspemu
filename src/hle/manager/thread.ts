@@ -58,6 +58,7 @@ export const enum ThreadWaitType {
     None = 0,
     Sleep = 1,
     Delay = 2,
+    Semaphore = 3,
     ThreadEnd = 9,
 }
 
@@ -152,6 +153,7 @@ export class Thread {
         switch (this.waitingName) {
             case 'sceKernelSleepThread': return ThreadWaitType.Sleep;
             case 'sceKernelDelayThread': return ThreadWaitType.Delay;
+            case 'sceKernelWaitSema': return ThreadWaitType.Semaphore;
             case 'sceKernelWaitThreadEnd': return ThreadWaitType.ThreadEnd;
             default: return ThreadWaitType.None;
         }
@@ -160,6 +162,7 @@ export class Thread {
     get waitId() {
         switch (this.waitType) {
             case ThreadWaitType.Delay: return this.id;
+            case ThreadWaitType.Semaphore: return this.manager.semaphores.idOf(this.waitingObject);
             case ThreadWaitType.ThreadEnd: return (this.waitingObject as Thread).id;
             default: return 0;
         }

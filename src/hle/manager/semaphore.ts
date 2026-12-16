@@ -78,6 +78,13 @@ export class SemaphoreManager {
         this.semaphores = new KernelObjectCollection(registry, KernelObjectType.Semaphore);
     }
 
+    idOf(waitingObject: unknown) {
+        for (const [id, semaphore] of this.semaphores.entries()) {
+            if (semaphore === waitingObject) return id;
+        }
+        return 0;
+    }
+
     create(name: string | null, attributes: number, initial: number, maximum: number) {
         if (name === null) return Errors.ERROR_ERROR;
         if (attributes >= 0x200) return Errors.ERROR_KERNEL_ILLEGAL_ATTR;

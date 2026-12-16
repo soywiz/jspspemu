@@ -2,7 +2,9 @@ import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {registerStateCallback} from "../src/global/state_callback";
+import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, WaitingThreadInfo} from "../src/global/utils";
+import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {assert, describe, it} from "./@microtest";
 
 const addToCounter = registerStateCallback('test.saveState.add', (counter: {value: number}, amount: number) => {
@@ -67,6 +69,7 @@ describe('save states', () => {
             context.symbolLookup = {getSymbolAt: () => null};
             const manager = context.threadManager;
             const thread = manager.create('waiter', CpuSpecialAddresses.EXIT_THREAD, 10);
+            thread.id = manager.threadUids.allocate(thread);
             const semaphores = manager.semaphores;
             const semaphore = semaphores.create('saved semaphore', 0, 0, 1);
             const address = 0x08001000;
@@ -91,6 +94,8 @@ describe('save states', () => {
             for (let attempt = 0; attempt < 2; attempt++) {
                 semaphores.signal(semaphore, 1, 10);
                 assert.ok(thread.running);
+                assert.equal(thread.waitType, 0);
+                assert.equal(thread.waitId, 0);
                 thread.stop('test advanced past the checkpoint');
                 thread.state.fpr_i[2] = 0;
                 byte[0] = 0;
@@ -104,6 +109,11 @@ describe('save states', () => {
                 assert.equal(emulator.memory.lbu(address + 0x1000), 0);
                 assert.equal(thread.state.fpr_i[2], 0x7fc01234);
                 assert.ok(!thread.running && thread.waitingPromise);
+                const status = Stream.fromSize(104);
+                status.writeUInt32(status.length);
+                assert.equal(new ThreadManForUser(context).sceKernelReferThreadStatus(thread.id, status.sliceFrom(0)), 0);
+                assert.equal(status.sliceFrom(0x44).readUInt32(), 3);
+                assert.equal(status.sliceFrom(0x48).readUInt32(), semaphore);
             }
         } finally {
             emulator.stop();
