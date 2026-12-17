@@ -133,21 +133,23 @@ export class sceGe_user {
             if (error) return error;
         }
         const result = this.context.gpu.drawSync(syncType);
-        if (result instanceof PromiseFast && this.context.gpu.isHostOnlyDraw(result)) {
-            return thread.manager.waitForHost(thread, result);
-        }
         return this.waitForSync(thread, 'sceGeDrawSync', result, Compensate.YES);
 	}
 
     private waitForSync(thread: Thread, name: string, result: number | PromiseFast<number> | Signal1<number | Error>, compensate: Compensate) {
         if (typeof result === 'number') return result;
         const gpu = this.context.gpu;
-        if (result instanceof PromiseFast) return new WaitingThreadInfo(name, gpu, result, AcceptCallbacks.NO, compensate);
+        const hostOnly = gpu.isHostOnlyDraw(result);
+        if (result instanceof PromiseFast) {
+            if (hostOnly) return thread.manager.waitForHost(thread, result);
+            return new WaitingThreadInfo(name, gpu, result, AcceptCallbacks.NO, compensate);
+        }
         let resolve!: (status: number) => void;
         let reject!: (error: unknown) => void;
-        const start = compensate === Compensate.YES ? performance.now() : undefined;
+        const start = !hostOnly && compensate === Compensate.YES ? performance.now() : undefined;
         const promise = new PromiseFast<number>((finish, fail) => { resolve = finish; reject = fail; });
         const subscription = result.add(sceGe_user.finishSync({thread, promise, resolve, reject, start}));
+        if (hostOnly) return thread.manager.waitForHost(thread, promise);
         return new WaitingThreadInfo(name, gpu, promise, AcceptCallbacks.NO, Compensate.NO, sceGe_user.cancelSync(subscription));
     }
 

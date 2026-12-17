@@ -18,6 +18,13 @@ describe('PSP autotest shards', () => {
         assert.equal(cases.sort().join(','), enabledPspAutotests.slice().sort().join(','));
     });
 
+    it('runs every non-network fixture exactly once across the six CI shards', () => {
+        const cases = Array.from({length: 6}, (_, i) => selectPspAutotestShard(enabledPspAutotests, `${i + 1}/6`, true)).flat();
+        const expected = enabledPspAutotests.filter(test => !test.startsWith('net/'));
+        assert.equal(cases.sort().join(','), expected.sort().join(','));
+        assert.equal(selectPspAutotestShard(tests, '2/2', true).join(','), 'gpu/second');
+    });
+
     it('excludes slow fixtures and both peers of slow pairs from the default suite', () => {
         for (const test of ['net/adhoc/timing', 'net/adhoc/pair/timing_host', 'net/adhoc/pair/timing_client', 'gpu/texcolors/dxt5']) {
             assert.ok(!enabledPspAutotests.includes(test));

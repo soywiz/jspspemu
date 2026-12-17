@@ -193,6 +193,7 @@ class PspGpuList {
     private pendingSignals = new Set<InterruptHandler>();
     private suspendedSignal: InterruptHandler | null = null;
     private pendingFinish: InterruptHandler | null = null;
+    private finishWaitingForHost = false;
     private operationDeadline = 0;
     private finishTimer?: () => void;
     private readonly continuation = new PrimitiveContinuation();
@@ -358,17 +359,24 @@ class PspGpuList {
 	private opcodes: string[] = [];
 	private finish(token: number, nextPC4: number) {
         // The guest may reuse the render target as list memory as soon as FINISH is reported.
-        this.gpu.finishRenderTargetWrites();
+        const drawDelay = this.gpu.drawSyncDelay();
+        const renderPending = this.gpu.finishRenderTargetWrites();
         const handler = this.makeInterrupt(token, nextPC4, true, PspGpuList.finishEntered(this));
         this.current4 = nextPC4;
         this.pendingFinish = handler;
         handler.onExit = PspGpuList.finishExit({list: this, handler});
         const remaining = this.clock ? this.operationDeadline - this.clock.microseconds : 0;
+        // A short draw can finish during the syscall even when WebGPU still owes a readback.
+        this.finishWaitingForHost = renderPending && !drawDelay && remaining <= 0 && !this.pendingSignals.size;
         if (this.clock && remaining > 0) {
             this.finishTimer = this.clock.schedule(remaining, PspGpuList.finishTimerCallback({list: this, handler}));
         } else {
             this.raiseFinish(handler);
         }
+    }
+
+    get hostOnlyFinish() {
+        return this.pendingFinish !== null && this.finishWaitingForHost;
     }
 
     private raiseFinish(handler: InterruptHandler) {
@@ -966,6 +974,9 @@ class PspGpuListRunner {
 
 	get current() { return this.runningLists[0]; }
 	get hasQueuedLists() { return this.runningLists.length > 1; }
+    isHostOnlyDraw(result: unknown) {
+        return this.drawWait !== undefined && result === this.drawWait && !this.hasQueuedLists && this.current?.hostOnlyFinish === true;
+    }
 
 	get isStalled() {
 		const list = this.current;
@@ -1089,7 +1100,8 @@ export class PspGpu implements Component {
     private hostOnlyDraw?: PromiseFast<number>;
 
     isHostOnlyDraw(result: unknown) {
-        return this.hostOnlyDraw !== undefined && result === this.hostOnlyDraw;
+        return (this.hostOnlyDraw !== undefined && result === this.hostOnlyDraw) ||
+            (!this.freezing.value && this.remainingBoundingWork <= 0 && this.listRunner.isHostOnlyDraw(result));
     }
     private boundingDeadline = 0;
 	private listRunner: PspGpuListRunner;
@@ -1356,7 +1368,7 @@ export class PspGpu implements Component {
 		return true;
 	}
 
-	private drawSyncDelay() {
+	drawSyncDelay() {
 		let pixels = 0;
 		for (const {stateData, indexCount, primType} of this.batches) {
 			// A small, untextured color draw can finish during sceGeDrawSync's entry overhead.

@@ -95,7 +95,7 @@ describe('gpu', () => {
         }
     });
 
-    it('keeps a FINISH list pending until the renderer has written its output', () => {
+    it('keeps a short FINISH list pending for host readback without a guest wait', () => {
         const memory = new TestMemory(1024);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
         const start = 0x100;
@@ -103,6 +103,7 @@ describe('gpu', () => {
         const commands = [
             (GpuOpCodes.VERTEXTYPE << 24) | (NumericEnum.Float << 7),
             (GpuOpCodes.VADDR << 24) | vertices,
+            (GpuOpCodes.SCISSOR2 << 24) | (3 << 10) | 3,
             (GpuOpCodes.PRIM << 24) | (PrimitiveType.Triangles << 16) | 3,
             GpuOpCodes.FINISH << 24,
             GpuOpCodes.END << 24,
@@ -115,10 +116,12 @@ describe('gpu', () => {
             const id = gpu.listEnqueue(start, 0, 0, Stream.INVALID);
             assert.ok(submitted);
             assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Drawing);
+            assert.ok(gpu.isHostOnlyDraw(gpu.drawSync(SyncType.WaitForCompletion)));
 
             gpu.sync();
             Microtask.execute();
             assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
+            assert.equal(gpu.drawSync(SyncType.WaitForCompletion), 0);
         } finally {
             gpu.unregister();
         }

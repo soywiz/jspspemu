@@ -2,7 +2,8 @@ export function pspAutotestPair(test: string) {
     return /^(net\/(?:adhoc|inet)\/pair\/[\w-]+)_(?:host|client)$/.exec(test)?.[1];
 }
 
-export function selectPspAutotestShard(tests: readonly string[], shard?: string) {
+export function selectPspAutotestShard(tests: readonly string[], shard?: string, skipNetwork = false) {
+    if (skipNetwork) tests = tests.filter(test => !test.startsWith('net/'));
     if (shard === undefined) return tests;
 
     const match = /^(\d+)\/(\d+)$/.exec(shard);
