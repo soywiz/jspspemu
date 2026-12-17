@@ -10,6 +10,7 @@ import {Emulator} from "../src/emu/emulator";
 async function createRenderer(emulator: Emulator) {
     const canvas = new OffscreenCanvas(pspViewportWidth, pspViewportHeight);
     const driver = await WebGpuPspDrawDriver.create(canvas, emulator.gpuStats, emulator.memory);
+    driver.preciseBlending = true;
     let failure: unknown;
     emulator.onDrawBatches.add(async (data, batches) => {
         const gpu = emulator.gpu;

@@ -11,7 +11,7 @@ import {create as createMemory, Memory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
-import {pipelineState} from "../src/core/gpu/webgpu/commands";
+import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
 import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
@@ -389,11 +389,49 @@ describe('gpu', () => {
 
     it('maps GE color blend factors to the opposite WebGPU input', () => {
         const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
         state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
         state.data[GpuOpCodes.ALPHA] = 1 << 4;
-        const {blend} = pipelineState(state, PrimitiveType.Triangles, false);
+        const blend = nativeColorBlend(state, false);
         assert.equal(blend?.srcFactor, 'dst');
         assert.equal(blend?.dstFactor, 'one-minus-src');
+    });
+
+    it('blends RGBA8888 draws with fixed black or white directly in performance mode', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0xa2; // Source alpha plus fixed destination.
+        state.data[GpuOpCodes.DFIX] = 0xffffff;
+        const blend = () => nativeColorBlend(state, false);
+
+        assert.equal(blend()?.srcFactor, 'src-alpha');
+        assert.equal(blend()?.dstFactor, 'one');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        state.data[GpuOpCodes.DFIX] = 0;
+        assert.equal(blend()?.dstFactor, 'zero');
+        state.data[GpuOpCodes.DFIX] = 0x80ff00;
+        assert.equal(blend(), undefined);
+    });
+
+    it('keeps framebuffer feedback for blend operations that need GE color or stencil data', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0x32;
+        const checkFeedback = (opcode: GpuOpCodes, value: number) => {
+            const previous = state.data[opcode];
+            state.data[opcode] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            state.data[opcode] = previous;
+        };
+
+        assert.equal(nativeColorBlend(state, false)?.dstFactor, 'one-minus-src-alpha');
+        checkFeedback(GpuOpCodes.ALPHA, 0x42); // Destination alpha comes from PSP stencil.
+        checkFeedback(GpuOpCodes.ALPHA, 0x532); // Absolute difference.
+        checkFeedback(GpuOpCodes.PSM, PixelFormat.RGBA_5650);
+        checkFeedback(GpuOpCodes.DITHERENABLE, 1);
+        checkFeedback(GpuOpCodes.PMSKC, 0x80);
     });
 
     it('preserves GE winding and last-vertex flat shading in WebGPU lists', () => {

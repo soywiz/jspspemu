@@ -18,7 +18,7 @@ import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangle
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
-import {Commands, Clear, expandStencilBits, pipelineState, PipelineState, Rect, stencilReference} from './commands';
+import {Commands, Clear, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight} from './framebuffer';
 import {Effect} from './shaders';
 
@@ -83,6 +83,7 @@ export class WebGpuPspDrawDriver {
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
+    preciseBlending = false;
     antialiasing = false;
     drawRatio = 1;
 
@@ -490,10 +491,9 @@ export class WebGpuPspDrawDriver {
             batch.indexCount <= 48 && alphaBlend;
         const alphaLines = linePrimitive && !textured && !fog && !lighting && vs.position === NumericEnum.Float &&
             vs.color === ColorEnum.Color8888 && alphaBlend;
-        const blendFramebuffer = !state.clearing && blend.enabled &&
-            (isSprite || blend.equation === GuBlendingEquation.Abs || blend.functionSource >= GuBlendingFactor.GU_DST_ALPHA ||
-             blend.functionDestination >= GuBlendingFactor.GU_DST_ALPHA || state.dithering.enabled ||
-             state.drawPixelFormat === PixelFormat.RGBA_5650 || alphaTriangles || alphaLines);
+        const preciseBlend = this.preciseBlending || state.drawPixelFormat !== PixelFormat.RGBA_8888;
+        const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined : nativeColorBlend(state, preciseBlend);
+        const blendFramebuffer = !state.clearing && blend.enabled && !nativeBlend;
         const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
@@ -702,7 +702,7 @@ export class WebGpuPspDrawDriver {
             }
         }
         this.vertexEffects(vs, effects);
-        const pipeline = pipelineState(state, drawPrimitive, feedback);
+        const pipeline = pipelineState(state, drawPrimitive, nativeBlend);
         const stencilBits = state.clearing && (state.clearFlags & Clear.Stencil) ? framebufferStencilBits : 0;
         const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
         let reference = stencilBits ? this.clearStencilAlpha(input, vs, stride, stencilBits) : stencilReference(state);

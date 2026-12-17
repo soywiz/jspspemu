@@ -1,9 +1,9 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUShaderStage} from './flags';
 import {GpuStats} from '../gpu_stats';
-import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum} from '../gpu_state';
+import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingEquation, GuBlendingFactor} from '../gpu_state';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
-import {PixelConverter} from '../../pixelformat';
+import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {depthFormat, Framebuffer} from './framebuffer';
 import {DrawParameters} from './parameters';
 import {geShader} from './shaders';
@@ -17,11 +17,33 @@ export function expandStencilBits(value: number, bits: number) {
 
 const compare: GPUCompareFunction[] = ['never','always','equal','not-equal','less','less-equal','greater','greater-equal'];
 const operations: GPUStencilOperation[] = ['keep','zero','replace','invert','increment-clamp','decrement-clamp'];
-// The GE color factors refer to the opposite input. Fixed colors and doubled
-// alpha use the feedback path so they can be evaluated in integer precision.
+// The GE color factors refer to the opposite input.
 const sourceFactors: GPUBlendFactor[] = ['dst','one-minus-dst','src-alpha','one-minus-src-alpha'];
 const destinationFactors: GPUBlendFactor[] = ['src','one-minus-src','src-alpha','one-minus-src-alpha'];
 const blendOps: GPUBlendOperation[] = ['add','subtract','reverse-subtract','min','max'];
+
+function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fixed: number, precise: boolean): GPUBlendFactor | undefined {
+    if (mode < GuBlendingFactor.GU_DST_ALPHA) return factors[mode];
+    if (precise || mode < GuBlendingFactor.GU_FIX) return undefined;
+    const color = fixed & 0xffffff;
+    return color === 0 ? 'zero' : color === 0xffffff ? 'one' : undefined;
+}
+
+export function nativeColorBlend(state: GpuState, precise: boolean): GPUBlendComponent | undefined {
+    const {blending, data} = state;
+    const {equation, functionSource, functionDestination} = blending;
+    // Dithering and color masks act on the blended result. Destination alpha
+    // also needs feedback because the GE stores it in the stencil attachment.
+    if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs || state.dithering.enabled ||
+        state.drawPixelFormat === PixelFormat.RGBA_5650 || (data[Op.PMSKC] & 0xffffff) ||
+        (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
+    const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
+    const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);
+    if (!srcFactor || !dstFactor) return undefined;
+    const operation = blendOps[equation] ?? 'add';
+    if (operation === 'min' || operation === 'max') return {operation, srcFactor: 'one', dstFactor: 'one'};
+    return {operation, srcFactor, dstFactor};
+}
 
 export interface PipelineState {
     topology: GPUPrimitiveTopology;
@@ -35,21 +57,14 @@ export interface PipelineState {
     stencilWriteMask: number;
 }
 
-export function pipelineState(state: GpuState, primitive: PrimitiveType, feedback: boolean): PipelineState {
-    const {clearing, clearFlags, culling, depthTest, stencil, blending} = state;
+export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?: GPUBlendComponent): PipelineState {
+    const {clearing, clearFlags, culling, depthTest, stencil} = state;
     const cull = !clearing && culling.enabled && primitive !== PrimitiveType.Sprites;
     const bits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
     const clearStencil = !!(clearing && (clearFlags & Clear.Stencil) && bits);
     const clearDepth = !!(clearing && (clearFlags & Clear.Depth));
     const depth = !clearing && depthTest.enabled;
     const useStencil = !clearing && stencil.enabled;
-    let blend: GPUBlendComponent | undefined;
-    if (!clearing && blending.enabled && !feedback) {
-        const operation = blendOps[blending.equation] ?? 'add';
-        const minMax = operation === 'min' || operation === 'max';
-        blend = {operation, srcFactor: minMax ? 'one' : sourceFactors[blending.functionSource],
-            dstFactor: minMax ? 'one' : destinationFactors[blending.functionDestination]};
-    }
     return {
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
