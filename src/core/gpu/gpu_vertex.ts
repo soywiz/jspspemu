@@ -1,11 +1,12 @@
 ﻿import "../../emu/global"
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
-import {getMemoryInstance, type Memory} from "../memory";
-import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo} from "./gpu_state";
+import {getMemoryInstance, Memory} from "../memory";
+import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
 const memory = getMemoryInstance();
+export const maxTexturePlaneTriangles = 16;
 
 export function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
     const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
@@ -211,7 +212,7 @@ export interface ResidentTextureSource {
     release(): void;
 }
 
-const textureCaptures = new WeakMap<OptimizedDrawBuffer, (texture: TextureState) => ResidentTextureSource | undefined>();
+const textureCaptures = new WeakMap<OptimizedDrawBuffer, (texture: TextureState, endRow?: number) => ResidentTextureSource | undefined>();
 const residentTextures = new WeakMap<OptimizedBatch | OptimizedBatchTransfer, ResidentTextureSource>();
 export function getResidentTexture(batch: OptimizedBatch | OptimizedBatchTransfer) { return residentTextures.get(batch); }
 
@@ -340,7 +341,7 @@ export class OptimizedDrawBuffer {
 	private batchDataOffset: number = 0;
 	private batchIndexOffset: number = 0;
 
-	setTextureCapture(capture: (texture: TextureState) => ResidentTextureSource | undefined) {
+	setTextureCapture(capture: (texture: TextureState, endRow?: number) => ResidentTextureSource | undefined) {
 		textureCaptures.set(this, capture);
 	}
 	
@@ -502,7 +503,8 @@ export class OptimizedBatch {
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const mipmap = state.texture.mipmaps[0];
-            const resident = textureCaptures.get(drawBuffer)?.(state.texture);
+            const capture = textureCaptures.get(drawBuffer);
+            const resident = capture?.(state.texture, this.sampledTextureRows(state));
             if (resident) residentTextures.set(this, resident);
             else this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.mipmapMaxLevel) {
@@ -517,6 +519,49 @@ export class OptimizedBatch {
 			}
 		}
 	}
+
+    private sampledTextureRows(state: GpuState) {
+        const texture = state.texture;
+        const mip = texture.mipmap;
+        // Larger strips use the driver's affine interpolation path.
+        if (this.primType !== PrimitiveType.TriangleStrip || this.indexCount - 2 <= maxTexturePlaneTriangles ||
+            !Memory.isVramAddress(mip.address) || mip.sampledHeight <= 272 ||
+            texture.wrapV !== WrapMode.Clamp || texture.mipmapMaxLevel) return;
+        const format = new VertexInfo().setState(state);
+        if (!format.transform2D || format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
+            format.hasWeight || format.realMorphingVertexCount !== 1) return;
+        const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const indices = this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh);
+        let last = 0, margin = 0;
+        let ax = 0, ay = 0, av = 0, bx = 0, by = 0, bv = 0, count = 0;
+        for (const index of indices) {
+            const base = index * format.size;
+            if (base + format.size > data.byteLength) return;
+            const position = base + format.positionOffset;
+            const x = view.getInt16(position, true), y = view.getInt16(position + 2, true);
+            const v = view.getUint16(base + format.textureOffset + 2, true);
+            if (x < 0 || x > 512 || y < 0 || y > 272 || v >= mip.sampledHeight) return;
+            const dx = x - ax, dy = y - ay, dv = v - av;
+            const edgeX = bx - ax, edgeY = by - ay, edgeV = bv - av;
+            const area = Math.abs(edgeX * dy - edgeY * dx);
+            if (count++ >= 2 && area) {
+                const slopeX = Math.abs(edgeV * dy - edgeY * dv) / area;
+                const slopeY = Math.abs(edgeX * dv - edgeV * dx) / area;
+                margin = Math.max(margin, slopeX + slopeY);
+            }
+            last = Math.max(last, v);
+            ax = bx;
+            ay = by;
+            av = bv;
+            bx = x;
+            by = y;
+            bv = v;
+        }
+        // The plane is affine over each triangle. Include a pixel around the
+        // vertices for raster bias and enough texels for bilinear filtering.
+        return Math.min(mip.sampledHeight, Math.ceil(last + margin) + 2);
+    }
 
 	materializeTexture() {
 		const source = getResidentTexture(this);

@@ -9,7 +9,7 @@ import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
-import {BatchesTransfer, DisplayFrameState, getResidentTexture, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
+import {BatchesTransfer, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
     readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
@@ -199,8 +199,8 @@ export class WebGpuPspDrawDriver {
 
     presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
     readFramebuffer() { return this.frame.readFramebuffer(); }
-    readonly captureTexture = (texture: TextureState) => !this.disposed && this.enableLazyReadback ?
-        this.frame.captureTexture(texture) : undefined;
+    readonly captureTexture = (texture: TextureState, endRow?: number) => !this.disposed && this.enableLazyReadback ?
+        this.frame.captureTexture(texture, endRow) : undefined;
 
     private setLastTransfer(transfer: BatchesTransfer | null) {
         if (this.lastTransfer === transfer) return;
@@ -389,7 +389,7 @@ export class WebGpuPspDrawDriver {
         const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
         const count = connected ? indices.length - 2 : Math.floor(indices.length / 3);
         // Keep larger meshes batched in WebGPU rather than submitting a draw per triangle.
-        if (count < 1 || count > (projection ? 2 : 16)) return;
+        if (count < 1 || count > (projection ? 2 : maxTexturePlaneTriangles)) return;
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const texture = this.state.texture;
         const matrix = new Float32Array(16);

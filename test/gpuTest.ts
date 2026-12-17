@@ -544,6 +544,58 @@ describe('gpu', () => {
         assert.equal(recycled, 1);
     });
 
+    it('captures only the framebuffer rows a clamped through-mode strip can sample', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const snapshot = new FramebufferSnapshot(() => new Uint32Array(drawWidth * 272), undefined, {} as GPUBuffer);
+        const pending = memory.deferVramWrite(address, pitch * 272, pitch, snapshot.retain(() => {}));
+        snapshot.release();
+        const target = {address, width: drawWidth, stride: drawWidth, rows: 272, size: pitch * 272,
+            format: PixelFormat.RGBA_8888, bytes: 4};
+        const surface = {target, write: {start: address, pending, snapshot, firstRow: 0, endRow: 272}};
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
+        });
+        let trailingReads = 0;
+        const trailingAddress = address + 384 * pitch;
+        memory.deferVramWrite(trailingAddress, pitch, pitch, () => { trailingReads++; });
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        state.data[GpuOpCodes.TSIZE0] = 0x0909;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.TWRAP] = 0x100;
+        state.data[GpuOpCodes.VERTEXTYPE] = 2 | (2 << 7) | (1 << 23);
+        const format = new VertexInfo().setState(state);
+        const input = new Uint8Array(format.size * 4);
+        const view = new DataView(input.buffer);
+        for (const [index, [x, y]] of [[0, 0], [480, 0], [0, 272], [480, 272]].entries()) {
+            const base = index * format.size;
+            view.setUint16(base + format.textureOffset + 2, y, true);
+            view.setInt16(base + format.positionOffset, x, true);
+            view.setInt16(base + format.positionOffset + 2, y, true);
+        }
+        const draw = new OptimizedDrawBuffer();
+        draw.setTextureCapture((texture, rows) => frame.captureTexture(texture, rows));
+        const strip = () => {
+            for (let quad = 0; quad < 4; quad++) {
+                draw.joinTriangleStrip();
+                draw.addVertices(input, 4, input.length);
+            }
+            return draw.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const clamp = strip();
+        assert.ok(getResidentTexture(clamp));
+        assert.equal(trailingReads, 0);
+        releaseResidentTexture(clamp);
+
+        state.data[GpuOpCodes.TWRAP] = 0;
+        const repeat = strip();
+        assert.ok(getResidentTexture(repeat));
+        assert.equal(trailingReads, 1);
+        releaseResidentTexture(repeat);
+    });
+
     it('combines GPU RGB565 rows with surrounding VRAM without downloading the render target', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, stride = drawWidth, pitch = stride * 2;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

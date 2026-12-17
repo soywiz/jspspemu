@@ -54,7 +54,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
                 private stride: number, private format: PixelFormat, memory: Memory, address: number,
-                private dispose?: () => void) {
+                private dispose?: () => void, private capturedRows = height) {
         this.bytes = PixelConverter.getSizeInBytes(format, 1);
         for (const {snapshot} of snapshots) snapshot.keep();
         const pitch = stride * this.bytes;
@@ -70,7 +70,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 captureGap(first, range.first);
                 first = range.end;
             }
-            captureGap(first, height);
+            captureGap(first, capturedRows);
         } catch (error) {
             this.release();
             throw error;
@@ -78,7 +78,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     }
 
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
-        const size = [this.width, this.height];
+        const size = [this.width, this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
         for (const {snapshot, offset, first, end} of this.snapshots) {
             encoder.copyBufferToTexture({buffer: snapshot.buffer!, offset: offset * 4, bytesPerRow: drawWidth * 4},
@@ -381,13 +381,14 @@ export class Framebuffer {
     get colorStride() { return this.target?.stride ?? drawWidth; }
     get rows() { return this.target?.rows ?? drawHeight; }
 
-    captureTexture(texture: TextureState) {
+    captureTexture(texture: TextureState, endRow?: number) {
         const format = texture.pixelFormat;
         if ((format !== PixelFormat.RGBA_8888 && format !== PixelFormat.RGBA_5650) || texture.swizzled || texture.mipmapMaxLevel) return;
         const mip = texture.mipmap;
         if (!Memory.isVramAddress(mip.address) || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
+        const capturedRows = endRow ?? height;
         const bytes = PixelConverter.getSizeInBytes(format, 1);
         const endAddress = address + ((height - 1) * stride + width) * bytes;
         if (!width || (address & (bytes - 1)) || endAddress > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
@@ -397,30 +398,31 @@ export class Framebuffer {
                 !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
             const delta = (address - target.address) / bytes;
             const y = Math.floor(delta / stride), x = delta - y * stride;
-            const first = Math.max(0, write.firstRow - y), end = Math.min(height, write.endRow - y);
+            const first = Math.max(0, write.firstRow - y), end = Math.min(capturedRows, write.endRow - y);
             if (first >= end || x + width > target.width) continue;
             const offset = (y + first) * drawWidth + x;
             ranges.push({snapshot: write.snapshot, offset, first, end});
         }
         if (!ranges.length) return;
-        if (ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === height) {
+        if (ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === capturedRows) {
             const {snapshot, offset} = ranges[0];
             let textures = this.residentTextures.get(snapshot);
             if (!textures) this.residentTextures.set(snapshot, textures = new Map());
-            const key = `${offset}:${width}:${height}`;
+            const key = `${offset}:${width}:${height}:${capturedRows}`;
             const cached = textures.get(key);
             if (cached) {
                 cached.retain();
                 return cached;
             }
-            const source = new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address, () => textures.delete(key));
+            const source = new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address,
+                () => textures.delete(key), capturedRows);
             textures.set(key, source);
             return source;
         }
         // A texture may include padding above a scissored draw or cross into the
         // next framebuffer. Only fetch the rows that have no matching GPU source.
         ranges.sort((a, b) => a.first - b.first);
-        return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address);
+        return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address, undefined, capturedRows);
     }
 
     changesTarget(state: GpuState, writesDepth: boolean) {
