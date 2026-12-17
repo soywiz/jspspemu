@@ -16,7 +16,7 @@ import {Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
-import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
+import {primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
@@ -28,6 +28,36 @@ import {readFileSync} from "fs";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('fences groups of deferred draws and waits before letting more groups accumulate', async () => {
+        const fences: (() => void)[] = [];
+        let deferred = true;
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            frame: {readback: async () => deferred},
+            device: {queue: {onSubmittedWorkDone: () => new Promise<void>(resolve => fences.push(resolve))}},
+            unfencedSubmissions: 0, unfencedUploadBytes: 0,
+        }) as {finishSubmission(uploadBytes: number): Promise<void>};
+
+        await driver.finishSubmission(0);
+        assert.equal(fences.length, 0);
+        for (let i = 1; i < 8; i++) await driver.finishSubmission(0);
+        assert.equal(fences.length, 1);
+
+        for (let i = 0; i < 7; i++) await driver.finishSubmission(0);
+        let done = false;
+        const throttled = driver.finishSubmission(0).then(() => { done = true; });
+        await Promise.resolve();
+        assert.equal(fences.length, 2);
+        assert.equal(done, false);
+        fences[0]();
+        await throttled;
+
+        deferred = false;
+        await driver.finishSubmission(0);
+        deferred = true;
+        await driver.finishSubmission(8 * 1024 * 1024);
+        assert.equal(fences.length, 3);
+    });
+
     it('matches the GE dot product when sharing position exponents across transform rows', () => {
         const matrix = Float32Array.of(3, -7, 0.125, -0, -8192.25, 0, 0, 1e-40,
             1.33333, -0.5, 0, -1, 2024.25, 0.00125, Infinity, 0);

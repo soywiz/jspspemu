@@ -81,7 +81,9 @@ export class WebGpuPspDrawDriver {
     private visibleWidth = 480;
     private disposed = false;
     private failure?: Error;
-    private readonly frameFences: Promise<void>[] = [];
+    private submissionFence?: Promise<void>;
+    private unfencedSubmissions = 0;
+    private unfencedUploadBytes = 0;
     enableColors = true;
     enableTextures = true;
     enableSkinning = true;
@@ -460,6 +462,7 @@ export class WebGpuPspDrawDriver {
         this.commands.begin(this.frame);
         const count = Math.floor(batches.length * this.drawRatio);
         this.clipCache.begin(count);
+        let submittedUploadBytes = 0;
         for (let i = 0; i < count; i++) {
             const batch = batches[i];
             state.writeData(new Uint32Array(buffer, batch.stateOffset, 512));
@@ -468,7 +471,8 @@ export class WebGpuPspDrawDriver {
                     state.depthTest.enabled && !state.depthTest.mask;
                 if (i && this.frame.changesTarget(state, writesDepth)) {
                     this.commands.submit(false, true);
-                    await this.finishSubmission();
+                    await this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
+                    submittedUploadBytes = this.stats.webgpuUploadBytes;
                     if (this.disposed) return;
                     this.commands.begin(this.frame);
                 }
@@ -480,20 +484,29 @@ export class WebGpuPspDrawDriver {
         const offscreen = typeof OffscreenCanvas !== 'undefined' && this.canvas instanceof OffscreenCanvas;
         this.commands.submit(!sync || offscreen, sync && count > 0);
         this.textures.endFrame();
-        if (sync && count > 0) await this.finishSubmission();
+        if (sync && count > 0) await this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
         this.onDraw.dispatch();
     }
 
-    private async finishSubmission() {
+    private async finishSubmission(uploadBytes: number) {
         if (!await this.frame.readback()) {
-            this.frameFences.length = 0;
+            // The mapped readback already waited for the queue.
+            this.submissionFence = undefined;
+            this.unfencedSubmissions = this.unfencedUploadBytes = 0;
             return;
         }
-        this.frameFences.push(this.device.queue.onSubmittedWorkDone().catch(error => {
+        this.unfencedSubmissions++;
+        this.unfencedUploadBytes += uploadBytes;
+        if (this.unfencedSubmissions < 8 && this.unfencedUploadBytes < 8 * 1024 * 1024) return;
+
+        // Several small GE lists can share one fence. When a group is queued,
+        // wait for the preceding group to bound the work still on the GPU.
+        const previous = this.submissionFence;
+        this.submissionFence = this.device.queue.onSubmittedWorkDone().catch(error => {
             this.failure ??= new Error(String(error));
-        }));
-        // Keep the GPU fed without letting the guest add unbounded queued frames.
-        if (this.frameFences.length > 2) await this.frameFences.shift();
+        });
+        this.unfencedSubmissions = this.unfencedUploadBytes = 0;
+        if (previous) await previous;
     }
 
     private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number) {
