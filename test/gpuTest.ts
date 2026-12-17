@@ -56,19 +56,19 @@ describe('gpu', () => {
         const fences: (() => void)[] = [];
         let deferred = true;
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
-            frame: {readback: async () => deferred},
+            frame: {readback: () => deferred ? true : Promise.resolve(false)},
             device: {queue: {onSubmittedWorkDone: () => new Promise<void>(resolve => fences.push(resolve))}},
             unfencedSubmissions: 0, unfencedUploadBytes: 0,
-        }) as {finishSubmission(uploadBytes: number): Promise<void>};
+        }) as {finishSubmission(uploadBytes: number): Promise<void> | undefined};
 
-        await driver.finishSubmission(0);
+        assert.equal(driver.finishSubmission(0), undefined);
         assert.equal(fences.length, 0);
         for (let i = 1; i < 8; i++) await driver.finishSubmission(0);
         assert.equal(fences.length, 1);
 
         for (let i = 0; i < 7; i++) await driver.finishSubmission(0);
         let done = false;
-        const throttled = driver.finishSubmission(0).then(() => { done = true; });
+        const throttled = Promise.resolve(driver.finishSubmission(0)).then(() => { done = true; });
         await Promise.resolve();
         assert.equal(fences.length, 2);
         assert.equal(done, false);
@@ -182,7 +182,7 @@ describe('gpu', () => {
         select(0);
         const front = frame.color;
         frame.stage(encoder);
-        assert.equal(await frame.readback(), true);
+        assert.equal(frame.readback(), true);
         assert.equal(stagingCopies, 0);
         select(0x88000);
         assert.ok(front !== frame.color);
@@ -653,7 +653,10 @@ describe('gpu', () => {
     it('validates unchanged textures only once per submission', () => {
         let uploads = 0;
         const device = {
-            createTexture: () => ({createView: () => ({})}),
+            createTexture: ({size}: GPUTextureDescriptor) => {
+                const [width, height] = size as number[];
+                return {width, height, createView: () => ({})};
+            },
             queue: {writeTexture() { uploads++; }},
         } as unknown as GPUDevice;
         const params = new DrawParameters();
@@ -667,7 +670,7 @@ describe('gpu', () => {
         const textures = new TextureHandler(device, stats);
         const bind = () => textures.bindTexture(params, state, true, buffer, batch);
 
-        bind();
+        const initialView = bind();
         textures.startFrame();
         bind();
         bind();
@@ -677,7 +680,7 @@ describe('gpu', () => {
         // These words collide with the hash of the previous zero-filled texture.
         new Uint32Array(buffer, 16, 2).set([1, 0xffffffff]);
         textures.startFrame();
-        bind();
+        assert.equal(bind(), initialView);
         assert.equal(stats.textureChecks, 3);
         assert.equal(uploads, 2);
     });
@@ -755,7 +758,9 @@ describe('gpu', () => {
         } as unknown as GPUDevice;
         const params = new DrawParameters();
         const textures = new TextureHandler(device, new GpuStats());
-        for (const batch of transfer.batches) textures.bindTexture(params, state, true, transfer.buffer, batch);
+        const views = transfer.batches.map(batch => textures.bindTexture(params, state, true, transfer.buffer, batch));
+        assert.ok(views[0] !== views[1]);
+        assert.equal(views[1], views[2]);
         assert.equal(uploaded.join(','), [0xFF112233, 0xFF445566].join(','));
     });
 

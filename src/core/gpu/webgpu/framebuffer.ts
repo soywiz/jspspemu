@@ -300,25 +300,31 @@ export class Framebuffer {
             {buffer: stencil, bytesPerRow: this.width}, [this.width,this.height]);
     }
 
-    async readback() {
-        let snapshot = this.stagedSnapshot;
-        const deferred = snapshot !== undefined;
+    readback(): true | Promise<false> {
+        const snapshot = this.stagedSnapshot;
         this.stagedSnapshot = undefined;
-        if (!snapshot) {
-            await this.mapped.mapAsync(GPUMapMode.READ);
-            if (this.disposed) return false;
-            const data = new Uint32Array(this.mapped.getMappedRange()).slice();
-            this.mapped.unmap();
-            this.lastPixels = data;
-            snapshot = new FramebufferSnapshot(() => data);
-        }
+        if (!snapshot) return this.readMapped();
+        this.storeSnapshot(snapshot);
+        return true;
+    }
+
+    private async readMapped(): Promise<false> {
+        await this.mapped.mapAsync(GPUMapMode.READ);
+        if (this.disposed) return false;
+        const data = new Uint32Array(this.mapped.getMappedRange()).slice();
+        this.mapped.unmap();
+        this.lastPixels = data;
+        this.storeSnapshot(new FramebufferSnapshot(() => data));
+        return false;
+    }
+
+    private storeSnapshot(snapshot: FramebufferSnapshot) {
         if (this.target) this.surface.write = this.storeColor(this.target, snapshot);
         if (this.depthStride) {
             this.storeDepth(this.depthOffset, this.depthStride, snapshot);
             this.depthStride = 0;
         }
         snapshot.release();
-        return deferred;
     }
 
     private storeColor(target: ColorTarget, snapshot: FramebufferSnapshot) {

@@ -471,7 +471,8 @@ export class WebGpuPspDrawDriver {
                     state.depthTest.enabled && !state.depthTest.mask;
                 if (i && this.frame.changesTarget(state, writesDepth)) {
                     this.commands.submit(false, true);
-                    await this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
+                    const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
+                    if (pending) await pending;
                     submittedUploadBytes = this.stats.webgpuUploadBytes;
                     if (this.disposed) return;
                     this.commands.begin(this.frame);
@@ -484,16 +485,21 @@ export class WebGpuPspDrawDriver {
         const offscreen = typeof OffscreenCanvas !== 'undefined' && this.canvas instanceof OffscreenCanvas;
         this.commands.submit(!sync || offscreen, sync && count > 0);
         this.textures.endFrame();
-        if (sync && count > 0) await this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
+        if (sync && count > 0) {
+            const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
+            if (pending) await pending;
+        }
         this.onDraw.dispatch();
     }
 
-    private async finishSubmission(uploadBytes: number) {
-        if (!await this.frame.readback()) {
-            // The mapped readback already waited for the queue.
-            this.submissionFence = undefined;
-            this.unfencedSubmissions = this.unfencedUploadBytes = 0;
-            return;
+    private finishSubmission(uploadBytes: number) {
+        const readback = this.frame.readback();
+        if (readback !== true) {
+            return readback.then(() => {
+                // The mapped readback already waited for the queue.
+                this.submissionFence = undefined;
+                this.unfencedSubmissions = this.unfencedUploadBytes = 0;
+            });
         }
         this.unfencedSubmissions++;
         this.unfencedUploadBytes += uploadBytes;
@@ -506,7 +512,7 @@ export class WebGpuPspDrawDriver {
             this.failure ??= new Error(String(error));
         });
         this.unfencedSubmissions = this.unfencedUploadBytes = 0;
-        if (previous) await previous;
+        return previous;
     }
 
     private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number) {

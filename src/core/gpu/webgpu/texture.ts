@@ -28,7 +28,7 @@ class Texture {
             });
     }
 
-    updateFromState(state: GpuState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array) {
+    updateFromState(state: GpuState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array, usedThisSubmission: boolean) {
         const textureState = state.texture;
         const clutState = state.texture.clut;
 
@@ -60,18 +60,25 @@ class Texture {
             atlasHeight = Math.max(atlasHeight, y);
         }
 
-        // A palette can change between draws in the same command buffer.
-        // Leave the previous texture intact until submission.
-        this.resource = this.device.createTexture({
-            size: [x + columnWidth, atlasHeight], format: 'rgba8unorm',
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        });
-        this.view = this.resource.createView();
+        const previous = this.resource;
+        let resource = previous;
+        const width = x + columnWidth;
+        // A queued upload follows work already submitted to WebGPU. Draws still
+        // being encoded need their own texture when the palette changes.
+        if (!resource || usedThisSubmission || resource.width !== width || resource.height !== atlasHeight) {
+            resource = this.device.createTexture({
+                size: [width, atlasHeight], format: 'rgba8unorm',
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            this.resource = resource;
+            this.view = resource.createView();
+        }
         for (const image of images) {
-            this.device.queue.writeTexture({texture: this.resource, origin: [image.x, image.y]},
+            this.device.queue.writeTexture({texture: resource, origin: [image.x, image.y]},
                 image.data, {bytesPerRow: image.width * 4}, [image.width, image.height]);
             this.stats.webgpuUploadBytes += image.data.byteLength;
         }
+        return previous === resource ? undefined : previous;
     }
 
     private decodeLevel(texture: TextureState, level: number, source: Uint8Array, clut: Uint32Array | null) {
@@ -154,8 +161,8 @@ export class TextureHandler {
 
 
             if (texture.decodeKey !== decodeKey || !texture.matches(sources, clutData)) {
-                if (texture.resource) this.retired.push(texture.resource);
-                texture.updateFromState(state, sources, clutData);
+                const replaced = texture.updateFromState(state, sources, clutData, texture.lastUsed === this.frame);
+                if (replaced) this.retired.push(replaced);
                 // Retain only the source bytes for this texture so old draw buffers can be collected.
                 texture.sources = sources.map(source => source?.slice() ?? null);
                 texture.palette = clutData.slice();
