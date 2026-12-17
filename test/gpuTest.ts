@@ -18,6 +18,7 @@ import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
+import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
@@ -291,6 +292,13 @@ describe('gpu', () => {
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
         assert.equal(packRows.length, beforeStage);
+
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 64;
+        select(0x10000);
+        const firstEffectTarget = frame.color;
+        for (let offset = 0x20000; offset <= 0x70000; offset += 0x10000) select(offset);
+        select(0x10000);
+        assert.equal(frame.color, firstEffectTarget);
         frame.dispose();
     });
 
@@ -322,6 +330,68 @@ describe('gpu', () => {
         assert.equal(memory.lwu(address), 0xfedcba98);
         assert.equal(downloads, 1);
         assert.equal(recycled, 2);
+    });
+
+    it('replaces VRAM bytes during TRXKICK without downloading untouched framebuffer pixels early', () => {
+        const memory = createMemory(0x1000);
+        const ram = Memory.MAIN_OFFSET, vram = Memory.DEFAULT_FRAME_ADDRESS;
+        const ge = new GpuState().data;
+        ge[GpuOpCodes.TRXSBW] = 0x80008;
+        ge[GpuOpCodes.TRXDBW] = 0x40008;
+        ge[GpuOpCodes.TRXSIZE] = 7;
+        memory.memset(ram, 0x52, 16);
+        let downloads = 0, discarded = 0;
+        const defer = () => memory.deferVramWrite(vram, 32, 32, destination => {
+            if (destination) {
+                downloads++;
+                destination.fill(0x37);
+            } else {
+                discarded++;
+            }
+        });
+        const upload = (x: number) => {
+            ge[GpuOpCodes.TRXDPOS] = x;
+            assert.equal(copyGeTransfer(memory, ge, 0), 16);
+        };
+        defer();
+        upload(4);
+        assert.equal(memory.lwu(vram + 8), 0x52525252);
+        memory.sw(vram + 12, 0x12345678);
+        assert.equal(downloads, 0);
+        assert.equal(memory.lwu(vram), 0x37373737);
+        assert.equal(memory.lwu(vram + 12), 0x12345678);
+        assert.equal(memory.lwu(vram + 24), 0x37373737);
+        assert.equal(downloads, 1);
+
+        defer();
+        upload(8);
+        upload(0);
+        assert.equal(discarded, 1);
+        assert.equal(memory.lwu(vram + 28), 0x52525252);
+        assert.equal(downloads, 1);
+    });
+
+    it('can fetch GE commands stored in the padding of a resident render target', () => {
+        const memory = createMemory(0x1000);
+        const vram = Memory.DEFAULT_FRAME_ADDRESS;
+        const stride = 16, written = 8;
+        const command = 0x0c000000;
+        memory.sw(vram + written, command);
+        let downloads = 0;
+        const pending = memory.deferVramWrite(vram, stride + written, stride, destination => {
+            if (!destination) return;
+            downloads++;
+            destination.fill(0x42, 0, written);
+            destination.fill(0x42, stride, stride + written);
+        }, vram, {writtenRowBytes: written});
+
+        assert.equal(memory.readGeWord((vram + written) >>> 2), command);
+        assert.equal(memory.readBytes(vram + written, stride - written).length, stride - written);
+        assert.ok(memory.hasPendingVramWrite(vram, pending));
+        assert.equal(downloads, 0);
+        assert.equal(memory.readBytes(vram + stride - 1, 2).join(), '0,66');
+        assert.equal(downloads, 1);
+        assert.equal(memory.readGeWord((vram + written) >>> 2), command);
     });
 
     it('samples a resident framebuffer subregion and preserves its version for save states', () => {

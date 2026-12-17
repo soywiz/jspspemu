@@ -36,8 +36,6 @@ interface ColorSurface {
     write?: {start: number; pending: VramWrite; snapshot: FramebufferSnapshot; firstRow: number; endRow: number};
 }
 
-const maxColorSurfaces = 4;
-
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
     offset: number;
@@ -281,7 +279,10 @@ export class Framebuffer {
             return cached;
         }
         if (cached) this.disposeColorSurface(cached);
-        if (this.surfaces.size === maxColorSurfaces) {
+        // Keep both display buffers resident alongside smaller effect targets.
+        // At higher render scales, keep the smaller cache to bound VRAM usage.
+        const limit = this.ratio <= 2 ? 8 : 4;
+        if (this.surfaces.size === limit) {
             const [address, oldest] = this.surfaces.entries().next().value!;
             this.surfaces.delete(address);
             this.disposeColorSurface(oldest);
@@ -574,7 +575,7 @@ export class Framebuffer {
                     }
                 }
             }
-        }), start, supersedes);
+        }), start, {supersedes, writtenRowBytes: width * bytes});
         return {start, pending, snapshot, firstRow, endRow};
     }
 
