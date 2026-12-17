@@ -652,12 +652,16 @@ describe('gpu', () => {
 
     it('validates unchanged textures only once per submission', () => {
         let uploads = 0;
+        const uploadBuffers = new Set<ArrayBufferLike>();
         const device = {
             createTexture: ({size}: GPUTextureDescriptor) => {
                 const [width, height] = size as number[];
                 return {width, height, createView: () => ({})};
             },
-            queue: {writeTexture() { uploads++; }},
+            queue: {writeTexture(_destination: unknown, pixels: Uint8Array) {
+                uploads++;
+                uploadBuffers.add(pixels.buffer);
+            }},
         } as unknown as GPUDevice;
         const params = new DrawParameters();
         const state = new GpuState();
@@ -683,6 +687,7 @@ describe('gpu', () => {
         assert.equal(bind(), initialView);
         assert.equal(stats.textureChecks, 3);
         assert.equal(uploads, 2);
+        assert.equal(uploadBuffers.size, 1);
     });
 
     it('captures textures only when the GE enables texture mapping', () => {

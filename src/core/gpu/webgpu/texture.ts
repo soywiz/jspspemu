@@ -18,7 +18,7 @@ class Texture {
     view!: GPUTextureView;
     lastUsed = 0;
 
-    constructor(private device: GPUDevice, private stats: GpuStats) {}
+    constructor(private device: GPUDevice, private stats: GpuStats, private getDecodePixels: (count: number) => Uint32Array) {}
 
     matches(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
         return this.sources.length === sources.length && !!this.palette && ArrayBufferUtils.equalBytes(palette, this.palette) &&
@@ -42,7 +42,7 @@ class Texture {
         this.mipRects.fill(0);
         // GE mip levels can have arbitrary dimensions, so pack them as independent rectangles.
         let atlasHeight = 0, columnWidth = 0, x = 0, y = 0;
-        const images: {x: number; y: number; width: number; height: number; data: Uint8Array}[] = [];
+        const images: {x: number; y: number; width: number; height: number; level: number; source: Uint8Array}[] = [];
         for (let level = 0; level < sources.length; level++) {
             const source = sources[level];
             if (!source) continue;
@@ -53,8 +53,7 @@ class Texture {
                 columnWidth = 0;
             }
             this.mipRects.set([x, y, width, height], level * 4);
-            const rgba = this.decodeLevel(textureState, level, source, clut);
-            images.push({x, y, width, height, data: ArrayBufferUtils.uint32ToUint8(rgba)});
+            images.push({x, y, width, height, level, source});
             y += height;
             columnWidth = Math.max(columnWidth, width);
             atlasHeight = Math.max(atlasHeight, y);
@@ -73,10 +72,12 @@ class Texture {
             this.resource = resource;
             this.view = resource.createView();
         }
-        for (const image of images) {
-            this.device.queue.writeTexture({texture: resource, origin: [image.x, image.y]},
-                image.data, {bytesPerRow: image.width * 4}, [image.width, image.height]);
-            this.stats.webgpuUploadBytes += image.data.byteLength;
+        // Upload each level before decoding the next into the same CPU buffer.
+        for (const {x, y, width, height, level, source} of images) {
+            const rgba = this.decodeLevel(textureState, level, source, clut);
+            const data = ArrayBufferUtils.uint32ToUint8(rgba);
+            this.device.queue.writeTexture({texture: resource, origin: [x, y]}, data, {bytesPerRow: width * 4}, [width, height]);
+            this.stats.webgpuUploadBytes += data.byteLength;
         }
         return previous === resource ? undefined : previous;
     }
@@ -94,7 +95,7 @@ class Texture {
         const {indexOffset, shift, mask} = texture.clut;
         const bankOffset = !texture.mipmapSeparateClut ? 0 : format === PixelFormat.PALETTE_T4 ? level * 16 : (level & 1) * 256;
         const rgba = compressed ? decodeDxt(format, data, stride, height, texture.hasAlpha) :
-            PixelConverter.decode(format, data, new Uint32Array(stride * height), texture.hasAlpha, clut, indexOffset, shift, mask, bankOffset);
+            PixelConverter.decode(format, data, this.getDecodePixels(stride * height), texture.hasAlpha, clut, indexOffset, shift, mask, bankOffset);
         if (width < stride) {
             for (let row = 1; row < height; row++) rgba.copyWithin(row * width, row * stride, row * stride + width);
         }
@@ -106,8 +107,14 @@ class Texture {
 export class TextureHandler {
     private readonly texturesByAddress = new Map<string, Texture>();
     private readonly retired: GPUTexture[] = [];
+    private decodePixels = new Uint32Array(0);
     private frame = 0;
     constructor(private device: GPUDevice, public stats: GpuStats) {}
+
+    private readonly getDecodePixels = (count: number) => {
+        if (this.decodePixels.length < count) this.decodePixels = new Uint32Array(count);
+        return this.decodePixels.subarray(0, count);
+    };
 
     startFrame() {
         this.frame++;
@@ -129,6 +136,7 @@ export class TextureHandler {
         this.endFrame();
         for (const texture of this.texturesByAddress.values()) texture.resource?.destroy();
         this.texturesByAddress.clear();
+        this.decodePixels = new Uint32Array(0);
     }
 
     bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
@@ -144,7 +152,7 @@ export class TextureHandler {
         const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
         let texture = this.texturesByAddress.get(addressKey);
         if (!texture) {
-            texture = new Texture(this.device, this.stats);
+            texture = new Texture(this.device, this.stats, this.getDecodePixels);
             this.texturesByAddress.set(addressKey, texture);
         }
 
