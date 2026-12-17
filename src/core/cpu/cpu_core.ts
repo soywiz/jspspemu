@@ -1061,8 +1061,9 @@ export class CpuState extends Instruction {
     }
 
     private setFpuExceptions(exceptions: number) {
-        const enables = (this.fcr31Exceptions >>> 7) & 31;
-        this.fcr31Exceptions = (this.fcr31Exceptions & 0xfff) | (exceptions << 12) | ((exceptions & ~enables) << 2);
+        const previous = this.fcr31Exceptions;
+        const enables = (previous >>> 7) & 31;
+        this.fcr31Exceptions = (previous & 0xfff) | (exceptions << 12) | ((exceptions & ~enables) << 2);
     }
 
     fpuFloatToInt(value: number, mode = this.fcr31_rm) {
@@ -1086,12 +1087,17 @@ export class CpuState extends Instruction {
     }
 
     private finishFpuFloat(value: number, rounded: number, error: number, flush = true) {
+        const magnitude = Math.abs(value);
+        const mode = this.fcr31_rm;
+        if (mode === 0 && magnitude >= FPU_MIN_NORMAL && magnitude <= FPU_MAX_FINITE) {
+            this.setFpuExceptions(error !== 0 ? FpuException.Inexact : 0);
+            return rounded;
+        }
         if (!Number.isFinite(value)) {
             this.setFpuExceptions(0);
             return value;
         }
 
-        const mode = this.fcr31_rm;
         if ((error > 0 && (mode === 2 || (mode === 1 && value < 0))) ||
             (error < 0 && (mode === 3 || (mode === 1 && value > 0)))) {
             const bits = MathFloat.reinterpretFloatAsInt(rounded);
@@ -1101,8 +1107,8 @@ export class CpuState extends Instruction {
         }
 
         let exceptions = error !== 0 ? FpuException.Inexact : 0;
-        if (Math.abs(value) > FPU_MAX_FINITE) exceptions |= FpuException.Overflow | FpuException.Inexact;
-        if (Math.abs(value) < FPU_MIN_NORMAL && (value !== 0 || error !== 0)) {
+        if (magnitude > FPU_MAX_FINITE) exceptions |= FpuException.Overflow | FpuException.Inexact;
+        if (magnitude < FPU_MIN_NORMAL && (value !== 0 || error !== 0)) {
             if (flush && this.fcr31_fs && rounded !== 0) {
                 rounded = rounded < 0 ? -0 : 0;
                 exceptions |= FpuException.Inexact;
@@ -1133,6 +1139,12 @@ export class CpuState extends Instruction {
             sum = -0;
         }
         const rounded = Math.fround(sum);
+        const magnitude = Math.abs(sum);
+        if (this.fcr31_rm === 0 && magnitude >= FPU_MIN_NORMAL && magnitude <= FPU_MAX_FINITE && sum !== rounded) {
+            // A sum that already differs from its nearest float32 was necessarily inexact.
+            this.setFpuExceptions(FpuException.Inexact);
+            return rounded;
+        }
         // TwoSum recovers low bits lost when the input exponents are far apart.
         const rightHigh = sum - left;
         const low = (left - (sum - rightHigh)) + (rhs - rightHigh);

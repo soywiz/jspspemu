@@ -92,6 +92,16 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr_i[s[1]], 0x7f800001);
     });
 
+    it('sets the inexact flag for nearest rounding and preserves sticky flags across exact operations', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
+        assert.equal(state.fpuAdd(1, 2 ** -24), 1);
+        assert.equal(state.fcr31 & 0x1004, 0x1004);
+        assert.equal(state.fpuMul(1, 2), 2);
+        assert.equal(state.fcr31 & 0x1004, 4);
+        assert.equal(state.fpuAdd(1, 2 ** -60), 1);
+        assert.equal(state.fcr31 & 0x1004, 0x1004);
+    });
+
     it('yields and resumes a CPU-bound loop that performs no syscalls', () => {
         const memory = new TestMemory(1024);
         const entry = 0x100;
