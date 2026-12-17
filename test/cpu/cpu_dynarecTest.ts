@@ -2,6 +2,7 @@ import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../sr
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Memory, TestMemory} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
+import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it} from '../@microtest';
 
 describe('Dynarec regions', () => {
@@ -16,17 +17,46 @@ describe('Dynarec regions', () => {
         return state;
     }
 
-    it('checks a compiled entry once before advancing guest CPU cycles', () => {
+    it('counts compiled instructions without entering the full clock check in each block', () => {
         const state = cpu();
+        const clock = new KernelClock(() => {});
+        Object.defineProperty(state, 'kernelClock', {value: clock});
+        state.executionDeadline = Number.MAX_VALUE;
         state.memory.sw(entry, add);
         state.memory.sw(entry + 4, ret);
         state.memory.sw(entry + 8, 0);
-        const checks: number[] = [];
-        state.checkCycles = cycles => checks.push(cycles);
+        let checks = 0;
+        state.checkCycleBoundary = () => { checks++; };
         state.getFunction(entry).execute(state);
-        assert.equal(checks.join(','), '0,1');
+        assert.equal(checks, 0);
+        assert.equal(clock.microseconds * 222, 3);
         assert.equal(state.getGPR(1), 1);
         assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+    });
+
+    it('yields at a compiled block boundary as soon as the PSP clock reaches a deadline', () => {
+        const state = cpu();
+        const clock = new KernelClock(() => {});
+        Object.defineProperty(state, 'kernelClock', {value: clock});
+        state.executionDeadline = Number.MAX_VALUE;
+        state.memory.sw(entry, add);
+        state.memory.sw(entry + 4, ret);
+        state.memory.sw(entry + 8, add);
+        clock.schedule(1 / 222, () => {});
+        let yielded = false;
+        try { state.getFunction(entry).execute(state); }
+        catch (error) {
+            if (!CpuBreakException.is(error)) throw error;
+            yielded = true;
+        }
+        assert.ok(yielded);
+        assert.equal(state.PC, entry + 4);
+        assert.equal(state.getGPR(1), 1);
+        assert.ok(clock.runDue());
+        state.getFunction(state.PC).execute(state);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(state.getGPR(1), 2);
+        assert.equal(clock.microseconds * 222, 3);
     });
 
     it('accesses one cache line per aligned VFPU quad without changing any register bits', () => {

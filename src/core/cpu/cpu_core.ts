@@ -26,11 +26,13 @@ import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
 import {Float32, Int32, Int64, IType, Ptr, StringzVariable, UInt32} from "../../global/struct";
 import {Stream} from "../../global/stream";
 import type {Thread} from "../../hle/manager/thread";
+import {KernelClock} from "../../hle/manager/kernelclock";
 
 //const DEBUG_FUNCGEN = true;
 const DEBUG_FUNCGEN = false;
 
 const DEBUG_NATIVEFUNC = false;
+const HOST_CLOCK_CHECK_CYCLES = 2048;
 //const DEBUG_NATIVEFUNC = true;
 
 export class BaseCustomType implements IType<number> {
@@ -1318,17 +1320,21 @@ export class CpuState extends Instruction {
 	}
 	
 	checkCycles(cycles: number) {
+		const timerDue = this.kernelClock?.advance(cycles) ?? false;
+		if (!this.insideInterrupt && this.executionDeadline !== Infinity) this.cycles += Math.max(cycles, 1);
+		this.checkCycleBoundary(timerDue);
+	}
+
+	checkCycleBoundary(timerDue: boolean) {
 		if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
 		if (this.vfpuReadHazardPc !== -1 && this.vfpuReadHazardPc !== this.PC) this.vfpuReadHazardPc = -1;
 		if (this.vfpuBranchWritePc !== -1 && !this.isVfpuBranchHazard(this.PC)) this.vfpuBranchWritePc = -1;
-		const timerDue = this.kernelClock?.advance(cycles);
 		if (this.insideInterrupt || this.executionDeadline === Infinity) return;
-		this.cycles += Math.max(cycles, 1);
 		if (timerDue && this.IC) {
 			this.jumpCall = null;
 			this.throwEndCycles();
 		}
-		if (this.cycles < 2048) return;
+		if (this.cycles < HOST_CLOCK_CHECK_CYCLES) return;
 		this.cycles = 0;
 		if (performance.now() < this.executionDeadline) return;
 		this.jumpCall = null;
@@ -2644,7 +2650,9 @@ export class FunctionGenerator {
 
         const func = ast.func(
             info.start,
-            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0; const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;`),
+            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0;
+                const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f, clock = state.kernelClock;
+                const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;`),
             ast.raw_stm(`${state_jumpCall} = null; return;`),
             []
         );
@@ -2667,7 +2675,16 @@ export class FunctionGenerator {
 		let cycles = 0;
 
 		function createCycles(PC:number) {
-			let out = ast.raw(`${state_PC} = ${addressToHex(PC)}; state.${CpuStateFields.checkCycles}(${cycles});`);
+			const timerDue = KernelClock.compiledTimerDue;
+			const out = ast.raw(`
+                ${state_PC} = ${addressToHex(PC)};
+                ${KernelClock.emitAdvance(cycles)}
+                if (countHostCycles) state.cycles += ${Math.max(cycles, 1)};
+                if ((countHostCycles && (state.cycles >= ${HOST_CLOCK_CHECK_CYCLES} || ${timerDue})) ||
+                    state.fpuCompareNextPC !== -1 || state.vfpuReadHazardPc !== -1 || state.vfpuBranchWritePc !== -1) {
+                    state.checkCycleBoundary(${timerDue});
+                }
+            `);
 			cycles = 0;
 			return out;
 		}
@@ -2700,7 +2717,7 @@ export class FunctionGenerator {
 
             if (type.name === 'eret') {
                 func.add(createCycles(PC));
-                func.add(ast.raw('state.kernelClock?.advance(1);'));
+                func.add(ast.raw(KernelClock.emitAdvance(1)));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
 				if (type.name !== 'syscall') cycles++;
@@ -2715,7 +2732,7 @@ export class FunctionGenerator {
                     continue;
                 }
                 // Charge the branch and its delay slot together without yielding between them.
-                func.add(ast.raw(`state.kernelClock?.advance(2);`));
+                func.add(ast.raw(KernelClock.emitAdvance(2)));
                 delayedSlotInstruction = this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
                 const delayedCode = ast.stm(di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction);

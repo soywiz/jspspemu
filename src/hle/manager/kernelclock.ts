@@ -11,6 +11,13 @@ const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
 
 export class KernelClock {
+    // Compiled CPU blocks account for cycles in place and call back only at a deadline.
+    static emitAdvance(cycles: number) {
+        return cycles ? `if (clock) clock.cycles += ${cycles} * clock.cpuCycleScale;` : '';
+    }
+
+    static readonly compiledTimerDue = '(clock !== undefined && clock.cycles >= clock.nextDeadline)';
+
     private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
         const index = clock.timers.indexOf(timer);
         if (index < 0) return;
