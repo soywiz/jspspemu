@@ -14,6 +14,8 @@ import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
 import {Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferSnapshot} from "../src/core/gpu/webgpu/readback";
+import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
+import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
@@ -26,6 +28,54 @@ import {readFileSync} from "fs";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('matches the GE dot product when sharing position exponents across transform rows', () => {
+        const matrix = Float32Array.of(3, -7, 0.125, -0, -8192.25, 0, 0, 1e-40,
+            1.33333, -0.5, 0, -1, 2024.25, 0.00125, Infinity, 0);
+        const transform = gePositionTransform(matrix);
+        const result = new Float32Array(4);
+        for (const [x, y, z] of [[1, -0.125, 3], [0, -0, 0], [1e-40, 32767 / 32768, 0], [Infinity, NaN, 0]]) {
+            transform(result, x, y, z);
+            for (let row = 0; row < 4; row++) assert.ok(Object.is(result[row], geMatrixDot(matrix, row, x, y, z, 1)));
+        }
+    });
+
+    it('reuses clipped primitives only while their source data and transform still match', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTZ1] = float24(32767);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const vertex = new Uint8Array(Float32Array.of(2, 0, 0, 2, 0.5, 0, 2.5, 0, 0).buffer);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        const indices = Uint32Array.of(0, 1, 2);
+        const cache = new GeClipCache();
+        const clip = (input: Uint8Array) => cache.clip(0, state, matrix, format, input, PrimitiveType.Triangles, indices, false);
+
+        const result = clip(vertex);
+        assert.equal(result?.indices.length, 0);
+        assert.equal(clip(vertex.slice()), result);
+        matrix[12] = -2;
+        assert.equal(clip(vertex), undefined);
+        const changed = vertex.slice();
+        new Float32Array(changed.buffer)[0] = 100;
+        assert.equal(clip(changed)?.indices.length, 0);
+
+        // Moving the projection makes the cache test bounding boxes instead of reusing the old result.
+        const mesh = new Uint8Array(new Float32Array(40 * 3).buffer);
+        new Float32Array(mesh.buffer).set([0, 0, 0, 0, 0.5, 0, 0.5, 0, 0, 100, 0, 0], 32 * 3);
+        const triangles = Uint32Array.of(0, 1, 2, 32, 33, 34, 33, 34, 35);
+        const meshClip = () => cache.clip(0, state, matrix, format, mesh, PrimitiveType.Triangles, triangles, false);
+        for (const translation of [0, -0.25, 4, 0]) {
+            matrix[12] = translation;
+            const expected = clipPrimitives(state, matrix, format, mesh, PrimitiveType.Triangles, triangles);
+            assert.equal(meshClip()?.indices.join(','), expected?.indices.join(','));
+        }
+    });
+
     it('counts new display frames once even when the host checks the same buffer again', () => {
         const stats = new GpuStats();
         const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};

@@ -12,7 +12,7 @@ import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, DisplayFrameState, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
-import {clipPrimitives, projectLines, projectTriangles} from '../gpu_clipping';
+import {clipPrimitives, GeClipCache, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
@@ -74,6 +74,7 @@ export class WebGpuPspDrawDriver {
     private readonly carriedNormal = new Float32Array([0, 0, 1]);
     private readonly carriedTexcoord = new Float32Array(2);
     private readonly morphVertices = new MorphVertexBuffer();
+    private readonly clipCache = new GeClipCache();
     private readonly lastTransferNormal = new Float32Array(3);
     private readonly lastTransferTexcoord = new Float32Array(2);
     private lastTransfer: BatchesTransfer | null = null;
@@ -129,6 +130,7 @@ export class WebGpuPspDrawDriver {
         await this.pending;
         if (!this.lastTransfer) return;
         this.lastTransfer = null;
+        this.clipCache.clear();
         this.carriedNormal.set([0, 0, 1]);
         this.carriedTexcoord.fill(0);
         this.textures.dispose();
@@ -457,6 +459,7 @@ export class WebGpuPspDrawDriver {
         this.textures.startFrame();
         this.commands.begin(this.frame);
         const count = Math.floor(batches.length * this.drawRatio);
+        this.clipCache.begin(count);
         for (let i = 0; i < count; i++) {
             const batch = batches[i];
             state.writeData(new Uint32Array(buffer, batch.stateOffset, 512));
@@ -471,7 +474,7 @@ export class WebGpuPspDrawDriver {
                 }
                 this.commands.selectTarget(state, writesDepth);
             }
-            this.drawOptimized(buffer, batch, vertices, indices);
+            this.drawOptimized(buffer, batch, vertices, indices, i);
         }
         // Offscreen consumers have no PSP display swap callback.
         const offscreen = typeof OffscreenCanvas !== 'undefined' && this.canvas instanceof OffscreenCanvas;
@@ -493,7 +496,7 @@ export class WebGpuPspDrawDriver {
         if (this.frameFences.length > 2) await this.frameFences.shift();
     }
 
-    private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array) {
+    private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number) {
         const state = this.state;
         this.setMatrices(state.projectionMatrix, state.viewMatrix, state.worldMatrix);
         let vs = this.vs.setState(state);
@@ -557,7 +560,10 @@ export class WebGpuPspDrawDriver {
         const rasterizableTriangles = rasterizable && (!fog || rasterizableFog) && !feedback &&
             primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
         const largeViewport = Math.abs(state.viewport.width) > drawWidth / 2 || Math.abs(state.viewport.height) > 272 / 2;
-        const filtered = clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
+        const cacheClip = !morph && vs.hasPosition && !vs.transform2D && !vs.hasWeight && !batch.immediate && drawIndices.length > 16;
+        if (!cacheClip) this.clipCache.forget(slot);
+        const filtered = cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :
+            clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
         let rasterized: RasterizedPrimitiveBatch | undefined;
         if (rasterizable && !fog && linePrimitive) {
             const visible = filtered?.indices ?? drawIndices, type = filtered?.primitive ?? primType;

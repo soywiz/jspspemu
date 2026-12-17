@@ -1,12 +1,114 @@
-import {addViewportCenter, geMatrixDot, geReciprocal, truncateFloat24, truncateProductFloat24} from './gpu_math';
+import {addViewportCenter, geMatrixDot, gePositionTransform, geReciprocal, truncateFloat24, truncateProductFloat24} from './gpu_math';
 import {CullingDirection, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, VertexInfo} from './gpu_state';
-import {readVertexComponent, writeTriangleIndices} from './gpu_vertex';
+import {writeTriangleIndices} from './gpu_vertex';
+import {GpuOpCodes as Op} from './gpu_opcodes';
 
 const guardBandLimit = 4095 + 15.5 / 16;
 const outOfRange = 64;
 
+const clipRegisters = [Op.CLIPENABLE, Op.VIEWPORTX1, Op.VIEWPORTY1, Op.VIEWPORTZ1, Op.VIEWPORTX2, Op.VIEWPORTY2, Op.VIEWPORTZ2];
+const verticesPerBox = 32;
+
+interface ClipCacheEntry {
+    vertexType: number;
+    transform: Float32Array;
+    registers: number[];
+    primitive: PrimitiveType;
+    trackNear: boolean;
+    input: Uint8Array;
+    indices: Uint32Array;
+    bounds?: Float32Array;
+    result: ReturnType<typeof clipPrimitives>;
+}
+
+function equalWords(a: Uint32Array, b: Uint32Array) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+}
+
+function equalVertexData(a: Uint8Array, b: Uint8Array) {
+    if (a.length !== b.length) return false;
+    if (!(a.byteOffset & 3) && !(b.byteOffset & 3) && !(a.byteLength & 3)) {
+        return equalWords(new Uint32Array(a.buffer, a.byteOffset, a.byteLength >>> 2),
+            new Uint32Array(b.buffer, b.byteOffset, b.byteLength >>> 2));
+    }
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+}
+
+export class GeClipCache {
+    private entries: (ClipCacheEntry | undefined)[] = [];
+
+    begin(count: number) { this.entries.length = count; }
+    clear() { this.entries.length = 0; }
+    forget(slot: number) { this.entries[slot] = undefined; }
+
+    clip(slot: number, state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,
+         primitive: PrimitiveType, indices: Uint32Array<ArrayBuffer>, trackNear: boolean) {
+        const previous = this.entries[slot];
+        const entry = previous?.vertexType === vertex.value && equalVertexData(input, previous.input) ? previous : undefined;
+        if (entry && entry.primitive === primitive && entry.trackNear === trackNear &&
+            matrix.every((value, i) => Object.is(value, entry.transform[i])) &&
+            clipRegisters.every((op, i) => state.data[op] === entry.registers[i]) &&
+            equalWords(indices, entry.indices)) {
+            // Hold the current frame's views even on a hit, so old draw buffers can be collected.
+            if (entry.result?.indices === entry.indices) entry.result = {...entry.result, indices};
+            entry.input = input;
+            entry.indices = indices;
+            return entry.result;
+        }
+        const bounds = entry ? entry.bounds ?? vertexBounds(vertex, input) : undefined;
+        const result = clipPrimitives(state, matrix, vertex, input, primitive, indices, trackNear, bounds);
+        this.entries[slot] = {vertexType: vertex.value, transform: matrix.slice(), registers: clipRegisters.map(op => state.data[op]),
+            primitive, trackNear, input, indices, bounds, result};
+        return result;
+    }
+}
+
+function clipPositionReader(vertex: VertexInfo, input: Uint8Array) {
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    // Signed 8- and 16-bit positions remain exact after normalization to GE float24.
+    switch (vertex.position) {
+        case NumericEnum.Byte: return (offset: number) => view.getInt8(offset) / 128;
+        case NumericEnum.Short: return (offset: number) => view.getInt16(offset, true) / 32768;
+        default: return (offset: number) => truncateFloat24(view.getFloat32(offset, true));
+    }
+}
+
+function vertexBounds(vertex: VertexInfo, input: Uint8Array) {
+    const count = Math.floor(input.length / vertex.size);
+    const bounds = new Float32Array(Math.ceil(count / verticesPerBox) * 6);
+    const position = clipPositionReader(vertex, input);
+    for (let first = 0, box = 0; first < count; first += verticesPerBox, box += 6) {
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        const end = Math.min(first + verticesPerBox, count);
+        for (let index = first; index < end; index++) {
+            const start = index * vertex.size + vertex.positionOffset;
+            const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
+            minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
+            maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
+        }
+        bounds[box] = minX; bounds[box + 1] = minY; bounds[box + 2] = minZ;
+        bounds[box + 3] = maxX; bounds[box + 4] = maxY; bounds[box + 5] = maxZ;
+    }
+    return bounds;
+}
+
+function boxInside(matrix: Float32Array, bounds: Float32Array, box: number, matrixMagnitude: number) {
+    // The safe region is convex, so any box with eight safe corners contains only safe positions.
+    for (let corner = 0; corner < 8; corner++) {
+        const x = bounds[box + (corner & 1 ? 3 : 0)];
+        const y = bounds[box + (corner & 2 ? 4 : 1)];
+        const z = bounds[box + (corner & 4 ? 5 : 2)];
+        if (!comfortablyInside(matrix, x, y, z, matrixMagnitude)) return false;
+    }
+    return true;
+}
+
 export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,
-                               primitive: PrimitiveType, indices: Uint32Array, trackNear = false) {
+                               primitive: PrimitiveType, indices: Uint32Array, trackNear = false, bounds?: Float32Array) {
     if (vertex.transform2D || vertex.hasWeight || !vertex.hasPosition) return;
     const sprites = primitive === PrimitiveType.Sprites;
     const strip = primitive === PrimitiveType.TriangleStrip;
@@ -16,9 +118,8 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const step = strip || fan || lineStrip ? 1 : group;
     const viewport = state.viewport;
     const depthClamp = state.clipPlane.enabled;
-    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
     const flags = new Uint8Array(input.length / vertex.size);
-    const positionScale = vertex.position === NumericEnum.Byte ? 128 : vertex.position === NumericEnum.Short ? 32768 : 1;
+    const position = clipPositionReader(vertex, input);
     const safeViewport = viewport.x > Math.abs(viewport.width) + 1 &&
         viewport.x + Math.abs(viewport.width) < guardBandLimit - 1 &&
         viewport.y > Math.abs(viewport.height) + 1 &&
@@ -33,15 +134,21 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         addViewportCenter(truncateFloat24(truncateFloat24(coordinate * reciprocal) * scale), center);
 
     let boundary = false, crossesNear = false;
+    let transform: ReturnType<typeof gePositionTransform> | undefined;
+    let coordinates: Float32Array | undefined;
     for (let index = 0; index < flags.length; index++) {
+        if (bounds && safeViewport && index % verticesPerBox === 0 && boxInside(matrix, bounds, index / verticesPerBox * 6, matrixMagnitude)) {
+            index += verticesPerBox - 1;
+            continue;
+        }
         const start = index * vertex.size + vertex.positionOffset;
-        const x = truncateFloat24(readVertexComponent(view, start, vertex.position) / positionScale);
-        const y = truncateFloat24(readVertexComponent(view, start + vertex.positionSize, vertex.position) / positionScale);
-        const z = truncateFloat24(readVertexComponent(view, start + 2 * vertex.positionSize, vertex.position) / positionScale);
+        const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
         if (safeViewport && comfortablyInside(matrix, x, y, z, matrixMagnitude)) continue;
 
-        const clipX = geMatrixDot(matrix, 0, x, y, z, 1), clipY = geMatrixDot(matrix, 1, x, y, z, 1);
-        const clipZ = geMatrixDot(matrix, 2, x, y, z, 1), w = geMatrixDot(matrix, 3, x, y, z, 1);
+        transform ??= gePositionTransform(matrix);
+        coordinates ??= new Float32Array(4);
+        transform(coordinates, x, y, z);
+        const clipX = coordinates[0], clipY = coordinates[1], clipZ = coordinates[2], w = coordinates[3];
         let mask = Number(clipX > w) | Number(-clipX > w) << 1 |
             Number(clipY > w) << 2 | Number(-clipY > w) << 3 |
             Number(clipZ > w) << 4 | Number(-clipZ > w) << 5;

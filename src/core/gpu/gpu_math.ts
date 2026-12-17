@@ -20,14 +20,17 @@ export function addViewportCenter(position: number, center: number) {
 
 function productExponent(left: number, right: number) {
     if (!left || !right) return -Infinity;
-    return ((MathFloat.reinterpretFloatAsInt(left) >>> 23) & 255)
-        + ((MathFloat.reinterpretFloatAsInt(right) >>> 23) & 255);
+    return biasedExponent(left) + biasedExponent(right);
 }
+
+function biasedExponent(value: number) { return (MathFloat.reinterpretFloatAsInt(value) >>> 23) & 255; }
+
+const productScales = Float64Array.from({length: 511}, (_, exponent) => 2 ** (269 - exponent));
 
 export function geDifferenceOfProducts(a: number, b: number, c: number, d: number) {
     const exponent = Math.max(productExponent(a, b), productExponent(c, d));
     if (exponent === -Infinity) return 0;
-    const scale = 2 ** (269 - exponent);
+    const scale = productScales[exponent];
     return truncateFloat24((Math.trunc(a * b * scale) - Math.trunc(c * d * scale)) / scale);
 }
 
@@ -36,9 +39,30 @@ export function geMatrixDot(matrix: Float32Array, row: number, x: number, y: num
     const exponent = Math.max(productExponent(a, x), productExponent(b, y), productExponent(c, z), productExponent(d, w));
     if (exponent === -Infinity) return 0;
     // The GE truncates each product to a common bit weight before summing the row.
-    const scale = 2 ** (269 - exponent);
+    const scale = productScales[exponent];
     return truncateFloat24((Math.trunc(a * x * scale) + Math.trunc(b * y * scale) +
         Math.trunc(c * z * scale) + Math.trunc(d * w * scale)) / scale);
+}
+
+export function gePositionTransform(matrix: Float32Array) {
+    const exponents = Float64Array.from(matrix, value => value ? biasedExponent(value) : -Infinity);
+    return (out: Float32Array, x: number, y: number, z: number) => {
+        // All four rows use these same vertex exponents and a homogeneous coordinate of one.
+        const xExp = x ? biasedExponent(x) : -Infinity;
+        const yExp = y ? biasedExponent(y) : -Infinity;
+        const zExp = z ? biasedExponent(z) : -Infinity;
+        for (let row = 0; row < 4; row++) {
+            const exponent = Math.max(exponents[row] + xExp, exponents[row + 4] + yExp,
+                exponents[row + 8] + zExp, exponents[row + 12] + 127);
+            if (exponent === -Infinity) {
+                out[row] = 0;
+                continue;
+            }
+            const scale = productScales[exponent];
+            out[row] = truncateFloat24((Math.trunc(matrix[row] * x * scale) + Math.trunc(matrix[row + 4] * y * scale) +
+                Math.trunc(matrix[row + 8] * z * scale) + Math.trunc(matrix[row + 12] * scale)) / scale);
+        }
+    };
 }
 
 export function multiplyGeMatrices(out: Float32Array, left: Float32Array, right: Float32Array) {
@@ -145,6 +169,8 @@ export const geReciprocalSqrtTable = Array.from({length: 256}, (_, index) => {
         -Math.floor(128 / (normalizer * midpoint ** 1.5))];
 });
 
+const reciprocalScales = Float64Array.from({length: 255}, (_, exponent) => 2 ** (111 - exponent));
+
 export function geReciprocal(value: number) {
     const bits = MathFloat.reinterpretFloatAsInt(value);
     const exponent = (bits >>> 23) & 255;
@@ -152,5 +178,5 @@ export function geReciprocal(value: number) {
     const mantissa = (bits >>> 8) & 32767;
     const [base, slope] = geReciprocalTable[mantissa >>> 8];
     const reciprocal = (64 * base + 63 + slope * (mantissa & 255)) >> 7;
-    return Math.sign(value) * reciprocal * 2 ** (111 - exponent);
+    return Math.sign(value) * reciprocal * reciprocalScales[exponent];
 }
