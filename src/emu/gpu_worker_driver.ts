@@ -16,6 +16,7 @@ export class WorkerPspDrawDriver {
     enableSkinning = true;
     enableBilinear = true;
     preciseBlending = false;
+    fastBlend565 = false;
     antialiasing = false;
     drawRatio = 1;
 

@@ -93,6 +93,7 @@ export class WebGpuPspDrawDriver {
     enableSkinning = true;
     enableBilinear = true;
     preciseBlending = false;
+    fastBlend565 = false;
     enableLazyReadback: boolean;
     antialiasing = false;
     drawRatio = 1;
@@ -557,8 +558,10 @@ export class WebGpuPspDrawDriver {
             batch.indexCount <= 48 && alphaBlend;
         const alphaLines = linePrimitive && !textured && !fog && !lighting && vs.position === NumericEnum.Float &&
             vs.color === ColorEnum.Color8888 && alphaBlend;
-        const preciseBlend = this.preciseBlending || state.drawPixelFormat !== PixelFormat.RGBA_8888;
-        const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined : nativeColorBlend(state, preciseBlend);
+        const fastBlend565 = this.fastBlend565 && state.drawPixelFormat === PixelFormat.RGBA_5650;
+        const preciseBlend = this.preciseBlending || (state.drawPixelFormat !== PixelFormat.RGBA_8888 && !fastBlend565);
+        const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined :
+            nativeColorBlend(state, preciseBlend, fastBlend565);
         const blendFramebuffer = !state.clearing && blend.enabled && !nativeBlend;
         const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||

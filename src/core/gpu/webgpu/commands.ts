@@ -29,14 +29,14 @@ function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fi
     return color === 0 ? 'zero' : color === 0xffffff ? 'one' : 'constant';
 }
 
-export function nativeColorBlend(state: GpuState, precise: boolean):
+export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend565 = false):
     {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Dithering and color masks act on the blended result. Destination alpha
     // also needs feedback because the GE stores it in the stencil attachment.
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs || state.dithering.enabled ||
-        state.drawPixelFormat === PixelFormat.RGBA_5650 || (data[Op.PMSKC] & 0xffffff) ||
+        (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend565)) || (data[Op.PMSKC] & 0xffffff) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
     const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
     const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);

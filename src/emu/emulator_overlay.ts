@@ -103,6 +103,8 @@ export class DebugOverlay {
         this.addRenderToggle('Skinning', 'enableSkinning');
         this.addRenderToggle('Bilinear filtering', 'enableBilinear');
         this.addRenderToggle('Precise blending', 'preciseBlending');
+        this.addRenderToggle('Fast RGB565 blending', 'fastBlend565').title =
+            'Use higher precision between compatible RGB565 draws to avoid framebuffer copies. Precise blending takes precedence.';
         if (driver.supportsLazyReadback) this.addRenderToggle('Lazy framebuffer readback', 'enableLazyReadback');
         this.freezeButton = this.addButton('Freeze frame', () => this.setFrozen(this.freezeButton.getAttribute('aria-pressed') !== 'true'));
         this.dumpButton = this.addButton('Dump frame commands', dumpCommands);
@@ -158,12 +160,14 @@ export class DebugOverlay {
         return button;
     }
 
-    private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear' | 'preciseBlending' | 'enableLazyReadback') {
+    private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' |
+                            'enableBilinear' | 'preciseBlending' | 'fastBlend565' | 'enableLazyReadback') {
         const button = this.addButton(name, () => {
             this.driver[key] = !this.driver[key];
             button.setAttribute('aria-pressed', String(this.driver[key]));
             this.driver.redrawLastTransfer();
         });
         button.setAttribute('aria-pressed', String(this.driver[key]));
+        return button;
     }
 }

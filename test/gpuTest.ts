@@ -1007,6 +1007,18 @@ describe('gpu', () => {
         checkFeedback(GpuOpCodes.PMSKC, 0x80);
     });
 
+    it('uses native RGB565 blending only when the fast option applies', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0x32;
+        assert.equal(nativeColorBlend(state, false), undefined);
+        assert.equal(nativeColorBlend(state, true, true), undefined);
+        assert.equal(nativeColorBlend(state, false, true)?.component.dstFactor, 'one-minus-src-alpha');
+        state.data[GpuOpCodes.DITHERENABLE] = 1;
+        assert.equal(nativeColorBlend(state, false, true), undefined);
+    });
+
     it('preserves GE winding and last-vertex flat shading in WebGPU lists', () => {
         const input = Uint32Array.of(7, 0, 3, 65535);
         assert.equal(primitiveIndices(PrimitiveType.TriangleFan, input, false).join(), '7,0,3,7,3,65535');

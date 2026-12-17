@@ -135,9 +135,16 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
         let y = rows.x + id.y;
         let pos = vec2u(id.x, y) * ratio + ratio / 2u;
         let rgb = textureLoad(color, pos, 0).rgb;
-        var alpha = 255u;
-        if rows.w != 0u { alpha = textureLoad(stencil, pos, 0).x; }
-        pixels[y * 512u + id.x] = pack4x8unorm(vec4f(rgb,0)) | (alpha << 24u);
+        var pixel = pack4x8unorm(vec4f(rgb,0));
+        if rows.w != 0u {
+            pixel |= textureLoad(stencil, pos, 0).x << 24u;
+        } else {
+            // Texturing from the snapshot sees the PSP's RGB565 values even
+            // when the render attachment uses higher precision for blending.
+            pixel &= 0x00f8fcf8u;
+            pixel |= ((pixel >> 5u) & 0x00070007u) | ((pixel >> 6u) & 0x00000300u) | 0xff000000u;
+        }
+        pixels[y * 512u + id.x] = pixel;
     }
     if id.y < rows.z {
         let pos = id.xy * ratio + ratio / 2u;
