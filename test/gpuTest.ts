@@ -16,7 +16,7 @@ import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
-import {primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {clipThroughSpriteRows, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay} from "../src/core/display";
@@ -1017,6 +1017,21 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false, true)?.component.dstFactor, 'one-minus-src-alpha');
         state.data[GpuOpCodes.DITHERENABLE] = 1;
         assert.equal(nativeColorBlend(state, false, true), undefined);
+    });
+
+    it('limits a sprite with a full-screen scissor to the rows it can touch', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7);
+        const format = new VertexInfo().setState(state);
+        const vertices = Float32Array.of(0, 32, 0, 32, 0, 0, 0, 0, 0, 32, 32, 0);
+        const indices = Uint32Array.of(3, 0, 2, 3, 2, 1);
+        const scissor = {x: 0, y: 0, width: 960, height: 544};
+        const rect = clipThroughSpriteRows(scissor, vertices, format, indices, 2);
+
+        assert.equal(rect.y, 0);
+        assert.equal(rect.height, 65);
+        vertices[7] = NaN;
+        assert.equal(clipThroughSpriteRows(scissor, vertices, format, indices, 2), scissor);
     });
 
     it('preserves GE winding and last-vertex flat shading in WebGPU lists', () => {

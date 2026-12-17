@@ -66,6 +66,25 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
     return start === result.length ? result : result.subarray(0, start);
 }
 
+export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
+                                      indices: Uint32Array, ratio: number): Rect {
+    const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+    let top = Infinity, bottom = -Infinity;
+    for (const index of indices) {
+        const address = index * format.size + format.positionOffset + format.positionSize;
+        if (address + format.positionSize > view.byteLength) return rect;
+        const y = readVertexComponent(view, address, format.position);
+        if (!Number.isFinite(y)) return rect;
+        const subpixel = Math.trunc(y * 16) / 16;
+        top = Math.min(top, subpixel);
+        bottom = Math.max(bottom, subpixel);
+    }
+    // Pad the raster bounds by one host pixel for viewport rounding.
+    const y = Math.max(rect.y, Math.floor(top * ratio) - 1);
+    const end = Math.min(rect.y + rect.height, Math.ceil(bottom * ratio) + 1);
+    return {...rect, y, height: Math.max(0, end - y)};
+}
+
 export class WebGpuPspDrawDriver {
     readonly onDraw = new Signal0();
     private readonly commands: Commands;
@@ -787,6 +806,12 @@ export class WebGpuPspDrawDriver {
         const nibble = framebufferStencilBits === 4 ? stencilStep : 0;
         const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
         const regions = this.regions(wrap);
+        if (throughSprite && !wrap && !batch.immediate && !vs.hasWeight &&
+            vs.position !== NumericEnum.Byte && elements.length === 6 && regions.length === 1) {
+            const region = regions[0];
+            region.rect = clipThroughSpriteRows(region.rect, vertices, vs, elements, ratio);
+            if (!region.rect.height) return;
+        }
         let primitive = 0;
         const draw = (start: number, count: number) => {
             if (texturePlanes) {
