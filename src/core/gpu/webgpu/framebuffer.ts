@@ -29,7 +29,7 @@ interface ColorSurface {
     target?: ColorTarget;
     color: GPUTexture;
     attachment: GPURenderPassColorAttachment;
-    packGroup: GPUBindGroup;
+    packGroups: Map<GPUBuffer, GPUBindGroup>;
     resolveGroup?: GPUBindGroup;
     stencil?: GPUBuffer;
     write?: VramWrite;
@@ -138,10 +138,6 @@ export class Framebuffer {
         const color = this.device.createTexture({size: [this.width,this.height], format: 'rgba8unorm',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT});
         const view = color.createView();
-        const packGroup = this.device.createBindGroup({layout: this.pack.getBindGroupLayout(0), entries: [
-            {binding: 0, resource: view}, {binding: 1, resource: this.depthView}, {binding: 2, resource: this.stencilView},
-            {binding: 3, resource: {buffer: this.packed}},
-        ]});
         const resolveGroup = this.resolve && this.device.createBindGroup({layout: this.resolve.getBindGroupLayout(0), entries: [
             {binding: 0, resource: view},
         ]});
@@ -149,7 +145,20 @@ export class Framebuffer {
             size: this.width * this.height, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
         }) : undefined;
         if (stencil) this.stats.webgpuBufferCount++;
-        return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroup, resolveGroup, stencil};
+        return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroups: new Map(), resolveGroup, stencil};
+    }
+
+    private packTo(buffer: GPUBuffer) {
+        const groups = this.surface.packGroups;
+        let group = groups.get(buffer);
+        if (!group) {
+            group = this.device.createBindGroup({layout: this.pack.getBindGroupLayout(0), entries: [
+                {binding: 0, resource: this.surface.attachment.view}, {binding: 1, resource: this.depthView},
+                {binding: 2, resource: this.stencilView}, {binding: 3, resource: {buffer}},
+            ]});
+            groups.set(buffer, group);
+        }
+        return group;
     }
 
     private disposeColorSurface(surface: ColorSurface) {
@@ -278,13 +287,14 @@ export class Framebuffer {
 
     stage(encoder: GPUCommandEncoder) {
         this.readyToPresent = true;
+        const deferred = this.target && this.allowLazyReadback ? this.lazyReadback?.capture(this.packed.size) : undefined;
+        this.stagedSnapshot = deferred?.snapshot;
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pack);
-        pass.setBindGroup(0, this.surface.packGroup);
+        pass.setBindGroup(0, this.packTo(deferred?.buffer ?? this.packed));
         pass.dispatchWorkgroups(drawWidth / 8, drawHeight / 8);
         pass.end();
-        if (this.target && this.allowLazyReadback) this.stagedSnapshot = this.lazyReadback?.capture(encoder, this.packed);
-        if (!this.stagedSnapshot) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
+        if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
         const stencil = this.surface.stencil;
         if (stencil) encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
             {buffer: stencil, bytesPerRow: this.width}, [this.width,this.height]);

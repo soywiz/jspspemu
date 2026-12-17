@@ -13,7 +13,7 @@ import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
 import {Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
-import {FramebufferSnapshot} from "../src/core/gpu/webgpu/readback";
+import {FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
@@ -98,11 +98,11 @@ describe('gpu', () => {
 
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
-        let uploads = 0, stencilRestores = 0;
+        let uploads = 0, stencilRestores = 0, stagingCopies = 0;
         const encoder = {
             beginRenderPass: () => ({end() {}}),
             beginComputePass: () => ({setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {}}),
-            copyBufferToBuffer() {}, copyTextureToBuffer() {}, finish() {},
+            copyBufferToBuffer() { stagingCopies++; }, copyTextureToBuffer() {}, finish() {},
             copyBufferToTexture() { stencilRestores++; },
         } as unknown as GPUCommandEncoder;
         const device = {
@@ -114,7 +114,9 @@ describe('gpu', () => {
             createCommandEncoder: () => encoder,
             queue: {submit() {}, writeTexture() { uploads++; }},
         } as unknown as GPUDevice;
-        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false);
+        const lazyReadback = {capture: (size: number) => ({buffer: {size}, snapshot: new FramebufferSnapshot(() => new Uint32Array(size / 4))})};
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
+            lazyReadback as unknown as LazyFramebufferReadback);
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
         state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
@@ -126,11 +128,14 @@ describe('gpu', () => {
         select(0);
         const front = frame.color;
         frame.stage(encoder);
-        await frame.readback();
+        assert.equal(await frame.readback(), true);
+        assert.equal(stagingCopies, 0);
         select(0x88000);
         assert.ok(front !== frame.color);
+        frame.allowLazyReadback = false;
         frame.stage(encoder);
-        await frame.readback();
+        assert.equal(await frame.readback(), false);
+        assert.equal(stagingCopies, 1);
         select(0);
         assert.equal(frame.color, front);
         assert.equal(uploads, 4);

@@ -98,15 +98,14 @@ export class LazyFramebufferReadback {
         }
     }
 
-    capture(encoder: GPUCommandEncoder, packed: GPUBuffer) {
+    capture(size: number) {
         let buffer = this.available.pop();
         if (!buffer) {
             // Fall back to the mapped path if older snapshots are still live.
             if (this.buffers.size === 8) return undefined;
-            buffer = this.allocate(packed.size);
+            buffer = this.allocate(size);
         }
-        encoder.copyBufferToBuffer(packed, 0, buffer, 0, packed.size);
-        return new FramebufferSnapshot(() => this.download(buffer), () => this.available.push(buffer));
+        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer), () => this.available.push(buffer))};
     }
 
     private download(buffer: GPUBuffer) {
