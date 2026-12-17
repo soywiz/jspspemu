@@ -1,3 +1,5 @@
+import {pspAutotestPair} from './pspautotest-shard';
+
 const headlessPspAutotests: readonly string[] = [
     'audio/audiocodec/at3errors',
     'audio/audiocodec/at3param',
@@ -744,7 +746,32 @@ const networkPspAutotests = [
     'net/inet/timing',
 ];
 
-export const enabledPspAutotests = [...headlessPspAutotests, ...renderedPspAutotests, ...networkPspAutotests];
+// CI #512 took at least 30 seconds for these network cases and 45 seconds for the other cases.
+// A pair is listed once by its shared name. All fixtures remain available with --psp-test.
+const slowPspAutotests = new Set([
+    'audio/sascore/adsrcurve',
+    'gpu/texcolors/dxt5',
+    'net/adhoc/abandon',
+    'net/adhoc/gamemode',
+    'net/adhoc/pair/discover',
+    'net/adhoc/pair/gamemodescan',
+    'net/adhoc/pair/gamemodesync',
+    'net/adhoc/pair/gamemodetiming',
+    'net/adhoc/pair/joindata',
+    'net/adhoc/pair/joinrace',
+    'net/adhoc/pair/lifecycle',
+    'net/adhoc/pair/matchingp2p',
+    'net/adhoc/pair/ptplockstep',
+    'net/adhoc/pair/timing',
+    'net/adhoc/pair/vanish',
+    'net/adhoc/pair/vanishtiming',
+    'net/adhoc/scanstate',
+    'net/adhoc/timing',
+    'utility/savedata/secureversion',
+]);
+
+export const enabledPspAutotests = [...headlessPspAutotests, ...renderedPspAutotests, ...networkPspAutotests]
+    .filter(test => !slowPspAutotests.has(pspAutotestPair(test) ?? test));
 
 export function needsWebGpu(test: string) {
     // Unlisted GPU fixtures selected with --psp-test can also require screenshots.

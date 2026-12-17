@@ -18,6 +18,15 @@ describe('PSP autotest shards', () => {
         assert.equal(cases.sort().join(','), enabledPspAutotests.slice().sort().join(','));
     });
 
+    it('excludes slow fixtures and both peers of slow pairs from the default suite', () => {
+        for (const test of ['net/adhoc/timing', 'net/adhoc/pair/timing_host', 'net/adhoc/pair/timing_client', 'gpu/texcolors/dxt5']) {
+            assert.ok(!enabledPspAutotests.includes(test));
+            assert.equal(selectPspAutotestShard([test])[0], test);
+        }
+        assert.ok(enabledPspAutotests.includes('net/adhoc/pair/basic_host'));
+        assert.ok(enabledPspAutotests.includes('net/adhoc/pair/basic_client'));
+    });
+
     it('rejects invalid and empty shards', async () => {
         for (const shard of ['0/2', '3/2', '1/0', 'invalid', '4/4']) {
             assert.ok(await assert.catchExceptionAsync(() => selectPspAutotestShard(tests, shard)) instanceof Error);
