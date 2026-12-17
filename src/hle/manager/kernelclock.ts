@@ -13,12 +13,15 @@ const MAX_IDLE_OVERRUN_MS = 32;
 export class KernelClock {
     private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
         const index = clock.timers.indexOf(timer);
-        if (index >= 0) clock.timers.splice(index, 1);
+        if (index < 0) return;
+        clock.timers.splice(index, 1);
+        if (index === 0) clock.nextDeadline = clock.timers[0]?.deadline ?? Infinity;
     });
     // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
     private cycles = 0;
     private cpuCycleScale = 1;
     private timers: Timer[] = [];
+    private nextDeadline = Infinity;
     private idleStart: number | undefined;
     private idleTimer: ReturnType<typeof setTimeout> | undefined;
     private hostClockOffset?: number;
@@ -28,7 +31,7 @@ export class KernelClock {
     get microseconds() { return this.cycles / CYCLES_PER_MICROSECOND; }
     get eventMicroseconds() { return (this.cycles + this.elapsedIdleCycles()) / CYCLES_PER_MICROSECOND; }
     get isIdle() { return this.idleStart !== undefined; }
-    private get timeUntilDeadline() { return (this.timers[0]?.deadline ?? Infinity) - this.cycles; }
+    private get timeUntilDeadline() { return this.nextDeadline - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
 
     cyclesToMicroseconds(cycles: number) { return cycles * this.cpuCycleScale / CYCLES_PER_MICROSECOND; }
@@ -39,7 +42,7 @@ export class KernelClock {
 
     advance(cycles: number) {
         this.cycles += cycles * this.cpuCycleScale;
-        return this.timeUntilDeadline <= 0;
+        return this.cycles >= this.nextDeadline;
     }
 
     advanceMicroseconds(microseconds: number) {
@@ -60,6 +63,7 @@ export class KernelClock {
         const timer = {deadline: this.cycles + Math.ceil(microseconds * CYCLES_PER_MICROSECOND), run};
         const index = this.timers.findIndex(other => other.deadline > timer.deadline);
         this.timers.splice(index < 0 ? this.timers.length : index, 0, timer);
+        this.nextDeadline = this.timers[0].deadline;
         if (wasIdle) {
             if (this.timeUntilDeadline <= 0) this.wakeScheduler();
             else this.idle();
@@ -69,7 +73,9 @@ export class KernelClock {
 
     runDue() {
         if (this.timeUntilDeadline > 0) return false;
-        this.timers.shift()!.run();
+        const timer = this.timers.shift()!;
+        this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
+        timer.run();
         return true;
     }
 
@@ -126,6 +132,8 @@ export class KernelClock {
 
     resetHostTiming() {
         this.hostClockOffset = undefined;
+        // A state from an older build has the queued deadlines without a cached head.
+        this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
     }
 
     stop() {

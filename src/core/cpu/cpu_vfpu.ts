@@ -241,14 +241,14 @@ export function vfpuMinMaxKey(bits: number) {
 const dotProducts = new Int32Array(VectorSize.Quad);
 const dotExponents = new Int32Array(VectorSize.Quad);
 
-export function vfpuDotBits(left: number[], right: number[]) {
+export function vfpuDotBits(left: number[], right: number[], count = left.length) {
     const fractionMask = 0x7fffff;
     const implicitBit = 0x800000;
     const productUnit = 0x200000;
     let terms = 0;
     let largestExponent = -254;
     let infinitySign = 0;
-    for (let lane = 0; lane < left.length; lane++) {
+    for (let lane = 0; lane < count; lane++) {
         const x = left[lane], y = right[lane];
         const xExponent = (x >>> 23) & 255, yExponent = (y >>> 23) & 255;
         const xFraction = x & fractionMask, yFraction = y & fractionMask;

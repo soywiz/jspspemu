@@ -1469,9 +1469,14 @@ export class CpuState extends Instruction {
     }
 
     vfpuWriteImmediate(register: number, bits: number) {
-        this.vpfxd.storeTransformedValues(this.vfpr_i, [register], [bits], true);
+        if (this.vpfxd.enabled) this.vpfxd.storeTransformedValues(this.vfpr_i, [register], [bits], true);
+        else this.vfpr_i[register] = bits;
         this.eatPrefixes();
     }
+
+    private static readonly vfpuScratchInput = [0, 0, 0, 0];
+    private static readonly vfpuScratchLeft = [0, 0, 0, 0];
+    private static readonly vfpuScratchRight = [0, 0, 0, 0];
 
     private readVfpuBits(source: number, size: VectorSize, prefixWidth = size, prefix = this.vpfxs, clear = 0, force = 0) {
         const registers = getVectorRegs(source, size);
@@ -1482,6 +1487,15 @@ export class CpuState extends Instruction {
         const prefixed = new Array<number>(prefixWidth);
         prefix.transformValues(values, prefixed, true, clear, force);
         return prefixed;
+    }
+
+    private readVfpuScratch(output: number[], source: number, size: VectorSize, prefix: VfpuPrefixRead, clear = 0, force = 0) {
+        const registers = getVectorRegs(source, size);
+        const transform = prefix.enabled || clear !== 0 || force !== 0;
+        const input = transform ? CpuState.vfpuScratchInput : output;
+        for (let lane = 0; lane < size; lane++) input[lane] = this.vfpr_i[registers[lane]];
+        for (let lane = size; lane < 4; lane++) input[lane] = 0;
+        if (transform) prefix.transformValues(input, output, true, clear, force);
     }
 
     private readLatchedVfpuSource(source: number, size: VectorSize, replayInvalid: boolean) {
@@ -1832,15 +1846,40 @@ export class CpuState extends Instruction {
     }
 
     vfpuAddSubtract(destination: number, source: number, target: number, size: VectorSize, subtract: boolean) {
-        const left = this.readVfpuBits(source, size);
-        const right = this.readVfpuBits(target, size, size, this.vpfxt);
-        const values = left.map((bits, lane) => {
-            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) return 0;
-            const s = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits));
+        const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
+        const out = getVectorRegs(destination, size);
+        const prefixed = this.vpfxs.enabled || this.vpfxt.enabled;
+        if (!prefixed && !this.vpfxd.enabled) {
+            const sourceRegs = getVectorRegs(source, size), targetRegs = getVectorRegs(target, size);
+            const values = this.vfpr;
+            // Read all lanes before writing because the three register views can overlap.
+            for (let lane = 0; lane < size; lane++) {
+                const s = values[sourceRegs[lane]], t = values[targetRegs[lane]];
+                const a = Math.abs(s) < 2 ** -126 ? s * 0 : s;
+                const b = Math.abs(t) < 2 ** -126 ? t * 0 : t;
+                const result = subtract ? a - b : a + b;
+                left[lane] = Math.abs(result) < 2 ** -126 ? result * 0 : result;
+            }
+            for (let lane = 0; lane < size; lane++) {
+                const result = left[lane];
+                if (Number.isNaN(result)) this.vfpr_i[out[lane]] = vfpuArithmeticBits(result);
+                else values[out[lane]] = result;
+            }
+            this.eatPrefixes();
+            return;
+        }
+        this.readVfpuScratch(left, source, size, this.vpfxs);
+        this.readVfpuScratch(right, target, size, this.vpfxt);
+        for (let lane = 0; lane < size; lane++) {
+            if (prefixed && (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size))) {
+                left[lane] = 0;
+                continue;
+            }
+            const s = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(left[lane]));
             const t = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(right[lane]));
-            return vfpuArithmeticBits(subtract ? s - t : s + t);
-        });
-        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
+            left[lane] = vfpuArithmeticBits(subtract ? s - t : s + t);
+        }
+        this.vpfxd.storeTransformedValues(this.vfpr_i, out, left, true);
         this.eatPrefixes();
     }
 
@@ -1885,29 +1924,50 @@ export class CpuState extends Instruction {
 
         const sourceRegs = getVectorRegs(source, size);
         const targetRegs = getVectorRegs(target, size);
+        const bits = this.vfpr_i;
         const targetPrefixMask = 0x000f00ff;
         const targetPrefix = size === VectorSize.Pair ? 0 : 0x000200b1;
-        const prefixedLeft = this.readVfpuBits(source, size, VectorSize.Quad);
-        const prefixedRight = this.readVfpuBits(target, size, VectorSize.Quad, this.vpfxt, targetPrefixMask, targetPrefix);
-        if (size === VectorSize.Pair) {
-            const product = vfpuDotBits([prefixedLeft[2]], [prefixedRight[2]]);
-            this.vpfxd.storeTransformedValues(this.vfpr_i, [out[1]], [product], true);
-            this.vfpr_i[out[0]] = 0;
+        const prefixedLeft = CpuState.vfpuScratchLeft, prefixedRight = CpuState.vfpuScratchRight;
+        let last: number;
+        if (size === VectorSize.Triple && !this.vpfxs.enabled && !this.vpfxt.enabled) {
+            // The instruction's target swizzle supplies (y, -x, 0, z). Only x and y contribute.
+            last = this.vfpuCrossLane(bits[sourceRegs[0]], bits[sourceRegs[1]], bits[targetRegs[1]], bits[targetRegs[0]]);
         } else {
-            // Invalid swizzles supply padding, which does not participate in infinity checks.
-            for (let lane = 0; lane < 4; lane++) {
-                if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size, targetPrefixMask, targetPrefix)) {
-                    prefixedLeft[lane] = prefixedRight[lane] = 0;
+            this.readVfpuScratch(prefixedLeft, source, size, this.vpfxs);
+            this.readVfpuScratch(prefixedRight, target, size, this.vpfxt, targetPrefixMask, targetPrefix);
+            if (size === VectorSize.Pair) {
+                prefixedLeft[0] = prefixedLeft[2];
+                prefixedRight[0] = prefixedRight[2];
+                last = vfpuDotBits(prefixedLeft, prefixedRight, 1);
+            } else {
+                // Invalid swizzles supply padding, which does not participate in infinity checks.
+                for (let lane = 0; lane < 4; lane++) {
+                    if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size, targetPrefixMask, targetPrefix)) {
+                        prefixedLeft[lane] = prefixedRight[lane] = 0;
+                    }
                 }
+                last = vfpuDotBits(prefixedLeft, prefixedRight);
             }
-            this.vpfxd.storeTransformedValues(this.vfpr_i, [out[2]], [vfpuDotBits(prefixedLeft, prefixedRight)], true);
+        }
+        if (size === VectorSize.Pair) {
+            this.vpfxd.storeTransformedValues(bits, [out[1]], [last], true);
+            bits[out[0]] = 0;
+        } else {
+            if (this.vpfxd.enabled) this.vpfxd.storeTransformedValues(bits, [out[2]], [last], true);
+            else bits[out[2]] = last;
 
             // Each earlier lane sees the registers written by the later lanes.
-            const bits = this.vfpr_i;
-            bits[out[1]] = vfpuDotBits([bits[sourceRegs[0]], bits[sourceRegs[2]]], [bits[targetRegs[2]] ^ 0x80000000, bits[targetRegs[0]]]);
-            bits[out[0]] = vfpuDotBits([bits[sourceRegs[1]], bits[sourceRegs[2]]], [bits[targetRegs[2]], bits[targetRegs[1]] ^ 0x80000000]);
+            bits[out[1]] = this.vfpuCrossLane(bits[sourceRegs[2]], bits[sourceRegs[0]], bits[targetRegs[0]], bits[targetRegs[2]]);
+            bits[out[0]] = this.vfpuCrossLane(bits[sourceRegs[1]], bits[sourceRegs[2]], bits[targetRegs[2]], bits[targetRegs[1]]);
         }
         this.eatPrefixes();
+    }
+
+    private vfpuCrossLane(a: number, b: number, c: number, d: number) {
+        const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
+        left[0] = a; left[1] = b;
+        right[0] = c; right[1] = d ^ 0x80000000;
+        return vfpuDotBits(left, right, 2);
     }
 
     "int_vcrsp.s"() { this.runVfpuCross(); }
@@ -1968,8 +2028,9 @@ export class CpuState extends Instruction {
         // Vhdp forces the final S lane to constant 1, preserving that lane's abs and negate bits.
         const clear = homogeneous ? 3 << (2 * lane) : 0;
         const force = homogeneous ? (1 << (2 * lane)) | (1 << (12 + lane)) : 0;
-        const left = this.readVfpuBits(source, size, VectorSize.Quad, this.vpfxs, clear, force);
-        const right = this.readVfpuBits(target, size, VectorSize.Quad, this.vpfxt);
+        const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
+        this.readVfpuScratch(left, source, size, this.vpfxs, clear, force);
+        this.readVfpuScratch(right, target, size, this.vpfxt);
         this.vfpuWriteImmediate(destination, vfpuDotBits(left, right));
     }
 
@@ -2340,7 +2401,6 @@ export class InvalidatableCpuFunction {
 	public invalidate() { this.func = null; }
 	public execute(state: CpuState): void {
 		if (this.func == null) this.func = this.generator(this.PC, 0);
-		state.checkCycles(0);
 		this.func.func(state);
 	}
 }
@@ -2559,10 +2619,12 @@ export class FunctionGenerator {
 
 	getFunctionCode(info: FunctionInfo, level:number): FunctionCode {
         const args: any = {};
-        if (info.start == CpuSpecialAddresses.EXIT_THREAD) return new FunctionCode("state.throwCpuBreakException();", args);
-        if (info.start == CpuSpecialAddresses.EXIT_INTERRUPT) return new FunctionCode("state.throwInterruptBreakException();", args);
-        if (info.start == CpuSpecialAddresses.EXIT_CALLBACK) return new FunctionCode("state.returnFromCallback();", args);
-        if (info.start == CpuSpecialAddresses.EXIT_EXTENDED_STACK) return new FunctionCode("state.thread.returnFromExtendedStack();", args);
+        // Ordinary entries already check the guest clock at their first label.
+        const checkEntry = 'state.checkCycles(0);';
+        if (info.start == CpuSpecialAddresses.EXIT_THREAD) return new FunctionCode(`${checkEntry} state.throwCpuBreakException();`, args);
+        if (info.start == CpuSpecialAddresses.EXIT_INTERRUPT) return new FunctionCode(`${checkEntry} state.throwInterruptBreakException();`, args);
+        if (info.start == CpuSpecialAddresses.EXIT_CALLBACK) return new FunctionCode(`${checkEntry} state.returnFromCallback();`, args);
+        if (info.start == CpuSpecialAddresses.EXIT_EXTENDED_STACK) return new FunctionCode(`${checkEntry} state.thread.returnFromExtendedStack();`, args);
 
         const state_PC = `state.${CpuStateFields.PC}`
         const state_RA = `state.${CpuStateFields.RA}`
@@ -2583,6 +2645,7 @@ export class FunctionGenerator {
             const syscallId = instructions[1].instruction.vsyscall;
             return new FunctionCode(`
                 /* ${this.syscallManager.getName(syscallId)} at ${addressToHex(info.start)} */
+                ${checkEntry}
                 ${state_PC} = ${state_RA}; ${state_jumpCall} = null;
                 state.syscall(${syscallId});
                 return;

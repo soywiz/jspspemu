@@ -104,6 +104,23 @@ describe('PSP vblank', () => {
 });
 
 describe('PSP scheduler clock', () => {
+    it('checks the next CPU deadline after timer cancellation and dispatch', () => {
+        const clock = new KernelClock(() => {});
+        const fired: number[] = [];
+        clock.schedule(15, () => fired.push(15));
+        const cancel = clock.schedule(5, () => fired.push(5));
+        clock.schedule(20, () => fired.push(20));
+        cancel();
+        assert.equal(clock.advance(222 * 5), false);
+        assert.equal(clock.advance(222 * 10), true);
+        assert.equal(clock.runDue(), true);
+        assert.equal(clock.advance(222 * 4), false);
+        assert.equal(clock.advance(222), true);
+        assert.equal(clock.runDue(), true);
+        assert.equal(clock.advance(222), false);
+        assert.equal(fired.join(','), '15,20');
+    });
+
     it('services browser deadlines in order after the host timer wakes late', async () => {
         const events: number[] = [];
         const clock = new KernelClock(() => {

@@ -5,6 +5,7 @@ import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
 import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
+import {getVectorRegs, VectorSize} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
 import {Int32} from "../../src/global/struct";
 import {assert, before, after, it, describe} from "../@microtest";
@@ -67,6 +68,28 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr[5], 2);
         assert.equal(state.vfpr[6], Math.fround(Math.PI));
         assert.equal(state.vfpr[38], Math.fround(Math.PI));
+    });
+
+    it('reuses VFPU scratch lanes without leaking earlier vector values or overwriting aliased inputs', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
+        const s = getVectorRegs(0, VectorSize.Quad), t = getVectorRegs(1, VectorSize.Quad);
+        [2, 4, Infinity, 4].forEach((value, lane) => state.vfpr[s[lane]] = value);
+        [1, 2, 3, 4].forEach((value, lane) => state.vfpr[t[lane]] = value);
+        state.vfpuDot(2, 0, 1, VectorSize.Quad, false);
+        assert.equal(state.vfpr[2], Infinity);
+        state.setVpfxs(0xe1); // Swap the first two source lanes.
+        state.vfpuAddSubtract(0, 0, 1, VectorSize.Pair, true);
+        assert.equal(state.vfpr[s[0]], 3);
+        assert.equal(state.vfpr[s[1]], 0);
+        state.vfpuDot(2, 0, 1, VectorSize.Pair, false);
+        assert.equal(state.vfpr[2], 3);
+        state.vfpr_i[s[0]] = 0x80000001;
+        state.vfpr_i[t[0]] = 0x80000000;
+        state.vfpr[s[1]] = Infinity;
+        state.vfpr[t[1]] = -Infinity;
+        state.vfpuAddSubtract(0, 0, 1, VectorSize.Pair, false);
+        assert.equal(state.vfpr_i[s[0]] >>> 0, 0x80000000);
+        assert.equal(state.vfpr_i[s[1]], 0x7f800001);
     });
 
     it('yields and resumes a CPU-bound loop that performs no syscalls', () => {

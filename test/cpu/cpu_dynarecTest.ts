@@ -16,6 +16,19 @@ describe('Dynarec regions', () => {
         return state;
     }
 
+    it('checks a compiled entry once before advancing guest CPU cycles', () => {
+        const state = cpu();
+        state.memory.sw(entry, add);
+        state.memory.sw(entry + 4, ret);
+        state.memory.sw(entry + 8, 0);
+        const checks: number[] = [];
+        state.checkCycles = cycles => checks.push(cycles);
+        state.getFunction(entry).execute(state);
+        assert.equal(checks.join(','), '0,1');
+        assert.equal(state.getGPR(1), 1);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+    });
+
     it('accesses one cache line per aligned VFPU quad without changing any register bits', () => {
         class ObservedMemory extends TestMemory {
             accesses = 0;
