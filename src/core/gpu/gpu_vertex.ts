@@ -421,10 +421,14 @@ export class OptimizedDrawBuffer {
 		return max;
 	}
 	
-	join(vertexSize:number) {
-		this.indices[this.indexOffset++] = this.vertexIndex - 1;
-		this.indices[this.indexOffset++] = this.vertexIndex;
-	}
+    joinTriangleStrip() {
+        const count = this.indexOffset - this.batchIndexOffset;
+        if (!count) return;
+        this.indices[this.indexOffset++] = this.vertexIndex - 1;
+        this.indices[this.indexOffset++] = this.vertexIndex;
+        // Every independent GE strip starts with even winding.
+        if (count & 1) this.repeatNextIndex();
+    }
 }
 
 export class OptimizedBatch {

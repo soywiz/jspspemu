@@ -753,7 +753,7 @@ class PspGpuList {
 			} else if (batchFans) {
 				drawBuffer.addTriangleFanIndices(vertex2Count);
 			} else {
-				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.join(vertexSize);
+				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.joinTriangleStrip();
 				drawBuffer.addVerticesIndices(vertex2Count);
 			}
 			totalVertexCount += vertex2Count;

@@ -397,6 +397,43 @@ describe('gpu', () => {
         }
     });
 
+    it('restarts triangle-strip winding at every independent GE draw in a batch', () => {
+        const memory = new TestMemory(0x11000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const list = 0x10000;
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const draw = (count: number) => command(GpuOpCodes.PRIM, (PrimitiveType.TriangleStrip << 16) | count);
+        const commands = [
+            command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
+            command(GpuOpCodes.VADDR, 0x10100),
+            command(GpuOpCodes.CULLFACEENABLE, 1),
+            draw(3), draw(4), draw(3),
+            command(GpuOpCodes.END),
+        ];
+        commands.forEach((value, index) => memory.sw(list + index * 4, value));
+        const winding: string[] = [];
+        gpu.onDrawBatches.add((buffer, batches) => {
+            for (const batch of batches) {
+                const indices = buffer.getIndices().subarray(batch.indexLow, batch.indexHigh);
+                const triangles = primitiveIndices(batch.primType, indices, false);
+                for (let i = 0; i < triangles.length; i += 3) {
+                    const [a, b, c] = triangles.subarray(i, i + 3);
+                    if (a !== b && b !== c && a !== c) winding.push([a, b, c].join(','));
+                }
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(winding.join(';'), '0,1,2;3,4,5;5,4,6;7,8,9');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('restarts each triangle fan and only carries its own vertices into a continuation', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
