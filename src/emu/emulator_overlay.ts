@@ -19,8 +19,8 @@ const counters: [CounterKey, string][] = [
     ['triangleStripPrimCountalue', 'Triangle strips'],
     ['spritePrimCount', 'Sprites'],
     ['otherPrimCount', 'Other primitives'],
-    ['hashMemoryCount', 'Memory hashes'],
-    ['hashMemorySize', 'Hashed memory'],
+    ['textureChecks', 'Texture checks'],
+    ['textureBytesChecked', 'Texture data checked'],
 ];
 
 const webgpuCounters: [CounterKey, string][] = [
@@ -118,7 +118,7 @@ export class DebugOverlay {
             const value = stats[key];
             let formatted = numberToSeparator(value);
             if (key === 'timePerFrame') formatted = `${value.toFixed(0)} ms`;
-            if (key === 'hashMemorySize' || key === 'webgpuUploadBytes') formatted = numberToFileSize(value);
+            if (key === 'textureBytesChecked' || key === 'webgpuUploadBytes') formatted = numberToFileSize(value);
             if (element.textContent !== formatted) element.textContent = formatted;
         }
     }

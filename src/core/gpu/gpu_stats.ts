@@ -14,8 +14,8 @@ export class GpuStats {
     triangleStripPrimCountalue = 0;
     spritePrimCount = 0;
     otherPrimCount = 0;
-    hashMemoryCount = 0;
-    hashMemorySize = 0;
+    textureChecks = 0;
+    textureBytesChecked = 0;
     webgpuBufferCount = 0;
     webgpuUploadBytes = 0;
     presentedFrames = 0;
@@ -36,8 +36,8 @@ export class GpuStats {
         this.triangleStripPrimCountalue = 0;
         this.spritePrimCount = 0;
         this.otherPrimCount = 0;
-        this.hashMemoryCount = 0;
-        this.hashMemorySize = 0;
+        this.textureChecks = 0;
+        this.textureBytesChecked = 0;
     }
     updateAndReset() {
         this.onStats.dispatch(this);

@@ -9,7 +9,8 @@ import {DrawParameters} from "./parameters";
 
 class Texture {
     valid = false;
-    hash = '';
+    sources: (Uint8Array | null)[] = [];
+    palette?: Uint8Array;
     decodeKey = '';
     paletteOffset = -1;
     readonly mipRects = new Int32Array(8 * 4);
@@ -18,6 +19,14 @@ class Texture {
     lastUsed = 0;
 
     constructor(private device: GPUDevice, private stats: GpuStats) {}
+
+    matches(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
+        return this.sources.length === sources.length && !!this.palette && ArrayBufferUtils.equalBytes(palette, this.palette) &&
+            sources.every((source, i) => {
+                const previous = this.sources[i];
+                return source && previous ? ArrayBufferUtils.equalBytes(source, previous) : source === previous;
+            });
+    }
 
     updateFromState(state: GpuState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array) {
         const textureState = state.texture;
@@ -138,16 +147,17 @@ export class TextureHandler {
             const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
             const sources = [textureData, ...(batch.mipmapRanges ?? []).map(range =>
                 range.length ? new Uint8Array(buffer, range.offset, range.length) : null)];
-            const hash = `${sources.map(source => source ? ArrayBufferUtils.hashFast(source) : '').join('/')}:${hasClut ? ArrayBufferUtils.hashFast(clutData) : 0}`;
-            this.stats.hashMemoryCount++;
-            const size = sources.reduce((bytes, source) => bytes + (source?.byteLength ?? 0), 0);
-            this.stats.hashMemorySize += size;
+            this.stats.textureChecks++;
+            this.stats.textureBytesChecked += clutData.byteLength;
+            for (const source of sources) this.stats.textureBytesChecked += source?.byteLength ?? 0;
 
 
-            if (texture.hash !== hash || texture.decodeKey !== decodeKey) {
+            if (texture.decodeKey !== decodeKey || !texture.matches(sources, clutData)) {
                 if (texture.resource) this.retired.push(texture.resource);
                 texture.updateFromState(state, sources, clutData);
-                texture.hash = hash;
+                // Retain only the source bytes for this texture so old draw buffers can be collected.
+                texture.sources = sources.map(source => source?.slice() ?? null);
+                texture.palette = clutData.slice();
                 texture.decodeKey = decodeKey;
             }
             // A cache hit validates the texture for the rest of this submission too.

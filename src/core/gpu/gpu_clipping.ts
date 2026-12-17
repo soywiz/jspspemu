@@ -2,6 +2,7 @@ import {addViewportCenter, geMatrixDot, gePositionTransform, geReciprocal, trunc
 import {CullingDirection, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, VertexInfo} from './gpu_state';
 import {writeTriangleIndices} from './gpu_vertex';
 import {GpuOpCodes as Op} from './gpu_opcodes';
+import {ArrayBufferUtils} from '../../global/utils';
 
 const guardBandLimit = 4095 + 15.5 / 16;
 const outOfRange = 64;
@@ -27,16 +28,6 @@ function equalWords(a: Uint32Array, b: Uint32Array) {
     return true;
 }
 
-function equalVertexData(a: Uint8Array, b: Uint8Array) {
-    if (a.length !== b.length) return false;
-    if (!(a.byteOffset & 3) && !(b.byteOffset & 3) && !(a.byteLength & 3)) {
-        return equalWords(new Uint32Array(a.buffer, a.byteOffset, a.byteLength >>> 2),
-            new Uint32Array(b.buffer, b.byteOffset, b.byteLength >>> 2));
-    }
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-    return true;
-}
-
 export class GeClipCache {
     private entries: (ClipCacheEntry | undefined)[] = [];
 
@@ -47,7 +38,7 @@ export class GeClipCache {
     clip(slot: number, state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,
          primitive: PrimitiveType, indices: Uint32Array<ArrayBuffer>, trackNear: boolean) {
         const previous = this.entries[slot];
-        const entry = previous?.vertexType === vertex.value && equalVertexData(input, previous.input) ? previous : undefined;
+        const entry = previous?.vertexType === vertex.value && ArrayBufferUtils.equalBytes(input, previous.input) ? previous : undefined;
         if (entry && entry.primitive === primitive && entry.trackNear === trackNear &&
             matrix.every((value, i) => Object.is(value, entry.transform[i])) &&
             clipRegisters.every((op, i) => state.data[op] === entry.registers[i]) &&

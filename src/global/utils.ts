@@ -563,6 +563,20 @@ if (!_self.requestAnimationFrame) {
 }
 
 export class ArrayBufferUtils {
+    static equalBytes(a: Uint8Array, b: Uint8Array) {
+        if (a.length !== b.length) return false;
+        let offset = 0;
+        if (((a.byteOffset | b.byteOffset) & 3) === 0) {
+            const length = a.length >>> 2;
+            const left = new Uint32Array(a.buffer, a.byteOffset, length);
+            const right = new Uint32Array(b.buffer, b.byteOffset, length);
+            for (let i = 0; i < length; i++) if (left[i] !== right[i]) return false;
+            offset = length * 4;
+        }
+        for (; offset < a.length; offset++) if (a[offset] !== b[offset]) return false;
+        return true;
+    }
+
 	static copyUint8ToArrayBuffer(input:Uint8Array):ArrayBuffer {
         const out = new ArrayBuffer(input.length);
         new Uint8Array(out).set(input);

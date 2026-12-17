@@ -617,13 +617,14 @@ describe('gpu', () => {
         textures.startFrame();
         bind();
         bind();
-        assert.equal(stats.hashMemoryCount, 2);
+        assert.equal(stats.textureChecks, 2);
         assert.equal(uploads, 1);
 
-        new Uint8Array(buffer)[16] = 255;
+        // These words collide with the hash of the previous zero-filled texture.
+        new Uint32Array(buffer, 16, 2).set([1, 0xffffffff]);
         textures.startFrame();
         bind();
-        assert.equal(stats.hashMemoryCount, 3);
+        assert.equal(stats.textureChecks, 3);
         assert.equal(uploads, 2);
     });
 
