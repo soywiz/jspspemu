@@ -408,6 +408,7 @@ export class _Microtask {
 	useMessageChannel = typeof document !== 'undefined';
 	private channel?: MessageChannel;
 	private taskId = 0;
+    private yielding = false;
 
 	queue(callback: MicrotaskCallback) {
         this.callbacks.push(callback);
@@ -415,6 +416,10 @@ export class _Microtask {
             this._executeLater()
 		}
 	}
+
+    yieldToHost() {
+        this.yielding = true;
+    }
 
 	queueExecuteNow(callback: MicrotaskCallback) {
 	    this._cancelTimeout()
@@ -449,6 +454,7 @@ export class _Microtask {
     }
 
     execute() {
+        this.yielding = false;
         const start = performance.now();
         while (this._timedTasks.length > 0) {
             const task = this._timedTasks[0]
@@ -461,7 +467,7 @@ export class _Microtask {
         while (this.callbacks.length > 0) {
             const callback = this.callbacks.shift()!;
             callback();
-            if (this.callbacks.length > 0 && performance.now() - start >= 20) {
+            if (this.callbacks.length > 0 && (this.yielding || performance.now() - start >= 20)) {
                 this._executeLater();
                 return;
             }

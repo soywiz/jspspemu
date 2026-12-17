@@ -823,7 +823,8 @@ export class ThreadManager implements Component {
 
             const current = window.performance.now();
             if (current - start >= 8) {
-				setTimeout(() => this.eventOcurred(), 0);
+                this.eventOcurred();
+                Microtask.yieldToHost();
                 return;
 			}
         }

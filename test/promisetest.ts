@@ -5,6 +5,21 @@ import {waitAsync} from "../src/global/async";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('promise', function () {
+	it('yields the queued continuation to the next host task', async () => {
+		const queue = new _Microtask();
+		const executed: number[] = [];
+		queue.queueExecuteNow(() => {
+			queue.queue(() => {
+				executed.push(1);
+				queue.yieldToHost();
+			});
+			queue.queue(() => executed.push(2));
+		});
+		assert.equal(executed.join(','), '1');
+		await waitAsync(0);
+		assert.equal(executed.join(','), '1,2');
+	});
+
 	it('continues queued work after a long frame callback', async () => {
 		const queue = new _Microtask();
 		let finished = false;
