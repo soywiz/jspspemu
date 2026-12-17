@@ -4,6 +4,7 @@ import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import type {DisplayFrameBuffer} from '../../display';
+import {FramebufferSnapshot, LazyFramebufferReadback} from './readback';
 
 export const drawWidth = 512;
 export const drawHeight = 272;
@@ -91,10 +92,12 @@ export class Framebuffer {
     private depthOffset = 0;
     private depthStride = 0;
     private lastPixels?: Uint32Array;
+    private stagedSnapshot?: FramebufferSnapshot;
     private disposed = false;
+    allowLazyReadback = true;
 
     constructor(private device: GPUDevice, private context: GPUCanvasContext, private memory: Memory,
-                private stats: GpuStats, readonly ratio: number, supersample: boolean) {
+                private stats: GpuStats, readonly ratio: number, supersample: boolean, private lazyReadback?: LazyFramebufferReadback) {
         this.width = drawWidth * ratio;
         this.height = drawHeight * ratio;
         this.uploadStencil = new Uint8Array(this.width * this.height);
@@ -280,31 +283,37 @@ export class Framebuffer {
         pass.setBindGroup(0, this.surface.packGroup);
         pass.dispatchWorkgroups(drawWidth / 8, drawHeight / 8);
         pass.end();
-        encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
+        if (this.target && this.allowLazyReadback) this.stagedSnapshot = this.lazyReadback?.capture(encoder, this.packed);
+        if (!this.stagedSnapshot) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
         const stencil = this.surface.stencil;
         if (stencil) encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
             {buffer: stencil, bytesPerRow: this.width}, [this.width,this.height]);
     }
 
     async readback() {
-        await this.mapped.mapAsync(GPUMapMode.READ);
-        if (this.disposed) return;
-        const data = new Uint32Array(this.mapped.getMappedRange()).slice();
-        this.mapped.unmap();
-        this.lastPixels = data;
-        // Guest memory access is synchronous. Finish mapping before signalling
-        // draw completion, but defer format conversion until the CPU reads VRAM.
-        if (this.target) this.surface.write = this.storeColor(this.target, data);
+        let snapshot = this.stagedSnapshot;
+        const deferred = snapshot !== undefined;
+        this.stagedSnapshot = undefined;
+        if (!snapshot) {
+            await this.mapped.mapAsync(GPUMapMode.READ);
+            if (this.disposed) return false;
+            const data = new Uint32Array(this.mapped.getMappedRange()).slice();
+            this.mapped.unmap();
+            this.lastPixels = data;
+            snapshot = new FramebufferSnapshot(() => data);
+        }
+        if (this.target) this.surface.write = this.storeColor(this.target, snapshot);
         if (this.depthStride) {
-            this.storeDepth(this.depthOffset, this.depthStride, data.subarray(drawWidth * drawHeight));
+            this.storeDepth(this.depthOffset, this.depthStride, snapshot);
             this.depthStride = 0;
         }
+        snapshot.release();
+        return deferred;
     }
 
-    private storeColor(target: ColorTarget, data: Uint32Array) {
+    private storeColor(target: ColorTarget, snapshot: FramebufferSnapshot) {
         const {address, size, stride, width, rows, bytes, format} = target;
-        return this.memory.deferVramWrite(address, size, stride * bytes, destination => {
-            if (!destination) return;
+        return this.memory.deferVramWrite(address, size, stride * bytes, snapshot.retain((destination, data) => {
             const pixels = bytes === 4 ? new Uint32Array(destination.buffer, destination.byteOffset, size / 4)
                 : new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
             for (let y = 0; y < rows; y++) {
@@ -317,10 +326,10 @@ export class Framebuffer {
                     }
                 }
             }
-        });
+        }));
     }
 
-    private storeDepth(offset: number, stride: number, data: Uint32Array) {
+    private storeDepth(offset: number, stride: number, snapshot: FramebufferSnapshot) {
         const memory = this.memory;
         const width = Math.min(drawWidth, stride);
         const rows = Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * 2)));
@@ -329,22 +338,21 @@ export class Framebuffer {
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
         const rowBytes = stride * 2;
         const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
-        memory.deferVramWrite(range.start, range.size, rowBytes, destination => {
-            if (!destination) return;
+        memory.deferVramWrite(range.start, range.size, rowBytes, snapshot.retain((destination, data) => {
             for (let y = 0; y < rows; y++) {
                 for (let x = 0; x < width;) {
                     const virtual = address + y * rowBytes + x * 2;
                     const run = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
                     let physical = memory.mapVramAddress(virtual) - range.start;
                     for (let n = 0; n < run; n++, physical += 2) {
-                        const z = data[y * drawWidth + x + n];
+                        const z = data[drawWidth * drawHeight + y * drawWidth + x + n];
                         destination[physical] = z;
                         destination[physical + 1] = z >>> 8;
                     }
                     x += run;
                 }
             }
-        }, address);
+        }), address);
     }
 
     readFramebuffer() {
@@ -365,6 +373,7 @@ export class Framebuffer {
 
     dispose() {
         this.disposed = true;
+        this.stagedSnapshot?.release();
         this.disposeColorSurface(this.scratch);
         for (const surface of this.surfaces.values()) this.disposeColorSurface(surface);
         this.depth.destroy();

@@ -13,6 +13,7 @@ import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
 import {Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
+import {FramebufferSnapshot} from "../src/core/gpu/webgpu/readback";
 import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
@@ -90,6 +91,36 @@ describe('gpu', () => {
         assert.equal(uploads, 6);
         assert.equal(stencilRestores, 1);
         frame.dispose();
+    });
+
+    it('downloads shared color and depth on the first guest read and skips superseded snapshots', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        let downloads = 0, recycled = 0;
+        const writeSnapshot = (color: number, depth: number) => {
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                return Uint32Array.of(color, depth);
+            }, () => { recycled++; });
+            memory.deferVramWrite(address, 4, 4, snapshot.retain((bytes, pixels) => {
+                new DataView(bytes.buffer, bytes.byteOffset).setUint32(0, pixels[0], true);
+            }));
+            memory.deferVramWrite(address + 64, 4, 4, snapshot.retain((bytes, pixels) => {
+                new DataView(bytes.buffer, bytes.byteOffset).setUint32(0, pixels[1], true);
+            }));
+            snapshot.release();
+        };
+
+        writeSnapshot(0x12345678, 0x5678);
+        writeSnapshot(0xfedcba98, 0x5432);
+        assert.equal(downloads, 0);
+        assert.equal(recycled, 1);
+        assert.equal(memory.lwu(address + 64), 0x5432);
+        assert.equal(downloads, 1);
+        assert.equal(recycled, 1);
+        assert.equal(memory.lwu(address), 0xfedcba98);
+        assert.equal(downloads, 1);
+        assert.equal(recycled, 2);
     });
 
     it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {

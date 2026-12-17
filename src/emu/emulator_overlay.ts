@@ -89,6 +89,7 @@ export class DebugOverlay {
         this.addRenderToggle('Skinning', 'enableSkinning');
         this.addRenderToggle('Bilinear filtering', 'enableBilinear');
         this.addRenderToggle('Precise blending', 'preciseBlending');
+        if (driver.supportsLazyReadback) this.addRenderToggle('Lazy framebuffer readback', 'enableLazyReadback');
         this.freezeButton = this.addButton('Freeze frame', () => this.setFrozen(this.freezeButton.getAttribute('aria-pressed') !== 'true'));
         this.dumpButton = this.addButton('Dump frame commands', dumpCommands);
         this.addButton('Dropbox login', () => {
@@ -143,7 +144,7 @@ export class DebugOverlay {
         return button;
     }
 
-    private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear' | 'preciseBlending') {
+    private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear' | 'preciseBlending' | 'enableLazyReadback') {
         const button = this.addButton(name, () => {
             this.driver[key] = !this.driver[key];
             button.setAttribute('aria-pressed', String(this.driver[key]));

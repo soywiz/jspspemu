@@ -21,6 +21,7 @@ import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight} from './framebuffer';
 import {Effect} from './shaders';
+import {LazyFramebufferReadback} from './readback';
 
 const rasterPixelLimit = drawWidth * drawHeight * 2;
 
@@ -79,11 +80,13 @@ export class WebGpuPspDrawDriver {
     private visibleWidth = 480;
     private disposed = false;
     private failure?: Error;
+    private readonly frameFences: Promise<void>[] = [];
     enableColors = true;
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
     preciseBlending = false;
+    enableLazyReadback: boolean;
     antialiasing = false;
     drawRatio = 1;
 
@@ -96,7 +99,9 @@ export class WebGpuPspDrawDriver {
         try {
             context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque',
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST});
-            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context);
+            const readback = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement ?
+                await LazyFramebufferReadback.create(device, stats, drawWidth, drawHeight) : undefined;
+            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context, readback);
             await driver.commands.validate();
             return driver;
         } catch (error) {
@@ -106,7 +111,8 @@ export class WebGpuPspDrawDriver {
     }
 
     private constructor(private canvas: HTMLCanvasElement | OffscreenCanvas, readonly stats: GpuStats, private memory: Memory,
-                        private device: GPUDevice, private context: GPUCanvasContext) {
+                        private device: GPUDevice, private context: GPUCanvasContext, private lazyReadback?: LazyFramebufferReadback) {
+        this.enableLazyReadback = !!lazyReadback;
         device.addEventListener('uncapturederror', event => {
             this.failure ??= new Error(event.error.message);
         });
@@ -131,11 +137,16 @@ export class WebGpuPspDrawDriver {
 
     dispose() {
         this.disposed = true;
-        this.textures.dispose();
-        this.frame.dispose();
-        this.commands.dispose();
-        this.context.unconfigure();
-        this.device.destroy();
+        try {
+            if (this.lazyReadback) this.memory.flushVramWrites();
+        } finally {
+            this.lazyReadback?.dispose();
+            this.textures.dispose();
+            this.frame.dispose();
+            this.commands.dispose();
+            this.context.unconfigure();
+            this.device.destroy();
+        }
     }
 
     setFramebufferSize(width: number, height: number) {
@@ -147,11 +158,12 @@ export class WebGpuPspDrawDriver {
     }
 
     getFramebufferSize() { return {width: this.visibleWidth, height: this.canvas.height}; }
+    get supportsLazyReadback() { return !!this.lazyReadback; }
     private getScaleRatio() { return this.canvas.width / drawWidth * (this.antialiasing ? 2 : 1); }
     private resize() {
         this.resizeRequested = false;
         this.frame?.dispose();
-        this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing);
+        this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing, this.lazyReadback);
     }
 
     presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
@@ -436,6 +448,7 @@ export class WebGpuPspDrawDriver {
 
     private async render(transfer: BatchesTransfer, sync: boolean) {
         if (this.resizeRequested || this.frame.ratio !== this.getScaleRatio()) this.resize();
+        this.frame.allowLazyReadback = this.enableLazyReadback;
         const {buffer, data, batches} = transfer;
         const vertices = new Uint8Array(buffer, data.data, data.datasize);
         const indices = new Uint32Array(buffer, data.indices, data.indicesCount);
@@ -452,7 +465,7 @@ export class WebGpuPspDrawDriver {
                     state.depthTest.enabled && !state.depthTest.mask;
                 if (i && this.frame.changesTarget(state, writesDepth)) {
                     this.commands.submit(false, true);
-                    await this.frame.readback();
+                    await this.finishSubmission();
                     if (this.disposed) return;
                     this.commands.begin(this.frame);
                 }
@@ -464,8 +477,20 @@ export class WebGpuPspDrawDriver {
         const offscreen = typeof OffscreenCanvas !== 'undefined' && this.canvas instanceof OffscreenCanvas;
         this.commands.submit(!sync || offscreen, sync && count > 0);
         this.textures.endFrame();
-        if (sync && count > 0) await this.frame.readback();
+        if (sync && count > 0) await this.finishSubmission();
         this.onDraw.dispatch();
+    }
+
+    private async finishSubmission() {
+        if (!await this.frame.readback()) {
+            this.frameFences.length = 0;
+            return;
+        }
+        this.frameFences.push(this.device.queue.onSubmittedWorkDone().catch(error => {
+            this.failure ??= new Error(String(error));
+        }));
+        // Keep the GPU fed without letting the guest add unbounded queued frames.
+        if (this.frameFences.length > 2) await this.frameFences.shift();
     }
 
     private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array) {

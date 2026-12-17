@@ -1,0 +1,142 @@
+import {GpuStats} from '../gpu_stats';
+import {GPUBufferUsage} from './flags';
+
+type WritePixels = (destination: Uint8Array, pixels: Uint32Array) => void;
+
+export class FramebufferSnapshot {
+    private pixels?: Uint32Array;
+    private references = 1;
+
+    constructor(private read: () => Uint32Array, private recycle?: () => void) {}
+
+    retain(write: WritePixels) {
+        this.references++;
+        return (destination?: Uint8Array) => {
+            try {
+                if (destination) write(destination, this.pixels ??= this.read());
+            } finally {
+                this.release();
+            }
+        };
+    }
+
+    release() {
+        if (--this.references === 0) this.recycle?.();
+    }
+}
+
+const downloadShader = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> pixels: array<u32>;
+override width: u32;
+
+@vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn encode(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let count = arrayLength(&pixels) / 2u;
+    let y = u32(position.y);
+    let index = y * width + u32(position.x);
+    if (index < count) { return vec4f(unpack4x8unorm(pixels[index]).rgb, 1.0); }
+    let color = pixels[index - count];
+    let depth = pixels[index];
+    return vec4f(vec3f(f32(color >> 24u), f32(depth & 255u), f32((depth >> 8u) & 255u)) / 255.0, 1.0);
+}
+`;
+
+export class LazyFramebufferReadback {
+    private readonly buffers = new Map<GPUBuffer, GPUBindGroup>();
+    private readonly available: GPUBuffer[] = [];
+
+    static async create(device: GPUDevice, stats: GpuStats, width: number, height: number) {
+        if (typeof OffscreenCanvas === 'undefined') return undefined;
+        const canvas = new OffscreenCanvas(width, height * 2);
+        const outputCanvas = new OffscreenCanvas(width, height * 2);
+        const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
+        const output = outputCanvas.getContext('2d', {alpha: false, willReadFrequently: true, colorSpace: 'srgb'});
+        if (!context || !output) return undefined;
+        try {
+            context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque', colorSpace: 'srgb'});
+            const shader = device.createShaderModule({code: downloadShader});
+            const pipeline = await device.createRenderPipelineAsync({layout: 'auto', vertex: {module: shader, entryPoint: 'corner'},
+                fragment: {module: shader, entryPoint: 'encode', constants: {width}, targets: [{format: 'rgba8unorm'}]}});
+            const readback = new LazyFramebufferReadback(device, stats, canvas, context, output, pipeline);
+            if (readback.verifyBytes()) return readback;
+            readback.dispose();
+            return undefined;
+        } catch {
+            context.unconfigure();
+            return undefined;
+        }
+    }
+
+    private constructor(private device: GPUDevice, private stats: GpuStats, private canvas: OffscreenCanvas,
+                        private context: GPUCanvasContext, private output: OffscreenCanvasRenderingContext2D,
+                        private pipeline: GPURenderPipeline) {}
+
+    private allocate(size: number) {
+        const buffer = this.device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+        this.buffers.set(buffer, this.device.createBindGroup({layout: this.pipeline.getBindGroupLayout(0), entries: [
+            {binding: 0, resource: {buffer}},
+        ]}));
+        this.stats.webgpuBufferCount++;
+        return buffer;
+    }
+
+    private verifyBytes() {
+        const count = this.canvas.width * this.canvas.height / 2;
+        const buffer = this.allocate(count * 8);
+        this.available.push(buffer);
+        const colors = Uint32Array.from({length: 256}, (_, i) => (i << 24) | ((i ^ 0x55) << 16) | ((255 - i) << 8) | i);
+        const depths = Uint32Array.from({length: 256}, (_, i) => (i << 8) | (255 - i));
+        try {
+            this.device.queue.writeBuffer(buffer, 0, colors);
+            this.device.queue.writeBuffer(buffer, count * 4, depths);
+            const data = this.download(buffer);
+            return colors.every((color, i) => color === data[i] && depths[i] === data[count + i]);
+        } catch {
+            return false;
+        }
+    }
+
+    capture(encoder: GPUCommandEncoder, packed: GPUBuffer) {
+        let buffer = this.available.pop();
+        if (!buffer) {
+            // Fall back to the mapped path if older snapshots are still live.
+            if (this.buffers.size === 8) return undefined;
+            buffer = this.allocate(packed.size);
+        }
+        encoder.copyBufferToBuffer(packed, 0, buffer, 0, packed.size);
+        return new FramebufferSnapshot(() => this.download(buffer), () => this.available.push(buffer));
+    }
+
+    private download(buffer: GPUBuffer) {
+        const encoder = this.device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({colorAttachments: [
+            {view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'},
+        ]});
+        pass.setPipeline(this.pipeline);
+        pass.setBindGroup(0, this.buffers.get(buffer)!);
+        pass.draw(3);
+        pass.end();
+        this.device.queue.submit([encoder.finish()]);
+
+        // Reading the WebGPU canvas waits for its drawing buffer. Encode the
+        // stencil and depth as opaque RGB so canvas alpha cannot change a byte.
+        const {width, height} = this.canvas;
+        this.output.drawImage(this.canvas, 0, 0);
+        const {data} = this.output.getImageData(0, 0, width, height);
+        const count = width * height / 2;
+        const pixels = new Uint32Array(count * 2);
+        for (let i = 0, color = 0, extra = count * 4; i < count; i++, color += 4, extra += 4) {
+            pixels[i] = data[color] | (data[color + 1] << 8) | (data[color + 2] << 16) | (data[extra] << 24);
+            pixels[count + i] = data[extra + 1] | (data[extra + 2] << 8);
+        }
+        return pixels;
+    }
+
+    dispose() {
+        for (const buffer of this.buffers.keys()) buffer.destroy();
+        this.stats.webgpuBufferCount -= this.buffers.size;
+        this.context.unconfigure();
+    }
+}
