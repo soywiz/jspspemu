@@ -62,6 +62,8 @@ export class ThreadManForUser {
 
     @nativeFunction(0x349D6D6C, 150)
     @I32 sceKernelCheckCallback(@THREAD thread: Thread) {
+        // Polling for callbacks takes guest CPU time even when the queue is empty.
+        thread.manager.clock.advance(230);
         if (thread.inCallback || thread.state.insideInterrupt) {
             return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         }

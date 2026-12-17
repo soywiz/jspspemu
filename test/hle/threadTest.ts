@@ -1,5 +1,6 @@
 import {Emulator} from "../../src/emu/emulator";
 import {LoggerLevel, loggerPolicies} from "../../src/global/utils";
+import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_callbacks";
 import {assert, describe, it} from "../@microtest";
 
 describe('thread logging', () => {
@@ -30,6 +31,23 @@ describe('thread logging', () => {
             loggerPolicies.minLogLevel = originalLevel;
             console.info = originalInfo;
             console.debug = originalDebug;
+            emulator.stop();
+        }
+    });
+});
+
+describe('callback polling', () => {
+    it('charges guest CPU cycles even when there are no pending callbacks', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('callback polling', 0, 0x20);
+            const module = new ThreadManForUser(emulator.context);
+            const before = manager.clock.microseconds;
+            for (let poll = 0; poll < 64; poll++) assert.equal(module.sceKernelCheckCallback(thread), 0);
+            assert.equal(Math.round((manager.clock.microseconds - before) * 222), 64 * 230);
+        } finally {
             emulator.stop();
         }
     });

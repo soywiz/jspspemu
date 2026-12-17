@@ -104,6 +104,29 @@ describe('PSP vblank', () => {
 });
 
 describe('PSP scheduler clock', () => {
+    it('keeps guest CPU time that runs ahead of the browser clock', () => {
+        const clock = new KernelClock(() => {}, true);
+        const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
+        let hostMs = 0;
+        Object.defineProperty(performance, 'now', {configurable: true, value: () => hostMs});
+        try {
+            clock.schedule(1_000_000, () => {});
+            clock.idle();
+            clock.leaveIdle();
+
+            clock.advanceMicroseconds(12_000);
+            clock.idle();
+            hostMs = 5;
+            assert.equal(clock.eventMicroseconds, 12_000);
+            hostMs = 15;
+            assert.equal(clock.eventMicroseconds, 15_000);
+        } finally {
+            clock.stop();
+            if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
+            else Reflect.deleteProperty(performance, 'now');
+        }
+    });
+
     it('checks the next CPU deadline after timer cancellation and dispatch', () => {
         const clock = new KernelClock(() => {});
         const fired: number[] = [];

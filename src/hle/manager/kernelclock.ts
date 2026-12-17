@@ -97,8 +97,8 @@ export class KernelClock {
             const guestMs = this.cycles / CYCLES_PER_MILLISECOND;
             const observedOffset = this.idleStart - guestMs;
             const offset = this.hostClockOffset ?? observedOffset;
-            // Preserve the host deadline across both timer wakeups and scheduler work.
-            this.hostClockOffset = Math.min(observedOffset, Math.max(observedOffset - MAX_IDLE_OVERRUN_MS, offset));
+            // Keep any guest time spent ahead of the host. Cap catch-up only when the host is late.
+            this.hostClockOffset = Math.max(observedOffset - MAX_IDLE_OVERRUN_MS, offset);
             this.idleStart = this.hostClockOffset + guestMs;
         }
         const milliseconds = this.timeUntilDeadline / CYCLES_PER_MILLISECOND - (now - this.idleStart);
