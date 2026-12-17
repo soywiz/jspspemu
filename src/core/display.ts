@@ -219,6 +219,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     }
 
     register() {
+        // Create the line before save-state bindings can observe the first VBlank.
+        this.interruptManager.get(PspInterrupts.PSP_VBLANK_INT);
         this.startTime = this.getCurrentMs();
         this.dispatchedVblank = 0;
         this.bufferSwapVblank = -1;

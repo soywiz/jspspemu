@@ -1,5 +1,5 @@
 import {PspDisplay} from '../src/core/display';
-import {InterruptManager} from '../src/core/interrupt';
+import {InterruptManager, PspInterrupts} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
@@ -8,6 +8,26 @@ import {KernelClock} from '../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('PSP vblank', () => {
+    it('restores a state captured after the VBlank interrupt line was created', () => {
+        const interrupt = PspInterrupts.PSP_VBLANK_INT;
+        const previous = {interrupts: new InterruptManager()};
+        previous.interrupts.interrupt(interrupt);
+        const saved = encodeState(previous, new StateBindings(previous, {}), 'display', 0, false);
+
+        const current = {interrupts: new InterruptManager()};
+        const clock = new KernelClock(() => {});
+        const display = new PspDisplay(new TestMemory(1024), current.interrupts, null!, null!, clock);
+        display.register();
+        try {
+            const bindings = new StateBindings(current, {});
+            const line = current.interrupts.get(interrupt);
+            decodeState(saved, bindings, 'display').restore();
+            assert.equal(current.interrupts.get(interrupt), line);
+        } finally {
+            display.unregister();
+        }
+    });
+
     it('suspends guest VBlank timers at a save state boundary and rearms them afterward', () => {
         const clock = new KernelClock(() => {});
         const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!, clock);
