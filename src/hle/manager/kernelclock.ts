@@ -118,11 +118,12 @@ export class KernelClock {
             }, MAX_HOST_TIMEOUT);
             return;
         }
+        const lead = this.followHostTime ? MAX_HOST_CLOCK_LEAD_MS : 0;
         this.idleTimer = setTimeout(() => {
             this.cycles = timer.deadline;
             this.idleStart = this.idleTimer = undefined;
             this.wakeScheduler();
-        }, Math.ceil(milliseconds));
+        }, Math.ceil(milliseconds - lead));
     }
 
     leaveIdle() {

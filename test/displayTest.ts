@@ -172,6 +172,27 @@ describe('PSP scheduler clock', () => {
         }
     });
 
+    it('uses the allowed lead when rounding host wakeup delays', () => {
+        const clock = new KernelClock(() => clock.runDue(), true);
+        let hostMs = 0, delay = 0, guestUs = 0;
+        let wake!: () => void;
+        Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+            const setTimer = (callback: () => void, milliseconds: number) => {
+                wake = callback;
+                delay = milliseconds;
+                return 0;
+            };
+            Object_definePropertyTemporarilly(globalThis, 'setTimeout', {configurable: true, value: setTimer}, () => {
+                clock.schedule(1600, () => { guestUs = clock.microseconds; });
+                clock.idle();
+                hostMs += delay;
+                wake();
+                assert.equal(delay, 1);
+                assert.equal(guestUs, 1600);
+            });
+        });
+    });
+
     it('checks the next CPU deadline after timer cancellation and dispatch', () => {
         const clock = new KernelClock(() => {});
         const fired: number[] = [];
