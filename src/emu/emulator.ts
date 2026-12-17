@@ -67,6 +67,7 @@ import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
 
 const console = logger.named('emulator');
+export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
 
 export class Emulator {
 	// @ts-ignore
@@ -126,13 +127,20 @@ export class Emulator {
 		this.memory = memory;
 	}
 
-    private savedState?: {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState};
+    private readonly savedStates = new Map<number, {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
-    private persistentState?: {file: string, game: string, bindings: StateBindings, available: boolean};
+    private persistentState?: {game: string, bindings: StateBindings, available: Set<number>};
     captureDisplayFrame?: () => DisplayFrameState | undefined;
     restoreDisplayFrame?: (frame: DisplayFrameState) => void;
 
-    get hasSavedState() { return this.savedState !== undefined || !!this.persistentState?.available; }
+    get hasSavedState() { return this.hasStateInSlot(1); }
+
+    hasStateInSlot(slot: number) { return this.savedStates.has(slot) || (this.persistentState?.available.has(slot) ?? false); }
+
+    private stateFile(game: string, slot: number) {
+        // Keep the original file name so existing states appear in slot 1.
+        return 'PSP/SAVESTATES/' + game + (slot === 1 ? '' : `-slot-${slot}`) + '.state';
+    }
 
     private stateReferences() {
         return {
@@ -146,9 +154,11 @@ export class Emulator {
         };
     }
 
-    async saveState() {
+    async saveState(slot = 1) {
+        this.checkStateSlot(slot);
         await this.runStateOperation(async () => {
             const persistent = this.persistentState;
+            const storage = this.storageVfs;
             let data: ArrayBuffer | undefined;
             let captured = false;
             try {
@@ -157,7 +167,7 @@ export class Emulator {
                     this.memory.flushVramWrites();
                     const frame = this.captureDisplayFrame?.();
                     const state = new SaveState(this.context, Object.values(this.stateReferences()));
-                    this.savedState = {state, time, vblankEnd, frame};
+                    this.savedStates.set(slot, {state, time, vblankEnd, frame});
                     captured = true;
                     if (persistent) {
                         data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
@@ -165,9 +175,9 @@ export class Emulator {
                     }
                 });
                 if (persistent && data) {
-                    await this.storageVfs.replaceFilesAsync([{path: persistent.file, data}]);
-                    persistent.available = true;
-                    if (this.persistentState === persistent) this.savedState = undefined;
+                    await storage.replaceFilesAsync([{path: this.stateFile(persistent.game, slot), data}]);
+                    persistent.available.add(slot);
+                    if (this.persistentState === persistent) this.savedStates.delete(slot);
                 } else if (this.canvas) {
                     throw new Error('Persistent storage is unavailable for this launch.');
                 }
@@ -179,18 +189,19 @@ export class Emulator {
         });
     }
 
-    async loadState() {
+    async loadState(slot = 1) {
+        this.checkStateSlot(slot);
         await this.runStateOperation(async () => {
             const context = this.context;
-            const saved = this.savedState;
+            const saved = this.savedStates.get(slot);
             const persistent = this.persistentState;
             const storage = this.storageVfs;
-            if (!saved && !persistent?.available) throw new Error('Save a state for this game first.');
+            if (!saved && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
             let data: ArrayBuffer | undefined;
             if (!saved && persistent) {
-                try { data = await storage.readAllAsync(persistent.file); }
+                try { data = await storage.readAllAsync(this.stateFile(persistent.game, slot)); }
                 catch (error) {
-                    if (error instanceof FileNotFoundError) persistent.available = false;
+                    if (error instanceof FileNotFoundError) persistent.available.delete(slot);
                     throw error;
                 }
             }
@@ -221,6 +232,10 @@ export class Emulator {
                 if (!applied && files) for (const file of files.values()) file.close();
             }
         });
+    }
+
+    private checkStateSlot(slot: number) {
+        if (!saveStateSlots.includes(slot)) throw new RangeError('Save state slot must be between 1 and 5.');
     }
 
     private async runStateOperation(operation: () => Promise<void>) {
@@ -277,7 +292,7 @@ export class Emulator {
     }
 
     stop() {
-        this.savedState = undefined;
+        this.savedStates.clear();
         this.persistentState = undefined;
         if (this.frameRequest === undefined) return
         cancelAnimationFrame(this.frameRequest)
@@ -449,10 +464,9 @@ export class Emulator {
         const digest = Array.from(hash.toUInt8Array(), byte => byte.toString(16).padStart(2, '0')).join('');
         const id = this.context.gameId.toUpperCase().replace(/[^A-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'ELF';
         const game = id + '-' + digest + '-' + this.cpuConfig.backend;
-        const file = 'PSP/SAVESTATES/' + game + '.state';
         const bindings = new StateBindings(this.context, this.stateReferences());
         this.moduleManager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
-        this.persistentState = {file, game, bindings, available: false};
+        this.persistentState = {game, bindings, available: new Set()};
     }
 
 	public onPic0 = new Signal1<Uint8Array>();
@@ -640,7 +654,13 @@ export class Emulator {
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
             const result = await this._loadAndExecuteAsync(asyncStream, guestPath);
             const persistent = this.persistentState;
-            if (persistent) persistent.available = await this.storageVfs.existsPromiseAsync(persistent.file);
+            if (persistent) {
+                const files = saveStateSlots.map(slot => this.stateFile(persistent.game, slot));
+                const existing = await this.storageVfs.filterExistingPaths(files);
+                for (const [index, slot] of saveStateSlots.entries()) {
+                    if (existing.has(files[index])) persistent.available.add(slot);
+                }
+            }
             return result;
         } catch (e) {
 			console.error(e);

@@ -91,7 +91,7 @@ main.shell { display: grid; min-height: 0; padding-block: 12px; }
 .player-toolbar, .player-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; }
 .player-toolbar { min-height: 42px; }
 .player-toolbar .player-actions { gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.state-actions { display: flex; gap: 4px; }
+.state-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .state-actions .button { white-space: nowrap; }
 .state-actions kbd { color: var(--muted); line-height: 1; }
 #player-status[data-state='state-error'] { white-space: normal; }

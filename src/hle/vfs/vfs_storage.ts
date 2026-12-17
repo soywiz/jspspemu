@@ -79,6 +79,14 @@ export class StorageVfs extends Vfs {
         return paths;
     }
 
+    async filterExistingPaths(names: readonly string[]) {
+        return this.enqueue(async () => {
+            // Check the directory keys without loading the contents of every save state.
+            const paths = await this.paths(await this.database());
+            return new Set(names.filter(name => paths.has(name.replace(/^\/+|\/+$/g, '').toLowerCase())));
+        }, false);
+    }
+
     private async record(db: MyStorage, path: StoragePath): Promise<StorageRecord> {
         if (path.key === undefined) return makeRecord(path.name, true, this.mountedAt);
         return this.files.get(path.key)?.record ?? await db.getAsync(path.key);

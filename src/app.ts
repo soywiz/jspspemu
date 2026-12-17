@@ -1,5 +1,6 @@
 import './emu/global';
 import './ui/player.css';
+import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
@@ -21,6 +22,7 @@ const frameRate = element('frame-rate');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
 const headerFullscreen = element<HTMLButtonElement>('header-fullscreen');
+const stateSlot = element<HTMLSelectElement>('save-state-slot');
 const saveStateButton = element<HTMLButtonElement>('save-state');
 const loadStateButton = element<HTMLButtonElement>('load-state');
 const touchControls = element('touch-buttons');
@@ -40,6 +42,8 @@ const share = element<HTMLButtonElement>('show-share');
 const shareDialog = element<HTMLDialogElement>('share-dialog');
 const shareLink = element<HTMLInputElement>('share-link');
 const shareStatus = element('share-status');
+
+for (const slot of saveStateSlots) stateSlot.add(new Option(`Slot ${slot}`, String(slot)));
 
 let touchEnabled = matchMedia('(pointer: coarse)').matches;
 let loading = false;
@@ -139,22 +143,28 @@ function updateTouchControls() {
 
 function updateStateControls() {
     saveStateButton.disabled = !playing || loading || changingState;
-    loadStateButton.disabled = saveStateButton.disabled || !controller?.hasSavedState;
+    stateSlot.disabled = saveStateButton.disabled;
+    loadStateButton.disabled = saveStateButton.disabled || !controller?.hasStateInSlot(Number(stateSlot.value));
+    for (const option of stateSlot.options) {
+        const saved = playing && controller?.hasStateInSlot(Number(option.value));
+        option.textContent = `Slot ${option.value}${saved ? ' (saved)' : ''}`;
+    }
 }
 
 async function changeState(saving: boolean) {
     if (!controller || !playing || loading || changingState) return;
     const launch = launchSequence;
+    const slot = Number(stateSlot.value);
     changingState = true;
     updateStateControls();
     status.dataset.state = 'loading';
     status.textContent = saving ? 'Saving state…' : 'Loading state…';
     try {
-        if (saving) await controller.saveState();
-        else await controller.loadState();
+        if (saving) await controller.saveState(slot);
+        else await controller.loadState(slot);
         if (launch === launchSequence) {
             status.dataset.state = 'playing';
-            status.textContent = saving ? 'State saved' : 'State loaded';
+            status.textContent = saving ? `State saved to slot ${slot}` : `State loaded from slot ${slot}`;
         }
     } catch (error) {
         if (launch === launchSequence) {
@@ -264,11 +274,13 @@ async function load(source: string | File) {
     }
 }
 
+stateSlot.addEventListener('change', updateStateControls);
 saveStateButton.addEventListener('click', () => void changeState(true));
 loadStateButton.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
     if (!playing || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+    if (event.target instanceof HTMLElement && event.target !== stateSlot &&
+        (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
     if (event.key !== 'F2' && event.key !== 'F3') return;
     event.preventDefault();
     if (!event.repeat) void changeState(event.key === 'F2');

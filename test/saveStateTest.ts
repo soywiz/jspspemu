@@ -95,6 +95,36 @@ describe('save states', () => {
         assert.equal(root.value, 63);
     });
 
+    it('saves and restores independent slots while preserving the original default slot', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const address = 0x08001000;
+            emulator.memory.sb(address, 11);
+            await emulator.saveState();
+            emulator.memory.sb(address, 55);
+            await emulator.saveState(5);
+            assert.ok(emulator.hasSavedState);
+            assert.ok(emulator.hasStateInSlot(5));
+            assert.ok(!emulator.hasStateInSlot(2));
+            await emulator.loadState();
+            assert.equal(emulator.memory.lbu(address), 11);
+            await emulator.loadState(5);
+            assert.equal(emulator.memory.lbu(address), 55);
+            emulator.memory.sb(address, 56);
+            await emulator.saveState(5);
+            await emulator.loadState(1);
+            assert.equal(emulator.memory.lbu(address), 11);
+            await emulator.loadState(5);
+            assert.equal(emulator.memory.lbu(address), 56);
+        } finally {
+            emulator.stop();
+        }
+        assert.ok(!emulator.hasSavedState);
+        assert.ok(!emulator.hasStateInSlot(5));
+    });
+
     it('restores guest memory and a pending kernel wait after the semaphore changes', async () => {
         const emulator = new Emulator();
         emulator.start();
