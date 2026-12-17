@@ -21,6 +21,7 @@
   },
   "files": [
     "src/emu/global.ts",
+    "src/emu/gpu_worker.ts",
     "src/app.ts",
     "src/headless.ts",
     "src/at3decoder.ts",

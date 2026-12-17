@@ -97,7 +97,8 @@ export class WebGpuPspDrawDriver {
     antialiasing = false;
     drawRatio = 1;
 
-    static async create(canvas: HTMLCanvasElement | OffscreenCanvas, stats: GpuStats, memory: Memory) {
+    static async create(canvas: HTMLCanvasElement | OffscreenCanvas, stats: GpuStats, memory: Memory,
+                        presentOnSubmit = typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
         const adapter = await navigator.gpu?.requestAdapter();
         if (!adapter) throw new Error('WebGPU is unavailable. Check your GPU driver and use HTTPS or localhost in a browser.');
         const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
@@ -108,7 +109,7 @@ export class WebGpuPspDrawDriver {
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST});
             const readback = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement ?
                 await LazyFramebufferReadback.create(device, stats, drawWidth, drawHeight) : undefined;
-            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context, readback);
+            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context, readback, presentOnSubmit);
             await driver.commands.validate();
             return driver;
         } catch (error) {
@@ -118,7 +119,8 @@ export class WebGpuPspDrawDriver {
     }
 
     private constructor(private canvas: HTMLCanvasElement | OffscreenCanvas, readonly stats: GpuStats, private memory: Memory,
-                        private device: GPUDevice, private context: GPUCanvasContext, private lazyReadback?: LazyFramebufferReadback) {
+                        private device: GPUDevice, private context: GPUCanvasContext, private lazyReadback?: LazyFramebufferReadback,
+                        private presentOnSubmit = false) {
         this.enableLazyReadback = !!lazyReadback;
         device.addEventListener('uncapturederror', event => {
             this.failure ??= new Error(event.error.message);
@@ -499,9 +501,7 @@ export class WebGpuPspDrawDriver {
             }
             this.drawOptimized(buffer, batch, vertices, indices, i);
         }
-        // Offscreen consumers have no PSP display swap callback.
-        const offscreen = typeof OffscreenCanvas !== 'undefined' && this.canvas instanceof OffscreenCanvas;
-        this.commands.submit(!sync || offscreen, sync && count > 0);
+        this.commands.submit(!sync || this.presentOnSubmit, sync && count > 0);
         this.textures.endFrame();
         if (sync && count > 0) {
             const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);

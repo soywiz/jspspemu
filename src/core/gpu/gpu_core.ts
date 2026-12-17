@@ -175,7 +175,7 @@ class PspGpuList {
     private static readonly finishAfterRender = registerStateCallback('gpu.finishAfterRender', (
         {list, handler}: {list: PspGpuList, handler: InterruptHandler},
     ) => {
-        if (list.pendingFinish === handler) list.raiseFinish(handler);
+        if (list.pendingFinish === handler && list.finishAwaitingRender) list.raiseFinish(handler);
     });
 
     start4 = 0;
@@ -364,6 +364,7 @@ class PspGpuList {
         const handler = this.makeInterrupt(token, nextPC4, true, PspGpuList.finishEntered(this));
         this.current4 = nextPC4;
         this.pendingFinish = handler;
+        this.finishAwaitingRender = false;
         handler.onExit = PspGpuList.finishExit({list: this, handler});
         const remaining = this.clock ? this.operationDeadline - this.clock.microseconds : 0;
         // A short draw can finish during the syscall even when WebGPU still owes a readback.
@@ -379,13 +380,19 @@ class PspGpuList {
         return this.pendingFinish !== null && this.finishWaitingForHost;
     }
 
+    private finishAwaitingRender = false;
+
     private raiseFinish(handler: InterruptHandler) {
         this.finishTimer?.();
         this.finishTimer = undefined;
         if (this.gpu.renderPending) {
-            this.gpu.waitForRender().thenFast(PspGpuList.finishAfterRender({list: this, handler}));
+            if (!this.finishAwaitingRender) {
+                this.finishAwaitingRender = true;
+                this.gpu.waitForRender().thenFast(PspGpuList.finishAfterRender({list: this, handler}));
+            }
             return;
         }
+        this.finishAwaitingRender = false;
         if (!handler.address && this.pendingSignals.size === 0) this.status = DisplayListStatus.Completed;
         this.gpu.interrupts.enqueue(handler);
     }
@@ -872,6 +879,10 @@ class PspGpuList {
 	}
 
 	runUntilStall() {
+		if (this.finishAwaitingRender && this.pendingFinish && this.gpu.pollRenderCompletion()) {
+			this.raiseFinish(this.pendingFinish);
+			return;
+		}
 		if (this.finishTimer && this.pendingFinish && this.clock && this.clock.microseconds >= this.operationDeadline) {
 			this.raiseFinish(this.pendingFinish);
 			return;
@@ -1325,8 +1336,22 @@ export class PspGpu implements Component {
 	public onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
 	
 	private wv = new WatchValue(true);
-    get renderPending() { return !this.wv.value; }
-    waitForRender() { return this.wv.waitUntilValueAsync(true); }
+    private static readonly renderPollers = new WeakMap<PspGpu, () => void>();
+    setRenderPoller(poll: () => void) { PspGpu.renderPollers.set(this, poll); }
+    pollRenderCompletion() {
+        const poll = PspGpu.renderPollers.get(this);
+        if (!poll) return false;
+        if (!this.wv.value) poll();
+        return this.wv.value;
+    }
+    get renderPending() {
+        if (!this.wv.value) this.pollRenderCompletion();
+        return !this.wv.value;
+    }
+    waitForRender() {
+        if (!this.wv.value) this.pollRenderCompletion();
+        return this.wv.waitUntilValueAsync(true);
+    }
 
 	sync() {
 		this.wv.value = true;

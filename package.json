@@ -1,7 +1,8 @@
 {
   "scripts": {
-    "build": "tsc && node utils/prepare_web.js && esbuild src/app.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outfile=dist/app.js",
-    "serve": "node utils/prepare_web.js && esbuild src/app.ts --bundle --platform=browser --sourcemap=external --outfile=dist/app.js --servedir=dist --serve",
+    "build": "tsc && node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name]",
+    "serve": "node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name] --servedir=dist --serve",
+    "serve:isolated": "node utils/prepare_web.js && node utils/serve_isolated_web.js",
     "check_typescript": "npx tsc",
     "unit_test": "npx tsc && npx esbuild test/_unittests.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/tests.js && node --enable-source-maps dist/tests.js",
     "integration_test": "tsc && esbuild test/_integrationtests.ts test/pspautotest-worker.ts --bundle --platform=node --external:ws --log-level=silent --sourcemap=inline --outdir=dist --out-extension:.js=.cjs && deno run --allow-read --allow-env --allow-net=127.0.0.1 dist/_integrationtests.cjs",

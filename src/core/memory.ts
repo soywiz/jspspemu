@@ -228,6 +228,14 @@ export abstract class Memory {
         return this.cpuVramWrites.some(range => range.start < start + size && range.end > start);
     }
 
+    takeCpuVramWriteRanges() {
+        const ranges = this.cpuVramWrites;
+        this.cpuVramWrites = [];
+        return ranges;
+    }
+
+    get vramTranslation() { return this.edramTranslation; }
+
     takeCpuVramWrites(start: number, size: number) {
         const end = start + size;
         const ranges = this.cpuVramWrites;

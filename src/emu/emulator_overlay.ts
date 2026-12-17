@@ -1,4 +1,5 @@
 import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
+import type { WorkerPspDrawDriver } from './gpu_worker_driver';
 import type { CpuConfig } from '../core/cpu/cpu_core';
 import { GpuStats } from '../core/gpu/gpu_stats';
 import { numberToFileSize, numberToSeparator } from '../global/utils';
@@ -39,7 +40,7 @@ export class DebugOverlay {
 
     constructor(
         root: HTMLElement,
-        private driver: WebGpuPspDrawDriver,
+        private driver: WebGpuPspDrawDriver | WorkerPspDrawDriver,
         cpuConfig: CpuConfig,
         private freezeGpu: (freeze: boolean) => void,
         dumpCommands: () => void,

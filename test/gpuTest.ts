@@ -23,11 +23,35 @@ import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
 import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
+import {GeResult, GeWorkerMemory, vramPageSize} from "../src/emu/gpu_worker_protocol";
 import {readFileSync} from "fs";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('publishes the worker fence and merges VRAM without overwriting newer CPU stores', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const shared = GeWorkerMemory.create();
+        const worker = new GeWorkerMemory(shared.buffer);
+        const guest = memory.getPointerU8Array(address, Memory.EDRAM_SIZE);
+        guest.fill(0x10, 0, vramPageSize * 2);
+        shared.input.set(guest);
+
+        worker.changed[0] = worker.changed[1] = 1;
+        worker.output.fill(0x20, 0, vramPageSize * 2);
+        memory.sb(address + 1, 0x10); // An explicit store of the original byte still wins.
+        memory.sb(address + 3, 0x30);
+        guest[4] = 0x40; // Some host modules write into a direct VRAM view.
+        assert.equal(Atomics.load(shared.status, GeResult.Sequence), 0);
+        worker.publish(1);
+        assert.equal(Atomics.load(shared.status, GeResult.Sequence), 1);
+        shared.applyOutput(memory);
+        assert.equal(guest.subarray(0, 6).join(), '32,16,32,48,64,32');
+        assert.equal(guest[vramPageSize], 0x20);
+        assert.equal(guest[vramPageSize * 2], 0);
+        assert.equal(memory.takeCpuVramWriteRanges().length, 0);
+    });
     it('unswizzles complete tiles and preserves partial source bytes', () => {
         const width = 64, height = 16, rowBytes = width / 2;
         const data = Uint8Array.from({length: rowBytes * height}, (_, i) => (i * 13 + (i >>> 7)) & 255);
@@ -503,6 +527,32 @@ describe('gpu', () => {
             Microtask.execute();
             assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
             assert.equal(gpu.drawSync(SyncType.WaitForCompletion), 0);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('lets a GE list peek observe shared completion before a worker event is delivered', () => {
+        const memory = new TestMemory(0x10000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const shared = GeWorkerMemory.create();
+        const start = 0x100;
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        [command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7), command(GpuOpCodes.VADDR, 0x200),
+            command(GpuOpCodes.PRIM, PrimitiveType.Triangles << 16 | 3), command(GpuOpCodes.FINISH),
+            command(GpuOpCodes.END)].forEach((value, i) => memory.sw(start + i * 4, value));
+        gpu.onDrawBatches.add(() => {});
+        gpu.setRenderPoller(() => {
+            if (Atomics.load(shared.status, GeResult.Sequence) === 1) gpu.sync();
+        });
+        gpu.register();
+        try {
+            const id = gpu.listEnqueue(start, 0, 0, Stream.INVALID);
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Drawing);
+            shared.publish(1);
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
+            Microtask.execute();
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
         } finally {
             gpu.unregister();
         }
