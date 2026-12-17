@@ -165,6 +165,7 @@ export class Emulator {
                 await this.atStateBoundary(vblankEnd => {
                     const time = performance.now();
                     this.memory.flushVramWrites();
+                    this.gpu.materializeBatchTextures();
                     const frame = this.captureDisplayFrame?.();
                     const state = new SaveState(this.context, Object.values(this.stateReferences()));
                     this.savedStates.set(slot, {state, time, vblankEnd, frame});
@@ -216,6 +217,7 @@ export class Emulator {
                         decodeState(data!, persistent!.bindings, persistent!.game, files);
                     const channels = this.audio.playingChannels.elements.slice();
                     this.memory.flushVramWrites();
+                    this.gpu.materializeBatchTextures();
                     checkpoint.restore();
                     applied = true;
                     if (files) {

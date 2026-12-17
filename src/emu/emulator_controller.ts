@@ -59,7 +59,8 @@ export class EmulatorController {
                 showDisplay(driver.presentDisplay(display.getFrameBuffer(false)));
             }
             try {
-                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches);
+                drawBufferData.setTextureCapture(driver.captureTexture);
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches, true);
                 await driver.drawBatchesTransfer(transfer);
             } catch (error) {
                 console.error('GE rendering failed', error);

@@ -2,14 +2,15 @@ import {GPUTextureUsage} from './flags';
 import "../../../emu/global";
 import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
-    TextureMapMode, TextureProjectionMapMode, GuBlendingFactor} from '../gpu_state';
+    TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
-import {BatchesTransfer, DisplayFrameState, OptimizedBatchTransfer, readVertexComponent, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
+import {BatchesTransfer, DisplayFrameState, getResidentTexture, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
+    readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, projectLines, projectTriangles} from '../gpu_clipping';
@@ -19,7 +20,7 @@ import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
-import {Framebuffer, drawWidth, drawHeight} from './framebuffer';
+import {Framebuffer, drawWidth, drawHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {LazyFramebufferReadback} from './readback';
 
@@ -134,7 +135,7 @@ export class WebGpuPspDrawDriver {
     async reset() {
         await this.pending;
         if (!this.lastTransfer) return;
-        this.lastTransfer = null;
+        this.setLastTransfer(null);
         this.clipCache.clear();
         this.carriedNormal.set([0, 0, 1]);
         this.carriedTexcoord.fill(0);
@@ -144,6 +145,7 @@ export class WebGpuPspDrawDriver {
 
     dispose() {
         this.disposed = true;
+        this.setLastTransfer(null);
         try {
             if (this.lazyReadback) this.memory.flushVramWrites();
         } finally {
@@ -175,10 +177,18 @@ export class WebGpuPspDrawDriver {
 
     presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
     readFramebuffer() { return this.frame.readFramebuffer(); }
+    readonly captureTexture = (texture: TextureState) => !this.disposed && this.enableLazyReadback ?
+        this.frame.captureTexture(texture) : undefined;
+
+    private setLastTransfer(transfer: BatchesTransfer | null) {
+        if (this.lastTransfer === transfer) return;
+        this.lastTransfer?.batches.forEach(releaseResidentTexture);
+        this.lastTransfer = transfer;
+    }
 
     captureFrame(): DisplayFrameState {
         return {
-            transfer: this.lastTransfer,
+            transfer: this.lastTransfer && OptimizedDrawBufferTransfer.serialize(this.lastTransfer),
             normal: this.carriedNormal.slice(),
             texcoord: this.carriedTexcoord.slice(),
             transferNormal: this.lastTransferNormal.slice(),
@@ -187,7 +197,7 @@ export class WebGpuPspDrawDriver {
     }
 
     restoreFrame(frame: DisplayFrameState) {
-        this.lastTransfer = frame.transfer;
+        this.setLastTransfer(frame.transfer);
         this.lastTransferNormal.set(frame.transferNormal);
         this.lastTransferTexcoord.set(frame.transferTexcoord);
         this.carriedNormal.set(frame.normal);
@@ -435,10 +445,14 @@ export class WebGpuPspDrawDriver {
     private resizeRequested = false;
 
     async drawBatchesTransfer(transfer: BatchesTransfer) {
-        while (this.pending) await this.pending;
-        if (this.disposed) return;
-        if (this.failure) throw this.failure;
-        this.lastTransfer = transfer;
+        try {
+            while (this.pending) await this.pending;
+            if (this.disposed) return;
+            if (this.failure) throw this.failure;
+            this.setLastTransfer(transfer);
+        } finally {
+            if (this.lastTransfer !== transfer) transfer.batches.forEach(releaseResidentTexture);
+        }
         this.lastTransferNormal.set(this.carriedNormal);
         this.lastTransferTexcoord.set(this.carriedTexcoord);
         try {
@@ -662,7 +676,9 @@ export class WebGpuPspDrawDriver {
             vs.position !== NumericEnum.Byte && spriteMip.bufferWidth > 0;
         const params = this.commands.params;
         const texture = state.texture;
-        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear, data, batch) : undefined;
+        const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
+        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear, data, batch,
+            resident && this.commands.residentTexture(resident)) : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
         const elements = primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);

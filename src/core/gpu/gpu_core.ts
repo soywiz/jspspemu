@@ -5,7 +5,7 @@ import { Memory } from '../memory';
 import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
-import { OptimizedDrawBuffer, OptimizedBatch, readVertexComponent } from './gpu_vertex';
+import { OptimizedDrawBuffer, OptimizedBatch, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
 import { copyGeTransfer, geTransferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
@@ -1346,7 +1346,12 @@ export class PspGpu implements Component {
     }
 
 	private lastTime = 0;
+	materializeBatchTextures() {
+		for (const batch of this.batches) batch.materializeTexture();
+	}
+
 	private clearBatches() {
+		for (const batch of this.batches) releaseResidentTexture(batch);
 		this.drawBuffer.reset();
 		this.batches = [];
 		this.colorTargets.clear();

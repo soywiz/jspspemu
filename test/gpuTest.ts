@@ -3,7 +3,7 @@
 import {assert, before, after, it, describe} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
-import {OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from "../src/core/gpu/gpu_vertex";
+import {getResidentTexture, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
@@ -12,7 +12,7 @@ import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
-import {Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
+import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
@@ -230,6 +230,75 @@ describe('gpu', () => {
         assert.equal(memory.lwu(address), 0xfedcba98);
         assert.equal(downloads, 1);
         assert.equal(recycled, 2);
+    });
+
+    it('samples a resident framebuffer subregion and preserves its version for save states', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const pixels = new Uint32Array(drawWidth * 4);
+        const offset = drawWidth + 4;
+        pixels[offset] = 0xff234567;
+        pixels[offset + drawWidth] = 0x87654321;
+        const gpuBuffer = {} as GPUBuffer;
+        let downloads = 0, recycled = 0, copies = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, () => { recycled++; }, gpuBuffer);
+        const target = {address, width: drawWidth, stride: drawWidth, rows: 4, size: pixels.byteLength, format: PixelFormat.RGBA_8888, bytes: 4};
+        const surface = {snapshot, target, write: memory.deferVramWrite(address, target.size, drawWidth * 4,
+            snapshot.retain((bytes, source) => bytes.set(new Uint8Array(source.buffer))))};
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
+        });
+        snapshot.release();
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}})} as unknown as GPUDevice;
+        const encoder = {copyBufferToTexture(source: {buffer: GPUBuffer; offset: number; bytesPerRow: number}, _destination: unknown, size: number[]) {
+            copies++;
+            assert.equal(source.buffer, gpuBuffer);
+            assert.equal(source.offset, offset * 4);
+            assert.equal(source.bytesPerRow, drawWidth * 4);
+            assert.equal(size.join(), '4,2');
+        }} as unknown as GPUCommandEncoder;
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        state.data[GpuOpCodes.TEXADDR0] = offset * 4;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        state.data[GpuOpCodes.TSIZE0] = 0x0102;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        const drawBuffer = new OptimizedDrawBuffer();
+        drawBuffer.setTextureCapture(texture => frame.captureTexture(texture));
+        const batch = drawBuffer.createBatch(state, PrimitiveType.Triangles);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, [batch], true);
+        const batchTransfer = transfer.batches[0];
+        const resident = frame.captureTexture(state.texture)!;
+        assert.equal(getResidentTexture(batchTransfer), resident);
+        assert.equal(batchTransfer.textureLow, batchTransfer.textureHigh);
+        resident.upload(device, encoder);
+        resident.release();
+        releaseResidentTexture(batch);
+        assert.equal(downloads, 0);
+        assert.equal(copies, 1);
+
+        state.data[GpuOpCodes.TSIZE0] = 0x0302;
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        state.data[GpuOpCodes.TSIZE0] = 0x0102;
+        state.data[GpuOpCodes.TMODE] = 1;
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        state.data[GpuOpCodes.TMODE] = 0;
+
+        const pixelAddress = address + offset * 4;
+        assert.equal(memory.lwu(pixelAddress), 0xff234567);
+        memory.sw(pixelAddress, 0xffffffff);
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        assert.equal(downloads, 1);
+        assert.equal(recycled, 0);
+        const saved = OptimizedDrawBufferTransfer.serialize(transfer);
+        const savedBatch = saved.batches[0];
+        assert.equal(getResidentTexture(savedBatch), undefined);
+        const savedPixels = new Uint32Array(saved.buffer, savedBatch.textureLow, drawWidth * 2);
+        assert.equal(savedPixels[0], 0xff234567);
+        assert.equal(savedPixels[drawWidth], 0x87654321);
+        assert.equal(downloads, 1);
+        releaseResidentTexture(batchTransfer);
+        assert.equal(recycled, 1);
     });
 
     it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {

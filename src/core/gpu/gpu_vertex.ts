@@ -2,7 +2,7 @@
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance} from "../memory";
-import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from "./gpu_state";
+import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
 const memory = getMemoryInstance();
@@ -203,8 +203,25 @@ export interface DisplayFrameState {
     transferTexcoord: Float32Array;
 }
 
+// Host textures live outside the guest state graph. The original bytes can be
+// recovered from their immutable framebuffer snapshot for a save state.
+export interface ResidentTextureSource {
+    read(): Uint8Array;
+    retain(): void;
+    release(): void;
+}
+
+const textureCaptures = new WeakMap<OptimizedDrawBuffer, (texture: TextureState) => ResidentTextureSource | undefined>();
+const residentTextures = new WeakMap<OptimizedBatch | OptimizedBatchTransfer, ResidentTextureSource>();
+export function getResidentTexture(batch: OptimizedBatch | OptimizedBatchTransfer) { return residentTextures.get(batch); }
+
+export function releaseResidentTexture(batch: OptimizedBatch | OptimizedBatchTransfer) {
+    residentTextures.get(batch)?.release();
+    residentTextures.delete(batch);
+}
+
 export class OptimizedDrawBufferTransfer {
-	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[]):BatchesTransfer {
+	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[], keepResident = false):BatchesTransfer {
 		const chunks: { offset: number, size: number, data: ArrayBufferView }[] = [];
 		let offset = 0;
 		const batches:OptimizedBatchTransfer[] = [];
@@ -242,11 +259,13 @@ export class OptimizedDrawBufferTransfer {
 		}
 		
 		for (let batch of batches2) {
-			let btl = allocMemoryData(batch.textureData)!
+			const resident = getResidentTexture(batch);
+			const textureData = batch.textureData ?? (keepResident ? null : resident?.read() ?? null);
+			const btl = allocMemoryData(textureData);
 			const palette = batch.clutData;
 			if (palette && !paletteSegments.has(palette)) paletteSegments.set(palette, allocData(palette));
 			const bcl = palette ? paletteSegments.get(palette)! : 0;
-			batches.push({
+			const transfer = {
 				stateOffset: allocData(batch.stateData),
 				immediate: batch.immediate,
 				immediateColorPlane: batch.immediateColorPlane,
@@ -257,11 +276,12 @@ export class OptimizedDrawBufferTransfer {
 				indexHigh: batch.indexHigh,
 				indexCount: batch.indexCount,
 				textureLow: btl,
-				textureHigh: btl + (batch.textureData ? batch.textureData.length : 0),
+				textureHigh: btl + (textureData?.length ?? 0),
 				mipmapRanges: batch.mipmapData?.map(data => ({offset: allocMemoryData(data), length: data?.length ?? 0})),
 				clutLow: bcl,
 				clutHigh: bcl + (batch.clutData ? batch.clutData.length : 0),
-			});
+			};
+			batches.push(transfer);
 		}
 
         const buffer = new ArrayBuffer(offset);
@@ -272,12 +292,39 @@ export class OptimizedDrawBufferTransfer {
                 chunk.offset
             );
 		}
+		if (keepResident) batches.forEach((batch, index) => {
+			const source = getResidentTexture(batches2[index]);
+			if (source) {
+				source.retain();
+				residentTextures.set(batch, source);
+			}
+		});
 		
 		return {
 			buffer: buffer,
 			data: data,
 			batches: batches,
 		}
+	}
+
+	static serialize(transfer: BatchesTransfer): BatchesTransfer {
+		let size = transfer.buffer.byteLength;
+		const copies: {offset: number; bytes: Uint8Array}[] = [];
+		const batches = transfer.batches.map(batch => {
+			const source = getResidentTexture(batch);
+			if (!source) return batch;
+			const bytes = source.read();
+			const textureLow = size;
+			copies.push({offset: textureLow, bytes});
+			size += bytes.byteLength;
+			return {...batch, textureLow, textureHigh: size};
+		});
+		if (!copies.length) return transfer;
+		const buffer = new ArrayBuffer(size);
+		const data = new Uint8Array(buffer);
+		data.set(new Uint8Array(transfer.buffer));
+		for (const {offset, bytes} of copies) data.set(bytes, offset);
+		return {...transfer, buffer, batches};
 	}
 }
 
@@ -292,6 +339,10 @@ export class OptimizedDrawBuffer {
 	private vertexIndex = 0;
 	private batchDataOffset: number = 0;
 	private batchIndexOffset: number = 0;
+
+	setTextureCapture(capture: (texture: TextureState) => ResidentTextureSource | undefined) {
+		textureCaptures.set(this, capture);
+	}
 	
 	reset() {
 		this.dataOffset = 0;
@@ -451,7 +502,9 @@ export class OptimizedBatch {
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const mipmap = state.texture.mipmaps[0];
-            this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
+            const resident = textureCaptures.get(drawBuffer)?.(state.texture);
+            if (resident) residentTextures.set(this, resident);
+            else this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.mipmapMaxLevel) {
 				this.mipmapData = state.texture.mipmaps.slice(1, state.texture.mipmapMaxLevel + 1).map(level => {
 					const size = level.sizeInBytes;
@@ -463,6 +516,13 @@ export class OptimizedBatch {
                 this.clutData = state.texture.clut.snapshot;
 			}
 		}
+	}
+
+	materializeTexture() {
+		const source = getResidentTexture(this);
+		if (!source) return;
+		this.textureData = source.read();
+		releaseResidentTexture(this);
 	}
 	
 	//getData() { return this.drawBuffer.data.subarray(this.dataLow, this.dataHigh); }

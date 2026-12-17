@@ -7,13 +7,16 @@ export class FramebufferSnapshot {
     private pixels?: Uint32Array;
     private references = 1;
 
-    constructor(private read: () => Uint32Array, private recycle?: () => void) {}
+    constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer) {}
+
+    readPixels() { return this.pixels ??= this.read(); }
+    keep() { this.references++; }
 
     retain(write: WritePixels) {
-        this.references++;
+        this.keep();
         return (destination?: Uint8Array) => {
             try {
-                if (destination) write(destination, this.pixels ??= this.read());
+                if (destination) write(destination, this.readPixels());
             } finally {
                 this.release();
             }
@@ -74,7 +77,7 @@ export class LazyFramebufferReadback {
                         private pipeline: GPURenderPipeline) {}
 
     private allocate(size: number) {
-        const buffer = this.device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+        const buffer = this.device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC});
         this.buffers.set(buffer, this.device.createBindGroup({layout: this.pipeline.getBindGroupLayout(0), entries: [
             {binding: 0, resource: {buffer}},
         ]}));
@@ -105,7 +108,7 @@ export class LazyFramebufferReadback {
             if (this.buffers.size === 8) return undefined;
             buffer = this.allocate(size);
         }
-        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer), () => this.available.push(buffer))};
+        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer), () => this.available.push(buffer), buffer)};
     }
 
     private download(buffer: GPUBuffer) {

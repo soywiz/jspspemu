@@ -1,8 +1,9 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUMapMode} from './flags';
 import {Memory} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
-import {GpuState} from '../gpu_state';
+import {GpuState, TextureState} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
+import type {ResidentTextureSource} from '../gpu_vertex';
 import type {DisplayFrameBuffer} from '../../display';
 import {FramebufferSnapshot, LazyFramebufferReadback} from './readback';
 
@@ -33,9 +34,50 @@ interface ColorSurface {
     resolveGroup?: GPUBindGroup;
     stencil?: GPUBuffer;
     write?: VramWrite;
+    snapshot?: FramebufferSnapshot;
 }
 
 const maxColorSurfaces = 4;
+
+export class ResidentFramebufferTexture implements ResidentTextureSource {
+    private references = 1;
+    private texture?: GPUTexture;
+    view?: GPUTextureView;
+    private readonly offset: number;
+
+    constructor(private snapshot: FramebufferSnapshot, x: number, y: number, readonly width: number, readonly height: number,
+                private stride: number, private dispose: () => void) {
+        this.offset = y * drawWidth + x;
+        snapshot.keep();
+    }
+
+    upload(device: GPUDevice, encoder: GPUCommandEncoder) {
+        const size = [this.width, this.height];
+        this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
+        encoder.copyBufferToTexture({buffer: this.snapshot.buffer!, offset: this.offset * 4, bytesPerRow: drawWidth * 4},
+            {texture: this.texture}, size);
+        return this.view = this.texture.createView();
+    }
+
+    read() {
+        const source = this.snapshot.readPixels();
+        const pixels = new Uint32Array(this.stride * this.height);
+        for (let y = 0; y < this.height; y++) {
+            const start = this.offset + y * drawWidth;
+            pixels.set(source.subarray(start, start + this.width), y * this.stride);
+        }
+        return new Uint8Array(pixels.buffer);
+    }
+
+    retain() { this.references++; }
+
+    release() {
+        if (--this.references) return;
+        this.texture?.destroy();
+        this.snapshot.release();
+        this.dispose();
+    }
+}
 
 const transferShader = /* wgsl */ `
 @group(0) @binding(0) var color: texture_2d<f32>;
@@ -81,6 +123,7 @@ export class Framebuffer {
     private readonly stencilView: GPUTextureView;
     private readonly scratch: ColorSurface;
     private readonly surfaces = new Map<number, ColorSurface>();
+    private readonly residentTextures = new WeakMap<FramebufferSnapshot, Map<string, ResidentFramebufferTexture>>();
     private surface: ColorSurface;
     private reloadColor = false;
     private readonly uploadPixels = new Uint32Array(drawWidth * drawHeight);
@@ -211,6 +254,33 @@ export class Framebuffer {
     get colorStride() { return this.target?.stride ?? drawWidth; }
     get rows() { return this.target?.rows ?? drawHeight; }
 
+    captureTexture(texture: TextureState) {
+        if (texture.pixelFormat !== PixelFormat.RGBA_8888 || texture.swizzled || texture.mipmapMaxLevel) return;
+        const mip = texture.mipmap;
+        if (!Memory.isVramAddress(mip.address) || (mip.address & Memory.EDRAM_SIZE)) return;
+        const address = this.memory.mapVramAddress(mip.address);
+        const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
+        if (!width || (address & 3)) return;
+        for (const {target, write, snapshot} of this.surfaces.values()) {
+            if (!target || target.format !== texture.pixelFormat || target.stride !== stride || !snapshot?.buffer || !write ||
+                address < target.address || !this.memory.hasPendingVramWrite(target.address, write)) continue;
+            const offset = (address - target.address) / 4;
+            const x = offset % stride, y = Math.floor(offset / stride);
+            if (x + width > target.width || y + height > target.rows) continue;
+            let textures = this.residentTextures.get(snapshot);
+            if (!textures) this.residentTextures.set(snapshot, textures = new Map());
+            const key = `${offset}:${width}:${height}`;
+            const cached = textures.get(key);
+            if (cached) {
+                cached.retain();
+                return cached;
+            }
+            const source = new ResidentFramebufferTexture(snapshot, x, y, width, height, stride, () => textures.delete(key));
+            textures.set(key, source);
+            return source;
+        }
+    }
+
     changesTarget(state: GpuState, writesDepth: boolean) {
         const next = colorTarget(state);
         return next?.address !== this.target?.address || next?.format !== this.target?.format ||
@@ -319,7 +389,10 @@ export class Framebuffer {
     }
 
     private storeSnapshot(snapshot: FramebufferSnapshot) {
-        if (this.target) this.surface.write = this.storeColor(this.target, snapshot);
+        if (this.target) {
+            this.surface.write = this.storeColor(this.target, snapshot);
+            this.surface.snapshot = snapshot;
+        }
         if (this.depthStride) {
             this.storeDepth(this.depthOffset, this.depthStride, snapshot);
             this.depthStride = 0;

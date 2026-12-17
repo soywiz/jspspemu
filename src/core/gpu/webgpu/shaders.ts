@@ -441,7 +441,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32) -> vec4i {
     return (color * (16 - fraction) + sampleLevel(uv,level+1,bilinear) * fraction) >> vec4u(4);
 }
 fn combine(color: vec4i, sample: vec4i) -> vec4i {
-    if (p.textureMode.w == 0) { return sample; }
+    if (p.textureMode.w == 0) { return vec4i(sample.rgb, select(255, sample.a, p.textureMode.y != 0)); }
     let mode = p.textureMode.x;
     let scaleRGB = p.textureMode.z;
     var alpha = color.a;

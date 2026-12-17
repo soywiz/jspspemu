@@ -4,7 +4,7 @@ import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingE
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
-import {depthFormat, Framebuffer} from './framebuffer';
+import {depthFormat, Framebuffer, ResidentFramebufferTexture} from './framebuffer';
 import {DrawParameters} from './parameters';
 import {geShader} from './shaders';
 
@@ -190,6 +190,12 @@ export class Commands {
 
     selectTarget(state: GpuState, writesDepth: boolean) {
         this.frame.select(state, writesDepth, this.encoder);
+    }
+
+    residentTexture(source: ResidentFramebufferTexture) {
+        if (source.view) return source.view;
+        this.endPass();
+        return source.upload(this.device, this.encoder);
     }
 
     load(vertices: ArrayBufferView, indices: Uint32Array, planes: Int32Array | undefined, image = this.empty) {

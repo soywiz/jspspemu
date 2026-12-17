@@ -28,9 +28,8 @@ class Texture {
             });
     }
 
-    updateFromState(state: GpuState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array, usedThisSubmission: boolean) {
-        const textureState = state.texture;
-        const clutState = state.texture.clut;
+    updateFromState(textureState: TextureState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array, usedThisSubmission: boolean) {
+        const clutState = textureState.clut;
 
         let clut: Uint32Array | null = null;
         if (textureState.hasClut) {
@@ -139,7 +138,8 @@ export class TextureHandler {
         this.decodePixels = new Uint32Array(0);
     }
 
-    bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
+    bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer,
+                resident?: GPUTextureView) {
         const textureState = state.texture;
         const mipmap = textureState.mipmap;
 
@@ -147,6 +147,23 @@ export class TextureHandler {
         if (mipmap.textureWidth == 0) return;
         if (mipmap.textureHeight == 0) return;
 
+        const texture = resident ? undefined : this.cachedTexture(textureState, buffer, batch);
+        params.int('filterMode', Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
+            Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
+        params.int('mip', textureState.mipmapMaxLevel, textureState.levelMode, textureState.mipmapBias,
+            (textureState.filterMinification >>> 1) & 1);
+        if (texture) params.setMipRects(texture.mipRects);
+        else params.int('mipRects', 0, 0, mipmap.sampledWidth, mipmap.sampledHeight);
+        for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
+            const mip = textureState.mipmaps[level];
+            params.float('mipScales', Math.min(mip.textureWidth, mip.rowStride), mip.textureHeight,
+                textureState.slopeLevel, 0, level);
+        }
+        return resident ?? texture!.view;
+    }
+
+    private cachedTexture(textureState: TextureState, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
+        const mipmap = textureState.mipmap;
         const hasClut = textureState.hasClut;
         const clutAddress = hasClut ? textureState.clut.address : 0;
         const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
@@ -169,7 +186,7 @@ export class TextureHandler {
 
 
             if (texture.decodeKey !== decodeKey || !texture.matches(sources, clutData)) {
-                const replaced = texture.updateFromState(state, sources, clutData, texture.lastUsed === this.frame);
+                const replaced = texture.updateFromState(textureState, sources, clutData, texture.lastUsed === this.frame);
                 if (replaced) this.retired.push(replaced);
                 // Retain only the source bytes for this texture so old draw buffers can be collected.
                 texture.sources = sources.map(source => source?.slice() ?? null);
@@ -182,16 +199,6 @@ export class TextureHandler {
         }
 
         texture.lastUsed = this.frame;
-        params.int('filterMode', Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
-            Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
-        params.int('mip', textureState.mipmapMaxLevel, textureState.levelMode, textureState.mipmapBias,
-            (textureState.filterMinification >>> 1) & 1);
-        params.setMipRects(texture.mipRects);
-        for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
-            const mip = textureState.mipmaps[level];
-            params.float('mipScales', Math.min(mip.textureWidth, mip.rowStride), mip.textureHeight,
-                textureState.slopeLevel, 0, level);
-        }
-        return texture.view;
+        return texture;
     }
 }
