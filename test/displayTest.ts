@@ -8,6 +8,36 @@ import {KernelClock} from '../src/hle/manager/kernelclock';
 import {assert, describe, it} from './@microtest';
 
 describe('PSP vblank', () => {
+    it('suspends guest VBlank timers at a save state boundary and rearms them afterward', () => {
+        const clock = new KernelClock(() => {});
+        const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!, clock);
+        let vblanks = 0;
+        display.vblank.add(() => vblanks++);
+        display.register();
+        const waitingForEnd = display.pauseHostTimers();
+        clock.advanceMicroseconds(60_000);
+        assert.equal(clock.runDue(), false);
+        assert.equal(vblanks, 0);
+        display.resumeHostTimers(waitingForEnd);
+        clock.advanceMicroseconds(1);
+        assert.equal(clock.runDue(), true);
+        assert.equal(vblanks, 1);
+        display.unregister();
+    });
+
+    it('preserves the refresh position when restoring an older wall-clock state', () => {
+        const clock = new KernelClock(() => {});
+        const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!);
+        Object.assign(display, {startTime: 1000});
+        display.restoreClock(clock, 1085);
+        display.updateTime();
+        const reference = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!, clock);
+        clock.advanceMicroseconds(85_000);
+        reference.updateTime();
+        assert.equal(display.vblankCount, reference.vblankCount);
+        assert.equal(display.secondsLeftForVblankStart, reference.secondsLeftForVblankStart);
+    });
+
     it('uses the current host callback after restoring display state', () => {
         const freshRuntime = () => {
             let now = 0;

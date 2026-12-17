@@ -240,7 +240,6 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     }
 
     pauseHostTimers() {
-        if (this.clock) return false;
         const waitingForVblankEnd = this.cancelVblankEnd !== undefined;
         this.cancelVblank?.();
         this.cancelVblankEnd?.();
@@ -248,14 +247,23 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         return waitingForVblankEnd;
     }
 
+    restoreClock(clock: EmulatedClock, savedAt: number) {
+        if (this.clock) return;
+        // Browser states made with a wall-clock display retain their position
+        // within the PSP refresh when loading on an emulated display clock.
+        const elapsed = savedAt - this.startTime;
+        this.clock = clock;
+        this.startTime = this.getCurrentMs() - elapsed;
+    }
+
     resumeHostTimers(waitingForVblankEnd: boolean, rewindMs = 0) {
         if (!this.clock) {
             this.startTime += rewindMs;
             this.lastHostFrameMs += rewindMs;
             this.lastSlowHostFrameMs += rewindMs;
-            if (waitingForVblankEnd) this.scheduleVblankEnd(this.dispatchedVblank);
-            if (this.clockRunning) this.scheduleVblank();
         }
+        if (waitingForVblankEnd) this.scheduleVblankEnd(this.dispatchedVblank);
+        if (this.clockRunning) this.scheduleVblank();
         if (rewindMs) {
             this.setEnabledDisplay(this.enabled);
             this.update();

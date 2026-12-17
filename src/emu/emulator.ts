@@ -215,7 +215,7 @@ export class Emulator {
                     this.memory.invalidateDataAll.dispatch();
                     for (const channel of channels) this.audio.onStop.dispatch(channel.id);
                     for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
-                    return {vblankEnd: checkpoint.vblankEnd, rewindMs: performance.now() - checkpoint.time, frame: checkpoint.frame};
+                    return {vblankEnd: checkpoint.vblankEnd, time: checkpoint.time, frame: checkpoint.frame};
                 });
             } finally {
                 if (!applied && files) for (const file of files.values()) file.close();
@@ -231,7 +231,7 @@ export class Emulator {
     }
 
     private async atStateBoundary(operation: (vblankEnd: boolean) => {
-        vblankEnd: boolean, rewindMs: number, frame?: DisplayFrameState
+        vblankEnd: boolean, time: number, frame?: DisplayFrameState
     } | void) {
         const context = this.context;
         const timeout = performance.now() + 5000;
@@ -260,13 +260,15 @@ export class Emulator {
             try {
                 restored = operation(vblankEnd);
             } finally {
+                const rewindMs = restored ? performance.now() - restored.time : 0;
                 if (restored) {
+                    this.display.restoreClock(clock, restored.time);
                     clock.resetHostTiming();
                     this.threadManager.eventOcurred();
                 }
                 else if (wasIdle) clock.idle();
-                this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, restored?.rewindMs);
-                this.controller.resumeHostSampling(restored?.rewindMs);
+                this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, rewindMs);
+                this.controller.resumeHostSampling(rewindMs);
             }
             if (restored?.frame) this.restoreDisplayFrame?.(restored.frame);
         } finally {
@@ -335,7 +337,7 @@ export class Emulator {
         this.controller = new PspController(clock)
         this.controller.addContributors(...contributors)
         this.controller.register()
-        this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgpu_canvas, clock)
+        this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgpu_canvas, this.threadManager.clock)
         this.gpu = new PspGpu(this.memory, this.display, this.interruptManager, this.gpuStats, this.threadManager.clock)
         this.gpu.onDrawBatches.add((data, batches) => {
             if (this.onDrawBatches.length) this.onDrawBatches.dispatch(data, batches);
