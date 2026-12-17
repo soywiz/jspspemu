@@ -1,6 +1,6 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
-import {TestMemory} from '../../src/core/memory';
+import {Memory, TestMemory} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {assert, describe, it} from '../@microtest';
 
@@ -15,6 +15,35 @@ describe('Dynarec regions', () => {
         state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
         return state;
     }
+
+    it('accesses one cache line per aligned VFPU quad without changing any register bits', () => {
+        class ObservedMemory extends TestMemory {
+            accesses = 0;
+            protected accessAddress(address: number, size: number, writing = false) {
+                if ((address & Memory.MASK) >= Memory.MAIN_OFFSET) this.accesses++;
+                return super.accessAddress(address, size, writing);
+            }
+        }
+        const memory = new ObservedMemory(Memory.MAIN_OFFSET + 4096);
+        const source = Memory.MAIN_OFFSET, destination = source + 64;
+        const words = [0x7f800123, 0x80000000, 0x12345678, 0xfedcba98];
+        const code = [0xd8800000, 0xf8a00000, ret, 0]; // lv.q C000, (a0) / sv.q C000, (a1)
+        code.forEach((value, i) => memory.sw(entry + i * 4, value));
+        for (const interpreted of [false, true]) {
+            for (const offset of [0, 4]) {
+                words.forEach((value, i) => memory.sw(source + offset + i * 4, value));
+                const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(interpreted));
+                state.setPC(entry);
+                state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                state.setGPR(4, source + offset);
+                state.setGPR(5, destination + offset);
+                memory.accesses = 0;
+                CpuExecutor.executeAtPC(state);
+                assert.equal(memory.accesses, offset ? 8 : 2);
+                for (let i = 0; i < words.length; i++) assert.equal(memory.lwu(destination + offset + i * 4), words[i]);
+            }
+        }
+    });
 
     it('bounds long runs and reuses the next compiled region when resuming inside one', () => {
         const state = cpu();

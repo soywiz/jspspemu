@@ -124,18 +124,6 @@ function readVector_type(vectorReg: number, N: VectorSize, type: string) {
 	return (type == 'float') ? readVector_f(vectorReg, N) : readVector_i(vectorReg, N);
 }
 
-function setMemoryVector(offset: ANodeExpr, items: ANodeExpr[]) {
-    return stms(items.map((item, index) => call_stm(`memory.${MemoryFields.sw}`, [binop_i(offset, '+', index * 4), item])));
-}
-
-function getMemoryVector(offset: ANodeExpr, count: number) {
-	return ArrayUtils.range(0, count).map(item => call(`memory.${MemoryFields.lw}`, [binop_i(offset, '+', item * 4)]));
-}
-
-function setItems(leftList: ANodeExprLValue[], values: ANodeExpr[]) {
-	return stms(leftList.map((left, index) => ast.assign(left, values[index])));
-}
-
 function address_RS_IMM14(i: Instruction, offset: number = 0) {
 	return binop(gpr(i.rs), '+', imm32(i.IMM14 * 4 + offset));
 }
@@ -147,7 +135,7 @@ function setVector(leftList: number[], generator: (index: number) => ANodeExpr) 
 	]);
 }
 
-function setVector_i(leftList: number[], generator: (index: number) => ANodeExpr) {
+function setVector_i(leftList: readonly number[], generator: (index: number) => ANodeExpr) {
 	return call_stm(`state.${CpuStateFields.vfpuStore_i}`, [
 		ast.array(leftList.map(item => imm32(item))),
 		ast.array(ArrayUtils.range(0, leftList.length).map(index => generator(index)))
@@ -371,10 +359,14 @@ export class InstructionAst {
 	"lv.s"(i: Instruction) { return assign_stm(vfpr_i(i.VT5_2), call(`memory.${MemoryFields.lw}`, [address_RS_IMM14(i, 0)])); }
 	"sv.s"(i: Instruction) { return call_stm(`memory.${MemoryFields.sw}`, [address_RS_IMM14(i, 0), vfpr_i(i.VT5_2)]); }
 
-	"lv.q"(i: Instruction) { return setItems(readVector_i(i.VT5_1, VectorSize.Quad), getMemoryVector(address_RS_IMM14(i), 4)); }
+	"lv.q"(i: Instruction) {
+        const registers = getVectorRegs(i.VT5_1, VectorSize.Quad);
+        return call_stm(`memory.${MemoryFields.loadQuad}`, [address_RS_IMM14(i), ast.raw(`state.${CpuStateFields.vfpr_i}`),
+            ...registers.map(imm32)]);
+    }
 	"lvl.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.lvl_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
 	"lvr.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.lvr_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
-	"sv.q"(i: Instruction) { return setMemoryVector(address_RS_IMM14(i), readVector_i(i.VT5_1, VectorSize.Quad)); }
+	"sv.q"(i: Instruction) { return call_stm(`memory.${MemoryFields.storeQuad}`, [address_RS_IMM14(i), ...readVector_i(i.VT5_1, VectorSize.Quad)]); }
 	"svl.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.svl_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
 	"svr.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.svr_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
 

@@ -265,7 +265,7 @@ export class AstBuilder {
 	stms(stms: ANodeStm[]) { return new ANodeStmList(stms); }
 	func(address:number, prefix:ANodeStm, sufix:ANodeStm, stms: ANodeStm[]) { return new ANodeFunction(address, prefix, sufix, stms); }
 	array(exprList: ANodeExpr[]) { return new ANodeExprArray(exprList); }
-	arrayNumbers(values: number[]) { return this.array(values.map(value => this.imm_f(value))); }
+	arrayNumbers(values: readonly number[]) { return this.array(values.map(value => this.imm_f(value))); }
 	call(name: string, exprList: ANodeExpr[]) { return new ANodeExprCall(name, exprList); }
 	label(address:number) { return new ANodeStmLabel(address); }
 	//jump(label: ANodeStmLabel) { return new ANodeStmJump(label); }

@@ -238,12 +238,14 @@ export function vfpuMinMaxKey(bits: number) {
     return bits < 0 ? -magnitude : magnitude;
 }
 
+const dotProducts = new Int32Array(VectorSize.Quad);
+const dotExponents = new Int32Array(VectorSize.Quad);
+
 export function vfpuDotBits(left: number[], right: number[]) {
     const fractionMask = 0x7fffff;
     const implicitBit = 0x800000;
     const productUnit = 0x200000;
-    const products: number[] = [];
-    const exponents: number[] = [];
+    let terms = 0;
     let largestExponent = -254;
     let infinitySign = 0;
     for (let lane = 0; lane < left.length; lane++) {
@@ -260,18 +262,19 @@ export function vfpuDotBits(left: number[], right: number[]) {
 
         // The intermediate multiplier keeps two extra bits and rounds an inexact product to odd.
         const product = (implicitBit + xFraction) * (implicitBit + yFraction);
-        const extraPrecision = Math.floor(product / productUnit) | Number(product % productUnit !== 0);
-        products.push(sign * extraPrecision);
+        const extraPrecision = Math.floor(product / productUnit) | Number((product & (productUnit - 1)) !== 0);
+        dotProducts[terms] = sign * extraPrecision;
         const exponent = xExponent + yExponent - 254;
-        exponents.push(exponent);
+        dotExponents[terms++] = exponent;
         largestExponent = Math.max(largestExponent, exponent);
     }
     if (infinitySign) return infinitySign < 0 ? 0xff800000 : 0x7f800000;
 
     let sum = 0;
-    for (let lane = 0; lane < products.length; lane++) {
-        const aligned = Math.abs(products[lane]) >>> Math.min(28, largestExponent - exponents[lane]);
-        sum += products[lane] < 0 ? -aligned : aligned;
+    for (let lane = 0; lane < terms; lane++) {
+        const product = dotProducts[lane];
+        const aligned = Math.abs(product) >>> Math.min(28, largestExponent - dotExponents[lane]);
+        sum += product < 0 ? -aligned : aligned;
     }
     const sign = sum < 0 ? 0x80000000 : 0;
     let mantissa = Math.abs(sum) >>> 2;
@@ -319,7 +322,7 @@ export const VfpuConstants = [
 	{ name: "VFPU_SQRT3_2", value: Math.sqrt(3.0) / 2.0 },
 ];
 
-export function getVectorRegs(vectorReg: number, N: VectorSize) {
+function computeVectorRegs(vectorReg: number, N: VectorSize): readonly number[] {
     const mtx = (vectorReg >>> 2) & 7;
     const col = vectorReg & 3;
     let row = 0;
@@ -345,6 +348,13 @@ export function getVectorRegs(vectorReg: number, N: VectorSize) {
 		regs[i] = index;
 	}
 	return regs;
+}
+
+const vectorRegisters = [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad].map(size =>
+    Array.from({length: 128}, (_, reg) => computeVectorRegs(reg, size)));
+
+export function getVectorRegs(vectorReg: number, size: VectorSize): readonly number[] {
+    return vectorRegisters[size - 1][vectorReg & 127];
 }
 
 export function getMatrixRegs(matrixReg: number, N: VectorSize) {

@@ -122,6 +122,20 @@ export abstract class Memory {
 	lwc1(address: number): number { throw `Must override`; }
 	lw_2(address: number): number { throw `Must override`; }
 
+    loadQuad(address: number, registers: Int32Array, x: number, y: number, z: number, w: number) {
+        registers[x] = this.lw(address);
+        registers[y] = this.lw(address + 4);
+        registers[z] = this.lw(address + 8);
+        registers[w] = this.lw(address + 12);
+    }
+
+    storeQuad(address: number, x: number, y: number, z: number, w: number) {
+        this.sw(address, x);
+        this.sw(address + 4, y);
+        this.sw(address + 8, z);
+        this.sw(address + 12, w);
+    }
+
 	protected getBuffer(address: number):ArrayBuffer { throw `Must override`; }
 	protected getOffsetInBuffer(address: number):number { throw `Must override`; }
 	availableAfterAddress(address: number): number { throw `Must override`; }
@@ -631,6 +645,30 @@ class FastMemory extends Memory {
             return this.dataCache.address(physical, uncached, writing);
         }
         return guestMemoryBase + super.accessAddress(address, size, writing);
+    }
+
+    private isAlignedRamQuad(address: number) {
+        const physical = address & MASK;
+        return (address & 0x1000000f) === 0 && physical >= Memory.MAIN_OFFSET && physical + 16 <= this.size - 4;
+    }
+
+    loadQuad(address: number, registers: Int32Array, x: number, y: number, z: number, w: number) {
+        if (!this.isAlignedRamQuad(address)) return super.loadQuad(address, registers, x, y, z, w);
+        // An aligned quad fits in one PSP cache line and shares its bus alias.
+        const index = this.accessAddress(address, 4) >>> 2;
+        registers[x] = this.s32[index];
+        registers[y] = this.s32[index + 1];
+        registers[z] = this.s32[index + 2];
+        registers[w] = this.s32[index + 3];
+    }
+
+    storeQuad(address: number, x: number, y: number, z: number, w: number) {
+        if (!this.isAlignedRamQuad(address)) return super.storeQuad(address, x, y, z, w);
+        const index = this.accessAddress(address, 4, true) >>> 2;
+        this.s32[index] = x;
+        this.s32[index + 1] = y;
+        this.s32[index + 2] = z;
+        this.s32[index + 3] = w;
     }
 
     maintainDataCache(operation: DataCacheOperation, address = Memory.MAIN_OFFSET, size = this.mainRamSize) {
