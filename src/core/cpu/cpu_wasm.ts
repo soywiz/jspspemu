@@ -203,6 +203,10 @@ export class WasmLoop {
         }, () => { stats.wasmFailures++ });
     }
 
+    matchesCode(memory: Memory) {
+        return this.instructions.every(([word], index) => memory.fetchInstruction(this.start + index * 4) === word);
+    }
+
     execute(state: CpuState) {
         const runner = this.getRunner(state);
         const instructionCount = this.instructions.length;

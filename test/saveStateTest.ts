@@ -13,6 +13,53 @@ const addToCounter = registerStateCallback('test.saveState.add', (counter: {valu
 });
 
 describe('save states', () => {
+    for (const backend of ['javascript', 'wasm'] as const) it(`reuses unchanged ${backend} code after a restore`, async () => {
+        const emulator = new Emulator();
+        emulator.cpuConfig.backend = backend;
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const unchanged = 0x08001000;
+            const changing = 0x08002000;
+            const uncached = 0x40000000;
+            const body = [
+                0x24080002, // addiu t0, zero, 2
+                0x2508ffff, // addiu t0, t0, -1
+                0x1d00fffe, // bgtz t0, -2
+                0x24420001, // addiu v0, v0, 1
+                0x03e00008, // jr ra
+                0,
+            ];
+            for (const address of [unchanged, changing]) {
+                body.forEach((word, index) => emulator.memory.sw((address + index * 4) | uncached, word));
+            }
+            const state = emulator.context.threadManager.create('code restore', unchanged, 10).state;
+            state.RA = CpuSpecialAddresses.EXIT_THREAD;
+            const run = (address: number) => {
+                state.setPC(address);
+                state.setGPR(2, 0);
+                state.getFunction(address).execute(state);
+                return state.getGPR(2);
+            };
+            const compilations = emulator.cpuConfig.compilation.javascript;
+
+            assert.equal(run(unchanged), 2);
+            await emulator.saveState();
+            emulator.memory.sw((changing + 12) | uncached, 0x24420002); // addiu v0, v0, 2
+            assert.equal(run(changing), 4);
+            if (backend === 'wasm') assert.equal(emulator.cpuConfig.compilation.wasmEmission.count, 2);
+            const beforeRestore = compilations.count;
+
+            await emulator.loadState();
+            assert.equal(run(unchanged), 2);
+            assert.equal(compilations.count, beforeRestore);
+            assert.equal(run(changing), 2);
+            assert.equal(compilations.count, beforeRestore + 1);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('rebinds the display canvas in states saved before the WebGPU migration', () => {
         const previous = {webglcanvas: {}};
         const bindings = new StateBindings(previous, {webglCanvas: previous.webglcanvas});

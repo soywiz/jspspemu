@@ -2415,6 +2415,12 @@ interface FunctionInfo {
 type ICpuFunction = (state: CpuState) => void;
 type IFunctionGenerator = (address: number, level: number) => ICpuFunction;
 
+interface CompiledRegion {
+    end: number;
+    words: Int32Array;
+    loops?: readonly WasmLoop[];
+}
+
 export class InvalidatableCpuFunction {
 	private func: ICpuFunction | null = null;
 
@@ -2430,9 +2436,7 @@ export class InstructionCache {
 	functionGenerator: FunctionGenerator;
 	private cache: NumberDictionary<InvalidatableCpuFunction> = {};
     private readonly recent = new Array<InvalidatableCpuFunction | undefined>(4096);
-    // Exclusive end PCs suffice for invalidation. The cache handles own the
-    // generated functions, so the source and decoded words can be released.
-    private readonly compiledEnds = new Map<number, number>();
+    private readonly compiledRegions = new Map<number, CompiledRegion>();
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
 
@@ -2443,7 +2447,7 @@ export class InstructionCache {
 
     invalidateAll() {
         this.wasmLoops.clear();
-        this.compiledEnds.clear();
+        this.compiledRegions.clear();
         for (const pc in this.cache) this.cache[pc].invalidate();
     }
 
@@ -2451,16 +2455,29 @@ export class InstructionCache {
         for (const [start, loop] of this.wasmLoops) {
             if (loop.start < to && loop.end > from) this.wasmLoops.delete(start);
         }
-        for (const [start, end] of this.compiledEnds) {
-            if (start < to && end > from) {
+        for (const [start, region] of this.compiledRegions) {
+            if (start < to && region.end > from) {
                 this.cache[start].invalidate();
-                this.compiledEnds.delete(start);
+                this.compiledRegions.delete(start);
+            }
+        }
+    }
+
+    revalidateAfterRestore() {
+        // Existing wrappers keep their Wasm loops. New wrappers will compile
+        // loops from the restored memory.
+        this.wasmLoops.clear();
+        for (const [start, region] of this.compiledRegions) {
+            const matches = region.words.every((word, index) => this.memory.fetchInstruction(start + index * 4) === word);
+            if (!matches || region.loops?.some(loop => !loop.matchesCode(this.memory))) {
+                this.cache[start].invalidate();
+                this.compiledRegions.delete(start);
             }
         }
     }
 
     isCompiled(pc: number) {
-        return this.compiledEnds.has(pc);
+        return this.compiledRegions.has(pc);
     }
 
     getWasmLoop(address: number, info: FunctionInfo) {
@@ -2481,7 +2498,11 @@ export class InstructionCache {
     private create(address: number, level: number): ICpuFunction {
         const start = performance.now();
         const result = this.functionGenerator.create(address, level);
-        this.compiledEnds.set(address, result.info.max + 4);
+        this.compiledRegions.set(address, {
+            end: result.info.max + 4,
+            words: Int32Array.from(result.info.instructions, entry => entry.instruction.IDATA),
+            loops: result.code.loops,
+        });
         if (DEBUG_FUNCGEN) {
             console.log(result.info);
             console.log(result.code.code);
@@ -2506,7 +2527,7 @@ class FunctionGeneratorResult {
 }
 
 class FunctionCode {
-	constructor(public code: string, public args: any) { }
+	constructor(public code: string, public args: any, public loops?: readonly WasmLoop[]) { }
 }
 
 export class FunctionGenerator {
@@ -2667,6 +2688,7 @@ export class FunctionGenerator {
         for (let labelPC in info.labels) labels[labelPC] = ast.label(<number><any>labelPC);
 
         const instructions = info.instructions;
+        let loops: WasmLoop[] | undefined;
         if (instructions.length === 2 && instructions[0].type.name === 'jr' && instructions[1].type.isSyscall) {
             const syscallId = instructions[1].instruction.vsyscall;
             return new FunctionCode(`
@@ -2705,6 +2727,7 @@ export class FunctionGenerator {
                 if (loop) {
                     const argument = `wasmLoop_${PC.toString(16)}`;
                     args[argument] = loop;
+                    (loops ??= []).push(loop);
                     func.add(ast.raw(`args.${argument}.execute(state);`));
                     PC = loop.end - 4;
                     continue;
@@ -2841,7 +2864,7 @@ export class FunctionGenerator {
         // The fallthrough edge can now leave the region before a return.
         // Flush the last straight-line run and resume at the next guest PC.
         if (cycles) func.add(createCycles(info.max + 4));
-        return new FunctionCode(func.toJs(), args);
+        return new FunctionCode(func.toJs(), args, loops);
 	}
 }
 

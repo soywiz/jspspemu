@@ -222,7 +222,7 @@ export class Emulator {
                         const restoredFiles = new Set(files.values());
                         for (const entry of storage.getOpenFileEntries()) if (!restoredFiles.has(entry)) entry.close();
                     }
-                    this.threadManager.invalidateCode();
+                    this.threadManager.revalidateCodeAfterRestore();
                     this.memory.invalidateDataAll.dispatch();
                     for (const channel of channels) this.audio.onStop.dispatch(channel.id);
                     for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
