@@ -2406,26 +2406,23 @@ interface FunctionInfo {
 }
 
 type ICpuFunction = (state: CpuState) => void;
-type ICpuFunctionWithArgs = (state: CpuState, args: any) => void;
-class CpuFunctionWithArgs {
-	public constructor(public func: ICpuFunction, public args: any) { }
-}
-type IFunctionGenerator = (address: number, level: number) => CpuFunctionWithArgs;
+type IFunctionGenerator = (address: number, level: number) => ICpuFunction;
 
 export class InvalidatableCpuFunction {
-	private func: CpuFunctionWithArgs | null = null;
+	private func: ICpuFunction | null = null;
 
 	public constructor(public PC: number, private generator: IFunctionGenerator) { }
 	public invalidate() { this.func = null; }
 	public execute(state: CpuState): void {
-		if (this.func == null) this.func = this.generator(this.PC, 0);
-		this.func.func(state);
+		const func = this.func ??= this.generator(this.PC, 0);
+		func(state);
 	}
 }
 
 export class InstructionCache {
 	functionGenerator: FunctionGenerator;
 	private cache: NumberDictionary<InvalidatableCpuFunction> = {};
+    private readonly recent = new Array<InvalidatableCpuFunction | undefined>(4096);
     // Exclusive end PCs suffice for invalidation. The cache handles own the
     // generated functions, so the source and decoded words can be released.
     private readonly compiledEnds = new Map<number, number>();
@@ -2474,7 +2471,7 @@ export class InstructionCache {
         return loop;
     }
 
-    private create(address: number, level: number): CpuFunctionWithArgs {
+    private create(address: number, level: number): ICpuFunction {
         const start = performance.now();
         const result = this.functionGenerator.create(address, level);
         this.compiledEnds.set(address, result.info.max + 4);
@@ -2483,20 +2480,22 @@ export class InstructionCache {
             console.log(result.code.code);
         }
         this.config?.compilation.javascript.record(performance.now() - start);
-        return result.fargs;
+        return result.func;
     }
 
 	getFunction(address: number, level:number): InvalidatableCpuFunction {
 		address &= Memory.MASK;
-		if (!this.cache[address]) {
-			this.cache[address] = new InvalidatableCpuFunction(address, this.createBind);
-		}
-		return this.cache[address];
+		const slot = (address >>> 2) & (this.recent.length - 1);
+		const recent = this.recent[slot];
+		if (recent?.PC === address) return recent;
+		const compiled = this.cache[address] ??= new InvalidatableCpuFunction(address, this.createBind);
+		this.recent[slot] = compiled;
+		return compiled;
 	}
 }
 
 class FunctionGeneratorResult {
-	constructor(public func: ICpuFunction, public code: FunctionCode, public info: FunctionInfo, public fargs: CpuFunctionWithArgs) { }
+	constructor(public func: ICpuFunction, public code: FunctionCode, public info: FunctionInfo) { }
 }
 
 class FunctionCode {
@@ -2558,7 +2557,7 @@ export class FunctionGenerator {
         try {
             const startHex = addressToHex(info.start);
             const func: ICpuFunction = <ICpuFunction>(new Function('args', `return function func_${startHex}(state) { "use strict"; ${code.code} }`)(code.args));
-            const result = new FunctionGeneratorResult(func, code, info, new CpuFunctionWithArgs(func, code.args));
+            const result = new FunctionGeneratorResult(func, code, info);
             const elapsed = performance.now() - start;
             if (elapsed >= 20) {
                 console.warn(`generated function ${startHex}-${addressToHex(info.max)} in ${elapsed.toFixed(2)} ms (${info.instructions.length} instructions)`);

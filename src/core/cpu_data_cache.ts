@@ -23,6 +23,15 @@ export class CpuDataCache {
         const line = physical & lineMask;
         const set = (line >>> 6) & (dataCacheSets - 1);
         const first = set * 2;
+        if (!uncached) {
+            const recentSlot = first + this.recent[set];
+            const tag = this.tags[recentSlot];
+            if ((tag & lineMask) === line) {
+                // Sequential accesses often stay in this way for the entire cache line.
+                if (writing && !(tag & dataCacheDirty)) this.markDirty(recentSlot, line);
+                return this.ramBase + physical;
+            }
+        }
         let slot = this.find(line, first);
         if (uncached) {
             if (slot < 0) return this.ramBase + physical;
@@ -36,10 +45,7 @@ export class CpuDataCache {
             this.tags[slot] = line;
         }
         this.recent[set] = slot & 1;
-        if (writing) {
-            this.preserve(slot, line);
-            this.tags[slot] |= dataCacheDirty;
-        }
+        if (writing && !(this.tags[slot] & dataCacheDirty)) this.markDirty(slot, line);
         return this.ramBase + physical;
     }
 
@@ -87,6 +93,11 @@ export class CpuDataCache {
     }
 
     private shadowAddress(slot: number) { return dataCacheShadowOffset + slot * dataCacheLineSize; }
+
+    private markDirty(slot: number, line: number) {
+        this.preserve(slot, line);
+        this.tags[slot] |= dataCacheDirty;
+    }
 
     private preserve(slot: number, line: number) {
         if (this.tags[slot] & shadowed) return;

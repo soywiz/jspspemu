@@ -1,5 +1,6 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {CpuDataCache, DataCacheOperation} from '../../src/core/cpu_data_cache';
 import {Memory, TestMemory} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
@@ -57,6 +58,29 @@ describe('Dynarec regions', () => {
         assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
         assert.equal(state.getGPR(1), 2);
         assert.equal(clock.microseconds * 222, 3);
+    });
+
+    it('reuses the correct compiled entry when two guest addresses use the same recent slot', () => {
+        const state = cpu();
+        const other = entry + 0x4000;
+        const firstEntry = state.getFunction(entry), otherEntry = state.getFunction(other);
+        assert.ok(firstEntry !== otherEntry);
+        assert.equal(state.getFunction(entry), firstEntry);
+        assert.equal(state.getFunction(other), otherEntry);
+    });
+
+    it('preserves the uncached bytes through repeated writes to the most recently used way', () => {
+        const ram = new Uint8Array(0x10000);
+        const cache = new CpuDataCache(ram, 0);
+        const firstWay = 0x8000, secondWay = 0xa000;
+        ram[secondWay] = 17;
+        cache.address(firstWay, false, false);
+        cache.address(secondWay, false, false);
+        ram[cache.address(secondWay, false, true)] = 35;
+        ram[cache.address(secondWay, false, true)] = 53;
+        assert.equal(ram[cache.address(secondWay, true, false)], 17);
+        cache.applyLine(DataCacheOperation.Writeback, secondWay);
+        assert.equal(ram[cache.address(secondWay, true, false)], 53);
     });
 
     it('accesses one cache line per aligned VFPU quad without changing any register bits', () => {
