@@ -179,6 +179,7 @@ export class WebGpuPspDrawDriver {
     redrawLastTransfer(): void {
         if (!this.lastTransfer) return;
         if (this.pending) { this.redrawRequested = true; return; }
+        this.frame.invalidateColor();
         const currentNormal = this.carriedNormal.slice();
         const currentTexcoord = this.carriedTexcoord.slice();
         this.carriedNormal.set(this.lastTransferNormal);
@@ -455,7 +456,7 @@ export class WebGpuPspDrawDriver {
                     if (this.disposed) return;
                     this.commands.begin(this.frame);
                 }
-                this.frame.select(state, writesDepth);
+                this.commands.selectTarget(state, writesDepth);
             }
             this.drawOptimized(buffer, batch, vertices, indices);
         }

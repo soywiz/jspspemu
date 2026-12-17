@@ -29,7 +29,7 @@ describe('gpu', () => {
         const stats = new GpuStats();
         const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};
         const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
-            target, readyToPresent: true, stats, memory: new TestMemory(1024),
+            target, readyToPresent: true, stats, memory: new TestMemory(1024), surface: {color: {}},
             context: {getCurrentTexture: () => ({})},
             device: {
                 createCommandEncoder: () => ({copyTextureToTexture() {}, finish() {}}),
@@ -43,6 +43,53 @@ describe('gpu', () => {
         assert.equal(frame.presentDisplay(display), true);
         assert.equal(frame.presentDisplay(display), true);
         assert.equal(stats.presentedFrames, 1);
+    });
+
+    it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        let uploads = 0, stencilRestores = 0;
+        const encoder = {
+            beginRenderPass: () => ({end() {}}),
+            beginComputePass: () => ({setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {}}),
+            copyBufferToBuffer() {}, copyTextureToBuffer() {}, finish() {},
+            copyBufferToTexture() { stencilRestores++; },
+        } as unknown as GPUCommandEncoder;
+        const device = {
+            createTexture: () => ({createView: () => ({}), destroy() {}}),
+            createBuffer: ({size}: GPUBufferDescriptor) => ({size, mapAsync: async () => {},
+                getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {}}),
+            createShaderModule: () => ({}), createBindGroup: () => ({}),
+            createComputePipeline: () => ({getBindGroupLayout: () => ({})}),
+            createCommandEncoder: () => encoder,
+            queue: {submit() {}, writeTexture() { uploads++; }},
+        } as unknown as GPUDevice;
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false);
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+        const select = (offset: number) => {
+            state.data[GpuOpCodes.FRAMEBUFPTR] = offset;
+            frame.select(state, false, encoder);
+        };
+
+        select(0);
+        const front = frame.color;
+        frame.stage(encoder);
+        await frame.readback();
+        select(0x88000);
+        assert.ok(front !== frame.color);
+        frame.stage(encoder);
+        await frame.readback();
+        select(0);
+        assert.equal(frame.color, front);
+        assert.equal(uploads, 4);
+        assert.equal(stencilRestores, 1);
+
+        memory.sw(Memory.DEFAULT_FRAME_ADDRESS + 0x88000, 0xfedcba98);
+        select(0x88000);
+        assert.equal(uploads, 6);
+        assert.equal(stencilRestores, 1);
+        frame.dispose();
     });
 
     it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {

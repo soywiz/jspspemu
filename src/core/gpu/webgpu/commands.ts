@@ -178,6 +178,10 @@ export class Commands {
         this.byteOffset = this.uniformOffset = 0;
     }
 
+    selectTarget(state: GpuState, writesDepth: boolean) {
+        this.frame.select(state, writesDepth, this.encoder);
+    }
+
     load(vertices: ArrayBufferView, indices: Uint32Array, planes: Int32Array | undefined, image = this.empty) {
         const required = ((vertices.byteLength + 3) & ~3) + indices.byteLength + (planes?.byteLength ?? 0);
         if (this.byteOffset + required > this.bytes.length) {

@@ -242,7 +242,13 @@ export abstract class Memory {
         } else {
             this.resolveVramWrites(start, size);
         }
-        this.pendingVramWrites.set(start, {end, rowBytes, sourceAddress, finish});
+        const write = {end, rowBytes, sourceAddress, finish};
+        this.pendingVramWrites.set(start, write);
+        return write;
+    }
+
+    hasPendingVramWrite(start: number, write: PendingVramWrite) {
+        return this.pendingVramWrites.get(start) === write;
     }
 
     flushVramWrites() {
