@@ -476,7 +476,8 @@ export class WebGpuPspDrawDriver {
         const state = this.state;
         this.stats.webgpuUploadBytes = 0;
         this.textures.startFrame();
-        this.commands.begin(this.frame);
+        if (!sync) this.frame.ensureColorRows(0, this.frame.height);
+        this.commands.begin(this.frame, sync);
         const count = Math.floor(batches.length * this.drawRatio);
         this.clipCache.begin(count);
         let submittedUploadBytes = 0;

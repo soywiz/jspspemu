@@ -246,8 +246,15 @@ export abstract class Memory {
         return {start: dirtyStart, end: dirtyEnd};
     }
 
-    deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start) {
+    deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start,
+                   supersedes?: {start: number; pending: PendingVramWrite}) {
         const end = start + size;
+        // The renderer can already have the earlier pixels in the replacement image.
+        if (supersedes && start <= supersedes.start && end >= supersedes.pending.end &&
+            this.hasPendingVramWrite(supersedes.start, supersedes.pending)) {
+            this.pendingVramWrites.delete(supersedes.start);
+            supersedes.pending.finish();
+        }
         const previous = this.pendingVramWrites.get(start);
         if (previous?.end === end && previous.rowBytes === rowBytes && previous.sourceAddress === sourceAddress) {
             // A newer snapshot of the same pixels supersedes the older one on the GPU.

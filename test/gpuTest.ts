@@ -152,7 +152,7 @@ describe('gpu', () => {
 
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
-        let uploads = 0, stencilRestores = 0, stagingCopies = 0;
+        let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
         const encoder = {
             beginRenderPass: () => ({end() {}}),
             beginComputePass: () => ({setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {}}),
@@ -168,7 +168,10 @@ describe('gpu', () => {
             createCommandEncoder: () => encoder,
             queue: {submit() {}, writeTexture() { uploads++; }},
         } as unknown as GPUDevice;
-        const lazyReadback = {capture: (size: number) => ({buffer: {size}, snapshot: new FramebufferSnapshot(() => new Uint32Array(size / 4))})};
+        const lazyReadback = {capture: (size: number) => ({buffer: {size}, snapshot: new FramebufferSnapshot(() => {
+            downloads++;
+            return new Uint32Array(size / 4).fill(0xffffffff);
+        })})};
         const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
             lazyReadback as unknown as LazyFramebufferReadback);
         const state = new GpuState();
@@ -181,12 +184,14 @@ describe('gpu', () => {
 
         select(0);
         const front = frame.color;
+        frame.markColorRows(0, frame.height);
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
         assert.equal(stagingCopies, 0);
         select(0x88000);
         assert.ok(front !== frame.color);
         frame.allowLazyReadback = false;
+        frame.markColorRows(0, frame.height);
         frame.stage(encoder);
         assert.equal(await frame.readback(), false);
         assert.equal(stagingCopies, 1);
@@ -199,6 +204,54 @@ describe('gpu', () => {
         select(0x88000);
         assert.equal(uploads, 6);
         assert.equal(stencilRestores, 1);
+
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        assert.equal(memory.lwu(base), 0xffffffff);
+        select(0);
+        frame.allowLazyReadback = true;
+        frame.markColorRows(4, 8);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        const before = downloads;
+        // The coverage is in host pixels at 2× and only rows 2 through 5 are modified.
+        assert.equal(memory.lwu(base + 512 * 4 * 64), 0xffffffff);
+        assert.equal(downloads, before);
+        assert.equal(memory.lwu(base + 512 * 4 * 2), 0xffffffff);
+        assert.equal(downloads, before + 1);
+
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        select(0x140000);
+        const before565 = uploads;
+        frame.ensureColorRows(4, 8);
+        frame.markColorRows(4, 8);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        assert.equal(uploads, before565 + 1);
+        select(0x150000);
+        frame.ensureColorRows(0, 8);
+        frame.markColorRows(0, 8);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+
+        // Rebinding the first target only needs the rows it already has on the GPU.
+        const beforeRebind = downloads;
+        select(0x140000);
+        frame.ensureColorRows(4, 8);
+        assert.equal(uploads, before565 + 2);
+        assert.equal(downloads, beforeRebind);
+        frame.ensureColorRows(2, 12);
+        frame.markColorRows(2, 12);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        assert.equal(uploads, before565 + 4);
+        assert.equal(downloads, beforeRebind);
+        assert.equal(memory.lhu(base + 0x140000 + 2 * 512 * 2), 0xffff);
+        assert.equal(downloads, beforeRebind + 1);
+
+        memory.sh(base + 0x140000 + 3 * 512 * 2, 0x0400);
+        select(0x140000);
+        frame.ensureColorRows(6, 2);
+        assert.equal(uploads, before565 + 5);
         frame.dispose();
     });
 
@@ -243,8 +296,9 @@ describe('gpu', () => {
         let downloads = 0, recycled = 0, copies = 0;
         const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, () => { recycled++; }, gpuBuffer);
         const target = {address, width: drawWidth, stride: drawWidth, rows: 4, size: pixels.byteLength, format: PixelFormat.RGBA_8888, bytes: 4};
-        const surface = {snapshot, target, write: memory.deferVramWrite(address, target.size, drawWidth * 4,
-            snapshot.retain((bytes, source) => bytes.set(new Uint8Array(source.buffer))))};
+        const write = memory.deferVramWrite(address, target.size, drawWidth * 4,
+            snapshot.retain((bytes, source) => bytes.set(new Uint8Array(source.buffer))));
+        const surface = {target, write: {start: address, pending: write, snapshot, firstRow: 0, endRow: 4}};
         const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
             memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
         });
@@ -271,14 +325,17 @@ describe('gpu', () => {
         const resident = frame.captureTexture(state.texture)!;
         assert.equal(getResidentTexture(batchTransfer), resident);
         assert.equal(batchTransfer.textureLow, batchTransfer.textureHigh);
-        resident.upload(device, encoder);
+        resident.upload(device, encoder, new GpuStats());
         resident.release();
         releaseResidentTexture(batch);
         assert.equal(downloads, 0);
         assert.equal(copies, 1);
 
         state.data[GpuOpCodes.TSIZE0] = 0x0302;
-        assert.equal(frame.captureTexture(state.texture), undefined);
+        const taller = frame.captureTexture(state.texture);
+        assert.ok(taller);
+        taller?.release();
+        assert.equal(downloads, 0);
         state.data[GpuOpCodes.TSIZE0] = 0x0102;
         state.data[GpuOpCodes.TMODE] = 1;
         assert.equal(frame.captureTexture(state.texture), undefined);
@@ -299,6 +356,53 @@ describe('gpu', () => {
         assert.equal(downloads, 1);
         releaseResidentTexture(batchTransfer);
         assert.equal(recycled, 1);
+    });
+
+    it('combines GPU RGB565 rows with surrounding VRAM without downloading the render target', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, stride = drawWidth, pitch = stride * 2;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        memory.sh(address, 0xf800);
+        memory.sh(address + 3 * pitch, 0x001f);
+        const pixels = new Uint32Array(drawWidth * 4);
+        pixels[drawWidth] = 0xff00ff00;
+        pixels[drawWidth * 2] = 0xffffffff;
+        let downloads = 0;
+        const buffer = {} as GPUBuffer;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, buffer);
+        const start = address + pitch;
+        const pending = memory.deferVramWrite(start, pitch * 2, pitch, snapshot.retain(() => {}));
+        snapshot.release();
+        const target = {address, width: drawWidth, stride, rows: 4, size: pitch * 4, format: PixelFormat.RGBA_5650, bytes: 2};
+        const surface = {target, write: {start, pending, snapshot, firstRow: 1, endRow: 3}};
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
+        });
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | stride;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        const resident = frame.captureTexture(state.texture)!;
+        assert.ok(resident);
+        const uploaded: number[] = [];
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}}), queue: {
+            writeTexture(destination: {origin: number[]}, colors: Uint32Array) { uploaded.push(destination.origin[1], colors[0]); },
+        }} as unknown as GPUDevice;
+        const encoder = {copyBufferToTexture(source: {buffer: GPUBuffer; offset: number}, destination: {origin: number[]}, size: number[]) {
+            assert.equal(source.buffer, buffer);
+            assert.equal(source.offset, drawWidth * 4);
+            assert.equal(destination.origin.join(), '0,1');
+            assert.equal(size.join(), '4,2');
+        }} as unknown as GPUCommandEncoder;
+        const stats = new GpuStats();
+        resident.upload(device, encoder, stats);
+        assert.equal(uploaded.join(), [0, 0xffff0000, 3, 0xff0000ff].join());
+        assert.equal(stats.webgpuUploadBytes, 32);
+        assert.equal(downloads, 0);
+        memory.sh(address, 0x0000);
+        const saved = new Uint16Array(resident.read().buffer);
+        assert.equal([saved[0], saved[stride], saved[stride * 2], saved[stride * 3]].join(), [0xf800, 0x07e0, 0xffff, 0x001f].join());
+        assert.equal(downloads, 1);
+        resident.release();
     });
 
     it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {

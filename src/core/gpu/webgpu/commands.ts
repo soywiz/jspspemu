@@ -112,6 +112,7 @@ export class Commands {
     private geometry!: GPUBuffer;
     private bytes!: Uint8Array;
     private byteOffset = 0;
+    private collectColorWrites = false;
     private group!: GPUBindGroup;
     private readonly placeholder: GPUTexture;
     private readonly empty: GPUTextureView;
@@ -181,9 +182,10 @@ export class Commands {
         return pipeline;
     }
 
-    begin(frame: Framebuffer) {
+    begin(frame: Framebuffer, collectColorWrites = this.collectColorWrites) {
         if (this.frame !== frame) this.textures = new WeakMap();
         this.frame = frame;
+        this.collectColorWrites = collectColorWrites;
         this.encoder = this.device.createCommandEncoder();
         this.byteOffset = this.uniformOffset = 0;
     }
@@ -195,7 +197,7 @@ export class Commands {
     residentTexture(source: ResidentFramebufferTexture) {
         if (source.view) return source.view;
         this.endPass();
-        return source.upload(this.device, this.encoder);
+        return source.upload(this.device, this.encoder, this.stats);
     }
 
     load(vertices: ArrayBufferView, indices: Uint32Array, planes: Int32Array | undefined, image = this.empty) {
@@ -236,12 +238,17 @@ export class Commands {
     feedback(rect: Rect, stencil: boolean) {
         this.endPass();
         const frame = this.frame;
+        if (this.collectColorWrites) frame.ensureColorRows(rect.y, rect.height);
         const origin = [rect.x, rect.y];
         this.encoder.copyTextureToTexture({texture: frame.color, origin}, {texture: frame.previousColor, origin}, [rect.width,rect.height]);
         if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
     }
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number) {
+        if (this.collectColorWrites && count) {
+            this.frame.ensureColorRows(rect.y, rect.height);
+            if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(rect.y, rect.height);
+        }
         if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {
             this.submit();
             this.encoder = this.device.createCommandEncoder();

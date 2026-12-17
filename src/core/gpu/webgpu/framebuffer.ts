@@ -33,40 +33,84 @@ interface ColorSurface {
     packGroups: Map<GPUBuffer, GPUBindGroup>;
     resolveGroup?: GPUBindGroup;
     stencil?: GPUBuffer;
-    write?: VramWrite;
-    snapshot?: FramebufferSnapshot;
+    write?: {start: number; pending: VramWrite; snapshot: FramebufferSnapshot; firstRow: number; endRow: number};
 }
 
 const maxColorSurfaces = 4;
+
+interface SnapshotRows {
+    snapshot: FramebufferSnapshot;
+    offset: number;
+    first: number;
+    end: number;
+}
 
 export class ResidentFramebufferTexture implements ResidentTextureSource {
     private references = 1;
     private texture?: GPUTexture;
     view?: GPUTextureView;
-    private readonly offset: number;
+    private readonly memoryRows: {first: number; rows: number; data: Uint8Array}[] = [];
+    private readonly bytes: number;
 
-    constructor(private snapshot: FramebufferSnapshot, x: number, y: number, readonly width: number, readonly height: number,
-                private stride: number, private dispose: () => void) {
-        this.offset = y * drawWidth + x;
-        snapshot.keep();
+    constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
+                private stride: number, private format: PixelFormat, memory: Memory, address: number,
+                private dispose?: () => void) {
+        this.bytes = PixelConverter.getSizeInBytes(format, 1);
+        for (const {snapshot} of snapshots) snapshot.keep();
+        const pitch = stride * this.bytes;
+        const captureGap = (first: number, end: number) => {
+            if (first === end) return;
+            const rows = end - first;
+            const size = (rows - 1) * pitch + width * this.bytes;
+            this.memoryRows.push({first, rows, data: memory.readBytes(address + first * pitch, size).slice()});
+        };
+        try {
+            let first = 0;
+            for (const range of snapshots) {
+                captureGap(first, range.first);
+                first = range.end;
+            }
+            captureGap(first, height);
+        } catch (error) {
+            this.release();
+            throw error;
+        }
     }
 
-    upload(device: GPUDevice, encoder: GPUCommandEncoder) {
+    upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.height];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-        encoder.copyBufferToTexture({buffer: this.snapshot.buffer!, offset: this.offset * 4, bytesPerRow: drawWidth * 4},
-            {texture: this.texture}, size);
+        for (const {snapshot, offset, first, end} of this.snapshots) {
+            encoder.copyBufferToTexture({buffer: snapshot.buffer!, offset: offset * 4, bytesPerRow: drawWidth * 4},
+                {texture: this.texture, origin: [0, first]}, [this.width, end - first]);
+        }
+        for (const {first, rows, data} of this.memoryRows) {
+            const rgba = this.bytes === 4 ? data : PixelConverter.decode(this.format, data, new Uint32Array(data.byteLength / 2));
+            device.queue.writeTexture({texture: this.texture, origin: [0, first]}, rgba,
+                {bytesPerRow: this.stride * 4}, [this.width, rows]);
+            stats.webgpuUploadBytes += rgba.byteLength;
+        }
         return this.view = this.texture.createView();
     }
 
     read() {
-        const source = this.snapshot.readPixels();
-        const pixels = new Uint32Array(this.stride * this.height);
-        for (let y = 0; y < this.height; y++) {
-            const start = this.offset + y * drawWidth;
-            pixels.set(source.subarray(start, start + this.width), y * this.stride);
+        const data = new Uint8Array(this.stride * this.height * this.bytes);
+        const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
+        for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
+        for (const {snapshot, offset, first, end} of this.snapshots) {
+            const source = snapshot.readPixels();
+            for (let y = first; y < end; y++) {
+                const start = offset + (y - first) * drawWidth;
+                if (this.bytes === 4) {
+                    pixels.set(source.subarray(start, start + this.width), y * this.stride);
+                } else {
+                    for (let x = 0; x < this.width; x++) {
+                        pixels[y * this.stride + x] = PixelConverter.packFramebufferColor(this.format, source[start + x], 0);
+                    }
+                }
+            }
         }
-        return new Uint8Array(pixels.buffer);
+        return data;
     }
 
     retain() { this.references++; }
@@ -74,8 +118,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     release() {
         if (--this.references) return;
         this.texture?.destroy();
-        this.snapshot.release();
-        this.dispose();
+        for (const {snapshot} of this.snapshots) snapshot.release();
+        this.dispose?.();
     }
 }
 
@@ -84,6 +128,7 @@ const transferShader = /* wgsl */ `
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var stencil: texture_2d<u32>;
 @group(0) @binding(3) var<storage, read_write> pixels: array<u32>;
+override opaqueColor: bool = false;
 
 @compute @workgroup_size(8, 8)
 fn pack(@builtin(global_invocation_id) id: vec3u) {
@@ -91,7 +136,7 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
     let pos = id.xy * ratio + ratio / 2u;
     let index = id.y * 512u + id.x;
     let rgb = textureLoad(color, pos, 0).rgb;
-    let alpha = textureLoad(stencil, pos, 0).x;
+    let alpha = select(textureLoad(stencil, pos, 0).x, 255u, opaqueColor);
     pixels[index] = pack4x8unorm(vec4f(rgb,0)) | (alpha << 24u);
     pixels[512u * 272u + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
 }
@@ -118,6 +163,7 @@ export class Framebuffer {
     private readonly packed: GPUBuffer;
     private readonly mapped: GPUBuffer;
     private readonly pack: GPUComputePipeline;
+    private readonly packOpaque: GPUComputePipeline;
     private readonly resolve?: GPURenderPipeline;
     private readonly depthView: GPUTextureView;
     private readonly stencilView: GPUTextureView;
@@ -134,6 +180,9 @@ export class Framebuffer {
     private readyToPresent = false;
     private depthOffset = 0;
     private depthStride = 0;
+    private firstColorRow = drawHeight;
+    private endColorRow = 0;
+    private validColorRows?: {first: number; end: number};
     private lastPixels?: Uint32Array;
     private stagedSnapshot?: FramebufferSnapshot;
     private disposed = false;
@@ -159,6 +208,7 @@ export class Framebuffer {
         stats.webgpuBufferCount += 2;
         const module = device.createShaderModule({code: transferShader});
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
+        this.packOpaque = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack', constants: {opaqueColor: 1}}});
         if (supersample) {
             this.resolve = device.createRenderPipeline({layout: 'auto', vertex: {module, entryPoint: 'corner'},
                 fragment: {module, entryPoint: 'resolve', targets: [{format: 'rgba8unorm'}]}});
@@ -191,11 +241,11 @@ export class Framebuffer {
         return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroups: new Map(), resolveGroup, stencil};
     }
 
-    private packTo(buffer: GPUBuffer) {
+    private packTo(pipeline: GPUComputePipeline, buffer: GPUBuffer) {
         const groups = this.surface.packGroups;
         let group = groups.get(buffer);
         if (!group) {
-            group = this.device.createBindGroup({layout: this.pack.getBindGroupLayout(0), entries: [
+            group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
                 {binding: 0, resource: this.surface.attachment.view}, {binding: 1, resource: this.depthView},
                 {binding: 2, resource: this.stencilView}, {binding: 3, resource: {buffer}},
             ]});
@@ -255,18 +305,29 @@ export class Framebuffer {
     get rows() { return this.target?.rows ?? drawHeight; }
 
     captureTexture(texture: TextureState) {
-        if (texture.pixelFormat !== PixelFormat.RGBA_8888 || texture.swizzled || texture.mipmapMaxLevel) return;
+        const format = texture.pixelFormat;
+        if ((format !== PixelFormat.RGBA_8888 && format !== PixelFormat.RGBA_5650) || texture.swizzled || texture.mipmapMaxLevel) return;
         const mip = texture.mipmap;
         if (!Memory.isVramAddress(mip.address) || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
-        if (!width || (address & 3)) return;
-        for (const {target, write, snapshot} of this.surfaces.values()) {
-            if (!target || target.format !== texture.pixelFormat || target.stride !== stride || !snapshot?.buffer || !write ||
-                address < target.address || !this.memory.hasPendingVramWrite(target.address, write)) continue;
-            const offset = (address - target.address) / 4;
-            const x = offset % stride, y = Math.floor(offset / stride);
-            if (x + width > target.width || y + height > target.rows) continue;
+        const bytes = PixelConverter.getSizeInBytes(format, 1);
+        const endAddress = address + ((height - 1) * stride + width) * bytes;
+        if (!width || (address & (bytes - 1)) || endAddress > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+        const ranges: SnapshotRows[] = [];
+        for (const {target, write} of this.surfaces.values()) {
+            if (!target || target.format !== format || target.stride !== stride || !write?.snapshot.buffer ||
+                !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
+            const delta = (address - target.address) / bytes;
+            const y = Math.floor(delta / stride), x = delta - y * stride;
+            const first = Math.max(0, write.firstRow - y), end = Math.min(height, write.endRow - y);
+            if (first >= end || x + width > target.width) continue;
+            const offset = (y + first) * drawWidth + x;
+            ranges.push({snapshot: write.snapshot, offset, first, end});
+        }
+        if (!ranges.length) return;
+        if (ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === height) {
+            const {snapshot, offset} = ranges[0];
             let textures = this.residentTextures.get(snapshot);
             if (!textures) this.residentTextures.set(snapshot, textures = new Map());
             const key = `${offset}:${width}:${height}`;
@@ -275,10 +336,14 @@ export class Framebuffer {
                 cached.retain();
                 return cached;
             }
-            const source = new ResidentFramebufferTexture(snapshot, x, y, width, height, stride, () => textures.delete(key));
+            const source = new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address, () => textures.delete(key));
             textures.set(key, source);
             return source;
         }
+        // A texture may include padding above a scissored draw or cross into the
+        // next framebuffer. Only fetch the rows that have no matching GPU source.
+        ranges.sort((a, b) => a.first - b.first);
+        return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address);
     }
 
     changesTarget(state: GpuState, writesDepth: boolean) {
@@ -307,31 +372,66 @@ export class Framebuffer {
         if (!target) return;
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
         if (!restore && !dirty) return;
-        // A CPU access or an overlapping GE write retires this VRAM snapshot.
-        // While it is still pending, the GPU holds this exact version of the target.
         const {write, stencil} = this.surface;
-        if (!dirty && write && this.memory.hasPendingVramWrite(target.address, write)) {
+        // If VRAM still points to this snapshot, those rows have not been
+        // touched by the CPU or another render target since they were drawn.
+        const resident = !dirty && write && this.memory.hasPendingVramWrite(write.start, write.pending) ? write : undefined;
+        if (target.format === PixelFormat.RGBA_5650) {
+            this.validColorRows = resident?.firstRow === 0 && resident.endRow === target.rows ? undefined :
+                {first: resident?.firstRow ?? target.rows, end: resident?.endRow ?? 0};
+            return;
+        }
+        this.validColorRows = undefined;
+        if (resident?.firstRow === 0 && resident.endRow === target.rows) {
             if (stencil) encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
                 {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
             return;
         }
-        const {address, size, width, rows, stride, format, bytes} = target;
-        const source = this.memory.getPointerU8Array(address, size);
+        this.uploadColorRows(target, 0, target.rows);
+    }
+
+    ensureColorRows(y: number, height: number) {
+        const target = this.target, valid = this.validColorRows;
+        if (!target || !valid) return;
+        const first = Math.min(target.rows, Math.floor(y / this.ratio));
+        const end = Math.min(target.rows, Math.ceil((y + height) / this.ratio));
+        if (first === end) return;
+        // Earlier draws in this encoder only accessed the valid interval.
+        // Queue uploads of its missing rows cannot overwrite those draws.
+        if (valid.first >= valid.end) {
+            this.uploadColorRows(target, first, end);
+            valid.first = first;
+            valid.end = end;
+        } else {
+            if (first < valid.first) this.uploadColorRows(target, first, valid.first);
+            if (end > valid.end) this.uploadColorRows(target, valid.end, end);
+            valid.first = Math.min(valid.first, first);
+            valid.end = Math.max(valid.end, end);
+        }
+        if (valid.first === 0 && valid.end === target.rows) this.validColorRows = undefined;
+    }
+
+    private uploadColorRows(target: ColorTarget, first: number, end: number) {
+        const {address, width, stride, format, bytes} = target;
+        const size = ((end - first - 1) * stride + width) * bytes;
+        const source = this.memory.getPointerU8Array(address + first * stride * bytes, size);
         const rgba = bytes === 4 ? new Uint32Array(source.buffer, source.byteOffset, size / 4) :
             PixelConverter.decode(format, source, this.uploadPixels.length >= size / 2
                 ? this.uploadPixels.subarray(0, size / 2) : new Uint32Array(size / 2));
-        const hostWidth = width * this.ratio, hostHeight = rows * this.ratio;
+        const stencil = PixelConverter.framebufferStencilBits(format);
+        const hostWidth = width * this.ratio, hostHeight = (end - first) * this.ratio;
         for (let y = 0; y < hostHeight; y++) {
             const row = Math.floor(y / this.ratio) * stride;
             for (let x = 0; x < hostWidth; x++) {
                 const pixel = rgba[row + Math.floor(x / this.ratio)];
                 this.scaled[y * this.width + x] = pixel;
-                this.uploadStencil[y * this.width + x] = pixel >>> 24;
+                if (stencil) this.uploadStencil[y * this.width + x] = pixel >>> 24;
             }
         }
-        this.device.queue.writeTexture({texture: this.color}, this.scaled, {bytesPerRow: this.width * 4}, [hostWidth, hostHeight]);
+        this.device.queue.writeTexture({texture: this.color, origin: [0, first * this.ratio]}, this.scaled,
+            {bytesPerRow: this.width * 4}, [hostWidth, hostHeight]);
         this.stats.webgpuUploadBytes += hostWidth * hostHeight * 4;
-        if (PixelConverter.framebufferStencilBits(format)) {
+        if (stencil) {
             this.device.queue.writeTexture({texture: this.depth, aspect: 'stencil-only'}, this.uploadStencil,
                 {bytesPerRow: this.width}, [this.width, this.height]);
             this.stats.webgpuUploadBytes += this.uploadStencil.byteLength;
@@ -339,6 +439,7 @@ export class Framebuffer {
     }
 
     present(encoder: GPUCommandEncoder) {
+        this.ensureColorRows(0, this.height);
         this.presented = this.target;
         this.readyToPresent = false;
         const texture = this.context.getCurrentTexture();
@@ -355,13 +456,19 @@ export class Framebuffer {
         }
     }
 
+    markColorRows(y: number, height: number) {
+        this.firstColorRow = Math.min(this.firstColorRow, Math.floor(y / this.ratio));
+        this.endColorRow = Math.max(this.endColorRow, Math.ceil((y + height) / this.ratio));
+    }
+
     stage(encoder: GPUCommandEncoder) {
         this.readyToPresent = true;
         const deferred = this.target && this.allowLazyReadback ? this.lazyReadback?.capture(this.packed.size) : undefined;
         this.stagedSnapshot = deferred?.snapshot;
         const pass = encoder.beginComputePass();
-        pass.setPipeline(this.pack);
-        pass.setBindGroup(0, this.packTo(deferred?.buffer ?? this.packed));
+        const pipeline = this.target?.format === PixelFormat.RGBA_5650 ? this.packOpaque : this.pack;
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.packTo(pipeline, deferred?.buffer ?? this.packed));
         pass.dispatchWorkgroups(drawWidth / 8, drawHeight / 8);
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
@@ -389,10 +496,20 @@ export class Framebuffer {
     }
 
     private storeSnapshot(snapshot: FramebufferSnapshot) {
-        if (this.target) {
-            this.surface.write = this.storeColor(this.target, snapshot);
-            this.surface.snapshot = snapshot;
+        if (this.target && this.firstColorRow < this.target.rows) {
+            let first = this.firstColorRow, end = Math.min(this.endColorRow, this.target.rows);
+            const previous = this.surface.write;
+            const supersedes = previous && first <= previous.endRow && end >= previous.firstRow &&
+                this.memory.hasPendingVramWrite(previous.start, previous.pending) ? previous : undefined;
+            if (supersedes) {
+                // The latest image of this surface also contains its earlier, still-pending rows.
+                first = Math.min(first, supersedes.firstRow);
+                end = Math.max(end, supersedes.endRow);
+            }
+            this.surface.write = this.storeColor(this.target, snapshot, first, end, supersedes);
         }
+        this.firstColorRow = drawHeight;
+        this.endColorRow = 0;
         if (this.depthStride) {
             this.storeDepth(this.depthOffset, this.depthStride, snapshot);
             this.depthStride = 0;
@@ -400,22 +517,28 @@ export class Framebuffer {
         snapshot.release();
     }
 
-    private storeColor(target: ColorTarget, snapshot: FramebufferSnapshot) {
-        const {address, size, stride, width, rows, bytes, format} = target;
-        return this.memory.deferVramWrite(address, size, stride * bytes, snapshot.retain((destination, data) => {
+    private storeColor(target: ColorTarget, snapshot: FramebufferSnapshot, firstRow: number, endRow: number,
+                       supersedes?: ColorSurface['write']) {
+        const {address, stride, width, bytes, format} = target;
+        const pitch = stride * bytes;
+        const start = address + firstRow * pitch;
+        const size = (endRow - firstRow - 1) * pitch + width * bytes;
+        const pending = this.memory.deferVramWrite(start, size, pitch, snapshot.retain((destination, data) => {
             const pixels = bytes === 4 ? new Uint32Array(destination.buffer, destination.byteOffset, size / 4)
                 : new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
-            for (let y = 0; y < rows; y++) {
+            for (let y = firstRow; y < endRow; y++) {
+                const row = (y - firstRow) * stride;
                 if (bytes === 4) {
-                    pixels.set(data.subarray(y * drawWidth, y * drawWidth + width), y * stride);
+                    pixels.set(data.subarray(y * drawWidth, y * drawWidth + width), row);
                 } else {
                     for (let x = 0; x < width; x++) {
                         const pixel = data[y * drawWidth + x];
-                        pixels[y * stride + x] = PixelConverter.packFramebufferColor(format, pixel, 0, pixel >>> 24);
+                        pixels[row + x] = PixelConverter.packFramebufferColor(format, pixel, 0, pixel >>> 24);
                     }
                 }
             }
-        }));
+        }), start, supersedes);
+        return {start, pending, snapshot, firstRow, endRow};
     }
 
     private storeDepth(offset: number, stride: number, snapshot: FramebufferSnapshot) {
