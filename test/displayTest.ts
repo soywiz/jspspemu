@@ -5,7 +5,7 @@ import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} fr
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
-import {assert, describe, it} from './@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('PSP vblank', () => {
     it('suspends guest VBlank timers at a save state boundary and rearms them afterward', () => {
@@ -107,52 +107,48 @@ describe('PSP scheduler clock', () => {
     it('dispatches short guest timers within a bounded lead over the host clock', () => {
         const events: number[] = [];
         const clock = new KernelClock(() => clock.runDue(), true);
-        const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
         let hostMs = 0;
-        Object.defineProperty(performance, 'now', {configurable: true, value: () => hostMs});
         try {
-            const schedule = (delay: number) => clock.schedule(delay, () => events.push(clock.microseconds));
-            schedule(200);
-            schedule(700);
-            schedule(800);
-            clock.idle();
-            clock.idle();
-            assert.equal(events.join(','), '200,700');
-            clock.idle();
-            assert.equal(events.join(','), '200,700');
-            assert.equal(clock.microseconds, 700);
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+                const schedule = (delay: number) => clock.schedule(delay, () => events.push(clock.microseconds));
+                schedule(200);
+                schedule(700);
+                schedule(800);
+                clock.idle();
+                clock.idle();
+                assert.equal(events.join(','), '200,700');
+                clock.idle();
+                assert.equal(events.join(','), '200,700');
+                assert.equal(clock.microseconds, 700);
 
-            hostMs = 0.1;
-            clock.leaveIdle();
-            clock.idle();
-            assert.equal(events.join(','), '200,700,800');
+                hostMs = 0.1;
+                clock.leaveIdle();
+                clock.idle();
+                assert.equal(events.join(','), '200,700,800');
+            });
         } finally {
             clock.stop();
-            if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
-            else Reflect.deleteProperty(performance, 'now');
         }
     });
 
     it('keeps guest CPU time that runs ahead of the browser clock', () => {
         const clock = new KernelClock(() => {}, true);
-        const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
         let hostMs = 0;
-        Object.defineProperty(performance, 'now', {configurable: true, value: () => hostMs});
         try {
-            clock.schedule(1_000_000, () => {});
-            clock.idle();
-            clock.leaveIdle();
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+                clock.schedule(1_000_000, () => {});
+                clock.idle();
+                clock.leaveIdle();
 
-            clock.advanceMicroseconds(12_000);
-            clock.idle();
-            hostMs = 5;
-            assert.equal(clock.eventMicroseconds, 12_000);
-            hostMs = 15;
-            assert.equal(clock.eventMicroseconds, 15_000);
+                clock.advanceMicroseconds(12_000);
+                clock.idle();
+                hostMs = 5;
+                assert.equal(clock.eventMicroseconds, 12_000);
+                hostMs = 15;
+                assert.equal(clock.eventMicroseconds, 15_000);
+            });
         } finally {
             clock.stop();
-            if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
-            else Reflect.deleteProperty(performance, 'now');
         }
     });
 

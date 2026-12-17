@@ -84,6 +84,17 @@ class TestNode {
 const rootTestNode = new TestNode("")
 let currentTestNode = rootTestNode
 
+export function Object_definePropertyTemporarilly<T>(object: object, property: PropertyKey, value: PropertyDescriptor, callback: () => T): T {
+    const previous = Object.getOwnPropertyDescriptor(object, property);
+    Object.defineProperty(object, property, value);
+    try {
+        return callback();
+    } finally {
+        if (previous) Object.defineProperty(object, property, previous);
+        else Reflect.deleteProperty(object, property);
+    }
+}
+
 export function describe(name: string, func: () => any) {
     const old = currentTestNode
     try {
