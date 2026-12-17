@@ -49,17 +49,20 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
         !(flat && type === PrimitiveType.Triangles)) return indices;
     const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0,indices.length - 2);
     const result = new Uint32Array(count * 3);
+    let start = 0;
     for (let i = 0; i < count; i++) {
-        const start = 3 * i;
         writeTriangleIndices(result, start, indices, type, 0, i);
+        // Strip connectors affect winding but produce no pixels. Skip their draws and framebuffer copies.
+        if (result[start] === result[start + 1] || result[start + 1] === result[start + 2] || result[start] === result[start + 2]) continue;
         if (flat) {
             const last = result[start + 2];
             result[start + 2] = result[start + 1];
             result[start + 1] = result[start];
             result[start] = last;
         }
+        start += 3;
     }
-    return result;
+    return start === result.length ? result : result.subarray(0, start);
 }
 
 export class WebGpuPspDrawDriver {
@@ -753,7 +756,7 @@ export class WebGpuPspDrawDriver {
             }
         }
         this.vertexEffects(vs, effects);
-        const pipeline = pipelineState(state, drawPrimitive, nativeBlend);
+        const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component);
         const stencilBits = state.clearing && (state.clearFlags & Clear.Stencil) ? framebufferStencilBits : 0;
         const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
         let reference = stencilBits ? this.clearStencilAlpha(input, vs, stride, stencilBits) : stencilReference(state);
@@ -787,7 +790,7 @@ export class WebGpuPspDrawDriver {
                 params.float('pixel', ratio, this.frame.height, left, -row);
                 if (feedback) this.commands.feedback(rect, blendReadsStencil);
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
-                else this.commands.draw(pipeline, rect, start, count, reference ?? 0);
+                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant);
                 if (reference === undefined) {
                     // Clear sprites with varying alpha supply stencil values per pixel.
                     for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {

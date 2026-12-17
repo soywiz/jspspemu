@@ -637,12 +637,12 @@ describe('gpu', () => {
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
         state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
         state.data[GpuOpCodes.ALPHA] = 1 << 4;
-        const blend = nativeColorBlend(state, false);
+        const blend = nativeColorBlend(state, false)?.component;
         assert.equal(blend?.srcFactor, 'dst');
         assert.equal(blend?.dstFactor, 'one-minus-src');
     });
 
-    it('blends RGBA8888 draws with fixed black or white directly in performance mode', () => {
+    it('blends RGBA8888 draws with a fixed color directly in performance mode', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
         state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
@@ -650,12 +650,32 @@ describe('gpu', () => {
         state.data[GpuOpCodes.DFIX] = 0xffffff;
         const blend = () => nativeColorBlend(state, false);
 
-        assert.equal(blend()?.srcFactor, 'src-alpha');
-        assert.equal(blend()?.dstFactor, 'one');
+        assert.equal(blend()?.component.srcFactor, 'src-alpha');
+        assert.equal(blend()?.component.dstFactor, 'one');
         assert.equal(nativeColorBlend(state, true), undefined);
         state.data[GpuOpCodes.DFIX] = 0;
-        assert.equal(blend()?.dstFactor, 'zero');
+        assert.equal(blend()?.component.dstFactor, 'zero');
         state.data[GpuOpCodes.DFIX] = 0x80ff00;
+        assert.equal(blend()?.component.dstFactor, 'constant');
+        assert.equal(blend()?.constant, 0x80ff00);
+    });
+
+    it('uses one WebGPU blend constant for equal or complementary GE fixed colors', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0xaa; // Two fixed factors.
+        state.data[GpuOpCodes.SFIX] = 0x2266bb;
+        const blend = () => nativeColorBlend(state, false);
+
+        state.data[GpuOpCodes.DFIX] = 0x2266bb;
+        assert.equal(blend()?.component.srcFactor, 'constant');
+        assert.equal(blend()?.component.dstFactor, 'constant');
+        assert.equal(blend()?.constant, 0x2266bb);
+        state.data[GpuOpCodes.DFIX] = 0xdd9944;
+        assert.equal(blend()?.component.dstFactor, 'one-minus-constant');
+        assert.equal(blend()?.constant, 0x2266bb);
+        state.data[GpuOpCodes.DFIX] = 0x334577;
         assert.equal(blend(), undefined);
     });
 
@@ -671,7 +691,7 @@ describe('gpu', () => {
             state.data[opcode] = previous;
         };
 
-        assert.equal(nativeColorBlend(state, false)?.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, false)?.component.dstFactor, 'one-minus-src-alpha');
         checkFeedback(GpuOpCodes.ALPHA, 0x42); // Destination alpha comes from PSP stencil.
         checkFeedback(GpuOpCodes.ALPHA, 0x532); // Absolute difference.
         checkFeedback(GpuOpCodes.PSM, PixelFormat.RGBA_5650);
@@ -685,6 +705,12 @@ describe('gpu', () => {
         assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, input, true).join(), '3,7,0,65535,3,0');
         assert.equal(primitiveIndices(PrimitiveType.LineStrip, input, true).join(), '0,7,3,0,65535,3');
         assert.equal(input.join(), '7,0,3,65535');
+    });
+
+    it('omits strip connectors from WebGPU draws without resetting triangle parity', () => {
+        const indices = Uint32Array.of(0, 1, 2, 2, 3, 3, 3, 4, 5, 6);
+        assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, indices, false).join(), '0,1,2,3,4,5,5,4,6');
+        assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, indices, true).join(), '2,0,1,5,3,4,6,5,4');
     });
 
     it('validates unchanged textures only once per submission', () => {

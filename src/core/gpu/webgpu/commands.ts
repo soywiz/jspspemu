@@ -26,10 +26,11 @@ function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fi
     if (mode < GuBlendingFactor.GU_DST_ALPHA) return factors[mode];
     if (precise || mode < GuBlendingFactor.GU_FIX) return undefined;
     const color = fixed & 0xffffff;
-    return color === 0 ? 'zero' : color === 0xffffff ? 'one' : undefined;
+    return color === 0 ? 'zero' : color === 0xffffff ? 'one' : 'constant';
 }
 
-export function nativeColorBlend(state: GpuState, precise: boolean): GPUBlendComponent | undefined {
+export function nativeColorBlend(state: GpuState, precise: boolean):
+    {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Dithering and color masks act on the blended result. Destination alpha
@@ -41,8 +42,17 @@ export function nativeColorBlend(state: GpuState, precise: boolean): GPUBlendCom
     const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);
     if (!srcFactor || !dstFactor) return undefined;
     const operation = blendOps[equation] ?? 'add';
-    if (operation === 'min' || operation === 'max') return {operation, srcFactor: 'one', dstFactor: 'one'};
-    return {operation, srcFactor, dstFactor};
+    if (operation === 'min' || operation === 'max') return {component: {operation, srcFactor: 'one', dstFactor: 'one'}};
+    if (srcFactor === 'constant' && dstFactor === 'constant') {
+        // WebGPU has one blend constant, which either input can also use inverted.
+        const source = data[Op.SFIX] & 0xffffff;
+        const destination = data[Op.DFIX] & 0xffffff;
+        if (source !== destination && (source ^ destination) !== 0xffffff) return undefined;
+        return {component: {operation, srcFactor, dstFactor: source === destination ? 'constant' : 'one-minus-constant'},
+            constant: source};
+    }
+    const constant = srcFactor === 'constant' ? data[Op.SFIX] : dstFactor === 'constant' ? data[Op.DFIX] : undefined;
+    return {component: {operation, srcFactor, dstFactor}, constant};
 }
 
 export interface PipelineState {
@@ -225,7 +235,7 @@ export class Commands {
         if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
     }
 
-    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number) {
+    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number) {
         if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {
             this.submit();
             this.encoder = this.device.createCommandEncoder();
@@ -236,6 +246,10 @@ export class Commands {
         pass.setPipeline(this.pipeline(state));
         pass.setScissorRect(rect.x,rect.y,rect.width,rect.height);
         pass.setStencilReference(reference);
+        if (blendConstant !== undefined) {
+            pass.setBlendConstant([(blendConstant & 255) / 255, ((blendConstant >>> 8) & 255) / 255,
+                ((blendConstant >>> 16) & 255) / 255, 1]);
+        }
         pass.setBindGroup(0, this.group, [this.uniformOffset]);
         pass.setBindGroup(1, this.image);
         pass.setIndexBuffer(this.geometry, 'uint32');
