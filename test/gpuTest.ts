@@ -12,6 +12,7 @@ import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
+import {Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {primitiveIndices} from "../src/core/gpu/webgpu/driver";
 import {PspGpu} from "../src/core/gpu/gpu_core";
 import {DummyPspDisplay} from "../src/core/display";
@@ -24,6 +25,26 @@ import {readFileSync} from "fs";
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('counts new display frames once even when the host checks the same buffer again', () => {
+        const stats = new GpuStats();
+        const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            target, readyToPresent: true, stats, memory: new TestMemory(1024),
+            context: {getCurrentTexture: () => ({})},
+            device: {
+                createCommandEncoder: () => ({copyTextureToTexture() {}, finish() {}}),
+                queue: {submit() {}},
+            },
+        });
+        const display = {address: target.address, bufferWidth: target.stride, pixelFormat: target.format};
+
+        assert.equal(frame.presentDisplay({...display, address: display.address + 0x88000}), false);
+        assert.equal(stats.presentedFrames, 0);
+        assert.equal(frame.presentDisplay(display), true);
+        assert.equal(frame.presentDisplay(display), true);
+        assert.equal(stats.presentedFrames, 1);
+    });
+
     it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {
         const [header, ...lines] = readFileSync('data/samples/Data/world.txt', 'utf8').split(/\r?\n/)
             .map(line => line.trim()).filter(line => line && !line.startsWith('//'));

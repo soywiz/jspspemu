@@ -18,6 +18,7 @@ export class GpuStats {
     hashMemorySize = 0;
     webgpuBufferCount = 0;
     webgpuUploadBytes = 0;
+    presentedFrames = 0;
 
     constructor() {
     }

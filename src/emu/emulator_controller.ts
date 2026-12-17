@@ -124,6 +124,7 @@ export class EmulatorController {
     }
 
     get hasSavedState() { return this.emulator.hasSavedState; }
+    get presentedFrames() { return this.driver.stats.presentedFrames; }
     saveState() { return this.emulator.saveState(); }
     loadState() { return this.emulator.loadState(); }
 }

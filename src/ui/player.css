@@ -99,6 +99,7 @@ main.shell { display: grid; min-height: 0; padding-block: 12px; }
 .player-footer { min-height: 40px; }
 .player-game { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px ui-monospace, monospace; }
 .status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.frame-rate { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 6ch; text-align: right; white-space: nowrap; }
 .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #747888; }
 .status[data-state='playing']::before { background: #8adaae; box-shadow: 0 0 9px #8adaae57; }
 .status[data-state='loading']::before { background: var(--accent); }

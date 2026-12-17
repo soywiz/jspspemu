@@ -129,6 +129,7 @@ export class Framebuffer {
             const encoder = this.device.createCommandEncoder();
             this.present(encoder);
             this.device.queue.submit([encoder.finish()]);
+            this.stats.presentedFrames++;
         }
         return !!matches(this.presented);
     }

@@ -17,6 +17,7 @@ const dropMessage = element('drop-message');
 const screenTitle = element('screen-title');
 const description = element('screen-description');
 const status = element('player-status');
+const frameRate = element('frame-rate');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
 const headerFullscreen = element<HTMLButtonElement>('header-fullscreen');
@@ -47,6 +48,7 @@ let controller: EmulatorController | undefined;
 let currentLaunch: string | File | undefined;
 let launchSequence = 0;
 let changingState = false;
+let frameRateTimer: number | undefined;
 
 type Demo = { name: string, url: string, row: HTMLLIElement, button: HTMLButtonElement };
 let demos: Demo[] = [];
@@ -173,6 +175,24 @@ function setStatus(state: string, label: string, title: string, details: string)
     message.hidden = state === 'playing';
 }
 
+function watchFrameRate(emulator?: EmulatorController) {
+    clearInterval(frameRateTimer);
+    frameRate.hidden = true;
+    if (!emulator) return;
+    let frames = emulator.presentedFrames;
+    let time = performance.now();
+    frameRateTimer = window.setInterval(() => {
+        const now = performance.now();
+        const presented = emulator.presentedFrames;
+        const count = presented - frames;
+        const fps = Math.round(count * 1000 / (now - time));
+        frameRate.hidden = document.hidden || (count === 0 && frameRate.hidden);
+        frameRate.textContent = `${fps} FPS`;
+        frames = presented;
+        time = now;
+    }, 1000);
+}
+
 function setDragging(active: boolean) {
     screen.classList.toggle('dragging', active);
     dropMessage.hidden = !active;
@@ -201,6 +221,7 @@ async function load(source: string | File) {
     loading = true;
     launchSequence++;
     playing = false;
+    watchFrameRate();
     share.disabled = true;
     choose.disabled = openUrl.disabled = backend.disabled = true;
     updateDemoButtons();
@@ -219,6 +240,7 @@ async function load(source: string | File) {
         game.textContent = title || name;
         game.title = game.textContent;
         playing = true;
+        watchFrameRate(emulator);
         currentLaunch = source;
         const permalink = new URL(location.href);
         permalink.hash = typeof source === 'string' ? source : '';
