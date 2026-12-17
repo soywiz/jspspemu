@@ -5,6 +5,7 @@ import { DummyPspDisplay } from '../../src/core/display';
 import { ElfPspModuleExport, PspElfLoader } from '../../src/hle/elf_psp';
 import { EmulatorContext } from '../../src/emu/context';
 import {Emulator} from "../../src/emu/emulator";
+import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {MemoryAsyncStream, Stream} from "../../src/global/stream";
 import {getMemoryInstance} from "../../src/core/memory";
 import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
@@ -38,6 +39,34 @@ describe('elf', () => {
         const elf = new PspElfLoader(memory, memoryManager, moduleManager, syscallManager);
         elf.load(stream);
         assert.ok(true)
+    });
+
+    it('persists a guest module loaded after the save-state bindings were created', () => {
+        const newRuntime = () => {
+            const memory = getMemoryInstance();
+            const context = new EmulatorContext();
+            const memoryManager = new MemoryManager();
+            const moduleManager = new ModuleManager(context);
+            const syscallManager = new SyscallManager(context);
+            registerModulesAndSyscalls(syscallManager, moduleManager);
+            const root = {module: null as PspElfLoader | null, memoryManager};
+            const bindings = new StateBindings(root, {memory, moduleManager, syscallManager});
+            const load = () => {
+                const module = new PspElfLoader(memory, memoryManager, moduleManager, syscallManager);
+                module.load(stream.sliceFrom(0));
+                return module;
+            };
+            return {root, bindings, load};
+        };
+        const source = newRuntime();
+        const module = source.root.module = source.load();
+        const data = encodeState(source.root, source.bindings, 'module', 0, false);
+
+        const restored = newRuntime();
+        decodeState(data, restored.bindings, 'module').restore();
+        assert.ok(restored.root.module instanceof PspElfLoader);
+        assert.equal(restored.root.module!.getLifecycleEntry(true), module.getLifecycleEntry(true));
+        assert.equal(restored.root.module!.textSize, module.textSize);
     });
 
     it('uses the executable startup thread stack size when booting', async () => {

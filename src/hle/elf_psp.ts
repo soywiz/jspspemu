@@ -97,11 +97,11 @@ class InstructionReader {
 }
 
 export class PspElfLoader implements ISymbolLookup {
+    private static readonly assembler = new MipsAssembler();
     // @ts-ignore
     private elfLoader: ElfLoader;
     // @ts-ignore
     moduleInfo: ElfPspModuleInfo;
-	assembler = new MipsAssembler();
 	baseAddress: number = 0;
     // @ts-ignore
 	partition: MemoryPartition;
@@ -534,7 +534,7 @@ export class PspElfLoader implements ISymbolLookup {
         const callStream = this.memory.sliceWithSize(moduleImport.callAddress, moduleImport.functionCount * 8);
         const registeredNativeFunctions: NativeFunction[] = [];
         const unresolved: string[] = [];
-        const returnInstruction = this.assembler.assemble(0, 'jr $31')[0].IDATA;
+        const returnInstruction = PspElfLoader.assembler.assemble(0, 'jr $31')[0].IDATA;
 
         for (let index = 0; index < moduleImport.functionCount; index++) {
             const nid = nidsStream.readUInt32();
@@ -554,7 +554,7 @@ export class PspElfLoader implements ISymbolLookup {
             const syscall = this.syscallManager.register(native);
             this.importSyscalls.push(syscall);
             callStream.writeInt32(returnInstruction);
-            callStream.writeInt32(this.assembler.assemble(0, sprintf('syscall %d', syscall))[0].IDATA);
+            callStream.writeInt32(PspElfLoader.assembler.assemble(0, sprintf('syscall %d', syscall))[0].IDATA);
         }
         if (unresolved.length) console.warn('Unresolved PSP imports:', unresolved);
         return {name: moduleImport.name, registeredNativeFunctions};
