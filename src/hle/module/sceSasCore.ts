@@ -382,31 +382,40 @@ class SasCore {
 
 	mix(output: Stream, withMix: boolean, leftVolume: number, rightVolume: number) {
 		const grain = this.grainSamples;
+		const multichannel = this.outputMode === OutputMode.MULTICHANNEL;
+		const dry = multichannel || this.waveformEffectIsDry;
+		const wet = multichannel || this.waveformEffectIsWet;
 		if (this.mixBuffer.length < grain * 4) this.mixBuffer = new Int32Array(grain * 4);
 		const buffer = this.mixBuffer;
 		buffer.fill(0, 0, grain * 4);
 		for (const voice of this.voices) {
 			if (voice.paused || !voice.playing) continue;
+			const pitch = voice.source instanceof SasNoise ? PSP_SAS_PITCH_BASE : voice.pitch;
+			const {leftVolume: left, rightVolume: right, effectLeftVolume, effectRightVolume} = voice;
 			for (let i = 0; i < grain && voice.playing; i++) {
-				const sample = voice.renderSample();
-				buffer[i] += (sample * voice.leftVolume) >> 12;
-				buffer[i + grain] += (sample * voice.rightVolume) >> 12;
-				buffer[i + grain * 2] += (sample * voice.effectLeftVolume) >> 12;
-				buffer[i + grain * 3] += (sample * voice.effectRightVolume) >> 12;
+				const sample = voice.renderSample(pitch);
+				if (dry) {
+					buffer[i] += (sample * left) >> 12;
+					buffer[i + grain] += (sample * right) >> 12;
+				}
+				if (wet) {
+					buffer[i + grain * 2] += (sample * effectLeftVolume) >> 12;
+					buffer[i + grain * 3] += (sample * effectRightVolume) >> 12;
+				}
 			}
 		}
-		if (this.outputMode === OutputMode.MULTICHANNEL) {
+		if (multichannel) {
 			for (let i = 0; i < grain * 4; i++) output.writeInt16(MathUtils.clamp(buffer[i], -32768, 32767));
 			return;
 		}
-		if (this.waveformEffectIsWet) {
+		if (wet) {
 			this.reverb.process(buffer.subarray(grain * 2, grain * 3), buffer.subarray(grain * 3, grain * 4), this.wetVolumeLeft, this.wetVolumeRight);
 		}
 		const input = withMix ? output.clone() : undefined;
 		for (let i = 0; i < grain; i++) {
-			let left = this.waveformEffectIsDry ? buffer[i] : 0;
-			let right = this.waveformEffectIsDry ? buffer[i + grain] : 0;
-			if (this.waveformEffectIsWet) {
+			let left = dry ? buffer[i] : 0;
+			let right = dry ? buffer[i + grain] : 0;
+			if (wet) {
 				left += buffer[i + grain * 2];
 				right += buffer[i + grain * 3];
 			}
@@ -476,7 +485,7 @@ class Voice {
 		if (this.source?.hasMore) return this.source.getNextSample().left;
 	}
 
-	renderSample() {
+	renderSample(pitch: number) {
 		if (this.keyOnDelay > 0) {
 			this.keyOnDelay--;
 			// The VAG path adds one silent sample while the envelope already advances.
@@ -493,7 +502,7 @@ class Voice {
 		const sample = value - (((value - next) * this.sampleFraction) >> 12);
 		const height = (Math.max(0, this.envelope.height) + 0x4000) >> 15;
 		this.envelope.step();
-		this.sampleFraction += this.source instanceof SasNoise ? PSP_SAS_PITCH_BASE : this.pitch;
+		this.sampleFraction += pitch;
 		while (this.sampleFraction >= PSP_SAS_PITCH_BASE) {
 			this.sampleFraction -= PSP_SAS_PITCH_BASE;
 			this.currentSample = this.nextSample;
