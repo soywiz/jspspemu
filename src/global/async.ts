@@ -62,7 +62,7 @@ export function toArrayBuffer(buffer:any) {
 
 const isNodeJs = (typeof XMLHttpRequest === 'undefined')
 
-const fs: any = isNodeJs ? (0, eval)('require')('fs') : null;
+const fs: any = isNodeJs ? (globalThis.process as any)?.getBuiltinModule?.('fs') : null;
 
 export const readLocalDirectory: ((path: string) => Promise<HostDirectory>) | undefined = isNodeJs ? async path => {
     const stat = async (name: string, file: string): Promise<HostDirectoryEntry> => {
