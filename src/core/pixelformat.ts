@@ -46,20 +46,36 @@ export class PixelConverter {
 	}
 
 	static unswizzleInline(format: PixelFormat, from: Uint8Array, width: number, height: number) {
+        const pixels = PixelConverter.unswizzle(format, from, width, height);
+        ArrayBufferUtils.copy(pixels, 0, from, 0, pixels.length);
+    }
+
+    static unswizzle(format: PixelFormat, input: Uint8Array, width: number, height: number) {
         const rowWidth = PixelConverter.getSizeInBytes(format, width);
-        const textureHeight = height;
-        const size = rowWidth * textureHeight;
-        const temp = new Uint8Array(size);
-        PixelConverter.unswizzle(from, temp, rowWidth, textureHeight);
-		ArrayBufferUtils.copy(temp, 0, from, 0, size);
-	}
-
-	private static unswizzle(input: Uint8Array, output: Uint8Array, rowWidth: number, textureHeight: number) {
-        const pitch = ToInt32((rowWidth - 16) / 4);
+        const output = new Uint8Array(rowWidth * height);
         const bxc = ToInt32(rowWidth / 16);
-        const byc = ToInt32(textureHeight / 8);
-        const pitch4 = ToInt32(pitch * 4);
+        const byc = ToInt32(height / 8);
+        const tileBytes = bxc * byc * 128;
+        if (rowWidth % 4 === 0 && (input.byteOffset & 3) === 0 && input.length >= tileBytes) {
+            const source = new Uint32Array(input.buffer, input.byteOffset, tileBytes / 4);
+            const destination = new Uint32Array(output.buffer);
+            const stride = rowWidth / 4;
+            let src = 0;
+            for (let by = 0; by < byc; by++) {
+                for (let bx = 0; bx < bxc; bx++) {
+                    let dest = by * stride * 8 + bx * 4;
+                    for (let row = 0; row < 8; row++, dest += stride) {
+                        destination[dest] = source[src++];
+                        destination[dest + 1] = source[src++];
+                        destination[dest + 2] = source[src++];
+                        destination[dest + 3] = source[src++];
+                    }
+                }
+            }
+            return output;
+        }
 
+        const pitch4 = ToInt32((rowWidth - 16) / 4) * 4;
         let src = 0;
         let ydest = 0;
         for (let by = 0; by < byc; by++) {
@@ -67,14 +83,14 @@ export class PixelConverter {
             for (let bx = 0; bx < bxc; bx++) {
                 let dest = xdest;
                 for (let n = 0; n < 8; n++, dest += pitch4) {
-					//ArrayBufferUtils.copy(input, src, output, dest, 16);
-					for (let m = 0; m < 16; m++) output[dest++] = input[src++];
-				}
-				xdest += 16;
-			}
-			ydest += rowWidth * 8;
-		}
-	}
+                    for (let m = 0; m < 16; m++) output[dest++] = input[src++];
+                }
+                xdest += 16;
+            }
+            ydest += rowWidth * 8;
+        }
+        return output;
+    }
 	
 	static decodeIndex(format: PixelFormat, from: Uint8Array, to: Uint8Array):Uint8Array {
 		switch (format) {
@@ -116,8 +132,12 @@ export class PixelConverter {
         const opaque = useAlpha ? 0 : 0xFF000000;
         const color = (index: number) => palette[(((index >>> shift) & mask) | start) + bank] | opaque;
         if (format === PixelFormat.PALETTE_T4) {
-            for (let pixel = 0; pixel < to.length; pixel++) {
-                to[pixel] = color((from[pixel >> 1] >> ((pixel & 1) * 4)) & 15);
+            const colors = new Uint32Array(16);
+            for (let index = 0; index < colors.length; index++) colors[index] = color(index);
+            for (let pixel = 0; pixel < to.length; pixel += 2) {
+                const indices = from[pixel >> 1] | 0;
+                to[pixel] = colors[indices & 15];
+                to[pixel + 1] = colors[indices >>> 4];
             }
         } else if (format === PixelFormat.PALETTE_T8) {
             for (let pixel = 0; pixel < to.length; pixel++) to[pixel] = color(from[pixel]);

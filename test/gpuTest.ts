@@ -22,12 +22,36 @@ import {DummyPspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
-import {PixelFormat} from "../src/core/pixelformat";
+import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
 import {readFileSync} from "fs";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('unswizzles complete tiles and preserves partial source bytes', () => {
+        const width = 64, height = 16, rowBytes = width / 2;
+        const data = Uint8Array.from({length: rowBytes * height}, (_, i) => (i * 13 + (i >>> 7)) & 255);
+        const unaligned = new Uint8Array(data.length + 1);
+        unaligned.set(data, 1);
+        for (const source of [data, unaligned.subarray(1), data.subarray(0, -3)]) {
+            const pixels = PixelConverter.unswizzle(PixelFormat.PALETTE_T4, source, width, height);
+            assert.equal(pixels.length, rowBytes * height);
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < rowBytes; x++) {
+                    const tile = (y >> 3) * (rowBytes >> 4) + (x >> 4);
+                    assert.equal(pixels[y * rowBytes + x], source[tile * 128 + (y & 7) * 16 + (x & 15)] ?? 0);
+                }
+            }
+        }
+    });
+
+    it('decodes both nibbles of a paletted texel byte through the CLUT', () => {
+        const palette = Uint32Array.from({length: 32}, (_, i) => 0x00112200 | i);
+        const pixels = PixelConverter.decode(PixelFormat.PALETTE_T4, Uint8Array.of(0xE2, 0x75), new Uint32Array(3),
+            false, palette, 8, 1, 3, 16);
+        assert.equal(pixels.join(','), [0xFF112219, 0xFF11221b, 0xFF11221a].join(','));
+    });
+
     it('fences groups of deferred draws and waits before letting more groups accumulate', async () => {
         const fences: (() => void)[] = [];
         let deferred = true;

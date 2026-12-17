@@ -79,9 +79,10 @@ class Texture {
         const {sampledWidth: width, sampledHeight: height, rowStride: stride} = mip;
         const format = texture.pixelFormat;
         const compressed = dxtBlockSize(format) !== 0;
-        const data = new Uint8Array(mip.sizeInBytes);
-        data.set(source);
-        if (texture.swizzled && !compressed) PixelConverter.unswizzleInline(format, data, stride, height);
+        const swizzled = texture.swizzled && !compressed;
+        const data = swizzled ? PixelConverter.unswizzle(format, source, stride, height) :
+            new Uint8Array(mip.sizeInBytes);
+        if (!swizzled) data.set(source);
 
         const {indexOffset, shift, mask} = texture.clut;
         const bankOffset = !texture.mipmapSeparateClut ? 0 : format === PixelFormat.PALETTE_T4 ? level * 16 : (level & 1) * 256;
