@@ -9,6 +9,7 @@ const CYCLES_PER_MICROSECOND = 222;
 const MAX_HOST_TIMEOUT = 0x7FFFFFFF;
 const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
+const MAX_HOST_CLOCK_LEAD_MS = 0.75;
 
 export class KernelClock {
     // Compiled CPU blocks account for cycles in place and call back only at a deadline.
@@ -102,13 +103,14 @@ export class KernelClock {
             this.idleStart = this.hostClockOffset + guestMs;
         }
         const milliseconds = this.timeUntilDeadline / CYCLES_PER_MILLISECOND - (now - this.idleStart);
-        if (milliseconds <= 0) {
-            if (this.followHostTime) {
-                this.leaveIdle();
-                this.wakeScheduler();
-            }
+        if (this.followHostTime && milliseconds <= MAX_HOST_CLOCK_LEAD_MS) {
+            // Avoid rounding a near guest deadline up to a whole host timer tick.
+            this.cycles = Math.max(this.cycles, timer.deadline);
+            this.idleStart = undefined;
+            this.wakeScheduler();
             return;
         }
+        if (milliseconds <= 0) return;
         if (milliseconds > MAX_HOST_TIMEOUT) {
             this.idleTimer = setTimeout(() => {
                 this.leaveIdle();
