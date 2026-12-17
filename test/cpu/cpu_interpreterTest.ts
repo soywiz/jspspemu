@@ -102,6 +102,27 @@ describe("cpu_interpreter", () => {
         assert.equal(state.fcr31 & 0x1004, 0x1004);
     });
 
+    it('defaults to PSP dot rounding and switches to floating-point dot products when requested', () => {
+        const config = new CpuConfig(true);
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        state.vfpr_i[0] = 0x3f800800;
+        state.vfpr_i[1] = 0x3f800801;
+        const dot = () => {
+            state.vfpuDot(2, 0, 1, VectorSize.Single, false);
+            return state.vfpr_i[2];
+        };
+        assert.equal(config.vfpuPrecision, 'accurate');
+        assert.equal(dot(), 0x3f801001);
+        config.vfpuPrecision = 'fast';
+        assert.equal(dot(), 0x3f801002);
+        config.vfpuPrecision = 'accurate';
+        assert.equal(dot(), 0x3f801001);
+        config.vfpuPrecision = 'fast';
+        state.vfpr_i[0] = 0x7f800000;
+        state.vfpr_i[1] = 0;
+        assert.equal(dot(), 0x7f800001);
+    });
+
     it('yields and resumes a CPU-bound loop that performs no syscalls', () => {
         const memory = new TestMemory(1024);
         const entry = 0x100;

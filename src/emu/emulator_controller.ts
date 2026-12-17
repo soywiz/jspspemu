@@ -30,7 +30,7 @@ export class EmulatorController {
             emulator.display.setEnabledDisplay(!webGpu);
         };
         this.touch = new Html5Touch(touchControls);
-        this.debugOverlay = new DebugOverlay(debugTools, driver, frozen => {
+        this.debugOverlay = new DebugOverlay(debugTools, driver, emulator.cpuConfig, frozen => {
             if (emulator.gpu) {
                 emulator.gpu.freezing.value = frozen;
                 if (frozen && frameContext === emulator.context) {

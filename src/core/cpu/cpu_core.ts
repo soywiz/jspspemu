@@ -17,9 +17,9 @@ import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, VfpuExponentOperation, vfpuFlushDenormal,
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
     vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector,
-    vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
+    VfpuPrecision, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -268,10 +268,14 @@ export type CpuBackend = 'interpreter' | 'javascript' | 'wasm';
 export class CpuConfig {
     backend: CpuBackend;
     compilation = new CpuCompilationStats();
+    private dotProduct = vfpuDotBits;
 
     constructor(interpreted = false) { this.backend = interpreted ? 'interpreter' : 'javascript' }
     get interpreted() { return this.backend === 'interpreter' }
     set interpreted(value: boolean) { this.backend = value ? 'interpreter' : 'javascript' }
+    get vfpuDotProduct() { return this.dotProduct; }
+    get vfpuPrecision(): VfpuPrecision { return this.dotProduct === vfpuDotBitsFast ? 'fast' : 'accurate'; }
+    set vfpuPrecision(precision: VfpuPrecision) { this.dotProduct = precision === 'fast' ? vfpuDotBitsFast : vfpuDotBits; }
 }
 
 const uninitializedThreadRegister = 0xdeadbeef | 0;
@@ -1673,8 +1677,9 @@ export class CpuState extends Instruction {
         const prefixedRight = right[last].slice();
         this.vpfxs.transformValues(prefixedLeft, prefixedLeft, true);
         this.vpfxt.transformValues(prefixedRight, prefixedRight, true);
-        const rows = right.map(row => left.map(column => vfpuDotBits(column, row)));
-        rows[last][last] = vfpuDotBits(prefixedLeft, prefixedRight);
+        const dot = this.config.vfpuDotProduct;
+        const rows = right.map(row => left.map(column => dot(column, row)));
+        rows[last][last] = dot(prefixedLeft, prefixedRight);
         this.writeVfpuMatrix(destination, size, rows, true);
     }
 
@@ -1688,7 +1693,8 @@ export class CpuState extends Instruction {
         const input = Array.from({length: 4}, (_, lane) => lane < size ? this.vfpr_i[registers[lane]] : 0);
         const last = size - 1;
         const unprefixed = input.map((value, lane) => lane < inputSize ? value : lane === last ? 0x3f800000 : 0);
-        const values = matrix.map(row => vfpuDotBits(row, unprefixed));
+        const dot = this.config.vfpuDotProduct;
+        const values = matrix.map(row => dot(row, unprefixed));
 
         // Only the final dot uses prefixes. T supplies the implicit homogeneous coordinate and padding.
         this.vpfxs.transformValues(matrix[last], matrix[last], true);
@@ -1696,7 +1702,7 @@ export class CpuState extends Instruction {
         const constants = (15 & ~((1 << inputSize) - 1)) << 12;
         const force = inputSize < size ? constants | (1 << (2 * last)) : constants;
         this.vpfxt.transformValues(input, input, true, clear, force);
-        values[last] = vfpuDotBits(matrix[last], input);
+        values[last] = dot(matrix[last], input);
         this.writeVfpuLastLanePrefix(getVectorRegs(destination, size), values);
     }
 
@@ -1721,7 +1727,7 @@ export class CpuState extends Instruction {
         // The T prefix uses one, one half, one third or one quarter as a weight per lane.
         const factors = this.readVfpuBits(source, size, VectorSize.Quad, this.vpfxt,
             average ? 0xfff : 0xff, average ? weights[size] : 0xf055);
-        this.vfpuWriteImmediate(destination, vfpuDotBits(values, factors));
+        this.vfpuWriteImmediate(destination, this.config.vfpuDotProduct(values, factors));
     }
 
     int_vfad() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
@@ -1956,7 +1962,7 @@ export class CpuState extends Instruction {
             if (size === VectorSize.Pair) {
                 prefixedLeft[0] = prefixedLeft[2];
                 prefixedRight[0] = prefixedRight[2];
-                last = vfpuDotBits(prefixedLeft, prefixedRight, 1);
+                last = this.config.vfpuDotProduct(prefixedLeft, prefixedRight, 1);
             } else {
                 // Invalid swizzles supply padding, which does not participate in infinity checks.
                 for (let lane = 0; lane < 4; lane++) {
@@ -1964,7 +1970,7 @@ export class CpuState extends Instruction {
                         prefixedLeft[lane] = prefixedRight[lane] = 0;
                     }
                 }
-                last = vfpuDotBits(prefixedLeft, prefixedRight);
+                last = this.config.vfpuDotProduct(prefixedLeft, prefixedRight);
             }
         }
         if (size === VectorSize.Pair) {
@@ -1985,7 +1991,7 @@ export class CpuState extends Instruction {
         const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
         left[0] = a; left[1] = b;
         right[0] = c; right[1] = d ^ 0x80000000;
-        return vfpuDotBits(left, right, 2);
+        return this.config.vfpuDotProduct(left, right, 2);
     }
 
     "int_vcrsp.s"() { this.runVfpuCross(); }
@@ -2003,16 +2009,17 @@ export class CpuState extends Instruction {
         const right = getVectorRegs(target, VectorSize.Quad).map(register => this.vfpr_i[register]);
         const [x, y, z, w] = right;
         const sign = 0x80000000;
+        const dot = this.config.vfpuDotProduct;
         const results = [
-            vfpuDotBits(left, [w, z, y ^ sign, x]),
-            vfpuDotBits(left, [z ^ sign, w, x, y]),
-            vfpuDotBits(left, [y, x ^ sign, w, z]),
+            dot(left, [w, z, y ^ sign, x]),
+            dot(left, [z ^ sign, w, x, y]),
+            dot(left, [y, x ^ sign, w, z]),
         ];
         const prefixedLeft = [0, 0, 0, 0], prefixedRight = [0, 0, 0, 0];
         this.vpfxs.transformValues(left, prefixedLeft, true);
         this.vpfxt.transformValues(right, prefixedRight, true, 0x000f00ff, 0x000700e4);
         this.vfpuStore_i(out.slice(0, 3), results);
-        this.vpfxd.storeTransformedValues(this.vfpr_i, [out[3]], [vfpuDotBits(prefixedLeft, prefixedRight)], true);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, [out[3]], [dot(prefixedLeft, prefixedRight)], true);
         this.eatPrefixes();
     }
 
@@ -2049,7 +2056,7 @@ export class CpuState extends Instruction {
         const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
         this.readVfpuScratch(left, source, size, this.vpfxs, clear, force);
         this.readVfpuScratch(right, target, size, this.vpfxt);
-        this.vfpuWriteImmediate(destination, vfpuDotBits(left, right));
+        this.vfpuWriteImmediate(destination, this.config.vfpuDotProduct(left, right));
     }
 
     int_vdot() { this.vfpuDot(this.VD, this.VS, this.VT, this.ONE_TWO, false); this.advance_pc(); }
@@ -2059,7 +2066,7 @@ export class CpuState extends Instruction {
         const left = this.readVfpuBits(source, size, VectorSize.Quad);
         const right = this.readVfpuBits(target, size, VectorSize.Quad, this.vpfxt, 0x0f, 0x01);
         left[1] ^= 0x80000000;
-        this.vfpuWriteImmediate(destination, vfpuDotBits(left, right));
+        this.vfpuWriteImmediate(destination, this.config.vfpuDotProduct(left, right));
     }
 
     int_vdet() { this.vfpuDeterminant(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }

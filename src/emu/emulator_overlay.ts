@@ -1,4 +1,5 @@
 import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
+import type { CpuConfig } from '../core/cpu/cpu_core';
 import { GpuStats } from '../core/gpu/gpu_stats';
 import { numberToFileSize, numberToSeparator } from '../global/utils';
 import { dropboxClient } from '../hle/vfs/vfs_dropbox';
@@ -39,6 +40,7 @@ export class DebugOverlay {
     constructor(
         root: HTMLElement,
         private driver: WebGpuPspDrawDriver,
+        cpuConfig: CpuConfig,
         private freezeGpu: (freeze: boolean) => void,
         dumpCommands: () => void,
     ) {
@@ -82,6 +84,17 @@ export class DebugOverlay {
             driver.redrawLastTransfer();
         });
         this.addField('Render scale', resolution);
+
+        const vfpu = document.createElement('select');
+        vfpu.add(new Option('Accurate', 'accurate'));
+        vfpu.add(new Option('Fast', 'fast'));
+        cpuConfig.vfpuPrecision = localStorage.getItem('jspspemu.vfpuPrecision') === 'fast' ? 'fast' : 'accurate';
+        vfpu.value = cpuConfig.vfpuPrecision;
+        vfpu.addEventListener('change', () => {
+            cpuConfig.vfpuPrecision = vfpu.value === 'fast' ? 'fast' : 'accurate';
+            localStorage.setItem('jspspemu.vfpuPrecision', cpuConfig.vfpuPrecision);
+        });
+        this.addField('VFPU dot products', vfpu);
 
         this.addRenderToggle('Colors', 'enableColors');
         this.addRenderToggle('Antialiasing', 'antialiasing');

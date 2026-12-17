@@ -3,6 +3,7 @@ import {arcSineSegments, exponentSegments, logarithmSegments, reciprocalSegments
     squareRootSegments} from './cpu_vfpu_tables';
 
 export const enum VectorSize { Single = 1, Pair = 2, Triple = 3, Quad = 4 }
+export type VfpuPrecision = 'accurate' | 'fast';
 
 export const enum VfpuTrigOperation { Sine, Cosine, NegativeSine }
 export const enum VfpuExponentOperation { Vsbz, Vlgb, Vsbn, Vwbn }
@@ -240,6 +241,20 @@ export function vfpuMinMaxKey(bits: number) {
 
 const dotProducts = new Int32Array(VectorSize.Quad);
 const dotExponents = new Int32Array(VectorSize.Quad);
+const fastDotBits = new Int32Array(2);
+const fastDotFloats = new Float32Array(fastDotBits.buffer);
+
+export function vfpuDotBitsFast(left: number[], right: number[], count = left.length) {
+    let sum = 0;
+    for (let lane = 0; lane < count; lane++) {
+        fastDotBits[0] = vfpuFlushDenormal(left[lane]);
+        fastDotBits[1] = vfpuFlushDenormal(right[lane]);
+        sum += fastDotFloats[0] * fastDotFloats[1];
+    }
+    // Keep the PSP result for exceptional operands and results near zero.
+    if (!Number.isFinite(sum) || Math.abs(sum) < 2 ** -126) return vfpuDotBits(left, right, count);
+    return MathFloat.reinterpretFloatAsInt(sum);
+}
 
 export function vfpuDotBits(left: number[], right: number[], count = left.length) {
     const fractionMask = 0x7fffff;
