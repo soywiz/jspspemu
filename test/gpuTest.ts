@@ -13,7 +13,7 @@ import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
-import {FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
+import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
@@ -177,9 +177,12 @@ describe('gpu', () => {
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
+        const snapshots: FramebufferReadbackRows[] = [];
+        const packRows: number[] = [];
         const encoder = {
             beginRenderPass: () => ({end() {}}),
-            beginComputePass: () => ({setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {}}),
+            beginComputePass: () => ({setPipeline() {}, setBindGroup() {},
+                dispatchWorkgroups(_x: number, y: number) { packRows.push(y); }, end() {}}),
             copyBufferToBuffer() { stagingCopies++; }, copyTextureToBuffer() {}, finish() {},
             copyBufferToTexture() { stencilRestores++; },
         } as unknown as GPUCommandEncoder;
@@ -190,12 +193,15 @@ describe('gpu', () => {
             createShaderModule: () => ({}), createBindGroup: () => ({}),
             createComputePipeline: () => ({getBindGroupLayout: () => ({})}),
             createCommandEncoder: () => encoder,
-            queue: {submit() {}, writeTexture() { uploads++; }},
+            queue: {submit() {}, writeBuffer() {}, writeTexture() { uploads++; }},
         } as unknown as GPUDevice;
-        const lazyReadback = {capture: (size: number) => ({buffer: {size}, snapshot: new FramebufferSnapshot(() => {
-            downloads++;
-            return new Uint32Array(size / 4).fill(0xffffffff);
-        })})};
+        const lazyReadback = {capture(size: number, rows: FramebufferReadbackRows) {
+            snapshots.push(rows);
+            return {buffer: {size}, snapshot: new FramebufferSnapshot(() => {
+                downloads++;
+                return new Uint32Array(size / 4).fill(0xffffffff);
+            })};
+        }};
         const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
             lazyReadback as unknown as LazyFramebufferReadback);
         const state = new GpuState();
@@ -236,6 +242,9 @@ describe('gpu', () => {
         frame.markColorRows(4, 8);
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
+        assert.equal(JSON.stringify(snapshots[snapshots.length - 1]),
+            JSON.stringify({firstColorRow: 2, colorRows: 4, depthRows: 0, stencil: true}));
+        assert.equal(packRows[packRows.length - 1], 1);
         const before = downloads;
         // The coverage is in host pixels at 2× and only rows 2 through 5 are modified.
         assert.equal(memory.lwu(base + 512 * 4 * 64), 0xffffffff);
@@ -267,6 +276,8 @@ describe('gpu', () => {
         frame.markColorRows(2, 12);
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
+        assert.equal(JSON.stringify(snapshots[snapshots.length - 1]),
+            JSON.stringify({firstColorRow: 1, colorRows: 6, depthRows: 0, stencil: false}));
         assert.equal(uploads, before565 + 4);
         assert.equal(downloads, beforeRebind);
         assert.equal(memory.lhu(base + 0x140000 + 2 * 512 * 2), 0xffff);
@@ -276,6 +287,10 @@ describe('gpu', () => {
         select(0x140000);
         frame.ensureColorRows(6, 2);
         assert.equal(uploads, before565 + 5);
+        const beforeStage = packRows.length;
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        assert.equal(packRows.length, beforeStage);
         frame.dispose();
     });
 

@@ -3,6 +3,13 @@ import {GPUBufferUsage} from './flags';
 
 type WritePixels = (destination: Uint8Array, pixels: Uint32Array) => void;
 
+export interface FramebufferReadbackRows {
+    firstColorRow: number;
+    colorRows: number;
+    depthRows: number;
+    stencil: boolean;
+}
+
 export class FramebufferSnapshot {
     private pixels?: Uint32Array;
     private references = 1;
@@ -30,6 +37,7 @@ export class FramebufferSnapshot {
 
 const downloadShader = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> pixels: array<u32>;
+@group(0) @binding(1) var<uniform> rows: vec4u;
 override width: u32;
 
 @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -38,17 +46,22 @@ override width: u32;
 @fragment fn encode(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let count = arrayLength(&pixels) / 2u;
     let y = u32(position.y);
-    let index = y * width + u32(position.x);
-    if (index < count) { return vec4f(unpack4x8unorm(pixels[index]).rgb, 1.0); }
-    let color = pixels[index - count];
-    let depth = pixels[index];
-    return vec4f(vec3f(f32(color >> 24u), f32(depth & 255u), f32((depth >> 8u) & 255u)) / 255.0, 1.0);
+    let x = u32(position.x);
+    if y < rows.y { return vec4f(unpack4x8unorm(pixels[(rows.x + y) * width + x]).rgb, 1.0); }
+    let row = y - rows.y;
+    var stencil = 0u;
+    var depth = 0u;
+    if rows.w != 0u && row < rows.y { stencil = pixels[(rows.x + row) * width + x] >> 24u; }
+    if row < rows.z { depth = pixels[count + row * width + x]; }
+    return vec4f(vec3f(f32(stencil), f32(depth & 255u), f32((depth >> 8u) & 255u)) / 255.0, 1.0);
 }
 `;
 
 export class LazyFramebufferReadback {
     private readonly buffers = new Map<GPUBuffer, GPUBindGroup>();
     private readonly available: GPUBuffer[] = [];
+    private readonly rows: GPUBuffer;
+    private readonly rowData = new Uint32Array(4);
 
     static async create(device: GPUDevice, stats: GpuStats, width: number, height: number) {
         if (typeof OffscreenCanvas === 'undefined') return undefined;
@@ -74,71 +87,84 @@ export class LazyFramebufferReadback {
 
     private constructor(private device: GPUDevice, private stats: GpuStats, private canvas: OffscreenCanvas,
                         private context: GPUCanvasContext, private output: OffscreenCanvasRenderingContext2D,
-                        private pipeline: GPURenderPipeline) {}
+                        private pipeline: GPURenderPipeline) {
+        this.rows = device.createBuffer({size: this.rowData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+        this.stats.webgpuBufferCount++;
+    }
 
     private allocate(size: number) {
         const buffer = this.device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC});
         this.buffers.set(buffer, this.device.createBindGroup({layout: this.pipeline.getBindGroupLayout(0), entries: [
-            {binding: 0, resource: {buffer}},
+            {binding: 0, resource: {buffer}}, {binding: 1, resource: {buffer: this.rows}},
         ]}));
         this.stats.webgpuBufferCount++;
         return buffer;
     }
 
     private verifyBytes() {
-        const count = this.canvas.width * this.canvas.height / 2;
+        const {width, height} = this.canvas;
+        const count = width * height / 2;
         const buffer = this.allocate(count * 8);
         this.available.push(buffer);
         const colors = Uint32Array.from({length: 256}, (_, i) => (i << 24) | ((i ^ 0x55) << 16) | ((255 - i) << 8) | i);
         const depths = Uint32Array.from({length: 256}, (_, i) => (i << 8) | (255 - i));
         try {
-            this.device.queue.writeBuffer(buffer, 0, colors);
+            this.device.queue.writeBuffer(buffer, width * 4, colors);
             this.device.queue.writeBuffer(buffer, count * 4, depths);
-            const data = this.download(buffer);
-            return colors.every((color, i) => color === data[i] && depths[i] === data[count + i]);
+            const data = this.download(buffer, {firstColorRow: 1, colorRows: 1, depthRows: 1, stencil: true});
+            return colors.every((color, i) => color === data[width + i] && depths[i] === data[count + i]);
         } catch {
             return false;
         }
     }
 
-    capture(size: number) {
+    capture(size: number, rows: FramebufferReadbackRows) {
         let buffer = this.available.pop();
         if (!buffer) {
             // Fall back to the mapped path if older snapshots are still live.
             if (this.buffers.size === 8) return undefined;
             buffer = this.allocate(size);
         }
-        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer), () => this.available.push(buffer), buffer)};
+        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer)};
     }
 
-    private download(buffer: GPUBuffer) {
+    private download(buffer: GPUBuffer, {firstColorRow, colorRows, depthRows, stencil}: FramebufferReadbackRows) {
+        const {width, height} = this.canvas;
+        const readRows = colorRows + Math.max(stencil ? colorRows : 0, depthRows);
+        const count = width * height / 2;
+        this.rowData.set([firstColorRow, colorRows, depthRows, Number(stencil)]);
+        this.device.queue.writeBuffer(this.rows, 0, this.rowData);
         const encoder = this.device.createCommandEncoder();
         const pass = encoder.beginRenderPass({colorAttachments: [
             {view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'},
         ]});
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.buffers.get(buffer)!);
+        pass.setViewport(0, 0, width, readRows, 0, 1);
         pass.draw(3);
         pass.end();
         this.device.queue.submit([encoder.finish()]);
 
         // Reading the WebGPU canvas waits for its drawing buffer. Encode the
         // stencil and depth as opaque RGB so canvas alpha cannot change a byte.
-        const {width, height} = this.canvas;
-        this.output.drawImage(this.canvas, 0, 0);
-        const {data} = this.output.getImageData(0, 0, width, height);
-        const count = width * height / 2;
+        this.output.drawImage(this.canvas, 0, 0, width, readRows, 0, 0, width, readRows);
+        const {data} = this.output.getImageData(0, 0, width, readRows);
+        const words = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
+        const colorCount = colorRows * width;
+        const colorStart = firstColorRow * width;
         const pixels = new Uint32Array(count * 2);
-        for (let i = 0, color = 0, extra = count * 4; i < count; i++, color += 4, extra += 4) {
-            pixels[i] = data[color] | (data[color + 1] << 8) | (data[color + 2] << 16) | (data[extra] << 24);
-            pixels[count + i] = data[extra + 1] | (data[extra + 2] << 8);
+        for (let i = 0; i < colorCount; i++) {
+            const alpha = stencil ? words[colorCount + i] << 24 : 0xff000000;
+            pixels[colorStart + i] = (words[i] & 0xffffff) | alpha;
         }
+        for (let i = 0; i < depthRows * width; i++) pixels[count + i] = (words[colorCount + i] >>> 8) & 0xffff;
         return pixels;
     }
 
     dispose() {
         for (const buffer of this.buffers.keys()) buffer.destroy();
-        this.stats.webgpuBufferCount -= this.buffers.size;
+        this.rows.destroy();
+        this.stats.webgpuBufferCount -= this.buffers.size + 1;
         this.context.unconfigure();
     }
 }

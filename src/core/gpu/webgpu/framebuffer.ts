@@ -128,17 +128,24 @@ const transferShader = /* wgsl */ `
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var stencil: texture_2d<u32>;
 @group(0) @binding(3) var<storage, read_write> pixels: array<u32>;
-override opaqueColor: bool = false;
+@group(0) @binding(4) var<uniform> rows: vec4u;
 
 @compute @workgroup_size(8, 8)
 fn pack(@builtin(global_invocation_id) id: vec3u) {
     let ratio = textureDimensions(color).x / 512u;
-    let pos = id.xy * ratio + ratio / 2u;
-    let index = id.y * 512u + id.x;
-    let rgb = textureLoad(color, pos, 0).rgb;
-    let alpha = select(textureLoad(stencil, pos, 0).x, 255u, opaqueColor);
-    pixels[index] = pack4x8unorm(vec4f(rgb,0)) | (alpha << 24u);
-    pixels[512u * 272u + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
+    if id.y < rows.y {
+        let y = rows.x + id.y;
+        let pos = vec2u(id.x, y) * ratio + ratio / 2u;
+        let rgb = textureLoad(color, pos, 0).rgb;
+        var alpha = 255u;
+        if rows.w != 0u { alpha = textureLoad(stencil, pos, 0).x; }
+        pixels[y * 512u + id.x] = pack4x8unorm(vec4f(rgb,0)) | (alpha << 24u);
+    }
+    if id.y < rows.z {
+        let pos = id.xy * ratio + ratio / 2u;
+        let index = id.y * 512u + id.x;
+        pixels[512u * 272u + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
+    }
 }
 
 @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -163,7 +170,8 @@ export class Framebuffer {
     private readonly packed: GPUBuffer;
     private readonly mapped: GPUBuffer;
     private readonly pack: GPUComputePipeline;
-    private readonly packOpaque: GPUComputePipeline;
+    private readonly packRows: GPUBuffer;
+    private readonly packRowData = new Uint32Array(4);
     private readonly resolve?: GPURenderPipeline;
     private readonly depthView: GPUTextureView;
     private readonly stencilView: GPUTextureView;
@@ -185,6 +193,7 @@ export class Framebuffer {
     private validColorRows?: {first: number; end: number};
     private lastPixels?: Uint32Array;
     private stagedSnapshot?: FramebufferSnapshot;
+    private stagedNoWrites = false;
     private disposed = false;
     allowLazyReadback = true;
 
@@ -205,10 +214,10 @@ export class Framebuffer {
         const bytes = drawWidth * drawHeight * 8;
         this.packed = device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
         this.mapped = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
-        stats.webgpuBufferCount += 2;
+        this.packRows = device.createBuffer({size: this.packRowData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+        stats.webgpuBufferCount += 3;
         const module = device.createShaderModule({code: transferShader});
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
-        this.packOpaque = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack', constants: {opaqueColor: 1}}});
         if (supersample) {
             this.resolve = device.createRenderPipeline({layout: 'auto', vertex: {module, entryPoint: 'corner'},
                 fragment: {module, entryPoint: 'resolve', targets: [{format: 'rgba8unorm'}]}});
@@ -241,13 +250,14 @@ export class Framebuffer {
         return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroups: new Map(), resolveGroup, stencil};
     }
 
-    private packTo(pipeline: GPUComputePipeline, buffer: GPUBuffer) {
+    private packTo(buffer: GPUBuffer) {
         const groups = this.surface.packGroups;
         let group = groups.get(buffer);
         if (!group) {
-            group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+            group = this.device.createBindGroup({layout: this.pack.getBindGroupLayout(0), entries: [
                 {binding: 0, resource: this.surface.attachment.view}, {binding: 1, resource: this.depthView},
                 {binding: 2, resource: this.stencilView}, {binding: 3, resource: {buffer}},
+                {binding: 4, resource: {buffer: this.packRows}},
             ]});
             groups.set(buffer, group);
         }
@@ -463,21 +473,39 @@ export class Framebuffer {
 
     stage(encoder: GPUCommandEncoder) {
         this.readyToPresent = true;
-        const deferred = this.target && this.allowLazyReadback ? this.lazyReadback?.capture(this.packed.size) : undefined;
+        const color = this.colorWriteRows();
+        const depthRows = this.depthRows;
+        this.stagedNoWrites = !!this.target && !color && !depthRows;
+        if (this.stagedNoWrites) return;
+        const stencil = this.target?.format !== PixelFormat.RGBA_5650;
+        const rows = {firstColorRow: color?.first ?? 0, colorRows: color ? color.end - color.first : 0, depthRows, stencil};
+        const deferred = this.target && this.allowLazyReadback ? this.lazyReadback?.capture(this.packed.size, rows) : undefined;
         this.stagedSnapshot = deferred?.snapshot;
+        // The mapped path also supplies the headless screenshot. Keep the full
+        // layout there and only scope the snapshots consumed through VRAM.
+        const colorRows = deferred ? rows.colorRows : drawHeight;
+        const packedDepthRows = deferred ? depthRows : drawHeight;
+        this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, Number(stencil)]);
+        this.device.queue.writeBuffer(this.packRows, 0, this.packRowData);
         const pass = encoder.beginComputePass();
-        const pipeline = this.target?.format === PixelFormat.RGBA_5650 ? this.packOpaque : this.pack;
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, this.packTo(pipeline, deferred?.buffer ?? this.packed));
-        pass.dispatchWorkgroups(drawWidth / 8, drawHeight / 8);
+        pass.setPipeline(this.pack);
+        pass.setBindGroup(0, this.packTo(deferred?.buffer ?? this.packed));
+        pass.dispatchWorkgroups(drawWidth / 8, Math.ceil(Math.max(colorRows, packedDepthRows) / 8));
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.packed.size);
-        const stencil = this.surface.stencil;
-        if (stencil) encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
-            {buffer: stencil, bytesPerRow: this.width}, [this.width,this.height]);
+        const stencilBuffer = this.surface.stencil;
+        if (stencilBuffer && color) encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
+            {buffer: stencilBuffer, bytesPerRow: this.width}, [this.width,this.height]);
     }
 
     readback(): true | Promise<false> {
+        if (this.stagedNoWrites) {
+            this.stagedNoWrites = false;
+            this.firstColorRow = drawHeight;
+            this.endColorRow = 0;
+            this.depthStride = 0;
+            return true;
+        }
         const snapshot = this.stagedSnapshot;
         this.stagedSnapshot = undefined;
         if (!snapshot) return this.readMapped();
@@ -495,19 +523,28 @@ export class Framebuffer {
         return false;
     }
 
-    private storeSnapshot(snapshot: FramebufferSnapshot) {
-        if (this.target && this.firstColorRow < this.target.rows) {
-            let first = this.firstColorRow, end = Math.min(this.endColorRow, this.target.rows);
-            const previous = this.surface.write;
-            const supersedes = previous && first <= previous.endRow && end >= previous.firstRow &&
-                this.memory.hasPendingVramWrite(previous.start, previous.pending) ? previous : undefined;
-            if (supersedes) {
-                // The latest image of this surface also contains its earlier, still-pending rows.
-                first = Math.min(first, supersedes.firstRow);
-                end = Math.max(end, supersedes.endRow);
-            }
-            this.surface.write = this.storeColor(this.target, snapshot, first, end, supersedes);
+    private colorWriteRows() {
+        const target = this.target;
+        if (!target || this.firstColorRow >= target.rows) return;
+        let first = this.firstColorRow, end = Math.min(this.endColorRow, target.rows);
+        const previous = this.surface.write;
+        const supersedes = previous && first <= previous.endRow && end >= previous.firstRow &&
+            this.memory.hasPendingVramWrite(previous.start, previous.pending) ? previous : undefined;
+        // A new snapshot can replace adjoining dirty rows that are still resident.
+        if (supersedes) {
+            first = Math.min(first, supersedes.firstRow);
+            end = Math.max(end, supersedes.endRow);
         }
+        return {target, first, end, supersedes};
+    }
+
+    private get depthRows() {
+        return this.depthStride ? Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - this.depthOffset) / (this.depthStride * 2))) : 0;
+    }
+
+    private storeSnapshot(snapshot: FramebufferSnapshot) {
+        const color = this.colorWriteRows();
+        if (color) this.surface.write = this.storeColor(color.target, snapshot, color.first, color.end, color.supersedes);
         this.firstColorRow = drawHeight;
         this.endColorRow = 0;
         if (this.depthStride) {
@@ -544,7 +581,7 @@ export class Framebuffer {
     private storeDepth(offset: number, stride: number, snapshot: FramebufferSnapshot) {
         const memory = this.memory;
         const width = Math.min(drawWidth, stride);
-        const rows = Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * 2)));
+        const rows = this.depthRows;
         if (!width || !rows) return;
         // Depth words use the deswizzled eDRAM mirror.
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
@@ -593,6 +630,7 @@ export class Framebuffer {
         this.previousDepth.destroy();
         this.packed.destroy();
         this.mapped.destroy();
-        this.stats.webgpuBufferCount -= 2;
+        this.packRows.destroy();
+        this.stats.webgpuBufferCount -= 3;
     }
 }
