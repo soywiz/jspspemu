@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
-import { copyGeTransfer, geTransferUsesVram } from './gpu_transfer';
+import { copyGeTransfer, geTransferUsesVram, geVramUploadRange } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -432,6 +432,10 @@ class PspGpuList {
 		let stats = this.stats;
 		//let startTime = 0;
 		loop: while (totalCommandsLocal < 30000 && (stall4 === 0 || current4 !== stall4)) {
+			if (this.gpu.readsRenderTarget(current4 << 2, 4)) {
+				this.finishPrimBatch();
+				if (this.gpu.finishRenderTargetWrites()) break;
+			}
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
 			let instruction = memory.readGeWord(instructionPC4);
@@ -520,11 +524,16 @@ class PspGpuList {
 				case Op.TSYNC: this.gpu.textureSync(state); break;
 				case Op.CLOAD:
 					this.finishPrimBatch();
+					if (this.gpu.readsRenderTarget(state.texture.clut.address, state.texture.clut.loadSize(p)) &&
+						this.gpu.finishRenderTargetWrites()) {
+						current4 = instructionPC4;
+						break loop;
+					}
 					state.texture.clut.load(memory, p);
 					break;
 				case Op.TRXKICK: {
 					this.finishPrimBatch();
-					if (geTransferUsesVram(state.data) && this.gpu.finishRenderTargetWrites()) {
+					if (this.gpu.transferNeedsBarrier(state.data, p) && this.gpu.finishRenderTargetWrites()) {
 						// Run the copy once earlier draws are visible in VRAM.
 						current4 = instructionPC4;
 						break loop;
@@ -1280,33 +1289,74 @@ export class PspGpu implements Component {
 	private batches: OptimizedBatch[] = [];
 	private readonly colorTargets = new Map<number, number>();
 
+	private overlapsRenderTarget(start: number, end: number) {
+		for (const [address, targetEnd] of this.colorTargets) {
+			if (address < end && start < targetEnd) return true;
+		}
+		return false;
+	}
+
+	readsRenderTarget(address: number, size: number) {
+		if (!this.colorTargets.size || !size || !Memory.isVramAddress(address)) return false;
+		const offset = address & (Memory.EDRAM_SIZE - 1);
+		if (offset + size > Memory.EDRAM_SIZE) return true;
+		const range = this.memory.vramMappedRange(address, size);
+		return this.overlapsRenderTarget(range.start, range.start + range.size);
+	}
+
 	textureReadsRenderTarget(state: GpuState, forceTexture = false) {
 		if (!this.colorTargets.size || (!forceTexture && !state.isTextured)) return false;
 		const texture = state.texture;
 		for (let level = 0; level <= texture.mipmapMaxLevel; level++) {
 			const mipmap = texture.mipmaps[level];
-			if (!Memory.isVramAddress(mipmap.address)) continue;
-			const address = this.memory.mapVramAddress(mipmap.address);
-			const end = address + mipmap.sizeInBytes;
-			for (const [start, targetEnd] of this.colorTargets) {
-				if (start < end && address < targetEnd) return true;
-			}
+			if (this.readsRenderTarget(mipmap.address, mipmap.sizeInBytes)) return true;
 		}
 		return false;
 	}
 
 	finishRenderTargetWrites() { return this.presentBatches() && this.renderPending; }
 
+	transferNeedsBarrier(data: Uint32Array, command: number) {
+		if (!this.batches.length || !geTransferUsesVram(data)) return false;
+		const upload = geVramUploadRange(data, command);
+		if (!upload || this.overlapsRenderTarget(upload.start, upload.start + upload.size)) return true;
+
+		// A later texture upload may replace VRAM views held by earlier draws.
+		const range = this.memory.physicalViewRange(upload.start, upload.size);
+		const copies = new Map<number, Uint8Array>();
+		for (const batch of this.batches) batch.snapshotUploadedTexture(range, copies);
+		return false;
+	}
+
 	queueBatch(batch:OptimizedBatch) {
 		this.batches.push(batch);
-		const stride = batch.stateData[Op.FRAMEBUFWIDTH] & 0x7fc;
-		const format = batch.stateData[Op.PSM] & 0xf;
-		if (!stride || format > PixelFormat.RGBA_8888) return;
-		const offset = batch.stateData[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16);
-		const address = Memory.DEFAULT_FRAME_ADDRESS + offset;
-		const bytes = PixelConverter.getSizeInBytes(format, stride * 272);
-		const end = Math.min(address + bytes, Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
-		this.colorTargets.set(address, Math.max(end, this.colorTargets.get(address) ?? 0));
+		const data = batch.stateData;
+		const base = Memory.DEFAULT_FRAME_ADDRESS, limit = base + Memory.EDRAM_SIZE;
+		const stride = data[Op.FRAMEBUFWIDTH] & 0x7fc;
+		const format = data[Op.PSM] & 0xf;
+		if (stride && format <= PixelFormat.RGBA_8888) {
+			const address = base + (data[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16));
+			// Narrow sprites can wrap past the framebuffer pitch and touch later rows.
+			const scissored = (data[Op.SCISSOR1] || data[Op.SCISSOR2] || (data[Op.CLIPENABLE] & 1)) &&
+				(batch.primType !== PrimitiveType.Sprites || stride >= 512);
+			const top = scissored ? (data[Op.SCISSOR1] >>> 10) & 1023 : 0;
+			const bottom = scissored ? Math.min(272, ((data[Op.SCISSOR2] >>> 10) & 1023) + 1) : 272;
+			const bytes = PixelConverter.getSizeInBytes(format, stride);
+			this.trackRenderTarget(address + top * bytes, Math.min(limit, address + bottom * bytes));
+		}
+		const depthStride = data[Op.ZBUFWIDTH] & 0x7fc;
+		const writesDepth = (data[Op.CLEAR] & 1) ? data[Op.CLEAR] & 0x400 :
+			(data[Op.ZTESTENABLE] & 1) && !(data[Op.ZMSK] & 0xffff);
+		if (depthStride && writesDepth) {
+			const offset = data[Op.ZBUFPTR] & (Memory.EDRAM_SIZE - 16);
+			const virtualAddress = base + 3 * Memory.EDRAM_SIZE + offset;
+			const depth = this.memory.vramMappedRange(virtualAddress, Math.min(depthStride * 2 * 272, Memory.EDRAM_SIZE - offset));
+			this.trackRenderTarget(depth.start, depth.start + depth.size);
+		}
+	}
+
+	private trackRenderTarget(start: number, end: number) {
+		if (start < end) this.colorTargets.set(start, Math.max(end, this.colorTargets.get(start) ?? 0));
 	}
 
 	private flushCommands() {

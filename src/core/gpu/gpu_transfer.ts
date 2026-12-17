@@ -20,6 +20,21 @@ function transferRegion(address: number, strideAndAddress: number, position: num
     return {start: base + y * rowBytes + x, rowBytes, vram};
 }
 
+function transferSize(data: Uint32Array, command: number) {
+    const pixelSize = (command & 1) ? 4 : 2;
+    const size = data[Op.TRXSIZE];
+    return {pixelSize, widthBytes: ((size & 0x3FF) + 1) * pixelSize, height: ((size >> 10) & 0x3FF) + 1};
+}
+
+export function geVramUploadRange(data: Uint32Array, command: number) {
+    if (transferUsesVram(data[Op.TRXSBW]) || !transferUsesVram(data[Op.TRXDBW])) return;
+    const {pixelSize, widthBytes, height} = transferSize(data, command);
+    const {start, rowBytes} = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
+    const size = (height - 1) * rowBytes + widthBytes;
+    // Mirrored or wrapping uploads still use the full GE barrier.
+    if (start + size <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return {start, size};
+}
+
 function validRange(memory: Memory, start: number, bytes: number) {
     return memory.isValidAddress(start) && memory.isValidAddress(start + bytes - 1) &&
         memory.availableAfterAddress(start) >= bytes;
@@ -85,10 +100,7 @@ function contiguousAddress(memory: Memory, address: number, bytes: number, vram:
 }
 
 export function copyGeTransfer(memory: Memory, data: Uint32Array, command: number) {
-    const pixelSize = (command & 1) ? 4 : 2;
-    const size = data[Op.TRXSIZE];
-    const widthBytes = ((size & 0x3FF) + 1) * pixelSize;
-    const height = ((size >> 10) & 0x3FF) + 1;
+    const {pixelSize, widthBytes, height} = transferSize(data, command);
     const source = transferRegion(data[Op.TRXSBP], data[Op.TRXSBW], data[Op.TRXSPOS], pixelSize);
     const destination = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
     const bytes = widthBytes * height;

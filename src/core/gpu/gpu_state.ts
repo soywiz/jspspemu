@@ -417,10 +417,14 @@ export class ClutState {
 	}
 	get snapshot() { return this.palette; }
 
-    load(memory: Memory, command: number) {
+    loadSize(command: number) {
         const blocks = (command & 0x7F) === 0x40 ? 64 : command & 0x3F;
-        if (blocks === 0) return;
-        const size = blocks * 32;
+        return blocks * 32;
+    }
+
+    load(memory: Memory, command: number) {
+        const size = this.loadSize(command);
+        if (!size) return;
         const address = this.address;
         // Keep earlier draws' palettes intact and preserve entries beyond the loaded prefix.
         const palette = this.palette.slice();

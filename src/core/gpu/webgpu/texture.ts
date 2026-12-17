@@ -7,18 +7,44 @@ import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
 import {DrawParameters} from "./parameters";
 
+const textureVersionBudget = 24 * 1024 * 1024;
+
+function textureFingerprint(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
+    let hash = 0x811c9dc5;
+    for (const bytes of [palette, ...sources]) {
+        hash = Math.imul(hash ^ (bytes?.length ?? -1), 0x01000193);
+        if (!bytes) continue;
+        const step = Math.max(1, Math.floor(bytes.length / 64));
+        for (let offset = 0; offset < bytes.length; offset += step) {
+            hash = Math.imul(hash ^ bytes[offset], 0x01000193);
+        }
+    }
+    return hash >>> 0;
+}
+
 class Texture {
     valid = false;
     sources: (Uint8Array | null)[] = [];
     palette?: Uint8Array;
     decodeKey = '';
+    dataOffset = -1;
     paletteOffset = -1;
+    mipmapRanges?: OptimizedBatchTransfer['mipmapRanges'];
     readonly mipRects = new Int32Array(8 * 4);
     resource?: GPUTexture;
     view!: GPUTextureView;
     lastUsed = 0;
+    fingerprint = 0;
 
     constructor(private device: GPUDevice, private stats: GpuStats, private getDecodePixels: (count: number) => Uint32Array) {}
+
+    matchesTransfer(batch: OptimizedBatchTransfer, paletteOffset: number) {
+        return this.dataOffset === batch.textureLow && this.paletteOffset === paletteOffset &&
+            this.sources[0]?.byteLength === batch.textureHigh - batch.textureLow &&
+            (this.mipmapRanges?.length ?? 0) === (batch.mipmapRanges?.length ?? 0) &&
+            !this.mipmapRanges?.some(({offset, length}, level) =>
+                offset !== batch.mipmapRanges![level].offset || length !== batch.mipmapRanges![level].length);
+    }
 
     matches(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
         return this.sources.length === sources.length && !!this.palette && ArrayBufferUtils.equalBytes(palette, this.palette) &&
@@ -28,7 +54,7 @@ class Texture {
             });
     }
 
-    updateFromState(textureState: TextureState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array, usedThisSubmission: boolean) {
+    updateFromState(textureState: TextureState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array) {
         const clutState = textureState.clut;
 
         let clut: Uint32Array | null = null;
@@ -61,9 +87,7 @@ class Texture {
         const previous = this.resource;
         let resource = previous;
         const width = x + columnWidth;
-        // A queued upload follows work already submitted to WebGPU. Draws still
-        // being encoded need their own texture when the palette changes.
-        if (!resource || usedThisSubmission || resource.width !== width || resource.height !== atlasHeight) {
+        if (!resource || resource.width !== width || resource.height !== atlasHeight) {
             resource = this.device.createTexture({
                 size: [width, atlasHeight], format: 'rgba8unorm',
                 usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
@@ -87,9 +111,17 @@ class Texture {
         const format = texture.pixelFormat;
         const compressed = dxtBlockSize(format) !== 0;
         const swizzled = texture.swizzled && !compressed;
-        const data = swizzled ? PixelConverter.unswizzle(format, source, stride, height) :
-            new Uint8Array(mip.sizeInBytes);
-        if (!swizzled) data.set(source);
+        const size = mip.sizeInBytes;
+        if (format === PixelFormat.RGBA_8888 && !swizzled && texture.hasAlpha && width === stride &&
+            source.byteLength === size && !(source.byteOffset & 3)) {
+            return ArrayBufferUtils.uint8ToUint32(source);
+        }
+        let data = source;
+        if (swizzled) data = PixelConverter.unswizzle(format, source, stride, height);
+        else if (source.length !== size) {
+            data = new Uint8Array(size);
+            data.set(source);
+        }
 
         const {indexOffset, shift, mask} = texture.clut;
         const bankOffset = !texture.mipmapSeparateClut ? 0 : format === PixelFormat.PALETTE_T4 ? level * 16 : (level & 1) * 256;
@@ -104,7 +136,9 @@ class Texture {
 }
 
 export class TextureHandler {
-    private readonly texturesByAddress = new Map<string, Texture>();
+    private readonly texturesByAddress = new Map<string, {current: Texture; keepVersions: boolean}>();
+    private readonly versions = new Map<string, {texture: Texture; bytes: number}>();
+    private versionBytes = 0;
     private readonly retired: GPUTexture[] = [];
     private decodePixels = new Uint32Array(0);
     private frame = 0;
@@ -117,7 +151,7 @@ export class TextureHandler {
 
     startFrame() {
         this.frame++;
-        for (const [key, texture] of this.texturesByAddress) {
+        for (const [key, {current: texture}] of this.texturesByAddress) {
             texture.valid = false;
             if (this.frame - texture.lastUsed > 120) {
                 this.texturesByAddress.delete(key);
@@ -133,8 +167,11 @@ export class TextureHandler {
 
     dispose() {
         this.endFrame();
-        for (const texture of this.texturesByAddress.values()) texture.resource?.destroy();
+        for (const {current} of this.texturesByAddress.values()) current.resource?.destroy();
         this.texturesByAddress.clear();
+        for (const {texture} of this.versions.values()) texture.resource?.destroy();
+        this.versions.clear();
+        this.versionBytes = 0;
         this.decodePixels = new Uint32Array(0);
     }
 
@@ -167,15 +204,16 @@ export class TextureHandler {
         const hasClut = textureState.hasClut;
         const clutAddress = hasClut ? textureState.clut.address : 0;
         const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
-        let texture = this.texturesByAddress.get(addressKey);
-        if (!texture) {
-            texture = new Texture(this.device, this.stats, this.getDecodePixels);
-            this.texturesByAddress.set(addressKey, texture);
+        let entry = this.texturesByAddress.get(addressKey);
+        if (!entry) {
+            entry = {current: new Texture(this.device, this.stats, this.getDecodePixels), keepVersions: false};
+            this.texturesByAddress.set(addressKey, entry);
         }
+        let texture = entry.current;
 
         const decodeKey = textureState.getDecodeKey();
         const paletteOffset = hasClut ? batch.clutLow : -1;
-        if (!texture.valid || texture.decodeKey !== decodeKey || texture.paletteOffset !== paletteOffset) {
+        if (!texture.valid || texture.decodeKey !== decodeKey || !texture.matchesTransfer(batch, paletteOffset)) {
             const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
             const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
             const sources = [textureData, ...(batch.mipmapRanges ?? []).map(range =>
@@ -186,19 +224,67 @@ export class TextureHandler {
 
 
             if (texture.decodeKey !== decodeKey || !texture.matches(sources, clutData)) {
-                const replaced = texture.updateFromState(textureState, sources, clutData, texture.lastUsed === this.frame);
-                if (replaced) this.retired.push(replaced);
-                // Retain only the source bytes for this texture so old draw buffers can be collected.
-                texture.sources = sources.map(source => source?.slice() ?? null);
-                texture.palette = clutData.slice();
-                texture.decodeKey = decodeKey;
+                const fingerprint = textureFingerprint(sources, clutData);
+                entry.keepVersions ||= !!texture.resource && texture.lastUsed === this.frame;
+                const key = this.versionKey(addressKey, decodeKey, fingerprint);
+                const version = entry.keepVersions && this.versions.get(key);
+                if (version && version.texture.matches(sources, clutData)) {
+                    this.versions.delete(key);
+                    this.versionBytes -= version.bytes;
+                    this.keepVersion(addressKey, texture);
+                    texture = entry.current = version.texture;
+                } else {
+                    if (entry.keepVersions && texture.resource) {
+                        this.keepVersion(addressKey, texture);
+                        texture = entry.current = new Texture(this.device, this.stats, this.getDecodePixels);
+                    }
+                    const replaced = texture.updateFromState(textureState, sources, clutData);
+                    if (replaced) this.retired.push(replaced);
+                    // Retain only the source bytes for this texture so old draw buffers can be collected.
+                    texture.sources = sources.map(source => source?.slice() ?? null);
+                    texture.palette = clutData.slice();
+                    texture.decodeKey = decodeKey;
+                    texture.fingerprint = fingerprint;
+                }
             }
             // A cache hit validates the texture for the rest of this submission too.
+            texture.dataOffset = batch.textureLow;
             texture.paletteOffset = paletteOffset;
+            texture.mipmapRanges = batch.mipmapRanges;
             texture.valid = true;
         }
 
         texture.lastUsed = this.frame;
         return texture;
+    }
+
+    private versionKey(address: string, decodeKey: string, fingerprint: number) {
+        return `${address}:${decodeKey}:${fingerprint}`;
+    }
+
+    private keepVersion(address: string, texture: Texture) {
+        const resource = texture.resource;
+        if (!resource) return;
+        const bytes = resource.width * resource.height * 4 + texture.palette!.byteLength +
+            texture.sources.reduce((total, source) => total + (source?.byteLength ?? 0), 0);
+        if (bytes > textureVersionBudget) {
+            this.retired.push(resource);
+            return;
+        }
+        const key = this.versionKey(address, texture.decodeKey, texture.fingerprint);
+        const previous = this.versions.get(key);
+        if (previous) this.removeVersion(key, previous);
+        this.versions.set(key, {texture, bytes});
+        this.versionBytes += bytes;
+        for (const [oldKey, old] of this.versions) {
+            if (this.versionBytes <= textureVersionBudget) break;
+            this.removeVersion(oldKey, old);
+        }
+    }
+
+    private removeVersion(key: string, entry: {texture: Texture; bytes: number}) {
+        this.versions.delete(key);
+        this.versionBytes -= entry.bytes;
+        if (entry.texture.resource) this.retired.push(entry.texture.resource);
     }
 }

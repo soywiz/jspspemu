@@ -3,6 +3,9 @@ import {GPUBufferUsage} from './flags';
 
 type WritePixels = (destination: Uint8Array, pixels: Uint32Array) => void;
 
+// RGBA, depth, and native RGB565 copies at the emulated resolution.
+export const snapshotBytesPerPixel = 10;
+
 export interface FramebufferReadbackRows {
     firstColorRow: number;
     colorRows: number;
@@ -39,12 +42,13 @@ const downloadShader = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> pixels: array<u32>;
 @group(0) @binding(1) var<uniform> rows: vec4u;
 override width: u32;
+override height: u32;
 
 @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn encode(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let count = arrayLength(&pixels) / 2u;
+    let count = width * height;
     let y = u32(position.y);
     let x = u32(position.x);
     if y < rows.y { return vec4f(unpack4x8unorm(pixels[(rows.x + y) * width + x]).rgb, 1.0); }
@@ -74,7 +78,7 @@ export class LazyFramebufferReadback {
             context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque', colorSpace: 'srgb'});
             const shader = device.createShaderModule({code: downloadShader});
             const pipeline = await device.createRenderPipelineAsync({layout: 'auto', vertex: {module: shader, entryPoint: 'corner'},
-                fragment: {module: shader, entryPoint: 'encode', constants: {width}, targets: [{format: 'rgba8unorm'}]}});
+                fragment: {module: shader, entryPoint: 'encode', constants: {width, height}, targets: [{format: 'rgba8unorm'}]}});
             const readback = new LazyFramebufferReadback(device, stats, canvas, context, output, pipeline);
             if (readback.verifyBytes()) return readback;
             readback.dispose();
@@ -104,7 +108,7 @@ export class LazyFramebufferReadback {
     private verifyBytes() {
         const {width, height} = this.canvas;
         const count = width * height / 2;
-        const buffer = this.allocate(count * 8);
+        const buffer = this.allocate(count * snapshotBytesPerPixel);
         this.available.push(buffer);
         const colors = Uint32Array.from({length: 256}, (_, i) => (i << 24) | ((i ^ 0x55) << 16) | ((255 - i) << 8) | i);
         const depths = Uint32Array.from({length: 256}, (_, i) => (i << 8) | (255 - i));

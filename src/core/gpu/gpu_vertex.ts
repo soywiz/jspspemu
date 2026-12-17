@@ -1,7 +1,7 @@
 ﻿import "../../emu/global"
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
-import {getMemoryInstance} from "../memory";
+import {getMemoryInstance, type Memory} from "../memory";
 import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
@@ -524,6 +524,24 @@ export class OptimizedBatch {
 		this.textureData = source.read();
 		releaseResidentTexture(this);
 	}
+
+    snapshotUploadedTexture(range: ReturnType<Memory['physicalViewRange']>, copies: Map<number, Uint8Array>) {
+        const snapshot = (view: Uint8Array | null) => {
+            if (!view || view.buffer !== range.buffer || view.byteOffset >= range.end ||
+                view.byteOffset + view.byteLength <= range.start) return view;
+            const previous = copies.get(view.byteOffset);
+            if (previous?.byteLength === view.byteLength) return previous;
+            const pixels = view.slice();
+            copies.set(view.byteOffset, pixels);
+            return pixels;
+        };
+        this.textureData = snapshot(this.textureData);
+        if (this.mipmapData) {
+            for (let level = 0; level < this.mipmapData.length; level++) {
+                this.mipmapData[level] = snapshot(this.mipmapData[level]);
+            }
+        }
+    }
 	
 	//getData() { return this.drawBuffer.data.subarray(this.dataLow, this.dataHigh); }
 	//getIndices() { return this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh); }

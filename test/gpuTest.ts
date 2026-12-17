@@ -178,13 +178,17 @@ describe('gpu', () => {
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
+        let lastCopy: number[] = [];
         const snapshots: FramebufferReadbackRows[] = [];
         const packRows: number[] = [];
         const encoder = {
             beginRenderPass: () => ({end() {}}),
             beginComputePass: () => ({setPipeline() {}, setBindGroup() {},
                 dispatchWorkgroups(_x: number, y: number) { packRows.push(y); }, end() {}}),
-            copyBufferToBuffer() { stagingCopies++; }, copyTextureToBuffer() {}, finish() {},
+            copyBufferToBuffer(_source: GPUBuffer, sourceOffset: number, _destination: GPUBuffer, destinationOffset: number, size: number) {
+                stagingCopies++;
+                lastCopy = [sourceOffset, destinationOffset, size];
+            }, copyTextureToBuffer() {}, finish() {},
             copyBufferToTexture() { stencilRestores++; },
         } as unknown as GPUCommandEncoder;
         const device = {
@@ -198,10 +202,11 @@ describe('gpu', () => {
         } as unknown as GPUDevice;
         const lazyReadback = {capture(size: number, rows: FramebufferReadbackRows) {
             snapshots.push(rows);
-            return {buffer: {size}, snapshot: new FramebufferSnapshot(() => {
+            const buffer = {size} as GPUBuffer;
+            return {buffer, snapshot: new FramebufferSnapshot(() => {
                 downloads++;
                 return new Uint32Array(size / 4).fill(0xffffffff);
-            })};
+            }, undefined, buffer)};
         }};
         const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
             lazyReadback as unknown as LazyFramebufferReadback);
@@ -299,6 +304,27 @@ describe('gpu', () => {
         for (let offset = 0x20000; offset <= 0x70000; offset += 0x10000) select(offset);
         select(0x10000);
         assert.equal(frame.color, firstEffectTarget);
+
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        select(0x90000);
+        frame.markColorRows(0, frame.height);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        const beforeAlias = downloads;
+        select(0x90400);
+        assert.equal(lastCopy.join(), [0x400, 0, 512 * 272 * 4 - 0x400].join());
+        frame.markColorRows(0, frame.height);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        assert.equal(downloads, beforeAlias);
+
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        state.data[GpuOpCodes.SCISSOR2] = 511 | (63 << 10);
+        const beforeCopies = stagingCopies;
+        select(0x90800);
+        assert.ok(stagingCopies > beforeCopies);
+        assert.equal(downloads, beforeAlias);
         frame.dispose();
     });
 
@@ -392,6 +418,57 @@ describe('gpu', () => {
         assert.equal(memory.readBytes(vram + stride - 1, 2).join(), '0,66');
         assert.equal(downloads, 1);
         assert.equal(memory.readGeWord((vram + written) >>> 2), command);
+    });
+
+    it('keeps unsuperseded bytes of overlapping linear GPU writes until they are read', () => {
+        const memory = createMemory(0x1000);
+        const vram = Memory.DEFAULT_FRAME_ADDRESS;
+        let olderReads = 0, newerReads = 0;
+        const older = memory.deferVramWrite(vram, 32, 8, bytes => {
+            if (bytes) {
+                olderReads++;
+                bytes.fill(0x1);
+            }
+        }, vram, {writtenRowBytes: 8, replaceOverlaps: true});
+        memory.deferVramWrite(vram, 16, 8, bytes => {
+            if (bytes) {
+                newerReads++;
+                bytes.fill(0x2);
+            }
+        }, vram, {writtenRowBytes: 8, replaceOverlaps: true});
+        assert.equal(memory.pendingVramRanges(older)[0].start, vram + 16);
+        assert.equal(memory.lwu(vram), 0x02020202);
+        assert.equal(newerReads, 1);
+        assert.equal(olderReads, 0);
+        assert.equal(memory.lwu(vram + 16), 0x01010101);
+        assert.equal(memory.lwu(vram), 0x02020202);
+        assert.equal(olderReads, 1);
+    });
+
+    it('preserves older framebuffer bytes in the padding of a later strided draw', () => {
+        const memory = createMemory(0x1000);
+        const vram = Memory.DEFAULT_FRAME_ADDRESS;
+        let olderReads = 0, newerReads = 0;
+        const older = memory.deferVramWrite(vram, 16, 8, bytes => {
+            if (bytes) {
+                olderReads++;
+                bytes.fill(0x1);
+            }
+        }, vram, {writtenRowBytes: 8, replaceOverlaps: true});
+        memory.deferVramWrite(vram, 12, 8, bytes => {
+            if (bytes) {
+                newerReads++;
+                bytes.fill(0x2, 0, 4);
+                bytes.fill(0x2, 8, 12);
+            }
+        }, vram, {writtenRowBytes: 4, replaceOverlaps: true});
+        assert.equal(memory.pendingVramRanges(older).map(range => range.start - vram).join(), '4,12');
+        assert.equal(memory.lwu(vram + 4), 0x01010101);
+        assert.equal(olderReads, 1);
+        assert.equal(newerReads, 0);
+        assert.equal(memory.lwu(vram + 8), 0x02020202);
+        assert.equal(memory.lwu(vram + 12), 0x01010101);
+        assert.equal(newerReads, 1);
     });
 
     it('samples a resident framebuffer subregion and preserves its version for save states', () => {
@@ -679,6 +756,42 @@ describe('gpu', () => {
             Microtask.execute();
             assert.equal(memory.lwu(frame), 0x12345678);
             assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('runs a GE upload past disjoint draws while preserving their texture bytes', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const list = Memory.MAIN_OFFSET + 0x100;
+        const source = Memory.MAIN_OFFSET + 0x200;
+        const destination = Memory.DEFAULT_FRAME_ADDRESS + 0x800;
+        const state = new GpuState();
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        state.data[GpuOpCodes.SCISSOR2] = (1 << 10) | 31;
+        memory.sw(destination, 0x01020304);
+        const batch = gpu.drawBuffer.createBatch(state, PrimitiveType.TriangleStrip);
+        batch.textureData = memory.getPointerU8Array(destination, 32);
+        gpu.queueBatch(batch);
+
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        [command(GpuOpCodes.TRXSBP, source & 0xffffff), command(GpuOpCodes.TRXSBW, 0x80008),
+            command(GpuOpCodes.TRXDBP, destination & 0xffffff), command(GpuOpCodes.TRXDBW, 0x40008),
+            command(GpuOpCodes.TRXSIZE, 7), command(GpuOpCodes.TRXKICK, 1),
+            command(GpuOpCodes.FINISH), command(GpuOpCodes.END)]
+            .forEach((value, i) => memory.sw((list | 0x40000000) + i * 4, value));
+        memory.sw(source | 0x40000000, 0x12345678);
+        let destinationAtSubmission: number | undefined;
+        gpu.onDrawBatches.add((_buffer, batches) => {
+            destinationAtSubmission = memory.lwu(destination);
+            assert.equal(batches[0].textureData?.subarray(0, 4).join(), '4,3,2,1');
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            assert.equal(destinationAtSubmission, 0x12345678);
         } finally {
             gpu.unregister();
         }
@@ -1086,6 +1199,40 @@ describe('gpu', () => {
         assert.equal(stats.textureChecks, 3);
         assert.equal(uploads, 2);
         assert.equal(uploadBuffers.size, 1);
+    });
+
+    it('reuses earlier versions of a texture address after an upload changes it', () => {
+        const uploaded: number[] = [];
+        const device = {
+            createTexture: ({size}: GPUTextureDescriptor) => {
+                const [width, height] = size as number[];
+                return {width, height, createView: () => ({}), destroy() {}};
+            },
+            queue: {writeTexture(_destination: unknown, pixels: Uint8Array) { uploaded.push(pixels[0]); }},
+        } as unknown as GPUDevice;
+        const params = new DrawParameters();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        const pixels = new Uint8Array(128);
+        pixels.fill(1, 0, 64);
+        pixels.fill(2, 64);
+        const textures = new TextureHandler(device, new GpuStats());
+        const bind = (offset: number) => textures.bindTexture(params, state, true, pixels.buffer, {
+            textureLow: offset, textureHigh: offset + 64, clutLow: 0, clutHigh: 0,
+        } as OptimizedBatchTransfer);
+        textures.startFrame();
+        const first = bind(0);
+        const second = bind(64);
+        assert.ok(first !== second);
+        assert.equal(bind(0), first);
+        textures.endFrame();
+        textures.startFrame();
+        assert.equal(bind(64), second);
+        assert.equal(bind(0), first);
+        assert.equal(uploaded.join(), '1,2');
+        textures.dispose();
     });
 
     it('captures textures only when the GE enables texture mapping', () => {

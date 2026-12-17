@@ -39,6 +39,7 @@ export interface WasmMemoryLayout {
 }
 
 interface PendingVramWrite {
+    start: number;
     end: number;
     rowBytes: number;
     writtenRowBytes?: number;
@@ -72,6 +73,18 @@ function overlapsVramWrite(start: number, end: number, address: number, write: P
     if (write.writtenRowBytes === undefined || write.writtenRowBytes >= write.rowBytes) return true;
     const column = (start - address) % write.rowBytes;
     return column < write.writtenRowBytes || start + write.rowBytes - column < end;
+}
+
+function hasPendingVramBytes(start: number, end: number, write: PendingVramWrite) {
+    if (start >= end) return false;
+    if (write.overwritten) {
+        for (const range of write.overwritten) {
+            if (overlapsVramWrite(start, Math.min(end, range.start), write.start, write)) return true;
+            start = Math.max(start, range.end);
+            if (start >= end) return false;
+        }
+    }
+    return overlapsVramWrite(start, end, write.start, write);
 }
 
 export interface WordMmio {
@@ -173,7 +186,7 @@ export abstract class Memory {
 
 	get mainRamSize() { return Memory.STANDARD_RAM_SIZE; }
 
-    private readonly pendingVramWrites = new Map<number, PendingVramWrite>();
+    private readonly pendingVramWrites = new Map<PendingVramWrite, true>();
     private cpuVramWrites: VramRange[] = [];
     private edramTranslation = 0x400;
     private edramBankXor = 0x2040;
@@ -267,30 +280,66 @@ export abstract class Memory {
     }
 
     deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start,
-                   {supersedes, writtenRowBytes}: {supersedes?: {start: number; pending: PendingVramWrite}; writtenRowBytes?: number} = {}) {
+                   {supersedes, writtenRowBytes, replaceOverlaps}: {
+                       supersedes?: {start: number; pending: PendingVramWrite};
+                       writtenRowBytes?: number;
+                       replaceOverlaps?: boolean;
+                   } = {}) {
         const end = start + size;
         // The renderer can already have the earlier pixels in the replacement image.
         if (supersedes && start <= supersedes.start && end >= supersedes.pending.end &&
             this.hasPendingVramWrite(supersedes.start, supersedes.pending)) {
-            this.pendingVramWrites.delete(supersedes.start);
+            this.pendingVramWrites.delete(supersedes.pending);
             supersedes.pending.finish();
         }
-        const previous = this.pendingVramWrites.get(start);
-        if (previous?.end === end && previous.rowBytes === rowBytes && previous.sourceAddress === sourceAddress &&
-            previous.writtenRowBytes === writtenRowBytes) {
+        for (const previous of this.pendingVramWrites.keys()) {
+            if (previous.start !== start || previous.end !== end || previous.rowBytes !== rowBytes ||
+                previous.sourceAddress !== sourceAddress || previous.writtenRowBytes !== writtenRowBytes) continue;
             // A newer snapshot of the same pixels supersedes the older one on the GPU.
-            this.pendingVramWrites.delete(start);
+            this.pendingVramWrites.delete(previous);
             previous.finish();
+        }
+        if (replaceOverlaps && writtenRowBytes) {
+            if (writtenRowBytes === rowBytes) this.overwriteVramWrites(start, end);
+            else for (let row = start; row < end; row += rowBytes) this.overwriteVramWrites(row, Math.min(end, row + writtenRowBytes));
         } else {
             this.resolveVramWrites(start, size, true);
         }
-        const write: PendingVramWrite = {end, rowBytes, writtenRowBytes, sourceAddress, finish};
-        this.pendingVramWrites.set(start, write);
+        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, sourceAddress, finish};
+        this.pendingVramWrites.set(write, true);
         return write;
     }
 
     hasPendingVramWrite(start: number, write: PendingVramWrite) {
-        return this.pendingVramWrites.get(start) === write && !write.overwritten;
+        return write.start === start && this.pendingVramWrites.has(write) && !write.overwritten;
+    }
+
+    pendingVramRanges(write: PendingVramWrite, low = write.start, high = write.end) {
+        const ranges: VramRange[] = [];
+        const {rowBytes, writtenRowBytes} = write;
+        if (!writtenRowBytes || !this.pendingVramWrites.has(write)) return ranges;
+        const add = (start: number, end: number) => {
+            if (start >= end) return;
+            if (rowBytes === writtenRowBytes) {
+                ranges.push({start, end});
+                return;
+            }
+            const firstRow = write.start + Math.floor((start - write.start) / rowBytes) * rowBytes;
+            for (let row = firstRow; row < end; row += rowBytes) {
+                const first = Math.max(row, start), last = Math.min(row + writtenRowBytes, end);
+                if (first < last) ranges.push({start: first, end: last});
+            }
+        };
+        let start = Math.max(write.start, low);
+        const end = Math.min(write.end, high);
+        if (start >= end) return ranges;
+        for (const replaced of write.overwritten ?? []) {
+            add(start, Math.min(end, replaced.start));
+            start = Math.max(start, replaced.end);
+            if (start >= end) return ranges;
+        }
+        add(start, end);
+        return ranges;
     }
 
     flushVramWrites() {
@@ -300,11 +349,11 @@ export abstract class Memory {
     protected resolveVramWrites(start: number, size: number, includeOverwritten = false) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             start + size <= Memory.DEFAULT_FRAME_ADDRESS || !this.pendingVramWrites.size) return;
-        for (const [address, write] of this.pendingVramWrites) {
+        for (const write of this.pendingVramWrites.keys()) {
+            const address = write.start;
             const first = Math.max(start, address), end = Math.min(start + size, write.end);
-            if (!overlapsVramWrite(first, end, address, write)) continue;
-            if (!includeOverwritten && write.overwritten?.some(range => range.start <= first && range.end >= end)) continue;
-            this.pendingVramWrites.delete(address);
+            if (includeOverwritten ? !overlapsVramWrite(first, end, address, write) : !hasPendingVramBytes(first, end, write)) continue;
+            this.pendingVramWrites.delete(write);
             const destination = new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address);
             const overwritten = write.overwritten;
             if (!overwritten) {
@@ -321,7 +370,7 @@ export abstract class Memory {
     }
 
     protected clearVramWrites() {
-        for (const write of this.pendingVramWrites.values()) write.finish();
+        for (const write of this.pendingVramWrites.keys()) write.finish();
         this.pendingVramWrites.clear();
         this.cpuVramWrites.length = 0;
         this.setEdramTranslation(0x400);
@@ -519,23 +568,33 @@ export abstract class Memory {
 		this.writeUint8Array(to, this.readBytes(from, length));
 	}
 
+    // This range describes an already validated physical memory interval.
+    physicalViewRange(address: number, size: number) {
+        const start = this.getOffsetInBuffer(address);
+        return {buffer: this.getBuffer(address), start, end: start + size};
+    }
+
     // Both ranges are already validated and the destination is a contiguous
     // physical VRAM range. A GE upload replaces bytes without reading them.
     copyToVram(from: number, to: number, length: number) {
         const source = this.getPointerU8Array(from, length);
         new Uint8Array(this.getBuffer(to), this.getOffsetInBuffer(to), length).set(source);
-        const end = to + length;
-        for (const [start, write] of this.pendingVramWrites) {
-            const first = Math.max(start, to), last = Math.min(write.end, end);
+        this.overwriteVramWrites(to, to + length);
+        this.markVramWrite(to, length);
+    }
+
+    private overwriteVramWrites(address: number, end: number) {
+        for (const write of this.pendingVramWrites.keys()) {
+            const start = write.start;
+            const first = Math.max(start, address), last = Math.min(write.end, end);
             if (!overlapsVramWrite(first, last, start, write)) continue;
             const overwritten = write.overwritten ??= [];
             mergeVramRange(overwritten, first, last);
-            if (overwritten[0].start === start && overwritten[0].end === write.end) {
-                this.pendingVramWrites.delete(start);
+            if (!hasPendingVramBytes(start, write.end, write)) {
+                this.pendingVramWrites.delete(write);
                 write.finish();
             }
         }
-        this.markVramWrite(to, length);
     }
 
 	memset(address: number, value: number, length: number) {
