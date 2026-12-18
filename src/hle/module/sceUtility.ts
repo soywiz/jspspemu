@@ -18,7 +18,7 @@ import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {FileOpenFlags, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
-import {PspLanguages, ScePspDateTime} from "../structs";
+import {ButtonPreference, PspLanguages, ScePspDateTime} from "../structs";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
@@ -368,7 +368,7 @@ export class sceUtility {
             if (listDelete || listAll) {
                 const show = this.context.showSystemMessage;
                 if (show && (await show(`Delete the saved data for ${params.gameName}${params.saveName}?`,
-                    {yesNo: true, defaultNo: true})) !== true) return 1;
+                    {yesNo: true, defaultNo: true, swapButtons: params.base.buttonSwap === ButtonPreference.JAP})) !== true) return 1;
             }
             await files.rmdirAsync(directory, true);
             if (!listDelete && !listAll) return 0;
@@ -999,7 +999,7 @@ export class sceUtility {
         const response = show(text, {
             yesNo, language: params.base.language, defaultNo: (params.options & MessageOption.DefaultNo) !== 0,
             canCancel: (params.options & MessageOption.NoCancel) === 0,
-            swapButtons: params.base.buttonSwap === 1,
+            swapButtons: params.base.buttonSwap === ButtonPreference.JAP,
             signal: request.signal,
         });
         if (response instanceof Promise) void response.then(complete, () => complete(null));
@@ -1218,7 +1218,7 @@ const enum MessageButton { None, Yes, No, Back }
 class PspUtilityDialogCommon extends Struct {
 	@StructInt32 size = 0; // 0000 - Size of the structure
 	@StructInt32 language = PspLanguages.SPANISH; // 0004 - Language
-	@StructInt32 buttonSwap = 0; // 0008 - Set to 1 for X/O button swap
+	@StructInt32 buttonSwap = ButtonPreference.JAP; // 0008 - 0 confirms with circle, 1 with cross
 	@StructInt32 graphicsThread = 0; // 000C - Graphics thread priority
 	@StructInt32 accessThread = 0; // 0010 - Access/fileio thread priority (SceJobThread)
 	@StructInt32 fontThread = 0; // 0014 - Font thread priority (ScePafThread)

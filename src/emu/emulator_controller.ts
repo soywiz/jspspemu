@@ -5,11 +5,13 @@ import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
 import { OptimizedDrawBufferTransfer } from '../core/gpu/gpu_vertex';
 import { ArrayBufferUtils, Microtask } from '../global/utils';
 import { Config } from '../hle/config';
+import { ButtonPreference } from '../hle/structs';
 import { Html5Audio2 } from '../html5/Html5Audio';
 import { Html5Battery } from '../html5/Html5Battery';
 import { Html5Icons } from '../html5/Html5Icons';
 import { Html5Touch } from '../html5/Html5Touch';
 import { Emulator } from './emulator';
+import type { SystemMessageOptions } from './context';
 import { DebugOverlay } from './emulator_overlay';
 import { WorkerPspDrawDriver } from './gpu_worker_driver';
 import { EmulatorUI, SystemDialogs } from '../ui/emulator_ui';
@@ -22,9 +24,14 @@ export class EmulatorController {
         const driver = worker ? await WorkerPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory) :
             await WebGpuPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory);
         const dialogs = new SystemDialogs(systemDialog, screen, active => emulator.controller?.setHostInputBlocked(active));
-        emulator.showSystemMessage = (message, options) => dialogs.show(message, options);
+        const showMessage = (message: string, options?: SystemMessageOptions) => dialogs.show(message, {
+            language: emulator.config.language,
+            swapButtons: emulator.config.buttonPreference === ButtonPreference.JAP,
+            ...options,
+        });
+        emulator.showSystemMessage = showMessage;
         emulator.dismissSystemMessages = () => dialogs.dismissAll();
-        EmulatorUI.showError = message => dialogs.show(message);
+        EmulatorUI.showError = showMessage;
         return new EmulatorController(emulator, driver, canvas, webgpuCanvas, touchControls, debugTools);
     }
 

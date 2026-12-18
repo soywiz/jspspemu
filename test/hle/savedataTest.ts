@@ -7,12 +7,13 @@ import {KernelClock} from "../../src/hle/manager/kernelclock";
 import {Thread} from "../../src/hle/manager/thread";
 import {sceUtility} from "../../src/hle/module/sceUtility";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
+import {ButtonPreference} from "../../src/hle/structs";
 import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {StorageVfs} from "../../src/hle/vfs/vfs_storage";
 import {assert, describe, it} from "../@microtest";
 
 describe('PSP message dialogs', () => {
-    function showMessage(options: number) {
+    function showMessage(options: number, confirm = ButtonPreference.NA) {
         const context = new EmulatorContext();
         const clock = new KernelClock(() => {});
         const manager = {clock, dispatchEnabled: true} as Thread['manager'];
@@ -21,7 +22,7 @@ describe('PSP message dialogs', () => {
         const utility = new sceUtility(context);
         const params = Stream.fromSize(708);
         params.writeInt32(params.length);
-        params.sliceFrom(0x08).writeInt32(1);
+        params.sliceFrom(0x08).writeInt32(confirm);
         params.sliceFrom(0x34).writeInt32(1);
         params.sliceFrom(0x3c).writeStringz('Continue playing?');
         params.sliceFrom(0x23c).writeInt32(options);
@@ -48,12 +49,18 @@ describe('PSP message dialogs', () => {
         assert.equal(dialog.update(), 0);
         assert.equal(dialog.opened, 1);
         assert.equal(dialog.request!.defaultNo, true);
-        assert.equal(dialog.request!.swapButtons, true);
+        assert.equal(dialog.request!.swapButtons, false);
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 2);
         dialog.answer(false);
         await Promise.resolve();
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
         assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 2);
+    });
+
+    it('uses the game dialog parameter to confirm with circle', () => {
+        const dialog = showMessage(0x10, ButtonPreference.JAP);
+        dialog.update();
+        assert.equal(dialog.request!.swapButtons, true);
     });
 
     it('closes the overlay when the game aborts and ignores its pending answer', async () => {
