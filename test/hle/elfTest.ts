@@ -77,6 +77,45 @@ describe('elf', () => {
         }
     });
 
+    it('loads kernel PRXs from a disc into kernel RAM', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memoryManager, moduleManager, threadManager} = emulator.context;
+            const modules = new ModuleMgrForUser(emulator.context);
+            const thread = threadManager.create('PRX load test', 0x08810000, 0x20);
+            threadManager.dispatchEnabled = false;
+            const userFree = memoryManager.userPartition.getTotalFreeMemory();
+            const kernelFree = memoryManager.kernelPartition.getTotalFreeMemory();
+            const image = Stream.fromSize(0x200);
+            image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+            image.position = 16;
+            image.writeUInt16(ElfType.Prx).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1)
+                .writeUInt32(0x80).writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
+                .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1);
+            image.position = ElfHeader.struct.length;
+            ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+                type: ElfProgramHeaderType.Load, offset: 0x100, psysicalAddress: 0x80000100,
+                fileSize: 0x100, memorySize: 0x6000, alignment: 0x100,
+            }));
+            image.sliceFrom(0x100).writeUInt16(0x1000).writeUInt16(0x100).writeStringz('KernelLibrary');
+            image.sliceFrom(0x180).writeUInt32(0x03e00008);
+            const io = moduleManager.getByName('IoFileMgrForUser').getInstance(IoFileMgrForUser)!;
+            const file = new HleFile(new VfsEntryStream(new MemoryAsyncStream(image.toArrayBuffer())), FileOpenFlags.Read, 'disc0');
+            const descriptor = io.fileUids.allocate(file);
+            const load = modules.sceKernelLoadModuleByID(descriptor, 0, 0, thread);
+            if (typeof load === 'number') throw new Error('Expected the module load to wait for I/O');
+            const module = moduleManager.getGuestModule(await load.promise)!;
+
+            assert.equal(module.partition.low, memoryManager.kernelPartition.low);
+            assert.equal(emulator.context.memory.readUInt32(module.moduleInfo.pc), 0x03e00008);
+            assert.equal(memoryManager.userPartition.getTotalFreeMemory(), userFree);
+            assert.equal(memoryManager.kernelPartition.getTotalFreeMemory(), kernelFree - 0x6000);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('relinks guest function stubs when a module is loaded and restores them on unload', () => {
         const emulator = new Emulator();
         emulator.start();

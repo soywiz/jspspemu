@@ -298,7 +298,10 @@ export class PspElfLoader implements ISymbolLookup {
 			highest = Math.max(highest, program.virtualAddress + program.memorySize);
 		});
 
-        const memory = this.memoryManager.userPartition;
+        // The first load segment marks kernel PRXs in the high bit of p_paddr.
+        // The remaining bits still locate the module information in the file.
+        const kernel = placement !== 'root' && !!(segments[0]?.psysicalAddress & 0x80000000);
+        const memory = kernel ? this.memoryManager.kernelPartition : this.memoryManager.userPartition;
         if (highest <= lowest) throw new Error('Empty PSP load region');
         if (!this.elfLoader.needsRelocation) {
             this.partition = memory.allocateSet(highest - lowest, lowest, 'Elf');
