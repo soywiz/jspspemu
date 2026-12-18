@@ -1,6 +1,7 @@
 import type {DisplayFrameBuffer} from '../core/display';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
+import {defaultFastBlend565} from '../core/gpu/webgpu/commands';
 import {Memory} from '../core/memory';
 import {PixelConverter, PixelFormat} from '../core/pixelformat';
 import {Signal0} from '../global/utils';
@@ -16,7 +17,7 @@ export class WorkerPspDrawDriver {
     enableSkinning = true;
     enableBilinear = true;
     preciseBlending = false;
-    fastBlend565 = false;
+    fastBlend565: boolean = defaultFastBlend565;
     antialiasing = false;
     drawRatio = 1;
 

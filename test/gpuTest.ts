@@ -1205,21 +1205,20 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false)?.component.dstFactor, 'one-minus-src-alpha');
         checkFeedback(GpuOpCodes.ALPHA, 0x42); // Destination alpha comes from PSP stencil.
         checkFeedback(GpuOpCodes.ALPHA, 0x532); // Absolute difference.
-        checkFeedback(GpuOpCodes.PSM, PixelFormat.RGBA_5650);
         checkFeedback(GpuOpCodes.DITHERENABLE, 1);
         checkFeedback(GpuOpCodes.PMSKC, 0x80);
     });
 
-    it('uses native RGB565 blending only when the fast option applies', () => {
+    it('uses native RGB565 blending by default when the draw allows it', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
         state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
         state.data[GpuOpCodes.ALPHA] = 0x32;
-        assert.equal(nativeColorBlend(state, false), undefined);
-        assert.equal(nativeColorBlend(state, true, true), undefined);
-        assert.equal(nativeColorBlend(state, false, true)?.component.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, false)?.component.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        assert.equal(nativeColorBlend(state, true), undefined);
         state.data[GpuOpCodes.DITHERENABLE] = 1;
-        assert.equal(nativeColorBlend(state, false, true), undefined);
+        assert.equal(nativeColorBlend(state, false), undefined);
     });
 
     it('limits a sprite with a full-screen scissor to the rows it can touch', () => {

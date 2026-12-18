@@ -19,7 +19,7 @@ import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangle
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
-import {Commands, Clear, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
+import {Commands, Clear, defaultFastBlend565, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {LazyFramebufferReadback} from './readback';
@@ -112,7 +112,7 @@ export class WebGpuPspDrawDriver {
     enableSkinning = true;
     enableBilinear = true;
     preciseBlending = false;
-    fastBlend565 = false;
+    fastBlend565: boolean = defaultFastBlend565;
     enableLazyReadback: boolean;
     antialiasing = false;
     drawRatio = 1;

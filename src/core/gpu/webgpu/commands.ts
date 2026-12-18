@@ -9,6 +9,8 @@ import {DrawParameters} from './parameters';
 import {geShader} from './shaders';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
+export const defaultFastBlend565 = true;
+
 export function expandStencilBits(value: number, bits: number) {
     if (bits === 1) return value & 0x80 ? 255 : 0;
     if (bits === 4) return (value & 0xf0) | (value >>> 4);
@@ -29,7 +31,7 @@ function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fi
     return color === 0 ? 'zero' : color === 0xffffff ? 'one' : 'constant';
 }
 
-export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend565 = false):
+export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend565: boolean = defaultFastBlend565):
     {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
