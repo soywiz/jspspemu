@@ -1,7 +1,29 @@
 import {Emulator} from "../../src/emu/emulator";
 import {LoggerLevel, loggerPolicies} from "../../src/global/utils";
+import {sceRtc} from "../../src/hle/module/sceRtc";
 import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_callbacks";
 import {assert, describe, it} from "../@microtest";
+
+describe('PSP RTC', () => {
+    it('returns an advancing 64-bit accumulative tick in the current RTC epoch', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const thread = emulator.context.threadManager.create('RTC reader', 0, 0x20);
+            const rtc = new sceRtc(emulator.context);
+            const address = thread.stackPartition.low;
+            rtc.sceRtcGetCurrentTick(address);
+            const first = emulator.memory.getPointerStream(address, 8)!.readInt64();
+            emulator.context.threadManager.clock.advanceMicroseconds(50000);
+            const second = rtc.sceRtcGetAccumulativeTime();
+            assert.ok(second.high > 0);
+            const elapsed = second.sub(first).number;
+            assert.ok(elapsed >= 50000 && elapsed <= 50004);
+        } finally {
+            emulator.stop();
+        }
+    });
+});
 
 describe('thread logging', () => {
     it('only logs thread starts and stops in debug mode', () => {

@@ -122,12 +122,22 @@ export class sceRtc {
         return this.addMonths(destination, source, amount * 12);
     }
 
+    private currentTick() {
+        return UNIX_EPOCH.add(Integer64.fromNumber(this.context.rtc.getCurrentUnixMicroseconds()));
+    }
+
 	@nativeFunction(0x3F7AD767, 150)
 	@I32 sceRtcGetCurrentTick(@U32 address: number) {
-		const tick = UNIX_EPOCH.add(Integer64.fromNumber(this.context.rtc.getCurrentUnixMicroseconds()));
-		this.tickPointer(address)?.writeUInt64(tick);
+		this.tickPointer(address)?.writeUInt64(this.currentTick());
 		this.context.threadManager.clock.advance(300);
         return 0;
+    }
+
+    @nativeFunction(0x011F03C1, 150)
+    @nativeFunction(0x029CA3B3, 150)
+    @I64 sceRtcGetAccumulativeTime() {
+        this.context.threadManager.clock.advance(300);
+        return this.currentTick();
     }
 
 	@nativeFunction(0x57726BC1, 150)
