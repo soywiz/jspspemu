@@ -12,7 +12,8 @@ import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
 import {MemoryManager} from "../../src/hle/manager/memory";
 import {SyscallManager} from "../../src/core/cpu/cpu_core";
 import {ModuleManager} from "../../src/hle/manager/module";
-import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfType} from "../../src/format/elf";
+import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
+    ElfSectionHeader, ElfSectionHeaderType, ElfType} from "../../src/format/elf";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -156,6 +157,54 @@ describe('elf', () => {
             }
         } finally {
             loader.release();
+        }
+    });
+
+    it('applies uncompressed PRX relocations once when present in segments, sections, or both', () => {
+        const image = Stream.fromSize(0x230);
+        image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+        image.position = 16;
+        image.writeUInt16(ElfType.Prx).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1).writeUInt32(0x40)
+            .writeUInt32(ElfHeader.struct.length).writeUInt32(0x1d0).writeUInt32(0)
+            .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(3)
+            .writeUInt16(ElfSectionHeader.struct.length).writeUInt16(0).writeUInt16(0);
+        const headers = [
+            {type: ElfProgramHeaderType.Load, offset: 0x100, psysicalAddress: 0x100, fileSize: 0x60, memorySize: 0x60},
+            {type: ElfProgramHeaderType.Load, offset: 0x170, virtualAddress: 0x8000, fileSize: 4, memorySize: 4},
+            {type: ElfProgramHeaderType.Reloc1, offset: 0x180, fileSize: 32},
+        ];
+        for (const header of headers) ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), header));
+        image.sliceFrom(0x140).writeUInt32(16).writeUInt32(0x3c080000).writeUInt32(0x2508fff0).writeUInt32(0x08000004);
+        const relocations = image.sliceFrom(0x180);
+        for (const [index, type] of [ElfRelocType.Mips32, ElfRelocType.MipsHi16, ElfRelocType.MipsLo16, ElfRelocType.Mips26].entries()) {
+            relocations.writeUInt32(0x40 + index * 4).writeUInt32(0x10000 | type);
+        }
+        ElfSectionHeader.struct.write(image.sliceFrom(0x1d0), new ElfSectionHeader());
+        ElfSectionHeader.struct.write(image.sliceFrom(0x1d0 + ElfSectionHeader.struct.length), Object.assign(new ElfSectionHeader(), {
+            type: ElfSectionHeaderType.PrxRelocation, offset: 0x180, size: 32,
+        }));
+
+        for (const [segmentType, sectionCount] of [
+            [ElfProgramHeaderType.Reloc1, 0],
+            [ElfProgramHeaderType.Reloc1, 2],
+            [ElfProgramHeaderType.NoLoad, 2],
+        ]) {
+            image.sliceFrom(48).writeUInt16(sectionCount);
+            image.sliceFrom(ElfHeader.struct.length + 2 * ElfProgramHeader.struct.length).writeUInt32(segmentType);
+            const memory = getMemoryInstance();
+            const context = new EmulatorContext();
+            const loader = new PspElfLoader(memory, new MemoryManager(), new ModuleManager(context), new SyscallManager(context));
+            loader.load(image.sliceFrom(0));
+            try {
+                const address = loader.baseAddress + 0x40;
+                const target = loader.baseAddress + 0x8000;
+                assert.equal(memory.readUInt32(address), target + 16);
+                assert.equal(memory.readUInt32(address + 4), 0x3c080000 | ((target - 16 + 0x8000) >>> 16));
+                assert.equal(memory.readUInt32(address + 8), 0x25080000 | ((target - 16) & 0xffff));
+                assert.equal(memory.readUInt32(address + 12), 0x08000000 | ((target >>> 2) + 4));
+            } finally {
+                loader.release();
+            }
         }
     });
 

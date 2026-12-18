@@ -276,42 +276,39 @@ export class PspElfLoader implements ISymbolLookup {
         throw new OutOfMemoryError('No space for the PSP module');
     }
 
-	private relocateFromHeaders() {
-        const packed = this.elfLoader.programHeaders.findIndex(header => header.type === ElfProgramHeaderType.Reloc2);
+    private relocateFromHeaders() {
+        const {programHeaders, sectionHeaders, stream} = this.elfLoader;
+        const packed = programHeaders.findIndex(header => header.type === ElfProgramHeaderType.Reloc2);
         if (packed >= 0) {
             this.relocatePacked(packed);
             return;
         }
-        const RelocProgramIndex = 0;
-        this.elfLoader.programHeaders.forEach((programHeader) => {
-			switch (programHeader.type) {
-				case ElfProgramHeaderType.Reloc1:
-					console.warn("SKIPPING Elf.ProgramHeader.TypeEnum.Reloc1!");
-					break;
-			}
-		});
+        const segments = programHeaders.filter(header => header.type === ElfProgramHeaderType.Reloc1);
+        const entrySize = ElfReloc.struct.length;
+        if (segments.length) {
+            // Some PRXs describe the same relocation table in both headers.
+            for (const {offset, fileSize} of segments) {
+                if (offset + fileSize > stream.length || fileSize % entrySize) throw new Error('Invalid PSP relocation segment');
+                const relocs = StructArray(ElfReloc.struct, fileSize / entrySize).read(stream.sliceWithLength(offset, fileSize));
+                this.relocateRelocs(relocs);
+            }
+            return;
+        }
 
-        const RelocSectionIndex = 0;
-        this.elfLoader.sectionHeaders.forEach((sectionHeader) => {
-			//RelocOutput.WriteLine("Section Header: %d : %s".Sprintf(RelocSectionIndex++, SectionHeader.ToString()));
-			//console.info(sprintf('Section Header: '));
-
-			switch (sectionHeader.type) {
-				case ElfSectionHeaderType.Relocation:
-					console.log(sectionHeader);
-					console.error("Not implemented ElfSectionHeaderType.Relocation");
-					break;
-
-				case ElfSectionHeaderType.PrxRelocation:
-                    const relocs = StructArray<ElfReloc>(ElfReloc.struct, sectionHeader.stream.length / ElfReloc.struct.length).read(sectionHeader.stream);
-                    this.relocateRelocs(relocs);
-					break;
-
-				case ElfSectionHeaderType.PrxRelocation_FW5:
-					throw ("Not implemented ElfSectionHeader.Type.PrxRelocation_FW5");
-			}
-		});
-	}
+        for (const section of sectionHeaders) {
+            switch (section.type) {
+                case ElfSectionHeaderType.Relocation:
+                    console.log(section);
+                    console.error('Not implemented ElfSectionHeaderType.Relocation');
+                    break;
+                case ElfSectionHeaderType.PrxRelocation:
+                    this.relocateRelocs(StructArray(ElfReloc.struct, section.stream.length / entrySize).read(section.stream));
+                    break;
+                case ElfSectionHeaderType.PrxRelocation_FW5:
+                    throw new Error('Not implemented ElfSectionHeader.Type.PrxRelocation_FW5');
+            }
+        }
+    }
 
     private relocatePacked(index: number) {
         const {programHeaders, stream} = this.elfLoader;
