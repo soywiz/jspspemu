@@ -227,7 +227,7 @@ export class IoFileMgrForUser {
             });
         }
         if (command === 0x04100010) return file.entry.size;
-        return file.entry.ioctl(command, input, output);
+        return file.entry.ioctl(command, input, output, file.cursor);
     }
 
     private deviceBuffer(pointer: number, length: number) {

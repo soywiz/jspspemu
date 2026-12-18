@@ -55,10 +55,10 @@ class IsoVfsFile extends VfsEntry {
 	readChunkAsync(offset: number, length: number): PromiseFast<ArrayBuffer> { return this.node.readChunkAsync(offset, length); }
 	close() { }
 
-    ioctl(command: number, input: Stream | null, output: Stream | null) {
-        if (command !== 0x01020006) return super.ioctl(command, input, output);
+    ioctl(command: number, input: Stream | null, output: Stream | null, offset = 0) {
+        if (command !== 0x01020004 && command !== 0x01020006) return super.ioctl(command, input, output, offset);
         if (!output || output.available < 4 || this.isDirectory) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
-        output.writeUInt32(this.node.extent);
+        output.writeUInt32(command === 0x01020004 ? offset : this.node.extent);
         return 0;
     }
 

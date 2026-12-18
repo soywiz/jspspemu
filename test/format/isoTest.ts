@@ -91,6 +91,31 @@ describe('iso', () => {
         }
     });
 
+    it('reports the current byte offset of a UMD file through sceIoIoctl', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const handle = await io.sceIoOpen('disc0:/PSP_GAME/PARAM.SFO', FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD file');
+            const output = thread.stackPartition.low;
+            const getOffset = 0x01020004;
+            assert.equal(io.sceIoLseek32(handle, 19, SeekAnchor.Set), 19);
+            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 3), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 4), 0);
+            assert.equal(emulator.memory.readUInt32(output), 19);
+            assert.equal(await io.sceIoRead(handle, output, 8, thread), 8);
+            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 4), 0);
+            assert.equal(emulator.memory.readUInt32(output), 27);
+            assert.equal(io.sceIoClose(handle, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('authenticates and reads PGD data after sceIoIoctlAsync', async () => {
         // Synthetic PGD with a 67-byte payload and a version key containing bytes 0 through 15.
         const pgd = Stream.fromBase64(
