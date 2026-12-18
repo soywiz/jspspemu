@@ -3,7 +3,7 @@ import {MathUtils} from "../global/math";
 
 export class Html5Keyboard extends PspControllerContributor {
     private keyDown = (e: KeyboardEvent) => {
-        if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+        if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
         if ((e.target as Element | null)?.closest?.('input, textarea, select, button, a, summary, dialog, [contenteditable]')) return;
         if (this.buttonMapping[e.keyCode] === undefined && this.fieldMapping[e.keyCode] === undefined) return;
         e.preventDefault();

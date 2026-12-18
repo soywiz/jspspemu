@@ -22,6 +22,7 @@ import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
 import type {MediaAvcContext} from "../hle/module/sceVideocodec";
+import type {PspLanguages} from "../hle/structs";
 
 export interface ISymbol {
 	address: number;
@@ -32,6 +33,17 @@ export interface ISymbol {
 export interface ISymbolLookup {
 	getSymbolAt(address: number): ISymbol | null;
 }
+
+export interface SystemMessageOptions {
+    language?: PspLanguages;
+    yesNo?: boolean;
+    defaultNo?: boolean;
+    canCancel?: boolean;
+    swapButtons?: boolean;
+    signal?: AbortSignal;
+}
+
+export type SystemMessageResult = boolean | null | undefined;
 
 export class EmulatorContext {
     readonly kernelObjects = new KernelObjects();
@@ -83,7 +95,7 @@ export class EmulatorContext {
     atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;
     loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;
-    showSystemMessage?: (message: string, yesNo: boolean) => boolean;
+    showSystemMessage?: (message: string, options?: SystemMessageOptions) => SystemMessageResult | Promise<SystemMessageResult>;
 
 	constructor() {
 	}

@@ -124,7 +124,7 @@ async function initializeController() {
     try {
         initializing ??= EmulatorController.create(
             element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
-            touchControls, element('debug-overlay'),
+            touchControls, element('debug-overlay'), element<HTMLDialogElement>('psp-system-dialog'), screen,
         );
         controller = await initializing;
         return controller;

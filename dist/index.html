@@ -46,6 +46,21 @@
               <p class="screen-description" id="screen-description">Drop a PSP file here or choose one to get started.</p>
             </div>
             <p class="drop-message" id="drop-message" hidden>Drop to open this file</p>
+            <dialog class="psp-system-dialog" id="psp-system-dialog" aria-label="PSP message" aria-describedby="psp-dialog-message">
+              <div class="psp-dialog-layout">
+                <div class="psp-dialog-panel">
+                  <p class="psp-dialog-message" id="psp-dialog-message"></p>
+                  <div class="psp-dialog-choices">
+                    <button type="button" data-answer="yes">OK</button>
+                    <button type="button" data-answer="no" hidden>No</button>
+                  </div>
+                </div>
+                <div class="psp-dialog-controls">
+                  <span class="psp-dialog-enter">× Enter</span>
+                  <button type="button" data-answer="back">○ Back</button>
+                </div>
+              </div>
+            </dialog>
           </div>
           <div id="touch-buttons" class="touch-controls" aria-label="On-screen PSP controls" hidden>
             <div class="touch-side touch-left">

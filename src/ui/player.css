@@ -250,6 +250,72 @@ dialog h2 { margin: 0 0 15px; font-size: 22px; }
 dialog p, dialog label { color: var(--muted); font-size: 13px; }
 dialog form { display: flex; justify-content: end; gap: 8px; }
 dialog form a { margin-inline-end: auto; text-decoration: none; }
+
+.psp-system-dialog {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: linear-gradient(155deg, #5c6474f5, #343a48f5);
+    color: #f8f9fd;
+    container-type: inline-size;
+    box-shadow: none;
+}
+.psp-system-dialog::backdrop { background: #07090c66; }
+.psp-dialog-layout {
+    position: relative;
+    display: grid;
+    place-items: center;
+    height: 100%;
+    padding: 3% 8% 10%;
+    font-size: clamp(13px, 3.8cqw, 30px);
+}
+.psp-dialog-panel {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: .55em;
+    width: 100%;
+    max-height: 100%;
+    padding: .8em .65em .55em;
+    border-block: 1px solid #dfe4f1b3;
+    text-align: center;
+}
+.psp-system-dialog .psp-dialog-message {
+    margin: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    color: inherit;
+    font-size: inherit;
+    line-height: 1.34;
+}
+.psp-dialog-choices, .psp-dialog-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .85em;
+}
+.psp-dialog-controls {
+    position: absolute;
+    bottom: 3%;
+    inset-inline: 8%;
+    font-size: .73em;
+}
+.psp-system-dialog button {
+    min-width: 3em;
+    min-height: 28px;
+    padding: .12em .65em;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+}
+.psp-system-dialog button:is(:hover, :focus) { background: #f4f6ff33; }
+.psp-system-dialog button:focus-visible { outline: 1px solid #f4f6ff; outline-offset: 0; }
 .key-list { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 11px 6px; color: #dedde4; font-size: 13px; }
 .key-list dd { margin: 0; }
 kbd { display: inline-block; padding: 2px 5px; border: 1px solid #40414c; border-radius: 4px; background: #272831; font-size: 12px; }

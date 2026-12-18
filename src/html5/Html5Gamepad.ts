@@ -33,10 +33,9 @@ export class Html5Gamepad extends PspControllerContributor {
     }
 
     computeFrame() {
-        if (!getGamepads) return undefined
-        const gamepads = getGamepads()!
-        const firstGamePad = gamepads[0]
-        if (!firstGamePad) return undefined
+        const firstGamePad = getGamepads?.().find(gamepad => gamepad?.connected);
+        this.data.reset();
+        if (!firstGamePad) return;
         const buttons = firstGamePad.buttons
         const axes = firstGamePad.axes
         this.data.x = MathUtils.transformRange(axes[0], -0.6, +0.6, -1, +1)

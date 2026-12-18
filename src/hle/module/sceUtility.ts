@@ -10,7 +10,7 @@ import {
     UInt8
 } from "../../global/struct";
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
-import {EmulatorContext} from "../../emu/context";
+import {EmulatorContext, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
 import {memoryStickClusterBytes} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
@@ -43,6 +43,7 @@ const moduleLoadErrors = {
 };
 
 export class sceUtility {
+    private static readonly pendingMessages = new WeakMap<MessageDialog, AbortController>();
 	private static readonly savedataReady = registerStateCallback('utility.savedataReady', (
 		{utility, dialog}: {utility: sceUtility, dialog: SavedataDialog},
 	) => {
@@ -365,8 +366,9 @@ export class sceUtility {
             const stat = await files.getStatAsync(directory);
             if (!stat.isDirectory) return noData;
             if (listDelete || listAll) {
-                const confirm = this.context.showSystemMessage;
-                if (confirm && !confirm(`Delete the saved data for ${params.gameName}${params.saveName}?`, true)) return 1;
+                const show = this.context.showSystemMessage;
+                if (show && (await show(`Delete the saved data for ${params.gameName}${params.saveName}?`,
+                    {yesNo: true, defaultNo: true})) !== true) return 1;
             }
             await files.rmdirAsync(directory, true);
             if (!listDelete && !listAll) return 0;
@@ -973,17 +975,35 @@ export class sceUtility {
     }
 
     private acknowledgeMessage(dialog: MessageDialog, show: NonNullable<EmulatorContext['showSystemMessage']>) {
+        const pending = sceUtility.pendingMessages;
+        if (pending.has(dialog)) return;
+        const request = new AbortController();
+        pending.set(dialog, request);
         const {params} = dialog;
         const text = params.mode === PspUtilityMsgDialogMode.Error ? `PSP error 0x${(params.errorValue >>> 0).toString(16)}` : params.message;
         const yesNo = (params.options & MessageOption.YesNo) !== 0 && (params.base.size === 708 || params.mode === PspUtilityMsgDialogMode.Text);
-        const accepted = show(text, yesNo);
-        if (params.base.size >= 580) {
-            let button = params.base.size === 708 ? MessageButton.Back : MessageButton.None;
-            if (yesNo) button = accepted ? MessageButton.Yes : MessageButton.No;
-            else if (params.base.size === 708 && (params.options & MessageOption.Ok)) button = MessageButton.Yes;
-            dialog.pointer.sliceFrom(PspUtilityMsgDialogParams.struct.offsetOfField('buttonPressed')).writeInt32(button);
-        }
-        dialog.status = DialogStepEnum.SUCCESS;
+        const complete = (answer: SystemMessageResult) => {
+            if (pending.get(dialog) !== request) return;
+            pending.delete(dialog);
+            if (answer === undefined || dialog !== this.message || dialog.aborted ||
+                dialog.status !== DialogStepEnum.PROCESSING || this.context.threadManager.running === false) return;
+            if (params.base.size >= 580) {
+                let button = params.base.size === 708 ? MessageButton.Back : MessageButton.None;
+                if (yesNo) button = answer === null ? MessageButton.Back : answer ? MessageButton.Yes : MessageButton.No;
+                else if (answer && params.base.size === 708 && (params.options & MessageOption.Ok)) button = MessageButton.Yes;
+                dialog.pointer.sliceFrom(PspUtilityMsgDialogParams.struct.offsetOfField('buttonPressed')).writeInt32(button);
+            }
+            dialog.status = DialogStepEnum.SUCCESS;
+            this.context.threadManager.eventOcurred?.();
+        };
+        const response = show(text, {
+            yesNo, language: params.base.language, defaultNo: (params.options & MessageOption.DefaultNo) !== 0,
+            canCancel: (params.options & MessageOption.NoCancel) === 0,
+            swapButtons: params.base.buttonSwap === 1,
+            signal: request.signal,
+        });
+        if (response instanceof Promise) void response.then(complete, () => complete(null));
+        else complete(response);
     }
 
     @nativeFunction(0x4928BD96, 150)
@@ -991,6 +1011,7 @@ export class sceUtility {
         if (this.dialogType !== DialogType.Message) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         if (this.message?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         this.message.aborted = true;
+        sceUtility.pendingMessages.get(this.message)?.abort();
         return 0;
     }
 

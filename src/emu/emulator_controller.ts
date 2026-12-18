@@ -12,13 +12,19 @@ import { Html5Touch } from '../html5/Html5Touch';
 import { Emulator } from './emulator';
 import { DebugOverlay } from './emulator_overlay';
 import { WorkerPspDrawDriver } from './gpu_worker_driver';
+import { EmulatorUI, SystemDialogs } from '../ui/emulator_ui';
 
 export class EmulatorController {
-    static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
+    static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
+                        debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement) {
         const emulator = new Emulator();
         const worker = new URLSearchParams(location.search).get('ge') === 'worker';
         const driver = worker ? await WorkerPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory) :
             await WebGpuPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory);
+        const dialogs = new SystemDialogs(systemDialog, screen, active => emulator.controller?.setHostInputBlocked(active));
+        emulator.showSystemMessage = (message, options) => dialogs.show(message, options);
+        emulator.dismissSystemMessages = () => dialogs.dismissAll();
+        EmulatorUI.showError = message => dialogs.show(message);
         return new EmulatorController(emulator, driver, canvas, webgpuCanvas, touchControls, debugTools);
     }
 
@@ -49,11 +55,6 @@ export class EmulatorController {
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
         emulator.canvas = canvas;
         emulator.webgpu_canvas = webgpuCanvas;
-        emulator.showSystemMessage = (message, yesNo) => {
-            if (yesNo) return window.confirm(message);
-            window.alert(message);
-            return true;
-        };
         emulator.config.language = Config.detectLanguage();
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
         emulator.restoreDisplayFrame = frame => driver.restoreFrame(frame);
@@ -109,7 +110,7 @@ export class EmulatorController {
             } catch (error) {
                 console.error('GE rendering failed', error);
                 this.stop();
-                emulator.showSystemMessage?.(String(error), false);
+                void emulator.showSystemMessage?.(String(error));
             }
         });
         emulator.audio.onPlayDataAsync.add((id: number, channels: number, data: Int16Array, left: number, right: number) => {

@@ -73,6 +73,7 @@ export class Emulator {
 	// @ts-ignore
     public context: EmulatorContext;
     showSystemMessage?: EmulatorContext['showSystemMessage'];
+    dismissSystemMessages?: () => void;
 	public memory: Memory;
     // @ts-ignore
 	private memoryManager: MemoryManager;
@@ -219,6 +220,7 @@ export class Emulator {
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
                     checkpoint.restore();
+                    this.dismissSystemMessages?.();
                     applied = true;
                     if (files) {
                         const restoredFiles = new Set(files.values());
@@ -294,6 +296,7 @@ export class Emulator {
     }
 
     stop() {
+        this.dismissSystemMessages?.();
         this.savedStates.clear();
         this.persistentState = undefined;
         if (this.frameRequest === undefined) return

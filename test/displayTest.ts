@@ -248,6 +248,31 @@ describe('PSP scheduler clock', () => {
 });
 
 describe('PSP controller sampling', () => {
+    it('sends neutral samples while a system overlay captures host input', () => {
+        const controller = new PspController();
+        const input = new class extends PspControllerContributor {}();
+        controller.addContributor(input);
+        controller.samplingMode = 1;
+        input.data.buttons = PspCtrlButtons.cross;
+        input.data.x = 1;
+
+        controller.setHostInputBlocked(true);
+        controller.frame(100);
+        const captured = Stream.fromSize(16);
+        assert.equal(controller.peekSamples(captured, 1), 1);
+        const neutral = SceCtrlData.struct.read(captured.sliceFrom(0));
+        assert.equal(neutral.buttons, PspCtrlButtons.none);
+        assert.equal(neutral.lx, 128);
+
+        controller.setHostInputBlocked(false);
+        controller.frame(200);
+        const resumed = Stream.fromSize(16);
+        assert.equal(controller.peekSamples(resumed, 1), 1);
+        const controls = SceCtrlData.struct.read(resumed.sliceFrom(0));
+        assert.equal(controls.buttons, PspCtrlButtons.cross);
+        assert.equal(controls.lx, 255);
+    });
+
     it('consumes available samples and only waits when the buffer is empty', async () => {
         const controller = new PspController();
         controller.samplingMode = 1;

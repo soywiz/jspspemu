@@ -1,5 +1,5 @@
 import {TestMemory} from "../../src/core/memory";
-import {EmulatorContext} from "../../src/emu/context";
+import {EmulatorContext, SystemMessageOptions, SystemMessageResult} from "../../src/emu/context";
 import {Stream} from "../../src/global/stream";
 import {Config} from "../../src/hle/config";
 import {FileManager} from "../../src/hle/manager/file";
@@ -10,6 +10,65 @@ import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {StorageVfs} from "../../src/hle/vfs/vfs_storage";
 import {assert, describe, it} from "../@microtest";
+
+describe('PSP message dialogs', () => {
+    function showMessage(options: number) {
+        const context = new EmulatorContext();
+        const clock = new KernelClock(() => {});
+        const manager = {clock, dispatchEnabled: true} as Thread['manager'];
+        context.threadManager = manager;
+        const thread = {state: {insideInterrupt: true, IC: false}, manager} as unknown as Thread;
+        const utility = new sceUtility(context);
+        const params = Stream.fromSize(708);
+        params.writeInt32(params.length);
+        params.sliceFrom(0x08).writeInt32(1);
+        params.sliceFrom(0x34).writeInt32(1);
+        params.sliceFrom(0x3c).writeStringz('Continue playing?');
+        params.sliceFrom(0x23c).writeInt32(options);
+        let opened = 0;
+        let request: SystemMessageOptions | undefined;
+        let answer!: (answer: SystemMessageResult) => void;
+        const response = new Promise<SystemMessageResult>(resolve => { answer = resolve; });
+        context.showSystemMessage = (message, options) => {
+            assert.equal(message, 'Continue playing?');
+            opened++;
+            request = options;
+            return response;
+        };
+        assert.equal(utility.sceUtilityMsgDialogInitStart(params.sliceFrom(0), thread), 0);
+        clock.advanceMicroseconds(550000);
+        assert.ok(clock.runDue());
+        return {utility, params, answer, update: () => utility.sceUtilityMsgDialogUpdate(1, thread),
+            get request() { return request; }, get opened() { return opened; }};
+    }
+
+    it('keeps processing while a single host overlay waits for an answer', async () => {
+        const dialog = showMessage(0x110);
+        assert.equal(dialog.update(), 0);
+        assert.equal(dialog.update(), 0);
+        assert.equal(dialog.opened, 1);
+        assert.equal(dialog.request!.defaultNo, true);
+        assert.equal(dialog.request!.swapButtons, true);
+        assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 2);
+        dialog.answer(false);
+        await Promise.resolve();
+        assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
+        assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 2);
+    });
+
+    it('closes the overlay when the game aborts and ignores its pending answer', async () => {
+        const dialog = showMessage(0x10);
+        dialog.update();
+        assert.equal(dialog.utility.sceUtilityMsgDialogAbort(), 0);
+        assert.equal(dialog.request!.signal!.aborted, true);
+        dialog.answer(true);
+        await Promise.resolve();
+        assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 2);
+        for (let frame = 0; frame < 7; frame++) dialog.update();
+        assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
+        assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 0);
+    });
+});
 
 describe('savedata updates', () => {
     it('completes a savedata update started from a VBlank interrupt', async () => {

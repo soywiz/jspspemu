@@ -16,6 +16,7 @@ export const CTRL_SAMPLE_CAPACITY = 64;
 
 export class PspController implements IPspController {
     private static readonly sampleTimer = registerStateCallback('controller.sampleTimer', (controller: PspController) => controller.sampleDue());
+    private static readonly blockedHostInput = new WeakSet<PspController>();
     data = new SceCtrlData()
     samplingMode = 0;
     private cycle = 0;
@@ -48,6 +49,11 @@ export class PspController implements IPspController {
     getContributors() { return this.contributors.slice(); }
 
     get hostInputContributors() { return this.contributors as readonly PspControllerContributor[]; }
+
+    setHostInputBlocked(blocked: boolean) {
+        if (blocked) PspController.blockedHostInput.add(this);
+        else PspController.blockedHostInput.delete(this);
+    }
 
     addContributors(...contributors: PspControllerContributor[]) {
         this.contributors.push(...contributors)
@@ -129,9 +135,10 @@ export class PspController implements IPspController {
 
     private sample(timeStamp: number) {
         this.data.reset(timeStamp)
+        const blocked = PspController.blockedHostInput.has(this);
         for (const contributor of this.contributors) {
             contributor.computeFrame()
-            this.data.setToMerge(this.data, contributor.data)
+            if (!blocked) this.data.setToMerge(this.data, contributor.data)
         }
         const sample = this.samples[this.writeIndex];
         sample.copyFrom(this.data);
