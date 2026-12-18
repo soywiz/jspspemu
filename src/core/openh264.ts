@@ -20,6 +20,7 @@ export interface AvcFrame {
     width: number;
     height: number;
     rgba: Uint8Array;
+    yuv?: {y: Uint8Array; cb: Uint8Array; cr: Uint8Array};
 }
 
 let compiledModule: Promise<WebAssembly.Module> | undefined;
@@ -111,7 +112,7 @@ export class OpenH264Decoder {
         if (this.heap.buffer !== wasm.memory.buffer) this.heap = new Uint8Array(wasm.memory.buffer);
     }
 
-    decode(unit: Uint8Array) {
+    decode(unit: Uint8Array, includeYuv = false) {
         const wasm = this.getInstance();
         try {
             if (unit.length + 4 > this.capacity) {
@@ -123,15 +124,15 @@ export class OpenH264Decoder {
                 this.capacity = capacity;
             }
             new Uint8Array(wasm.memory.buffer, this.input, unit.length).set(unit);
-            return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(0)) === 1 ? this.readFrame(wasm) : undefined;
+            return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(0)) === 1 ? this.readFrame(wasm, includeYuv) : undefined;
         } finally {
             this.updateHeap(wasm);
         }
     }
 
-    flush() {
+    flush(includeYuv = false) {
         const wasm = this.getInstance();
-        try { return wasm.ok_decoder_flush(this.handle) === 1 ? this.readFrame(wasm) : undefined; }
+        try { return wasm.ok_decoder_flush(this.handle) === 1 ? this.readFrame(wasm, includeYuv) : undefined; }
         finally { this.updateHeap(wasm); }
     }
 
@@ -143,7 +144,7 @@ export class OpenH264Decoder {
         this.handle = 0;
     }
 
-    private readFrame(wasm: DecoderExports): AvcFrame {
+    private readFrame(wasm: DecoderExports, includeYuv: boolean): AvcFrame {
         const {handle} = this;
         const width = wasm.ok_decoder_frame_width(handle);
         const height = wasm.ok_decoder_frame_height(handle);
@@ -169,7 +170,22 @@ export class OpenH264Decoder {
                 rgba[dst++] = 0;
             }
         }
-        return {width, height, rgba: new Uint8Array(rgba.buffer)};
+        const frame: AvcFrame = {width, height, rgba: new Uint8Array(rgba.buffer)};
+        if (includeYuv) {
+            const copyPlane = (start: number, stride: number, columns: number, rows: number) => {
+                const plane = new Uint8Array(columns * rows);
+                for (let row = 0; row < rows; row++) {
+                    const offset = start + row * stride;
+                    plane.set(heap.subarray(offset, offset + columns), row * columns);
+                }
+                return plane;
+            };
+            const chromaWidth = (width + 1) >> 1;
+            const chromaHeight = (height + 1) >> 1;
+            frame.yuv = {y: copyPlane(y, yStride, width, height), cb: copyPlane(u, uStride, chromaWidth, chromaHeight),
+                cr: copyPlane(v, vStride, chromaWidth, chromaHeight)};
+        }
+        return frame;
     }
 }
 
