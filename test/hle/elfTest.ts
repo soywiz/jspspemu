@@ -2,7 +2,7 @@
 import {assert, before, after, it, describe} from "../@microtest";
 import {downloadFileAsync} from "../../src/global/async";
 import { DummyPspDisplay } from '../../src/core/display';
-import { ElfPspModuleExport, PspElfLoader } from '../../src/hle/elf_psp';
+import { ElfPspModuleExport, ElfPspModuleImport, PspElfLoader } from '../../src/hle/elf_psp';
 import { EmulatorContext } from '../../src/emu/context';
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
@@ -101,6 +101,61 @@ describe('elf', () => {
             assert.equal(thread?.stackPartition.size, 0x400);
         } finally {
             emulator.stop();
+        }
+    });
+
+    it('links function imports in a table with mixed five- and six-word entries', () => {
+        const address = 0x08810000;
+        const image = Stream.fromSize(0x240);
+        image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+        image.position = 16;
+        image.writeUInt16(ElfType.Executable).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1).writeUInt32(address)
+            .writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
+            .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1);
+        image.position = ElfHeader.struct.length;
+        ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+            type: ElfProgramHeaderType.Load, offset: 0x100, virtualAddress: address, psysicalAddress: 0x100,
+            fileSize: 0x140, memorySize: 0x140,
+        }));
+        const imports = 0x40;
+        image.sliceFrom(0x12c).writeUInt32(address + imports).writeUInt32(address + imports + (5 + 6 + 5) * 4);
+        let entry = imports;
+        const libraries = [
+            {name: 'sceDisplay', nid: 0x0E20F177, fn: 'sceDisplaySetMode', words: 5},
+            {name: 'sceCtrl', nid: 0x3A622550, fn: 'sceCtrlPeekBufferPositive', words: 6},
+            {name: 'sceDisplay', nid: 0xEEDA2E54, fn: 'sceDisplayGetFrameBuf', words: 5},
+        ];
+        for (const [index, library] of libraries.entries()) {
+            const name = 0x90 + index * 0x18;
+            const nid = 0xe0 + index * 4;
+            const stub = 0xf0 + index * 8;
+            image.sliceFrom(0x100 + name).writeStringz(library.name);
+            image.sliceFrom(0x100 + nid).writeUInt32(library.nid);
+            ElfPspModuleImport.struct.write(image.sliceFrom(0x100 + entry), Object.assign(new ElfPspModuleImport(), {
+                nameOffset: address + name, entrySize: library.words, functionCount: 1,
+                nidAddress: address + nid, callAddress: address + stub,
+            }));
+            if (library.words === 6) image.sliceFrom(0x100 + entry + 20).writeUInt32(address + 0x120);
+            entry += library.words * 4;
+        }
+
+        const memory = getMemoryInstance();
+        const context = new EmulatorContext();
+        const modules = new ModuleManager(context);
+        const syscalls = new SyscallManager(context);
+        registerModulesAndSyscalls(syscalls, modules);
+        const loader = new PspElfLoader(memory, new MemoryManager(), modules, syscalls);
+        loader.load(image.sliceFrom(0));
+        try {
+            for (const [index, library] of libraries.entries()) {
+                const stub = address + 0xf0 + index * 8;
+                assert.equal(memory.readUInt32(stub), 0x03e00008);
+                const instruction = memory.readUInt32(stub + 4);
+                assert.equal(instruction & 0x3f, 0x0c);
+                assert.equal(syscalls.getName((instruction >>> 6) & 0xfffff), library.fn);
+            }
+        } finally {
+            loader.release();
         }
     });
 

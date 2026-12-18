@@ -516,15 +516,20 @@ export class PspElfLoader implements ISymbolLookup {
             throw new Error('Invalid PSP import table');
         }
         const importsStream = this.memory.sliceWithBounds(moduleInfo.importsStart, moduleInfo.importsEnd);
-        const importsCount = importsBytesSize / ElfPspModuleImport.struct.length;
-        const imports = StructArray<ElfPspModuleImport>(ElfPspModuleImport.struct, importsCount).read(importsStream);
-        imports.forEach(_import => {
-            _import.name = this.memory.readStringz(_import.nameOffset)!
-            const imported = this.updateModuleFunctions(_import);
-            this.updateModuleVars(_import);
-			console.info('Imported: ', imported.name, imported.registeredNativeFunctions.map(i => i.name));
-        });
-        //console.log(imports);
+        const headerSize = ElfPspModuleImport.struct.length;
+        while (importsStream.available) {
+            const start = importsStream.position;
+            if (importsStream.available < headerSize) throw new Error('Invalid PSP import header');
+            const entry = ElfPspModuleImport.struct.read(importsStream);
+            const size = entry.entrySize * 4;
+            if (size < headerSize || start + size > importsBytesSize) throw new Error('Invalid PSP import size');
+            // Some libraries have an extra word for the variable stub table.
+            importsStream.position = start + size;
+            entry.name = this.memory.readStringz(entry.nameOffset)!;
+            const imported = this.updateModuleFunctions(entry);
+            this.updateModuleVars(entry);
+            console.info('Imported: ', imported.name, imported.registeredNativeFunctions.map(i => i.name));
+        }
     }
 
     private updateModuleFunctions(moduleImport: ElfPspModuleImport) {
