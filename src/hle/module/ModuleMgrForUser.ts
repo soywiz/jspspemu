@@ -1,4 +1,4 @@
-﻿import {AcceptCallbacks, Compensate, PromiseFast, sprintf, WaitingThreadInfo} from "../../global/utils";
+﻿import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
@@ -12,6 +12,8 @@ import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
 import {registerStateCallback} from "../../global/state_callback";
+import {IoFileMgrForUser} from "./iofilemgr/IoFileMgrForUser";
+import type {HleFile} from "../manager/file";
 
 interface ModuleThreadOptions {
 	partition: number;
@@ -106,13 +108,9 @@ export class ModuleMgrForUser {
 	@nativeFunction(0x939E4270, 660)
 	@U32 sceKernelLoadModule(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
 		if (path === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (optionAddress && !this.validUserRange(optionAddress, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		const position = optionAddress ? this.context.memory.readUInt8(optionAddress + 0x10) : 0;
-		if (position > 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
-		if (position >= 3) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
-		if (position === 2) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
-		const manager = thread.manager;
-		const canWait = manager.dispatchEnabled && thread.state.IC && !thread.state.insideInterrupt;
+		const position = this.getLoadPosition(optionAddress);
+		if (position !== 0 && position !== 1) return position;
+		const canWait = this.canWaitForLoad(thread);
 		const resident = canWait ? this.readResidentModule(path) : undefined;
 		if (resident) {
 			const {data, fileSize} = resident;
@@ -121,26 +119,46 @@ export class ModuleMgrForUser {
 			return thread.runDeviceWork('sceKernelLoadModule', cpuTime, mediumTime,
 				ModuleMgrForUser.finishModuleLoad({module: this, data, fromTop: position === 1, thread}));
 		}
+		const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
+		return this.waitForModuleLoad('sceKernelLoadModule', path, () => this.readModuleFile(path), position === 1, thread, openUs);
+	}
+
+	private getLoadPosition(optionAddress: number) {
+		if (optionAddress && !this.validUserRange(optionAddress, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const position = optionAddress ? this.context.memory.readUInt8(optionAddress + 0x10) : 0;
+		if (position > 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
+		if (position >= 3) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
+		if (position === 2) return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
+		return position;
+	}
+
+	private canWaitForLoad(thread: Thread) {
+		return thread.manager.dispatchEnabled && thread.state.IC && !thread.state.insideInterrupt;
+	}
+
+	private waitForModuleLoad(name: string, source: string | number, readModule: () => Promise<{data: Stream, fileSize: number}>,
+		fromTop: boolean, thread: Thread, openUs: number) {
+		const manager = thread.manager;
+		const canWait = this.canWaitForLoad(thread);
 		const read: {cancelled: boolean, cancelTimer?: () => void} = {cancelled: false};
 		const promise = new PromiseFast<number>(resolve => {
-			PromiseFast.fromPromise(this.readModuleFile(path)).thenFast(({data, fileSize}) => {
+			PromiseFast.fromPromise(readModule()).thenFast(({data, fileSize}) => {
 				if (read.cancelled || !manager.running) return;
 				if (!canWait) {
-					resolve(this.loadModuleData(data, position === 1, thread));
+					resolve(this.loadModuleData(data, fromTop, thread));
 					return;
 				}
 				// The PSP waits for the file and loader work before the new module reaches guest RAM.
-				const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
 				const readUs = Math.max(100, Math.floor(fileSize / 100));
 				const loadUs = 1000 + Math.floor(fileSize / 34);
 				read.cancelTimer = manager.clock.schedule(openUs + readUs + loadUs,
-					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop: position === 1, thread, resolve}));
+					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop, thread, resolve}));
 				manager.eventOcurred();
 			}, error => {
 				if (!read.cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
 			});
 		});
-		return new WaitingThreadInfo('sceKernelLoadModule', path, promise, AcceptCallbacks.NO, Compensate.NO, ModuleMgrForUser.cancelModuleRead(read));
+		return new WaitingThreadInfo(name, source, promise, AcceptCallbacks.NO, Compensate.NO, ModuleMgrForUser.cancelModuleRead(read));
 	}
 
 	private async readModuleFile(path: string) {
@@ -151,6 +169,18 @@ export class ModuleMgrForUser {
 		} finally {
 			file.close();
 		}
+		return this.prepareModuleFile(data);
+	}
+
+	private async readModuleDescriptor(file: HleFile) {
+		const offset = file.cursor;
+		const length = Math.max(0, file.entry.size - offset);
+		const bytes = length > 0 ? await file.entry.readChunkAsync(offset, length) : new ArrayBuffer(0);
+		file.cursor = offset + bytes.byteLength;
+		return this.prepareModuleFile(Stream.fromArrayBuffer(bytes));
+	}
+
+	private async prepareModuleFile(data: Stream) {
 		const fileSize = data.length;
 		data = this.unwrapPbp(data);
 		if (isWrappedPspExecutable(data)) data = await decrypt(data);
@@ -379,8 +409,13 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0xB7F46618, 150)
-    @U32 sceKernelLoadModuleByID(@U32 fileId: number, @U32 flags: number, @PTR sceKernelLMOption: Stream) {
-		console.warn(sprintf('Not implemented ModuleMgrForUser.sceKernelLoadModuleByID(%d, %08X)', fileId, flags));
-		return 0;
+	@U32 sceKernelLoadModuleByID(@U32 fileId: number, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		const io = this.context.moduleManager.getByName('IoFileMgrForUser').getInstance(IoFileMgrForUser);
+		const file = io?.getFileById(fileId);
+		if (!file || !(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+		const position = this.getLoadPosition(optionAddress);
+		if (position !== 0 && position !== 1) return position;
+		return this.waitForModuleLoad('sceKernelLoadModuleByID', fileId, () => this.readModuleDescriptor(file), position === 1, thread, 0);
 	}
 }

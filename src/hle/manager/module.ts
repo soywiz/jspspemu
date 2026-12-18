@@ -43,6 +43,10 @@ export class ModuleWrapper {
         //if (!result) throw (new Error(sprintf("Can't find function '%s':0x%08X", this.moduleName, nid)));
         return result;
     }
+
+    getInstance<T>(moduleClass: abstract new (...args: any[]) => T): T | undefined {
+        return this._modules.find(module => module instanceof moduleClass);
+    }
 }
 
 const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleWrapper>>();

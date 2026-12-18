@@ -10,8 +10,13 @@ import {MemoryAsyncStream, Stream} from "../../src/global/stream";
 import {getMemoryInstance} from "../../src/core/memory";
 import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
 import {MemoryManager} from "../../src/hle/manager/memory";
+import {HleFile} from "../../src/hle/manager/file";
 import {SyscallManager} from "../../src/core/cpu/cpu_core";
 import {ModuleManager} from "../../src/hle/manager/module";
+import {ModuleMgrForUser} from "../../src/hle/module/ModuleMgrForUser";
+import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
+import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
+import {FileOpenFlags, VfsEntryStream} from "../../src/hle/vfs/vfs";
 import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
     ElfSectionHeader, ElfSectionHeaderType, ElfType} from "../../src/format/elf";
 
@@ -40,6 +45,36 @@ describe('elf', () => {
         const elf = new PspElfLoader(memory, memoryManager, moduleManager, syscallManager);
         elf.load(stream);
         assert.ok(true)
+    });
+
+    it('loads a module from the current file offset and leaves the descriptor open', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {moduleManager, threadManager} = emulator.context;
+            const io = moduleManager.getByName('IoFileMgrForUser').getInstance(IoFileMgrForUser)!;
+            const modules = new ModuleMgrForUser(emulator.context);
+            const thread = threadManager.create('Module descriptor test', 0x08810000, 0x20);
+            threadManager.dispatchEnabled = false;
+            const offset = 32;
+            const image = new Uint8Array(offset + stream.length);
+            image.set(new Uint8Array(stream.toArrayBuffer()), offset);
+            const file = new HleFile(new VfsEntryStream(new MemoryAsyncStream(image.buffer)), FileOpenFlags.Read, 'disc0');
+            file.cursor = offset;
+            const id = io.fileUids.allocate(file);
+
+            const load = modules.sceKernelLoadModuleByID(id, 0, 0, thread);
+            assert.ok(typeof load !== 'number');
+            if (typeof load === 'number') throw new Error('Expected the module load to wait for I/O');
+            const moduleId = await load.promise;
+            assert.ok(moduleId > 0);
+            assert.ok(moduleManager.getGuestModule(moduleId) instanceof PspElfLoader);
+            assert.equal(file.cursor, image.length);
+            assert.equal(io.getFileById(id), file);
+            assert.equal(modules.sceKernelLoadModuleByID(id + 1, 0, 0, thread), SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR);
+        } finally {
+            emulator.stop();
+        }
     });
 
     it('persists a guest module loaded after the save-state bindings were created', () => {
