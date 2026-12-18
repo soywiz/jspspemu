@@ -69,6 +69,28 @@ describe('iso', () => {
         }
     });
 
+    it('reports the start sector of a UMD file through sceIoIoctl', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const path = 'PSP_GAME/PARAM.SFO';
+            const handle = await io.sceIoOpen(`disc0:/${path}`, FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD file');
+            const output = thread.stackPartition.low;
+            const startSectorCommand = 0x01020006;
+            assert.equal(io.sceIoIoctl(handle, startSectorCommand, 0, 0, output, 3), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            assert.equal(io.sceIoIoctl(handle, startSectorCommand, 0, 0, output, 4), 0);
+            assert.equal(emulator.memory.readUInt32(output), iso.get(path).extent);
+            assert.equal(io.sceIoClose(handle, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('authenticates and reads PGD data after sceIoIoctlAsync', async () => {
         // Synthetic PGD with a 67-byte payload and a version key containing bytes 0 through 15.
         const pgd = Stream.fromBase64(

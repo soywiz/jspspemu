@@ -2,6 +2,7 @@ import {registerStatePrototype} from "../../global/state_callback";
 import {PromiseFast} from "../../global/utils";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from "./vfs";
 import {IIsoNode, Iso, SECTOR_SIZE} from "../../format/iso";
+import {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
 
@@ -53,6 +54,13 @@ class IsoVfsFile extends VfsEntry {
 	get size() { return this.node.size; }
 	readChunkAsync(offset: number, length: number): PromiseFast<ArrayBuffer> { return this.node.readChunkAsync(offset, length); }
 	close() { }
+
+    ioctl(command: number, input: Stream | null, output: Stream | null) {
+        if (command !== 0x01020006) return super.ioctl(command, input, output);
+        if (!output || output.available < 4 || this.isDirectory) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        output.writeUInt32(this.node.extent);
+        return 0;
+    }
 
 	private static statNode(node: IIsoNode): VfsStat {
 		return {
