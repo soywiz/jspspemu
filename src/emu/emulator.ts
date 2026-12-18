@@ -29,6 +29,7 @@ import {
     UrlAsyncStream
 } from "../global/stream";
 import {detectFormatAsync, detectPspExecutableFormat} from "../format/format";
+import {Chd} from "../format/chd";
 import {Cso} from "../format/cso";
 import {Pbp, PbpNames} from "../format/pbp";
 import {decrypt} from "../hle/elf_crypted_prx";
@@ -518,8 +519,10 @@ export class Emulator {
                 const data = await node.readAllAsync()
                 return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(data), 'ms0:/PSP/GAME/virtual/EBOOT.ELF');
             }
+            case 'chd':
             case 'iso': {
-                const iso = await Iso.fromStreamAsync(asyncStream);
+                const image = fileFormat === 'chd' ? await Chd.fromStreamAsync(asyncStream) : asyncStream;
+                const iso = await Iso.fromStreamAsync(image);
                 const isoFs = this.mountDisc(iso);
 
                 const exists = await isoFs.existsAsync('PSP_GAME/PARAM.SFO');

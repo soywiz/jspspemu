@@ -68,7 +68,7 @@ Typescript, and the integrated console and profiler from chrome allowed me to co
 
 The project can be opened with Visual Studio Express but it should work with intelliJ/webstorm or any typescript IDE too.
 
-It can load at this point: ELF, PBP, ISO, CSO and ZIP files. Not support for DAX yet.
+The emulator loads ELF, PBP, ISO, CSO, CHD and ZIP files. For PSP CHDs, use a standalone CHD v5 image with 2048-byte sectors, such as the output of `chdman createdvd -hs 2048`.
 
 It JITs the cpu (though still slow because loops, function calls, and returns are not JITted yet) (just compiles basic blocks without any kind of control flow).
 As with my other psp emulator cspspemu, it has a single instruction table that allows to create the cpu dynarec, assembler and disassembler.

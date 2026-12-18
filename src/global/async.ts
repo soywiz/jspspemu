@@ -94,7 +94,23 @@ export async function downloadFileAsync(url: string, headers?: any): Promise<Arr
 	}
 }
 
-export function downloadFileChunkAsync(url: string, from: number, count?: number) {
+export async function downloadFileChunkAsync(url: string, from: number, count?: number): Promise<ArrayBuffer> {
+    if (isNodeJs) {
+        const file = await fs.promises.open(url, 'r');
+        try {
+            const length = count ?? Math.max(0, (await file.stat()).size - from);
+            const buffer = new Uint8Array(length);
+            let offset = 0;
+            while (offset < length) {
+                const {bytesRead} = await file.read(buffer, offset, length - offset, from + offset);
+                if (!bytesRead) break;
+                offset += bytesRead;
+            }
+            return offset === length ? buffer.buffer : buffer.buffer.slice(0, offset);
+        } finally {
+            await file.close();
+        }
+    }
     let rangeString: string
 
     if (count !== undefined) {

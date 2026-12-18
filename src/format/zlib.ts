@@ -278,8 +278,8 @@ class RawInflate {
     }
 }
 
-export function zlib_inflate_raw(data: Uint8Array): Uint8Array {
-    return new RawInflate(data).decompress()
+export function zlib_inflate_raw(data: Uint8Array, maxOutputLength = Infinity): Uint8Array {
+    return new RawInflate(data, maxOutputLength).decompress()
 }
 
 export function zlib_inflate(data: Uint8Array, maxOutputLength: number): Uint8Array {

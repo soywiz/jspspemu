@@ -10,6 +10,7 @@ import './pspautotest-shardTest';
 
 import './format/pspTest';
 import './format/csoTest';
+import './format/chdTest';
 import './format/isoTest';
 import './format/pbpTest';
 import './format/psfTest';

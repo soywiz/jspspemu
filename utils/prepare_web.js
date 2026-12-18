@@ -32,7 +32,7 @@ function listExecutables(directory, prefix = '') {
         const name = prefix + entry.name;
         if (entry.isDirectory()) {
             files.push(...listExecutables(path.join(directory, entry.name), name + '/'));
-        } else if (entry.isFile() && name !== 'test.cso' && /\.(pbp|elf|prx|iso|cso|zip)$/i.test(entry.name)) {
+        } else if (entry.isFile() && name !== 'test.cso' && /\.(pbp|elf|prx|iso|cso|chd|zip)$/i.test(entry.name)) {
             files.push(name);
         }
     }

@@ -17,15 +17,24 @@ importers:
       '@types/node':
         specifier: 14.14.35
         version: 14.14.35
+      '@wasm-audio-decoders/flac':
+        specifier: 0.2.12
+        version: 0.2.12
       carta3:
         specifier: 0.6.2
         version: 0.6.2
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      fzstd:
+        specifier: 0.1.1
+        version: 0.1.1
       jpeg-js:
         specifier: 0.4.4
         version: 0.4.4
+      lzma-wasm:
+        specifier: 1.0.7
+        version: 1.0.7
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -194,6 +203,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@eshaz/web-worker@1.2.2':
+    resolution: {integrity: sha512-WxXiHFmD9u/owrzempiDlBB1ZYqiLnm9s6aPc8AlFQalq2tKmqdmMr9GXOupDgzXtqnBipj8Un0gkIm7Sjf8mw==}
+
   '@swf2es/native@0.1.55':
     resolution: {integrity: sha512-Nnbf6ycW5YYnsnrb6cetXLYmw4EfFrFxA+KjEiy73yp+0zCYNaFCoySeC/gvxcSieqcUBhS+5+Oakigoo+zUiw==}
 
@@ -320,18 +332,37 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@wasm-audio-decoders/common@9.0.7':
+    resolution: {integrity: sha512-WRaUuWSKV7pkttBygml/a6dIEpatq2nnZGFIoPTc5yPLkxL6Wk4YaslPM98OPQvWacvNZ+Py9xROGDtrFBDzag==}
+
+  '@wasm-audio-decoders/flac@0.2.12':
+    resolution: {integrity: sha512-+gw/ZF6aNPh56fOI0hge+X4AasF+svL8xNI5FOObJmpLkCxM+ZJBz/zxjSp8HjS+M/liphIyFiH4nBWMYbZxqA==}
+
   carta3@0.6.2:
     resolution: {integrity: sha512-IXnyhs+lHcP/F9r8Gn6JX+yI8vXG7mpI0Jo5NIrnZbeXvGWN1IwSLrayc5nWlyry+BDTM4US6aNNkOGbnGFfvg==}
     engines: {node: '>=20.16.0'}
     hasBin: true
+
+  codec-parser@2.5.0:
+    resolution: {integrity: sha512-Ru9t80fV8B0ZiixQl8xhMTLru+dzuis/KQld32/x5T/+3LwZb0/YvQdSKytX9JqCnRdiupvAvyYJINKrXieziQ==}
 
   esbuild@0.28.2:
     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
     engines: {node: '>=18'}
     hasBin: true
 
+  fzstd@0.1.1:
+    resolution: {integrity: sha512-dkuVSOKKwh3eas5VkJy1AW1vFpet8TA/fGmVA5krThl8YcOVE/8ZIoEA1+U1vEn5ckxxhLirSdY837azmbaNHA==}
+
   jpeg-js@0.4.4:
     resolution: {integrity: sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg==}
+
+  lzma-wasm@1.0.7:
+    resolution: {integrity: sha512-/fm+kRC7MqF9aCAWU5GwmgWllzM7ehC46aB5Va7V1PAnUl0qSU8ZA2XWk8yOgZbkgL6MWLDyYIVJR+UQziwvUA==}
+    engines: {node: '>=16.0.0'}
+
+  simple-yenc@1.0.4:
+    resolution: {integrity: sha512-5gvxpSd79e9a3V4QDYUqnqxeD4HGlhCakVpb6gMnDD7lexJggSBJRBO5h52y/iJrdXRilX9UCuDaIJhSWm5OWw==}
 
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
@@ -432,6 +463,8 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
+  '@eshaz/web-worker@1.2.2': {}
+
   '@swf2es/native@0.1.55': {}
 
   '@types/node@14.14.35': {}
@@ -496,7 +529,19 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
+  '@wasm-audio-decoders/common@9.0.7':
+    dependencies:
+      '@eshaz/web-worker': 1.2.2
+      simple-yenc: 1.0.4
+
+  '@wasm-audio-decoders/flac@0.2.12':
+    dependencies:
+      '@wasm-audio-decoders/common': 9.0.7
+      codec-parser: 2.5.0
+
   carta3@0.6.2: {}
+
+  codec-parser@2.5.0: {}
 
   esbuild@0.28.2:
     optionalDependencies:
@@ -527,7 +572,13 @@ snapshots:
       '@esbuild/win32-ia32': 0.28.2
       '@esbuild/win32-x64': 0.28.2
 
+  fzstd@0.1.1: {}
+
   jpeg-js@0.4.4: {}
+
+  lzma-wasm@1.0.7: {}
+
+  simple-yenc@1.0.4: {}
 
   typescript@7.0.2:
     optionalDependencies:

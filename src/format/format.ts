@@ -27,6 +27,11 @@ export async function detectFormatAsync(asyncStream: AsyncStream): Promise<strin
             return 'zip';
         case '\u0000PBP': return 'pbp';
         case 'CISO': return 'ciso';
+        case 'MCom': {
+            const signature = Stream.fromArrayBuffer(await asyncStream.readChunkAsync(0, 8));
+            if (signature.length === 8 && signature.readString(8) === 'MComprHD') return 'chd';
+            break;
+        }
         case '\u0000\u0000\u0000\u0000':
             const data = await asyncStream.readChunkAsync(0x10 * 0x800, 6)
             const stream = Stream.fromArrayBuffer(data);
