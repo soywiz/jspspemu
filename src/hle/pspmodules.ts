@@ -11,6 +11,7 @@ import * as sceAudiocodec from './module/sceAudiocodec';
 import * as sceCcc from './module/sceCcc';
 import * as sceClockgen from './module/sceClockgen';
 import * as sceCtrl from './module/sceCtrl';
+import * as sceDeflt from './module/sceDeflt';
 import * as sceDisplay from './module/sceDisplay';
 import * as sceDmac from './module/sceDmac';
 import * as sceGe_user from './module/sceGe_user';
@@ -92,6 +93,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceCcc);
 	manager.registerModule(sceClockgen);
 	manager.registerModule(sceCtrl);
+	manager.registerModule(sceDeflt);
 	manager.registerModule(sceDisplay);
 	manager.registerModule(sceDmac);
 	manager.registerModule(sceGe_user);

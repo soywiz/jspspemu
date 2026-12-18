@@ -2,17 +2,15 @@
 'use strict';
 
 class Huffman {
-    constructor(public data: Uint32Array, public max: number, public min: number) {
+    constructor(public data: Uint32Array, public max: number) {
     }
 
     static buildHuffmanTable(lengths: Uint8Array): Huffman {
         const listSize = lengths.length
         let maxCodeLength = 0
-        let minCodeLength = Number.POSITIVE_INFINITY
         
         for (let i = 0, il = listSize; i < il; ++i) {
             if (lengths[i] > maxCodeLength) maxCodeLength = lengths[i]
-            if (lengths[i] < minCodeLength) minCodeLength = lengths[i]
         }
 
         const size = 1 << maxCodeLength
@@ -36,25 +34,24 @@ class Huffman {
             skip <<= 1
         }
 
-        return new Huffman(table, maxCodeLength, minCodeLength)
+        return new Huffman(table, maxCodeLength)
     }
 }
 
 const ZLIB_RAW_INFLATE_BUFFER_SIZE = 0x8000
 
+export class ZlibOutputLimitError extends Error { }
+
 class RawInflate {
-    buffer: Uint8Array = new Uint8Array(0)
-    blocks: Uint8Array[] = []
-    currentLitlenTable?: Huffman
-    bufferSize = ZLIB_RAW_INFLATE_BUFFER_SIZE
     ip = 0
     bitsbuf = 0
     bitsbuflen = 0
-    output = new Uint8Array(this.bufferSize)
+    output: Uint8Array
     op = 0
     bfinal = false
 
-    constructor(public input: Uint8Array) {
+    constructor(public input: Uint8Array, private maxOutputLength = Infinity) {
+        this.output = new Uint8Array(Math.min(ZLIB_RAW_INFLATE_BUFFER_SIZE, maxOutputLength))
     }
 
     decompress() {
@@ -62,7 +59,7 @@ class RawInflate {
             this.parseBlock()
         }
 
-        return this.concatBufferDynamic()
+        return this.output.subarray(0, this.op)
     }
 
     static Order = new Uint16Array([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15])
@@ -117,7 +114,7 @@ class RawInflate {
         const input = this.input
         let ip = this.ip
         const inputLength = input.length
-        if (ip + ((length - bitsbuflen + 7) >> 3) >= inputLength) throw new Error('input buffer is broken')
+        if (ip + Math.max(0, (length - bitsbuflen + 7) >> 3) > inputLength) throw new Error('input buffer is broken')
         while (bitsbuflen < length) {
             bitsbuf |= input[ip++] << bitsbuflen
             bitsbuflen += 8
@@ -148,7 +145,7 @@ class RawInflate {
         }
         const codeWithLength = codeTable[bitsbuf & ((1 << maxCodeLength) - 1)]
         const codeLength = codeWithLength >>> 16
-        if (codeLength > bitsbuflen) throw new Error(`invalid code length: ${codeLength}`)
+        if (!codeLength || codeLength > bitsbuflen) throw new Error(`invalid code length: ${codeLength}`)
         this.bitsbuf = bitsbuf >> codeLength
         this.bitsbuflen = bitsbuflen - codeLength
         this.ip = ip
@@ -167,9 +164,9 @@ class RawInflate {
         const len = input[ip++] | (input[ip++] << 8)
         if (ip + 1 >= inputLength) throw new Error('invalid uncompressed block header: NLEN')
         const nlen = input[ip++] | (input[ip++] << 8)
-        if (len === ~nlen) throw new Error('invalid uncompressed block header: length verify')
+        if ((len ^ nlen) !== 0xffff) throw new Error('invalid uncompressed block header: length verify')
         if (ip + len > input.length) throw new Error('input buffer is broken')
-        while (op + len > output.length) output = this.expandBufferAdaptive(2)
+        if (op + len > output.length) output = this.expandBuffer(op + len)
         output.set(input.subarray(ip, ip + len), op)
         op += len
         ip += len
@@ -230,7 +227,6 @@ class RawInflate {
         let op = this.op
         let code = 0
         let olength = output.length
-        this.currentLitlenTable = litlen
         const lengthCodeTable = RawInflate.LengthCodeTable
         const lengthExtraTable = RawInflate.LengthExtraTable
         const distCodeTable = RawInflate.DistCodeTable
@@ -239,7 +235,7 @@ class RawInflate {
         while ((code = this.readCodeByTable(litlen)) !== 256) {
             if (code < 256) {
                 if (op >= olength) {
-                    output = this.expandBufferAdaptive()
+                    output = this.expandBuffer(op + 1)
                     olength = output.length
                 }
                 output[op++] = code
@@ -247,15 +243,18 @@ class RawInflate {
             }
     
             const ti = code - 257
+            if (ti >= 29) throw new Error('invalid length code')
             let codeLength = lengthCodeTable[ti]
             if (lengthExtraTable[ti] > 0) codeLength += this.readBits(lengthExtraTable[ti])
 
             code = this.readCodeByTable(dist)
+            if (code >= distCodeTable.length) throw new Error('invalid distance code')
             let codeDist = distCodeTable[code]
             if (distExtraTable[code] > 0) codeDist += this.readBits(distExtraTable[code])
+            if (codeDist > op) throw new Error('distance precedes output buffer')
 
             if (op + codeLength > olength) {
-                output = this.expandBufferAdaptive()
+                output = this.expandBuffer(op + codeLength)
                 olength = output.length
             }
 
@@ -266,39 +265,43 @@ class RawInflate {
             this.bitsbuflen -= 8
             this.ip--
         }
+        this.bitsbuf &= (1 << this.bitsbuflen) - 1
         this.op = op
     }
 
-    expandBufferAdaptive(ratio: number = (this.input.length / this.ip + 1) | 0) {
-        const input = this.input;
-        const output = this.output;
-
-        let newSize: number
-        if (ratio < 2) {
-            const maxHuffCode = (input.length - this.ip) / this.currentLitlenTable!.min
-            const maxInflateSize = (maxHuffCode / 2 * 258) | 0
-            newSize = (maxInflateSize < output.length) ? (output.length + maxInflateSize) : (output.length << 1)
-        } else {
-            newSize = output.length * ratio;
-        }
-    
+    expandBuffer(required: number) {
+        if (required > this.maxOutputLength) throw new ZlibOutputLimitError('output buffer is too small')
+        const newSize = Math.min(this.maxOutputLength, Math.max(required, this.output.length * 2))
         const buffer = new Uint8Array(newSize)
-        buffer.set(output)
-
-        this.output = buffer
-    
-        return this.output
-    }
-
-    concatBufferDynamic() {
-        let buffer;
-        const op = this.op;
-        buffer = this.output.subarray(0, op);
-        this.buffer = buffer;
-        return this.buffer;
+        buffer.set(this.output)
+        return this.output = buffer
     }
 }
 
 export function zlib_inflate_raw(data: Uint8Array): Uint8Array {
     return new RawInflate(data).decompress()
+}
+
+export function zlib_inflate(data: Uint8Array, maxOutputLength: number): Uint8Array {
+    const cmf = data[0], flags = data[1]
+    if (data.length < 6 || (cmf & 15) !== 8 || (cmf >>> 4) > 7 ||
+        ((cmf << 8) | flags) % 31 !== 0 || (flags & 0x20)) {
+        throw new Error('invalid zlib header')
+    }
+
+    const inflate = new RawInflate(data.subarray(2), maxOutputLength)
+    const output = inflate.decompress()
+    const trailerOffset = 2 + inflate.ip
+    if (trailerOffset + 4 > data.length) throw new Error('missing zlib checksum')
+    const expected = new DataView(data.buffer, data.byteOffset + trailerOffset, 4).getUint32(0)
+
+    let a = 1, b = 0
+    for (let index = 0; index < output.length; index++) {
+        a += output[index]
+        if (a >= 65521) a -= 65521
+        b += a
+    }
+    const checksum = (((b % 65521) << 16) | a) >>> 0
+    if (checksum !== expected) throw new Error('invalid zlib checksum')
+    return output
 }

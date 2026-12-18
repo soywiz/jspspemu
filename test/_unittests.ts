@@ -17,6 +17,7 @@ import './format/savedataCryptoTest';
 import './format/zipTest';
 import './format/vagTest';
 import './hle/atracTest';
+import './hle/defltTest';
 import './hle/memorymanagerTest';
 import './hle/mpegTest';
 import './hle/vfsTest';
