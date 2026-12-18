@@ -82,6 +82,14 @@ export const enum ElfPspModuleInfoAtributesEnum {
 
 export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped, Unloading }
 export type PspModulePlacement = 'root' | 'low' | 'high';
+
+interface GuestFunctionImport {
+    library: string;
+    nid: number;
+    address: number;
+    fallback: number;
+    target: number;
+}
 	
 class InstructionReader {
 	constructor(private memory: Memory) {
@@ -109,6 +117,8 @@ export class PspElfLoader implements ISymbolLookup {
 	elfDwarfLoader: ElfDwarfLoader;
     private readonly importSyscalls: number[] = [];
     private readonly systemExports = new Map<number, number>();
+    private readonly guestFunctionExports = new Map<string, Map<number, number>>();
+    private readonly guestFunctionImports: GuestFunctionImport[] = [];
     state = PspModuleState.Loaded;
 
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
@@ -121,7 +131,7 @@ export class PspElfLoader implements ISymbolLookup {
 			this.writeToMemory();
 			this.relocateFromHeaders();
 			this.readModuleInfo();
-			this.readSystemExports();
+			this.readExports();
 			this.updateModuleImports();
 			this.elfDwarfLoader = new ElfDwarfLoader();
 			this.elfDwarfLoader.parseElfLoader(this.elfLoader);
@@ -201,7 +211,7 @@ export class PspElfLoader implements ISymbolLookup {
         return address >= this.partition.low && address + size <= this.partition.high;
     }
 
-    private readSystemExports() {
+    private readExports() {
         const {exportsStart, exportsEnd} = this.moduleInfo;
         const headerSize = ElfPspModuleExport.struct.length;
         for (let address = exportsStart; address < exportsEnd;) {
@@ -210,16 +220,51 @@ export class PspElfLoader implements ISymbolLookup {
             const size = entry.entrySize * 4;
             if (size < headerSize || address + size > exportsEnd) throw new Error('Invalid PSP export size');
             address += size;
-            if (!(entry.flags & 0x8000)) continue;
+            const system = (entry.flags & 0x8000) !== 0;
+            const libraryName = !system && entry.nameOffset && this.containsRange(entry.nameOffset, 1)
+                ? this.memory.readStringz(entry.nameOffset) : undefined;
+            if (!system && !libraryName) continue;
             const count = entry.functionCount + entry.variableCount;
             if (!count) continue;
-            if (!this.containsRange(entry.exports, count * 8)) throw new Error('Invalid PSP system export table');
-            for (let index = 0; index < count; index++) {
+            if (!this.containsRange(entry.exports, count * 8)) throw new Error('Invalid PSP export table');
+            let functions = libraryName ? this.guestFunctionExports.get(libraryName) : undefined;
+            if (libraryName && entry.functionCount && !functions) {
+                functions = new Map();
+                this.guestFunctionExports.set(libraryName, functions);
+            }
+            for (let index = 0; index < (system ? count : entry.functionCount); index++) {
                 const nid = this.memory.readUInt32(entry.exports + index * 4);
                 const value = this.memory.readUInt32(entry.exports + (count + index) * 4);
-                this.systemExports.set(nid, value);
+                if (system) this.systemExports.set(nid, value);
+                else if (functions && (value & 3) === 0 && this.containsRange(value, 4)) functions.set(nid, value);
             }
         }
+    }
+
+    get hasGuestFunctionExports() { return !!this.guestFunctionExports?.size; }
+
+    getGuestFunction(library: string, nid: number) {
+        return this.guestFunctionExports?.get(library)?.get(nid);
+    }
+
+    linkGuestFunctions() {
+        let low = Infinity;
+        let high = 0;
+        for (const stub of this.guestFunctionImports ?? []) {
+            const target = this.moduleManager.findGuestFunction(stub.library, stub.nid) ?? 0;
+            if (stub.target === target) continue;
+            const previousEntry = stub.target ? encodeGuestJump(stub.target) : RETURN_TO_CALLER;
+            const previousDelay = stub.target ? 0 : stub.fallback;
+            // Guest code can hook its own imports after the loader has initialized the stub.
+            if (this.memory.readUInt32(stub.address) !== previousEntry ||
+                this.memory.readUInt32(stub.address + 4) !== previousDelay) continue;
+            this.memory.writeInt32(stub.address, target ? encodeGuestJump(target) : RETURN_TO_CALLER);
+            this.memory.writeInt32(stub.address + 4, target ? 0 : stub.fallback);
+            stub.target = target;
+            low = Math.min(low, stub.address);
+            high = Math.max(high, stub.address + 8);
+        }
+        if (high > low) this.moduleManager.context.threadManager?.invalidateGuestCode(low, high);
     }
 
     getLifecycleEntry(starting: boolean) {
@@ -536,11 +581,10 @@ export class PspElfLoader implements ISymbolLookup {
         const callStream = this.memory.sliceWithSize(moduleImport.callAddress, moduleImport.functionCount * 8);
         const registeredNativeFunctions: NativeFunction[] = [];
         const unresolved: string[] = [];
-        const returnInstruction = PspElfLoader.assembler.assemble(0, 'jr $31')[0].IDATA;
-
         for (let index = 0; index < moduleImport.functionCount; index++) {
             const nid = nidsStream.readUInt32();
             let native = library?.getByNid(nid);
+            const needsGuestLink = !native;
             if (!native) {
                 const nidHex = sprintf('0x%08X', nid);
                 const name = ModuleKnownFunctionNamesDatabase?.[libraryName]?.[nidHex];
@@ -555,8 +599,12 @@ export class PspElfLoader implements ISymbolLookup {
             registeredNativeFunctions.push(native);
             const syscall = this.syscallManager.register(native);
             this.importSyscalls.push(syscall);
-            callStream.writeInt32(returnInstruction);
-            callStream.writeInt32(PspElfLoader.assembler.assemble(0, sprintf('syscall %d', syscall))[0].IDATA);
+            const instruction = PspElfLoader.assembler.assemble(0, sprintf('syscall %d', syscall))[0].IDATA >>> 0;
+            if (needsGuestLink) {
+                this.guestFunctionImports.push({library: moduleImport.name, nid,
+                    address: moduleImport.callAddress + index * 8, fallback: instruction, target: 0});
+            }
+            callStream.writeUInt32(RETURN_TO_CALLER).writeUInt32(instruction);
         }
         if (unresolved.length) console.warn('Unresolved PSP imports:', unresolved);
         return {name: moduleImport.name, registeredNativeFunctions};
@@ -564,6 +612,12 @@ export class PspElfLoader implements ISymbolLookup {
 
     private updateModuleVars(moduleImport: ElfPspModuleImport) {
     }
+}
+
+const RETURN_TO_CALLER = 0x03e00008; // jr $ra
+
+function encodeGuestJump(target: number) {
+    return 0x08000000 | ((target >>> 2) & 0x03ffffff);
 }
 
 registerStateTypes('hle.loader', {PspElfLoader, ElfPspModuleInfo, ElfPspModuleImport, ElfPspModuleExport});

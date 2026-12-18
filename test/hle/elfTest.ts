@@ -77,6 +77,64 @@ describe('elf', () => {
         }
     });
 
+    it('relinks guest function stubs when a module is loaded and restores them on unload', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
+            const thread = threadManager.create('Module link test', 0x08810000, 0x20);
+            const nid = 0x51e3902d;
+            const load = (address: number, exports: boolean) => {
+                const image = Stream.fromSize(0x200);
+                image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+                image.position = 16;
+                image.writeUInt16(ElfType.Executable).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1)
+                    .writeUInt32(address + 0xe0).writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
+                    .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1);
+                image.position = ElfHeader.struct.length;
+                ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+                    type: ElfProgramHeaderType.Load, offset: 0x100, virtualAddress: address, psysicalAddress: 0x100,
+                    fileSize: 0x100, memorySize: 0x100,
+                }));
+                image.sliceFrom(0x180).writeStringz('guesttest');
+                if (exports) {
+                    image.sliceFrom(0x124).writeUInt32(address + 0x40).writeUInt32(address + 0x40 + ElfPspModuleExport.struct.length);
+                    ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
+                        nameOffset: address + 0x80, entrySize: 4, functionCount: 1, exports: address + 0xa0,
+                    }));
+                    image.sliceFrom(0x1a0).writeUInt32(nid).writeUInt32(address + 0xe0);
+                } else {
+                    image.sliceFrom(0x12c).writeUInt32(address + 0x40).writeUInt32(address + 0x40 + ElfPspModuleImport.struct.length);
+                    ElfPspModuleImport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleImport(), {
+                        nameOffset: address + 0x80, entrySize: 5, functionCount: 1, nidAddress: address + 0xa0, callAddress: address + 0xe0,
+                    }));
+                    image.sliceFrom(0x1a0).writeUInt32(nid);
+                }
+                return new PspElfLoader(memory, memoryManager, moduleManager, thread.state.syscallManager).load(image.sliceFrom(0));
+            };
+            const importer = 0x08860000;
+            const exporter = 0x08880000;
+            const stub = importer + 0xe0;
+            load(importer, false);
+            assert.equal(memory.readUInt32(stub), 0x03e00008);
+            const fallback = memory.readUInt32(stub + 4);
+            assert.equal(fallback & 0x3f, 12);
+
+            const module = load(exporter, true);
+            assert.equal(memory.readUInt32(stub) >>> 26, 2);
+            assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0xe0);
+            assert.equal(memory.readUInt32(stub + 4), 0);
+
+            moduleManager.unregisterGuestModule(module);
+            assert.equal(memory.readUInt32(stub), 0x03e00008);
+            assert.equal(memory.readUInt32(stub + 4), fallback);
+            load(exporter + 0x1000, true);
+            assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0x10e0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('persists a guest module loaded after the save-state bindings were created', () => {
         const newRuntime = () => {
             const memory = getMemoryInstance();

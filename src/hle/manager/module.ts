@@ -110,12 +110,32 @@ export class ModuleManager {
     registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
 
     registerGuestModule(module: PspElfLoader) {
-        return this.guestModules.allocate(module);
+        const id = this.guestModules.allocate(module);
+        module.linkGuestFunctions();
+        if (module.hasGuestFunctionExports) {
+            for (const [otherId, other] of this.guestModules.entries()) {
+                if (otherId !== id) other.linkGuestFunctions();
+            }
+        }
+        return id;
     }
 
     getGuestModuleIds() { return this.context.kernelObjects.ids(KernelObjectType.Module); }
     getGuestModule(id: number) { return this.guestModules.get(id); }
-    unregisterGuestModule(id: number) { this.guestModules.remove(id); }
+    unregisterGuestModule(id: number) {
+        const module = this.guestModules.get(id);
+        this.guestModules.remove(id);
+        if (module?.hasGuestFunctionExports) {
+            for (const [, other] of this.guestModules.entries()) other.linkGuestFunctions();
+        }
+    }
+
+    findGuestFunction(library: string, nid: number) {
+        for (const [, module] of this.guestModules.entries()) {
+            const target = module.getGuestFunction(library, nid);
+            if (target !== undefined) return target;
+        }
+    }
 
     findGuestModuleId(address: number) {
         const physical = address & 0x1fffffff;

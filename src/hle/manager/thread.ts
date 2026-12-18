@@ -650,6 +650,8 @@ export class ThreadManager implements Component {
 
     revalidateCodeAfterRestore() { this.rootCpuState.icache.revalidateAfterRestore(); }
 
+    invalidateGuestCode(low: number, high: number) { this.rootCpuState.icache.invalidateRange(low, high); }
+
     handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
 
     hasPreemptingWork(current: Thread) {
