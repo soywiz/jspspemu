@@ -69,6 +69,29 @@ describe('iso', () => {
         }
     });
 
+    it('reads sectors through a UMD device path with a file name', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const path = 'PSP_GAME/PARAM.SFO';
+            const lba = iso.get(path).extent;
+            const handle = await io.sceIoOpen(`umd0:/${path}`, FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD device');
+            const buffer = thread.stackPartition.low;
+            assert.equal(io.sceIoLseek32(handle, lba, SeekAnchor.Set), lba);
+            assert.equal(await io.sceIoRead(handle, buffer, 1, thread), 1);
+            assert.equal(emulator.memory.readUInt32(buffer), 0x46535000);
+            assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Cursor), lba + 1);
+            assert.equal(io.sceIoClose(handle, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reports the start sector of a UMD file through sceIoIoctl', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();

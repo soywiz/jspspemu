@@ -7,7 +7,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
 
 export class IsoVfs extends Vfs {
-	constructor(private iso: Iso, private rawDevice = false) {
+	constructor(private iso: Iso, private rawDevice = false, private namedRawUnits: 'bytes' | 'sectors' = 'sectors') {
 		super();
 	}
 
@@ -24,7 +24,9 @@ export class IsoVfs extends Vfs {
             if (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_READ_ONLY, path);
             }
-            return /[^/]/.test(path) ? new VfsEntryStream(this.iso) : new UmdBlockDevice(this.iso);
+            // The raw UMD device uses sector I/O even when opened with a file name.
+            if (this.namedRawUnits === 'bytes' && /[^/]/.test(path)) return new VfsEntryStream(this.iso);
+            return new UmdBlockDevice(this.iso);
         }
         return new IsoVfsFile(this.iso, path);
 	}

@@ -635,9 +635,9 @@ export class Emulator {
 	
 	onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
 
-    mountDisc(iso: Iso) {
+    mountDisc(iso: Iso, namedUmdUnits: 'bytes' | 'sectors' = 'sectors') {
         const files = new IsoVfs(iso);
-        const media = new IsoVfs(iso, true);
+        const media = new IsoVfs(iso, true, namedUmdUnits);
         this.fileManager.mount('disc0', files).mount('disc1', files);
         this.fileManager.mount('umd0', media).mount('umd1', media);
         return files;

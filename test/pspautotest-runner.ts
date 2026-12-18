@@ -949,7 +949,8 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 name === 'net/adhoc/timing') emulator.display.unregister();
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
             if (debugScreen) emulator.emulatorVfs.hasDisplay = true;
-            if (disc) emulator.mountDisc(disc);
+            // The raw_access capture opens a named UMD path and passes a byte offset and count.
+            if (disc) emulator.mountDisc(disc, name === 'umd/raw_access/raw_access' ? 'bytes' : 'sectors');
             else {
                 const mount = new MemoryVfs();
                 emulator.fileManager.mount('disc0', mount).mount('umd0', mount);
