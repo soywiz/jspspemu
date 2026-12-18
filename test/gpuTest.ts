@@ -11,7 +11,7 @@ import {create as createMemory, Memory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
-import {nativeColorBlend} from "../src/core/gpu/webgpu/commands";
+import {nativeColorBlend, PipelineState} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
@@ -173,6 +173,44 @@ describe('gpu', () => {
         assert.equal(frame.presentDisplay(display), true);
         assert.equal(frame.presentDisplay(display), true);
         assert.equal(stats.presentedFrames, 1);
+    });
+
+    it('keeps depth testing for through-mode draws outside the configured Z range', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.MINZ] = 10000;
+        state.data[GpuOpCodes.MAXZ] = 50000;
+        state.data[GpuOpCodes.ZTESTENABLE] = 1;
+        state.data[GpuOpCodes.ZTST] = 7;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        const identity = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        const ranges: number[][] = [];
+        const draws: PipelineState[] = [];
+        const params = new DrawParameters();
+        const setFloat = params.float.bind(params);
+        params.float = (field, x, y, z, w, index) => {
+            if (field === 'depth') ranges.push([z!, w!]);
+            setFloat(field, x, y, z, w, index);
+        };
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            state, vs: new VertexInfo(), clipCache: new GeClipCache(),
+            frame: {ratio: 1, height: 272},
+            setMatrices() {}, transformMatrix: identity, transformMatrix2d: identity,
+            commands: {params, load: () => ({start: 0, plane: 0}), draw: (pipeline: PipelineState) => draws.push(pipeline)},
+        }) as {drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, vertices: Uint8Array,
+            indices: Uint32Array, slot: number): void};
+        const buffer = new OptimizedDrawBuffer();
+        const vertex = new Uint8Array(12);
+        for (const through of [true, false]) {
+            state.data[GpuOpCodes.VERTEXTYPE] = (NumericEnum.Float << 7) | (Number(through) << 23);
+            buffer.reset();
+            buffer.addVertices(vertex, 1, vertex.length);
+            const batch = buffer.createBatch(state, PrimitiveType.Points);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
+            driver.drawOptimized(transfer.buffer, transfer.batches[0], buffer.getData(), Uint32Array.of(0), 0);
+        }
+        assert.equal(JSON.stringify(ranges), '[[0,65535],[10000,50000]]');
+        assert.equal(draws.length, 2);
+        assert.ok(draws.every(draw => draw.depthCompare === 'greater-equal' && draw.depthWriteEnabled));
     });
 
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {

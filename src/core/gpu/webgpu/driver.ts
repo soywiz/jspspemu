@@ -737,7 +737,10 @@ export class WebGpuPspDrawDriver {
         for (let i = 0; i < weights; i++) params.matrix('bones', state.skinning.boneMatrices[i], i);
         params.matrix('mvp', vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
         const {viewport, offset, depthTest, alphaTest} = state;
-        params.float('depth', viewport.depth, viewport.z, state.clearing ? 0 : depthTest.minZ, state.clearing ? 65535 : depthTest.maxZ);
+        // Guest through-mode vertices use the full depth range. Use the original
+        // vertex mode because software rasterization can also produce screen coordinates.
+        const clipDepthRange = !state.vertex.transform2D && !state.clearing;
+        params.float('depth', viewport.depth, viewport.z, clipDepthRange ? depthTest.minZ : 0, clipDepthRange ? depthTest.maxZ : 65535);
         params.float('viewport', viewport.width, viewport.height, viewport.x, viewport.y);
         const width = Math.abs(viewport.width * 2), height = Math.abs(viewport.height * 2);
         params.float('screen', (projectedSprite ? viewport.width * 2 : width) / drawWidth,
