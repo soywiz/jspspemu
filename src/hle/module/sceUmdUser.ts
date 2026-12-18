@@ -76,7 +76,7 @@ export class sceUmdUser {
 	@nativeFunction(0xC6183D47, 150)
     @U32 sceUmdActivate(@U32 mode: number, @U32 drive: number) {
 		const memory = this.context.memory;
-		if ((mode !== 1 && mode !== 2) || !drive || (drive | 0) < 0 || !memory.isValidAddress(drive) ||
+        if ((mode !== UmdPowerMode.On && mode !== UmdPowerMode.Current) || !drive || (drive | 0) < 0 || !memory.isValidAddress(drive) ||
 			memory.availableAfterAddress(drive) < 7 || memory.getPointerStream(drive, 7)?.readString(7) !== 'disc0:\0') {
 			return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
 		}
@@ -88,7 +88,9 @@ export class sceUmdUser {
 
 	@nativeFunction(0xE83742BA, 150)
     @U32 sceUmdDeactivate(@U32 mode: number, @U32 drive: number) {
-		if (mode > 18 || (mode === 2 && !drive) || (drive | 0) < 0) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        if (mode > 18 || (mode === UmdPowerMode.Current && !drive) || (drive | 0) < 0) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        // The power-current mode leaves the mounted ISO's drive state as it is.
+        if (mode === UmdPowerMode.Current) return 0;
 		this.activated = false;
 		this._notify(PspUmdState.PSP_UMD_READY | PspUmdState.PSP_UMD_PRESENT);
 		return 0;
@@ -126,6 +128,11 @@ export class sceUmdUser {
 		//console.warn('called sceUmdGetErrorStat!');
         return 0;
 	}
+}
+
+const enum UmdPowerMode {
+    On = 1,
+    Current = 2,
 }
 
 enum UmdDiscType {
