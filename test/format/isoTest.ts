@@ -116,6 +116,28 @@ describe('iso', () => {
         }
     });
 
+    it('accepts a UMD read-ahead request without moving open file offsets', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const handle = await io.sceIoOpen('umd1:', FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD device');
+            const request = thread.stackPartition.low;
+            emulator.memory.getPointerStream(request, 16)!.writeUInt32(0).writeUInt32(16).writeUInt32(0).writeUInt32(1);
+            assert.equal(io.sceIoLseek32(handle, 19, SeekAnchor.Set), 19);
+            assert.equal(io.sceIoDevctl('umd1:', 0x01F100A4, request, 3, 0, 0), SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS);
+            assert.equal(io.sceIoDevctl('umd1:', 0x01F100A4, request, 16, 0, 0), 0);
+            assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Cursor), 19);
+            assert.equal(io.sceIoClose(handle, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('authenticates and reads PGD data after sceIoIoctlAsync', async () => {
         // Synthetic PGD with a 67-byte payload and a version key containing bytes 0 through 15.
         const pgd = Stream.fromBase64(

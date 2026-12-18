@@ -11,6 +11,14 @@ export class IsoVfs extends Vfs {
 		super();
 	}
 
+    devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string) {
+        if (command === 0x01F100A4) {
+            // This advisory command queues UMD read-ahead. Subsequent reads work independently of the hint.
+            return input && input.available >= 4 ? 0 : SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
+        }
+        return super.devctlAsync(command, input, output, device);
+    }
+
 	async openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode): Promise<VfsEntry> {
         if (this.rawDevice && !(flags & FileOpenFlags._InternalDirOpen)) {
             if (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)) {
