@@ -1839,12 +1839,6 @@ export class CpuState extends Instruction {
     int_vtfm3() { this.interpretVfpuTransform(VectorSize.Triple); }
     int_vtfm4() { this.interpretVfpuTransform(VectorSize.Quad); }
 
-    private finishVfpuVector(values: number[], size: VectorSize) {
-        this.storeVd_prefixed(getVectorRegs(this.VD, size), values);
-        this.eatPrefixes();
-        this.advance_pc();
-    }
-
     vfpuSum(destination: number, source: number, size: VectorSize, average: boolean) {
         const values = this.readVfpuBits(source, size, VectorSize.Quad);
         const weights = [0, 0xf000, 0xf0ff, 0xff55, 0xffaa];
@@ -2184,11 +2178,13 @@ export class CpuState extends Instruction {
         this.eatPrefixes();
     }
 
-    int_vcst() {
-        const size = this.ONE_TWO;
-        const value = VfpuConstants[this.IMM5]?.value ?? 0;
-        this.finishVfpuVector(Array<number>(size).fill(value), size);
+    vfpuConstant(destination: number, size: VectorSize, index: number) {
+        const values = CpuState.vfpuScratchLeft.fill(VfpuConstants[index]?.value ?? 0);
+        this.storeVd_prefixed(getVectorRegs(destination, size), values);
+        this.eatPrefixes();
     }
+
+    int_vcst() { this.vfpuConstant(this.VD, this.ONE_TWO, this.IMM5); this.advance_pc(); }
 
     vfpuDot(destination: number, source: number, target: number, size: VectorSize, homogeneous: boolean) {
         if (this.fastVfpuWithoutPrefixes) {

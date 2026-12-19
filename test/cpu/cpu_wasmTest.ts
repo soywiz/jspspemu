@@ -252,6 +252,45 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('links prefixed vertex conversion, constants and an overlapping quaternion product', async () => {
+        const words = [
+            0xdc00001b, // vpfxs [w, z, y, x]
+            0xde000200, // vpfxd mask y
+            0xd2228080, // vf2iz.q C000, C000, 2
+            0xde000401, // vpfxd clamp x to [0, 1], mask z
+            0xd0698084, // vcst.q C100, PI
+            0xd0028485, // vneg.q C110, C100
+            0xf2858484, // vqmul.q C100, C100, C110
+            0x03e00008, // jr ra
+            0x460008a4, // cvt.w.s f2, f1
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.fcr31 = 0;
+            state.fpr[1] = 3.75;
+            state.fpr[2] = 0;
+            state.vfpr.fill(0.5);
+            state.vfpr[0] = NaN;
+            state.vfpr[96] = -1.375;
+        };
+        const snapshot = () => [state.PC, state.fcr31, state.fpr_i[2], ...state.vfpr_i, ...state.vfprc].join();
+        reset();
+        state.getFunction(entry).execute(state);
+        assert.equal(state.vfpr_i[0], -5);
+        assert.equal(state.vfpr[32], 0.5);
+        assert.equal(state.vfpr_i[96], 0x7fffffff);
+        assert.equal(state.vfpr[5], -1);
+        assert.equal(state.vfpr[69], -0.5);
+        assert.equal(state.fpr_i[2], 4);
+        const expected = snapshot();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(snapshot(), expected);
+    });
+
     it('keeps in-place packed coordinates and geometry linked through a vector branch', async () => {
         const words = [
             0xbc800000, // cache 0, 0(r4)

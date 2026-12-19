@@ -23,7 +23,7 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl }
 
 // Keep the VFPU register file in CpuState and share the dynarec's prefix and
 // overlap handling. Each operation can return directly to the running block.
@@ -35,6 +35,8 @@ const vectors = {
     vrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Reciprocal),
     vzero: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0),
     vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
+    vcst: (s, i) => s.vfpuConstant(i.VD, i.ONE_TWO, i.IMM5),
+    vneg: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, true),
     vadd: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vsub: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, true),
     vmul: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, false),
@@ -45,9 +47,13 @@ const vectors = {
     vavg: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, true),
     vslt: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.LessThan),
     vh2f: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.HalfToFloat),
+    vpfxs: (s, i) => s.setVpfxs(i.IDATA),
     vpfxt: (s, i) => s.setVpfxt(i.IDATA),
+    vpfxd: (s, i) => s.setVpfxd(i.IDATA),
     vs2i: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.SignedShortToInt),
     vi2f: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, -1),
+    vf2iz: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, 1),
+    vqmul: (s, i) => s.vfpuQuaternionMultiply(i.VD, i.VS, i.VT),
     'vcrsp.t': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, i.ONE_TWO),
     vtfm2: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Pair, i.ONE_TWO),
     vtfm3: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Triple, i.ONE_TWO),
@@ -193,6 +199,7 @@ class BlockEmitter {
             case 'mtv': return transfer(Transfer.Write, di.instruction.VD, this.read(rt));
             case 'mfv': return rt ? transfer(Transfer.Read, di.instruction.VD, constant(rt)) : [];
             case 'trunc.w.s': return transfer(Transfer.Truncate, fs, constant(fd));
+            case 'cvt.w.s': return transfer(Transfer.ConvertToInt, fs, constant(fd));
             case 'cvt.s.w': return transfer(Transfer.Convert, fs, constant(fd));
             case 'sqrt.s': return transfer(Transfer.Sqrt, fs, constant(fd));
             case 'lui': return this.write(rt, constant(u_imm16 << 16));
@@ -375,6 +382,7 @@ export class WasmBlockCache {
                     case Transfer.Read: this.gpr[value] = v[reg]; break;
                     case Transfer.Write: v[reg] = value; break;
                     case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
+                    case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
                     case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
                     case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
                     case Transfer.Immediate: state.vfpuWriteImmediate(reg, value); break;
