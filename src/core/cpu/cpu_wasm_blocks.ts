@@ -1,13 +1,13 @@
 import {BitUtils} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
-import type {CpuState, FunctionInfo} from './cpu_core';
+import {type CpuState, type FunctionInfo, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
-import {getVectorRegs, VectorSize, vfpuHalfToFloatBits, VfpuMathOperation} from './cpu_vfpu';
+import {getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits, VfpuMathOperation, VfpuPackOperation} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
 // final padding, outside all guest views, cache data and persistent saves.
-const lo = 64, hi = 65, cc = 66, remaining = 67;
+const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
 const scratchWords = remaining + 1;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -23,7 +23,7 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt, Immediate, Vector }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl }
 
 // Keep the VFPU register file in CpuState and share the dynarec's prefix and
 // overlap handling. Each operation can return directly to the running block.
@@ -41,6 +41,17 @@ const vectors = {
     vscl: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, true),
     vmov: (s, i) => s.vfpuMove(i.VD, i.VS, i.ONE_TWO),
     vdot: (s, i) => s.vfpuDot(i.VD, i.VS, i.VT, i.ONE_TWO, false),
+    vhdp: (s, i) => s.vfpuDot(i.VD, i.VS, i.VT, i.ONE_TWO, true),
+    vavg: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, true),
+    vslt: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.LessThan),
+    vh2f: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.HalfToFloat),
+    vpfxt: (s, i) => s.setVpfxt(i.IDATA),
+    vs2i: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.SignedShortToInt),
+    vi2f: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, -1),
+    'vcrsp.t': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, i.ONE_TWO),
+    vtfm2: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Pair, i.ONE_TWO),
+    vtfm3: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Triple, i.ONE_TWO),
+    vtfm4: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Quad, i.ONE_TWO),
     vdiv: (s, i) => s.vfpuDivide(i.VD, i.VS, i.VT, i.ONE_TWO),
     vmin: (s, i) => s.vfpuMinMax(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vmax: (s, i) => s.vfpuMinMax(i.VD, i.VS, i.VT, i.ONE_TWO, true),
@@ -158,6 +169,11 @@ class BlockEmitter {
         const vector = vectorIndex.get(op);
         if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
         switch (op) {
+            case 'vnop': return [];
+            case 'vcmp': return transfer(Transfer.Compare, di.PC, constant(di.instruction.IDATA));
+            case 'mfvc': return rt && di.instruction.IMM7 < VFPU_CTRL.MAX ?
+                transfer(Transfer.ReadControl, di.PC, constant(di.instruction.IDATA)) : [];
+            case 'cache': return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'ext': return this.write(rt, [...this.read(rs), ...constant(di.instruction.pos), Op.ShrU,
                 ...constant(BitUtils.mask(di.instruction.size_e)), Op.And]);
             case 'ins': {
@@ -216,7 +232,10 @@ class BlockEmitter {
             return [];
         }
         const comparison = branchComparisons[di.type.isLikely ? name.slice(0, -1) : name];
-        if (comparison) {
+        if (name === 'bvt' || name === 'bvtl' || name === 'bvf' || name === 'bvfl') {
+            body.push(...this.read(vectorCondition), ...constant(1 << di.instruction.IMM3), Op.And);
+            if (name === 'bvf' || name === 'bvfl') body.push(Op.Eqz);
+        } else if (comparison) {
             const right = comparison === Op.Eq || comparison === Op.Ne ? rt : 0;
             body.push(...this.read(rs), ...this.read(right), comparison);
         } else if (name === 'bc1f' || name === 'bc1fl') body.push(...this.read(cc), Op.Eqz);
@@ -359,6 +378,18 @@ export class WasmBlockCache {
                     case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
                     case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
                     case Transfer.Immediate: state.vfpuWriteImmediate(reg, value); break;
+                    case Transfer.Cache: state.cache(value, reg, 0); break;
+                    case Transfer.Compare:
+                        vector.IDATA = value;
+                        // A branch sees the new CC immediately. MFVC must still use
+                        // the original PC to observe the one-instruction read hazard.
+                        state.vfpuCompareRegisters(vector, reg);
+                        this.registers[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
+                        break;
+                    case Transfer.ReadControl:
+                        vector.IDATA = value;
+                        this.gpr[vector.rt] = state.readVfpuControl(vector.IMM7, reg);
+                        break;
                     case Transfer.Vector:
                         vector.IDATA = value;
                         vectorHandlers[reg](state, vector);
@@ -441,6 +472,7 @@ export class WasmBlockCache {
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
+        r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         this.active = state;
         let next: number;
         try { next = state.withWasmRegisters(this.gpr, () => this.run(pc, budget)); }

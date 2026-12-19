@@ -252,6 +252,86 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('keeps in-place packed coordinates and geometry linked through a vector branch', async () => {
+        const words = [
+            0xbc800000, // cache 0, 0(r4)
+            0xd03b0080, // vs2i.p C000, C000
+            0xd2908080, // vi2f.q C000, C000, 16
+            0x66048008, // vhdp.t S200, C000, C100
+            0xf104880c, // vtfm3.t C300, M200, C100
+            0xf2848c10, // vcrsp.t C400, C300, C100
+            0x6c048002, // vcmp.t LT, C000, C100
+            0x49030002, // bvtl CC[0], done
+            0x24060001, // li r6, 1
+            0x24070002, // li r7, 2
+            0x03e00008, // done: jr ra
+            0x00000000,
+        ];
+        const {state} = setup(words);
+        const reset = (input: number) => {
+            state.setPC(entry);
+            state.setGPR(6, 0);
+            state.setGPR(7, 0);
+            state.vfpr.fill(1);
+            state.vfpr_i[0] = input;
+            state.vfpr_i[32] = 0x7fff8000;
+        };
+        const snapshot = () => [state.PC, state.getGPR(6), state.getGPR(7), ...state.vfpr_i, ...state.vfprc].join();
+        const inputs = [-1, 0x80000002];
+        const expected = inputs.map(value => {
+            reset(value);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        inputs.forEach((value, i) => {
+            reset(value);
+            assert.equal(blocks.execute(state, words.length), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(6), 1 - i);
+            assert.equal(state.getGPR(7), 2 * i);
+            assert.equal(state.vfpr[64], -32768);
+            assert.equal(state.vfpr[96], 32767);
+            assert.equal(snapshot(), expected[i]);
+        });
+    });
+
+    it('forwards vector comparisons to branches but delays control register reads for one instruction', async () => {
+        const words = [
+            0x6c048002, // vcmp.t LT, C000, C100
+            0x48660083, // mfvc r6, CC
+            0x48670083, // mfvc r7, CC
+            0x6c048004, // vcmp.t TR, C000, C100
+            0xffff0000, // vnop
+            0x48680083, // mfvc r8, CC
+            0x6f848008, // vslt.t C200, C000, C100
+            0xd047880c, // vavg.t S300, C200
+            0x03e00008, // jr ra
+            0x00000000,
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr[0] = 0;
+            state.vfprc[3] = 0;
+            for (let i = 6; i <= 8; i++) state.setGPR(i, -1);
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.getGPR(6), 0);
+        assert.equal(state.getGPR(7), 0x11);
+        assert.equal(state.getGPR(8), 0x37);
+        assert.equal(state.vfpr_i.join(), expected);
+    });
+
     it('assembles large worker modules with multi-byte function sizes and indices', async () => {
         const {state, memory} = setup([]);
         const words = [...Array(24).fill(0x24420001), 0x03e00008, 0x24420001];
