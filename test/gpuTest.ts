@@ -11,7 +11,7 @@ import {create as createMemory, Memory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
-import {nativeColorBlend, PipelineState} from "../src/core/gpu/webgpu/commands";
+import {Commands, nativeColorBlend, PipelineState} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
@@ -31,6 +31,40 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('reuses unchanged WebGPU bindings within a pass and rebinds them on the next pass', () => {
+        const calls: string[] = [];
+        const pass = {
+            end: () => calls.push('end'),
+            setIndexBuffer: () => calls.push('indices'),
+            setPipeline: () => calls.push('pipeline'),
+            setScissorRect: () => calls.push('scissor'),
+            setStencilReference: () => calls.push('stencil'),
+            setBlendConstant: () => calls.push('blend'),
+            setBindGroup: (index: number) => calls.push(index === 0 ? 'uniforms' : 'image'),
+            drawIndexed: () => calls.push('draw'),
+        };
+        const pipeline = {};
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            pipeline: () => pipeline, geometry: {}, group: {}, image: {},
+            encoder: {beginRenderPass: () => pass}, frame: {pass: {}},
+            params: new DrawParameters(), indexStart: 0, uniformOffset: 0,
+            uniforms: {size: 65536}, uniformData: new Uint32Array(65536 / 4),
+        });
+        const state: PipelineState = {
+            topology: 'triangle-list', cullMode: 'none', writeMask: 7, depthWriteEnabled: false,
+            depthCompare: 'always', stencilReadMask: 255, stencilWriteMask: 0,
+        };
+        const rect = {x: 0, y: 0, width: 480, height: 272};
+        commands.draw(state, rect, 0, 3, 42, 0x112233);
+        commands.draw(state, {...rect}, 3, 3, 42, 0x112233);
+        commands.draw(state, {...rect, x: 1}, 6, 3, 43, 0x112233);
+        commands['endPass']();
+        commands.draw(state, {...rect, x: 1}, 9, 3, 43, 0x112233);
+        assert.equal(calls.join(','),
+            'indices,pipeline,scissor,stencil,blend,uniforms,image,draw,uniforms,draw,' +
+            'scissor,stencil,uniforms,draw,end,indices,pipeline,scissor,stencil,blend,uniforms,image,draw');
+    });
+
     it('restores a stalled display list after testing its bounding box', () => {
         const createGpu = () => {
             const memory = createMemory(0x1000);

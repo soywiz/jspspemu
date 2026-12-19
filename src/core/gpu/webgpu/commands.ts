@@ -125,6 +125,14 @@ export class Commands {
     private frame!: Framebuffer;
     private encoder!: GPUCommandEncoder;
     private pass?: GPURenderPassEncoder;
+    private boundPipeline?: GPURenderPipeline;
+    private boundImage?: GPUBindGroup;
+    private scissorX = -1;
+    private scissorY = 0;
+    private scissorWidth = 0;
+    private scissorHeight = 0;
+    private stencilReference = -1;
+    private blendConstant = -1;
     private indexStart = 0;
     private image!: GPUBindGroup;
 
@@ -240,6 +248,15 @@ export class Commands {
         this.pass = undefined;
     }
 
+    private beginPass() {
+        const pass = this.encoder.beginRenderPass(this.frame.pass);
+        pass.setIndexBuffer(this.geometry, 'uint32');
+        this.boundPipeline = undefined;
+        this.boundImage = undefined;
+        this.scissorX = this.stencilReference = this.blendConstant = -1;
+        return this.pass = pass;
+    }
+
     feedback(rect: Rect, stencil: boolean) {
         this.endPass();
         const frame = this.frame;
@@ -260,17 +277,34 @@ export class Commands {
             this.uniformOffset = 0;
         }
         this.uniformData.set(this.params.words, this.uniformOffset / 4);
-        const pass = this.pass ??= this.encoder.beginRenderPass(this.frame.pass);
-        pass.setPipeline(this.pipeline(state));
-        pass.setScissorRect(rect.x,rect.y,rect.width,rect.height);
-        pass.setStencilReference(reference);
-        if (blendConstant !== undefined) {
+        const pass = this.pass ?? this.beginPass();
+        const pipeline = this.pipeline(state);
+        if (pipeline !== this.boundPipeline) {
+            pass.setPipeline(pipeline);
+            this.boundPipeline = pipeline;
+        }
+        const {x, y, width, height} = rect;
+        if (x !== this.scissorX || y !== this.scissorY || width !== this.scissorWidth || height !== this.scissorHeight) {
+            pass.setScissorRect(x, y, width, height);
+            this.scissorX = x;
+            this.scissorY = y;
+            this.scissorWidth = width;
+            this.scissorHeight = height;
+        }
+        if (reference !== this.stencilReference) {
+            pass.setStencilReference(reference);
+            this.stencilReference = reference;
+        }
+        if (blendConstant !== undefined && blendConstant !== this.blendConstant) {
             pass.setBlendConstant([(blendConstant & 255) / 255, ((blendConstant >>> 8) & 255) / 255,
                 ((blendConstant >>> 16) & 255) / 255, 1]);
+            this.blendConstant = blendConstant;
         }
         pass.setBindGroup(0, this.group, [this.uniformOffset]);
-        pass.setBindGroup(1, this.image);
-        pass.setIndexBuffer(this.geometry, 'uint32');
+        if (this.image !== this.boundImage) {
+            pass.setBindGroup(1, this.image);
+            this.boundImage = this.image;
+        }
         const instances = state.topology === 'point-list' ? this.frame.ratio ** 2 : 1;
         pass.drawIndexed(count, instances, this.indexStart + first);
         this.uniformOffset = (this.uniformOffset + this.params.words.byteLength + 255) & ~255;
