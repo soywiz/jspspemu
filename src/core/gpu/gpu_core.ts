@@ -461,8 +461,6 @@ class PspGpuList {
                     }
                     this.current4 = current4;
 					localPrimCount++;
-					const primitiveType = <PrimitiveType>param3(p, 16);
-					if (this.primBatchPrimitiveType !== primitiveType) this.finishPrimBatch();
 					if (this.prim(param24(p)) == PrimAction.FLUSH_PRIM) {
 						this.finishPrimBatch();
 					}
@@ -638,12 +636,18 @@ class PspGpuList {
 	private prim(p: number):PrimAction {
         const vertexCount = param16(p, 0);
         const primitiveType = <PrimitiveType>param3(p, 16);
+        const state = this.state;
+        const vertexInfo = this.vertexInfo.setState(state);
+        // Only the host batch changes topology. A later KEEP_PREVIOUS must
+        // resume the last guest PRIM, including its original vertex count.
+        const joinStrip = primitiveType === PrimitiveType.Triangles &&
+            this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
+            this.gpu.drawBuffer.canJoinTriangleList(state, vertexInfo, vertexCount);
+        if (this.primBatchPrimitiveType !== primitiveType && !joinStrip) this.finishPrimBatch();
         if (primitiveType !== PrimitiveType.KeepPrevious) this.continuation.reset(primitiveType);
         if (vertexCount <= 0) return PrimAction.NOTHING;
 
-        const state = this.state;
         const stats = this.stats;
-        const vertexInfo = this.vertexInfo.setState(this.state);
         const vertexSize = vertexInfo.size * vertexInfo.realMorphingVertexCount;
         const vertexAddress = state.vertexAddress;
         const hasIndices = (vertexInfo.index != IndexEnum.Void);
@@ -655,7 +659,7 @@ class PspGpuList {
 			stats.nonIndexCount++;
 		}
 
-		this.primBatchPrimitiveType = primitiveType;
+		if (!joinStrip) this.primBatchPrimitiveType = primitiveType;
 		
 		//if (vertexState.realWeightCount > 0) debugger;
 		
@@ -670,7 +674,7 @@ class PspGpuList {
 
 		switch (vertexInfo.index) {
 			case IndexEnum.Void:
-				this.primOptimizedNoIndex(primitiveType, drawType, vertexCount, vertexSize, vertexInfo, vertexAddress);
+				this.primOptimizedNoIndex(primitiveType, drawType, vertexCount, vertexSize, vertexInfo, vertexAddress, joinStrip);
 			break;
 			case IndexEnum.Byte:
 			case IndexEnum.Short:
@@ -734,7 +738,7 @@ class PspGpuList {
     }
 
 	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawType: PrimDrawType, vertexCount: number,
-	                             vertexSize: number, vertexInfo: VertexInfo, vertexAddress: number) {
+	                             vertexSize: number, vertexInfo: VertexInfo, vertexAddress: number, joinStrip: boolean) {
         let current4 = (this.current4 - 1) | 0;
         const memory = this.memory;
         const singleDraw = drawType === PrimDrawType.SINGLE_DRAW;
@@ -742,7 +746,8 @@ class PspGpuList {
         // Convert consecutive complete fans to a triangle list so each draw keeps its own anchor.
         const batchFans = vertexCount >= 3 && (next >>> 24) === Op.PRIM &&
             param3(next, 16) === PrimitiveType.TriangleFan && param16(next, 0) >= 3;
-        const batchEnd4 = singleDraw && !batchFans ? this.current4 : this.stall4;
+        // Recheck the size and completeness of each list before joining it.
+        const batchEnd4 = joinStrip || (singleDraw && !batchFans) ? this.current4 : this.stall4;
         if (batchFans) this.primBatchPrimitiveType = PrimitiveType.Triangles;
         let batchPrimCount = this.batchPrimCount | 0;
         const drawBuffer = this.gpu.drawBuffer;
@@ -770,6 +775,11 @@ class PspGpuList {
 				}
 			} else if (batchFans) {
 				drawBuffer.addTriangleFanIndices(vertex2Count);
+			} else if (joinStrip) {
+				for (let i = 0; i < vertex2Count; i += 3) {
+					drawBuffer.joinTriangleStrip();
+					drawBuffer.addVerticesIndices(3);
+				}
 			} else {
 				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.joinTriangleStrip();
 				drawBuffer.addVerticesIndices(vertex2Count);

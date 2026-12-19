@@ -2,6 +2,7 @@
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
+import {PixelFormat} from "../pixelformat";
 import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
@@ -211,7 +212,11 @@ export interface ResidentTextureSource {
     release(): void;
 }
 
-const textureCaptures = new WeakMap<OptimizedDrawBuffer, (texture: TextureState, endRow?: number) => ResidentTextureSource | undefined>();
+interface BatchRenderer {
+    captureTexture(texture: TextureState, endRow?: number): ResidentTextureSource | undefined;
+    readonly fastMeshBatching?: boolean;
+}
+const batchRenderers = new WeakMap<OptimizedDrawBuffer, BatchRenderer>();
 const textureMemory = new WeakMap<OptimizedDrawBuffer, Memory>();
 const residentTextures = new WeakMap<OptimizedBatch | OptimizedBatchTransfer, ResidentTextureSource>();
 export function getResidentTexture(batch: OptimizedBatch | OptimizedBatchTransfer) { return residentTextures.get(batch); }
@@ -345,8 +350,8 @@ export class OptimizedDrawBuffer {
         if (memory) textureMemory.set(this, memory);
     }
 
-	setTextureCapture(capture: (texture: TextureState, endRow?: number) => ResidentTextureSource | undefined) {
-		textureCaptures.set(this, capture);
+	setRenderer(renderer: BatchRenderer) {
+		batchRenderers.set(this, renderer);
 	}
 	
 	reset() {
@@ -392,17 +397,22 @@ export class OptimizedDrawBuffer {
 		this.dataOffset = end;
 	}
 
-	addVerticesIndices(vertexCount:number) {
-		for (let n = 0; n < vertexCount; n++) this.indices[this.indexOffset++] = this.vertexIndex++;
-	}
-
-	addTriangleFanIndices(vertexCount: number) {
-		const end = this.indexOffset + (vertexCount - 2) * 3;
+	private reserveIndices(count: number) {
+		const end = this.indexOffset + count;
 		if (end > this.indices.length) {
 			const buffer = new Uint32Array(Math.max(end, this.indices.length * 2));
 			buffer.set(this.getIndices());
 			this.indices = buffer;
 		}
+	}
+
+	addVerticesIndices(vertexCount:number) {
+		this.reserveIndices(vertexCount);
+		for (let n = 0; n < vertexCount; n++) this.indices[this.indexOffset++] = this.vertexIndex++;
+	}
+
+	addTriangleFanIndices(vertexCount: number) {
+		this.reserveIndices((vertexCount - 2) * 3);
 		const anchor = this.vertexIndex;
 		for (let vertex = 2; vertex < vertexCount; vertex++) {
 			this.indices[this.indexOffset++] = anchor;
@@ -417,6 +427,7 @@ export class OptimizedDrawBuffer {
     }
 
 	addVerticesIndicesSprite(vertexCount:number) {
+		this.reserveIndices(vertexCount * 3);
 		for (let n = 0; n < vertexCount / 2; n++) {
 			this.indices[this.indexOffset++] = this.vertexIndex + 3;
 			this.indices[this.indexOffset++] = this.vertexIndex + 0;
@@ -461,11 +472,7 @@ export class OptimizedDrawBuffer {
         let max = 0;
         const ioffset = this.indexOffset;
         const end = ioffset + indices.length;
-        if (end > this.indices.length) {
-            const buffer = new Uint32Array(Math.max(end, this.indices.length * 2));
-            buffer.set(this.getIndices());
-            this.indices = buffer;
-        }
+        this.reserveIndices(indices.length);
         for (let n = 0; n < indices.length; n++) {
             const v = indices[n];
             this.indices[ioffset + n] = v;
@@ -477,9 +484,20 @@ export class OptimizedDrawBuffer {
 		return max;
 	}
 	
+    canJoinTriangleList(state: GpuState, format: VertexInfo, count: number) {
+        // Keep small strips on the per-triangle texture plane path. Connectors
+        // cost up to three indices per triangle, so only fold in short lists.
+        return count > 0 && count <= 3 * maxTexturePlaneTriangles && count % 3 === 0 &&
+            this.indexOffset - this.batchIndexOffset > maxTexturePlaneTriangles + 2 &&
+            !format.hasIndex && !format.hasWeight && !format.transform2D && format.realMorphingVertexCount === 1 &&
+            state.clipPlane.enabled && state.isTextured && state.drawPixelFormat !== PixelFormat.RGBA_4444 &&
+            batchRenderers.get(this)?.fastMeshBatching === true;
+    }
+
     joinTriangleStrip() {
         const count = this.indexOffset - this.batchIndexOffset;
         if (!count) return;
+        this.reserveIndices(3);
         this.indices[this.indexOffset++] = this.vertexIndex - 1;
         this.indices[this.indexOffset++] = this.vertexIndex;
         // Every independent GE strip starts with even winding.
@@ -508,8 +526,7 @@ export class OptimizedBatch {
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();
             const mipmap = state.texture.mipmaps[0];
-            const capture = textureCaptures.get(drawBuffer);
-            const resident = capture?.(state.texture, this.sampledTextureRows(state));
+            const resident = batchRenderers.get(drawBuffer)?.captureTexture(state.texture, this.sampledTextureRows(state));
             if (resident) residentTextures.set(this, resident);
             else this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
 			if (state.texture.mipmapMaxLevel) {

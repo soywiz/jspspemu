@@ -111,7 +111,7 @@ export class EmulatorController {
                     });
                 } else {
                     if (frameContext === emulator.context && !gpu.freezing.value) present();
-                    drawBufferData.setTextureCapture(driver.captureTexture);
+                    drawBufferData.setRenderer(driver);
                     await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBufferData, batches, true));
                     finish();
                 }

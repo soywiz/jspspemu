@@ -247,6 +247,7 @@ export class WebGpuPspDrawDriver {
 
     getFramebufferSize() { return {width: this.visibleWidth, height: this.canvas.height}; }
     get supportsLazyReadback() { return !!this.lazyReadback; }
+    get fastMeshBatching() { return !this.preciseBlending && this.enableTextures && this.frame.ratio > 1; }
     private getScaleRatio() { return this.canvas.width / drawWidth * (this.antialiasing ? 2 : 1); }
     private resize(capacity = this.frame?.capacity ?? drawHeight) {
         this.resizeRequested = false;

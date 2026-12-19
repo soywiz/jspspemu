@@ -1452,7 +1452,7 @@ describe('gpu', () => {
         state.data[GpuOpCodes.TSIZE0] = 0x0102;
         state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
         const drawBuffer = new OptimizedDrawBuffer();
-        drawBuffer.setTextureCapture(texture => frame.captureTexture(texture));
+        drawBuffer.setRenderer(frame);
         const batch = drawBuffer.createBatch(state, PrimitiveType.Triangles);
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, [batch], true);
         const batchTransfer = transfer.batches[0];
@@ -1524,7 +1524,7 @@ describe('gpu', () => {
             view.setInt16(base + format.positionOffset + 2, y, true);
         }
         const draw = new OptimizedDrawBuffer();
-        draw.setTextureCapture((texture, rows) => frame.captureTexture(texture, rows));
+        draw.setRenderer(frame);
         const strip = () => {
             for (let quad = 0; quad < 4; quad++) {
                 draw.joinTriangleStrip();
@@ -1575,7 +1575,7 @@ describe('gpu', () => {
         data[GpuOpCodes.TPSM] = format;
         data[GpuOpCodes.TFLT] = 0x101;
         const draw = new OptimizedDrawBuffer(memory);
-        draw.setTextureCapture((texture, rows) => frame.captureTexture(texture, rows));
+        draw.setRenderer(frame);
         const quad = (v: number) => {
             const vertices = Int16Array.of(64, 0, 60, 0, 0, 128, 0, 120, 0, 0,
                 64, 240, 60, 272, 0, 128, v, 120, 272, 0);
@@ -2211,6 +2211,70 @@ describe('gpu', () => {
         } finally {
             gpu.unregister();
         }
+    });
+
+    it('joins complete mesh triangles to long strips without changing GE winding or continuation', () => {
+        const run = (fastMeshBatching: boolean, stripCount = 19, triangleCount = 6, through = false) => {
+            const memory = new TestMemory(0x11000);
+            const display = new DummyPspDisplay();
+            const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+            gpu.drawBuffer.setRenderer({fastMeshBatching, captureTexture: () => undefined});
+            // Force a resize while adding the first strip connector.
+            gpu.drawBuffer.indices = new Uint32Array(20);
+            const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+            const draw = (type: PrimitiveType, count: number) => command(GpuOpCodes.PRIM, (type << 16) | count);
+            const commands = [
+                command(GpuOpCodes.VERTEXTYPE, (NumericEnum.Float << 7) | NumericEnum.Float | (through ? 1 << 23 : 0)),
+                command(GpuOpCodes.CLIPENABLE, 1),
+                command(GpuOpCodes.TEXTUREMAPENABLE, 1),
+                command(GpuOpCodes.TEXADDR0, 0x10400),
+                command(GpuOpCodes.TEXBUFWIDTH0, 4),
+                command(GpuOpCodes.TSIZE0, 0x0202),
+                command(GpuOpCodes.TPSM, PixelFormat.RGBA_8888),
+                command(GpuOpCodes.VADDR, 0x10100),
+                draw(PrimitiveType.TriangleStrip, stripCount),
+                draw(PrimitiveType.Triangles, triangleCount),
+                draw(PrimitiveType.TriangleStrip, 4),
+                draw(PrimitiveType.Triangles, 3),
+                draw(PrimitiveType.KeepPrevious, 3),
+                command(GpuOpCodes.END),
+            ];
+            commands.forEach((value, i) => memory.sw(0x10000 + i * 4, value));
+            const source = memory.getPointerDataView(0x10100, 36 * 20);
+            for (let i = 0; i < 36; i++) source.setFloat32(i * 20 + 8, i, true);
+            const types: PrimitiveType[] = [];
+            const triangles: string[] = [];
+            gpu.onDrawBatches.add((buffer, batches) => {
+                const view = new DataView(buffer.getData().buffer);
+                for (const batch of batches) {
+                    types.push(batch.primType);
+                    const indices = primitiveIndices(batch.primType, buffer.getIndices().subarray(batch.indexLow, batch.indexHigh), false);
+                    for (let i = 0; i + 2 < indices.length; i += 3) {
+                        const [a, b, c] = Array.from(indices.subarray(i, i + 3),
+                            index => view.getFloat32(batch.dataLow + index * 20 + 8, true));
+                        if (a !== b && b !== c && a !== c) triangles.push([a, b, c].join(','));
+                    }
+                }
+            });
+            gpu.register();
+            try {
+                gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+                Microtask.execute();
+                display.vblank.dispatch(1);
+                return {types, triangles};
+            } finally {
+                gpu.unregister();
+            }
+        };
+        const separate = run(false);
+        const joined = run(true);
+        assert.equal(separate.types.length, 5);
+        assert.equal(joined.types.join(), [PrimitiveType.TriangleStrip, PrimitiveType.Triangles].join());
+        assert.equal(joined.triangles.join(';'), separate.triangles.join(';'));
+        assert.equal(joined.triangles.slice(-6).join(';'), '19,20,21;22,23,24;25,26,27;27,26,28;29,30,31;32,33,34');
+        assert.equal(run(true, 18).types.length, 5);
+        assert.equal(run(true, 19, 5).types.length, 5);
+        assert.equal(run(true, 19, 6, true).types.length, 5);
     });
 
     it('restarts each triangle fan and only carries its own vertices into a continuation', () => {
