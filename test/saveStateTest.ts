@@ -6,7 +6,8 @@ import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
 import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
-import {AcceptCallbacks, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
+import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
+import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {assert, describe, it} from "./@microtest";
 
@@ -14,21 +15,22 @@ const addToCounter = registerStateCallback('test.saveState.add', (counter: {valu
     counter.value += amount;
 });
 
+function freshHleRuntime() {
+    const emulator = new Emulator(createMemory());
+    emulator.start();
+    emulator.display.pauseHostTimers();
+    emulator.controller.pauseHostSampling();
+    const context = emulator.context;
+    const manager = context.moduleManager;
+    const bindings = new StateBindings(context, emulator['stateReferences']());
+    manager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
+    return {emulator, context, manager, bindings};
+}
+
 describe('save states', () => {
     it('rebinds the initialized HLE modules to a fresh runtime', () => {
-        const freshRuntime = () => {
-            const emulator = new Emulator(createMemory());
-            emulator.start();
-            emulator.display.pauseHostTimers();
-            emulator.controller.pauseHostSampling();
-            const context = emulator.context;
-            const manager = context.moduleManager;
-            const bindings = new StateBindings(context, emulator['stateReferences']());
-            manager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
-            return {emulator, context, manager, bindings};
-        };
-        const original = freshRuntime();
-        const restored = freshRuntime();
+        const original = freshHleRuntime();
+        const restored = freshHleRuntime();
         try {
             const providers = Object.entries(original.manager['names']);
             for (const [name, classes] of providers) {
@@ -42,6 +44,47 @@ describe('save states', () => {
             restored.context.threadManager.clock.leaveIdle();
             decodeState(bytes, restored.bindings, 'hle').restore();
             for (const [index, name] of modules.entries()) assert.ok(restored.manager.getByName(name) === wrappers[index]);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('resumes library creation while a font allocation callback is active', async () => {
+        const original = freshHleRuntime();
+        const restored = freshHleRuntime();
+        try {
+            const {context, manager} = original;
+            const {memory, threadManager} = context;
+            const font = manager.getByName('sceLibFont').getInstance(sceLibFont)!;
+            const thread = threadManager.create('font allocation', 0x08810000, 0x20);
+            thread.id = threadManager.threadUids.allocate(thread);
+            const input = 0x08820000, error = input + 0x100, allocator = 0x08810100, free = 0x08810200;
+            const params = memory.getPointerStream(input, 0x2c)!;
+            params.writeUInt32(123).writeUInt32(2).writeUInt32(0).writeUInt32(allocator).writeUInt32(free);
+            const output = memory.getPointerStream(error, 4)!;
+            const interrupted = await assert.catchExceptionAsync(() => font.sceFontNewLib(params.sliceFrom(0), output, thread));
+            assert.ok(CpuBreakException.is(interrupted));
+            const library = 0x08821000;
+            thread.returnFromCallback(library);
+            assert.equal(thread.state.PC, allocator);
+            assert.equal(thread.state.getGPR(5), 2 * 0x4c);
+
+            threadManager.clock.leaveIdle();
+            const state = encodeState(context, original.bindings, 'font', 0, false);
+            const restoredFont = restored.manager.getByName('sceLibFont').getInstance(sceLibFont)!;
+            restored.context.threadManager.clock.leaveIdle();
+            decodeState(state, restored.bindings, 'font').restore();
+
+            const resumed = restored.context.threadManager.threadUids.get(thread.id)!;
+            assert.equal(resumed.state.PC, allocator);
+            assert.equal(resumed.state.getGPR(5), 2 * 0x4c);
+            resumed.returnFromCallback(0x08822000);
+            resumed.returnFromCallback(0x08823000);
+            resumed.returnFromCallback(0x08824000);
+            assert.equal(restoredFont.sceFontGetNumFontList(library, restored.context.memory.getPointerStream(error, 4)), 18);
+            assert.equal(restored.context.memory.readUInt32(error), 0);
+            assert.equal(restored.context.memory.readUInt32(library), 123);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();

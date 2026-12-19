@@ -7,6 +7,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {FileOpenFlags} from "../vfs/vfs";
 import {PgfFont, PgfGlyph, PgfReadOperation, readPgfMetadata} from "../../format/pgf";
 import {MemoryPartition, OutOfMemoryError} from '../manager/memory';
+import {registerStateCallback} from "../../global/state_callback";
 
 const enum FontError {
 	OutOfMemory = 0x80460001,
@@ -84,7 +85,59 @@ interface UserFontFile {
 	seek: number;
 }
 
+type FontAllocator = Pick<FontLibrary, 'alloc' | 'free' | 'userData'>;
+
+interface FontBlockAllocation {
+	module: sceLibFont;
+	thread: Thread;
+	callbacks: FontAllocator;
+	sizes: number[];
+	addresses: number[];
+	complete: (addresses?: number[]) => void;
+}
+
+interface FontBlockRelease {
+	thread: Thread;
+	callbacks: Pick<FontAllocator, 'free' | 'userData'>;
+	addresses: number[];
+	index: number;
+	complete: () => void;
+}
+
 export class sceLibFont {
+	private static readonly allocateNext = registerStateCallback('font.allocateNext',
+		(state: FontBlockAllocation, result: number) => state.module.advanceAllocation(state, result));
+	private static readonly releaseNext = registerStateCallback('font.releaseNext', (state: FontBlockRelease) => sceLibFont.advanceRelease(state));
+	private static readonly clearReturn = registerStateCallback('font.clearReturn', (thread: Thread) => { thread.state.V0 = 0; });
+	private static readonly finishLibrary = registerStateCallback('font.finishLibrary', (
+		{module, thread, parameters, userData, fontSlots, alloc, free, error}: {module: sceLibFont; thread: Thread;
+			parameters: Uint8Array; userData: number; fontSlots: number; alloc: number; free: number; error: Stream},
+		blocks?: number[],
+	) => {
+		if (!blocks) {
+			error.writeUInt32(FontError.OutOfMemory);
+			thread.state.V0 = 0;
+			return;
+		}
+		const [handle, slots, fontInfos, internalInfos] = blocks;
+		const header = module.context.memory.getPointerStream(handle, librarySize)!;
+		header.writeBytes(parameters);
+		header.position = 4;
+		header.writeUInt32(fontSlots);
+		header.position = paramsSize;
+		header.writeUInt32(slots);
+		header.writeUInt32(fontInfos);
+		header.writeUInt32(0);
+		header.writeFloat32(128).writeFloat32(128);
+		header.writeUInt32(internalFonts.length);
+		header.writeUInt32(internalInfos);
+		header.writeUInt16(0x5F).writeUInt16(0);
+		module.libraries.set(handle, {handle, userData, alloc, free, slots: fontSlots, slotAddress: slots,
+			allocations: [internalInfos, slots, fontInfos, handle], reserved: new Set(), bitmap: null});
+		error.writeUInt32(0);
+		thread.suspendUntilDone(thread.delay(30000, AcceptCallbacks.NO, handle));
+	});
+
 	constructor(private context: EmulatorContext) { }
 
 	private libraries = new Map<number, FontLibrary>();
@@ -111,30 +164,8 @@ export class sceLibFont {
 		const fontInfoSize = 0x230;
 		const sizes = [librarySize, fontSlots * fontSlotSize, fontSlots * fontInfoSize, internalFonts.length * fontStyleSize];
 		const caller = thread.state;
-		this.allocateGuestBlocks(thread, {alloc, free, userData}, sizes, blocks => {
-			if (!blocks) {
-				errorCodePtr.writeUInt32(FontError.OutOfMemory);
-				thread.state.V0 = 0;
-				return;
-			}
-			const [handle, slots, fontInfos, internalInfos] = blocks;
-			const header = memory.getPointerStream(handle, librarySize)!;
-			header.writeBytes(parameters);
-			header.position = 4;
-			header.writeUInt32(fontSlots);
-			header.position = paramsSize;
-			header.writeUInt32(slots);
-			header.writeUInt32(fontInfos);
-			header.writeUInt32(0);
-			header.writeFloat32(128).writeFloat32(128);
-			header.writeUInt32(internalFonts.length);
-			header.writeUInt32(internalInfos);
-			header.writeUInt16(0x5F).writeUInt16(0);
-			this.libraries.set(handle, {handle, userData, alloc, free, slots: fontSlots, slotAddress: slots,
-				allocations: [internalInfos, slots, fontInfos, handle], reserved: new Set(), bitmap: null});
-			errorCodePtr.writeUInt32(0);
-			thread.suspendUntilDone(thread.delay(30000, AcceptCallbacks.NO, handle));
-		});
+		this.allocateGuestBlocks(thread, {alloc, free, userData}, sizes,
+			sceLibFont.finishLibrary({module: this, thread, parameters, userData, fontSlots, alloc, free, error: errorCodePtr}));
 		return caller.throwEndCycles();
 	}
 
@@ -157,37 +188,39 @@ export class sceLibFont {
 
 	private freeAllocations(thread: Thread, library: FontLibrary, addresses: number[]) {
 		const caller = thread.state;
-		this.releaseGuestBlocks(thread, library, addresses, () => { thread.state.V0 = 0; });
+		this.releaseGuestBlocks(thread, library, addresses, sceLibFont.clearReturn(thread));
 		return caller.throwEndCycles();
 	}
 
-	private allocateGuestBlocks(thread: Thread, callbacks: Pick<FontLibrary, 'alloc' | 'free' | 'userData'>,
-		sizes: number[], done: (addresses?: number[]) => void) {
-		const memory = this.context.memory;
-		const addresses: number[] = [];
-		const allocate = () => {
-			if (addresses.length === sizes.length) return done(addresses);
-			const size = sizes[addresses.length];
-			thread.beginCallback(callbacks.alloc, [callbacks.userData, size], result => {
-				const address = result >>> 0;
-				if (size && (!memory.isValidAddress(address) || size > memory.availableAfterAddress(address))) {
-					return this.releaseGuestBlocks(thread, callbacks, addresses.reverse(), done);
-				}
-				addresses.push(address);
-				allocate();
-			});
-		};
-		allocate();
+	private allocateGuestBlocks(thread: Thread, callbacks: FontAllocator, sizes: number[], complete: (addresses?: number[]) => void) {
+		this.requestAllocation({module: this, thread, callbacks, sizes, addresses: [], complete});
 	}
 
-	private releaseGuestBlocks(thread: Thread, callbacks: Pick<FontLibrary, 'free' | 'userData'>, addresses: number[], done: () => void) {
-		const allocated = addresses.filter(Boolean);
-		let index = 0;
-		const release = () => {
-			if (index === allocated.length) return done();
-			thread.beginCallback(callbacks.free, [callbacks.userData, allocated[index++]], release);
-		};
-		release();
+	private requestAllocation(state: FontBlockAllocation) {
+		const {thread, callbacks, sizes, addresses, complete} = state;
+		if (addresses.length === sizes.length) return complete(addresses);
+		thread.beginCallback(callbacks.alloc, [callbacks.userData, sizes[addresses.length]], sceLibFont.allocateNext(state));
+	}
+
+	private advanceAllocation(state: FontBlockAllocation, result: number) {
+		const {thread, callbacks, sizes, addresses, complete} = state;
+		const memory = this.context.memory;
+		const size = sizes[addresses.length], address = result >>> 0;
+		if (size && (!memory.isValidAddress(address) || size > memory.availableAfterAddress(address))) {
+			return this.releaseGuestBlocks(thread, callbacks, addresses.reverse(), complete);
+		}
+		addresses.push(address);
+		this.requestAllocation(state);
+	}
+
+	private releaseGuestBlocks(thread: Thread, callbacks: Pick<FontAllocator, 'free' | 'userData'>, addresses: number[], complete: () => void) {
+		sceLibFont.advanceRelease({thread, callbacks, addresses: addresses.filter(Boolean), index: 0, complete});
+	}
+
+	private static advanceRelease(state: FontBlockRelease) {
+		const {thread, callbacks, addresses, complete} = state;
+		if (state.index === addresses.length) return complete();
+		thread.beginCallback(callbacks.free, [callbacks.userData, addresses[state.index++]], sceLibFont.releaseNext(state));
 	}
 
 	private findFont(library: Stream | null, criteria: Stream | null, error: Stream | null, optimum: boolean) {
