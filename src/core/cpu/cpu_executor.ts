@@ -25,7 +25,9 @@ export class CpuExecutor {
                 const clock = state.kernelClock;
                 // noinspection InfiniteLoopJS
                 while (true) {
-                    state.getFunction(state.PC).execute(state, clock);
+                    const linked = state.jumpCall;
+                    const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
+                    next.execute(state, clock);
                 }
             }
         } catch (e) {

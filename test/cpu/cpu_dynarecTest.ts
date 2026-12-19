@@ -310,6 +310,57 @@ describe('Dynarec regions', () => {
         assert.equal(state.config.compilation.javascript.count, compiled + 1);
     });
 
+    it('keeps a reachable loop tail across an unconditional branch and polls each branch once', () => {
+        const state = cpu();
+        const clock = new KernelClock(() => {});
+        const words = [
+            0x2442ffff, 0x54400003, 0x24630001, // decrement v0 / bnel v0, zero, tail / increment v1
+            0x10000003, 0x24840001,             // b exit / increment a0
+            0x08000000 | (entry >>> 2), 0x24a50001, // tail: j entry / increment a1
+            ret, 0,
+        ];
+        words.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+        const check = state.checkCompiledCycles.bind(state);
+        let exitPolls = 0;
+        state.checkCompiledCycles = (...args) => {
+            if (state.PC === entry + 12) exitPolls++;
+            check(...args);
+        };
+        state.setGPR(2, 4);
+        state.getFunction(entry).execute(state, clock);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(exitPolls, 1);
+        assert.equal(state.getGPR(3), 3);
+        assert.equal(state.getGPR(4), 1);
+        assert.equal(state.getGPR(5), 3);
+        assert.equal(clock.microseconds, 22 / 222);
+    });
+
+    it('reuses linked conditional exits after invalidating the destination', () => {
+        const state = cpu();
+        const target = 0x4000;
+        state.memory.sw(entry, 0x10400000 | ((target - entry - 4) >> 2));
+        state.memory.sw(entry + 4, add);
+        state.memory.sw(entry + 8, ret);
+        state.memory.sw(entry + 12, 0);
+        state.memory.sw(target, ret);
+        state.memory.sw(target + 4, add);
+        let lookups = 0;
+        const getFunction = state.getFunction.bind(state);
+        state.getFunction = pc => {
+            if (pc === target) lookups++;
+            return getFunction(pc);
+        };
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 2);
+        state.memory.sw(target + 4, add + 1);
+        state.icache.invalidateRange(target, target + 8);
+        state.setPC(entry);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 5);
+        assert.equal(lookups, 0);
+    });
+
     it('keeps a reachable loop tail directly after a return in the compiled region', () => {
         const state = cpu();
         const tail = entry + 20;

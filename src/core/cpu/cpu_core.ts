@@ -2763,7 +2763,10 @@ export class FunctionGenerator {
                 if (continuation !== undefined && target < continuation) continuation = undefined;
                 backEdges++;
             }
-            if (di.isUnconditional || backEdges >= FunctionGenerator.maxBackEdges) break;
+            if (backEdges >= FunctionGenerator.maxBackEdges) break;
+            // An earlier conditional can enter the instruction immediately
+            // after this jump, including a loop tail that returns to our entry.
+            if (di.isUnconditional && !branches.some(branch => branch.targetAddress === pc)) break;
         }
 
         if (continuation !== undefined) {
@@ -2825,7 +2828,14 @@ export class FunctionGenerator {
 			cycles = 0;
 			return out;
 		}
-			
+
+        function checkFallthrough(pc: number, next: DecodedInstruction | undefined) {
+            // Labels, branches and system calls already check the clock on entry.
+            if (!labels[pc] && !next?.type.hasDelayedBranch && !next?.type.isSyscall && next?.type.name !== 'eret') {
+                func.add(createCycles(pc));
+            }
+        }
+
 		for (let PC = info.start; PC <= info.max; PC += 4) {
             const di = instructions[(PC - info.start) / 4];
             const type = di.type;
@@ -2900,10 +2910,7 @@ export class FunctionGenerator {
                             // A callee can replace the code we were about to run.
                             const caller = args.caller ??= this.instructionCache.getFunction(info.start, level);
                             func.add(ast.raw(`if (${state_PC} !== expectedRA || args.caller.revision !== ${caller.revision}) break loop_label;`));
-                            // Labels, branches and system calls already check the clock on entry.
-                            if (!labels[nextAddress] && !next.type.hasDelayedBranch && !next.type.isSyscall && next.type.name !== 'eret') {
-                                func.add(createCycles(nextAddress));
-                            }
+                            checkFallthrough(nextAddress, next);
                         } else {
                             func.add(ast.raw(`if (${state_PC} !== expectedRA) break loop_label;`));
                         }
@@ -2956,11 +2963,14 @@ export class FunctionGenerator {
 						func.add(delayedCode);
 						func.add(ast.raw(`if (BRANCHFLAG) {`));
 						func.add(ast.raw(`${state_PC} = ${targetAddressHex};`));
-						func.add(ast.raw(`${state_jumpCall} = state.${CpuStateFields.getFunction}(${state_PC});`));
+                        // Keep the invalidatable wrapper, just as for a direct J.
+                        const exit = `cache_${targetAddressHex}`;
+                        args[exit] = this.instructionCache.getFunction(targetAddress, level + 1);
+                        func.add(ast.raw(`${state_jumpCall} = args.${exit};`));
 						func.add(ast.raw(`return;`));
 						func.add(ast.raw(`}`));
 					}
-					if (!labels[nextAddress]) func.add(createCycles(nextAddress));
+                    checkFallthrough(nextAddress, instructions[(PC - info.start) / 4 + 2]);
 				}
 
                 this.instructionAst.forgetPrefixes();
