@@ -41,7 +41,7 @@ export function rgbWriteMask(mask: number) {
 }
 
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
-    {component: GPUBlendComponent; constant?: number} | undefined {
+    {component: GPUBlendComponent; constant?: number; doubleAlphaAdd?: boolean} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. Limit this approximation
@@ -59,6 +59,13 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
+    // A white fixed factor leaves the destination unchanged. Compute the GE
+    // source term in the shader since doubling normalized alpha would clamp it.
+    if (!precise && state.drawPixelFormat === PixelFormat.RGBA_8888 && equation === GuBlendingEquation.Add &&
+        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && functionDestination === GuBlendingFactor.GU_FIX &&
+        (data[Op.DFIX] & 0xffffff) === 0xffffff) {
+        return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, doubleAlphaAdd: true};
+    }
     // The GE stores destination alpha in the stencil attachment.
     const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
     const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);

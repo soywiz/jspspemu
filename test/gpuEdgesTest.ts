@@ -51,6 +51,41 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('matches integer GE addition at every doubled source alpha on overlapping draws', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.ALPHA] = 0xa6;
+        data[Op.DFIX] = 0xffffff;
+        for (let alpha = 0; alpha < 256; alpha++) {
+            memory.sw((address + alpha * 4) | 0x40000000, (alpha << 24) | 0x914721);
+        }
+        const layer = (blend: boolean) => {
+            data[Op.ALPHABLENDENABLE] = Number(blend);
+            const vertices = Int16Array.of(0, 0, 0, 0, 0, 16, 16, 16, 16, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [layer(false), layer(true), layer(true)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let alpha = 0; alpha < 256; alpha++) {
+                    const channel = (value: number) => Math.min(255, value + 2 * (((2 * value + 1) * (4 * alpha + 1)) >> 10));
+                    const expected = channel(0x21) | (channel(0x47) << 8) | (channel(0x91) << 16);
+                    assert.equal(color(alpha % 16, alpha >> 4), expected);
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps wrapped 1:1 mask bits intact on narrow targets without disabling filtering for stretched sprites', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

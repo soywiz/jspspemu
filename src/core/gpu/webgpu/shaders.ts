@@ -5,7 +5,7 @@ export enum Effect {
     Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
-    Bicubic = 2097152, MaskedSprite = 4194304,
+    Bicubic = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608,
 }
 
 export const geShader = /* wgsl */ `
@@ -766,6 +766,8 @@ struct Fragment {
         var alpha = 0;
         if (p.framebuffer.y != 0) { alpha = i32(textureLoad(previousStencil,xy,0).x); }
         rgb = blendColor(vec4i(rgb,rgba.a),dest,alpha);
+    } else if (has(DoubleAlphaAdd)) {
+        rgb = term(rgb, vec3i(2 * rgba.a));
     }
     if (has(Dither)) {
         let cell = vec2u(floor(pixel)) & vec2u(3);

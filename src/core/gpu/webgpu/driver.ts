@@ -824,6 +824,7 @@ export class WebGpuPspDrawDriver {
             }
         }
         if (feedback) effects |= Effect.Feedback;
+        if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;
         if (state.dithering.enabled) effects |= Effect.Dither;
         if (depth) effects |= Effect.Depth;
         if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;

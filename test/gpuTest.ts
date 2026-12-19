@@ -2429,6 +2429,31 @@ describe('gpu', () => {
         assert.equal(blend()?.constant, 0x80ff00);
     });
 
+    it('precomputes twice-source-alpha addition only when WebGPU can add the destination unchanged', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xa6;
+        data[GpuOpCodes.DFIX] = 0xffffff;
+        const blend = () => nativeColorBlend(state, false);
+        assert.equal(blend()?.component.srcFactor, 'one');
+        assert.equal(blend()?.component.dstFactor, 'one');
+        assert.equal(blend()?.component.operation, 'add');
+        assert.ok(blend()?.doubleAlphaAdd);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        for (const [opcode, value] of [
+            [GpuOpCodes.ALPHA, 0x1a6], [GpuOpCodes.ALPHA, 0x2a6], [GpuOpCodes.ALPHA, 0xa7],
+            [GpuOpCodes.ALPHA, 0x36], [GpuOpCodes.DFIX, 0xfffffe], [GpuOpCodes.PMSKC, 0x80],
+            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5551],
+        ]) {
+            const previous = data[opcode];
+            data[opcode] = value;
+            assert.equal(blend(), undefined);
+            data[opcode] = previous;
+        }
+    });
+
     it('blends whole writable RGB channels without copying the destination in fast RGBA8888 mode', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
