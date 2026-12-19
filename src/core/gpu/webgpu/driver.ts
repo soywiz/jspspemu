@@ -652,7 +652,7 @@ export class WebGpuPspDrawDriver {
         const alphaLines = linePrimitive && !textured && !fog && !lighting && vs.position === NumericEnum.Float &&
             vs.color === ColorEnum.Color8888 && alphaBlend;
         const format = state.drawPixelFormat;
-        const fastBlend16Bit = this.fastBlend16Bit && (format === PixelFormat.RGBA_5650 || format === PixelFormat.RGBA_5551);
+        const fastBlend16Bit = this.fastBlend16Bit && format <= PixelFormat.RGBA_4444;
         const preciseBlend = this.preciseBlending || (format !== PixelFormat.RGBA_8888 && !fastBlend16Bit);
         const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined :
             nativeColorBlend(state, preciseBlend, fastBlend16Bit);
@@ -862,7 +862,7 @@ export class WebGpuPspDrawDriver {
             2 * y / ((vs.transform2D ? capacity : height || 1) * ratio), x, y);
         params.int('alphaTest', !state.clearing && alphaTest.enabled ? alphaTest.func : TestFunctionEnum.Always,
             alphaTest.value, alphaTest.mask);
-        params.int('framebuffer', state.clearing || !blend.enabled || blendFramebuffer ? state.drawPixelFormat :
+        params.int('framebuffer', state.clearing || !blend.enabled || blendFramebuffer || format === PixelFormat.RGBA_4444 ? format :
             PixelFormat.RGBA_8888, Number(blendReadsStencil));
         const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>
             params.int(name, value & 255, (value >>> 8) & 255, (value >>> 16) & 255);

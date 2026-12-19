@@ -127,7 +127,7 @@ export class DebugOverlay {
             'Smooth enlarged textures at 2× and above. Requires bilinear filtering and disables itself in precise mode.';
         this.addRenderToggle('Precise blending', 'preciseBlending');
         this.addRenderToggle('Fast 16-bit blending', 'fastBlend16Bit').title =
-            'Avoid framebuffer copies for compatible RGB565 and RGBA5551 draws. Precise blending takes precedence.';
+            'Avoid framebuffer copies for compatible RGB565, RGBA5551 and RGBA4444 draws. Precise blending takes precedence.';
         if (driver.supportsLazyReadback) this.addRenderToggle('Lazy framebuffer readback', 'enableLazyReadback');
         this.freezeButton = this.addButton('Freeze frame', () => this.setFrozen(this.freezeButton.getAttribute('aria-pressed') !== 'true'));
         this.dumpButton = this.addButton('Dump frame commands', dumpCommands);

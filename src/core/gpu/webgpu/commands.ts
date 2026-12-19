@@ -51,14 +51,20 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
          (functionSource === GuBlendingFactor.GU_FIX && (data[Op.SFIX] & 0xffffff) === 0xffffff));
     const fixedAdd = functionSource === GuBlendingFactor.GU_FIX && functionDestination === GuBlendingFactor.GU_FIX &&
         (data[Op.DFIX] & 0xffffff) === 0xffffff;
-    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 ||
+    // MAX can compare pre-quantized channels. In fast mode only the incoming
+    // fragment is dithered, leaving the previous destination unchanged.
+    const max4444 = state.drawPixelFormat === PixelFormat.RGBA_4444 && equation === GuBlendingEquation.Max &&
+        fastBlend16Bit && !precise;
+    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || max4444 ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && equation === GuBlendingEquation.Add && (sourceOver || fixedAdd)));
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
         (state.dithering.enabled && !fastDither) ||
+        (state.drawPixelFormat === PixelFormat.RGBA_4444 && !max4444) ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
+    if (max4444) return {component: {operation: 'max', srcFactor: 'one', dstFactor: 'one'}};
     // A white fixed factor leaves the destination unchanged. Compute the GE
     // source term in the shader since doubling normalized alpha would clamp it.
     if (!precise && state.drawPixelFormat === PixelFormat.RGBA_8888 && equation === GuBlendingEquation.Add &&

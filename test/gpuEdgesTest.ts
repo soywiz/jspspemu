@@ -51,6 +51,39 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('compares expanded four-bit channels when drawing dithered RGBA4444 maximum layers', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.PSM] = PixelFormat.RGBA_4444;
+        data[Op.ALPHA] = 0x400;
+        data[Op.DTH0] = 0x1111;
+        for (let i = 0; i < 256; i++) {
+            memory.sw((address + i * 4) | 0x40000000, i < 128 ? 0xff259272 : 0xff8f47b1);
+        }
+        const layer = (v: number) => {
+            data[Op.ALPHABLENDENABLE] = data[Op.DITHERENABLE] = Number(v !== 0);
+            const vertices = Int16Array.of(0, v, 0, 0, 0, 16, v + 8, 16, 8, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [layer(0), layer(8)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                assert.equal(color(3, 0), 0x9999bb);
+                assert.equal(color(3, 1), 0x8899bb);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('matches integer GE addition at every doubled source alpha on overlapping draws', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
