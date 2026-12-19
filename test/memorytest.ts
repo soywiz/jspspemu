@@ -8,6 +8,31 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('reconciles cached and bus writes before switching to coherent RAM', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 4096);
+        const {memory: ge} = createSharedMemory(buffer, 4096);
+        const address = Memory.MAIN_OFFSET + 128;
+        const alias = address | 0x40000000;
+        cpu.sw(address, 0x11223344);
+        cpu.lw(address + 64);
+        cpu.sw(alias + 64, 0x12345678);
+        assert.equal(ge.readGeWord(address >>> 2), 0);
+        assert.equal(cpu.lw(address + 64), 0);
+
+        cpu.setDataCacheEnabled(false);
+        assert.equal(ge.readGeWord(address >>> 2), 0x11223344);
+        assert.equal(cpu.lw(address + 64), 0x12345678);
+        cpu.sw(address, 0x12340000);
+        cpu.sh(alias, 0x5678);
+        cpu.maintainDataCache(DataCacheOperation.Invalidate);
+        assert.equal(cpu.lw(address), 0x12345678);
+        assert.equal(ge.readGeBytes(address, 4)[0], 0x78);
+        cpu.setDataCacheEnabled(true);
+        cpu.sw(address, 9);
+        assert.equal(cpu.lw(alias), 0x12345678);
+        assert.equal(cpu.lw(address), 9);
+    });
+
     it('shares the GE bus view and VRAM with a second memory instance', () => {
         const ramSize = 4096;
         const {memory: cpu, buffer} = createSharedMemory(undefined, ramSize);

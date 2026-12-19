@@ -75,7 +75,8 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.overlay = new DebugOverlay(debugTools, this, this.cpuConfig,
             frozen => { this.sendSettings({kind: 'freezeLists', frozen}); if (frozen) this.redrawLastTransfer(); },
             () => this.sendSettings({kind: 'dumpLists'}),
-            precision => this.sendCpu({kind: 'precision', precision}));
+            precision => this.sendCpu({kind: 'precision', precision}),
+            enabled => this.sendCpu({kind: 'dataCache', enabled}));
         Html5Battery.registerAndSetCallback(info => this.sendCpu({kind: 'battery', info}));
     }
 
@@ -201,7 +202,8 @@ export class WorkerEmulatorController implements DebugRenderer {
                 mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
             this.redrawLastTransfer();
             const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend,
-                precision: this.cpuConfig.vfpuPrecision, language: Config.detectLanguage(), canvas, ram,
+                precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
+                language: Config.detectLanguage(), canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, [canvas, channel.port1]);
             this.overlay.setGameActive(true);
             if (result.title) document.title = `${result.title} - jspspemu`;

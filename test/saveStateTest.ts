@@ -407,6 +407,34 @@ describe('save states', () => {
         assert.equal(gpr[2], 0x3f800000);
     });
 
+    it('keeps the active RAM mode when restoring states with different cache contents', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const address = 0x08001000, alias = address | 0x40000000;
+            const memory = emulator.memory;
+            memory.sw(address, 11);
+            assert.equal(memory.lw(alias), 0);
+            await emulator.saveState();
+            emulator.cpuConfig.emulateDataCache = false;
+            await emulator.loadState();
+            assert.equal(memory.lw(alias), 11);
+            memory.sw(address, 12);
+            assert.equal(memory.lw(alias), 12);
+            await emulator.saveState(2);
+            emulator.cpuConfig.emulateDataCache = true;
+            await emulator.loadState(2);
+            memory.sw(address, 13);
+            assert.equal(memory.lw(alias), 12);
+            await emulator.loadState();
+            assert.equal(memory.lw(alias), 0);
+            assert.equal(memory.lw(address), 11);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('saves and restores independent slots while preserving the original default slot', async () => {
         const emulator = new Emulator();
         emulator.start();

@@ -60,6 +60,7 @@ class WorkerRuntime {
         emulator.config.language = launch.language;
         emulator.cpuConfig.backend = launch.backend;
         emulator.cpuConfig.vfpuPrecision = launch.precision;
+        emulator.cpuConfig.emulateDataCache = launch.emulateDataCache;
         emulator.showSystemMessage = (message, options) => this.showDialog(message, options);
         emulator.dismissSystemMessages = () => this.dismissDialogs();
         EmulatorUI.showError = message => this.showDialog(message);
@@ -212,6 +213,10 @@ class WorkerRuntime {
             case 'dialogDone': this.dialogs.get(request.token)?.(request.answer); break;
             case 'battery': Object.assign(this.emulator.battery, request.info); break;
             case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
+            case 'dataCache':
+                this.emulator.cpuConfig.emulateDataCache = request.enabled;
+                this.emulator.memory.setDataCacheEnabled(request.enabled);
+                break;
             case 'load':
             case 'save': {
                 const operation = request.kind === 'load' ? this.emulator.loadState(request.slot) : this.emulator.saveState(request.slot);

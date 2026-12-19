@@ -97,6 +97,7 @@ export abstract class Memory {
     wasmLayout?: WasmMemoryLayout;
     wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
+    setDataCacheEnabled(_enabled: boolean) { }
     maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
     maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
     fetchInstruction(address: number) { return this.lw(address); }
@@ -740,6 +741,7 @@ class FastMemory extends Memory {
 	private u32!: Uint32Array;
 	private f32!: Float32Array;
     private dataCache!: CpuDataCache;
+    private directRamEnd = 0;
     private triedWasmMemory = false;
 
 	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
@@ -792,6 +794,7 @@ class FastMemory extends Memory {
     protected accessAddress(address: number, size: number, writing = false) {
         const physical = (address & MASK) & ~(size - 1);
         if (physical >= Memory.MAIN_OFFSET && physical < this.size - 4) {
+            if (this.directRamEnd) return guestMemoryBase + physical;
             const uncached = (address & 0x40000000) !== 0 || (address >>> 29) === 5;
             return this.dataCache.address(physical, uncached, writing);
         }
@@ -822,6 +825,14 @@ class FastMemory extends Memory {
         this.s32[index + 3] = w;
     }
 
+    setDataCacheEnabled(enabled: boolean) {
+        // Publish dirty CPU lines and import clean lines written via the bus
+        // before the aliases start sharing RAM. A restored state may have
+        // populated the tags even when the host already selected fast mode.
+        if (!enabled) this.maintainDataCache(DataCacheOperation.WritebackInvalidate);
+        this.directRamEnd = enabled ? 0 : this.size - 4;
+    }
+
     maintainDataCache(operation: DataCacheOperation, address = Memory.MAIN_OFFSET, size = this.mainRamSize) {
         this.dataCache.apply(operation, address & MASK, size);
     }
@@ -847,6 +858,10 @@ class FastMemory extends Memory {
     sb(address: number, value: number) { this.u8[this.accessAddress(address, 1, true)] = value; }
 	sh(address: number, value: number) { this.u16[this.accessAddress(address, 2, true) >> 1] = value; }
 	sw(address: number, value: number) {
+        if (address >= Memory.MAIN_OFFSET && address < this.directRamEnd) {
+            this.u32[(guestMemoryBase + address) >>> 2] = value;
+            return;
+        }
         if ((address & 0x10000000) && this.wordMmio?.writeWord(address & 0x1ffffffc, value)) return;
         this.u32[this.accessAddress(address, 4, true) >> 2] = value;
     }
@@ -856,6 +871,7 @@ class FastMemory extends Memory {
 	lh(address: number) { return this.s16[this.accessAddress(address, 2) >> 1]; }
 	lhu(address: number) { return this.u16[this.accessAddress(address, 2) >> 1]; }
 	lw(address: number) {
+        if (address >= Memory.MAIN_OFFSET && address < this.directRamEnd) return this.s32[(guestMemoryBase + address) >>> 2];
         if (address & 0x10000000) {
             const value = this.wordMmio?.readWord(address & 0x1ffffffc);
             if (value !== undefined) return value | 0;

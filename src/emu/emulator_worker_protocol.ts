@@ -6,11 +6,12 @@ import type {SystemMessageOptions, SystemMessageResult} from './context';
 
 export type EmulatorWorkerRequest =
     {kind: 'start'; id: number; source: string | File; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
-        canvas: OffscreenCanvas; ram: SharedArrayBuffer; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
+        emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'audioDone'; token: number} |
     {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
     {kind: 'battery'; info: BatteryInfo} |
+    {kind: 'dataCache'; enabled: boolean} |
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 
 export type EmulatorWorkerReply =

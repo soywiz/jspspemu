@@ -267,6 +267,7 @@ export type CpuBackend = 'interpreter' | 'javascript' | 'wasm';
 
 export class CpuConfig {
     backend: CpuBackend;
+    emulateDataCache = true;
     compilation = new CpuCompilationStats();
     private dotProduct = vfpuDotBits;
 

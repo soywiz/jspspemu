@@ -226,6 +226,7 @@ export class Emulator {
                     this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     checkpoint.restore();
+                    this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
                     this.dismissSystemMessages?.();
                     applied = true;
                     if (files) {
@@ -348,6 +349,7 @@ export class Emulator {
         this.stop()
         if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
         this.memory.reset()
+        this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
         this.context.showSystemMessage = this.showSystemMessage;
         this.context.loadExec = (path, args) => this.replaceExecutable(path, args);

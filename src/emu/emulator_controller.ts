@@ -56,7 +56,7 @@ export class EmulatorController {
                     showDisplay(true);
                 }
             }
-        }, () => emulator.gpu.dumpCommands());
+        }, () => emulator.gpu.dumpCommands(), undefined, enabled => emulator.memory.setDataCacheEnabled(enabled));
 
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
         emulator.canvas = canvas;

@@ -49,6 +49,7 @@ export class DebugOverlay {
         private freezeGpu: (freeze: boolean) => void,
         dumpCommands: () => void,
         setPrecision?: (precision: CpuConfig['vfpuPrecision']) => void,
+        setDataCache?: (enabled: boolean) => void,
     ) {
         this.metrics.className = 'debug-metrics';
         this.actions.className = 'debug-actions';
@@ -102,6 +103,19 @@ export class DebugOverlay {
             setPrecision?.(cpuConfig.vfpuPrecision);
         });
         this.addField('VFPU precision', vfpu);
+
+        const ram = document.createElement('select');
+        ram.add(new Option('Fast', 'fast'));
+        ram.add(new Option('Accurate', 'accurate'));
+        ram.title = 'Fast shares RAM directly with the GE. Accurate emulates the PSP data cache and uncached aliases.';
+        cpuConfig.emulateDataCache = localStorage.getItem('jspspemu.ramAccess') === 'accurate';
+        ram.value = cpuConfig.emulateDataCache ? 'accurate' : 'fast';
+        ram.addEventListener('change', () => {
+            cpuConfig.emulateDataCache = ram.value === 'accurate';
+            localStorage.setItem('jspspemu.ramAccess', ram.value);
+            setDataCache?.(cpuConfig.emulateDataCache);
+        });
+        this.addField('RAM access', ram);
 
         this.addRenderToggle('Colors', 'enableColors');
         this.addRenderToggle('Antialiasing', 'antialiasing');
