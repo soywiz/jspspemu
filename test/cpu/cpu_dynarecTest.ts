@@ -106,6 +106,49 @@ describe('Dynarec regions', () => {
         assert.equal(ram[cache.address(secondWay, true, false)], 53);
     });
 
+    it('inlines only coherent main RAM words and follows mode changes in compiled code', () => {
+        class ObservedMemory extends TestMemory {
+            calls = 0;
+            lw(address: number) { this.calls++; return super.lw(address); }
+            sw(address: number, value: number) { this.calls++; super.sw(address, value); }
+        }
+        const ram = Memory.MAIN_OFFSET;
+        const memory = new ObservedMemory(ram + 4096 + 4);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig());
+        // lw v0, -4(a0) / sw v0, 0(a0) / lwc1 f1, 4(a0) / jr ra / swc1 f1, 8(a0)
+        const code = [0x8c82fffc, 0xac820000, 0xc4810004, ret, 0xe4810008];
+        code.forEach((value, i) => memory.sw(entry + i * 4, value));
+        const fn = state.getFunction(entry);
+        const run = (base: number, fast: boolean, calls: number) => {
+            memory.setDataCacheEnabled(!fast);
+            memory.sw(base, 0x81234567);
+            memory.sw(base + 8, 0x7f800123);
+            memory.sw(base + 4, 0);
+            memory.sw(base + 12, 0);
+            state.setPC(entry);
+            state.setGPR(4, base + 4);
+            state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+            memory.calls = 0;
+            fn.execute(state);
+            assert.equal(memory.calls, calls);
+            assert.equal(memory.lwu(base + 4), 0x81234567);
+            assert.equal(memory.lwu(base + 12), 0x7f800123);
+        };
+        run(ram, true, 0);
+        run(ram + 4096 - 16, true, 0);
+        run(ram, false, 4);
+        run(Memory.DEFAULT_FRAME_ADDRESS, true, 4);
+        run(ram | 0x40000000, true, 4);
+        const ports = new Map<number, number>();
+        memory.wordMmio = {
+            readWord: address => ports.get(address),
+            writeWord: (address, value) => { ports.set(address, value); return true; },
+        };
+        run(0x1c000000, true, 4);
+        assert.equal(ports.get(0x1c00000c), 0x7f800123);
+        run(ram, true, 0);
+    });
+
     it('accesses one cache line per aligned VFPU quad without changing any register bits', () => {
         class ObservedMemory extends TestMemory {
             accesses = 0;

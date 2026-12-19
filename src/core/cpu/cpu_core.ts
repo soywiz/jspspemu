@@ -2756,7 +2756,7 @@ export class FunctionGenerator {
 
         const func = ast.func(
             info.start,
-            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0;
+            ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0, wordAddress = 0;
                 const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;
                 const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;`),
             ast.raw_stm(`${state_jumpCall} = null; return;`),

@@ -3,7 +3,7 @@ import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
 import {getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
-import {MemoryFields} from "../memory";
+import {guestMemoryBase, Memory, MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
 
@@ -43,6 +43,17 @@ function assign_stm(ref: ANodeExprLValue, value: ANodeExpr) { return stm(ast.ass
 function i_simm16(i: Instruction) { return imm32(i.imm16); }
 function i_uimm16(i: Instruction) { return u_imm32(i.u_imm16); }
 function rs_imm16(i: Instruction) { return binop(binop(gpr(i.rs), '+', imm32(i.imm16)), '|', imm32(0)); }
+// Keep the original address for VRAM, aliases, MMIO and the accurate data cache.
+const ramWord = ast.raw(`memory.s32[(${guestMemoryBase} + wordAddress) >>> 2]`);
+function directWord(i: Instruction) {
+    return ast.raw(`(wordAddress = ${rs_imm16(i).toJs()}) >= ${Memory.MAIN_OFFSET} && wordAddress < memory.directRamEnd`);
+}
+function loadWord(i: Instruction) {
+    return ast.raw(`(${directWord(i).toJs()} ? ${ramWord.toJs()} : memory.${MemoryFields.lw}(wordAddress))`);
+}
+function storeWord(i: Instruction, value: ANodeExpr) {
+    return _if(directWord(i), assign_stm(ramWord, value), call_stm(`memory.${MemoryFields.sw}`, [ast.raw('wordAddress'), value]));
+}
 function cast_uint(expr: ANodeExpr) { return binop(expr, '>>>', ast.imm32(0)); }
 
 class VMatRegClass {
@@ -849,9 +860,9 @@ export class InstructionAst {
 	
 	sb  (i: Instruction) { return stm(call(`memory.${MemoryFields.sb}`  , [rs_imm16(i), gpr(i.rt)])); }
 	sh  (i: Instruction) { return stm(call(`memory.${MemoryFields.sh}`  , [rs_imm16(i), gpr(i.rt)])); }
-	sw  (i: Instruction) { return stm(call(`memory.${MemoryFields.sw}`  , [rs_imm16(i), gpr(i.rt)])); }
+	sw  (i: Instruction) { return storeWord(i, gpr(i.rt)); }
     sc  (i: Instruction) { return stm(call(`state.${CpuStateFields.storeConditional}`, [rs_imm16(i), imm32(i.rt)])); }
-	swc1(i: Instruction) { return stm(call(`memory.${MemoryFields.sw}`  , [rs_imm16(i), fpr_i(i.ft)])); }
+	swc1(i: Instruction) { return storeWord(i, fpr_i(i.ft)); }
 	swl (i: Instruction) { return stm(call(`memory.${MemoryFields.swl}` , [rs_imm16(i), gpr(i.rt)])); }
 	swr (i: Instruction) { return stm(call(`memory.${MemoryFields.swr}` , [rs_imm16(i), gpr(i.rt)])); }
 
@@ -859,9 +870,9 @@ export class InstructionAst {
 	lbu (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lbu}`,  [rs_imm16(i)])); }
 	lh  (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lh}`,   [rs_imm16(i)])); }
 	lhu (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lhu}`,  [rs_imm16(i)])); }
-	lw  (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lw}`,   [rs_imm16(i)])); }
+	lw  (i: Instruction) { return assignGpr(i.rt, loadWord(i)); }
     ll  (i: Instruction) { return stm(call(`state.${CpuStateFields.loadLinked}`, [rs_imm16(i), imm32(i.rt)])); }
-	lwc1(i: Instruction) { return assignFpr_I(i.ft, call(`memory.${MemoryFields.lw}`,   [rs_imm16(i)])); }
+	lwc1(i: Instruction) { return assignFpr_I(i.ft, loadWord(i)); }
 	lwl (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lwl}`,  [rs_imm16(i), gpr(i.rt)])); }
 	lwr (i: Instruction) { return assignGpr  (i.rt, call(`memory.${MemoryFields.lwr}`,  [rs_imm16(i), gpr(i.rt)])); }
 

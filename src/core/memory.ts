@@ -94,6 +94,8 @@ export interface WordMmio {
 
 export abstract class Memory {
     private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number) => void>();
+    // The dynarec can use FastMemory's existing s32 view within this bound only.
+    protected directRamEnd = 0;
     wasmLayout?: WasmMemoryLayout;
     wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
@@ -729,7 +731,7 @@ export abstract class Memory {
 
 export const MemoryFields = fields<Memory>()
 
-const guestMemoryBase = 65536;
+export const guestMemoryBase = 65536;
 
 class FastMemory extends Memory {
 	private buffer!: ArrayBufferLike;
@@ -741,7 +743,6 @@ class FastMemory extends Memory {
 	private u32!: Uint32Array;
 	private f32!: Float32Array;
     private dataCache!: CpuDataCache;
-    private directRamEnd = 0;
     private triedWasmMemory = false;
 
 	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
