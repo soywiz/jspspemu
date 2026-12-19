@@ -5,7 +5,7 @@ async function serve() {
     const port = Number(process.env.PORT ?? 8000);
     const build = await esbuild.context({entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts'],
         bundle: true, platform: 'browser', sourcemap: 'external', outdir: 'dist', entryNames: '[name]'});
-    const {hosts, port: targetPort} = await build.serve({servedir: 'dist', host: '127.0.0.1'});
+    const {hosts, port: targetPort} = await build.serve({servedir: 'dist', host: '127.0.0.1', port: 0});
     const host = hosts[0];
     const server = http.createServer((request, response) => {
         const upstream = http.request({host, port: targetPort, path: request.url, method: request.method,

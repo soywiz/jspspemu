@@ -4,7 +4,7 @@
     "serve": "node utils/prepare_web.js && node utils/serve_isolated_web.js",
     "serve:isolated": "npm run serve",
     "check_typescript": "npx tsc",
-    "unit_test": "npx tsc && npx esbuild test/_unittests.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/tests.js && node --enable-source-maps dist/tests.js",
+    "unit_test": "npx tsc && npx esbuild test/_unittests.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/tests.js && node --enable-source-maps dist/tests.js && node --test test/serveIsolated.test.cjs",
     "integration_test": "tsc && esbuild test/_integrationtests.ts test/pspautotest-worker.ts --bundle --platform=node --external:ws --log-level=silent --sourcemap=inline --outdir=dist --out-extension:.js=.cjs && deno run --allow-read --allow-env --allow-net=127.0.0.1 dist/_integrationtests.cjs",
     "test": "npm run unit_test && npm run integration_test --",
     "test_interpreted": "npm test -- --interpreted",

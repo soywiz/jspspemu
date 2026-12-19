@@ -25,7 +25,9 @@ npm run build
 npm run serve
 ```
 
-Open the local URL printed by the server.
+Open the local URL printed by the server. Use `PORT=8001 pnpm serve` to keep port 8001. The development server sends the cross-origin isolation headers needed for separate CPU and GE workers.
+
+For Cloudflare Pages, publish `dist/` so it uses the included `_headers` file. GitHub Pages can stay behind Cloudflare when a response header rule supplies `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. [Cloudflare Pages headers](https://developers.cloudflare.com/pages/configuration/headers/) and [response header rules](https://developers.cloudflare.com/rules/transform/response-header-modification/).
 
 #### Tests
 

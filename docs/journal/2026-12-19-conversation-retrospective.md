@@ -26,6 +26,7 @@ These notes reconstruct the conversation from repository history, retained verif
 - [Default CPU and GE workers in the player](2026-12-19-default-player-workers.md)
 - [Cold Tekken Arcade CPU and GE profile](2026-12-19-tekken-cold-cpu-profile.md)
 - [Wasm register save states and Tekken warm-up](2026-12-19-wasm-register-state-and-tekken.md)
+- [Player isolation headers and hosting verification](2026-12-19-player-isolation-headers.md)
 
 ## Execution metadata
 
