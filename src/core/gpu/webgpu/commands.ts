@@ -44,12 +44,13 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
-    // Dither the source before native blending in fast mode. For RGB565 limit
-    // this approximation to additive passes that keep the full destination.
-    const additive565 = state.drawPixelFormat === PixelFormat.RGBA_5650 && equation === GuBlendingEquation.Add &&
-        functionSource === GuBlendingFactor.GU_FIX && functionDestination === GuBlendingFactor.GU_FIX &&
-        (data[Op.DFIX] & 0xffffff) === 0xffffff;
-    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || additive565);
+    // Fast mode dithers the source before blending. In RGB565 keep this
+    // approximation to standard source alpha and fixed additive effects.
+    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 ||
+        (state.drawPixelFormat === PixelFormat.RGBA_5650 && equation === GuBlendingEquation.Add &&
+            ((functionSource === GuBlendingFactor.GU_SRC_ALPHA && functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA) ||
+             (functionSource === GuBlendingFactor.GU_FIX && functionDestination === GuBlendingFactor.GU_FIX &&
+              (data[Op.DFIX] & 0xffffff) === 0xffffff))));
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
         (state.dithering.enabled && !fastDither) ||

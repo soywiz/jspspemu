@@ -2355,6 +2355,14 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false, false), undefined);
         assert.equal(nativeColorBlend(state, true), undefined);
         state.data[GpuOpCodes.DITHERENABLE] = 1;
+        const fast = nativeColorBlend(state, false);
+        assert.equal(fast?.component.srcFactor, 'src-alpha');
+        assert.equal(fast?.component.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        state.data[GpuOpCodes.ALPHA] = 0x132;
+        assert.equal(nativeColorBlend(state, false), undefined);
+        state.data[GpuOpCodes.ALPHA] = 0x42;
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
