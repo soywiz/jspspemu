@@ -359,7 +359,7 @@ if (!Math['fround']) {
 
 export class BitUtils {
 	static mask(value: number) {
-		return (1 << value) - 1;
+		return value === 32 ? -1 : (1 << value) - 1;
 	}
 
 	static bitrev32(v: number) {
@@ -387,7 +387,7 @@ export class BitUtils {
 	}
 
 	static extract(data: number, offset: number, length: number) {
-		return (data >> offset) & ((1 << length) - 1);
+		return (data >> offset) & BitUtils.mask(length);
 	}
 
     static extract4(data: number, offset: number) { return (data >> offset) & 0xF; }

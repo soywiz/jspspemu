@@ -1,3 +1,4 @@
+import {BitUtils} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import type {CpuState, FunctionInfo} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
@@ -19,7 +20,7 @@ const compares: Record<string, Op> = {
     'c.eq.s': Op.F32Eq, 'c.lt.s': Op.F32Lt, 'c.olt.s': Op.F32Lt, 'c.le.s': Op.F32Le, 'c.ole.s': Op.F32Le,
 };
 const loads: Record<string, Op> = {
-    lw: Op.Load, lwc1: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
+    lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt, Immediate, Vector }
@@ -117,8 +118,16 @@ class BlockEmitter {
         const address = [...get(2), ...(align ? [...constant(-1 << align), Op.And] : [])];
         const offset = unsignedLeb(guestMemoryBase);
         if (loads[name]) {
-            return this.write(index, [...direct, Op.If, i32, ...address, op, align, ...offset,
-                Op.Else, ...get(2), ...constant(op), Op.Call, 0, Op.End]);
+            const merge = name === 'lwl' || name === 'lwr';
+            const word = [...direct, Op.If, i32, ...address, op, align, ...offset,
+                Op.Else, ...(merge ? address : get(2)), ...constant(op), Op.Call, 0, Op.End];
+            if (!merge) return this.write(index, word);
+            // Merge only the selected bytes of the aligned word into rt. The
+            // shift uses the original address, including on the VRAM path.
+            const left = name === 'lwl', shift = left ? Op.Shl : Op.ShrU;
+            return this.write(index, [...word, ...get(2), ...(left ? [...constant(3), Op.Xor] : []),
+                ...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
+                ...this.read(rt), ...constant(-1), ...get(2), shift, ...constant(-1), Op.Xor, Op.And, Op.Or]);
         }
         return [...direct, Op.If, voidType, ...address, ...this.read(index), op, align, ...offset,
             Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
@@ -149,6 +158,14 @@ class BlockEmitter {
         const vector = vectorIndex.get(op);
         if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
         switch (op) {
+            case 'ext': return this.write(rt, [...this.read(rs), ...constant(di.instruction.pos), Op.ShrU,
+                ...constant(BitUtils.mask(di.instruction.size_e)), Op.And]);
+            case 'ins': {
+                const {pos, size_i} = di.instruction;
+                const mask = BitUtils.mask(size_i) << pos;
+                return this.write(rt, [...this.read(rt), ...constant(~mask), Op.And,
+                    ...this.read(rs), ...constant(pos), Op.Shl, ...constant(mask), Op.And, Op.Or]);
+            }
             case 'vfim': return transfer(Transfer.Immediate, di.instruction.VT, constant(vfpuHalfToFloatBits(u_imm16)));
             case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': {
                 const {IMM14, VT5_1, VT5_2} = di.instruction;

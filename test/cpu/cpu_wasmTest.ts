@@ -123,6 +123,61 @@ describe('shared worker CPU blocks', () => {
         assert.equal(memory.lw(entry + 260), 123);
     });
 
+    it('merges both sides of unaligned words and preserves the branch target in a load delay slot', async () => {
+        const {state, memory} = setup([
+            0x98850000, // lwr r5, 0(r4)
+            0x88860000, // lwl r6, 0(r4)
+            0x98870000, // lwr r7, 0(r4)
+            0x03e00008, // jr ra
+            0x88870003, // lwl r7, 3(r4)
+        ]);
+        const base = entry + 256, seed = 0x87654321;
+        memory.sw(base, 0x89abcdef);
+        memory.sw(base + 4, 0xfedcba98);
+        state.setGPR(4, base);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const alias of [0, 0x40000000]) for (let offset = 0; offset < 4; offset++) {
+            const address = (base + offset) | alias;
+            state.setPC(entry);
+            state.setGPR(4, address);
+            for (let i = 5; i <= 7; i++) state.setGPR(i, seed);
+            assert.equal(blocks.execute(state, 5), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(5), memory.lwr(address, seed));
+            assert.equal(state.getGPR(6), memory.lwl(address, seed));
+            assert.equal(state.getGPR(7), memory.lwl(address + 3, memory.lwr(address, seed)));
+        }
+    });
+
+    it('extracts and inserts bit fields up to the full 32-bit register width', async () => {
+        const {state} = setup([
+            0x7c852a00, // ext r5, r4, 8, 6
+            0x7c86fd04, // ins r6, r4, 20, 12
+            0x7c87f800, // ext r7, r4, 0, 32
+            0x03e00008, // jr ra
+            0x7c88f804, // ins r8, r4, 0, 32
+        ]);
+        state.setGPR(4, 0x89abcdef);
+        const run = (execute: () => void) => {
+            state.setPC(entry);
+            state.setGPR(6, 0x76543210);
+            state.setGPR(7, 0);
+            state.setGPR(8, 0);
+            execute();
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(5), 0x0d);
+            assert.equal(state.getGPR(6) >>> 0, 0xdef43210);
+            assert.equal(state.getGPR(7) >>> 0, 0x89abcdef);
+            assert.equal(state.getGPR(8) >>> 0, 0x89abcdef);
+        };
+        run(() => state.getFunction(entry).execute(state));
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        run(() => assert.equal(blocks.execute(state, 5), true));
+    });
+
     it('keeps vector transfers and scalar conversions linked without losing FCR31 flags', async () => {
         const {state, memory} = setup([
             0xd8810000, // lv.q C010, 0(r4)
