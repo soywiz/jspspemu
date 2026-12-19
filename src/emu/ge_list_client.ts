@@ -17,6 +17,8 @@ export class GeListClient implements GeInterface {
     private canOverwriteVram = false;
     private work = 0;
     private flushed = 0;
+    private stallList?: number;
+    private stallTranslation = 0;
     private readonly commandsThatMayStall = new Set<number>();
     private readonly hostWaits = new WeakMap<PromiseFast<number>, PromiseFast<void>>();
     private readonly waiters = new Map<number, {resolve: (value: number) => void; reject: (error: Error) => void; needsGuest?: () => void}>();
@@ -100,6 +102,7 @@ export class GeListClient implements GeInterface {
 
     private send(request: GeRendererRequest, transfer: Transferable[] = []) {
         if (this.failure) throw this.failure;
+        this.stallList = undefined;
         this.canOverwriteVram = false;
         this.port.postMessage(request, transfer);
     }
@@ -110,7 +113,16 @@ export class GeListClient implements GeInterface {
 
     private command(command: GeCommand) {
         const sequence = ++this.sequence;
-        this.send({kind: 'command', sequence, command, vram: this.vramChanges()});
+        const vram = this.vramChanges();
+        if (command.kind === 'stall' && !this.failure && this.stallList === command.id &&
+            this.stallTranslation === vram.translation && !vram.writes.length && this.mailbox.tryStall(sequence, command.address)) {
+            return this.mailbox.wait(sequence, true);
+        }
+        this.send({kind: 'command', sequence, command, vram});
+        if (command.kind === 'stall') {
+            this.stallList = command.id;
+            this.stallTranslation = vram.translation;
+        }
         return this.mailbox.wait(sequence);
     }
 

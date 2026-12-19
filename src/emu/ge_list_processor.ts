@@ -111,7 +111,9 @@ export class GeListProcessor {
             switch (request.kind) {
                 case 'command':
                     this.updateVram(request.vram);
-                    this.mailbox.publish(request.sequence, this.command(request.command));
+                    if (request.command.kind === 'stall') {
+                        this.updateStalls(request.sequence, request.command.id, request.command.address);
+                    } else this.mailbox.publish(request.sequence, this.command(request.command));
                     break;
                 case 'wait':
                     this.updateVram(request.vram);
@@ -155,6 +157,32 @@ export class GeListProcessor {
         }
     }
 
+    private updateStalls(sequence: number, id: number, address: number) {
+        // Accept the next update while decoding this one. Return to the port
+        // regularly for callbacks and leave render barriers to the event loop.
+        const until = performance.now() + 1;
+        try {
+            for (;;) {
+                const status = this.gpu.updateStallAddr(id, address, true);
+                if (status !== 0 || !address || this.gpu.renderPending || performance.now() >= until) {
+                    this.mailbox.publish(sequence, status);
+                    return;
+                }
+                this.mailbox.offerStall(sequence + 1);
+                this.mailbox.publish(sequence, status);
+                this.gpu.advanceLists();
+                address = this.mailbox.takeStall(!this.gpu.renderPending);
+                if (address < 0) return;
+                sequence++;
+            }
+        } catch (error) {
+            // An error while decoding may have raced a second CPU request.
+            if (this.mailbox.takeStall() >= 0) sequence++;
+            this.mailbox.publish(sequence, 0, true);
+            this.reportError(error);
+        }
+    }
+
     private reportError(error: unknown) {
         this.reply({kind: 'error', message: error instanceof Error ? error.message : String(error)});
     }
@@ -189,12 +217,11 @@ export class GeListProcessor {
         return new Stream(new DataView(data.buffer, data.byteOffset, bytes));
     }
 
-    private command(command: GeCommand) {
+    private command(command: Exclude<GeCommand, {kind: 'stall'}>) {
         const gpu = this.gpu;
         switch (command.kind) {
             case 'enqueue': return gpu.listEnqueue(command.start, command.stall, command.callback, this.stream(command.bytes),
                 command.head, command.sdk, true);
-            case 'stall': return gpu.updateStallAddr(command.id, command.address, true);
             case 'listStatus': return gpu.listSync(command.id, command.mode, command.waitError) as number;
             case 'drawPeek': return gpu.drawSync(SyncType.Peek) as number;
             case 'break': return gpu.breakLists(command.mode);

@@ -1328,6 +1328,8 @@ export class PspGpu implements Component {
 		//return 0;
     }
 
+    advanceLists() { this.listRunner.runPending(); }
+
     updateStallAddr(displayListId: number, stall: number, defer = false) {
         this.listRunner.runPending();
         const list = this.listRunner.getById(displayListId);

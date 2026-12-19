@@ -73,7 +73,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, Count,
 }
 export const gePageSize = 4096;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -124,6 +124,27 @@ export class GeListMailbox {
             pc: this.words[ReplyWord.Pc] >>> 0, finish: !!this.words[ReplyWord.Finish]};
     }
 
+    // A negative sequence offers the next update for this list. One atomic
+    // exchange either accepts the masked address (+1 so zero is valid) or
+    // closes the offer. A late sender must use the ordered port instead.
+    offerStall(sequence: number) {
+        Atomics.store(this.words, ReplyWord.Stall, -sequence);
+    }
+
+    tryStall(sequence: number, address: number) {
+        return Atomics.compareExchange(this.words, ReplyWord.Stall, -sequence, (address & Memory.MASK) + 1) === -sequence;
+    }
+
+    takeStall(poll = false) {
+        if (poll) {
+            // Bound by iteration count even when the host timer is coarse.
+            for (let n = 0; n < 8192; n++) {
+                if (Atomics.load(this.words, ReplyWord.Stall) >= 0) break;
+            }
+        }
+        return Atomics.exchange(this.words, ReplyWord.Stall, 0) - 1;
+    }
+
     publish(sequence: number, result: number, failed = false) {
         Atomics.store(this.words, ReplyWord.Result, result);
         Atomics.store(this.words, ReplyWord.Failed, Number(failed));
@@ -131,8 +152,12 @@ export class GeListMailbox {
         Atomics.notify(this.words, ReplyWord.Sequence);
     }
 
-    wait(sequence: number) {
+    wait(sequence: number, immediate = false) {
         let completed = Atomics.load(this.words, ReplyWord.Sequence);
+        if (immediate) {
+            // During a burst the GE is already running on the other worker.
+            for (let n = 0; n < 4096 && completed < sequence; n++) completed = Atomics.load(this.words, ReplyWord.Sequence);
+        }
         while (completed < sequence) {
             if (Atomics.wait(this.words, ReplyWord.Sequence, completed, 5000) === 'timed-out') {
                 throw new Error('The GE worker did not answer a command.');

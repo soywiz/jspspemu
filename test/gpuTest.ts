@@ -135,6 +135,76 @@ describe('gpu', () => {
         }
     });
 
+    it('acknowledges each shared stall in order and rejects stale updates after END', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const cpu = GeListMailbox.create();
+        const ge = new GeListMailbox(cpu.buffer);
+        const worker = new GeListProcessor(memory, new GpuStats(), ge, () => {}, async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const updates: boolean[] = [];
+        const results: number[] = [];
+        const publish = ge.publish.bind(ge);
+        ge.publish = (sequence, result, failed) => {
+            publish(sequence, result, failed);
+            results.push(cpu.wait(sequence));
+            if (sequence === 2) {
+                updates.push(cpu.tryStall(4, start));
+                updates.push(cpu.tryStall(3, (start + 12) | 0x40000000));
+                updates.push(cpu.tryStall(3, start));
+            }
+            if (sequence === 3) updates.push(cpu.tryStall(4, 0));
+        };
+        try {
+            memory.sw(start | 0x40000000, GpuOpCodes.NOP << 24);
+            memory.sw((start + 4) | 0x40000000, GpuOpCodes.FINISH << 24);
+            memory.sw((start + 8) | 0x40000000, GpuOpCodes.END << 24);
+            worker.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: start, callback: 0,
+                head: false, sdk: 0, bytes: 0}, vram});
+            worker.handle({kind: 'command', sequence: 2, command: {kind: 'stall', id: results[0], address: start + 4}, vram});
+            assert.equal(updates.join(), 'false,true,false,true');
+            assert.equal(results.length, 4);
+            assert.equal(results[1], 0);
+            assert.equal(results[2], 0);
+            assert.ok(results[3] < 0);
+            assert.equal(cpu.tryStall(5, start), false);
+        } finally {
+            worker.close();
+        }
+    });
+
+    it('keeps stall updates on the port across VRAM writes, list changes and intervening messages', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const posted: number[] = [];
+        const port = {onmessage: null, onmessageerror: null, postMessage(request: GeListRequest) {
+            if (request.kind !== 'command') return;
+            posted.push(request.vram.writes.length);
+            mailbox.publish(request.sequence, 0);
+        }, close() {}};
+        const client = new GeListClient(port, mailbox, local, memory, error => { throw error; });
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const submit = (sequence: number, id: number) => {
+            mailbox.offerStall(sequence);
+            assert.equal(client.updateStallAddr(id, start), 0);
+            assert.ok(mailbox.takeStall() < 0);
+        };
+        try {
+            submit(1, 1);
+            submit(2, 2);
+            client.unsetCallback(1);
+            submit(3, 2);
+            memory.sw(Memory.DEFAULT_FRAME_ADDRESS, 42);
+            submit(4, 2);
+            memory.setEdramTranslation(0);
+            submit(5, 2);
+            assert.equal(posted.join(), '0,0,0,1,0');
+        } finally {
+            client.close();
+        }
+    });
+
     it('releases the guest scheduler when a remote draw reaches a SIGNAL pause', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create();
