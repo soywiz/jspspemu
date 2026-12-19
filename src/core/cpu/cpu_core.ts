@@ -2489,9 +2489,10 @@ interface CompiledRegion {
 
 export class InvalidatableCpuFunction {
 	private func: ICpuFunction | null = null;
+    revision = 0;
 
 	public constructor(public PC: number, private generator: IFunctionGenerator) { }
-	public invalidate() { this.func = null; }
+	public invalidate() { this.func = null; this.revision++; }
 	public execute(state: CpuState, clock = state.kernelClock): void {
 		const func = this.func ??= this.generator(this.PC, 0);
 		func(state, clock);
@@ -2712,10 +2713,15 @@ export class FunctionGenerator {
                 continue;
             }
 
-            // A suspended call resumes at its return address. Make that a
-            // separate cache entry unless a local loop crosses the call.
+            // Keep short direct calls and their fallthrough together. Imports
+            // often suspend in a JR RA delay slot and resume at a new entry.
             if (type.isCall) {
-                continuation ??= pc;
+                const target = di.targetAddress;
+                if (type.name !== 'jal' || slot.type.isSyscall || instructions.length > FunctionGenerator.maxInstructions / 2 ||
+                    target < Memory.MAIN_OFFSET || target >= Memory.MAIN_OFFSET + this.memory.mainRamSize ||
+                    this.memory.fetchInstruction(target) === 0x03e00008) {
+                    continuation ??= pc;
+                }
                 continue;
             }
             branches.push(di);
@@ -2867,7 +2873,18 @@ export class FunctionGenerator {
                         func.add(delayedCode);
                         func.add(ast.raw(`args.${cachefuncName}.execute(state, clock);`));
                         func.add(ast.raw(`while (${state_PC} !== expectedRA && ${state_jumpCall} !== null) ${state_jumpCall}.execute(state, clock);`));
-                        func.add(ast.raw(`if (${state_PC} != expectedRA) break loop_label;`))
+                        const next = instructions[(PC - info.start) / 4 + 2];
+                        if (next) {
+                            // A callee can replace the code we were about to run.
+                            const caller = args.caller ??= this.instructionCache.getFunction(info.start, level);
+                            func.add(ast.raw(`if (${state_PC} !== expectedRA || args.caller.revision !== ${caller.revision}) break loop_label;`));
+                            // Labels, branches and system calls already check the clock on entry.
+                            if (!labels[nextAddress] && !next.type.hasDelayedBranch && !next.type.isSyscall && next.type.name !== 'eret') {
+                                func.add(createCycles(nextAddress));
+                            }
+                        } else {
+                            func.add(ast.raw(`if (${state_PC} !== expectedRA) break loop_label;`));
+                        }
                     }
 				} else if (type.isJal) { // jalr, bgezal...
 					const cachefuncName = `cachefunc_${addressToHex(PC)}`; args[cachefuncName] = null;

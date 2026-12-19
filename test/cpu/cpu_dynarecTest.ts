@@ -272,6 +272,52 @@ describe('Dynarec regions', () => {
         assert.equal(state.getGPR(2), 11);
     });
 
+    it('continues a short direct call locally unless a timer or invalidation intervenes', () => {
+        const base = Memory.MAIN_OFFSET, callee = base + 0x400;
+        const memory = new TestMemory(base + 4096 + 4);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig());
+        const clock = new KernelClock(() => {});
+        Object.defineProperty(state, 'kernelClock', {value: clock});
+        state.executionDeadline = Number.MAX_VALUE;
+        const call = (0x0c000000 | (callee >>> 2));
+        const inc = 0x26100001; // addiu s0, s0, 1
+        [call, inc, inc, 0x02200008, inc].forEach((word, i) => memory.sw(base + i * 4, word));
+        [inc, ret, inc].forEach((word, i) => memory.sw(callee + i * 4, word));
+        state.setGPR(17, CpuSpecialAddresses.EXIT_INTERRUPT);
+        const region = state.getFunction(base);
+        state.setPC(base);
+        region.execute(state);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(state.getGPR(16), 5);
+        assert.equal(clock.microseconds * 222, 8);
+
+        state.setPC(base);
+        clock.schedule(5 / 222, () => {});
+        try {
+            region.execute(state);
+            throw new Error('Expected to yield at the call return');
+        } catch (error) {
+            if (!CpuBreakException.is(error)) throw error;
+        }
+        assert.equal(state.PC, base + 8);
+        assert.equal(state.getGPR(16), 8);
+        assert.ok(clock.runDue());
+
+        // The same callee now replaces the caller's first instruction after the call.
+        memory.sw(callee + 8, 0x0000000c);
+        state.icache.invalidateRange(callee, callee + 12);
+        state.syscallManager.call = () => {
+            memory.sw(base + 8, inc + 2);
+            state.icache.invalidateRange(base + 8, base + 12);
+        };
+        state.setPC(base);
+        region.execute(state);
+        assert.equal(state.PC, base + 8);
+        assert.equal(state.getGPR(16), 10);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(16), 14);
+    });
+
     it('compiles a suspended call continuation only when the guest resumes', () => {
         const state = cpu();
         const callee = 0x200;
