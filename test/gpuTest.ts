@@ -2493,7 +2493,7 @@ describe('gpu', () => {
         assert.equal(blend(), undefined);
     });
 
-    it('uses one WebGPU blend constant for equal or complementary GE fixed colors', () => {
+    it('uses one WebGPU constant and computes an independent fixed source for fast RGBA addition', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
         state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
@@ -2509,6 +2509,15 @@ describe('gpu', () => {
         assert.equal(blend()?.component.dstFactor, 'one-minus-constant');
         assert.equal(blend()?.constant, 0x2266bb);
         state.data[GpuOpCodes.DFIX] = 0x334577;
+        assert.equal(blend()?.component.srcFactor, 'one');
+        assert.equal(blend()?.component.dstFactor, 'constant');
+        assert.equal(blend()?.constant, 0x334577);
+        assert.equal(blend()?.fixedSource, 0x2266bb);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        state.data[GpuOpCodes.ALPHA] = 0x1aa;
+        assert.equal(blend(), undefined);
+        state.data[GpuOpCodes.ALPHA] = 0xaa;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
         assert.equal(blend(), undefined);
     });
 

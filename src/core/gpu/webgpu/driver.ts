@@ -825,6 +825,7 @@ export class WebGpuPspDrawDriver {
         }
         if (feedback) effects |= Effect.Feedback;
         if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;
+        if (nativeBlend?.fixedSource !== undefined) effects |= Effect.FixedSource;
         if (state.dithering.enabled) effects |= Effect.Dither;
         if (depth) effects |= Effect.Depth;
         if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;
@@ -871,6 +872,8 @@ export class WebGpuPspDrawDriver {
             rgb('fixSource', state.data[Op.SFIX]);
             rgb('fixDest', state.data[Op.DFIX]);
             rgb('writeMask', colorMask);
+        } else if (nativeBlend?.fixedSource !== undefined) {
+            rgb('fixSource', nativeBlend.fixedSource);
         }
         if (state.dithering.enabled) {
             params.int('dither', state.data[Op.DTH0], state.data[Op.DTH1], state.data[Op.DTH2], state.data[Op.DTH3]);

@@ -51,6 +51,43 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('blends independent fixed colors within one byte of the GE for every destination value', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.ALPHA] = 0xaa;
+        data[Op.SFIX] = 0x10d083;
+        data[Op.DFIX] = 0xe03041;
+        for (let i = 0; i < 256; i++) memory.sw((address + i * 4) | 0x40000000, 0xff000000 | i * 0x010101);
+        const layer = (blend: boolean) => {
+            data[Op.ALPHABLENDENABLE] = Number(blend);
+            const vertices = Int16Array.of(0, 0, 0, 0, 0, 16, 16, 16, 16, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [layer(false), layer(true)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let i = 0; i < 256; i++) {
+                    const actual = color(i % 16, i >> 4);
+                    for (const shift of [0, 8, 16]) {
+                        const term = (factor: number) => ((2 * i + 1) * (2 * ((factor >> shift) & 255) + 1)) >> 10;
+                        const expected = Math.min(255, term(data[Op.SFIX]) + term(data[Op.DFIX]));
+                        assert.ok(Math.abs(((actual >> shift) & 255) - expected) <= (precise ? 0 : 1));
+                    }
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('compares expanded four-bit channels when drawing dithered RGBA4444 maximum layers', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

@@ -41,7 +41,7 @@ export function rgbWriteMask(mask: number) {
 }
 
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
-    {component: GPUBlendComponent; constant?: number; doubleAlphaAdd?: boolean} | undefined {
+    {component: GPUBlendComponent; constant?: number; doubleAlphaAdd?: boolean; fixedSource?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. Limit this approximation
@@ -82,7 +82,12 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         // WebGPU has one blend constant, which either input can also use inverted.
         const source = data[Op.SFIX] & 0xffffff;
         const destination = data[Op.DFIX] & 0xffffff;
-        if (source !== destination && (source ^ destination) !== 0xffffff) return undefined;
+        if (source !== destination && (source ^ destination) !== 0xffffff) {
+            // Apply SFIX with GE integer rounding after fog, leaving the
+            // hardware blend constant available for the destination.
+            if (state.drawPixelFormat !== PixelFormat.RGBA_8888 || equation !== GuBlendingEquation.Add) return undefined;
+            return {component: {operation, srcFactor: 'one', dstFactor}, constant: destination, fixedSource: source};
+        }
         return {component: {operation, srcFactor, dstFactor: source === destination ? 'constant' : 'one-minus-constant'},
             constant: source};
     }
