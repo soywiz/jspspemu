@@ -9,6 +9,52 @@ import {Framebuffer} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('preserves scene depth across a small offscreen pass and a color buffer swap', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false);
+        try {
+            const state = new GpuState();
+            const draw = async (color: number, z: number, stride: number, clear?: number, stencil?: number) => {
+                state.data[GpuOpCodes.FRAMEBUFPTR] = color;
+                state.data[GpuOpCodes.FRAMEBUFWIDTH] = color === 0x154000 ? 128 : 512;
+                state.data[GpuOpCodes.PSM] = color === 0x154000 ? PixelFormat.RGBA_5650 : PixelFormat.RGBA_8888;
+                state.data[GpuOpCodes.ZBUFPTR] = z;
+                state.data[GpuOpCodes.ZBUFWIDTH] = stride;
+                state.data[GpuOpCodes.SCISSOR2] = (stride - 1) | (Math.min(271, stride - 1) << 10);
+                const encoder = device.createCommandEncoder();
+                frame.select(state, true, encoder);
+                const attachment = frame.pass.depthStencilAttachment!;
+                encoder.beginRenderPass({...frame.pass, depthStencilAttachment: {...attachment,
+                    depthLoadOp: clear === undefined ? 'load' : 'clear', depthClearValue: (clear ?? 0) / 65535,
+                    stencilLoadOp: stencil === undefined ? 'load' : 'clear', stencilClearValue: stencil ?? 0}}).end();
+                frame.markColorRows(0, 2);
+                frame.stage(encoder);
+                device.queue.submit([encoder.finish()]);
+                await frame.readback();
+                return memory.lhu(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + z);
+            };
+            assert.equal(await draw(0, 0x110000, 512, 0x7531), 0x7531);
+            assert.equal(await draw(0x154000, 0x15c000, 128, 0x1234), 0x1234);
+            assert.equal(await draw(0x88000, 0x110000, 512, undefined, 0x87), 0x7531);
+            // Read-only depth tests also need a pass boundary. Stencil must
+            // stay with the color attachment when switching depth planes.
+            state.data[GpuOpCodes.ZBUFPTR] = 0x15c000;
+            state.data[GpuOpCodes.ZBUFWIDTH] = 128;
+            assert.equal(frame.changesTarget(state, false), false);
+            state.data[GpuOpCodes.ZTESTENABLE] = 1;
+            assert.equal(frame.changesTarget(state, false), true);
+            assert.equal(await draw(0x88000, 0x15c000, 128), 0x1234);
+            assert.equal(memory.lbu(Memory.DEFAULT_FRAME_ADDRESS + 0x88000 + 3), 0x87);
+            assert.equal(await draw(0x88000, 0x110000, 512), 0x7531);
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('rebinds a translated depth bank as narrow RGBA rows without a download at 1x and 2x', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

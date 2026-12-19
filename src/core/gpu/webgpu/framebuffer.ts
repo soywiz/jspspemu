@@ -47,12 +47,22 @@ interface ColorSurface {
     color: GPUTexture;
     attachment: GPURenderPassColorAttachment;
     packGroups: Map<GPUBuffer, GPUBindGroup>;
+    packDepth?: GPUTexture;
     restoreGroup?: GPUBindGroup;
     resolveGroup?: GPUBindGroup;
     stencil?: GPUBuffer;
     scanoutValid?: boolean;
     scanoutDirty?: boolean;
     write?: ColorWrite;
+}
+
+interface DepthSurface {
+    offset: number;
+    stride: number;
+    texture: GPUTexture;
+    view: GPUTextureView;
+    depthView: GPUTextureView;
+    stencilView: GPUTextureView;
 }
 
 interface SnapshotRows {
@@ -287,7 +297,8 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
 // Render offscreen. The swap chain image expires on presentation, while GE
 // color, depth and stencil contents survive until overwritten by the guest.
 export class Framebuffer {
-    readonly depth: GPUTexture;
+    private depthSurface: DepthSurface;
+    private spareDepth?: DepthSurface;
     readonly previousColor: GPUTexture;
     readonly previousDepth: GPUTexture;
     readonly pass: GPURenderPassDescriptor;
@@ -310,8 +321,6 @@ export class Framebuffer {
     private unusedStencil?: GPUBuffer;
     private readonly restoreRowData = new Uint32Array(4);
     private readonly resolve?: GPURenderPipeline;
-    private readonly depthView: GPUTextureView;
-    private readonly stencilView: GPUTextureView;
     private readonly scratch: ColorSurface;
     private readonly surfaces = new Map<number, ColorSurface>();
     private readonly displayAddresses: number[] = [];
@@ -346,10 +355,7 @@ export class Framebuffer {
         this.scaled = new Uint32Array(this.width * this.height);
         const size = [this.width, this.height];
         const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
-        const attachments = usage | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
-        this.depth = device.createTexture({size, format: depthFormat, usage: attachments});
-        this.depthView = this.depth.createView({aspect: 'depth-only'});
-        this.stencilView = this.depth.createView({aspect: 'stencil-only'});
+        this.depthSurface = this.createDepthSurface();
         this.previousColor = device.createTexture({size, format: 'rgba8unorm', usage});
         this.previousDepth = device.createTexture({size, format: depthFormat, usage});
         this.packed = device.createBuffer({size: drawWidth * this.capacity * snapshotBytesPerPixel,
@@ -372,7 +378,7 @@ export class Framebuffer {
         this.surface = this.scratch = this.createColorSurface();
         this.pass = {
             colorAttachments: [this.surface.attachment],
-            depthStencilAttachment: {view: this.depth.createView(), depthLoadOp: 'load', depthStoreOp: 'store',
+            depthStencilAttachment: {view: this.depthSurface.view, depthLoadOp: 'load', depthStoreOp: 'store',
                 stencilLoadOp: 'load', stencilStoreOp: 'store'},
         };
         const encoder = device.createCommandEncoder();
@@ -382,6 +388,51 @@ export class Framebuffer {
     }
 
     get color() { return this.surface.color; }
+    get depth() { return this.depthSurface.texture; }
+
+    private createDepthSurface(): DepthSurface {
+        const texture = this.device.createTexture({size: [this.width, this.height], format: depthFormat,
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST |
+                GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
+        return {offset: 0, stride: 0, texture, view: texture.createView(),
+            depthView: texture.createView({aspect: 'depth-only'}), stencilView: texture.createView({aspect: 'stencil-only'})};
+    }
+
+    private changesDepth(state: GpuState, writesDepth: boolean) {
+        const depth = state.depthTest;
+        return (writesDepth || (!state.clearing && depth.enabled)) && !!depth.bufferStride &&
+            (this.depthSurface.offset !== (depth.bufferOffset & (Memory.EDRAM_SIZE - 16)) ||
+                this.depthSurface.stride !== depth.bufferStride);
+    }
+
+    // Keep the scene depth when a small effect clears its own depth buffer.
+    // Color swaps can share depth. Stencil, on the other hand, follows color.
+    private selectDepth(state: GpuState, colorChanged: boolean, encoder: GPUCommandEncoder) {
+        const offset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
+        const stride = state.depthTest.bufferStride;
+        const previous = this.depthSurface;
+        if (!previous.stride) {
+            previous.offset = offset;
+            previous.stride = stride;
+            return;
+        }
+        const next = this.spareDepth ?? this.createDepthSurface();
+        this.spareDepth = previous;
+        this.depthSurface = next;
+        this.pass.depthStencilAttachment!.view = next.view;
+        if (next.offset !== offset || next.stride !== stride) {
+            next.offset = offset;
+            next.stride = stride;
+            encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...this.pass.depthStencilAttachment!,
+                depthLoadOp: 'clear', depthClearValue: 1, stencilLoadOp: 'clear', stencilClearValue: 0}}).end();
+        }
+        const stencil = this.surface.stencil;
+        if (!colorChanged && stencil) {
+            const buffer = {buffer: stencil, bytesPerRow: this.width};
+            encoder.copyTextureToBuffer({texture: previous.texture, aspect: 'stencil-only'}, buffer, [this.width, this.height]);
+            encoder.copyBufferToTexture(buffer, {texture: next.texture, aspect: 'stencil-only'}, [this.width, this.height]);
+        }
+    }
 
     private createColorSurface(target?: ColorTarget): ColorSurface {
         const gpuRestore = this.restoreRGBA && (target?.format === PixelFormat.RGBA_8888 || target?.format === PixelFormat.RGBA_5650);
@@ -402,11 +453,15 @@ export class Framebuffer {
 
     private packTo(buffer: GPUBuffer) {
         const groups = this.surface.packGroups;
+        if (this.surface.packDepth !== this.depth) {
+            groups.clear();
+            this.surface.packDepth = this.depth;
+        }
         let group = groups.get(buffer);
         if (!group) {
             group = this.device.createBindGroup({layout: this.pack.getBindGroupLayout(0), entries: [
-                {binding: 0, resource: this.surface.attachment.view}, {binding: 1, resource: this.depthView},
-                {binding: 2, resource: this.stencilView}, {binding: 3, resource: {buffer}},
+                {binding: 0, resource: this.surface.attachment.view}, {binding: 1, resource: this.depthSurface.depthView},
+                {binding: 2, resource: this.depthSurface.stencilView}, {binding: 3, resource: {buffer}},
                 {binding: 4, resource: {buffer: this.packRows}},
             ]});
             groups.set(buffer, group);
@@ -694,16 +749,19 @@ export class Framebuffer {
         }
     }
 
-    changesTarget(state: GpuState, writesDepth: boolean) {
+    private changesColor(state: GpuState) {
         const next = colorTarget(state);
         return next?.address !== this.target?.address || next?.format !== this.target?.format ||
-            next?.stride !== this.target?.stride || next?.rows !== this.target?.rows || (writesDepth && this.depthStride !== 0 &&
-            (this.depthOffset !== (state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16)) ||
-             this.depthStride !== state.depthTest.bufferStride));
+            next?.stride !== this.target?.stride || next?.rows !== this.target?.rows;
+    }
+
+    changesTarget(state: GpuState, writesDepth: boolean) {
+        return this.changesColor(state) || this.changesDepth(state, writesDepth);
     }
 
     select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder) {
-        const changed = this.changesTarget(state, false);
+        const changed = this.changesColor(state);
+        if (this.changesDepth(state, writesDepth)) this.selectDepth(state, changed, encoder);
         const restore = changed || this.reloadColor;
         this.reloadColor = false;
         if (changed) {
@@ -1119,6 +1177,7 @@ export class Framebuffer {
         this.disposeColorSurface(this.scratch);
         for (const surface of this.surfaces.values()) this.disposeColorSurface(surface);
         this.depth.destroy();
+        this.spareDepth?.texture.destroy();
         this.previousColor.destroy();
         this.previousDepth.destroy();
         this.packed.destroy();
