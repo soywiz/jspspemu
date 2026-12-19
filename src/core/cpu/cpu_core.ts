@@ -1330,6 +1330,18 @@ export class CpuState extends Instruction {
 		this.checkCycleBoundary(timerDue);
 	}
 
+    // Keep this small enough for the host to inline in hot blocks. A zero
+    // cycle label must still poll timers and count toward the host deadline.
+    checkCompiledCycles(clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
+        const timerDue = clock?.advance(cycles) ?? false;
+        if (countHostCycles) this.cycles += cycles || 1;
+        // All three inactive PCs are -1. Any active PC clears at least one bit.
+        if ((countHostCycles && (this.cycles >= HOST_CLOCK_CHECK_CYCLES || timerDue)) ||
+            (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) !== -1) {
+            this.checkCycleBoundary(timerDue);
+        }
+    }
+
 	checkCycleBoundary(timerDue: boolean) {
 		if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
 		if (this.vfpuReadHazardPc !== -1 && this.vfpuReadHazardPc !== this.PC) this.vfpuReadHazardPc = -1;
@@ -2788,16 +2800,7 @@ export class FunctionGenerator {
 		let cycles = 0;
 
 		function createCycles(PC:number) {
-			const timerDue = KernelClock.compiledTimerDue;
-			const out = ast.raw(`
-                ${state_PC} = ${addressToHex(PC)};
-                ${KernelClock.emitAdvance(cycles)}
-                if (countHostCycles) state.cycles += ${Math.max(cycles, 1)};
-                if ((countHostCycles && (state.cycles >= ${HOST_CLOCK_CHECK_CYCLES} || ${timerDue})) ||
-                    state.fpuCompareNextPC !== -1 || state.vfpuReadHazardPc !== -1 || state.vfpuBranchWritePc !== -1) {
-                    state.checkCycleBoundary(${timerDue});
-                }
-            `);
+			const out = ast.raw(`${state_PC} = ${addressToHex(PC)}; state.checkCompiledCycles(clock, ${cycles}, countHostCycles);`);
 			cycles = 0;
 			return out;
 		}

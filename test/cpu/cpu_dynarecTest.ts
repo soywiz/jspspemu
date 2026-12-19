@@ -35,6 +35,28 @@ describe('Dynarec regions', () => {
         assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
     });
 
+    it('uses the guest clock for compiled runs and clears expired FPU hazards without a deadline', () => {
+        const state = cpu();
+        const advances: number[] = [];
+        class ObservedClock extends KernelClock {
+            advance(cycles: number) {
+                advances.push(cycles);
+                return super.advance(cycles);
+            }
+        }
+        const clock = new ObservedClock(() => {});
+        clock.setCpuFrequency(333);
+        state.memory.sw(entry, add);
+        state.memory.sw(entry + 4, ret);
+        state.memory.sw(entry + 8, add);
+        state.compareFpu(1, 2, 4, entry - 8);
+        state.getFunction(entry).execute(state, clock);
+        assert.equal(advances.join(), '0,1');
+        assert.equal(clock.microseconds, 3 / 333);
+        assert.ok(state.readFpuBranchCondition(entry - 4));
+        assert.equal(state.getGPR(1), 2);
+    });
+
     it('yields at a compiled block boundary as soon as the PSP clock reaches a deadline', () => {
         const state = cpu();
         const clock = new KernelClock(() => {});
