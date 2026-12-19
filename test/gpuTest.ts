@@ -161,7 +161,10 @@ describe('gpu', () => {
             memory.sw((start + 8) | 0x40000000, GpuOpCodes.END << 24);
             worker.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: start, callback: 0,
                 head: false, sdk: 0, bytes: 0}, vram});
-            worker.handle({kind: 'command', sequence: 2, command: {kind: 'stall', id: results[0], address: start + 4}, vram});
+            // Exercise a single burst even if the host pauses past the worker's 1 ms deadline.
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => 0}, () => {
+                worker.handle({kind: 'command', sequence: 2, command: {kind: 'stall', id: results[0], address: start + 4}, vram});
+            });
             assert.equal(updates.join(), 'false,true,false,true');
             assert.equal(results.length, 4);
             assert.equal(results[1], 0);
