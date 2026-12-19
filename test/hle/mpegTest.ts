@@ -1,12 +1,61 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {NativeFunction} from "../../src/core/cpu/cpu_core";
+import {create as createMemory} from "../../src/core/memory";
 import {Emulator} from "../../src/emu/emulator";
+import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
+import {waitAsync} from "../../src/global/async";
 import {PromiseFast} from "../../src/global/utils";
+import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {writeAvcYCbCr} from "../../src/hle/module/mpeg_ycbcr";
 import {sceMpeg} from "../../src/hle/module/sceMpeg";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('restores a registered video stream waiting for packets on an empty ring', async () => {
+        const freshRuntime = () => {
+            const memory = createMemory();
+            const emulator = new Emulator(memory);
+            emulator.start();
+            emulator.display.pauseHostTimers();
+            emulator.controller.pauseHostSampling();
+            const {context} = emulator;
+            const mpeg = new sceMpeg(context);
+            const root = {mpeg, memory, avcContexts: context.avcContexts};
+            const bindings = new StateBindings(root, {context, invalidateAll: memory.invalidateDataAll,
+                invalidateRange: memory.invalidateDataRange});
+            const thread = context.threadManager.create('MPEG state', 0x08810000, 0x20);
+            thread.manager.dispatchEnabled = false;
+            return {emulator, memory, bindings, mpeg, root, thread};
+        };
+        const original = freshRuntime();
+        const restored = freshRuntime();
+        try {
+            const handle = 0x08810000, work = 0x08820000, ringAddress = 0x08811000;
+            const data = 0x08812000, au = 0x0881b000;
+            const ring = original.memory.getPointerStream(ringAddress, 48)!;
+            const {mpeg, thread} = original;
+            assert.equal(mpeg.sceMpegRingbufferConstruct(ring, 2, data, mpeg.sceMpegRingbufferQueryMemSize(2), 0, 0, thread.state), 0);
+            assert.equal(mpeg.sceMpegCreate(handle, work, sceMpeg.MPEG_MEMSIZE, ringAddress, 512, 0, 0, thread), 0);
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            assert.ok(video > 0);
+            assert.equal(mpeg.sceMpegGetAvcAu(handle, video, au, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            await waitAsync(0);
+
+            const state = encodeState(original.root, original.bindings, 'mpeg', 0, false);
+            decodeState(state, restored.bindings, 'mpeg').restore();
+            const restoredRing = restored.memory.getPointerStream(ringAddress, 48)!;
+            assert.equal(restored.mpeg.sceMpegRingbufferAvailableSize(restoredRing), 2);
+            assert.equal(restored.mpeg.sceMpegGetAvcAu(handle, video, au, null, restored.thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            await waitAsync(0);
+            restored.memory.writeInt32(ringAddress, 3);
+            assert.equal(restored.mpeg.sceMpegRingbufferAvailableSize(restoredRing), 3);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 2);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
     it('advances the write position after a callback that blocks and resumes', async () => {
         const emulator = new Emulator();
         emulator.start();

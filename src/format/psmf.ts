@@ -103,12 +103,13 @@ export class PsmfVideoReader {
         return (await this.nextFrame())?.bytes;
     }
 
-    async nextFrame(): Promise<PsmfAccessUnit | undefined> {
+    async nextFrame(): Promise<PsmfAccessUnit | null | undefined> {
         while (!this.eof) {
             const boundary = this.nextBoundary();
             if (boundary > 0) return this.takeUnit(boundary);
             if (this.elementary.length > MAX_AVC_UNIT_SIZE) throw new Error('PSMF AVC access unit is too large');
             const packet = await this.program.nextPacket();
+            if (packet === null) return null;
             if (!packet) this.eof = true;
             else if (packet.streamId === this.streamId) {
                 this.payloads.add(this.unitOffset + this.elementary.length, packet.payloadOffset, packet.payload.length);
@@ -167,7 +168,7 @@ export class PsmfAtracReader {
 
     constructor(private program: PsmfProgramReader, private substreamId: number) { }
 
-    async nextFrame(): Promise<PsmfAccessUnit | undefined> {
+    async nextFrame(): Promise<PsmfAccessUnit | null | undefined> {
         while (true) {
             let sync = 0;
             while (sync + 1 < this.bytes.length && (this.bytes[sync] !== 0x0f || this.bytes[sync + 1] !== 0xd0)) sync++;
@@ -183,7 +184,7 @@ export class PsmfAtracReader {
                 }
             }
             const packet = await this.program.nextPacket();
-            if (!packet) return;
+            if (!packet) return packet;
             if (packet.substreamId !== this.substreamId || packet.payload.length <= 4) continue;
             this.payloads.add(this.offset + this.bytes.length, packet.payloadOffset + 4, packet.payload.length - 4);
             if (packet.pts !== undefined) this.markers.push({offset: this.offset + this.bytes.length, pts: packet.pts});
@@ -205,13 +206,17 @@ export class PsmfProgramReader {
     private offset = 0;
     private eof = false;
 
-    constructor(private size: number, private read: (offset: number, size: number) => PromiseLike<ArrayBuffer>,
+    // A null read means that the guest has yet to supply the next sector.
+    // Keep the demuxer's position and let its caller retry after more input.
+    constructor(private size: number, private read: (offset: number, size: number) => ArrayBuffer | null | PromiseLike<ArrayBuffer>,
         private onPacket?: (packet: PsmfPacket) => void) { }
 
     private async fill(minimum: number) {
         while (this.program.length - this.position < minimum && this.offset < this.size) {
             const count = Math.min(READ_SIZE, this.size - this.offset);
-            const next = new Uint8Array(await this.read(this.offset, count));
+            const data = await this.read(this.offset, count);
+            if (data === null) return null;
+            const next = new Uint8Array(data);
             if (next.length === 0) break;
             this.offset += next.length;
             this.program = append(this.program.subarray(this.position), next);
@@ -220,21 +225,30 @@ export class PsmfProgramReader {
         return this.program.length - this.position >= minimum;
     }
 
-    async nextPacket(): Promise<PsmfPacket | undefined> {
-        while (!this.eof && await this.fill(6)) {
+    async nextPacket(): Promise<PsmfPacket | null | undefined> {
+        while (!this.eof) {
+            const header = await this.fill(6);
+            if (header === null) return null;
+            if (!header) break;
             const start = this.findStartCode();
             if (start < 0) continue;
             const code = this.program[start + 3];
             if (code === 0xb9) break;
             if (code === 0xba) {
-                if (!await this.fill(14)) break;
+                const packHeader = await this.fill(14);
+                if (packHeader === null) return null;
+                if (!packHeader) break;
                 const packSize = 14 + (this.program[this.position + 13] & 7);
-                if (!await this.fill(packSize)) break;
+                const pack = await this.fill(packSize);
+                if (pack === null) return null;
+                if (!pack) break;
                 this.position += packSize;
                 continue;
             }
             const packetSize = 6 + (this.program[start + 4] << 8) + this.program[start + 5];
-            if (!await this.fill(packetSize)) break;
+            const filled = await this.fill(packetSize);
+            if (filled === null) return null;
+            if (!filled) break;
             const head = this.position;
             this.position += packetSize;
             if ((code !== PRIVATE_STREAM && (code & 0xf0) !== 0xe0) || packetSize < 9) continue;

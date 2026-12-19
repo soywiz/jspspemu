@@ -22,7 +22,40 @@ import {convertAvcYCbCr, getAvcYCbCrSize, initAvcYCbCr, writeAvcYCbCr} from './m
 import {Struct, StructInt32, StructInt32_l, StructUInt32_l} from "../../global/struct";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 
+interface RingPut {
+	module: sceMpeg;
+	mpeg: Mpeg;
+	thread: Thread;
+	buffer: Stream;
+	requested: number;
+	total: number;
+	generation: number;
+	gp: number;
+}
+
+interface AuWait {
+	mpeg: Mpeg;
+	track: MpegTrack;
+	address: number;
+	au: Stream;
+	attributes: Stream | null;
+	cancelled: boolean;
+	cancelWait?: () => void;
+}
+
 export class sceMpeg {
+	private static readonly continuePut = registerStateCallback('mpeg.continuePut', (put: RingPut) => put.module.putPackets(put));
+	private static readonly resumePut = registerStateCallback('mpeg.resumePut',
+		({put, count}: {put: RingPut; count: number}, result: number) => put.module.resumePackets(put, count, result));
+	private static readonly completeAu = registerStateCallback('mpeg.completeAu', (wait: AuWait) => {
+		const unit = !wait.cancelled && wait.track.active ? wait.mpeg.getAu(wait.track, wait.address) : undefined;
+		return unit ? writeAu(wait.au, wait.attributes, unit, wait.track.video) : SceKernelErrors.ERROR_MPEG_NO_DATA;
+	});
+	private static readonly cancelAu = registerStateCallback('mpeg.cancelAu', (wait: AuWait) => {
+		wait.cancelled = true;
+		wait.cancelWait?.();
+	});
+
 	constructor(private context: EmulatorContext) { }
 
 	static RING_BUFFER_PACKET_SIZE = 0x800;
@@ -204,7 +237,7 @@ export class sceMpeg {
 			this.context.avcContexts.set(videoCodec.address, videoCodec);
 			memory.writeInt32(handleAddress + 0x6c0, videoCodec.address);
 		}
-		this.mpegs.set(handleAddress, new Mpeg(memory, handleAddress, frameWidth, ringBuffer, mode === 1 && !ringBuffer, videoCodec));
+		this.mpegs.set(handleAddress, new Mpeg(memory, handleAddress, frameWidth, ringbufferAddr, mode === 1 && !ringBuffer, videoCodec));
 		return this.finishOperation(thread, 29000);
 	}
 
@@ -285,38 +318,45 @@ export class sceMpeg {
 		if (!mpeg?.ring) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
 		const requested = Math.min(numPackets, available, mpeg.availablePackets(ring));
 		if (requested <= 0 || mpeg.putting) return 0;
-		const generation = mpeg.generation;
 		const gp = buffer.available >= RingBuffer.struct.length ? ring.gp : thread.state.GP;
-		let total = 0;
 		mpeg.putting = true;
-		const finish = (result: number) => {
-			if (mpeg.generation === generation) mpeg.putting = false;
-			thread.state.V0 = total || result;
-		};
-		const put = () => {
-			const offset = ring.packetsWritten % ring.packets;
-			const count = Math.min(requested - total, ring.packets - offset, mpeg.availablePackets(ring));
-			if (count <= 0) return finish(0);
-			const address = ring.data + offset * sceMpeg.RING_BUFFER_PACKET_SIZE;
-			const memory = this.context.memory;
-			if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < count * sceMpeg.RING_BUFFER_PACKET_SIZE) {
-				return finish(SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
-			}
-			thread.beginCallback(ring.callback_addr, [address, count, ring.callback_args], result => {
-				if (mpeg.generation !== generation || this.getMpeg(ring.mpeg) !== mpeg) {
-					return finish(SceKernelErrors.ERROR_MPEG_NOT_YET_INIT);
-				}
-				if (result <= 0) return finish(result);
-				const packets = Math.min(result, count);
-				total += packets;
-				mpeg.addPackets(packets);
-				if (total === requested) finish(0);
-				else put();
-			});
-			thread.state.GP = gp;
-		};
+		const put = {module: this, mpeg, thread, buffer, requested, total: 0, generation: mpeg.generation, gp};
 		// The callback runs on the calling thread and can block in a file read.
-		return thread.state.continueAfterSyscall(put);
+		return thread.state.continueAfterSyscall(sceMpeg.continuePut(put));
+	}
+
+	private putPackets(put: RingPut) {
+		const {buffer, mpeg, thread, requested, total, gp} = put;
+		const ring = RingBuffer.struct.createProxy(buffer);
+		const offset = ring.packetsWritten % ring.packets;
+		const count = Math.min(requested - total, ring.packets - offset, mpeg.availablePackets(ring));
+		if (count <= 0) return this.finishPut(put, 0);
+		const address = ring.data + offset * sceMpeg.RING_BUFFER_PACKET_SIZE;
+		const memory = this.context.memory;
+		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < count * sceMpeg.RING_BUFFER_PACKET_SIZE) {
+			return this.finishPut(put, SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
+		}
+		thread.beginCallback(ring.callback_addr, [address, count, ring.callback_args], sceMpeg.resumePut({put, count}));
+		thread.state.GP = gp;
+	}
+
+	private resumePackets(put: RingPut, count: number, result: number) {
+		const {mpeg, buffer, generation, requested} = put;
+		const ring = RingBuffer.struct.createProxy(buffer);
+		if (mpeg.generation !== generation || this.getMpeg(ring.mpeg) !== mpeg) {
+			return this.finishPut(put, SceKernelErrors.ERROR_MPEG_NOT_YET_INIT);
+		}
+		if (result <= 0) return this.finishPut(put, result);
+		const packets = Math.min(result, count);
+		put.total += packets;
+		mpeg.addPackets(packets);
+		if (put.total === requested) this.finishPut(put, 0);
+		else this.putPackets(put);
+	}
+
+	private finishPut(put: RingPut, result: number) {
+		if (put.mpeg.generation === put.generation) put.mpeg.putting = false;
+		put.thread.state.V0 = put.total || result;
 	}
 
 	@nativeFunction(0xFE246728, 150)
@@ -338,27 +378,15 @@ export class sceMpeg {
 		const track = mpeg.streams.get(streamId);
 		if (!track || track.video !== video || !track.reader) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		if (!mpeg.hasTrack(track)) return SceKernelErrors.ERROR_MPEG_NO_DATA;
-		const write = (unit: PsmfAccessUnit) => {
-			writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
-			au.sliceFrom(20).writeUInt32(unit.bytes.length);
-			if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video && !unit.endsPacket));
-			return 0;
-		};
 		const unit = mpeg.getAu(track, auAddr);
-		if (unit) return this.finishOperation(thread, 100, write(unit));
+		if (unit) return this.finishOperation(thread, 100, writeAu(au, attributes, unit, video));
 		if (!video) return SceKernelErrors.ERROR_MPEG_NO_DATA;
 		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_MPEG_NO_DATA;
 		// Demultiplexing can finish during the syscall's wait when the ring already contains the next AU.
 		const wait = thread.delay(100, AcceptCallbacks.NO);
-		let cancelled = false;
-		const result = PromiseFast.ensure(wait.promise).thenFast(() => {
-			const next = !cancelled && track.active ? mpeg.getAu(track, auAddr) : undefined;
-			return next ? write(next) : SceKernelErrors.ERROR_MPEG_NO_DATA;
-		});
-		return new WaitingThreadInfo('sceMpegGetAu', mpeg, result, AcceptCallbacks.NO, Compensate.NO, () => {
-			cancelled = true;
-			wait.cancel?.();
-		});
+		const state = {mpeg, track, address: auAddr, au, attributes, cancelled: false, cancelWait: wait.cancel};
+		const result = PromiseFast.ensure(wait.promise).thenFast(sceMpeg.completeAu(state));
+		return new WaitingThreadInfo('sceMpegGetAu', mpeg, result, AcceptCallbacks.NO, Compensate.NO, sceMpeg.cancelAu(state));
 	}
 
 	@nativeFunction(0x0E3C2E9D, 150)
@@ -620,6 +648,7 @@ class RawAvcVideo {
 }
 
 class Mpeg {
+	private static readonly ringViews = new WeakMap<Mpeg, RingBuffer>();
 	private static readonly readProgram = registerStateCallback('mpeg.readProgram', (
 		{mpeg, track, offset}: {mpeg: Mpeg, track: MpegTrack, offset: number}, position: number, size: number,
 	) => mpeg.read(track, offset + position, size));
@@ -645,11 +674,19 @@ class Mpeg {
 	private opening?: Promise<OpenH264Decoder>;
 	private bytesWritten = 0;
 	private bufferedPackets = 0;
-	private readonly readers = new Set<() => void>();
 
-	constructor(private memory: Memory, private handle: number, readonly frameWidth: number, readonly ring?: RingBuffer, raw = false,
+	constructor(private memory: Memory, private handle: number, readonly frameWidth: number, private ringAddress: number, raw = false,
 		readonly videoCodec?: MediaAvcContext) {
 		if (raw) this.rawVideo = new RawAvcVideo();
+	}
+
+	get ring() {
+		if (!this.ringAddress) return;
+		const cached = Mpeg.ringViews.get(this);
+		if (cached) return cached;
+		const ring: RingBuffer = RingBuffer.struct.createProxy(this.memory.getPointerStream(this.ringAddress)!);
+		Mpeg.ringViews.set(this, ring);
+		return ring;
 	}
 
 	registerStream(type: StreamType, num: number) {
@@ -687,7 +724,6 @@ class Mpeg {
 		this.streams.delete(id);
 		for (const [address, prepared] of this.units) if (prepared.track === track) this.units.delete(address);
 		this.updateAvailablePackets();
-		this.notifyReaders();
 	}
 
 	allocAvcEsBuf() {
@@ -720,7 +756,6 @@ class Mpeg {
 		for (const track of this.streams.values()) track.active = false;
 		this.streams.clear();
 		this.units.clear();
-		this.notifyReaders();
 	}
 
 	resetVideo() {
@@ -760,11 +795,19 @@ class Mpeg {
 			this.units.set(address, {track, unit});
 			this.consumeThrough(track, unit.endOffset);
 		}
+		this.prefetch(track);
+		return unit;
+	}
+
+	private prefetch(track: MpegTrack) {
+		const written = this.bytesWritten;
 		track.prefetch(() => {
 			// End-of-stream padding can occupy the last transport sector after the final access unit.
 			this.consumeThrough(track, Math.min(this.bytesWritten, this.streamSize) - track.startOffset);
+		}, () => {
+			// A put may have completed before the demuxer reported the missing sector.
+			if (this.bytesWritten !== written) this.prefetch(track);
 		});
-		return unit;
 	}
 
 	private consumeThrough(track: MpegTrack, offset: number) {
@@ -778,12 +821,7 @@ class Mpeg {
 		ring.packetsWritten += count;
 		this.bytesWritten += count * sceMpeg.RING_BUFFER_PACKET_SIZE;
 		this.updateAvailablePackets();
-		this.notifyReaders();
-	}
-
-	private notifyReaders() {
-		for (const wake of this.readers) wake();
-		this.readers.clear();
+		for (const track of this.streams.values()) if (track.needsPackets) this.prefetch(track);
 	}
 
 	private updateAvailablePackets() {
@@ -797,13 +835,10 @@ class Mpeg {
 		this.bufferedPackets = ring.packetsWritten - Math.floor(oldest / sceMpeg.RING_BUFFER_PACKET_SIZE);
 	}
 
-	private async read(track: MpegTrack, offset: number, size: number) {
+	private read(track: MpegTrack, offset: number, size: number) {
 		const ring = this.ring;
-		if (!ring) return new ArrayBuffer(0);
-		while (track.active && offset >= this.bytesWritten && offset < this.streamSize) {
-			await new Promise<void>(resolve => this.readers.add(resolve));
-		}
-		if (!track.active || offset >= this.streamSize) return new ArrayBuffer(0);
+		if (!ring || !track.active || offset >= this.streamSize) return new ArrayBuffer(0);
+		if (offset >= this.bytesWritten) return null;
 		const capacity = ring.packets * sceMpeg.RING_BUFFER_PACKET_SIZE;
 		const position = offset % capacity;
 		const count = Math.min(size, this.bytesWritten - offset, this.streamSize - offset, capacity - position);
@@ -813,6 +848,7 @@ class Mpeg {
 
 class MpegTrack {
 	active = true;
+	needsPackets = false;
 	get video() { return this.type === StreamType.Avc; }
 	reader?: PsmfVideoReader | PsmfAtracReader;
 	audio?: Atrac3plusDecoder;
@@ -826,11 +862,16 @@ class MpegTrack {
 		this.readOffset = startOffset;
 	}
 
-	prefetch(onEnd: () => void) {
+	prefetch(onEnd: () => void, onWait: () => void) {
 		if (!this.reader || !this.active || this.reading || this.ended || this.next) return;
 		this.reading = true;
-		void this.reader.nextFrame().then(frame => {
+		this.needsPackets = false;
+		PromiseFast.fromPromise(this.reader.nextFrame().then(frame => {
 			if (!this.active) return;
+			if (frame === null) {
+				this.needsPackets = true;
+				return;
+			}
 			this.ended = !frame;
 			if (!frame) return onEnd();
 			if (!this.video) {
@@ -839,13 +880,23 @@ class MpegTrack {
 				this.nextPts = frame.pts + PSMF_AUDIO_DURATION;
 			}
 			this.next = frame;
-		}, () => { this.ended = true; }).finally(() => { this.reading = false; });
+		}, () => { this.ended = true; }).finally(() => {
+			this.reading = false;
+			if (this.needsPackets) onWait();
+		}));
 	}
 }
 
 function writeAuTimestamps(au: Stream, pts: number, dts: number) {
 	au.slice().writeUInt32(Math.floor(pts / 0x100000000)).writeUInt32(pts)
 		.writeUInt32(Math.floor(dts / 0x100000000)).writeUInt32(dts);
+}
+
+function writeAu(au: Stream, attributes: Stream | null, unit: PsmfAccessUnit, video: boolean) {
+	writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
+	au.sliceFrom(20).writeUInt32(unit.bytes.length);
+	if (attributes && attributes.available >= 4) attributes.writeUInt32(Number(video && !unit.endsPacket));
+	return 0;
 }
 
 class SceMpegAvcMode extends Struct {

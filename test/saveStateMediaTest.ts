@@ -4,12 +4,24 @@ import {OpenH264Decoder} from "../src/core/openh264";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from "../src/format/psmf";
 import {downloadFileAsync} from "../src/global/async";
+import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {ArrayBufferUtils} from "../src/global/utils";
 import {Atrac3Decoder, Atrac3Mode} from "../src/me/atrac3/Atrac3Decoder";
 import {Atrac3plusDecoder} from "../src/me/atrac3plus/Atrac3plusDecoder";
 import {Atrac3PlusUtil, AtracFileInfo} from "../src/me/atrac3plus/Atrac3PlusUtil";
 import {assert, describe, it} from "./@microtest";
+
+interface MovieInput {
+    data: ArrayBuffer;
+    base: number;
+    available: number;
+}
+
+const readMovieInput = registerStateCallback('test.readMovieInput', (source: MovieInput, offset: number, size: number) => {
+    const end = Math.min(offset + size, source.available);
+    return end <= offset ? null : source.data.slice(source.base + offset, source.base + end);
+});
 
 function resumeDecoder<T extends object>(decoder: T) {
     const root: {decoder?: T} = {};
@@ -23,6 +35,28 @@ function resumeDecoder<T extends object>(decoder: T) {
 }
 
 describe('persistent media state', () => {
+    it('resumes video demuxing after a split pack header and a save state', async () => {
+        const data = await downloadFileAsync('data/pspautotests/tests/video/psmfplayer/test.pmf');
+        const header = readPsmfHeader(data, data.byteLength)!;
+        const source = {data, base: header.offset, available: 9};
+        const track = header.video[0].id;
+        const reader = new PsmfVideoReader(new PsmfProgramReader(header.size, readMovieInput(source)), track);
+        assert.equal(await reader.nextFrame(), null);
+
+        const saved = resumeDecoder({reader, source});
+        saved.source.available = header.size;
+        const expected = new PsmfVideoReader(new PsmfProgramReader(header.size,
+            (offset, size) => data.slice(header.offset + offset, header.offset + offset + size)), track);
+        for (let index = 0; index < 5; index++) {
+            const actual = await saved.reader.nextFrame();
+            const frame = await expected.nextFrame();
+            assert.ok(actual && frame);
+            assert.equal(actual?.endOffset, frame?.endOffset);
+            assert.equal(actual!.bytes.length, frame!.bytes.length);
+            assert.ok(actual!.bytes.every((value, offset) => value === frame!.bytes[offset]));
+        }
+    });
+
     it('resumes ATRAC3 synthesis with the same packet history', async () => {
         const data = await downloadFileAsync('data/pspautotests-disabled/tests/audio/audiocodec/atrac3_c0_mono.at3');
         const info = new AtracFileInfo();
