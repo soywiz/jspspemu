@@ -59,6 +59,7 @@ interface ColorSurface {
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
+    decodeDepth?: (encoder: GPUCommandEncoder) => GPUBuffer;
     offset: number;
     first: number;
     end: number;
@@ -106,8 +107,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-        for (const {snapshot, offset, first, end, x, width, decodeWords} of this.snapshots) {
-            const buffer = decodeWords ? decodeWords(encoder) : snapshot.buffer!;
+        for (const {snapshot, offset, first, end, x, width, decodeWords, decodeDepth} of this.snapshots) {
+            const buffer = (decodeWords ?? decodeDepth)?.(encoder) ?? snapshot.buffer!;
             encoder.copyBufferToTexture({buffer, offset: offset * 4, bytesPerRow: drawWidth * (decodeWords ? 8 : 4)},
                 {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
@@ -124,13 +125,22 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
         for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
-        for (const {snapshot, offset, first, end, x, width, decodeWords} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, decodeDepth} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
             for (let y = first; y < end; y++) {
                 const start = offset + (y - first) * drawWidth * (words ? 2 : 1);
                 const destination = y * this.stride + x;
-                if (words) {
+                if (decodeDepth) {
+                    // Undo the default eDRAM bank permutation to look up each
+                    // physical RGBA word in the snapshot's linear depth plane.
+                    for (let i = 0; i < width; i++) {
+                        const byte = ((start + i) * 4) ^ 0x2040;
+                        const linear = (byte & ~0x3e0) | ((byte & 0x3c0) >>> 1) | ((byte & 0x20) << 4);
+                        const z = source.length / 2 + linear / 2;
+                        pixels[destination + i] = source[z] | (source[z + 1] << 16);
+                    }
+                } else if (words) {
                     pixels.set(words.subarray(start, start + width), destination);
                 } else if (this.bytes === 4) {
                     pixels.set(source.subarray(start, start + width), destination);
@@ -154,7 +164,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     }
 }
 
-const transferShader = /* wgsl */ `
+export const transferShader = /* wgsl */ `
 @group(0) @binding(0) var color: texture_2d<f32>;
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var stencil: texture_2d<u32>;
@@ -216,6 +226,20 @@ fn decode565(@builtin(global_invocation_id) id: vec3u) {
     pixels[2u * index + 1u] = pack4x8unorm(unpackRGB565(word >> 16u));
 }
 
+// A 32-bit texture sees pairs of 16-bit depth samples in physical
+// eDRAM order. This path requires whole, aligned 16 KiB banks and the
+// default 0x400 translation. Match Memory.mapVramAddress for mirror 3.
+@compute @workgroup_size(8, 8)
+fn decodeDepth(@builtin(global_invocation_id) id: vec3u) {
+    let index = id.y * 512u + id.x;
+    let z = arrayLength(&restorePixels) * 4u / ${snapshotBytesPerPixel}u + 2u * index;
+    let address = 4u * index;
+    let bank = address & 0x3e0u;
+    let rotated = ((bank << 1u) | (bank >> 4u)) & 0x3e0u;
+    let physical = ((address & ~0x3e0u) | rotated) ^ 0x2040u;
+    pixels[physical / 4u] = restorePixels[z] | (restorePixels[z + 1u] << 16u);
+}
+
 @compute @workgroup_size(8, 8)
 fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(restoreColor);
@@ -266,6 +290,9 @@ export class Framebuffer {
     private readonly packRowData = new Uint32Array(4);
     private readonly restoreRGBA?: GPUComputePipeline;
     private readonly decode565?: GPUComputePipeline;
+    private readonly decodeDepth?: GPUComputePipeline;
+    private readonly depthWrites = new Map<VramWrite, FramebufferSnapshot>();
+    private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
     private decodedSource?: FramebufferSnapshot;
     private restorePixels?: GPUBuffer;
@@ -322,6 +349,7 @@ export class Framebuffer {
         const module = device.createShaderModule({code: transferShader});
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
         if (lazyReadback && Number.isInteger(ratio)) {
+            this.decodeDepth = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decodeDepth'}});
             this.decode565 = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decode565'}});
             this.restoreRGBA = device.createComputePipeline({layout: 'auto',
                 compute: {module, entryPoint: 'restoreRGBA', constants: {restoreScale: ratio}}});
@@ -502,6 +530,22 @@ export class Framebuffer {
         // A texture may include padding above a scissored draw or cross into the
         // next framebuffer. Only fetch the rows that have no matching GPU source.
         ranges.sort((a, b) => a.first - b.first);
+        if (this.decodeDepth && format === PixelFormat.RGBA_8888 && stride === drawWidth) {
+            // Complete the texture even when filtering or wrapping can reach
+            // beyond the color plane. Leave partial writes to the RAM path.
+            const pitch = drawWidth * 4;
+            for (const [pending, snapshot] of this.depthWrites) {
+                if (!this.memory.hasPendingVramWrite(pending.start, pending)) continue;
+                const y = (pending.start - address) / pitch;
+                if (!Number.isInteger(y)) continue;
+                const rows = (pending.end - pending.start) / pitch;
+                const first = Math.max(0, y), end = Math.min(capturedRows, y + rows);
+                if (first >= end) continue;
+                ranges.push({snapshot, offset: (first - y) * drawWidth, first, end, x: 0, width,
+                    decodeDepth: encoder => this.decodePackedRows(encoder, snapshot, rows, this.decodeDepth!)});
+            }
+            if (this.depthWrites.size) ranges.sort((a, b) => a.first - b.first);
+        }
         if (this.decode565 && format === PixelFormat.RGBA_5650 && stride === drawWidth * 2) {
             this.capturePackedRows(ranges, address, width, capturedRows);
         }
@@ -533,7 +577,7 @@ export class Framebuffer {
         }
     }
 
-    private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number) {
+    private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number, pipeline = this.decode565!) {
         if (!this.decodedPixels) {
             this.decodedPixels = this.device.createBuffer({size: drawWidth * this.capacity * 8,
                 usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
@@ -541,8 +585,8 @@ export class Framebuffer {
         }
         // All copies are ordered on the GE queue. Several texture windows
         // can share the conversion until another snapshot uses the buffer.
-        if (this.decodedSource !== snapshot) {
-            const pipeline = this.decode565!;
+        if (this.decodedSource !== snapshot || this.decodedPipeline !== pipeline) {
+            this.decodedPipeline = pipeline;
             const group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
                 {binding: 3, resource: {buffer: this.decodedPixels}}, {binding: 5, resource: {buffer: snapshot.buffer!}},
             ]});
@@ -948,7 +992,7 @@ export class Framebuffer {
         const rowBytes = stride * 2;
         const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
         this.invalidateScanout(range.start, range.start + range.size);
-        memory.deferVramWrite(range.start, range.size, rowBytes, snapshot.retain((destination, data) => {
+        const copyDepth = snapshot.retain((destination, data) => {
             for (let y = 0; y < rows; y++) {
                 for (let x = 0; x < width;) {
                     const virtual = address + y * rowBytes + x * 2;
@@ -962,7 +1006,18 @@ export class Framebuffer {
                     x += run;
                 }
             }
-        }), address);
+        });
+        if (this.decodeDepth && snapshot.buffer && stride === drawWidth && memory.vramTranslation === 0x400 &&
+            !(offset & 0x3fff) && !(rows & 15)) {
+            const writes = this.depthWrites;
+            const pending = memory.deferVramWrite(range.start, range.size, rowBytes, destination => {
+                writes.delete(pending);
+                copyDepth(destination);
+            }, address);
+            writes.set(pending, snapshot);
+        } else {
+            memory.deferVramWrite(range.start, range.size, rowBytes, copyDepth, address);
+        }
     }
 
     readFramebuffer() {

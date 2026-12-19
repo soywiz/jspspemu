@@ -854,6 +854,45 @@ describe('gpu', () => {
         tall.dispose();
     });
 
+    it('keeps a depth plane inside a larger RGBA texture resident until a guest read', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const width = 512, height = 320, depth = address + width * height * 4;
+        const pixels = new Uint32Array(width * height * 2);
+        pixels[0] = 0xff123456;
+        for (let i = 0; i < width * height; i++) pixels[width * height + i] = (i * 13 + 19) & 0xffff;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, capacity: height, depthStride: width, depthOffset: depth - Memory.DEFAULT_FRAME_ADDRESS,
+            target: {rows: height}, surfaces: new Map(), colorWrites: new Map(), depthWrites: new Map(),
+            decodeDepth: {}, residentTextures: new WeakMap(),
+        });
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+        const target = {address, stride: width, width, rows: height, format: PixelFormat.RGBA_8888, bytes: 4};
+        frame.storeColor(target, snapshot, 0, height);
+        frame.storeDepth(frame.depthOffset, width, snapshot);
+        snapshot.release();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        state.data[GpuOpCodes.TSIZE0] = 0x0909;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        memory.sw(depth + width * height * 2, 0x1234);
+        const texture = frame.captureTexture(state.texture)!;
+        assert.equal(downloads, 0);
+        const saved = new Uint32Array(texture.read().buffer);
+        assert.equal(saved[0], pixels[0]);
+        assert.equal(saved[width * 480], 0x1234);
+        const physical = new Uint32Array(memory.readBytes(depth, width * height * 2).slice().buffer);
+        assert.ok(physical.every((value, i) => value === saved[width * height + i]));
+        assert.equal(downloads, 1);
+        memory.sw(depth, 0x11223344);
+        const changed = frame.captureTexture(state.texture)!;
+        assert.equal(new Uint32Array(changed.read().buffer)[width * height], 0x11223344);
+        texture.release();
+        changed.release();
+    });
+
     it('downloads shared color and depth on the first guest read and skips superseded snapshots', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
