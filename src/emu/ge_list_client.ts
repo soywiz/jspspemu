@@ -251,8 +251,8 @@ export class GeListClient implements GeInterface {
     whenHostWaitNeedsGuest(waiting: PromiseFast<number>) { return this.hostWaits.get(waiting); }
 
     vblank(frame: DisplayFrameBuffer) { this.send({kind: 'vblank', frame, vram: this.vramChanges()}); }
-    finishRenderTargetWrites() {
-        if (this.flushed !== this.work) this.send({kind: 'finishWrites', vram: this.vramChanges()});
+    finishRenderTargetWrites(immediate?: DisplayFrameBuffer) {
+        if (immediate || this.flushed !== this.work) this.send({kind: 'finishWrites', immediate, vram: this.vramChanges()});
         return false;
     }
 

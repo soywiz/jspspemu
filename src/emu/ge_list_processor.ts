@@ -116,6 +116,9 @@ export class GeListProcessor {
                 case 'finishWrites':
                     this.updateVram(request.vram);
                     this.gpu.finishRenderTargetWrites();
+                    // IMMEDIATE flips can be replaced before the next vblank.
+                    // Never scan out partial draws or synthesize a PSP interrupt.
+                    if (request.immediate && this.gpu.isIdle) this.present(request.immediate);
                     break;
                 case 'snapshot':
                     this.reply({kind: 'snapshot', sequence: request.sequence, state: this.gpu.captureIdleState()});

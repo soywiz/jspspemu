@@ -1181,10 +1181,13 @@ export class PspGpu implements Component {
     setCallback(callback: PspGpuCallback) { return this.callbacks.allocate(callback); }
     unsetCallback(id: number) { this.callbacks.remove(id); }
 
+    get isIdle() {
+        return !this.listRunner.current && !this.renderPending && !this.batches.length && this.remainingBoundingWork <= 0;
+    }
+
     captureIdleState(): IdleGeState | undefined {
-        const runner = this.listRunner;
-        if (runner.current || this.renderPending || this.batches.length || this.remainingBoundingWork > 0) return;
-        return {...runner.captureIdleLists(), registers: this.state.readData(), palette: this.state.texture.clut.snapshot.slice(),
+        if (!this.isIdle) return;
+        return {...this.listRunner.captureIdleLists(), registers: this.state.readData(), palette: this.state.texture.clut.snapshot.slice(),
             baseOffset: this.state.baseOffset, vertexAddress: this.state.vertexAddress, indexAddress: this.state.indexAddress};
     }
 

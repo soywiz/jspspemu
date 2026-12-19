@@ -1,4 +1,4 @@
-﻿import {IPspDisplay} from "../core/display";
+﻿import {DisplayFrameBuffer, IPspDisplay} from "../core/display";
 import {Config} from "../hle/config";
 import {IPspController} from "../core/controller";
 import {Battery} from "../core/battery";
@@ -47,8 +47,9 @@ export type SystemMessageResult = boolean | null | undefined;
 
 export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEnqueue' | 'dequeueList' |
     'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' |
-    'drawSync' | 'isHostOnlyDraw' | 'continueList' | 'breakLists' | 'finishRenderTargetWrites'> &
+    'drawSync' | 'isHostOnlyDraw' | 'continueList' | 'breakLists'> &
     {
+        finishRenderTargetWrites(immediate?: DisplayFrameBuffer): boolean;
         listSync(...args: Parameters<PspGpu['listSync']>): ReturnType<PspGpu['listSync']> | PromiseFast<number>;
         whenHostWaitNeedsGuest?(waiting: PromiseFast<number>): PromiseFast<void> | undefined;
     };

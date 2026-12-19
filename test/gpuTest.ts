@@ -28,6 +28,8 @@ import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
 import {GeResult, GeWorkerMemory, vramPageSize} from "../src/emu/gpu_worker_protocol";
 import {GeListProcessor} from "../src/emu/ge_list_processor";
 import {GeListClient} from "../src/emu/ge_list_client";
+import {EmulatorContext} from "../src/emu/context";
+import {sceDisplay} from "../src/hle/module/sceDisplay";
 import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest} from "../src/emu/ge_list_protocol";
 import {readFileSync} from "fs";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
@@ -185,6 +187,44 @@ describe('gpu', () => {
             assert.ok(client.isHostOnlyDraw(completion));
             assert.equal(await completion, 0);
             assert.equal(interrupts, 1);
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
+    it('presents completed immediate flips before vblank but never presents a stalled list early', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const context = new EmulatorContext();
+        const display = new DummyPspDisplay();
+        context.display = display;
+        const local = new PspGpu(cpu, display, new InterruptManager(), new GpuStats());
+        const shown: number[] = [];
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+        }, async () => {}, frame => shown.push(frame.address));
+        const port = {onmessage: null, onmessageerror: null, postMessage: (request: GeListRequest) => processor.handle(request), close: () => {}};
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        context.setGeBackend(client);
+        const module = new sceDisplay(context);
+        const flip = (address: number, sync: 0 | 1) =>
+            module.sceDisplaySetFrameBuf(address, display.bufferWidth, display.pixelFormat, sync, null!);
+        const a = display.address, b = a + 0x88000;
+        try {
+            assert.equal(flip(b, 1), 0);
+            assert.equal(shown.length, 0);
+            assert.equal(flip(b, 0), 0);
+            assert.equal(flip(b, 0), 0);
+            assert.equal(flip(a, 0), 0);
+            assert.equal(shown.join(), [b, a].join());
+            const start = Memory.MAIN_OFFSET + 0x100;
+            assert.ok(client.listEnqueue(start, start, 0, null) >= 0);
+            assert.equal(flip(b, 0), 0);
+            assert.equal(shown.length, 2);
+            client.vblank(display.getFrameBuffer(false));
+            assert.equal(shown[2], b);
         } finally {
             client.close();
             processor.close();

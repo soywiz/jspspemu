@@ -49,7 +49,7 @@ export type GeListRequest =
     {kind: 'uncallback'; id: number} |
     {kind: 'interruptDone'; sequence: number} |
     {kind: 'vblank'; frame: DisplayFrameBuffer; vram: GeVramChanges} |
-    {kind: 'finishWrites'; vram: GeVramChanges} |
+    {kind: 'finishWrites'; immediate?: DisplayFrameBuffer; vram: GeVramChanges} |
     {kind: 'snapshot'; sequence: number} |
     {kind: 'restore'; sequence: number; state: IdleGeState};
 
