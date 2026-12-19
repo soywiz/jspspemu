@@ -1262,6 +1262,32 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
+    it('uses native blending for dithered RGBA5551 draws in fast mode', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.DITHERENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0x32;
+        const standard = nativeColorBlend(state, false)?.component;
+        assert.equal(standard?.operation, 'add');
+        assert.equal(standard?.srcFactor, 'src-alpha');
+        assert.equal(standard?.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        assert.equal(nativeColorBlend(state, true), undefined);
+
+        state.data[GpuOpCodes.ALPHA] = 0x2a;
+        state.data[GpuOpCodes.SFIX] = 0xffffff;
+        const additive = nativeColorBlend(state, false)?.component;
+        assert.equal(additive?.operation, 'add');
+        assert.equal(additive?.srcFactor, 'one');
+        assert.equal(additive?.dstFactor, 'src-alpha');
+        state.data[GpuOpCodes.PMSKC] = 0x80;
+        assert.equal(nativeColorBlend(state, false), undefined);
+        state.data[GpuOpCodes.PMSKC] = 0;
+        state.data[GpuOpCodes.ALPHA] = 0x42;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
     it('limits a sprite with a full-screen scissor to the rows it can touch', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7);

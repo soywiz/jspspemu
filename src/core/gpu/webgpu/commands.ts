@@ -9,7 +9,7 @@ import {DrawParameters} from './parameters';
 import {geShader} from './shaders';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
-export const defaultFastBlend565 = true;
+export const defaultFastBlend16Bit = true;
 
 export function expandStencilBits(value: number, bits: number) {
     if (bits === 1) return value & 0x80 ? 255 : 0;
@@ -31,15 +31,18 @@ function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fi
     return color === 0 ? 'zero' : color === 0xffffff ? 'one' : 'constant';
 }
 
-export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend565: boolean = defaultFastBlend565):
+export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
     {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
-    // Dithering and color masks act on the blended result. Destination alpha
-    // also needs feedback because the GE stores it in the stencil attachment.
-    if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs || state.dithering.enabled ||
-        (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend565)) || (data[Op.PMSKC] & 0xffffff) ||
+    // The fast 5551 path dithers the source before native blending and keeps
+    // the result at host precision. Exact output dithering needs feedback.
+    const fast5551 = fastBlend16Bit && !precise && state.drawPixelFormat === PixelFormat.RGBA_5551;
+    if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
+        (state.dithering.enabled && !fast5551) ||
+        (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) || (data[Op.PMSKC] & 0xffffff) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
+    // The GE stores destination alpha in the stencil attachment.
     const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
     const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);
     if (!srcFactor || !dstFactor) return undefined;

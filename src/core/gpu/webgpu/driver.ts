@@ -19,7 +19,7 @@ import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangle
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
-import {Commands, Clear, defaultFastBlend565, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
+import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {LazyFramebufferReadback} from './readback';
@@ -112,7 +112,7 @@ export class WebGpuPspDrawDriver {
     enableSkinning = true;
     enableBilinear = true;
     preciseBlending = false;
-    fastBlend565: boolean = defaultFastBlend565;
+    fastBlend16Bit: boolean = defaultFastBlend16Bit;
     enableLazyReadback: boolean;
     antialiasing = false;
     drawRatio = 1;
@@ -577,10 +577,11 @@ export class WebGpuPspDrawDriver {
             batch.indexCount <= 48 && alphaBlend;
         const alphaLines = linePrimitive && !textured && !fog && !lighting && vs.position === NumericEnum.Float &&
             vs.color === ColorEnum.Color8888 && alphaBlend;
-        const fastBlend565 = this.fastBlend565 && state.drawPixelFormat === PixelFormat.RGBA_5650;
-        const preciseBlend = this.preciseBlending || (state.drawPixelFormat !== PixelFormat.RGBA_8888 && !fastBlend565);
+        const format = state.drawPixelFormat;
+        const fastBlend16Bit = this.fastBlend16Bit && (format === PixelFormat.RGBA_5650 || format === PixelFormat.RGBA_5551);
+        const preciseBlend = this.preciseBlending || (format !== PixelFormat.RGBA_8888 && !fastBlend16Bit);
         const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined :
-            nativeColorBlend(state, preciseBlend, fastBlend565);
+            nativeColorBlend(state, preciseBlend, fastBlend16Bit);
         const blendFramebuffer = !state.clearing && blend.enabled && !nativeBlend;
         const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||

@@ -103,8 +103,8 @@ export class DebugOverlay {
         this.addRenderToggle('Skinning', 'enableSkinning');
         this.addRenderToggle('Bilinear filtering', 'enableBilinear');
         this.addRenderToggle('Precise blending', 'preciseBlending');
-        this.addRenderToggle('Fast RGB565 blending', 'fastBlend565').title =
-            'Use higher precision between compatible RGB565 draws to avoid framebuffer copies. Precise blending takes precedence.';
+        this.addRenderToggle('Fast 16-bit blending', 'fastBlend16Bit').title =
+            'Avoid framebuffer copies for compatible RGB565 and RGBA5551 draws. Precise blending takes precedence.';
         if (driver.supportsLazyReadback) this.addRenderToggle('Lazy framebuffer readback', 'enableLazyReadback');
         this.freezeButton = this.addButton('Freeze frame', () => this.setFrozen(this.freezeButton.getAttribute('aria-pressed') !== 'true'));
         this.dumpButton = this.addButton('Dump frame commands', dumpCommands);
@@ -161,7 +161,7 @@ export class DebugOverlay {
     }
 
     private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' |
-                            'enableBilinear' | 'preciseBlending' | 'fastBlend565' | 'enableLazyReadback') {
+                            'enableBilinear' | 'preciseBlending' | 'fastBlend16Bit' | 'enableLazyReadback') {
         const button = this.addButton(name, () => {
             this.driver[key] = !this.driver[key];
             button.setAttribute('aria-pressed', String(this.driver[key]));
