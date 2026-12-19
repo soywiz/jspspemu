@@ -1,6 +1,7 @@
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import type {CpuState, FunctionInfo} from './cpu_core';
 import type {DecodedInstruction} from './cpu_instruction';
+import {getVectorRegs, VectorSize} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
@@ -21,6 +22,11 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt }
+
+function transfer(kind: Transfer, operand: number, index: number[]) {
+    return [...constant(kind), ...constant(operand), ...index, Op.Call, 2];
+}
 
 interface Block {
     pc: number;
@@ -84,6 +90,18 @@ class BlockEmitter {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), compares[op]]);
         }
         switch (op) {
+            case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': {
+                const {IMM14, VT5_1, VT5_2} = di.instruction;
+                const kind = op === 'lv.q' ? Transfer.LoadQuad : op === 'sv.q' ? Transfer.StoreQuad :
+                    op === 'lv.s' ? Transfer.LoadScalar : Transfer.StoreScalar;
+                const address = [...this.read(rs), ...constant(IMM14 * 4), Op.Add];
+                return transfer(kind, op.endsWith('.q') ? VT5_1 : VT5_2, address);
+            }
+            case 'mtv': return transfer(Transfer.Write, di.instruction.VD, this.read(rt));
+            case 'mfv': return rt ? transfer(Transfer.Read, di.instruction.VD, constant(rt)) : [];
+            case 'trunc.w.s': return transfer(Transfer.Truncate, fs, constant(fd));
+            case 'cvt.s.w': return transfer(Transfer.Convert, fs, constant(fd));
+            case 'sqrt.s': return transfer(Transfer.Sqrt, fs, constant(fd));
             case 'lui': return this.write(rt, constant(u_imm16 << 16));
             case 'nor': return this.write(rd, [...this.read(rs), ...this.read(rt), Op.Or, ...constant(-1), Op.Xor]);
             case 'movn': case 'movz': return this.write(rd, [...this.read(rs), ...this.read(rd), ...this.read(rt),
@@ -182,13 +200,14 @@ function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[]) {
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [4, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
             0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32]),
-        ...section(2, [4, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+        ...section(2, [5, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+            ...field('env'), ...field('transfer'), 0, 2,
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, 3, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
         ...section(3, [...unsignedLeb(code.length), ...code.map(() => blocks.length ? 0 : 3)]),
         ...(blocks.length ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
-            [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(index + 2)])]) :
-            section(7, [1, ...field('run'), 0, 2])),
+            [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(index + 3)])]) :
+            section(7, [1, ...field('run'), 0, 3])),
         ...section(10, [...unsignedLeb(code.length), ...code.flatMap(body => [...unsignedLeb(body.length), ...body])]),
     ]);
 }
@@ -210,6 +229,7 @@ export class WasmBlockCache {
     private timer?: ReturnType<typeof setTimeout>;
     private generation = 0;
     private disabled = false;
+    private active?: CpuState;
 
     constructor(memory: Memory, ram: WebAssembly.Memory) {
         this.pages = ram.buffer.byteLength / 65536;
@@ -217,9 +237,31 @@ export class WasmBlockCache {
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
         this.fpr = this.registers.subarray(32, 64);
+        const floats = new Float32Array(ram.buffer, this.fpr.byteOffset, 32);
         this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
         this.imports = {env: {
             ram, table: this.table,
+            // Touch just the requested vector lanes. Scalar conversions must
+            // update FCR31 even when normal arithmetic runs at host precision.
+            transfer: (op: Transfer, reg: number, value: number) => {
+                const state = this.active!;
+                const v = state.vfpr_i;
+                switch (op) {
+                    case Transfer.LoadQuad: case Transfer.StoreQuad: {
+                        const [x, y, z, w] = getVectorRegs(reg, VectorSize.Quad);
+                        if (op === Transfer.LoadQuad) memory.loadQuad(value, v, x, y, z, w);
+                        else memory.storeQuad(value, v[x], v[y], v[z], v[w]);
+                        break;
+                    }
+                    case Transfer.LoadScalar: v[reg] = memory.lw(value); break;
+                    case Transfer.StoreScalar: memory.sw(value, v[reg]); break;
+                    case Transfer.Read: this.gpr[value] = v[reg]; break;
+                    case Transfer.Write: v[reg] = value; break;
+                    case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
+                    case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
+                    case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
+                }
+            },
             load: (address: number, op: Op) => {
                 switch (op) {
                     case Op.Load: return memory.lw(address);
@@ -296,7 +338,10 @@ export class WasmBlockCache {
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
-        const next = state.withWasmRegisters(this.gpr, () => this.run(pc, budget));
+        this.active = state;
+        let next: number;
+        try { next = state.withWasmRegisters(this.gpr, () => this.run(pc, budget)); }
+        finally { this.active = undefined; }
         const elapsed = budget - r[remaining];
         if (!elapsed) return false;
         state.fpr_i.set(this.fpr);

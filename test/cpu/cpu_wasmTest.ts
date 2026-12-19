@@ -91,6 +91,37 @@ describe('shared worker CPU blocks', () => {
         assert.equal(memory.lw(entry + 260), 123);
     });
 
+    it('keeps vector transfers and scalar conversions linked without losing FCR31 flags', async () => {
+        const {state, memory} = setup([
+            0xd8810000, // lv.q C010, 0(r4)
+            0xf8810011, // sv.q R001, 16(r4)
+            0x48e50000, // mtv r5, S000
+            0x48660000, // mfv r6, S000
+            0x4600088d, // trunc.w.s f2, f1
+            0x468010e0, // cvt.s.w f3, f2
+            0x03e00008, // jr ra
+            0x46001904, // sqrt.s f4, f3
+        ]);
+        state.setGPR(4, entry + 256);
+        state.setGPR(5, 0x12345678);
+        state.fpr[1] = 3.75;
+        const snapshot = () => [state.PC, state.fcr31, state.getGPR(6), state.fpr_i[2], state.fpr_i[3], state.fpr_i[4],
+            ...state.vfpr_i, ...memory.getPointerU8Array(entry + 272, 16)].join();
+        for (let i = 0; i < 4; i++) memory.sw(entry + 256 + i * 4, i + 1);
+        state.getFunction(entry).execute(state);
+        const expected = snapshot();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        state.setPC(entry);
+        state.setGPR(6, 0);
+        state.fcr31 = 0;
+        state.fpr.fill(0, 2);
+        state.vfpr.fill(NaN);
+        memory.getPointerU8Array(entry + 272, 16).fill(0);
+        assert.equal(blocks.execute(state, 8), true);
+        assert.equal(snapshot(), expected);
+    });
+
     it('discards stale asynchronous links and revalidates code after restore', async () => {
         const {state, memory} = setup([0x03e00008, 0x24010001]);
         state.getFunction(entry).execute(state);
