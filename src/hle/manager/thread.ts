@@ -755,11 +755,19 @@ export class ThreadManager implements Component {
 
     // Host GPU readback can be asynchronous even when the guest syscall completes
     // immediately. Resume the caller without yielding its turn to an equal-priority thread.
-    waitForHost(thread: Thread, completion: PromiseFast<number>): never {
-        this.hostPending = true;
+    waitForHost(thread: Thread, completion: PromiseFast<number>,
+                fallback?: {waiting: WaitingThreadInfo<number>; needsGuest: PromiseFast<void>}): never {
+        let hostPending = this.hostPending = true;
         completion.thenFast(value => {
+            if (!hostPending) return;
             thread.state.V0 = value;
-            this.hostPending = false;
+            hostPending = this.hostPending = false;
+            this.eventOcurred();
+        });
+        fallback?.needsGuest.thenFast(() => {
+            if (!hostPending) return;
+            hostPending = this.hostPending = false;
+            thread.suspendUntilDone(fallback.waiting);
             this.eventOcurred();
         });
         return thread.state.throwEndCycles(true);

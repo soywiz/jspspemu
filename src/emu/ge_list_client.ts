@@ -1,0 +1,240 @@
+import type {DisplayFrameBuffer} from '../core/display';
+import type {IdleGeState, PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
+import {DisplayListStatus, SyncType} from '../core/gpu/gpu_state';
+import {Memory} from '../core/memory';
+import type {Stream} from '../global/stream';
+import {PromiseFast} from '../global/utils';
+import {SceKernelErrors} from '../hle/SceKernelErrors';
+import type {GeInterface} from './context';
+import {gePageSize, type GeCommand, type GeListMailbox, type GeListReply, type GeListRequest, type GeListWait} from './ge_list_protocol';
+
+type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessage' | 'close'>;
+
+export class GeListClient implements GeInterface {
+    private sequence = 0;
+    private work = 0;
+    private flushed = 0;
+    private readonly commandsThatMayStall = new Set<number>();
+    private readonly hostWaits = new WeakMap<PromiseFast<number>, PromiseFast<void>>();
+    private readonly waiters = new Map<number, {resolve: (value: number) => void; reject: (error: Error) => void; needsGuest?: () => void}>();
+    private readonly snapshots = new Map<number, {resolve: (state: IdleGeState | undefined) => void; reject: (error: Error) => void}>();
+    private failure?: Error;
+
+    constructor(private port: GeListPort, private mailbox: GeListMailbox, private gpu: PspGpu, private memory: Memory,
+                private onError: (error: Error) => void) {
+        port.onmessage = ({data}: MessageEvent<GeListReply>) => this.receive(data);
+        port.onmessageerror = () => this.fail(new Error('Could not read the GE worker reply.'));
+        memory.setVramAccessHandler((start, size) => this.resolveVram(start, size));
+    }
+
+    close() {
+        this.port.close();
+        this.memory.setVramAccessHandler();
+        this.abort(new Error('The GE worker connection closed.'));
+    }
+
+    private abort(error: Error) {
+        for (const waiter of this.waiters.values()) waiter.reject(error);
+        for (const snapshot of this.snapshots.values()) snapshot.reject(error);
+        this.waiters.clear();
+        this.snapshots.clear();
+    }
+
+    private fail(error: Error) {
+        if (this.failure) return;
+        this.failure = error;
+        this.abort(error);
+        this.onError(error);
+    }
+
+    private receive(data: GeListReply) {
+        switch (data.kind) {
+            case 'error': this.fail(new Error(data.message)); break;
+            case 'waitDone': {
+                const waiter = this.waiters.get(data.sequence);
+                this.waiters.delete(data.sequence);
+                waiter?.resolve(data.result);
+                break;
+            }
+            case 'waitNeedsGuest': this.waiters.get(data.sequence)?.needsGuest?.(); break;
+            case 'snapshot':
+            case 'restored': {
+                const snapshot = this.snapshots.get(data.sequence);
+                this.snapshots.delete(data.sequence);
+                snapshot?.resolve(data.kind === 'snapshot' ? data.state : undefined);
+                break;
+            }
+            case 'interrupt': {
+                const {id, token, pc, finish} = data.interrupt;
+                const handler = this.gpu.makeInterrupt(id, token, pc, finish);
+                handler.onExit = () => this.send({kind: 'interruptDone', sequence: data.sequence});
+                this.gpu.interrupts.enqueue(handler);
+                break;
+            }
+        }
+    }
+
+    private send(request: GeListRequest) {
+        if (this.failure) throw this.failure;
+        this.port.postMessage(request);
+    }
+
+    private vramChanges() {
+        return {translation: this.memory.vramTranslation, writes: this.memory.takeCpuVramWriteRanges()};
+    }
+
+    private command(command: GeCommand) {
+        const sequence = ++this.sequence;
+        this.send({kind: 'command', sequence, command, vram: this.vramChanges()});
+        return this.mailbox.wait(sequence);
+    }
+
+    private resolveVram(start: number, size: number) {
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const pages = this.mailbox.pendingVram;
+        const first = Math.max(0, Math.floor((start - base) / gePageSize));
+        const last = Math.min(pages.length, Math.ceil((start + size - base) / gePageSize));
+        for (let page = first; page < last; page++) {
+            if (!Atomics.load(pages, page)) continue;
+            this.command({kind: 'readVram', start, size});
+            return;
+        }
+    }
+
+    private wait(wait: GeListWait, hostOnly = false) {
+        const sequence = ++this.sequence;
+        let needsGuest: (() => void) | undefined;
+        const guest = hostOnly ? new PromiseFast<void>(resolve => { needsGuest = resolve; }) : undefined;
+        const pending = new PromiseFast<number>((resolve, reject) => {
+            this.waiters.set(sequence, {resolve, reject, needsGuest});
+            this.send({kind: 'wait', sequence, wait, vram: this.vramChanges()});
+        });
+        if (guest) this.hostWaits.set(pending, guest);
+        return pending;
+    }
+
+    private snapshotRequest(request: Extract<GeListRequest, {kind: 'snapshot' | 'restore'}>) {
+        return new Promise<IdleGeState | undefined>((resolve, reject) => {
+            this.snapshots.set(request.sequence, {resolve, reject});
+            this.send(request);
+        });
+    }
+
+    private copyInput(stream: Stream | null, length: number) {
+        const bytes = Math.min(stream?.available ?? 0, length);
+        if (stream && bytes) this.mailbox.data.set(stream.slice().readBytes(bytes));
+        return bytes;
+    }
+
+    private streamCommand(command: 'saveContext' | 'stack', stream: Stream | null, length: number, index = 0) {
+        const bytes = this.copyInput(stream, length);
+        const result = command === 'stack' ? this.command({kind: command, bytes, index}) : this.command({kind: command, bytes});
+        if (stream && result >= 0) stream.slice().writeBytes(this.mailbox.data.subarray(0, bytes));
+        return result;
+    }
+
+    setCallback(callback: PspGpuCallback) {
+        const id = this.gpu.setCallback(callback);
+        this.publishCallback(id, callback);
+        return id;
+    }
+
+    publishCallback(id: number, {signalFunction, signalArgument, finishFunction, finishArgument}: PspGpuCallback) {
+        this.send({kind: 'callback', callback: {id, signalFunction, signalArgument, finishFunction, finishArgument}});
+    }
+
+    unsetCallback(id: number) {
+        this.gpu.unsetCallback(id);
+        this.send({kind: 'uncallback', id});
+    }
+
+    listEnqueue(start: number, stall: number, callback: number, args: Stream | null, head = false, sdk = 0) {
+        const bytes = this.copyInput(args, 16);
+        const id = this.command({kind: 'enqueue', start, stall, callback, head, sdk, bytes});
+        if (id >= 0) {
+            this.work++;
+            if (stall || head) this.commandsThatMayStall.add(id);
+        }
+        return id;
+    }
+
+    updateStallAddr(id: number, address: number) {
+        const status = this.command({kind: 'stall', id, address});
+        if (status === 0) {
+            this.work++;
+            if (address) this.commandsThatMayStall.add(id);
+        }
+        return status;
+    }
+
+    dequeueList(id: number) {
+        const status = this.command({kind: 'dequeue', id});
+        if (status === 0) this.commandsThatMayStall.delete(id);
+        return status;
+    }
+
+    breakLists(mode: number) {
+        const status = this.command({kind: 'break', mode});
+        if (status >= 0) {
+            if (mode === 1) this.commandsThatMayStall.clear();
+            else this.commandsThatMayStall.add(status);
+        }
+        return status;
+    }
+
+    continueList(sdk: number) {
+        const status = this.command({kind: 'continue', sdk});
+        if (status === 0) this.work++;
+        return status;
+    }
+    saveContext(stream: Stream | null) { return this.streamCommand('saveContext', stream, this.mailbox.data.length); }
+    restoreContext(stream: Stream | null) {
+        return this.command({kind: 'restoreContext', bytes: this.copyInput(stream, this.mailbox.data.length)});
+    }
+    getStack(index: number, stream: Stream | null) { return this.streamCommand('stack', stream, 32, index); }
+
+    get state() {
+        this.command({kind: 'registers'});
+        return this.gpu.state.writeData(new Uint32Array(this.mailbox.data.buffer, this.mailbox.data.byteOffset, this.gpu.state.data.length));
+    }
+
+    listSync(id: number, mode: SyncType, waitError = 0) {
+        if (mode !== SyncType.WaitForCompletion || waitError !== 0) {
+            const status = this.command({kind: 'listStatus', id, mode, waitError});
+            if (mode === SyncType.Peek && status === DisplayListStatus.Completed) this.commandsThatMayStall.delete(id);
+            return status;
+        }
+        const waiting = this.wait({kind: 'listSync', id, mode, waitError});
+        if (mode === SyncType.WaitForCompletion && waitError === 0) waiting.thenFast(value => {
+            if (value === 0) this.commandsThatMayStall.delete(id);
+        });
+        return waiting;
+    }
+
+    drawSync(mode: SyncType) {
+        if (mode === SyncType.Peek) return this.command({kind: 'drawPeek'});
+        if (mode !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
+        const submitted = this.work;
+        const waiting = this.wait({kind: 'drawSync', mode}, this.commandsThatMayStall.size === 0);
+        waiting.thenFast(value => {
+            if (value === 0 && this.work === submitted) {
+                this.commandsThatMayStall.clear();
+                this.flushed = submitted;
+            }
+        });
+        return waiting;
+    }
+
+    isHostOnlyDraw(waiting: unknown) { return waiting instanceof PromiseFast && this.hostWaits.has(waiting); }
+    whenHostWaitNeedsGuest(waiting: PromiseFast<number>) { return this.hostWaits.get(waiting); }
+
+    vblank(frame: DisplayFrameBuffer) { this.send({kind: 'vblank', frame, vram: this.vramChanges()}); }
+    finishRenderTargetWrites() {
+        if (this.flushed !== this.work) this.send({kind: 'finishWrites', vram: this.vramChanges()});
+        return false;
+    }
+
+    flushVram() { this.command({kind: 'flushVram'}); }
+    captureIdleState() { return this.snapshotRequest({kind: 'snapshot', sequence: ++this.sequence}); }
+    restoreIdleState(state: IdleGeState) { return this.snapshotRequest({kind: 'restore', sequence: ++this.sequence, state}); }
+}

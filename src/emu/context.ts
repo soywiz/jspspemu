@@ -7,7 +7,7 @@ import {PspAudio} from "../core/audio";
 import {Memory} from "../core/memory";
 import type {MediaEngine} from "../core/media_engine";
 import {InterruptManager} from "../core/interrupt";
-import {Signal1} from "../global/utils";
+import {PromiseFast, Signal1} from "../global/utils";
 import {PspGpu} from "../core/gpu/gpu_core";
 import {NetManager} from "../hle/manager/net";
 import {MemoryManager} from "../hle/manager/memory";
@@ -45,7 +45,19 @@ export interface SystemMessageOptions {
 
 export type SystemMessageResult = boolean | null | undefined;
 
+export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEnqueue' | 'dequeueList' |
+    'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' |
+    'drawSync' | 'isHostOnlyDraw' | 'continueList' | 'breakLists' | 'finishRenderTargetWrites'> &
+    {
+        listSync(...args: Parameters<PspGpu['listSync']>): ReturnType<PspGpu['listSync']> | PromiseFast<number>;
+        whenHostWaitNeedsGuest?(waiting: PromiseFast<number>): PromiseFast<void> | undefined;
+    };
+
 export class EmulatorContext {
+    private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
+    get ge(): GeInterface { return EmulatorContext.remoteGe.get(this) ?? this.gpu; }
+    setGeBackend(ge: GeInterface) { EmulatorContext.remoteGe.set(this, ge); }
+
     readonly kernelObjects = new KernelObjects();
     readonly avcContexts = new Map<number, MediaAvcContext>();
     // @ts-ignore

@@ -406,6 +406,8 @@ class PspGpuList {
         return !this.suspendedSignal && this.status !== DisplayListStatus.Completed && this.status !== DisplayListStatus.Paused;
     }
 
+    get requiresGuestProgress() { return this.invalidSignal || this.isStalled || this.status === DisplayListStatus.Paused; }
+
 	get syncStatus() {
 		if (this.suspendedForOldSdk) return DisplayListStatus.Paused;
 		// A list displaced by a head enqueue still reports its break until the GE resumes it.
@@ -994,6 +996,18 @@ class PspGpuListRunner {
 
 	get current() { return this.runningLists[0]; }
 	get hasQueuedLists() { return this.runningLists.length > 1; }
+
+    captureIdleLists(): Pick<IdleGeState, 'nextList' | 'lists'> {
+        return {nextList: this.nextListIndex,
+            lists: this.lists.map(({valid, completed, status}) => ({valid, completed, status}))};
+    }
+
+    restoreIdleLists({nextList, lists}: Pick<IdleGeState, 'nextList' | 'lists'>) {
+        if (this.current || lists.length !== this.lists.length) throw new Error('Expected an idle GE list queue.');
+        this.nextListIndex = nextList;
+        for (const [index, list] of lists.entries()) Object.assign(this.lists[index], list);
+    }
+
     isHostOnlyDraw(result: unknown) {
         return this.drawWait !== undefined && result === this.drawWait && !this.hasQueuedLists && this.current?.hostOnlyFinish === true;
     }
@@ -1086,8 +1100,18 @@ class PspGpuListRunner {
 }
 
 export class PspGpuCallback {
-	constructor(public cpuState: CpuState, public signalFunction: number, public signalArgument: number, public finishFunction: number, public finishArgument: number) {
+	constructor(public cpuState: CpuState | null, public signalFunction: number, public signalArgument: number, public finishFunction: number, public finishArgument: number) {
 	}
+}
+
+export interface IdleGeState {
+    registers: Uint32Array;
+    palette: Uint8Array;
+    baseOffset: number;
+    vertexAddress: number;
+    indexAddress: number;
+    nextList: number;
+    lists: {valid: boolean; completed: boolean; status: DisplayListStatus}[];
 }
 
 export class PspGpu implements Component {
@@ -1096,7 +1120,7 @@ export class PspGpu implements Component {
         {gpu, id, callback, handler, onEnter}: {gpu: PspGpu, id: number, callback: PspGpuCallback | undefined,
             handler: InterruptHandler, onEnter?: () => void},
     ) => {
-        if (gpu.callbacks.get(id) !== callback) handler.address = 0;
+        if (gpu.getCallback(id) !== callback) handler.address = 0;
         onEnter?.();
     });
     private static readonly delayDraw = registerStateCallback('gpu.delayDraw', ({gpu, drawDelay}: {gpu: PspGpu, drawDelay: number}) => {
@@ -1113,7 +1137,7 @@ export class PspGpu implements Component {
         if (gpu.hostOnlyDraw === completion) gpu.hostOnlyDraw = undefined;
     });
 
-    readonly drawBuffer = new OptimizedDrawBuffer();
+    readonly drawBuffer: OptimizedDrawBuffer;
     // Minimum guest time for a draw submission to finish when the host already rendered it.
     private static readonly DRAW_SYNC_US = 6;
     private drawCompletion?: PromiseFast<number>;
@@ -1130,11 +1154,12 @@ export class PspGpu implements Component {
 
 	constructor(private memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats,
 	            private clock?: EmulatedClock) {
+        this.drawBuffer = new OptimizedDrawBuffer(memory);
 		this.listRunner = new PspGpuListRunner(memory, this.stats, this, clock);
     }
 
     makeInterrupt(id: number, token: number, pc: number, finish: boolean, onEnter?: () => void) {
-        const callback = this.callbacks.get(id);
+        const callback = this.getCallback(id);
         const handler = new InterruptHandler(id, PspInterrupts.PSP_GE_INT);
         handler.enabled = true;
         if (callback) {
@@ -1147,12 +1172,33 @@ export class PspGpu implements Component {
         handler.onEnter = PspGpu.interruptEntered({gpu: this, id, callback, handler, onEnter});
         return handler;
     }
+
+    protected getCallback(id: number): PspGpuCallback | undefined { return this.callbacks.get(id); }
+    setCallback(callback: PspGpuCallback) { return this.callbacks.allocate(callback); }
+    unsetCallback(id: number) { this.callbacks.remove(id); }
+
+    captureIdleState(): IdleGeState | undefined {
+        const runner = this.listRunner;
+        if (runner.current || this.renderPending || this.batches.length || this.remainingBoundingWork > 0) return;
+        return {...runner.captureIdleLists(), registers: this.state.readData(), palette: this.state.texture.clut.snapshot.slice(),
+            baseOffset: this.state.baseOffset, vertexAddress: this.state.vertexAddress, indexAddress: this.state.indexAddress};
+    }
+
+    restoreIdleState(state: IdleGeState) {
+        this.listRunner.restoreIdleLists(state);
+        this.state.writeData(state.registers);
+        this.state.texture.clut.snapshot.set(state.palette);
+        this.state.baseOffset = state.baseOffset;
+        this.state.vertexAddress = state.vertexAddress;
+        this.state.indexAddress = state.indexAddress;
+    }
 	
 	dumpCommands() {
 		dumpFrameCommands = true;
 	}
 
 	get state() { return this.listRunner.state; }
+    get requiresGuestProgress() { return this.listRunner.current?.requiresGuestProgress ?? false; }
 
 	dequeueList(id: number) { return this.listRunner.dequeue(id); }
 
@@ -1217,7 +1263,7 @@ export class PspGpu implements Component {
 		this.onDrawBatches.clear();
     }
 
-	listEnqueue(start: number, stall: number, callbackId: number, argsPtr: Stream | null, head = false, compiledSdkVersion = 0) {
+	listEnqueue(start: number, stall: number, callbackId: number, argsPtr: Stream | null, head = false, compiledSdkVersion = 0, defer = false) {
         if (((start | stall) & 3) || !start) {
             return SceKernelErrors.ERROR_INVALID_POINTER;
         }
@@ -1250,7 +1296,7 @@ export class PspGpu implements Component {
         list.stackAddress = stackAddress;
 		list.callbackId = callbackId;
         list.start(context && context.available >= GpuState.contextSize ? context : null, head);
-        if (runner.current === list && !head) runner.runPending();
+        if (!defer && runner.current === list && !head) runner.runPending();
         return list.id;
     }
 
@@ -1266,14 +1312,14 @@ export class PspGpu implements Component {
 		//return 0;
     }
 
-    updateStallAddr(displayListId: number, stall: number) {
+    updateStallAddr(displayListId: number, stall: number, defer = false) {
         this.listRunner.runPending();
         const list = this.listRunner.getById(displayListId);
         if (!list) return SceKernelErrors.ERROR_INVALID_ID;
         if (list.status === DisplayListStatus.Completed) return SceKernelErrors.ERROR_ALREADY;
         list.updateStall(stall);
         // The GE can advance and raise its interrupt before the CPU schedules another thread.
-        this.listRunner.runPending();
+        if (!defer) this.listRunner.runPending();
         return 0;
     }
 	

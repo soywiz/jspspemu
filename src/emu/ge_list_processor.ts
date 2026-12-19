@@ -1,0 +1,215 @@
+import {DummyPspDisplay, type DisplayFrameBuffer} from '../core/display';
+import {PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
+import {GpuState, SyncType} from '../core/gpu/gpu_state';
+import type {GpuStats} from '../core/gpu/gpu_stats';
+import type {OptimizedBatch, OptimizedDrawBuffer} from '../core/gpu/gpu_vertex';
+import {InterruptHandler, InterruptManager} from '../core/interrupt';
+import type {Memory} from '../core/memory';
+import {Stream} from '../global/stream';
+import {Microtask, PromiseFast} from '../global/utils';
+import {gePageSize, type GeCommand, type GeInterrupt, type GeListMailbox, type GeListReply,
+    type GeListRequest, type GeListWait, type GeVramChanges} from './ge_list_protocol';
+
+class GeWorkerInterrupts extends InterruptManager {
+    readonly details = new WeakMap<InterruptHandler, GeInterrupt>();
+    private pending?: {sequence: number; handler: InterruptHandler};
+    private sequence = 0;
+
+    constructor(private reply: (message: GeListReply) => void) { super(); }
+
+    execute() {
+        if (this.pending || !this.enabled) return;
+        while (this.queue.length) {
+            const handler = this.queue.shift()!;
+            if (!handler.enabled) continue;
+            handler.onEnter?.();
+            const interrupt = this.details.get(handler);
+            if (handler.address && interrupt) {
+                const sequence = ++this.sequence;
+                this.pending = {sequence, handler};
+                this.reply({kind: 'interrupt', sequence, interrupt});
+                return;
+            }
+            handler.onExit?.();
+        }
+    }
+
+    finish(sequence: number) {
+        const pending = this.pending;
+        if (!pending || pending.sequence !== sequence) return;
+        this.pending = undefined;
+        pending.handler.onExit?.();
+        this.execute();
+    }
+}
+
+class WorkerGpu extends PspGpu {
+    readonly workerCallbacks = new Map<number, PspGpuCallback>();
+
+    constructor(memory: Memory, display: DummyPspDisplay, private workerInterrupts: GeWorkerInterrupts, stats: GpuStats) {
+        super(memory, display, workerInterrupts, stats);
+    }
+
+    protected getCallback(id: number) { return this.workerCallbacks.get(id); }
+
+    makeInterrupt(id: number, token: number, pc: number, finish: boolean, onEnter?: () => void) {
+        const handler = super.makeInterrupt(id, token, pc, finish, onEnter);
+        this.workerInterrupts.details.set(handler, {id, token, pc, finish});
+        return handler;
+    }
+}
+
+export class GeListProcessor {
+    private readonly display = new DummyPspDisplay();
+    private readonly interrupts: GeWorkerInterrupts;
+    private readonly drawWaits = new Set<number>();
+    private readonly vramPages: Uint8Array;
+    readonly gpu: WorkerGpu;
+
+    constructor(private memory: Memory, stats: GpuStats, private mailbox: GeListMailbox,
+                private reply: (message: GeListReply) => void,
+                private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[], frame: DisplayFrameBuffer) => Promise<void>,
+                private present: (frame: DisplayFrameBuffer) => void) {
+        this.interrupts = new GeWorkerInterrupts(reply);
+        this.gpu = new WorkerGpu(memory, this.display, this.interrupts, stats);
+        this.vramPages = new Uint8Array(mailbox.pendingVram.length);
+        this.gpu.register();
+        this.gpu.onDrawBatches.add((buffer, batches) => {
+            void this.draw(buffer, batches, this.display.getFrameBuffer(false))
+                .catch(error => this.reportError(error)).finally(() => {
+                    this.publishPendingVram();
+                    this.gpu.sync();
+                    this.checkAfterDecode();
+                });
+        });
+    }
+
+    close() { this.gpu.unregister(); }
+
+    handle(request: GeListRequest) {
+        try {
+            switch (request.kind) {
+                case 'command':
+                    this.updateVram(request.vram);
+                    this.mailbox.publish(request.sequence, this.command(request.command));
+                    break;
+                case 'wait':
+                    this.updateVram(request.vram);
+                    this.wait(request.sequence, request.wait);
+                    break;
+                case 'callback': {
+                    const {id, signalFunction, signalArgument, finishFunction, finishArgument} = request.callback;
+                    this.gpu.workerCallbacks.set(id, new PspGpuCallback(null, signalFunction, signalArgument, finishFunction, finishArgument));
+                    break;
+                }
+                case 'uncallback': this.gpu.workerCallbacks.delete(request.id); break;
+                case 'interruptDone':
+                    this.interrupts.finish(request.sequence);
+                    this.checkAfterDecode();
+                    break;
+                case 'vblank':
+                    this.updateVram(request.vram);
+                    this.display.setFrameBuffer(request.frame, false);
+                    this.display.vblank.dispatch(++this.display.vblankCount);
+                    this.present(request.frame);
+                    break;
+                case 'finishWrites':
+                    this.updateVram(request.vram);
+                    this.gpu.finishRenderTargetWrites();
+                    break;
+                case 'snapshot':
+                    this.reply({kind: 'snapshot', sequence: request.sequence, state: this.gpu.captureIdleState()});
+                    break;
+                case 'restore':
+                    this.gpu.restoreIdleState(request.state);
+                    this.reply({kind: 'restored', sequence: request.sequence});
+                    break;
+            }
+        } catch (error) {
+            if (request.kind === 'command') this.mailbox.publish(request.sequence, 0, true);
+            this.reportError(error);
+        }
+    }
+
+    private reportError(error: unknown) {
+        this.reply({kind: 'error', message: error instanceof Error ? error.message : String(error)});
+    }
+
+    private checkAfterDecode() {
+        if (this.drawWaits.size) Microtask.queue(() => this.checkGuestProgress());
+    }
+
+    private checkGuestProgress() {
+        if (!this.gpu.requiresGuestProgress) return;
+        for (const sequence of this.drawWaits) this.reply({kind: 'waitNeedsGuest', sequence});
+        this.drawWaits.clear();
+    }
+
+    private updateVram({translation, writes}: GeVramChanges) {
+        this.memory.setEdramTranslation(translation);
+        this.memory.invalidateVramRanges(writes);
+    }
+
+    private publishPendingVram() {
+        this.memory.pendingVramPages(this.vramPages, gePageSize);
+        const shared = this.mailbox.pendingVram;
+        for (let page = 0; page < shared.length; page++) {
+            const pending = this.vramPages[page];
+            if (Atomics.load(shared, page) !== pending) Atomics.store(shared, page, pending);
+        }
+    }
+
+    private stream(bytes: number) {
+        if (!bytes) return null;
+        const data = this.mailbox.data;
+        return new Stream(new DataView(data.buffer, data.byteOffset, bytes));
+    }
+
+    private command(command: GeCommand) {
+        const gpu = this.gpu;
+        switch (command.kind) {
+            case 'enqueue': return gpu.listEnqueue(command.start, command.stall, command.callback, this.stream(command.bytes),
+                command.head, command.sdk, true);
+            case 'stall': return gpu.updateStallAddr(command.id, command.address, true);
+            case 'listStatus': return gpu.listSync(command.id, command.mode, command.waitError) as number;
+            case 'drawPeek': return gpu.drawSync(SyncType.Peek) as number;
+            case 'break': return gpu.breakLists(command.mode);
+            case 'continue': return gpu.continueList(command.sdk);
+            case 'dequeue': return gpu.dequeueList(command.id);
+            case 'saveContext': return gpu.saveContext(this.stream(command.bytes));
+            case 'restoreContext': return gpu.restoreContext(this.stream(command.bytes));
+            case 'stack': return gpu.getStack(command.index, this.stream(command.bytes));
+            case 'registers':
+                new Uint32Array(this.mailbox.data.buffer, this.mailbox.data.byteOffset, GpuState.contextSize / 4).set(gpu.state.data);
+                return 0;
+            case 'readVram':
+                this.memory.readVramRange(command.start, command.size);
+                this.publishPendingVram();
+                return 0;
+            case 'flushVram':
+                this.memory.flushVramWrites();
+                this.publishPendingVram();
+                return 0;
+        }
+    }
+
+    private wait(sequence: number, request: GeListWait) {
+        const result = request.kind === 'drawSync' ? this.gpu.drawSync(request.mode) :
+            this.gpu.listSync(request.id, request.mode, request.waitError);
+        if (request.kind === 'drawSync' && typeof result !== 'number') this.drawWaits.add(sequence);
+        const done = (value: number | Error) => {
+            this.drawWaits.delete(sequence);
+            if (typeof value === 'number') this.reply({kind: 'waitDone', sequence, result: value});
+            else this.reportError(value);
+        };
+        if (typeof result === 'number') done(result);
+        else if (result instanceof PromiseFast) result.thenFast(done, error => this.reportError(error));
+        else {
+            const subscription = result.add(value => {
+                subscription.cancel();
+                done(value);
+            });
+        }
+        this.checkGuestProgress();
+    }
+}

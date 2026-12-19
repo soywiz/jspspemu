@@ -128,7 +128,7 @@ export class sceDisplay {
         }
         const previous = display.address;
         // A game can complete a GE list and swap buffers without calling sceGeDrawSync.
-        this.context.gpu.finishRenderTargetWrites();
+        this.context.ge.finishRenderTargetWrites();
         display.setFrameBuffer({address, bufferWidth, pixelFormat}, sync === SebufMode.NEXTFRAME);
         display.sync = sync;
         if (display instanceof PspDisplay && previous && address && previous !== address && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {

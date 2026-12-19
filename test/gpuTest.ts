@@ -7,8 +7,9 @@ import {getResidentTexture, OptimizedBatchTransfer, OptimizedDrawBuffer, Optimiz
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
-import {create as createMemory, Memory, TestMemory} from "../src/core/memory";
+import {create as createMemory, createSharedMemory, Memory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
+import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Commands, nativeColorBlend, PipelineState} from "../src/core/gpu/webgpu/commands";
@@ -17,7 +18,7 @@ import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} f
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {clipThroughSpriteRows, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
-import {PspGpu} from "../src/core/gpu/gpu_core";
+import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
@@ -25,12 +26,202 @@ import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
 import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
 import {GeResult, GeWorkerMemory, vramPageSize} from "../src/emu/gpu_worker_protocol";
+import {GeListProcessor} from "../src/emu/ge_list_processor";
+import {GeListClient} from "../src/emu/ge_list_client";
+import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest} from "../src/emu/ge_list_protocol";
 import {readFileSync} from "fs";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('reads texture and mipmap bytes from the GE instance memory', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const gpu = new PspGpu(ge, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        cpu.sw((Memory.MAIN_OFFSET + 0x100) | 0x40000000, 0x77665544);
+        cpu.sw((Memory.MAIN_OFFSET + 0x200) | 0x40000000, 0x44335566);
+        const state = gpu.state.data;
+        state[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        state[GpuOpCodes.TEXADDR0] = 0x100;
+        state[GpuOpCodes.TEXADDR1] = 0x200;
+        state[GpuOpCodes.TEXBUFWIDTH0] = 0x080004;
+        state[GpuOpCodes.TEXBUFWIDTH1] = 0x080004;
+        state[GpuOpCodes.TSIZE0] = 0x0202;
+        state[GpuOpCodes.TSIZE1] = 0x0101;
+        state[GpuOpCodes.TMODE] = 1 << 16;
+        state[GpuOpCodes.TFLT] = 4;
+        state[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        const batch = gpu.drawBuffer.createBatch(gpu.state, PrimitiveType.Triangles);
+        assert.equal(batch.textureData?.[0], 0x44);
+        assert.equal(batch.mipmapData?.[0]?.[0], 0x66);
+    });
+
+    it('decodes an enqueued list from shared RAM and waits for the guest interrupt to finish', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const replies: GeListReply[] = [];
+        const worker = new GeListProcessor(ge, new GpuStats(), mailbox, data => replies.push(data), async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: cpu.vramTranslation, writes: []};
+        const write = (address: number, opcode: GpuOpCodes, value = 0) => cpu.sw(address, (opcode << 24) | value);
+        write(start, GpuOpCodes.SIGNAL, (1 << 16) | 0x37);
+        write(start + 4, GpuOpCodes.END);
+        write(start + 8, GpuOpCodes.TEXTUREMAPENABLE, 1);
+        write(start + 12, GpuOpCodes.FINISH);
+        write(start + 16, GpuOpCodes.END);
+        cpu.maintainDataCacheLine(DataCacheOperation.Writeback, start);
+        try {
+            worker.handle({kind: 'callback', callback: {id: 1, signalFunction: start, signalArgument: 12, finishFunction: 0, finishArgument: 0}});
+            worker.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: 0, callback: 1, head: false, sdk: 0, bytes: 0}, vram});
+            const id = mailbox.wait(1);
+            assert.ok(id >= 0);
+            // The enqueue syscall can return before the worker starts decoding.
+            assert.equal(replies.length, 0);
+            worker.handle({kind: 'wait', sequence: 2, wait: {kind: 'listSync', id, mode: SyncType.WaitForCompletion, waitError: 0}, vram});
+            const event = replies.shift();
+            if (event?.kind !== 'interrupt') throw new Error('Expected the PSP signal callback.');
+            assert.equal(event.interrupt.token, 0x37);
+            assert.equal(worker.gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE], 0);
+            assert.equal(replies.length, 0);
+            worker.handle({kind: 'interruptDone', sequence: event.sequence + 1});
+            assert.equal(replies.length, 0);
+            worker.handle({kind: 'interruptDone', sequence: event.sequence});
+            worker.handle({kind: 'command', sequence: 3, command: {kind: 'listStatus', id, mode: SyncType.Peek, waitError: 0}, vram});
+            assert.equal(mailbox.wait(3), DisplayListStatus.Completed);
+            worker.handle({kind: 'command', sequence: 4, command: {kind: 'registers'}, vram});
+            mailbox.wait(4);
+            assert.equal(new DataView(mailbox.data.buffer, mailbox.data.byteOffset).getUint32(GpuOpCodes.TEXTUREMAPENABLE * 4, true), 1);
+            assert.equal(replies[0]?.kind, 'waitDone');
+        } finally {
+            worker.close();
+        }
+    });
+
+    it('restores GE registers, palette and idle list slots across workers', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const original = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const mailbox = GeListMailbox.create();
+        const replies: GeListReply[] = [];
+        const worker = new GeListProcessor(memory, new GpuStats(), mailbox, data => replies.push(data), async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        const id = original.listEnqueue(start, 0, 0, null);
+        original.state.vertexAddress = start + 64;
+        original.state.texture.clut.snapshot[64] = 0x75;
+        const state = original.captureIdleState();
+        if (!state) throw new Error('Expected an idle GE.');
+        try {
+            worker.handle({kind: 'restore', sequence: 1, state});
+            assert.equal(replies[0]?.kind, 'restored');
+            worker.handle({kind: 'command', sequence: 2, command: {kind: 'listStatus', id, mode: SyncType.Peek, waitError: 0}, vram});
+            assert.equal(mailbox.wait(2), DisplayListStatus.Completed);
+            worker.handle({kind: 'snapshot', sequence: 3});
+            const reply = replies[1];
+            assert.ok(reply?.kind === 'snapshot' && reply.state?.vertexAddress === start + 64);
+            assert.equal(worker.gpu.state.texture.clut.snapshot[64], 0x75);
+            worker.handle({kind: 'command', sequence: 4, command: {kind: 'enqueue', start, stall: start, callback: 0,
+                head: false, sdk: 0, bytes: 0}, vram});
+            assert.equal(mailbox.wait(4), id + 1);
+            worker.handle({kind: 'snapshot', sequence: 5});
+            assert.ok(replies[2]?.kind === 'snapshot' && !replies[2].state);
+        } finally {
+            worker.close();
+        }
+    });
+
+    it('releases the guest scheduler when a remote draw reaches a SIGNAL pause', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const replies: GeListReply[] = [];
+        const lists = new GeListProcessor(memory, new GpuStats(), mailbox, data => replies.push(data), async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const run = start | 0x40000000;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const op = (code: GpuOpCodes, param = 0) => (code << 24) | param;
+        [op(GpuOpCodes.SIGNAL, 3 << 16), op(GpuOpCodes.END), op(GpuOpCodes.FINISH), op(GpuOpCodes.END),
+            op(GpuOpCodes.FINISH), op(GpuOpCodes.END)].forEach((value, i) => memory.sw(run + i * 4, value));
+        try {
+            lists.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: 0, callback: 0,
+                head: false, sdk: 0, bytes: 0}, vram});
+            assert.ok(mailbox.wait(1) >= 0);
+            lists.handle({kind: 'wait', sequence: 2, wait: {kind: 'drawSync', mode: SyncType.WaitForCompletion}, vram});
+            assert.equal(replies[0]?.kind, 'waitNeedsGuest');
+            lists.handle({kind: 'command', sequence: 3, command: {kind: 'continue', sdk: 0}, vram});
+            assert.equal(mailbox.wait(3), 0);
+            assert.equal(replies[1]?.kind, 'waitDone');
+        } finally {
+            lists.close();
+        }
+    });
+
+    it('handles a GE completion callback while the CPU is waiting for the host', async () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const port = {
+            onmessage: null as ((this: MessagePort, event: MessageEvent) => void) | null,
+            onmessageerror: null,
+            postMessage: (request: GeListRequest) => processor.handle(request),
+            close: () => {},
+        };
+        let interrupts = 0;
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'interrupt') interrupts++;
+            port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data}));
+        }, async () => {}, () => {});
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const start = Memory.MAIN_OFFSET + 0x100;
+        cpu.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        cpu.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        try {
+            const callback = client.setCallback(new PspGpuCallback(null, 0, 0, start, 0));
+            assert.ok(client.listEnqueue(start, 0, callback, null) >= 0);
+            const completion = client.drawSync(SyncType.WaitForCompletion);
+            assert.ok(client.isHostOnlyDraw(completion));
+            assert.equal(await completion, 0);
+            assert.equal(interrupts, 1);
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
+    it('downloads only the resident VRAM range actually read by the CPU worker', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+        }, async () => {}, () => {});
+        const port = {onmessage: null, onmessageerror: null, postMessage: (request: GeListRequest) => processor.handle(request), close: () => {}};
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const base = Memory.DEFAULT_FRAME_ADDRESS, second = base + gePageSize;
+        const readbacks: number[] = [];
+        ge.deferVramWrite(base, gePageSize, 64, target => { target?.fill(0xc0); readbacks.push(base); });
+        ge.deferVramWrite(second, gePageSize, 64, target => { target?.fill(0xd0); readbacks.push(second); });
+        const pages = new Uint8Array(mailbox.pendingVram.length);
+        ge.pendingVramPages(pages, gePageSize);
+        mailbox.pendingVram.set(pages);
+        try {
+            assert.equal(cpu.lbu(second + gePageSize), 0);
+            assert.equal(readbacks.length, 0);
+            assert.equal(cpu.lbu(base), 0xc0);
+            assert.equal(readbacks.join(), String(base));
+            assert.equal(mailbox.pendingVram[1], 1);
+            assert.equal(cpu.lbu(second), 0xd0);
+            assert.equal(readbacks.join(), [base, second].join());
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
     it('reuses unchanged WebGPU bindings within a pass and rebinds them on the next pass', () => {
         const calls: string[] = [];
         const pass = {

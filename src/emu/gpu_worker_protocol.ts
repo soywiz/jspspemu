@@ -16,6 +16,7 @@ export type GpuWorkerSettings = Record<Exclude<typeof gpuWorkerSettings[number],
 
 export type GpuWorkerControl =
     {kind: 'init'; canvas: OffscreenCanvas; shared: SharedArrayBuffer} |
+    {kind: 'initLists'; canvas: OffscreenCanvas; ram: SharedArrayBuffer; mailbox: SharedArrayBuffer; port: MessagePort} |
     {kind: 'reset'} |
     {kind: 'present'; frame: DisplayFrameBuffer} |
     {kind: 'redraw'; settings: GpuWorkerSettings} |

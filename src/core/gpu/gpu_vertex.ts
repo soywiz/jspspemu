@@ -5,7 +5,6 @@ import {getMemoryInstance, Memory} from "../memory";
 import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
-const memory = getMemoryInstance();
 export const maxTexturePlaneTriangles = 16;
 
 export function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
@@ -213,6 +212,7 @@ export interface ResidentTextureSource {
 }
 
 const textureCaptures = new WeakMap<OptimizedDrawBuffer, (texture: TextureState, endRow?: number) => ResidentTextureSource | undefined>();
+const textureMemory = new WeakMap<OptimizedDrawBuffer, Memory>();
 const residentTextures = new WeakMap<OptimizedBatch | OptimizedBatchTransfer, ResidentTextureSource>();
 export function getResidentTexture(batch: OptimizedBatch | OptimizedBatchTransfer) { return residentTextures.get(batch); }
 
@@ -340,6 +340,10 @@ export class OptimizedDrawBuffer {
 	private vertexIndex = 0;
 	private batchDataOffset: number = 0;
 	private batchIndexOffset: number = 0;
+
+    constructor(memory?: Memory) {
+        if (memory) textureMemory.set(this, memory);
+    }
 
 	setTextureCapture(capture: (texture: TextureState, endRow?: number) => ResidentTextureSource | undefined) {
 		textureCaptures.set(this, capture);
@@ -502,6 +506,7 @@ export class OptimizedBatch {
 		this.stateData = state.readData();
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
+            const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();
             const mipmap = state.texture.mipmaps[0];
             const capture = textureCaptures.get(drawBuffer);
             const resident = capture?.(state.texture, this.sampledTextureRows(state));

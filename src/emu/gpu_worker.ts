@@ -1,7 +1,11 @@
 import './global';
 import {GpuStats} from '../core/gpu/gpu_stats';
+import {OptimizedDrawBufferTransfer} from '../core/gpu/gpu_vertex';
 import {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
-import {Memory} from '../core/memory';
+import {createSharedMemory, Memory} from '../core/memory';
+import {Microtask} from '../global/utils';
+import {GeListMailbox, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
+import {GeListProcessor} from './ge_list_processor';
 import {GeResult, GeWorkerMemory, GpuWorkerRequest, GpuWorkerSettings} from './gpu_worker_protocol';
 
 class WorkerVram extends Memory {
@@ -38,6 +42,45 @@ async function receive(request: GpuWorkerRequest) {
                 shared = new GeWorkerMemory(request.shared);
                 driver = await WebGpuPspDrawDriver.create(request.canvas, stats, memory, false);
                 break;
+            case 'initLists': {
+                Microtask.useMessageChannel = true;
+                const {memory: ram} = createSharedMemory(request.ram);
+                const mailbox = new GeListMailbox(request.mailbox);
+                const port = request.port;
+                const reply = (message: GeRendererReply) => port.postMessage(message);
+                driver = await WebGpuPspDrawDriver.create(request.canvas, stats, ram, false, true);
+                const present = (frame: Parameters<WebGpuPspDrawDriver['presentDisplay']>[0]) => {
+                    const shown = driver.presentDisplay(frame);
+                    mailbox.publishFrame(stats.presentedFrames, shown);
+                };
+                const lists = new GeListProcessor(ram, stats, mailbox, reply,
+                    async (buffer, batches, frame) => {
+                        present(frame);
+                        await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true));
+                        present(frame);
+                    }, present);
+                lists.gpu.drawBuffer.setTextureCapture(driver.captureTexture);
+                let pending = Promise.resolve();
+                port.onmessage = ({data}: MessageEvent<GeRendererRequest>) => {
+                    pending = pending.then(async () => {
+                        if (data.kind === 'restoreDisplay') {
+                            await driver.reset();
+                            driver.restoreFrame(data.frame);
+                        } else if (data.kind === 'hostDraw') {
+                            ram.setEdramTranslation(data.vram.translation);
+                            ram.invalidateVramRanges(data.vram.writes);
+                            present(data.frame);
+                            await driver.drawBatchesTransfer(data.transfer);
+                            ram.flushVramWrites();
+                            present(data.frame);
+                            reply({kind: 'hostDrawDone', sequence: data.sequence});
+                        } else {
+                            lists.handle(data);
+                        }
+                    }).catch(error => reply({kind: 'error', message: String(error)}));
+                };
+                break;
+            }
             case 'draw': {
                 memory.setEdramTranslation(request.translation);
                 shared.applyInput(memory);

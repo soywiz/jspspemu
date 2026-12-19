@@ -93,6 +93,7 @@ export interface WordMmio {
 }
 
 export abstract class Memory {
+    private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number) => void>();
     wasmLayout?: WasmMemoryLayout;
     wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
@@ -259,6 +260,31 @@ export abstract class Memory {
         return ranges;
     }
 
+    invalidateVramRanges(ranges: readonly VramRange[]) {
+        for (const {start, end} of ranges) {
+            this.overwriteVramWrites(start, end);
+            this.markVramWrite(start, end - start);
+        }
+    }
+
+    setVramAccessHandler(handler?: (start: number, size: number) => void) {
+        if (handler) Memory.beforeVramAccess.set(this, handler);
+        else Memory.beforeVramAccess.delete(this);
+    }
+
+    pendingVramPages(pages: Uint8Array, pageSize: number) {
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        pages.fill(0);
+        for (const write of this.pendingVramWrites.keys()) {
+            const first = Math.max(0, Math.floor((write.start - base) / pageSize));
+            const last = Math.min(pages.length, Math.ceil((write.end - base) / pageSize));
+            for (let page = first; page < last; page++) {
+                const start = base + page * pageSize;
+                if (hasPendingVramBytes(Math.max(start, write.start), Math.min(start + pageSize, write.end), write)) pages[page] = 1;
+            }
+        }
+    }
+
     get vramTranslation() { return this.edramTranslation; }
 
     takeCpuVramWrites(start: number, size: number) {
@@ -346,9 +372,15 @@ export abstract class Memory {
         this.resolveVramWrites(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
     }
 
+    readVramRange(start: number, size: number) {
+        this.resolveVramWrites(start, size);
+    }
+
     protected resolveVramWrites(start: number, size: number, includeOverwritten = false) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
-            start + size <= Memory.DEFAULT_FRAME_ADDRESS || !this.pendingVramWrites.size) return;
+            start + size <= Memory.DEFAULT_FRAME_ADDRESS) return;
+        Memory.beforeVramAccess.get(this)?.(start, size);
+        if (!this.pendingVramWrites.size) return;
         for (const write of this.pendingVramWrites.keys()) {
             const address = write.start;
             const first = Math.max(start, address), end = Math.min(start + size, write.end);

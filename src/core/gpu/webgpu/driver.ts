@@ -118,7 +118,8 @@ export class WebGpuPspDrawDriver {
     drawRatio = 1;
 
     static async create(canvas: HTMLCanvasElement | OffscreenCanvas, stats: GpuStats, memory: Memory,
-                        presentOnSubmit = typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
+                        presentOnSubmit = typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas,
+                        lazyReadback = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement) {
         const adapter = await navigator.gpu?.requestAdapter();
         if (!adapter) throw new Error('WebGPU is unavailable. Check your GPU driver and use HTTPS or localhost in a browser.');
         const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
@@ -127,8 +128,7 @@ export class WebGpuPspDrawDriver {
         try {
             context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque',
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST});
-            const readback = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement ?
-                await LazyFramebufferReadback.create(device, stats, drawWidth, drawHeight) : undefined;
+            const readback = lazyReadback ? await LazyFramebufferReadback.create(device, stats, drawWidth, drawHeight) : undefined;
             const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context, readback, presentOnSubmit);
             await driver.commands.validate();
             return driver;
