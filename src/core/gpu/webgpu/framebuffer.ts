@@ -1,7 +1,7 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUMapMode} from './flags';
 import {Memory} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
-import {GpuState, TextureState} from '../gpu_state';
+import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {GpuStats} from '../gpu_stats';
 import type {ResidentTextureSource} from '../gpu_vertex';
@@ -87,7 +87,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
                 private stride: number, private format: PixelFormat, memory: Memory, address: number,
-                private dispose?: () => void, private capturedRows = height) {
+                private dispose?: () => void, private capturedRows = height, private wrapLast = false) {
         this.bytes = PixelConverter.getSizeInBytes(format, 1);
         for (const {snapshot} of snapshots) snapshot.keep();
         const pitch = stride * this.bytes;
@@ -97,7 +97,10 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             this.memoryRows.push({first, rows, data: memory.readBytes(address + first * pitch, size).slice()});
         };
         try {
-            forEachRowGap(snapshots, capturedRows, captureGap);
+            forEachRowGap(snapshots, height, (first, end) => {
+                if (first < capturedRows) captureGap(first, Math.min(end, capturedRows));
+                if (wrapLast && end === height) captureGap(height - 1, height);
+            });
         } catch (error) {
             this.release();
             throw error;
@@ -105,7 +108,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     }
 
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
-        const size = [this.width, this.capturedRows];
+        const size = [this.width, this.wrapLast ? this.height : this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
         for (const {snapshot, offset, first, end, x, width, decodeWords, decodeDepth} of this.snapshots) {
             const buffer = (decodeWords ?? decodeDepth)?.(encoder) ?? snapshot.buffer!;
@@ -494,7 +497,8 @@ export class Framebuffer {
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
         const capturedRows = endRow ?? height;
         const bytes = PixelConverter.getSizeInBytes(format, 1);
-        const endAddress = address + ((height - 1) * stride + width) * bytes;
+        const endAddress = address + ((capturedRows - 1) * stride + width) * bytes;
+        const wrapLast = capturedRows < height && texture.wrapV === WrapMode.Repeat;
         if (!width || (address & (bytes - 1)) || endAddress > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
         const ranges: SnapshotRows[] = [];
         for (const write of this.colorWrites.values()) {
@@ -512,7 +516,7 @@ export class Framebuffer {
             this.captureTextureStrips(ranges, address, stride, format, bytes, width, capturedRows);
         }
         if (!ranges.length) return;
-        if (ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === capturedRows) {
+        if (!wrapLast && ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === capturedRows) {
             const {snapshot, offset} = ranges[0];
             let textures = this.residentTextures.get(snapshot);
             if (!textures) this.residentTextures.set(snapshot, textures = new Map());
@@ -549,7 +553,33 @@ export class Framebuffer {
         if (this.decode565 && format === PixelFormat.RGBA_5650 && stride === drawWidth * 2) {
             this.capturePackedRows(ranges, address, width, capturedRows);
         }
-        return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address, undefined, capturedRows);
+        if (wrapLast) this.captureWrappedRow(ranges, mip.address, stride, format, bytes, width, height - 1);
+        return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, mip.address, undefined,
+            capturedRows, wrapLast);
+    }
+
+    // The filter tap above V=0 may land in a different framebuffer through
+    // an eDRAM mirror. Copy each contiguous run from its current owner, or
+    // leave the entire row to the normal memory fallback if any run is missing.
+    private captureWrappedRow(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
+                              bytes: number, width: number, row: number) {
+        const parts: SnapshotRows[] = [];
+        runs: for (let x = 0; x < width;) {
+            const start = address + (row * stride + x) * bytes;
+            const count = this.memory.vramContiguousBytes(start, (width - x) * bytes) / bytes;
+            const physical = this.memory.mapVramAddress(start);
+            for (const {target, snapshot, pending, firstRow, endRow} of this.colorWrites.values()) {
+                if (target.format !== format || !this.memory.hasPendingVramWrite(pending.start, pending)) continue;
+                const delta = (physical - target.address) / bytes;
+                const y = Math.floor(delta / target.stride), column = delta - y * target.stride;
+                if (y < firstRow || y >= endRow || column + count > target.width) continue;
+                parts.push({snapshot, offset: y * drawWidth + column, first: row, end: row + 1, x, width: count});
+                x += count;
+                continue runs;
+            }
+            return;
+        }
+        ranges.push(...parts);
     }
 
     // At the same byte pitch an RGBA8888 row contains twice as many RGB565

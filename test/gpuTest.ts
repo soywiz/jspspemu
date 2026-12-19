@@ -13,7 +13,7 @@ import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
-import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
+import {drawWidth, Framebuffer, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
@@ -1413,6 +1413,102 @@ describe('gpu', () => {
         assert.ok(getResidentTexture(repeat));
         assert.equal(trailingReads, 1);
         releaseResidentTexture(repeat);
+    });
+
+    it('keeps wrapped through slices and their mirrored last filter row on the GPU', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const address = base + Memory.EDRAM_SIZE - 480 * pitch;
+        const format = PixelFormat.RGBA_8888;
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(),
+        });
+        let downloads = 0;
+        const target = (start: number, rows: number) => {
+            const pixels = Uint32Array.from({length: drawWidth * rows}, (_, i) => start + i * 4);
+            const buffer = {} as GPUBuffer;
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, buffer);
+            const pending = memory.deferVramWrite(start, pixels.byteLength, pitch,
+                snapshot.retain((bytes, source) => bytes.set(new Uint8Array(source.buffer))));
+            snapshot.release();
+            const target = {address: start, width: drawWidth, stride: drawWidth, rows, size: pixels.byteLength, format, bytes: 4};
+            frame['colorWrites'].set(pending, {target, start, pending, snapshot, firstRow: 0, endRow: rows});
+            return buffer;
+        };
+        const body = target(address, 240), tail = target(base, 64);
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.VERTEXTYPE] = 2 | (2 << 7) | (1 << 23);
+        data[GpuOpCodes.TEXADDR0] = (address + 256) & 0xffffff;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0906;
+        data[GpuOpCodes.TPSM] = format;
+        data[GpuOpCodes.TFLT] = 0x101;
+        const draw = new OptimizedDrawBuffer(memory);
+        draw.setTextureCapture((texture, rows) => frame.captureTexture(texture, rows));
+        const quad = (v: number) => {
+            const vertices = Int16Array.of(64, 0, 60, 0, 0, 128, 0, 120, 0, 0,
+                64, 240, 60, 272, 0, 128, v, 120, 272, 0);
+            draw.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            return draw.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const batch = quad(240);
+        const resident = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(resident);
+        const last = address + 256 + 511 * pitch;
+        let copied = 0;
+        const device = {
+            createTexture({size}: {size: number[]}) {
+                assert.equal(size.join(), '64,512');
+                return {createView: () => ({}), destroy() {}};
+            },
+            queue: {writeTexture() {}},
+        } as unknown as GPUDevice;
+        const encoder = {copyBufferToTexture(source: {buffer: GPUBuffer; offset: number},
+                                             destination: {origin: number[]}, size: number[]) {
+            const [x, y] = destination.origin;
+            if (source.buffer === body) {
+                assert.equal(source.offset, 256);
+                assert.equal(size.join(), '64,240');
+            } else {
+                assert.equal(source.buffer, tail);
+                assert.equal(y, 511);
+                for (let i = 0; i < size[0]; i++) {
+                    assert.equal(base + source.offset + i * 4, memory.mapVramAddress(last + (x + i) * 4));
+                    copied++;
+                }
+            }
+        }} as unknown as GPUCommandEncoder;
+        resident.upload(device, encoder, new GpuStats());
+        assert.equal(copied, 64);
+        assert.equal(downloads, 0);
+        batch.materializeTexture();
+        const saved = new Uint32Array(batch.textureData!.buffer);
+        assert.equal(saved[0], address + 256);
+        for (let x = 0; x < 64; x++) assert.equal(saved[511 * drawWidth + x], memory.mapVramAddress(last + x * 4));
+        assert.equal(downloads, 2);
+
+        // Full-width post-processing passes can cross the same mirror.
+        data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        const full = quad(240);
+        assert.ok(getResidentTexture(full));
+        full.materializeTexture();
+        const wide = new Uint32Array(full.textureData!.buffer);
+        for (let x = 0; x < drawWidth; x++) {
+            assert.equal(wide[511 * drawWidth + x], memory.mapVramAddress(address + 511 * pitch + x * 4));
+        }
+
+        // A CPU edit of the mirrored row must be visible to subsequent captures.
+        data[GpuOpCodes.TEXADDR0] = (address + 256) & 0xffffff;
+        data[GpuOpCodes.TSIZE0] = 0x0906;
+        memory.sw(last, 0x12345678);
+        const changed = quad(240);
+        assert.ok(getResidentTexture(changed));
+        changed.materializeTexture();
+        assert.equal(new Uint32Array(changed.textureData!.buffer)[511 * drawWidth], 0x12345678);
+        assert.equal(getResidentTexture(quad(511)), undefined);
     });
 
     it('combines GPU RGB565 rows with surrounding VRAM without downloading the render target', () => {

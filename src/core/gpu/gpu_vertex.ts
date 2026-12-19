@@ -528,16 +528,29 @@ export class OptimizedBatch {
     private sampledTextureRows(state: GpuState) {
         const texture = state.texture;
         const mip = texture.mipmap;
+        if (this.primType !== PrimitiveType.TriangleStrip || !Memory.isVramAddress(mip.address) ||
+            mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
+        const quad = this.indexCount === 4;
         // Larger strips use the driver's affine interpolation path.
-        if (this.primType !== PrimitiveType.TriangleStrip || this.indexCount - 2 <= maxTexturePlaneTriangles ||
-            !Memory.isVramAddress(mip.address) || mip.sampledHeight <= 272 ||
-            texture.wrapV !== WrapMode.Clamp || texture.mipmapMaxLevel) return;
+        if (!quad && (this.indexCount - 2 <= maxTexturePlaneTriangles || texture.wrapV !== WrapMode.Clamp)) return;
         const format = new VertexInfo().setState(state);
         if (!format.transform2D || format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
         const indices = this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh);
+        if (quad) {
+            // For a top-aligned quad V depends only on Y. Reserve a margin for
+            // fixed-point interpolation and filtering. Repeat at V=0 also needs
+            // the very last texture row, handled separately by captureTexture.
+            if (mip.sampledHeight !== mip.textureHeight || mip.rowStride > 512) return;
+            const y = (i: number) => view.getInt16(indices[i] * format.size + format.positionOffset + 2, true);
+            const v = (i: number) => view.getUint16(indices[i] * format.size + format.textureOffset + 2, true);
+            if (indices.some(index => (index + 1) * format.size > data.byteLength) ||
+                y(0) || y(1) || v(0) || v(1) || y(2) !== y(3) || v(2) !== v(3) ||
+                y(2) > 272 || !v(2) || v(2) > y(2)) return;
+            return Math.min(mip.sampledHeight, v(2) + 2);
+        }
         let last = 0, margin = 0;
         let ax = 0, ay = 0, av = 0, bx = 0, by = 0, bv = 0, count = 0;
         for (const index of indices) {
