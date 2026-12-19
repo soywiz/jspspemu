@@ -26,10 +26,51 @@ import {Microtask} from "../src/global/utils";
 import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
 import {GeResult, GeWorkerMemory, vramPageSize} from "../src/emu/gpu_worker_protocol";
 import {readFileSync} from "fs";
+import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('restores a stalled display list after testing its bounding box', () => {
+        const createGpu = () => {
+            const memory = createMemory(0x1000);
+            const display = new DummyPspDisplay();
+            const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+            gpu.register();
+            const bindings = new StateBindings(gpu, {display});
+            return {memory, gpu, bindings};
+        };
+        const original = createGpu();
+        const restored = createGpu();
+        try {
+            const {memory, gpu, bindings} = original;
+            const list = Memory.MAIN_OFFSET + 0x100;
+            const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+            const commands = [
+                command(GpuOpCodes.BASE, 0x80000),
+                command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
+                command(GpuOpCodes.VADDR, 0x200),
+                command(GpuOpCodes.BOUNDINGBOX, 8),
+                command(GpuOpCodes.BJUMP, 0x118),
+                command(GpuOpCodes.TEXTUREMAPENABLE, 1),
+                command(GpuOpCodes.FINISH),
+                command(GpuOpCodes.END),
+            ];
+            commands.forEach((value, i) => memory.sw((list | 0x40000000) + i * 4, value));
+            const id = gpu.listEnqueue(list, list + 16, 0, Stream.INVALID);
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Stalling);
+            assert.equal(gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE], 0);
+
+            const bytes = encodeState(gpu, bindings, 'bbox', 0, false);
+            decodeState(bytes, restored.bindings, 'bbox').restore();
+            assert.equal(restored.gpu.updateStallAddr(id, 0), 0);
+            assert.equal(restored.gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE], 1);
+        } finally {
+            original.gpu.unregister();
+            restored.gpu.unregister();
+        }
+    });
+
     it('publishes the worker fence and merges VRAM without overwriting newer CPU stores', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

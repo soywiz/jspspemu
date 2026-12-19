@@ -149,6 +149,8 @@ class PrimitiveContinuation {
 }
 
 class PspGpuList {
+    // The test uses these buffers synchronously; only its visibility result belongs to the list.
+    private static readonly boundingBox = new GpuBoundingBox();
     private static readonly signalExit = registerStateCallback('gpu.signalExit', (
         {list, handler}: {list: PspGpuList, handler: InterruptHandler},
     ) => {
@@ -198,7 +200,6 @@ class PspGpuList {
     private finishTimer?: () => void;
     private readonly continuation = new PrimitiveContinuation();
     private readonly immediate = new ImmediateVertices();
-    private boundingBox?: GpuBoundingBox;
     private boundsVisible = false;
     stackAddress = 0;
     valid = false;
@@ -606,8 +607,7 @@ class PspGpuList {
         const format = this.vertexInfo.setState(state);
         const indices = format.hasIndex ? this.readPrimitiveIndices(format.index, count, false) : undefined;
         if (!indices) state.vertexAddress += format.size * format.realMorphingVertexCount * count;
-        this.boundingBox ??= new GpuBoundingBox();
-        return this.boundingBox.isVisible(state, format, this.memory.getPointerDataView(address), count, indices);
+        return PspGpuList.boundingBox.isVisible(state, format, this.memory.getPointerDataView(address), count, indices);
     }
 
     private readPrimitiveVertices(address: number, stride: number, count: number, indices?: ArrayLike<number>) {
