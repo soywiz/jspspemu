@@ -258,12 +258,9 @@ export class GeListProcessor {
         };
         if (typeof result === 'number') done(result);
         else if (result instanceof PromiseFast) result.thenFast(done, error => this.reportError(error));
-        else {
-            const subscription = result.add(value => {
-                subscription.cancel();
-                done(value);
-            });
-        }
+        // The GE clears list completion signals and retires draw signals after one dispatch.
+        // Removing a listener during dispatch would skip the next thread waiting on the same list.
+        else result.add(done);
         this.checkGuestProgress();
     }
 }

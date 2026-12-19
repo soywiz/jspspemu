@@ -230,6 +230,37 @@ describe('gpu', () => {
         }
     });
 
+    it('releases all remote draw and list waiters on the same FINISH', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const completed: number[] = [];
+        const lists = new GeListProcessor(memory, new GpuStats(), mailbox, data => {
+            if (data.kind === 'waitDone' && data.result === 0) completed.push(data.sequence);
+        }, async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const mode = SyncType.WaitForCompletion;
+        memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        try {
+            lists.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: start, callback: 0,
+                head: false, sdk: 0, bytes: 0}, vram});
+            const id = mailbox.wait(1);
+            assert.ok(id >= 0);
+            for (const sequence of [2, 4]) {
+                lists.handle({kind: 'wait', sequence, wait: {kind: 'drawSync', mode}, vram});
+                lists.handle({kind: 'wait', sequence: sequence + 1, wait: {kind: 'listSync', id, mode, waitError: 0}, vram});
+            }
+            assert.equal(completed.length, 0);
+            lists.handle({kind: 'command', sequence: 6, command: {kind: 'stall', id, address: 0}, vram});
+            assert.equal(mailbox.wait(6), 0);
+            lists.gpu.advanceLists();
+            assert.equal(completed.join(), '2,4,3,5');
+        } finally {
+            lists.close();
+        }
+    });
+
     it('handles a GE completion callback while the CPU is waiting for the host', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
