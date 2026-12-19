@@ -83,6 +83,7 @@ interface DepthSurface {
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
     packed565?: {base: number; rows: number};
+    reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
     depth?: {stride: number; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     offset: number;
@@ -135,8 +136,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.wrapLast ? this.height : this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, packed565} of this.snapshots) {
-            const buffer = (decodeWords ?? depth?.decode)?.(encoder) ?? snapshot.buffer!;
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, packed565, reinterpret} of this.snapshots) {
+            const buffer = (decodeWords ?? depth?.decode ?? reinterpret?.decode)?.(encoder) ?? snapshot.buffer!;
             const bytesPerRow = packed565 ? drawWidth * 2 * packed565.rows : depth ? this.stride * 4 : drawWidth * (decodeWords ? 8 : 4);
             const byteOffset = packed565 ? packed565.base + offset * 2 : offset * 4;
             encoder.copyBufferToTexture({buffer, offset: byteOffset, bytesPerRow},
@@ -155,7 +156,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
         for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, packed565} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, packed565, reinterpret} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
             const pitch = depth ? this.stride : drawWidth * (packed565?.rows ?? (words ? 2 : 1));
@@ -185,7 +186,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 } else {
                     for (let i = 0; i < width; i++) {
                         const pixel = source[start + i];
-                        pixels[destination + i] = PixelConverter.packFramebufferColor(this.format, pixel, 0, pixel >>> 24);
+                        pixels[destination + i] = PixelConverter.packFramebufferColor(reinterpret?.format ?? this.format, pixel, 0, pixel >>> 24);
                     }
                 }
             }
@@ -210,8 +211,32 @@ export const transferShader = /* wgsl */ `
 @group(0) @binding(3) var<storage, read_write> pixels: array<u32>;
 @group(0) @binding(4) var<uniform> rows: vec4u;
 
-fn rgb565(rgba: u32) -> u32 {
+// Match PixelConverter.packFramebufferColor and unpackToRGBA. The same
+// guest word can have different formats when rendered and when sampled.
+fn pack16(pos: vec2u, format: u32) -> u32 {
+    let rgba = pack4x8unorm(textureLoad(color, pos, 0));
+    if format == ${PixelFormat.RGBA_5551}u {
+        return ((rgba >> 3u) & 31u) | ((rgba >> 6u) & 0x3e0u) | ((rgba >> 9u) & 0x7c00u) |
+            ((textureLoad(stencil, pos, 0).x & 0x80u) << 8u);
+    }
+    if format == ${PixelFormat.RGBA_4444}u {
+        return ((rgba >> 4u) & 15u) | ((rgba >> 8u) & 0xf0u) | ((rgba >> 12u) & 0xf00u) |
+            ((textureLoad(stencil, pos, 0).x & 0xf0u) << 8u);
+    }
     return ((rgba >> 3u) & 31u) | ((rgba >> 5u) & 0x7e0u) | ((rgba >> 8u) & 0xf800u);
+}
+
+fn expand16(word: u32, format: u32) -> u32 {
+    if format == ${PixelFormat.RGBA_4444}u {
+        let rgba = (word & 15u) | ((word & 0xf0u) << 4u) | ((word & 0xf00u) << 8u) | ((word & 0xf000u) << 12u);
+        return rgba * 17u;
+    }
+    if format == ${PixelFormat.RGBA_5551}u {
+        let rgb = ((word & 31u) << 3u) | ((word & 0x3e0u) << 6u) | ((word & 0x7c00u) << 9u);
+        return rgb | ((rgb >> 5u) & 0x070707u) | select(0u, 0xff000000u, (word & 0x8000u) != 0u);
+    }
+    let rgb = ((word & 31u) << 3u) | ((word & 0x7e0u) << 5u) | ((word & 0xf800u) << 8u);
+    return rgb | ((rgb >> 5u) & 0x070007u) | ((rgb >> 6u) & 0x0300u) | 0xff000000u;
 }
 
 @compute @workgroup_size(8, 8)
@@ -220,31 +245,19 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
     let plane = 512u * (textureDimensions(color).y / ratio);
     if id.y < rows.y {
         let y = rows.x + id.y;
-        let pos = vec2u(id.x, y) * ratio + ratio / 2u;
-        let rgb = textureLoad(color, pos, 0).rgb;
-        var pixel = pack4x8unorm(vec4f(rgb,0));
-        if rows.w != 0u {
-            let alpha = textureLoad(stencil, pos, 0).x;
-            if rows.w == ${PixelFormat.RGBA_5551}u {
-                pixel &= 0x00f8f8f8u;
-                pixel |= ((pixel >> 5u) & 0x00070707u) | select(0u, 0xff000000u, (alpha & 0x80u) != 0u);
-            } else if rows.w == ${PixelFormat.RGBA_4444}u {
-                pixel = (pixel | (alpha << 24u)) & 0xf0f0f0f0u;
-                pixel |= (pixel >> 4u) & 0x0f0f0f0fu;
-            } else {
-                pixel |= alpha << 24u;
-            }
-        } else {
-            // Texturing from the snapshot sees the PSP's RGB565 values even
-            // when the render attachment uses higher precision for blending.
-            pixel &= 0x00f8fcf8u;
-            pixel |= ((pixel >> 5u) & 0x00070007u) | ((pixel >> 6u) & 0x00000300u) | 0xff000000u;
-            if (id.x & 1u) == 0u {
-                let right = pack4x8unorm(textureLoad(color, pos + vec2u(ratio, 0), 0));
-                pixels[2u * plane + y * 256u + id.x / 2u] = rgb565(pixel) | (rgb565(right) << 16u);
-            }
+        if rows.w == ${PixelFormat.RGBA_8888}u {
+            let pos = vec2u(id.x, y) * ratio + ratio / 2u;
+            let rgb = textureLoad(color, pos, 0).rgb;
+            pixels[y * 512u + id.x] = pack4x8unorm(vec4f(rgb, 0)) | (textureLoad(stencil, pos, 0).x << 24u);
+        } else if id.x < 256u {
+            let pos = vec2u(id.x * 2u, y) * ratio + ratio / 2u;
+            let left = pack16(pos, rows.w);
+            let right = pack16(pos + vec2u(ratio, 0), rows.w);
+            let index = y * 256u + id.x;
+            pixels[2u * plane + index] = left | (right << 16u);
+            pixels[2u * index] = expand16(left, rows.w);
+            pixels[2u * index + 1u] = expand16(right, rows.w);
         }
-        pixels[y * 512u + id.x] = pixel;
     }
     if id.y < rows.z {
         let pos = id.xy * ratio + ratio / 2u;
@@ -259,19 +272,17 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(8) var<uniform> restoreRows: vec4u;
 override restoreScale: u32;
 
-fn unpackRGB565(pixel: u32) -> vec4f {
-    let low = (pixel & 31u) << 3u;
-    let mid = (pixel >> 3u) & 252u;
-    let high = (pixel >> 8u) & 248u;
-    return vec4f(vec3f(vec3u(low | (low >> 5u), mid | (mid >> 6u), high | (high >> 5u))) / 255.0, 1.0);
-}
-
+override decodeFormat: u32;
+override rgbaSource: bool = false;
 @compute @workgroup_size(8, 8)
-fn decode565(@builtin(global_invocation_id) id: vec3u) {
-    let index = id.y * 512u + id.x;
-    let word = restorePixels[index];
-    pixels[2u * index] = pack4x8unorm(unpackRGB565(word));
-    pixels[2u * index + 1u] = pack4x8unorm(unpackRGB565(word >> 16u));
+fn decode16(@builtin(global_invocation_id) id: vec3u) {
+    // RGBA8888 aliases already contain two native words per RGBA pixel.
+    // For 16-bit surfaces the raw words follow the RGBA and depth planes.
+    let index = id.y * select(256u, 512u, rgbaSource) + id.x;
+    let base = select(arrayLength(&restorePixels) * 8u / ${snapshotBytesPerPixel}u, 0u, rgbaSource);
+    let word = restorePixels[base + index];
+    pixels[2u * index] = expand16(word, decodeFormat);
+    pixels[2u * index + 1u] = expand16(word >> 16u, decodeFormat);
 }
 
 // A 32-bit texture sees pairs of 16-bit depth samples in physical
@@ -296,25 +307,25 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
     let x = id.x * 4u;
     if x >= restoreRows.w * restoreScale || id.y >= restoreRows.y { return; }
     let row = (id.y / restoreScale) * restoreRows.w;
-    if restoreRows.z != 0u {
-        for (var lane = 0u; lane < 4u; lane++) {
-            let column = (x + lane) / restoreScale;
-            let pixels = restorePixels[(row + column) / 2u];
-            let pixel = pixels >> ((column & 1u) * 16u);
-            textureStore(restoreColor, vec2u(x + lane, id.y + restoreRows.x), unpackRGB565(pixel));
-        }
-        return;
-    }
     var stencil = 0u;
     for (var lane = 0u; lane < 4u; lane++) {
-        let pixel = restorePixels[row + (x + lane) / restoreScale];
+        let index = row + (x + lane) / restoreScale;
+        var pixel: u32;
+        if restoreRows.z == ${PixelFormat.RGBA_8888}u {
+            pixel = restorePixels[index];
+        } else {
+            let word = restorePixels[index / 2u] >> ((index & 1u) * 16u);
+            pixel = expand16(word, restoreRows.z);
+        }
         // Full-width native RGBA uses a single buffer-to-texture copy.
-        if restoreScale > 1u || restoreRows.w != size.x {
-            textureStore(restoreColor, vec2u(x + lane, id.y), unpack4x8unorm(pixel));
+        if restoreRows.z != ${PixelFormat.RGBA_8888}u || restoreScale > 1u || restoreRows.w != size.x {
+            textureStore(restoreColor, vec2u(x + lane, id.y + restoreRows.x), unpack4x8unorm(pixel));
         }
         stencil |= (pixel >> 24u) << (lane * 8u);
     }
-    restoreStencil[id.y * (size.x / 4u) + id.x] = stencil;
+    if restoreRows.z != ${PixelFormat.RGBA_5650}u {
+        restoreStencil[(id.y + restoreRows.x) * (size.x / 4u) + id.x] = stencil;
+    }
 }
 
 @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -344,6 +355,7 @@ export class Framebuffer {
     private readonly packRowData = new Uint32Array(4);
     private readonly restoreRGBA?: GPUComputePipeline;
     private readonly decode565?: GPUComputePipeline;
+    private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline;
     private readonly depthWrites = new Map<VramWrite, FramebufferSnapshot>();
     private decodedPipeline?: GPUComputePipeline;
@@ -400,7 +412,13 @@ export class Framebuffer {
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
         if (lazyReadback && Number.isInteger(ratio)) {
             this.decodeDepth = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decodeDepth'}});
-            this.decode565 = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decode565'}});
+            const decode = (decodeFormat: PixelFormat, rgbaSource = 0) => device.createComputePipeline({
+                layout: 'auto', compute: {module, entryPoint: 'decode16', constants: {decodeFormat, rgbaSource}},
+            });
+            this.decode565 = decode(PixelFormat.RGBA_5650, 1);
+            for (const format of [PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444]) {
+                this.decode16[format] = decode(format);
+            }
             this.restoreRGBA = device.createComputePipeline({layout: 'auto',
                 compute: {module, entryPoint: 'restoreRGBA', constants: {restoreScale: ratio}}});
         }
@@ -472,7 +490,7 @@ export class Framebuffer {
     }
 
     private createColorSurface(target?: ColorTarget): ColorSurface {
-        const gpuRestore = this.restoreRGBA && (target?.format === PixelFormat.RGBA_8888 || target?.format === PixelFormat.RGBA_5650);
+        const gpuRestore = this.restoreRGBA && target;
         const color = this.device.createTexture({size: [this.width,this.height], format: 'rgba8unorm',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC |
                 GPUTextureUsage.RENDER_ATTACHMENT | (gpuRestore ? GPUTextureUsage.STORAGE_BINDING : 0)});
@@ -603,12 +621,21 @@ export class Framebuffer {
         const ranges: SnapshotRows[] = [];
         for (const write of this.colorWrites.values()) {
             const {target} = write;
-            if (target.format !== format || target.stride !== stride) continue;
+            if (target.bytes !== bytes || target.stride !== stride) continue;
             const delta = (address - target.address) / bytes;
             const y = Math.floor(delta / stride), x = delta - y * stride;
             const first = Math.max(0, write.firstRow - y), end = Math.min(capturedRows, write.endRow - y);
             if (first >= end || x + width > target.width) continue;
-            if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
+            if (target.format !== format) {
+                // Only convert a complete view with a single, intact owner.
+                const pipeline = this.decode16[format];
+                if (!pipeline || first !== 0 || end !== capturedRows || wrapLast ||
+                    !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
+                const {snapshot, endRow} = write;
+                ranges.push({snapshot, offset: y * drawWidth + x, first, end, x: 0, width,
+                    reinterpret: {format: target.format, decode: encoder =>
+                        this.decodePackedRows(encoder, snapshot, endRow, pipeline, Math.ceil(target.width / 2))}});
+            } else if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
                 const offset = (y + first) * drawWidth + x;
                 ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
             } else if (width === stride) {
@@ -631,7 +658,7 @@ export class Framebuffer {
             const {snapshot, offset} = ranges[0];
             let textures = this.residentTextures.get(snapshot);
             if (!textures) this.residentTextures.set(snapshot, textures = new Map());
-            const key = `${offset}:${width}:${height}:${capturedRows}`;
+            const key = `${format}:${offset}:${width}:${height}:${capturedRows}`;
             const cached = textures.get(key);
             if (cached) {
                 cached.retain();
@@ -767,7 +794,7 @@ export class Framebuffer {
             const pass = encoder.beginComputePass();
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, group);
-            pass.dispatchWorkgroups(width / 8, Math.ceil(endRow / 8));
+            pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(endRow / 8));
             pass.end();
             this.decodedSource = snapshot;
         }
@@ -876,14 +903,13 @@ export class Framebuffer {
     private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows) {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
-        if (!pipeline || !this.allowLazyReadback ||
-            (!rgb565 && (target.format !== PixelFormat.RGBA_8888 || target.stride !== target.width || target.rows < drawHeight))) return false;
+        if (!pipeline || !this.allowLazyReadback || (!rgb565 && target.stride !== target.width) ||
+            (target.bytes === 4 && target.rows < drawHeight)) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depth?: VramWrite}[] = [];
         for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
-            if (source.format !== PixelFormat.RGBA_5650 &&
-                (source.format !== PixelFormat.RGBA_8888 || source.width !== source.stride)) continue;
+            if (source.width !== source.stride && source.bytes === 4) continue;
             const pitch = source.stride * source.bytes;
             const packedPitch = drawWidth * source.bytes;
             const nativeOffset = source.bytes === 2 ? drawWidth * this.capacity * 8 : 0;
@@ -963,14 +989,14 @@ export class Framebuffer {
             for (const {snapshot} of sources) snapshot.release();
         }
         const height = (endRow - firstRow) * this.ratio;
-        this.restoreRowData.set([firstRow * this.ratio, height, Number(rgb565), target.width]);
+        this.restoreRowData.set([firstRow * this.ratio, height, target.format, target.width]);
         this.device.queue.writeBuffer(this.restoreRows!, 0, this.restoreRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.surface.restoreGroup);
         pass.dispatchWorkgroups(Math.ceil(target.width * this.ratio / 32), Math.ceil(height / 8));
         pass.end();
-        if (!rgb565 && this.ratio === 1 && target.width === drawWidth) {
+        if (target.bytes === 4 && this.ratio === 1 && target.width === drawWidth) {
             encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: this.color}, [this.width,height]);
         }
         if (stencil) encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},

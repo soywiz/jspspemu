@@ -1684,6 +1684,32 @@ describe('gpu', () => {
         resident.release();
     });
 
+    it('keeps separate views of the same words and saves their original 16-bit values', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), decode16: [{}, {}, {}],
+        });
+        const colors = Uint32Array.of(0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff);
+        const snapshot = new FramebufferSnapshot(() => colors, undefined, {} as GPUBuffer);
+        frame.storeColor({address, width: 4, stride: 4, bytes: 2, format: PixelFormat.RGBA_5650}, snapshot, 0, 1);
+        snapshot.release();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 4;
+        state.data[GpuOpCodes.TSIZE0] = 2;
+        const views = [PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444].map(format => {
+            state.data[GpuOpCodes.TPSM] = format;
+            return frame.captureTexture(state.texture)!;
+        });
+        assert.equal(new Set(views).size, 3);
+        for (const view of views) {
+            assert.equal(new Uint16Array(view.read().buffer).join(), [0x1f, 0x7e0, 0xf800, 0xffff].join());
+            view.release();
+        }
+        memory.sh(address, 0);
+        assert.equal(frame.captureTexture(state.texture), undefined);
+    });
+
     it('retains the stencil bits when serializing resident 16-bit textures', () => {
         const memory = new TestMemory(16);
         const colors = Uint32Array.of(0x80225577, 0x50225577);

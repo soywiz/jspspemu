@@ -3,7 +3,7 @@ import {GPUBufferUsage} from './flags';
 
 type WritePixels = (destination: Uint8Array, pixels: Uint32Array) => void;
 
-// RGBA, depth, and native RGB565 copies at the emulated resolution.
+// RGBA, depth, and native 16-bit words at the emulated resolution.
 export const snapshotBytesPerPixel = 10;
 
 export interface FramebufferReadbackRows {

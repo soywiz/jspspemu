@@ -6,10 +6,51 @@ import {GpuState} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {MathFloat} from '../src/global/math';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
-import {Framebuffer} from '../src/core/gpu/webgpu/framebuffer';
-import {FramebufferSnapshot, LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
+import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/framebuffer';
+import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('matches the CPU decoder for every 16-bit pixel and RGBA aliases', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        try {
+            const module = device.createShaderModule({code: transferShader});
+            const count = 65536, size = count * 4;
+            const input = device.createBuffer({size: count * snapshotBytesPerPixel, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            const mapped = input.getMappedRange();
+            const words = new Uint16Array(mapped, count * 8, count);
+            for (let i = 0; i < count; i++) words[i] = i;
+            new Uint16Array(mapped, 0, count).set(words);
+            input.unmap();
+            const output = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            const read = device.createBuffer({size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+            for (const [decodeFormat, rgbaSource] of [[PixelFormat.RGBA_5650, 0], [PixelFormat.RGBA_5551, 0],
+                [PixelFormat.RGBA_4444, 0], [PixelFormat.RGBA_5650, 1]]) {
+                const pipeline = device.createComputePipeline({layout: 'auto', compute: {
+                    module, entryPoint: 'decode16', constants: {decodeFormat, rgbaSource},
+                }});
+                const encoder = device.createCommandEncoder();
+                const pass = encoder.beginComputePass();
+                pass.setPipeline(pipeline);
+                pass.setBindGroup(0, device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+                    {binding: 3, resource: {buffer: output}}, {binding: 5, resource: {buffer: input}},
+                ]}));
+                const pitch = rgbaSource ? drawWidth * 2 : drawWidth;
+                pass.dispatchWorkgroups(pitch / 16, count / pitch / 8);
+                pass.end();
+                encoder.copyBufferToBuffer(output, 0, read, 0, size);
+                device.queue.submit([encoder.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const decoded = new Uint32Array(read.getMappedRange());
+                assert.equal(decoded.findIndex((value, i) => value !== (PixelConverter.unpackToRGBA(decodeFormat, i) >>> 0)), -1);
+                read.unmap();
+            }
+        } finally {
+            device.destroy();
+        }
+    });
+
     it('reuses narrow 5551 and 4444 effects as textures with the correct stencil alpha', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
@@ -68,6 +109,30 @@ describe('WebGPU framebuffer restore', () => {
                 const native = PixelConverter.packFramebufferColor(format, 0xffe8aa25, 0, stencil);
                 assert.equal(new Uint32Array(read.getMappedRange())[0], PixelConverter.unpackToRGBA(format, native) >>> 0);
                 read.unmap();
+
+                // Rebind the same guest words as RGB565, then sample and
+                // restore them in the original stencil format.
+                const before = stats.webgpuUploadBytes;
+                for (const next of [PixelFormat.RGBA_5650, format]) {
+                    const convert = device.createCommandEncoder();
+                    select(offset, width, next, convert);
+                    frame.ensureColorRows(0, width * frame.ratio, convert);
+                    frame.markColorRows(0, width * frame.ratio);
+                    frame.stage(convert);
+                    convert.copyBufferToBuffer(packed, 0, read, 0, 4);
+                    device.queue.submit([convert.finish()]);
+                    assert.equal(frame.readback(), true);
+                    await read.mapAsync(GPUMapMode.READ);
+                    assert.equal(new Uint32Array(read.getMappedRange())[0], PixelConverter.unpackToRGBA(next, native) >>> 0);
+                    read.unmap();
+                    const sample = frame.captureTexture(state.texture);
+                    assert.ok(sample);
+                    const sampleEncoder = device.createCommandEncoder();
+                    sample!.upload(device, sampleEncoder, stats);
+                    device.queue.submit([sampleEncoder.finish()]);
+                    sample!.release();
+                }
+                assert.equal(stats.webgpuUploadBytes, before);
             }
             const rebind = device.createCommandEncoder();
             const before = stats.webgpuUploadBytes;
