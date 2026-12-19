@@ -38,6 +38,15 @@ describe('WebGPU framebuffer restore', () => {
             };
             assert.equal(await draw(0, 0x110000, 512, 0x7531), 0x7531);
             assert.equal(await draw(0x154000, 0x15c000, 128, 0x1234), 0x1234);
+            // OutRun alternates two strides at a single effect address
+            // between the main scene's depth clear and its geometry.
+            state.data[GpuOpCodes.ZTESTENABLE] = 1;
+            state.data[GpuOpCodes.ZBUFWIDTH] = 64;
+            const effect = device.createCommandEncoder();
+            frame.select(state, false, effect);
+            effect.beginRenderPass(frame.pass).end();
+            device.queue.submit([effect.finish()]);
+            state.data[GpuOpCodes.ZTESTENABLE] = 0;
             assert.equal(await draw(0x88000, 0x110000, 512, undefined, 0x87), 0x7531);
             // Read-only depth tests also need a pass boundary. Stencil must
             // stay with the color attachment when switching depth planes.

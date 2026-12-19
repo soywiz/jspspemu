@@ -313,7 +313,7 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
 // color, depth and stencil contents survive until overwritten by the guest.
 export class Framebuffer {
     private depthSurface: DepthSurface;
-    private spareDepth?: DepthSurface;
+    private readonly spareDepths: DepthSurface[] = [];
     readonly previousColor: GPUTexture;
     readonly previousDepth: GPUTexture;
     readonly pass: GPURenderPassDescriptor;
@@ -431,8 +431,12 @@ export class Framebuffer {
             previous.stride = stride;
             return;
         }
-        const next = this.spareDepth ?? this.createDepthSurface();
-        this.spareDepth = previous;
+        // Keep the scene plus two effects. Some games change stride at the
+        // same effect address before returning to the cleared scene buffer.
+        const index = this.spareDepths.findIndex(plane => plane.offset === offset && plane.stride === stride);
+        const next = index >= 0 ? this.spareDepths.splice(index, 1)[0] :
+            this.spareDepths.length < 2 ? this.createDepthSurface() : this.spareDepths.shift()!;
+        this.spareDepths.push(previous);
         this.depthSurface = next;
         this.pass.depthStencilAttachment!.view = next.view;
         if (next.offset !== offset || next.stride !== stride) {
@@ -1219,7 +1223,7 @@ export class Framebuffer {
         this.disposeColorSurface(this.scratch);
         for (const surface of this.surfaces.values()) this.disposeColorSurface(surface);
         this.depth.destroy();
-        this.spareDepth?.texture.destroy();
+        for (const plane of this.spareDepths) plane.texture.destroy();
         this.previousColor.destroy();
         this.previousDepth.destroy();
         this.packed.destroy();
