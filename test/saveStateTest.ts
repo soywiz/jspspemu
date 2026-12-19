@@ -1,10 +1,12 @@
 import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
+import {create as createMemory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {VagSoundSource} from "../src/format/vag";
+import {waitAsync} from "../src/global/async";
 import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
-import {AcceptCallbacks, WaitingThreadInfo} from "../src/global/utils";
+import {AcceptCallbacks, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {assert, describe, it} from "./@microtest";
 
@@ -13,6 +15,68 @@ const addToCounter = registerStateCallback('test.saveState.add', (counter: {valu
 });
 
 describe('save states', () => {
+    it('rebinds the initialized HLE modules to a fresh runtime', () => {
+        const freshRuntime = () => {
+            const emulator = new Emulator(createMemory());
+            emulator.start();
+            emulator.display.pauseHostTimers();
+            emulator.controller.pauseHostSampling();
+            const context = emulator.context;
+            const manager = context.moduleManager;
+            const bindings = new StateBindings(context, emulator['stateReferences']());
+            manager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
+            return {emulator, context, manager, bindings};
+        };
+        const original = freshRuntime();
+        const restored = freshRuntime();
+        try {
+            const providers = Object.entries(original.manager['names']);
+            for (const [name, classes] of providers) {
+                if (classes.some(type => type.prototype?.natives?.length)) original.manager.getByName(name);
+            }
+            const modules = original.manager.initializedModules;
+            assert.ok(modules.includes('sceMpeg') && modules.includes('scePsmfPlayer') && modules.includes('sceLibFont'));
+            original.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, original.bindings, 'hle', 0, false, undefined, modules);
+            const wrappers = modules.map(name => restored.manager.getByName(name));
+            restored.context.threadManager.clock.leaveIdle();
+            decodeState(bytes, restored.bindings, 'hle').restore();
+            for (const [index, name] of modules.entries()) assert.ok(restored.manager.getByName(name) === wrappers[index]);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('lets guest timers complete media work while waiting for the renderer', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        let saving: Promise<void> | undefined;
+        let completeHostWork: (() => void) | undefined;
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            emulator.gpu['wv'].value = false;
+            let completed = false;
+            const manager = emulator.context.threadManager;
+            PromiseFast.fromPromise(new Promise<void>(resolve => {
+                completeHostWork = resolve;
+                manager.clock.schedule(50000, () => {
+                    completed = true;
+                    emulator.gpu.sync();
+                    resolve();
+                });
+            }));
+            manager.eventOcurred();
+            saving = emulator.saveState();
+            await Promise.race([saving, waitAsync(1000)]);
+            assert.ok(completed && emulator.hasSavedState);
+        } finally {
+            completeHostWork?.();
+            emulator.stop();
+            await saving?.catch(() => undefined);
+        }
+    });
+
     for (const backend of ['javascript', 'wasm'] as const) it(`reuses unchanged ${backend} code after a restore`, async () => {
         const emulator = new Emulator();
         emulator.cpuConfig.backend = backend;

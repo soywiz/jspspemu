@@ -266,8 +266,15 @@ export class Emulator {
                     throw new Error('Start a game before saving or loading a state.');
                 }
                 if (this.netManager.hasActiveRelay) throw new Error('Save states are unavailable during network play.');
-                if (this.gpu.renderPending) resume ??= this.threadManager.pauseForSnapshot();
-                if (!Microtask.callbacks.length && !PromiseFast.hasPendingHostWork && !this.gpu.renderPending && !this.gpu.freezing.value) break;
+                const renderPending = this.gpu.renderPending;
+                const hostWork = PromiseFast.hasPendingHostWork;
+                // A media or I/O completion can also be waiting for a guest timer.
+                if (hostWork && resume) {
+                    resume();
+                    resume = undefined;
+                }
+                if (renderPending && !hostWork) resume ??= this.threadManager.pauseForSnapshot();
+                if (!Microtask.callbacks.length && !hostWork && !renderPending && !this.gpu.freezing.value) break;
                 if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
                 await waitAsync(16);
             }
