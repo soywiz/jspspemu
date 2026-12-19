@@ -31,3 +31,11 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 - When changing PSP behavior, preserve syscall NIDs and argument types, register and memory semantics, and existing file-format compatibility unless the change addresses them directly.
 - Keep the GPU developer panel closed by default. When changing the player, preserve local file loading, existing `#` links to games, and keyboard, gamepad, and touch controls.
 - Edit `dist/index.html` directly for markup. The app bundle, stylesheet, source maps, and copied demo assets are generated. Update the source files or `utils/prepare_web.js` for those changes.
+
+## Engineering journal
+
+- Add a dated Markdown entry under `docs/journal/` after each completed engineering step. Follow the [journal format](docs/journal/README.md).
+- Record the problem, the implemented change or verified finding, the checks performed, and any remaining regression risks. Include meaningful paths that failed, why they were tried, and the evidence that ruled them out.
+- Write the surrounding prose in English. When user prompts directly define the journal or its contents, preserve them verbatim and in order under `Prompts`.
+- Include an `Execution metadata` section with the date, provider, and exact active model when the runtime exposes them. Obtain this information from the execution context. For an unavailable exact identifier, record `Unavailable (not exposed by runtime)`.
+- Keep new entries in `docs/journal/`. Once a note has been turned into follow-up work or linked to an existing task, move it to `docs/journal/processed/` and retain it as history.
