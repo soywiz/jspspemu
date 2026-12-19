@@ -506,14 +506,25 @@ export class Framebuffer {
         const ranges: SnapshotRows[] = [];
         for (const write of this.colorWrites.values()) {
             const {target} = write;
-            if (target.format !== format || target.stride !== stride ||
-                !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
+            if (target.format !== format || target.stride !== stride) continue;
             const delta = (address - target.address) / bytes;
             const y = Math.floor(delta / stride), x = delta - y * stride;
             const first = Math.max(0, write.firstRow - y), end = Math.min(capturedRows, write.endRow - y);
             if (first >= end || x + width > target.width) continue;
-            const offset = (y + first) * drawWidth + x;
-            ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
+            if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
+                const offset = (y + first) * drawWidth + x;
+                ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
+            } else if (width === stride) {
+                // A neighbouring effect can overwrite the head of this target.
+                // Keep intact rows on the GPU and let captureGap merge split rows.
+                const pitch = stride * bytes;
+                for (const range of this.memory.pendingVramRanges(write.pending, address, endAddress)) {
+                    const start = Math.ceil((range.start - address) / pitch);
+                    const stop = Math.floor((range.end - address) / pitch);
+                    if (start >= stop) continue;
+                    ranges.push({snapshot: write.snapshot, offset: (y + start) * drawWidth, first: start, end: stop, x: 0, width});
+                }
+            }
         }
         if (!ranges.length && stride > width) {
             this.captureTextureStrips(ranges, address, stride, format, bytes, width, capturedRows);

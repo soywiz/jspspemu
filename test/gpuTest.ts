@@ -1138,6 +1138,47 @@ describe('gpu', () => {
         tall.dispose();
     });
 
+    it('keeps complete texture rows resident when an adjacent target overwrites the first rows', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 256, pitch = width * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {},
+        });
+        let downloads = 0;
+        const store = (start: number, rows: number, value: number) => {
+            const pixels = new Uint32Array(512 * rows);
+            for (let y = 0; y < rows; y++) pixels.fill(value + y, y * 512, y * 512 + width);
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address: start, stride: width, width, rows, format: PixelFormat.RGBA_8888, bytes: 4}, snapshot, 0, rows);
+            snapshot.release();
+        };
+        store(address + 4 * pitch, 4, 20);
+        store(address, 5, 10);
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        state.data[GpuOpCodes.TSIZE0] = 0x0308;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        const texture = frame.captureTexture(state.texture)!;
+        assert.equal(downloads, 0);
+        const saved = new Uint32Array(texture.read().buffer);
+        assert.ok(saved.every((pixel, i) => {
+            const row = Math.floor(i / width);
+            return pixel === (row < 5 ? 10 + row : 20 + row - 4);
+        }));
+        texture.release();
+        // A partial overwrite must never be treated as a complete GPU row.
+        memory.deferVramWrite(address + 6 * pitch, 4, 4, bytes => {
+            if (bytes) new DataView(bytes.buffer, bytes.byteOffset).setUint32(0, 99, true);
+        }, address + 6 * pitch, {writtenRowBytes: 4, replaceOverlaps: true});
+        const changed = frame.captureTexture(state.texture)!;
+        const result = new Uint32Array(changed.read().buffer);
+        assert.equal(result[6 * width], 99);
+        assert.equal(result[6 * width + 1], 22);
+        assert.equal(result[7 * width], 23);
+        changed.release();
+    });
+
     it('keeps a depth plane inside a larger RGBA texture resident until a guest read', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
