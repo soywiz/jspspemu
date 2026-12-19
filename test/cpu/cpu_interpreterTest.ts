@@ -123,6 +123,42 @@ describe("cpu_interpreter", () => {
         assert.equal(dot(), 0x7f800001);
     });
 
+    it('reads fast VDOT and VHDP operands directly with overlap, denormals and prefix fallbacks', () => {
+        const config = new CpuConfig();
+        config.vfpuPrecision = 'fast';
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const quad = VectorSize.Quad;
+        const s = getVectorRegs(0x20, quad), t = getVectorRegs(4, quad);
+        const init = () => {
+            s.forEach((reg, i) => state.vfpr[reg] = [2, 4, 6, 8][i]);
+            t.forEach((reg, i) => state.vfpr[reg] = [3, 5, 7, 9][i]);
+        };
+        Object_definePropertyTemporarilly(state, 'readVfpuScratch', {
+            configurable: true,
+            value: () => { throw new Error('Ordinary fast dots should read float registers directly'); },
+        }, () => {
+            init();
+            state.vfpuDot(s[3], 0x20, 4, quad, false);
+            assert.equal(state.vfpr[s[3]], 140);
+            state.vfpr[s[3]] = NaN; // VHDP replaces the last source lane with one.
+            state.vfpuDot(t[3], 0x20, 4, quad, true);
+            assert.equal(state.vfpr[t[3]], 77);
+            state.vfpr_i[s[0]] = 0x007fffff;
+            state.vfpr[t[0]] = 2 ** 127;
+            state.vfpuDot(t[1], 0x20, 4, VectorSize.Pair, true);
+            assert.equal(state.vfpr[t[1]], 5);
+        });
+        init();
+        state.setVpfxs(0xe1);
+        state.vfpuDot(8, 0x20, 4, VectorSize.Triple, true);
+        assert.equal(state.vfpr[8], 29);
+        state.setVpfxd(1 << 8);
+        state.vfpuDot(8, 0x20, 4, quad, false);
+        assert.equal(state.vfpr[8], 29);
+        state.vfpuDot(8, 0x20, 4, VectorSize.Pair, false);
+        assert.equal(state.vfpr[8], 26);
+    });
+
     it('uses the fast matrix path with aliased registers and honors prefixes and exceptional values', () => {
         const config = new CpuConfig();
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);

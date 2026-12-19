@@ -282,6 +282,11 @@ export class CpuConfig {
 
 const uninitializedThreadRegister = 0xdeadbeef | 0;
 const uninitializedFloatRegister = 0x7f800001;
+const minNormalFloat = 2 ** -126;
+function dotOperand(value: number) {
+    return Math.abs(value) < minNormalFloat ? 0 : value;
+}
+
 const initialVfpuControl = [
     0xe4, 0xe4, 0, 0x3f, 0, 0, 0, 0x7772ceab,
     0x3f800001, 0x3f800002, 0x3f800004, 0x3f800008, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
@@ -1555,11 +1560,7 @@ export class CpuState extends Instruction {
                                  size: VectorSize, inputSize: VectorSize, columns: number) {
         const values = this.vfpr;
         const result = CpuState.vfpuMatrixResult;
-        const minNormal = 2 ** -126;
-        const read = (register: number) => {
-            const value = values[register];
-            return Math.abs(value) < minNormal ? 0 : value;
-        };
+        const read = (register: number) => dotOperand(values[register]);
         let out = 0;
         for (let column = 0; column < columns; column++) {
             const offset = column * size;
@@ -1572,7 +1573,7 @@ export class CpuState extends Instruction {
                 if (size >= VectorSize.Triple) dot += read(source[start + 2]) * z;
                 if (size === VectorSize.Quad) dot += read(source[start + 3]) * w;
                 // Exceptional results use the PSP's normal dot-product handling.
-                if (!Number.isFinite(dot) || (dot !== 0 && Math.abs(dot) < minNormal)) return false;
+                if (!Number.isFinite(dot) || (dot !== 0 && Math.abs(dot) < minNormalFloat)) return false;
                 result[out++] = dot === 0 ? 0 : dot;
             }
         }
@@ -2175,6 +2176,19 @@ export class CpuState extends Instruction {
     }
 
     vfpuDot(destination: number, source: number, target: number, size: VectorSize, homogeneous: boolean) {
+        if (this.fastVfpuWithoutPrefixes) {
+            const s = getVectorRegs(source, size), t = getVectorRegs(target, size);
+            const values = this.vfpr;
+            const count = homogeneous ? size - 1 : size;
+            let sum = 0;
+            for (let i = 0; i < count; i++) sum += dotOperand(values[s[i]]) * dotOperand(values[t[i]]);
+            if (homogeneous) sum += dotOperand(values[t[count]]);
+            // Match vfpuDotBitsFast's PSP fallback on cancellation, underflow and non-finite results.
+            if (Number.isFinite(sum) && Math.abs(sum) >= minNormalFloat) {
+                values[destination] = sum;
+                return;
+            }
+        }
         const lane = size - 1;
         // Vhdp forces the final S lane to constant 1, preserving that lane's abs and negate bits.
         const clear = homogeneous ? 3 << (2 * lane) : 0;
