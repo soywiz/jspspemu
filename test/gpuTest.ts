@@ -12,7 +12,7 @@ import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
-import {Commands, nativeColorBlend, PipelineState} from "../src/core/gpu/webgpu/commands";
+import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
@@ -1664,6 +1664,35 @@ describe('gpu', () => {
         state.data[GpuOpCodes.DFIX] = 0x80ff00;
         assert.equal(blend()?.component.dstFactor, 'constant');
         assert.equal(blend()?.constant, 0x80ff00);
+    });
+
+    it('blends whole writable RGB channels without copying the destination in fast RGBA8888 mode', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0xa2;
+        state.data[GpuOpCodes.DFIX] = 0xffffff;
+        const blend = () => nativeColorBlend(state, false)?.component;
+        const mask = () => pipelineState(state, PrimitiveType.TriangleStrip, blend()).writeMask;
+        for (let writable = 0; writable < 8; writable++) {
+            state.data[GpuOpCodes.PMSKC] = (writable & 1 ? 0 : 0xff) |
+                (writable & 2 ? 0 : 0xff00) | (writable & 4 ? 0 : 0xff0000);
+            assert.equal(blend()?.dstFactor, 'one');
+            assert.equal(mask(), writable);
+        }
+        state.data[GpuOpCodes.ALPHA] = 0x32;
+        state.data[GpuOpCodes.PMSKC] = 0xff0000;
+        assert.equal(blend()?.dstFactor, 'one-minus-src-alpha');
+        assert.equal(mask(), 3);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        for (const partial of [0xff0080, 0x0100, 0x7fffff]) {
+            state.data[GpuOpCodes.PMSKC] = partial;
+            assert.equal(blend(), undefined);
+            assert.equal(mask(), 7);
+        }
+        state.data[GpuOpCodes.PMSKC] = 0xff0000;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        assert.equal(blend(), undefined);
     });
 
     it('uses one WebGPU blend constant for equal or complementary GE fixed colors', () => {

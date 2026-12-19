@@ -31,6 +31,15 @@ function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fi
     return color === 0 ? 'zero' : color === 0xffffff ? 'one' : 'constant';
 }
 
+// PMSKC protects individual bits. WebGPU can skip an entire channel, but a
+// partially protected byte still needs the old destination in the shader.
+function rgbWriteMask(mask: number) {
+    if (!mask) return 7;
+    const r = mask & 255, g = (mask >>> 8) & 255, b = mask >>> 16;
+    if ((r && r !== 255) || (g && g !== 255) || (b && b !== 255)) return undefined;
+    return (r ? 0 : 1) | (g ? 0 : 2) | (b ? 0 : 4);
+}
+
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
     {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
@@ -38,9 +47,11 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     // The fast 5551 path dithers the source before native blending and keeps
     // the result at host precision. Exact output dithering needs feedback.
     const fast5551 = fastBlend16Bit && !precise && state.drawPixelFormat === PixelFormat.RGBA_5551;
+    const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
         (state.dithering.enabled && !fast5551) ||
-        (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) || (data[Op.PMSKC] & 0xffffff) ||
+        (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
+        (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
     // The GE stores destination alpha in the stencil attachment.
     const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
@@ -83,7 +94,8 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
     return {
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
-        blend, writeMask: !clearing || (clearFlags & Clear.Color) ? 7 : 0,
+        blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
+            blend ? rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7 : 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
         stencil: clearStencil ? {passOp: 'replace'} : useStencil ? {
