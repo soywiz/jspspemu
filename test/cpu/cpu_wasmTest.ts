@@ -1,4 +1,5 @@
 import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
+import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it} from '../@microtest';
@@ -59,6 +60,37 @@ describe('shared worker CPU blocks', () => {
         memory.setDataCacheEnabled(false);
         state.icache.invalidateRange(entry + 16, entry + 20);
         assert.equal(blocks.execute(state, 100), false);
+    });
+
+    it('links local branches across a dispatch slot collision and invalidates the whole region', async () => {
+        if (!supportsWasmTailCalls()) return;
+        const {state, memory} = setup([
+            0x10200002, // beq r1, r0, entry+12
+            0x24420001, // addiu r2, r2, 1
+            0x24420002, // addiu r2, r2, 2
+            0x03e00008, // jr ra
+            0x24420004, // addiu r2, r2, 4
+        ]);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const alias = entry + 12 + 0x400000;
+        memory.sw(alias, 0x03e00008);
+        memory.sw(alias + 4, 0x24020063);
+        state.setPC(alias);
+        state.getFunction(alias).execute(state);
+        await blocks.flush();
+        state.setGPR(2, 0);
+        state.setPC(entry);
+        assert.ok(blocks.execute(state, 4));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.getGPR(2), 5);
+        state.icache.invalidateRange(entry + 16, entry + 20);
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 4), false);
+        state.setPC(alias);
+        assert.ok(blocks.execute(state, 2));
+        assert.equal(state.getGPR(2), 99);
     });
 
     it('checks full PCs, annuls untaken likely slots and keeps aliased RAM coherent', async () => {

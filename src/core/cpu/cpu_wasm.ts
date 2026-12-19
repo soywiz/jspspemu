@@ -31,7 +31,7 @@ export class CpuCompilationStats {
 // PSP RAM follows that reserved page in the same buffer used by JavaScript.
 export const enum Op {
     Block = 0x02, Loop = 0x03, If = 0x04, Else = 0x05, End = 0x0b, BranchIf = 0x0d, Return = 0x0f, Call = 0x10, Drop = 0x1a,
-    CallIndirect = 0x11, Select = 0x1b, TableGet = 0x25, RefIsNull = 0xd1,
+    CallIndirect = 0x11, ReturnCall = 0x12, Select = 0x1b, TableGet = 0x25, RefIsNull = 0xd1,
     F32Load = 0x2a, F32Store = 0x38, I64Store = 0x37, I64Mul = 0x7e,
     F32Eq = 0x5b, F32Lt = 0x5d, F32Le = 0x5f, F32Add = 0x92, F32Sub = 0x93, F32Mul = 0x94, F32Div = 0x95,
     Clz = 0x67, ExtendS = 0xac, ExtendU = 0xad, Extend8S = 0xc0, Extend16S = 0xc1,

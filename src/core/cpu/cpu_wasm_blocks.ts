@@ -54,7 +54,35 @@ function transfer(kind: Transfer, operand: number, index: number[]) {
 
 interface Block {
     pc: number;
+    owner: number;
+    count: number;
+    targets: number[];
     code: number[];
+}
+
+// Older engines can still dispatch every branch through the shared table.
+export function supportsWasmTailCalls() {
+    return WebAssembly.validate(new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        ...section(1, [1, 0x60, 0, 0]), ...section(3, [1, 0]),
+        ...section(10, [1, 4, 0, Op.ReturnCall, 0, Op.End]),
+    ]));
+}
+
+function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
+    const {code, owner, count, targets} = block;
+    const edge = (pc?: number) => {
+        const index = pc === undefined ? undefined : local.get(pc);
+        const direct = index !== undefined && blocks[index].owner === owner;
+        // Local 3 holds the computed destination for jr/jalr or the condition
+        // captured before the delay slot for a two-way branch.
+        return [...(pc === undefined ? get(3) : constant(pc)), ...get(1), ...constant(count), Op.Sub,
+            ...(direct ? [Op.ReturnCall, ...unsignedLeb(index + 3)] : [Op.Return])];
+    };
+    if (targets.length === 2) {
+        return [...code, ...get(3), Op.If, voidType, ...edge(targets[0]), Op.End, ...edge(targets[1]), Op.End];
+    }
+    return [...code, ...edge(targets[0]), Op.End];
 }
 
 class BlockEmitter {
@@ -157,13 +185,13 @@ class BlockEmitter {
         if (name === 'j' || name === 'jal') {
             if (name === 'jal') body.push(...this.write(31, constant(fall)));
             body.push(...delay);
-            return constant(di.targetAddress);
+            return [di.targetAddress];
         }
         if (name === 'jr' || name === 'jalr') {
             body.push(...this.read(rs), ...constant(-4), Op.And, ...put(3));
             if (name === 'jalr') body.push(...this.write(rd, constant(fall)));
             body.push(...delay);
-            return get(3);
+            return [];
         }
         const comparison = branchComparisons[di.type.isLikely ? name.slice(0, -1) : name];
         if (comparison) {
@@ -175,10 +203,10 @@ class BlockEmitter {
         body.push(...put(3));
         if (di.type.isLikely) body.push(...get(3), Op.If, voidType, ...delay, Op.End);
         else body.push(...delay);
-        return [...constant(di.targetAddress), ...constant(fall), ...get(3), Op.Select];
+        return [di.targetAddress, fall];
     }
 
-    block(instructions: DecodedInstruction[], start: number): Block | undefined {
+    block(instructions: DecodedInstruction[], start: number, owner: number): Block | undefined {
         const pc = instructions[start].PC;
         const body: number[] = [];
         let count = 0, target: number[] | undefined;
@@ -200,10 +228,10 @@ class BlockEmitter {
         if (!count) return;
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget on a table collision or when the whole block will not fit.
-        return {pc, code: [
+        return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
             1, 2, i32, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
-            ...body, ...(target ?? constant(pc + count * 4)), ...get(1), ...constant(count), Op.Sub, Op.End,
+            ...body,
         ]};
     }
 
@@ -221,8 +249,12 @@ class BlockEmitter {
     }
 }
 
-function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[]) {
-    const code = blocks.length ? blocks.map(block => block.code) : [emitter.dispatcher()];
+function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[], link = false) {
+    // Link only blocks compiled together and invalidated as one region. Every
+    // other destination returns to the dispatcher for its current mapping.
+    const local = new Map<number, number>();
+    if (link) blocks.forEach(({pc}, index) => local.set(pc, index));
+    const code = blocks.length ? blocks.map(block => linkBlock(block, blocks, local)) : [emitter.dispatcher()];
     return new Uint8Array([
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [4, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
@@ -242,6 +274,7 @@ function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[]) {
 // Only the CPU worker enters this dispatcher. It shares RAM with the GE but
 // copies registers at the JS boundary so every guest thread keeps its own state.
 export class WasmBlockCache {
+    private readonly link = supportsWasmTailCalls();
     private readonly table = new WebAssembly.Table({initial: slots, element: 'anyfunc'});
     private readonly entries = new Uint32Array(slots);
     private readonly owners = new Map<number, number>();
@@ -321,7 +354,7 @@ export class WasmBlockCache {
             const pc = instructions[i].PC;
             if (i && !labels[pc] && !instructions[i - 2]?.type.hasDelayedBranch) continue;
             if (this.owners.has(pc)) continue;
-            const block = this.emitter.block(instructions, i);
+            const block = this.emitter.block(instructions, i, info.start);
             if (!block) continue;
             this.owners.set(pc, info.start);
             this.pending.push(block);
@@ -338,7 +371,7 @@ export class WasmBlockCache {
         const blocks = this.pending;
         this.pending = [];
         try {
-            const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks));
+            const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks, this.link));
             // Instantiation writes the table. Reject late completions before linking.
             if (generation !== this.generation || this.disabled) return;
             new WebAssembly.Instance(module, this.imports);
