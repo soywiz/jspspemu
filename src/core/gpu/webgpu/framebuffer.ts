@@ -67,6 +67,7 @@ interface DepthSurface {
 
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
+    packed565?: {base: number; rows: number};
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
     depth?: {stride: number; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     offset: number;
@@ -119,10 +120,11 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.wrapLast ? this.height : this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, packed565} of this.snapshots) {
             const buffer = (decodeWords ?? depth?.decode)?.(encoder) ?? snapshot.buffer!;
-            const bytesPerRow = depth ? this.stride * 4 : drawWidth * (decodeWords ? 8 : 4);
-            encoder.copyBufferToTexture({buffer, offset: offset * 4, bytesPerRow},
+            const bytesPerRow = packed565 ? drawWidth * 2 * packed565.rows : depth ? this.stride * 4 : drawWidth * (decodeWords ? 8 : 4);
+            const byteOffset = packed565 ? packed565.base + offset * 2 : offset * 4;
+            encoder.copyBufferToTexture({buffer, offset: byteOffset, bytesPerRow},
                 {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
         for (const {first, rows, data} of this.memoryRows) {
@@ -138,14 +140,20 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
         for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, packed565} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
-            const pitch = depth ? this.stride : drawWidth * (words ? 2 : 1);
+            const pitch = depth ? this.stride : drawWidth * (packed565?.rows ?? (words ? 2 : 1));
             for (let y = first; y < end; y++) {
                 const start = offset + (y - first) * pitch;
                 const destination = y * this.stride + x;
-                if (depth) {
+                if (packed565) {
+                    for (let i = 0; i < width; i++) {
+                        const lo = PixelConverter.packFramebufferColor(PixelFormat.RGBA_5650, source[start + 2 * i], 0);
+                        const hi = PixelConverter.packFramebufferColor(PixelFormat.RGBA_5650, source[start + 2 * i + 1], 0);
+                        pixels[destination + i] = lo | (hi << 16);
+                    }
+                } else if (depth) {
                     // Undo the default eDRAM bank permutation to look up each
                     // physical RGBA word in the snapshot's linear depth plane.
                     for (let i = 0; i < width; i++) {
@@ -607,6 +615,9 @@ export class Framebuffer {
         }
         // A texture may include padding above a scissored draw or cross into the
         // next framebuffer. Only fetch the rows that have no matching GPU source.
+        if (format === PixelFormat.RGBA_8888 && stride === width) {
+            this.captureNative565(ranges, address, width, capturedRows);
+        }
         ranges.sort((a, b) => a.first - b.first);
         if (this.decodeDepth && format === PixelFormat.RGBA_8888 && width <= stride && stride % 64 === 0) {
             // Complete the texture even when filtering or wrapping can reach
@@ -630,6 +641,30 @@ export class Framebuffer {
         if (wrapLast) this.captureWrappedRow(ranges, mip.address, stride, format, bytes, width, height - 1);
         return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, mip.address, undefined,
             capturedRows, wrapLast);
+    }
+
+    // A wide RGBA row may span several narrow RGB565 rows. The pack pass
+    // already stored their native words, padded to drawWidth. Copy one
+    // vertical strip per source row within the group, skipping the padding.
+    private captureNative565(ranges: SnapshotRows[], address: number, width: number, height: number) {
+        const pitch = width * 4, limit = address + height * pitch;
+        for (const {target, snapshot, pending} of this.colorWrites.values()) {
+            if (target.format !== PixelFormat.RGBA_5650 || target.width !== target.stride ||
+                pending.end <= address || pending.start >= limit) continue;
+            const rowBytes = target.stride * 2, rows = pitch / rowBytes;
+            if (!Number.isInteger(rows) || rows > 8 || (address - target.address) % rowBytes) continue;
+            const packed565 = {base: drawWidth * this.capacity * 8, rows};
+            for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
+                const first = Math.ceil((range.start - address) / pitch);
+                const end = Math.floor((range.end - address) / pitch);
+                if (first >= end) continue;
+                const y = (address + first * pitch - target.address) / rowBytes;
+                for (let i = 0; i < rows; i++) {
+                    ranges.push({snapshot, packed565, offset: (y + i) * drawWidth, first, end,
+                        x: i * target.width / 2, width: target.width / 2});
+                }
+            }
+        }
     }
 
     // The filter tap above V=0 may land in a different framebuffer through
