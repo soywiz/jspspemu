@@ -63,7 +63,7 @@ export class EmulatorController {
         emulator.webgpu_canvas = webgpuCanvas;
         emulator.config.language = Config.detectLanguage();
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
-        emulator.restoreDisplayFrame = frame => driver.restoreFrame(frame);
+        emulator.restoreDisplayFrame = frame => { if (frame) driver.restoreFrame(frame); };
         emulator.onPic0.add(data => Html5Icons.setPic0(data));
         emulator.onDrawBatches.add(async (drawBufferData, batches) => {
             const gpu = emulator.gpu;

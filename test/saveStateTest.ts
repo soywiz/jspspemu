@@ -162,6 +162,21 @@ describe('save states', () => {
             };
             await emulator.loadState();
             assert.ok(restored);
+
+            emulator.captureDisplayFrame = () => undefined;
+            await emulator.saveState(2);
+            emulator.memory.sb(address, 43);
+            emulator.prepareDisplayRestore = async () => {
+                assert.equal(emulator.memory.lbu(address), 43);
+            };
+            restored = false;
+            emulator.restoreDisplayFrame = display => {
+                assert.equal(emulator.memory.lbu(address), 31);
+                assert.equal(display, undefined);
+                restored = true;
+            };
+            await emulator.loadState(2);
+            assert.ok(restored);
         } finally {
             emulator.stop();
         }

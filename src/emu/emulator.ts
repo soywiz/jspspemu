@@ -134,7 +134,7 @@ export class Emulator {
     private stateOperationRunning = false;
     private persistentState?: {game: string, bindings: StateBindings, available: Set<number>};
     captureDisplayFrame?: () => DisplayFrameState | undefined;
-    restoreDisplayFrame?: (frame: DisplayFrameState) => void | Promise<void>;
+    restoreDisplayFrame?: (frame: DisplayFrameState | undefined) => void | Promise<void>;
     prepareDisplaySave?: () => Promise<boolean>;
     prepareDisplayRestore?: () => Promise<void>;
     onRuntimeStarted?: () => void;
@@ -295,7 +295,7 @@ export class Emulator {
             let restored;
             try {
                 restored = await operation(vblankEnd);
-                if (restored?.frame) await this.restoreDisplayFrame?.(restored.frame);
+                if (restored) await this.restoreDisplayFrame?.(restored.frame);
             } finally {
                 const rewindMs = restored ? performance.now() - restored.time : 0;
                 if (restored) {

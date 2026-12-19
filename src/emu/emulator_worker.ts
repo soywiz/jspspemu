@@ -68,7 +68,11 @@ class WorkerRuntime {
         emulator.captureDisplayFrame = () => this.displayFrame;
         emulator.prepareDisplaySave = () => this.prepareSave();
         emulator.prepareDisplayRestore = () => this.prepareRestore();
-        emulator.restoreDisplayFrame = async frame => { await this.ge?.restoreDisplay(frame); };
+        emulator.restoreDisplayFrame = async frame => {
+            if (frame) await this.ge?.restoreDisplay(frame);
+            // Reattach while the restored guest is paused and its GE can still be idle.
+            this.attachGe();
+        };
         emulator.onDrawBatches.add(async (buffer, batches) => {
             const gpu = emulator.gpu;
             const display = emulator.display;
