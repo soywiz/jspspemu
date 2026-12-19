@@ -478,6 +478,38 @@ describe('gpu', () => {
         assert.equal(clip(bounds)?.indices.join(','), clip()?.indices.join(','));
     });
 
+    it('classifies clamped triangles well outside clip planes without setting up a precise transform', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.CLIPENABLE] = 1;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        const mesh = Float32Array.of(1.5,0,0, 1.5,0.5,0, 1.5,-0.5,0, 0,0,0, 0,0,-2);
+        const indices = Uint32Array.of(0,1,2, 1,2,3, 0,3,4);
+        const clip = () => clipPrimitives(state, matrix, format, new Uint8Array(mesh.buffer),
+            PrimitiveType.Triangles, indices, true);
+        let transforms = 0;
+        const exponents = new Proxy(Float64Array, {construct(target, args, newTarget) {
+            if (args[0] === 16) transforms++;
+            return Reflect.construct(target, args, newTarget);
+        }});
+        Object_definePropertyTemporarilly(globalThis, 'Float64Array', {configurable: true, value: exponents}, () => {
+            const result = clip();
+            assert.equal(result?.indices.join(), '1,2,3,0,3,4');
+            assert.equal(result?.crossesNear, true);
+            assert.equal(transforms, 0);
+            mesh[0] = 1;
+            assert.equal(clip()?.indices, indices);
+            assert.ok(transforms > 0);
+            mesh[0] = 100;
+            assert.equal(clip()?.indices.join(), '1,2,3');
+        });
+    });
+
     it('counts new display frames once even when the host checks the same buffer again', () => {
         const stats = new GpuStats();
         const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};

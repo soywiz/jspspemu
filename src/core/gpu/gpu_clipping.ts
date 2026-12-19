@@ -122,6 +122,11 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         viewport.y > Math.abs(viewport.height) + 1 &&
         viewport.y + Math.abs(viewport.height) < guardBandLimit - 1 &&
         (depthClamp || (viewport.z >= Math.abs(viewport.depth) && viewport.z + Math.abs(viewport.depth) <= 65535));
+    // Stay inside the GE guard band even when a point is outside the frustum.
+    // Reserve a pixel for fixed-point rounding plus 1% for the reciprocal.
+    const guard = depthClamp && !sprites ? 0.99 * Math.min(
+        (Math.min(viewport.x, guardBandLimit - viewport.x) - 1) / Math.abs(viewport.width),
+        (Math.min(viewport.y, guardBandLimit - viewport.y) - 1) / Math.abs(viewport.height)) : 0;
     let matrixMagnitude = 0;
     for (let row = 0; row < 4; row++) {
         const terms = Math.abs(matrix[row]) + Math.abs(matrix[row + 4]) + Math.abs(matrix[row + 8]) + Math.abs(matrix[row + 12]);
@@ -151,7 +156,16 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         }
         const start = index * vertex.size + vertex.positionOffset;
         const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
-        if (safeViewport && comfortablyInside(matrix, x, y, z, matrixMagnitude)) continue;
+        if (safeViewport) {
+            const mask = coarseClipMask(matrix, x, y, z, matrixMagnitude, guard);
+            if (mask === 0) continue;
+            if (mask > 0) {
+                flags[index] = mask;
+                boundary = true;
+                if (trackNear && (mask & 32)) crossesNear = true;
+                continue;
+            }
+        }
 
         transform ??= gePositionTransform(matrix);
         coordinates ??= new Float32Array(4);
@@ -377,13 +391,19 @@ export function projectTriangles(state: GpuState, matrix: Float32Array, format: 
     return {vertices: output.subarray(0, dest), fog: fog?.subarray(0, dest / format.size)};
 }
 
-function comfortablyInside(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number) {
-    // Only use ordinary floating point to rule out clearly interior vertices. The magnitude of the
-    // dot-product terms bounds rounding error even when large terms cancel.
+function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number, guard: number) {
+    // Use the full float24 transform whenever rounding could change a plane
+    // comparison. The magnitude bound includes terms that cancel in the dot.
     const margin = Math.max(Math.abs(x), Math.abs(y), Math.abs(z), 1) * matrixMagnitude / 4096;
     const cx = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
     const cy = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
     const cz = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
     const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
-    return Math.max(Math.abs(cx), Math.abs(cy), Math.abs(cz)) + margin < w;
+    const xy = Math.max(Math.abs(cx), Math.abs(cy));
+    if (Math.max(xy, Math.abs(cz)) + margin < w) return 0;
+    if (!(w > margin && xy + margin < (w - margin) * guard &&
+        Math.abs(Math.abs(cx) - w) > margin && Math.abs(Math.abs(cy) - w) > margin &&
+        Math.abs(Math.abs(cz) - w) > margin)) return -1;
+    return Number(cx > w) | Number(-cx > w) << 1 | Number(cy > w) << 2 |
+        Number(-cy > w) << 3 | Number(cz > w) << 4 | Number(-cz > w) << 5;
 }
