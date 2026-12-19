@@ -27,6 +27,15 @@ function colorTarget(state: GpuState) {
 type ColorTarget = NonNullable<ReturnType<typeof colorTarget>>;
 type VramWrite = ReturnType<Memory['deferVramWrite']>;
 
+interface ColorWrite {
+    target: ColorTarget;
+    start: number;
+    pending: VramWrite;
+    snapshot: FramebufferSnapshot;
+    firstRow: number;
+    endRow: number;
+}
+
 interface ColorSurface {
     target?: ColorTarget;
     color: GPUTexture;
@@ -37,7 +46,7 @@ interface ColorSurface {
     stencil?: GPUBuffer;
     scanoutValid?: boolean;
     scanoutDirty?: boolean;
-    write?: {start: number; pending: VramWrite; snapshot: FramebufferSnapshot; firstRow: number; endRow: number};
+    write?: ColorWrite;
 }
 
 interface SnapshotRows {
@@ -237,6 +246,7 @@ export class Framebuffer {
     private readonly scratch: ColorSurface;
     private readonly surfaces = new Map<number, ColorSurface>();
     private readonly displayAddresses: number[] = [];
+    private readonly colorWrites = new Map<VramWrite, ColorWrite>();
     private readonly residentTextures = new WeakMap<FramebufferSnapshot, Map<string, ResidentFramebufferTexture>>();
     private surface: ColorSurface;
     private reloadColor = false;
@@ -424,8 +434,9 @@ export class Framebuffer {
         const endAddress = address + ((height - 1) * stride + width) * bytes;
         if (!width || (address & (bytes - 1)) || endAddress > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
         const ranges: SnapshotRows[] = [];
-        for (const {target, write} of this.surfaces.values()) {
-            if (!target || target.format !== format || target.stride !== stride || !write?.snapshot.buffer ||
+        for (const write of this.colorWrites.values()) {
+            const {target} = write;
+            if (target.format !== format || target.stride !== stride ||
                 !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
             const delta = (address - target.address) / bytes;
             const y = Math.floor(delta / stride), x = delta - y * stride;
@@ -515,11 +526,9 @@ export class Framebuffer {
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number}[] = [];
-        for (const surface of this.surfaces.values()) {
-            const source = surface.target;
-            if (source?.width !== drawWidth || !surface.write?.snapshot.buffer ||
+        for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
+            if (source.width !== drawWidth ||
                 (source.format !== PixelFormat.RGBA_8888 && source.format !== PixelFormat.RGBA_5650)) continue;
-            const {snapshot, pending, firstRow} = surface.write;
             const pitch = source.stride * source.bytes;
             const packedPitch = drawWidth * source.bytes;
             const nativeOffset = source.bytes === 2 ? drawWidth * drawHeight * 8 : 0;
@@ -763,12 +772,12 @@ export class Framebuffer {
     }
 
     private storeColor(target: ColorTarget, snapshot: FramebufferSnapshot, firstRow: number, endRow: number,
-                       supersedes?: ColorSurface['write']) {
+                       supersedes?: ColorWrite) {
         const {address, stride, width, bytes, format} = target;
         const pitch = stride * bytes;
         const start = address + firstRow * pitch;
         const size = (endRow - firstRow - 1) * pitch + width * bytes;
-        const pending = this.memory.deferVramWrite(start, size, pitch, snapshot.retain((destination, data) => {
+        const copyToVram = snapshot.retain((destination, data) => {
             const pixels = bytes === 4 ? new Uint32Array(destination.buffer, destination.byteOffset, size / 4)
                 : new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
             for (let y = firstRow; y < endRow; y++) {
@@ -782,10 +791,19 @@ export class Framebuffer {
                     }
                 }
             }
-        }), start, {supersedes, writtenRowBytes: width * bytes,
+        });
+        // The snapshot belongs to the pending VRAM write, even if the GE
+        // rebinds this address with a different format or evicts the surface.
+        const writes = this.colorWrites;
+        const pending = this.memory.deferVramWrite(start, size, pitch, destination => {
+            writes.delete(pending);
+            copyToVram(destination);
+        }, start, {supersedes, writtenRowBytes: width * bytes,
             replaceOverlaps: !!this.restoreRGBA && !!snapshot.buffer &&
                 (format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
-        return {start, pending, snapshot, firstRow, endRow};
+        const write = {target, start, pending, snapshot, firstRow, endRow};
+        if (snapshot.buffer) writes.set(pending, write);
+        return write;
     }
 
     private storeDepth(offset: number, stride: number, snapshot: FramebufferSnapshot) {

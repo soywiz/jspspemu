@@ -693,6 +693,23 @@ describe('gpu', () => {
 
         assert.equal(memory.lwu(base + 0x90400), 0xffffffff);
         assert.equal(frame.presentDisplay({...display, address: base + 0x90400}), true);
+
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        select(0xf0000);
+        frame.markColorRows(0, 65 * frame.ratio);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        const beforeReinterpret = downloads;
+        const beforeReinterpretCopies = stagingCopies;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 1024;
+        state.data[GpuOpCodes.SCISSOR1] = 2 << 10;
+        state.data[GpuOpCodes.SCISSOR2] = 511 | (60 << 10);
+        select(0xf0000);
+        frame.ensureColorRows(2 * frame.ratio, 59 * frame.ratio);
+        assert.equal(stagingCopies - beforeReinterpretCopies, 59);
+        assert.equal(lastCopy.join(), [60 * 512 * 4, 58 * 512 * 2, 512 * 2].join());
+        assert.equal(downloads, beforeReinterpret);
         frame.dispose();
     });
 
@@ -852,9 +869,9 @@ describe('gpu', () => {
         const target = {address, width: drawWidth, stride: drawWidth, rows: 4, size: pixels.byteLength, format: PixelFormat.RGBA_8888, bytes: 4};
         const write = memory.deferVramWrite(address, target.size, drawWidth * 4,
             snapshot.retain((bytes, source) => bytes.set(new Uint8Array(source.buffer))));
-        const surface = {target, write: {start: address, pending: write, snapshot, firstRow: 0, endRow: 4}};
+        const color = {target, start: address, pending: write, snapshot, firstRow: 0, endRow: 4};
         const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
-            memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
+            memory, colorWrites: new Map([[write, color]]), residentTextures: new WeakMap(),
         });
         snapshot.release();
         const device = {createTexture: () => ({createView: () => ({}), destroy() {}})} as unknown as GPUDevice;
@@ -920,9 +937,9 @@ describe('gpu', () => {
         snapshot.release();
         const target = {address, width: drawWidth, stride: drawWidth, rows: 272, size: pitch * 272,
             format: PixelFormat.RGBA_8888, bytes: 4};
-        const surface = {target, write: {start: address, pending, snapshot, firstRow: 0, endRow: 272}};
+        const color = {target, start: address, pending, snapshot, firstRow: 0, endRow: 272};
         const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
-            memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
+            memory, colorWrites: new Map([[pending, color]]), residentTextures: new WeakMap(),
         });
         let trailingReads = 0;
         const trailingAddress = address + 384 * pitch;
@@ -979,9 +996,9 @@ describe('gpu', () => {
         const pending = memory.deferVramWrite(start, pitch * 2, pitch, snapshot.retain(() => {}));
         snapshot.release();
         const target = {address, width: drawWidth, stride, rows: 4, size: pitch * 4, format: PixelFormat.RGBA_5650, bytes: 2};
-        const surface = {target, write: {start, pending, snapshot, firstRow: 1, endRow: 3}};
+        const color = {target, start, pending, snapshot, firstRow: 1, endRow: 3};
         const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
-            memory, surfaces: new Map([[address, surface]]), residentTextures: new WeakMap(),
+            memory, colorWrites: new Map([[pending, color]]), residentTextures: new WeakMap(),
         });
         const state = new GpuState();
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | stride;
