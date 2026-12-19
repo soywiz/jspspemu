@@ -1,6 +1,6 @@
 ﻿
 
-import {assert, before, after, it, describe} from "./@microtest";
+import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
@@ -228,6 +228,42 @@ describe('gpu', () => {
             const expected = clipPrimitives(state, matrix, format, mesh, PrimitiveType.Triangles, triangles);
             assert.equal(meshClip()?.indices.join(','), expected?.indices.join(','));
         }
+    });
+
+    it('clips cached meshes at the same boundaries and allocates no flags for an interior mesh', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTZ1] = state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const positions = new Float32Array(64 * 3);
+        const input = new Uint8Array(positions.buffer);
+        for (let i = 0; i < 64; i++) {
+            positions.set([i & 1 ? -0.5 : 0.5, i & 2 ? -0.25 : 0.25, i & 4 ? -0.125 : 0.125], i * 3);
+        }
+        const bounds = Float32Array.of(-0.5, -0.25, -0.125, 0.5, 0.25, 0.125, -0.5, -0.25, -0.125, 0.5, 0.25, 0.125);
+        // A nonconstant w makes the limiting corner different for different clip planes.
+        const matrix = Float32Array.of(0.5, 0, 0, -0.25, 0.5, 1, 0, 0.25, 0, 0, 1, 0, 0, 0, 0, 1);
+        const indices = Uint32Array.of(0, 1, 2, 32, 33, 34);
+        const clip = (boxes?: Float32Array) => clipPrimitives(state, matrix, format, input, PrimitiveType.Triangles, indices, false, boxes);
+
+        let allocations = 0;
+        const bytes = new Proxy(Uint8Array, {construct(target, args, newTarget) {
+            if (args[0] === 64) allocations++;
+            return Reflect.construct(target, args, newTarget);
+        }});
+        Object_definePropertyTemporarilly(globalThis, 'Uint8Array', {configurable: true, value: bytes}, () => {
+            assert.equal(clip(bounds), undefined);
+        });
+        assert.equal(allocations, 0);
+
+        positions[32 * 3] = 100;
+        bounds[9] = 100;
+        assert.equal(clip(bounds)?.indices.join(','), '0,1,2');
+        assert.equal(clip(bounds)?.indices.join(','), clip()?.indices.join(','));
     });
 
     it('counts new display frames once even when the host checks the same buffer again', () => {

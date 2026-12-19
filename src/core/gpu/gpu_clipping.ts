@@ -88,12 +88,20 @@ function vertexBounds(vertex: VertexInfo, input: Uint8Array) {
 }
 
 function boxInside(matrix: Float32Array, bounds: Float32Array, box: number, matrixMagnitude: number) {
-    // The safe region is convex, so any box with eight safe corners contains only safe positions.
-    for (let corner = 0; corner < 8; corner++) {
-        const x = bounds[box + (corner & 1 ? 3 : 0)];
-        const y = bounds[box + (corner & 2 ? 4 : 1)];
-        const z = bounds[box + (corner & 4 ? 5 : 2)];
-        if (!comfortablyInside(matrix, x, y, z, matrixMagnitude)) return false;
+    const minX = bounds[box], minY = bounds[box + 1], minZ = bounds[box + 2];
+    const maxX = bounds[box + 3], maxY = bounds[box + 4], maxZ = bounds[box + 5];
+    const margin = Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ) * matrixMagnitude / 4096;
+    // Clip space accepts points where w ± x, w ± y and w ± z are all positive.
+    // Each plane reaches its minimum at the corner selected by the signs of its coefficients.
+    for (let axis = 0; axis < 3; axis++) {
+        for (let sign = -1; sign <= 1; sign += 2) {
+            const a = matrix[3] + sign * matrix[axis];
+            const b = matrix[7] + sign * matrix[axis + 4];
+            const c = matrix[11] + sign * matrix[axis + 8];
+            const d = matrix[15] + sign * matrix[axis + 12];
+            const minimum = a * (a < 0 ? maxX : minX) + b * (b < 0 ? maxY : minY) + c * (c < 0 ? maxZ : minZ) + d;
+            if (!(minimum > margin)) return false;
+        }
     }
     return true;
 }
@@ -109,8 +117,6 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const step = strip || fan || lineStrip ? 1 : group;
     const viewport = state.viewport;
     const depthClamp = state.clipPlane.enabled;
-    const flags = new Uint8Array(input.length / vertex.size);
-    const position = clipPositionReader(vertex, input);
     const safeViewport = viewport.x > Math.abs(viewport.width) + 1 &&
         viewport.x + Math.abs(viewport.width) < guardBandLimit - 1 &&
         viewport.y > Math.abs(viewport.height) + 1 &&
@@ -121,14 +127,25 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         const terms = Math.abs(matrix[row]) + Math.abs(matrix[row + 4]) + Math.abs(matrix[row + 8]) + Math.abs(matrix[row + 12]);
         matrixMagnitude = Math.max(matrixMagnitude, terms);
     }
+    let firstUnchecked = 0;
+    const vertexCount = Math.floor(input.length / vertex.size);
+    if (bounds && safeViewport) {
+        while (firstUnchecked < vertexCount &&
+            boxInside(matrix, bounds, firstUnchecked / verticesPerBox * 6, matrixMagnitude)) firstUnchecked += verticesPerBox;
+        if (firstUnchecked >= vertexCount) return;
+    }
+
+    const flags = new Uint8Array(vertexCount);
+    const position = clipPositionReader(vertex, input);
     const screen = (coordinate: number, reciprocal: number, scale: number, center: number) =>
         addViewportCenter(truncateFloat24(truncateFloat24(coordinate * reciprocal) * scale), center);
 
     let boundary = false, crossesNear = false;
     let transform: ReturnType<typeof gePositionTransform> | undefined;
     let coordinates: Float32Array | undefined;
-    for (let index = 0; index < flags.length; index++) {
-        if (bounds && safeViewport && index % verticesPerBox === 0 && boxInside(matrix, bounds, index / verticesPerBox * 6, matrixMagnitude)) {
+    for (let index = firstUnchecked; index < flags.length; index++) {
+        if (index !== firstUnchecked && bounds && safeViewport && index % verticesPerBox === 0 &&
+            boxInside(matrix, bounds, index / verticesPerBox * 6, matrixMagnitude)) {
             index += verticesPerBox - 1;
             continue;
         }
