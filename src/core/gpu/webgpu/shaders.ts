@@ -5,7 +5,7 @@ export enum Effect {
     Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
-    Bicubic = 2097152,
+    Bicubic = 2097152, MaskedSprite = 4194304,
 }
 
 export const geShader = /* wgsl */ `
@@ -312,7 +312,7 @@ fn stripVertex(raw: u32) -> u32 {
         let start = p.geometry.z + id * 7u;
         out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
         out.spriteBasis = vec4f(bitcast<vec3f>(vec3u(vertices[start+4], vertices[start+5], vertices[start+6])),0);
-        if (has(ScaledSprite) && out.spriteBasis.x != 0.0) {
+        if ((has(ScaledSprite) || has(MaskedSprite)) && out.spriteBasis.x != 0.0) {
             // The first two vertices of each expanded sprite are the guest endpoints.
             let first = p.geometry.x + (id & ~3u) * p.geometry.y;
             let a = spriteCorner(first);
@@ -324,7 +324,11 @@ fn stripVertex(raw: u32) -> u32 {
             let exact = all(span == extent);
             let lo = min(a.zw,b.zw);
             let hi = max(a.zw,b.zw);
-            if (all(span > vec2f(0)) && all(extent > vec2f(0)) &&
+            if (has(MaskedSprite)) {
+                // Bitwise copies consume the native texel bits. Off-center
+                // bilinear samples invent bits, even within a repeating image.
+                if (exact && aligned && all(span > vec2f(0))) { out.spriteBasis.w = 1.0; }
+            } else if (all(span > vec2f(0)) && all(extent > vec2f(0)) &&
                 all(lo >= vec2f(0)) && all(floor(hi) <= p.mipScales[0].xy)) {
                 if (exact && (aligned || centered)) {
                     // The plane uses absolute screen coordinates, so moving both
@@ -732,7 +736,7 @@ struct Fragment {
                 let coord = select(subpixel,subpixel.yx,v.spriteBasis.z != 0.0);
                 let sum = v.spritePlane.xy + coord * v.spritePlane.zw;
                 uv = float24(vec3f(vec2f(sum >> vec2u(14)) * v.spriteBasis.xy,0)).xy;
-                if (has(ScaledSprite)) {
+                if (has(ScaledSprite) || has(MaskedSprite)) {
                     let size = p.mipScales[0].xy;
                     if (has(Bicubic)) { bounds = vec4i(v.spriteUV + vec4f(0,0,0.5,0.5)); }
                     if (v.spriteBasis.w != 0.0 && !has(Bicubic)) {

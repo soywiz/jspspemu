@@ -51,6 +51,37 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps wrapped 1:1 mask bits intact on narrow targets without disabling filtering for stretched sprites', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.FRAMEBUFWIDTH] = 0x040040;
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.PMSKC] = 0x0fffff;
+        data[Op.TFLT] = 0x107;
+        data[Op.SCISSOR2] = 63 | (63 << 10);
+        for (let i = 0; i < 256; i++) memory.sw(address + 4 * i, i & 1 ? 0xffff0000 : 0xff000000);
+        const vertices = Int16Array.of(15, 0, 0, 0, 0, 31, 16, 16, 16, 0, 15, 0, 16, 0, 0, 31, 16, 48, 16, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const scale of [1, 2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let x = 0; x < 16 * scale; x++) {
+                    assert.equal(color(x, scale) & 0xf00000, Math.floor(x / scale) & 1 ? 0 : 0xf00000);
+                }
+                const interpolated = color(18 * scale - 1, scale) & 0xf00000;
+                assert.ok(interpolated > 0 && interpolated < 0xf00000);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('reconstructs adjacent and mirrored palette tiles without sampling their atlas neighbours', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

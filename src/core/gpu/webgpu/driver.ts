@@ -810,8 +810,10 @@ export class WebGpuPspDrawDriver {
         if (plane) effects |= Effect.ColorPlane;
         if (texturePlanes) effects |= Effect.TexturePlane;
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
-        if (spriteTexturePlane && this.frame.ratio > 1 && !this.preciseBlending && !resident && !texture.mipmapMaxLevel &&
-            this.frame.colorStride >= drawWidth && vs.texture !== NumericEnum.Byte) effects |= Effect.ScaledSprite;
+        if (spriteTexturePlane && this.frame.ratio > 1 && !texture.mipmapMaxLevel && vs.texture !== NumericEnum.Byte) {
+            if (feedback && !blend.enabled) effects |= Effect.MaskedSprite;
+            else if (!this.preciseBlending && !resident && this.frame.colorStride >= drawWidth) effects |= Effect.ScaledSprite;
+        }
         if (this.bicubicTextureScaling && image && this.enableBilinear && this.frame.ratio > 1 && !this.preciseBlending &&
             !resident && !texture.mipmapMaxLevel && !Memory.isVramAddress(spriteMip.address)) {
             if (sampling?.pixelMapped) {
