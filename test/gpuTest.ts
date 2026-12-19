@@ -836,6 +836,7 @@ describe('gpu', () => {
         const identity = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
         const ranges: number[][] = [];
         const draws: PipelineState[] = [];
+        let feedback = 0;
         const params = new DrawParameters();
         const setFloat = params.float.bind(params);
         params.float = (field, x, y, z, w, index) => {
@@ -846,12 +847,14 @@ describe('gpu', () => {
             state, vs: new VertexInfo(), clipCache: new GeClipCache(),
             frame: {ratio: 1, height: 272, rows: 272, capacity: 272},
             setMatrices() {}, transformMatrix: identity, transformMatrix2d: identity,
-            commands: {params, load: () => ({start: 0, plane: 0}), draw: (pipeline: PipelineState) => draws.push(pipeline)},
+            commands: {params, load: () => ({start: 0, plane: 0}), feedback: () => feedback++,
+                draw: (pipeline: PipelineState) => draws.push(pipeline)},
         }) as {drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, vertices: Uint8Array,
             indices: Uint32Array, slot: number): void};
         const buffer = new OptimizedDrawBuffer();
         const vertex = new Uint8Array(12);
         for (const through of [true, false]) {
+            state.data[GpuOpCodes.PMSKC] = through ? 0xff0000 : 0xffffff;
             state.data[GpuOpCodes.VERTEXTYPE] = (NumericEnum.Float << 7) | (Number(through) << 23);
             buffer.reset();
             buffer.addVertices(vertex, 1, vertex.length);
@@ -862,6 +865,8 @@ describe('gpu', () => {
         assert.equal(JSON.stringify(ranges), '[[0,65535],[10000,50000]]');
         assert.equal(draws.length, 2);
         assert.ok(draws.every(draw => draw.depthCompare === 'greater-equal' && draw.depthWriteEnabled));
+        assert.equal(feedback, 0);
+        assert.equal(draws.map(draw => draw.writeMask).join(), '3,0');
     });
 
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {

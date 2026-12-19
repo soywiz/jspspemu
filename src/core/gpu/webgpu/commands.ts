@@ -33,7 +33,7 @@ function nativeBlendFactor(mode: GuBlendingFactor, factors: GPUBlendFactor[], fi
 
 // PMSKC protects individual bits. WebGPU can skip an entire channel, but a
 // partially protected byte still needs the old destination in the shader.
-function rgbWriteMask(mask: number) {
+export function rgbWriteMask(mask: number) {
     if (!mask) return 7;
     const r = mask & 255, g = (mask >>> 8) & 255, b = mask >>> 16;
     if ((r && r !== 255) || (g && g !== 255) || (b && b !== 255)) return undefined;
@@ -95,7 +95,7 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
-            blend ? rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7 : 7,
+            rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
         stencil: clearStencil ? {passOp: 'replace'} : useStencil ? {

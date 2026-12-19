@@ -19,7 +19,7 @@ import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangle
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
-import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
+import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, renderHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {LazyFramebufferReadback} from './readback';
@@ -656,13 +656,15 @@ export class WebGpuPspDrawDriver {
         const preciseBlend = this.preciseBlending || (format !== PixelFormat.RGBA_8888 && !fastBlend16Bit);
         const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined :
             nativeColorBlend(state, preciseBlend, fastBlend16Bit);
-        const blendFramebuffer = !state.clearing && blend.enabled && !nativeBlend;
+        // Depth and stencil tests still run when every RGB channel is protected.
+        const writesColor = !state.clearing && colorMask !== 0xffffff;
+        const blendFramebuffer = writesColor && blend.enabled && !nativeBlend;
         const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
         const blendReadsStencil = blendFramebuffer && framebufferStencilBits > 0 && blend.equation <= GuBlendingEquation.ReverseSubstract &&
             (usesDestAlpha(blend.functionSource) || usesDestAlpha(blend.functionDestination));
-        const feedback = blendFramebuffer || (!state.clearing && !state.blending.enabled && (colorMask !== 0 || logicOp !== 3));
+        const feedback = blendFramebuffer || (writesColor && !blend.enabled && (logicOp !== 3 || rgbWriteMask(colorMask) === undefined));
 
         const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
         const morph = vs.realMorphingVertexCount > 1;
