@@ -79,24 +79,30 @@ function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
         return [...(pc === undefined ? get(3) : constant(pc)), ...get(1), ...constant(count), Op.Sub,
             ...(direct ? [Op.ReturnCall, ...unsignedLeb(index + 3)] : [Op.Return])];
     };
-    if (targets.length === 2) {
-        return [...code, ...get(3), Op.If, voidType, ...edge(targets[0]), Op.End, ...edge(targets[1]), Op.End];
-    }
-    return [...code, ...edge(targets[0]), Op.End];
+    if (targets.length === 2) code.push(...get(3), Op.If, voidType, ...edge(targets[0]), Op.End);
+    code.push(...edge(targets[targets.length - 1]), Op.End);
+    return code;
 }
 
 class BlockEmitter {
     private readonly offsets: number[][];
-    constructor(scratch: number, private ramSize: number) {
+    private readonly loads: number[][];
+    private readonly floatLoads: number[][];
+    private readonly ramLimit: number[];
+    constructor(scratch: number, ramSize: number) {
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
+        const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
+        this.loads = reads(Op.Load);
+        this.floatLoads = reads(Op.F32Load);
+        this.ramLimit = [...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(ramSize), Op.LtU];
     }
 
     private read(index: number, op = Op.Load) {
-        return index ? [...constant(0), op, 2, ...this.offsets[index]] : constant(0);
+        return (op === Op.F32Load ? this.floatLoads : this.loads)[index];
     }
 
     private write(index: number, value: number[], op = Op.Store) {
-        return index ? [...constant(0), ...value, op, 2, ...this.offsets[index]] : [...value, Op.Drop];
+        return index ? [Op.Const, 0, ...value, op, 2, ...this.offsets[index]] : [...value, Op.Drop];
     }
 
     // Only aligned physical RAM uses direct loads. Preserve the JS memory
@@ -107,8 +113,7 @@ class BlockEmitter {
         const index = rt + (name.endsWith('c1') ? 32 : 0);
         const align = op === Op.Load || op === Op.Store ? 2 :
             op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
-        const direct = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : []), Op.LocalTee, 2,
-            ...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(this.ramSize), Op.LtU];
+        const direct = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : []), Op.LocalTee, 2, ...this.ramLimit];
         const address = [...get(2), ...(align ? [...constant(-1 << align), Op.And] : [])];
         const offset = unsignedLeb(guestMemoryBase);
         if (loads[name]) {
@@ -255,7 +260,12 @@ function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[], link
     const local = new Map<number, number>();
     if (link) blocks.forEach(({pc}, index) => local.set(pc, index));
     const code = blocks.length ? blocks.map(block => linkBlock(block, blocks, local)) : [emitter.dispatcher()];
-    return new Uint8Array([
+    // Code dominates module size. Write each finished body directly into the
+    // final buffer instead of flattening and spreading all bytes repeatedly.
+    const count = unsignedLeb(code.length);
+    const sizes = code.map(body => unsignedLeb(body.length));
+    const length = code.reduce((total, body, i) => total + sizes[i].length + body.length, count.length);
+    const header = [
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [4, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
             0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32]),
@@ -267,8 +277,18 @@ function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[], link
         ...(blocks.length ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(index + 3)])]) :
             section(7, [1, ...field('run'), 0, 3])),
-        ...section(10, [...unsignedLeb(code.length), ...code.flatMap(body => [...unsignedLeb(body.length), ...body])]),
-    ]);
+        10, ...unsignedLeb(length), ...count,
+    ];
+    const bytes = new Uint8Array(header.length + length - count.length);
+    bytes.set(header);
+    let offset = header.length;
+    for (let i = 0; i < code.length; i++) {
+        bytes.set(sizes[i], offset);
+        offset += sizes[i].length;
+        bytes.set(code[i], offset);
+        offset += code[i].length;
+    }
+    return bytes;
 }
 
 // Only the CPU worker enters this dispatcher. It shares RAM with the GE but

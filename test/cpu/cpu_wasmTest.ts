@@ -197,6 +197,28 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('assembles large worker modules with multi-byte function sizes and indices', async () => {
+        const {state, memory} = setup([]);
+        const words = [...Array(24).fill(0x24420001), 0x03e00008, 0x24420001];
+        state.RA = entry + 0x4000;
+        const address = (index: number) => entry + index * words.length * 4;
+        for (let i = 0; i < 127; i++) {
+            const start = address(i);
+            words.forEach((word, j) => memory.sw(start + j * 4, word));
+            state.setPC(start);
+            state.getFunction(start).execute(state);
+        }
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const index of [0, 124, 125, 126]) {
+            state.setGPR(2, index);
+            state.setPC(address(index));
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.getGPR(2), index + 25);
+            assert.equal(state.PC, state.RA);
+        }
+    });
+
     it('discards stale asynchronous links and revalidates code after restore', async () => {
         const {state, memory} = setup([0x03e00008, 0x24010001]);
         state.getFunction(entry).execute(state);
