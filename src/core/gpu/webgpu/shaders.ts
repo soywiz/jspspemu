@@ -4,7 +4,7 @@ export enum Effect {
     Through = 1, Projected = 2, Sprite = 4, Point = 8, Triangle = 16, Flat = 32,
     Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
-    Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144,
+    Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288,
 }
 
 export const geShader = /* wgsl */ `
@@ -244,8 +244,50 @@ fn projectedCorner(base: u32) -> vec4f {
     return vec4f(pixel,(p.texMatrix * vec4f(uv,0,1)).xy);
 }
 
-@vertex fn vertexMain(@builtin(vertex_index) id: u32, @builtin(instance_index) instance: u32) -> Varyings {
+// Match clipPrimitives for unweighted, depth-clamped triangle strips. Vertices
+// behind the near plane are clipped before the GE checks screen coordinates.
+fn stripMask(index: u32) -> u32 {
+    let address = p.geometry.x + index * p.geometry.y + p.offsets.x;
+    let pos = vec4f(float24(xyz(address,p.formats.x) / scale(p.formats.x)),1);
+    let rows = transpose(p.mvp);
+    let v = vec4f(matrixRow(pos,rows[0]), matrixRow(pos,rows[1]), matrixRow(pos,rows[2]), matrixRow(pos,rows[3]));
+    let mask = dot(vec3u(v.xyz > v.www), vec3u(1,4,16)) | dot(vec3u(-v.xyz > v.www), vec3u(2,8,32));
+    if (v.z < -v.w) { return mask; }
+    if (!(v.w > 0.0 || (v.w < 0.0 && v.z == -v.w))) { return mask | 64u; }
+    let q = reciprocal(v.w);
+    let x = viewportCoordinate(v.x,q,p.viewport.x,p.viewport.z);
+    let y = viewportCoordinate(v.y,q,p.viewport.y,p.viewport.w);
+    let limit = 4095.0 + 15.5 / 16.0;
+    return select(mask | 64u, mask, x >= 0.0 && x <= limit && y >= 0.0 && y < limit);
+}
+
+fn stripVertex(raw: u32) -> u32 {
+    let triangle = raw / 3u;
+    let start = p.geometry.z + triangle;
+    let a = vertices[start];
+    let b = vertices[start+1u];
+    let c = vertices[start+2u];
+    if (a == b || b == c || a == c) { return 0xffffffffu; }
+    let x = stripMask(a);
+    let y = stripMask(b);
+    let z = stripMask(c);
+    if (((x | y | z) & 64u) != 0u || (x & y & z) != 0u) { return 0xffffffffu; }
+    // Keep connector parity and put the GE's provoking vertex first for flat shading.
+    let corner = select(raw % 3u, (raw + 2u) % 3u, has(Flat));
+    if (corner == 2u) { return c; }
+    return select(a, b, corner != (triangle & 1u));
+}
+
+@vertex fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Varyings {
     var out: Varyings;
+    var id = vertex;
+    if (has(CullStrip)) {
+        id = stripVertex(vertex);
+        if (id == 0xffffffffu) {
+            out.position = vec4f(0,0,-1,1);
+            return out;
+        }
+    }
     let base = p.geometry.x + id * p.geometry.y;
     let kind = p.formats.x;
     var pos = vec4f(xyz(base + p.offsets.x, select(kind, 3u, has(Projected))), 1);

@@ -50,7 +50,7 @@ const selected = process.argv
 const backend = process.argv.includes('--wasm') ? 'wasm' :
     process.argv.includes('--interpreted') ? 'interpreter' : 'javascript';
 const shard = process.argv.find(argument => argument.startsWith('--shard='))?.slice('--shard='.length);
-export const includeMediaTests = !selected.length && (shard === undefined || shard.startsWith('1/'));
+export const includeStandaloneTests = !selected.length && (shard === undefined || shard.startsWith('1/'));
 const skipNetwork = !selected.length && process.argv.includes('--skip-network');
 const tests = selectPspAutotestShard(selected.length ? selected : enabledPspAutotests, shard, skipNetwork);
 

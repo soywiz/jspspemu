@@ -28,6 +28,7 @@
     "src/at3decoder.ts",
     "test/_alltests.ts",
     "test/pspautotest-worker.ts",
-    "test/saveStateMediaTest.ts"
+    "test/saveStateMediaTest.ts",
+    "test/gpuStripTest.ts"
   ]
 }

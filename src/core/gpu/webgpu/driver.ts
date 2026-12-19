@@ -627,9 +627,15 @@ export class WebGpuPspDrawDriver {
         const rasterizableTriangles = rasterizable && (!fog || rasterizableFog) && !feedback &&
             primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
         const largeViewport = Math.abs(state.viewport.width) > drawWidth / 2 || Math.abs(state.viewport.height) > 272 / 2;
-        const cacheClip = !morph && vs.hasPosition && !vs.transform2D && !vs.hasWeight && !batch.immediate && drawIndices.length > 16;
+        // A whole strip can be pulled from the storage buffer in one draw. Keep
+        // CPU clipping for per-triangle feedback, software planes and precise mode.
+        const mesh = !morph && !vs.transform2D && !vs.hasWeight && !batch.immediate;
+        const pullStrip = mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
+            state.clipPlane.enabled && !rasterizableTriangles && !feedback && framebufferStencilBits !== 4 &&
+            drawIndices.length > maxTexturePlaneTriangles + 2;
+        const cacheClip = mesh && !pullStrip && drawIndices.length > 16;
         if (!cacheClip) this.clipCache.forget(slot);
-        const filtered = cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :
+        const filtered = pullStrip ? undefined : cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :
             clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
         let rasterized: RasterizedPrimitiveBatch | undefined;
         if (rasterizable && !fog && linePrimitive) {
@@ -712,11 +718,11 @@ export class WebGpuPspDrawDriver {
             resident && this.commands.residentTexture(resident)) : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
-        const elements = primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
+        const elements = pullStrip ? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
         const geometry = this.commands.load(vertices, elements, planes, image);
         const point = drawPrimitive === PrimitiveType.Points;
         const environment = textured && !vs.transform2D && !projectedSprite && texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP;
-        let effects = 0;
+        let effects = pullStrip ? Effect.CullStrip : 0;
         if (vs.transform2D) effects |= Effect.Through;
         if (projectedSprite) effects |= Effect.Projected;
         if (isSprite) effects |= Effect.Sprite;
@@ -737,7 +743,8 @@ export class WebGpuPspDrawDriver {
         if (depth) effects |= Effect.Depth;
         if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;
 
-        params.int('geometry', geometry.start, stride, batch.immediate ? immediateColorFogOffset : geometry.plane, effects);
+        const extra = pullStrip ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
+        params.int('geometry', geometry.start, stride, extra, effects);
         params.int('offsets', positionOffset, textureOffset, colorOffset, vs.normalOffset);
         params.int('formats', vs.position, vs.texture, vs.color, vs.normal);
         const weights = !projectedSprite && this.enableSkinning ? vs.realWeightCount : 0;
@@ -846,7 +853,7 @@ export class WebGpuPspDrawDriver {
                 params.float('pixel', ratio, this.frame.height, left, -row);
                 if (feedback) this.commands.feedback(rect, blendReadsStencil);
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
-                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant);
+                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip);
                 if (reference === undefined) {
                     // Clear sprites with varying alpha supply stencil values per pixel.
                     for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {

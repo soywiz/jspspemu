@@ -5,7 +5,10 @@ import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 
 loggerPolicies.minLogLevel = LoggerLevel.WARN
 
-import {includeMediaTests} from './pspautotests';
+import {includeStandaloneTests} from './pspautotests';
 
-// The media regressions do not depend on a PSP fixture. Run them once in CI.
-if (includeMediaTests) require('./saveStateMediaTest');
+// These regressions do not depend on a PSP fixture. Run them once in CI.
+if (includeStandaloneTests) {
+    require('./saveStateMediaTest');
+    require('./gpuStripTest');
+}

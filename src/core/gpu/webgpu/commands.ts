@@ -245,7 +245,7 @@ export class Commands {
             this.textures.set(image, group);
         }
         this.image = group;
-        return {start, plane};
+        return {start, plane, indexStart: this.indexStart};
     }
 
     private append(view: ArrayBufferView) {
@@ -278,7 +278,7 @@ export class Commands {
         if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
     }
 
-    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number) {
+    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number, pullStrip = false) {
         if (this.collectColorWrites && count) {
             this.frame.ensureColorRows(rect.y, rect.height, this.pass ? undefined : this.encoder);
             if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(rect.y, rect.height);
@@ -318,7 +318,8 @@ export class Commands {
             this.boundImage = this.image;
         }
         const instances = state.topology === 'point-list' ? this.frame.ratio ** 2 : 1;
-        pass.drawIndexed(count, instances, this.indexStart + first);
+        if (pullStrip) pass.draw((count - 2) * 3);
+        else pass.drawIndexed(count, instances, this.indexStart + first);
         this.uniformOffset = (this.uniformOffset + this.params.words.byteLength + 255) & ~255;
     }
 
