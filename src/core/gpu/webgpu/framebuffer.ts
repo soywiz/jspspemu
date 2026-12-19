@@ -54,6 +54,8 @@ interface SnapshotRows {
     offset: number;
     first: number;
     end: number;
+    x: number;
+    width: number;
 }
 
 export class ResidentFramebufferTexture implements ResidentTextureSource {
@@ -78,8 +80,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         try {
             let first = 0;
             for (const range of snapshots) {
-                captureGap(first, range.first);
-                first = range.end;
+                if (first < range.first) captureGap(first, range.first);
+                first = Math.max(first, range.end);
             }
             captureGap(first, capturedRows);
         } catch (error) {
@@ -91,9 +93,9 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-        for (const {snapshot, offset, first, end} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width} of this.snapshots) {
             encoder.copyBufferToTexture({buffer: snapshot.buffer!, offset: offset * 4, bytesPerRow: drawWidth * 4},
-                {texture: this.texture, origin: [0, first]}, [this.width, end - first]);
+                {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
         for (const {first, rows, data} of this.memoryRows) {
             const rgba = this.bytes === 4 ? data : PixelConverter.decode(this.format, data, new Uint32Array(data.byteLength / 2));
@@ -108,15 +110,16 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
         for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
-        for (const {snapshot, offset, first, end} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width} of this.snapshots) {
             const source = snapshot.readPixels();
             for (let y = first; y < end; y++) {
                 const start = offset + (y - first) * drawWidth;
+                const destination = y * this.stride + x;
                 if (this.bytes === 4) {
-                    pixels.set(source.subarray(start, start + this.width), y * this.stride);
+                    pixels.set(source.subarray(start, start + width), destination);
                 } else {
-                    for (let x = 0; x < this.width; x++) {
-                        pixels[y * this.stride + x] = PixelConverter.packFramebufferColor(this.format, source[start + x], 0);
+                    for (let i = 0; i < width; i++) {
+                        pixels[destination + i] = PixelConverter.packFramebufferColor(this.format, source[start + i], 0);
                     }
                 }
             }
@@ -443,7 +446,10 @@ export class Framebuffer {
             const first = Math.max(0, write.firstRow - y), end = Math.min(capturedRows, write.endRow - y);
             if (first >= end || x + width > target.width) continue;
             const offset = (y + first) * drawWidth + x;
-            ranges.push({snapshot: write.snapshot, offset, first, end});
+            ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
+        }
+        if (!ranges.length && stride > width) {
+            this.captureTextureStrips(ranges, address, stride, format, bytes, width, capturedRows);
         }
         if (!ranges.length) return;
         if (ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === capturedRows) {
@@ -465,6 +471,45 @@ export class Framebuffer {
         // next framebuffer. Only fetch the rows that have no matching GPU source.
         ranges.sort((a, b) => a.first - b.first);
         return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address, undefined, capturedRows);
+    }
+
+    // Effects can slide the framebuffer horizontally over the same padded
+    // rows. Compose only the surviving parts of each write, newest pixels intact.
+    private captureTextureStrips(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
+                                 bytes: number, width: number, height: number) {
+        const pitch = stride * bytes, limit = address + height * pitch;
+        const rows = new Map<number, SnapshotRows[]>();
+        for (const {target, snapshot, pending} of this.colorWrites.values()) {
+            if (target.format !== format || target.stride !== stride || target.width >= stride ||
+                pending.end <= address || pending.start >= limit) continue;
+            for (const {start, end} of this.memory.pendingVramRanges(pending, address, limit)) {
+                const y = Math.floor((start - address) / pitch);
+                const row = address + y * pitch;
+                const x = (start - row) / bytes, right = Math.min(width, (end - row) / bytes);
+                if (x >= right || !Number.isInteger(x) || !Number.isInteger(right)) continue;
+                const delta = (start - target.address) / bytes;
+                const offset = Math.floor(delta / stride) * drawWidth + delta % stride;
+                const parts = rows.get(y) ?? [];
+                parts.push({snapshot, offset, first: y, end: y + 1, x, width: right - x});
+                rows.set(y, parts);
+            }
+        }
+        const previous = new Map<number, SnapshotRows>();
+        for (let y = 0; y < height; y++) {
+            const parts = rows.get(y);
+            // Pending ranges are disjoint. Fall back to RAM for incomplete rows.
+            if (!parts || parts.reduce((sum, part) => sum + part.width, 0) !== width) continue;
+            for (const part of parts) {
+                const above = previous.get(part.x);
+                if (above && above.snapshot === part.snapshot && above.width === part.width && above.end === y &&
+                    above.offset + (y - above.first) * drawWidth === part.offset) {
+                    above.end++;
+                } else {
+                    ranges.push(part);
+                    previous.set(part.x, part);
+                }
+            }
+        }
     }
 
     changesTarget(state: GpuState, writesDepth: boolean) {

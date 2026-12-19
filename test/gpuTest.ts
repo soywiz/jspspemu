@@ -1028,6 +1028,81 @@ describe('gpu', () => {
         resident.release();
     });
 
+    it('can retain a full set of overlapping effects and recycles the bounded snapshot pool', () => {
+        const buffers = new Map<GPUBuffer, GPUBindGroup>();
+        const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+            available: [], buffers, allocate() {
+                const buffer = {} as GPUBuffer;
+                buffers.set(buffer, {} as GPUBindGroup);
+                return buffer;
+            },
+        });
+        const rows = {firstColorRow: 2, colorRows: 59, depthRows: 0, stencil: false};
+        const effects = Array.from({length: 16}, () => pool.capture(1024, rows));
+        assert.ok(effects.every(Boolean));
+        assert.equal(pool.capture(1024, rows), undefined);
+        const last = effects.pop()!;
+        last.snapshot.release();
+        const next = pool.capture(1024, rows)!;
+        assert.equal(next.buffer, last.buffer);
+        next.snapshot.release();
+        effects.forEach(effect => effect!.snapshot.release());
+    });
+
+    it('assembles overlapping RGB565 strips on the GPU and saves the newest pixels', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, stride = 1024, pitch = stride * 2;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const colorWrites = new Map();
+        let downloads = 0, releases = 0;
+        const strip = (x: number, rgba: number) => {
+            const base = address + x * 2, start = base + pitch;
+            const target = {address: base, width: drawWidth, stride, format: PixelFormat.RGBA_5650, bytes: 2};
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                return new Uint32Array(drawWidth * 3).fill(rgba);
+            }, () => { releases++; }, {label: String(x)} as GPUBuffer);
+            const pending = memory.deferVramWrite(start, pitch + drawWidth * 2, pitch, snapshot.retain(() => {}), start,
+                {writtenRowBytes: drawWidth * 2, replaceOverlaps: true});
+            colorWrites.set(pending, {target, start, pending, snapshot, firstRow: 1, endRow: 3});
+            snapshot.release();
+        };
+        memory.sh(address, 0x1234);
+        memory.sh(address + 3 * pitch, 0x5678);
+        strip(0, 0xff0000ff);
+        strip(64, 0xff00ff00);
+        strip(128, 0xffff0000);
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {memory, colorWrites});
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | stride;
+        state.data[GpuOpCodes.TSIZE0] = 0x0209;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        const resident = frame.captureTexture(state.texture);
+        assert.ok(resident);
+        const copies: string[] = [];
+        const encoder = {copyBufferToTexture(source: {buffer: GPUBuffer; offset: number}, destination: {origin: number[]}, size: number[]) {
+            copies.push([source.buffer.label, source.offset, ...destination.origin, ...size].join());
+        }} as unknown as GPUCommandEncoder;
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}}),
+            queue: {writeTexture() {}}} as unknown as GPUDevice;
+        resident!.upload(device, encoder, new GpuStats());
+        assert.equal(copies.sort().join(';'), ['0,2048,0,1,64,2', '128,2048,128,1,384,2', '64,2048,64,1,64,2'].join(';'));
+        assert.equal(downloads, 0);
+        memory.invalidateVramRanges([{start: address + pitch, end: address + 3 * pitch}]);
+        assert.equal(releases, 0);
+        const saved = new Uint16Array(resident!.read().buffer);
+        assert.equal(saved[0], 0x1234);
+        assert.equal(saved[stride * 3], 0x5678);
+        for (const row of [stride, stride * 2]) {
+            assert.equal(saved[row + 63], 0x001f);
+            assert.equal(saved[row + 64], 0x07e0);
+            assert.equal(saved[row + 127], 0x07e0);
+            assert.equal(saved[row + 128], 0xf800);
+            assert.equal(saved[row + 511], 0xf800);
+        }
+        resident!.release();
+        assert.equal(releases, 3);
+    });
+
     it('keeps the NeHe lesson 10 floor and ceiling in tiles with continuous texture coordinates', () => {
         const [header, ...lines] = readFileSync('data/samples/Data/world.txt', 'utf8').split(/\r?\n/)
             .map(line => line.trim()).filter(line => line && !line.startsWith('//'));

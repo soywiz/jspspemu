@@ -125,8 +125,9 @@ export class LazyFramebufferReadback {
     capture(size: number, rows: FramebufferReadbackRows) {
         let buffer = this.available.pop();
         if (!buffer) {
-            // Fall back to the mapped path if older snapshots are still live.
-            if (this.buffers.size === 8) return undefined;
+            // A strip effect can keep 14 independent versions alive until the
+            // next texture lookup. Bound the on-demand pool to about 21 MiB.
+            if (this.buffers.size === 16) return undefined;
             buffer = this.allocate(size);
         }
         return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer)};
