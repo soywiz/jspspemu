@@ -122,6 +122,49 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
+        const words = [
+            0xdf803800, // vfim.s S000, 0.5 (masked)
+            0xdf813c00, // vfim.s S010, 1
+            0xd0120002, // vsin.s S020, S000
+            0xd0130103, // vcos.s S030, S010
+            0xd0078084, // vone.q C100
+            0xd0068085, // vzero.q C110
+            0x65028484, // vscl.q C100, C100, S020
+            0x60058485, // vadd.q C110, C100, C110
+            0x64058586, // vmul.q C120, C110, C110
+            0x60848607, // vsub.t C130, C120, C100
+            0x64858488, // vdot.q S200, C100, C110
+            0x6d06848c, // vmin.q C300, C100, C120
+            0x6d85868d, // vmax.q C310, C120, C110
+            0xd0008c8e, // vmov.q C320, C300
+            0xf004a490, // vmmul.q M400, E100, M100
+            0xd0118814, // vrsq.t C500, C200
+            0xd0168815, // vsqrt.t C510, C200
+            0xd0108816, // vrcp.t C520, C200
+            0x63848497, // vdiv.q C530, C100, C100
+            0x03e00008, // jr ra
+            0xd0128484, // vsin.q C100, C100
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(0.25);
+            state.setVpfxd(1 << 8);
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        assert.equal(state.vfpr[0], 0.25);
+        assert.equal(state.vfpr[1], 1);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+    });
+
     it('discards stale asynchronous links and revalidates code after restore', async () => {
         const {state, memory} = setup([0x03e00008, 0x24010001]);
         state.getFunction(entry).execute(state);

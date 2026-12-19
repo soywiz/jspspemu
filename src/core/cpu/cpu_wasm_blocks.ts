@@ -1,7 +1,7 @@
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import type {CpuState, FunctionInfo} from './cpu_core';
-import type {DecodedInstruction} from './cpu_instruction';
-import {getVectorRegs, VectorSize} from './cpu_vfpu';
+import {type DecodedInstruction, Instruction} from './cpu_instruction';
+import {getVectorRegs, VectorSize, vfpuHalfToFloatBits, VfpuMathOperation} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
@@ -22,7 +22,31 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, Convert, Sqrt, Immediate, Vector }
+
+// Keep the VFPU register file in CpuState and share the dynarec's prefix and
+// overlap handling. Each operation can return directly to the running block.
+const vectors = {
+    vsin: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Sine),
+    vcos: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Cosine),
+    vrsq: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.ReciprocalSqrt),
+    vsqrt: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Sqrt),
+    vrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Reciprocal),
+    vzero: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0),
+    vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
+    vadd: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, false),
+    vsub: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, true),
+    vmul: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, false),
+    vscl: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, true),
+    vmov: (s, i) => s.vfpuMove(i.VD, i.VS, i.ONE_TWO),
+    vdot: (s, i) => s.vfpuDot(i.VD, i.VS, i.VT, i.ONE_TWO, false),
+    vdiv: (s, i) => s.vfpuDivide(i.VD, i.VS, i.VT, i.ONE_TWO),
+    vmin: (s, i) => s.vfpuMinMax(i.VD, i.VS, i.VT, i.ONE_TWO, false),
+    vmax: (s, i) => s.vfpuMinMax(i.VD, i.VS, i.VT, i.ONE_TWO, true),
+    vmmul: (s, i) => s.vfpuMatrixMultiply(i.VD, i.VS, i.VT, i.ONE_TWO),
+} satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
+const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
+const vectorHandlers = Object.values(vectors);
 
 function transfer(kind: Transfer, operand: number, index: number[]) {
     return [...constant(kind), ...constant(operand), ...index, Op.Call, 2];
@@ -89,7 +113,10 @@ class BlockEmitter {
             !next.type.isBreak && next.type.name !== 'eret') {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), compares[op]]);
         }
+        const vector = vectorIndex.get(op);
+        if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
         switch (op) {
+            case 'vfim': return transfer(Transfer.Immediate, di.instruction.VT, constant(vfpuHalfToFloatBits(u_imm16)));
             case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': {
                 const {IMM14, VT5_1, VT5_2} = di.instruction;
                 const kind = op === 'lv.q' ? Transfer.LoadQuad : op === 'sv.q' ? Transfer.StoreQuad :
@@ -238,6 +265,7 @@ export class WasmBlockCache {
         this.gpr = this.registers.subarray(0, 32);
         this.fpr = this.registers.subarray(32, 64);
         const floats = new Float32Array(ram.buffer, this.fpr.byteOffset, 32);
+        const vector = new Instruction(0, 0);
         this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
         this.imports = {env: {
             ram, table: this.table,
@@ -260,6 +288,11 @@ export class WasmBlockCache {
                     case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
                     case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
                     case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
+                    case Transfer.Immediate: state.vfpuWriteImmediate(reg, value); break;
+                    case Transfer.Vector:
+                        vector.IDATA = value;
+                        vectorHandlers[reg](state, vector);
+                        break;
                 }
             },
             load: (address: number, op: Op) => {
