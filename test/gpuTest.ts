@@ -169,6 +169,39 @@ describe('gpu', () => {
         assert.equal(run(0, false), 1);
     });
 
+    it('bounds every sprite in a reduced framebuffer copy before capturing neighbouring VRAM', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x107;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const draw = new OptimizedDrawBuffer(memory);
+        const copy = (scale: number, x = 64, bottom = 64, v = 272) => {
+            let rows: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows = end; return undefined; }});
+            draw.reset();
+            const vertices = new Uint16Array([0,0,0,0,0, 120,272,32,64,0, 120,0,32,0,0, 240,v,x,bottom,0]);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+            draw.createBatch(state, PrimitiveType.Sprites);
+            return rows;
+        };
+        assert.equal(copy(2), 272);
+        assert.equal(copy(4), 272);
+        assert.equal(copy(0), undefined);
+        assert.equal(copy(8), undefined); // A bilinear tap can touch row 272.
+        assert.equal(copy(2, 16), undefined); // Reversed X rotates the second sprite.
+        assert.equal(copy(2, 63), undefined);
+        assert.equal(copy(2, 64, 63), undefined);
+        assert.equal(copy(2, 64, 256), undefined);
+        assert.equal(copy(2, 64, 64, 280), 280);
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(copy(2), undefined);
+    });
+
     it('reads texture and mipmap bytes from the GE instance memory', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

@@ -650,19 +650,45 @@ export class OptimizedBatch {
 		}
 	}
 
+    private sampledSpriteRows(texture: TextureState, format: VertexInfo, view: DataView) {
+        const scale = batchRenderers.get(this.drawBuffer)?.fastTextureScale;
+        const mip = texture.mipmap, stride = format.size;
+        if (!scale || scale > 4 || mip.sampledHeight !== mip.textureHeight ||
+            !view.byteLength || view.byteLength % (4 * stride)) return;
+        // The first two vertices of each expanded sprite are the GE
+        // endpoints. Positive power-of-two spans give an exact reciprocal.
+        // At least one texel per host pixel keeps the last sample half a
+        // texel inside the image, including the bilinear filter footprint.
+        let last = 0;
+        for (let base = 0; base < view.byteLength; base += 4 * stride) {
+            const pos = base + format.positionOffset, uv = base + format.textureOffset;
+            const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
+            const width = right - x, height = view.getInt16(pos + stride + 2, true);
+            const v = view.getUint16(uv + stride + 2, true);
+            if (x < 0 || right > 512 || width <= 0 || !MathUtils.isPowerOfTwo(width) ||
+                view.getInt16(pos + 2, true) || view.getUint16(uv + 2, true) ||
+                height <= 0 || !MathUtils.isPowerOfTwo(height) || v < height * scale || v >= mip.sampledHeight) return;
+            last = Math.max(last, v);
+        }
+        return last;
+    }
+
     private sampledTextureRows(state: GpuState) {
         const texture = state.texture;
         const mip = texture.mipmap;
-        if (this.primType !== PrimitiveType.TriangleStrip || !Memory.isVramAddress(mip.address) ||
+        const sprites = this.primType === PrimitiveType.Sprites;
+        if ((!sprites && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
             mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
-        const quad = this.indexCount === 4;
+        const quad = !sprites && this.indexCount === 4;
         // Larger strips use the driver's affine interpolation path.
-        if (!quad && (this.indexCount - 2 <= maxTexturePlaneTriangles || texture.wrapV !== WrapMode.Clamp)) return;
+        if (!quad && texture.wrapV !== WrapMode.Clamp) return;
+        if (!quad && !sprites && this.indexCount - 2 <= maxTexturePlaneTriangles) return;
         const format = new VertexInfo().setState(state);
         if (!format.transform2D || format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        if (sprites) return this.sampledSpriteRows(texture, format, view);
         const indices = this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh);
         if (quad) {
             // For a top-aligned quad V depends only on Y. Reserve a margin for
