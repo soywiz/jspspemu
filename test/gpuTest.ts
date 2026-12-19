@@ -1779,6 +1779,53 @@ describe('gpu', () => {
         texture.release();
     });
 
+    it('retains the newest overlapping 16-bit strips in a wide texture and its saved bytes', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 512, pitch = width * 2;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        for (const format of [PixelFormat.RGBA_5551, PixelFormat.RGBA_4444, PixelFormat.RGBA_5650]) {
+            const frame = Object.assign(Object.create(Framebuffer.prototype), {
+                memory, capacity: 16, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {},
+            });
+            let downloads = 0;
+            const store = (label: string, start: number, stride: number, rows: number, color: number) => {
+                const snapshot = new FramebufferSnapshot(() => {
+                    downloads++;
+                    return Uint32Array.from({length: drawWidth * rows}, (_, i) => color | ((i >>> 9) << 4));
+                }, undefined, {label} as GPUBuffer);
+                frame.storeColor({address: start, width: stride, stride, bytes: 2, format}, snapshot, 0, rows);
+                snapshot.release();
+            };
+            store('wide', address, width, 2, 0xff00ff00);
+            store('old', address + 4 * pitch, 128, 16, 0x00ff0000);
+            store('new', address + 2 * pitch, 128, 16, 0xff000000);
+            assert.equal(downloads, 0);
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = 0x0309;
+            state.data[GpuOpCodes.TPSM] = format;
+            const texture = frame.captureTexture(state.texture)!;
+            assert.equal(downloads, 0);
+            const copies: string[] = [];
+            const encoder = {copyBufferToTexture(source: GPUTexelCopyBufferInfo, destination: {origin: number[]}, size: number[]) {
+                copies.push([source.buffer.label, source.offset, source.bytesPerRow, ...destination.origin, ...size].join());
+            }} as unknown as GPUCommandEncoder;
+            const device = {createTexture: () => ({createView: () => ({}), destroy() {}})} as unknown as GPUDevice;
+            texture.upload(device, encoder, new GpuStats());
+            assert.equal(copies.length, 9);
+            for (let i = 0; i < 4; i++) {
+                assert.equal(copies[1 + i], ['new', i * 2048, 8192, i * 128, 2, 128, 4].join());
+                assert.equal(copies[5 + i], ['old', (8 + i) * 2048, 8192, i * 128, 6, 128, 2].join());
+            }
+            assert.equal(downloads, 0);
+            const saved = new Uint16Array(texture.read().buffer);
+            const expected = new Uint16Array(memory.readBytes(address, 8 * pitch).slice().buffer);
+            assert.ok(expected.every((word, i) => saved[i] === word));
+            assert.equal(saved[4 * width], PixelConverter.packFramebufferColor(format, 0xff000080, 0, 255));
+            assert.equal(saved[6 * width], PixelConverter.packFramebufferColor(format, 0x00ff0080, 0, 0));
+            texture.release();
+        }
+    });
+
     it('decodes the surviving RGBA words around a padded RGB565 strip once on the GPU', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
