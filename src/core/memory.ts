@@ -94,6 +94,7 @@ export interface WordMmio {
 
 export abstract class Memory {
     private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number) => void>();
+    private static readonly cleanGePage = new WeakMap<Memory, number>();
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
     get coherentRam() { return this.directRamEnd !== 0; }
@@ -336,8 +337,24 @@ export abstract class Memory {
             this.resolveVramWrites(start, size, true);
         }
         const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, sourceAddress, finish};
+        Memory.cleanGePage.delete(this);
         this.pendingVramWrites.set(write, true);
         return write;
+    }
+
+    // Display lists often occupy unused rows of a resident framebuffer. Prove a
+    // run is safe without downloading any pixels ahead of the GE's current PC.
+    // Only deferVramWrite can add hazards. Overwrites and readbacks remove them.
+    protected canFetchGeVram(address: number) {
+        if (Memory.beforeVramAccess.has(this)) return false;
+        if (!this.pendingVramWrites.size) return true;
+        const page = address & ~511;
+        if (Memory.cleanGePage.get(this) === page) return true;
+        for (const write of this.pendingVramWrites.keys()) {
+            if (hasPendingVramBytes(Math.max(page, write.start), Math.min(page + 512, write.end), write)) return false;
+        }
+        Memory.cleanGePage.set(this, page);
+        return true;
     }
 
     hasPendingVramWrite(start: number, write: PendingVramWrite) {
@@ -406,6 +423,7 @@ export abstract class Memory {
     }
 
     protected clearVramWrites() {
+        Memory.cleanGePage.delete(this);
         for (const write of this.pendingVramWrites.keys()) write.finish();
         this.pendingVramWrites.clear();
         this.cpuVramWrites.length = 0;
@@ -846,8 +864,12 @@ class FastMemory extends Memory {
 
     fetchInstruction(address: number) { return this.lw_2((address & MASK) >>> 2) | 0; }
     readGeWord(address4: number) {
+        const address = address4 << 2;
+        if ((address - Memory.DEFAULT_FRAME_ADDRESS >>> 0) < Memory.EDRAM_SIZE && this.canFetchGeVram(address)) {
+            return this.u32[(guestMemoryBase + address) >>> 2];
+        }
         // GE command fetches see bus memory, including writes through an uncached CPU alias.
-        return this.lwu(0x40000000 | (address4 << 2));
+        return this.lwu(0x40000000 | address);
     }
 
     readGeBytes(address: number, size: number): Uint8Array {

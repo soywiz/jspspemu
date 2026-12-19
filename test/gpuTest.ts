@@ -848,6 +848,37 @@ describe('gpu', () => {
         assert.equal(downloads, 1);
     });
 
+    it('reuses hazard checks for GE words in VRAM and sees new writes inside a previously clear run', () => {
+        const memory = createMemory(0x1000);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const list = base + 512;
+        const first = 0x0c000000;
+        memory.sw(list, first);
+        const pending = memory.deferVramWrite(base, 2048, 1024, () => {}, base, {writtenRowBytes: 512});
+        let checks = 0;
+        Object_definePropertyTemporarilly(pending, 'writtenRowBytes', {configurable: true, get: () => {
+            checks++;
+            return 512;
+        }}, () => {
+            for (let offset = 0; offset < 512; offset += 4) {
+                assert.equal(memory.readGeWord((list + offset) >>> 2), offset === 0 ? first : 0);
+            }
+        });
+        assert.ok(checks < 16);
+        assert.ok(memory.hasPendingVramWrite(base, pending));
+
+        const last = list + 508;
+        let accesses = 0;
+        memory.setVramAccessHandler(() => accesses++);
+        assert.equal(memory.readGeWord(last >>> 2), 0);
+        assert.equal(accesses, 1);
+        memory.setVramAccessHandler();
+        assert.equal(memory.readGeWord(last >>> 2), 0);
+        memory.deferVramWrite(last, 4, 4, data => data?.fill(0x42));
+        assert.equal(memory.readGeWord(last >>> 2), 0x42424242);
+        assert.ok(memory.hasPendingVramWrite(base, pending));
+    });
+
     it('can fetch GE commands stored in the padding of a resident render target', () => {
         const memory = createMemory(0x1000);
         const vram = Memory.DEFAULT_FRAME_ADDRESS;
