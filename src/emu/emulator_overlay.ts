@@ -89,13 +89,13 @@ export class DebugOverlay {
         const vfpu = document.createElement('select');
         vfpu.add(new Option('Accurate', 'accurate'));
         vfpu.add(new Option('Fast', 'fast'));
-        cpuConfig.vfpuPrecision = localStorage.getItem('jspspemu.vfpuPrecision') === 'fast' ? 'fast' : 'accurate';
+        cpuConfig.vfpuPrecision = localStorage.getItem('jspspemu.vfpuPrecision') === 'accurate' ? 'accurate' : 'fast';
         vfpu.value = cpuConfig.vfpuPrecision;
         vfpu.addEventListener('change', () => {
             cpuConfig.vfpuPrecision = vfpu.value === 'fast' ? 'fast' : 'accurate';
             localStorage.setItem('jspspemu.vfpuPrecision', cpuConfig.vfpuPrecision);
         });
-        this.addField('VFPU dot products', vfpu);
+        this.addField('VFPU precision', vfpu);
 
         this.addRenderToggle('Colors', 'enableColors');
         this.addRenderToggle('Antialiasing', 'antialiasing');

@@ -372,7 +372,7 @@ export function getVectorRegs(vectorReg: number, size: VectorSize): readonly num
     return vectorRegisters[size - 1][vectorReg & 127];
 }
 
-export function getMatrixRegs(matrixReg: number, N: VectorSize) {
+function computeMatrixRegs(matrixReg: number, N: VectorSize) {
     if (N === VectorSize.Single) return getVectorRegs(matrixReg, N);
     const mtx = (matrixReg >> 2) & 7;
     const col = matrixReg & 3;
@@ -402,4 +402,11 @@ export function getMatrixRegs(matrixReg: number, N: VectorSize) {
 		}
 	}
 	return regs;
+}
+
+const matrixRegisters = [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad].map(size =>
+    Array.from({length: 128}, (_, reg) => computeMatrixRegs(reg, size)));
+
+export function getMatrixRegs(matrixReg: number, size: VectorSize): readonly number[] {
+    return matrixRegisters[size - 1][matrixReg & 127];
 }

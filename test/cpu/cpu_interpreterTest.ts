@@ -5,10 +5,10 @@ import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
 import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
-import {getVectorRegs, VectorSize} from "../../src/core/cpu/cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
 import {Int32} from "../../src/global/struct";
-import {assert, before, after, it, describe} from "../@microtest";
+import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
 
 describe("cpu_interpreter", () => {
     const mem = new TestMemory(1024)
@@ -121,6 +121,61 @@ describe("cpu_interpreter", () => {
         state.vfpr_i[0] = 0x7f800000;
         state.vfpr_i[1] = 0;
         assert.equal(dot(), 0x7f800001);
+    });
+
+    it('uses the fast matrix path with aliased registers and honors prefixes and exceptional values', () => {
+        const config = new CpuConfig();
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const rows = getMatrixRegs(0x20, VectorSize.Quad);
+        const target = getMatrixRegs(0x04, VectorSize.Quad);
+        const run = (precision: 'fast' | 'accurate', prefix?: number) => {
+            config.vfpuPrecision = precision;
+            rows.forEach((reg, i) => { state.vfpr[reg] = i + 1; });
+            target.forEach((reg, i) => { state.vfpr[reg] = i % 5 === 0 ? 2 : 0; });
+            if (prefix !== undefined) state.setVpfxd(prefix);
+            state.vfpuMatrixMultiply(0x20, 0x20, 0x04, VectorSize.Quad);
+            return rows.map(reg => state.vfpr[reg]).join(',');
+        };
+        Object_definePropertyTemporarilly(state, 'readVfpuMatrix', {
+            configurable: true,
+            value: () => { throw new Error('Unprefixed fast multiplication should not allocate matrix rows'); },
+        }, () => {
+            assert.equal(run('fast'), '2,10,18,26,4,12,20,28,6,14,22,30,8,16,24,32');
+        });
+        assert.equal(run('fast'), run('accurate'));
+        assert.equal(run('fast', 1 << 8), run('accurate', 1 << 8));
+
+        config.vfpuPrecision = 'fast';
+        rows.forEach((reg, i) => { state.vfpr[reg] = i + 1; });
+        const vector = getVectorRegs(4, VectorSize.Quad);
+        vector.forEach((reg, i) => { state.vfpr[reg] = i + 1; });
+        state.vfpuTransformVector(4, 0x20, 4, VectorSize.Quad, VectorSize.Triple);
+        assert.equal(vector.map(reg => state.vfpr[reg]).join(','), '18,46,74,102');
+
+        state.vfpr[rows[0]] = Infinity;
+        state.vfpr[vector[0]] = 0;
+        state.vfpuTransformVector(4, 0x20, 4, VectorSize.Quad, VectorSize.Quad);
+        assert.equal(state.vfpr_i[vector[0]], 0x7f800001);
+    });
+
+    it('preserves matrix bits and multiply signs on the fast VFPU path', () => {
+        const config = new CpuConfig();
+        config.vfpuPrecision = 'fast';
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const source = getMatrixRegs(0, VectorSize.Quad);
+        const transposed = getMatrixRegs(0x20, VectorSize.Quad);
+        const words = source.map((_, i) => 0x7f800001 + i);
+        source.forEach((reg, i) => { state.vfpr_i[reg] = words[i]; });
+        state.vfpuMatrixMove(0x20, 0, VectorSize.Quad);
+        assert.equal(transposed.map(reg => state.vfpr_i[reg]).join(','), words.join(','));
+
+        const vector = getVectorRegs(0, VectorSize.Pair);
+        state.vfpr_i[vector[0]] = 0x80000001;
+        state.vfpr[vector[1]] = 3;
+        state.vfpr[4] = 2;
+        state.vfpuMultiply(0, 0, 4, VectorSize.Pair, true);
+        assert.equal(state.vfpr_i[vector[0]] >>> 0, 0x80000000);
+        assert.equal(state.vfpr[vector[1]], 6);
     });
 
     it('yields and resumes a CPU-bound loop that performs no syscalls', () => {

@@ -1499,6 +1499,43 @@ export class CpuState extends Instruction {
     private static readonly vfpuScratchInput = [0, 0, 0, 0];
     private static readonly vfpuScratchLeft = [0, 0, 0, 0];
     private static readonly vfpuScratchRight = [0, 0, 0, 0];
+    private static readonly vfpuMatrixResult = new Float32Array(16);
+    private static readonly vfpuMatrixResultBits = new Int32Array(CpuState.vfpuMatrixResult.buffer);
+
+    private get fastVfpuWithoutPrefixes() {
+        return this.config.vfpuPrecision === 'fast' && !this.vpfxs.enabled && !this.vpfxt.enabled && !this.vpfxd.enabled;
+    }
+
+    private tryFastMatrixProduct(destination: readonly number[], source: readonly number[], target: readonly number[],
+                                 size: VectorSize, inputSize: VectorSize, columns: number) {
+        const values = this.vfpr;
+        const result = CpuState.vfpuMatrixResult;
+        const minNormal = 2 ** -126;
+        const read = (register: number) => {
+            const value = values[register];
+            return Math.abs(value) < minNormal ? 0 : value;
+        };
+        let out = 0;
+        for (let column = 0; column < columns; column++) {
+            const offset = column * size;
+            const x = read(target[offset]), y = read(target[offset + 1]);
+            const z = inputSize >= VectorSize.Triple ? read(target[offset + 2]) : Number(size === VectorSize.Triple);
+            const w = inputSize === VectorSize.Quad ? read(target[offset + 3]) : Number(size === VectorSize.Quad);
+            for (let row = 0; row < size; row++) {
+                const start = row * size;
+                let dot = read(source[start]) * x + read(source[start + 1]) * y;
+                if (size >= VectorSize.Triple) dot += read(source[start + 2]) * z;
+                if (size === VectorSize.Quad) dot += read(source[start + 3]) * w;
+                // Exceptional results use the PSP's normal dot-product handling.
+                if (!Number.isFinite(dot) || (dot !== 0 && Math.abs(dot) < minNormal)) return false;
+                result[out++] = dot === 0 ? 0 : dot;
+            }
+        }
+        // All inputs must be read before writing any overlapping destination registers.
+        for (let i = 0; i < out; i++) values[destination[i]] = result[i];
+        this.eatPrefixes();
+        return true;
+    }
 
     private readVfpuBits(source: number, size: VectorSize, prefixWidth = size, prefix = this.vpfxs, clear = 0, force = 0) {
         const registers = getVectorRegs(source, size);
@@ -1652,6 +1689,14 @@ export class CpuState extends Instruction {
     int_vmidt() { this.initVfpuMatrix(this.VD, this.ONE_TWO, 0x3f800000, 0); this.advance_pc(); }
 
     vfpuMatrixMove(destination: number, source: number, size: VectorSize) {
+        if (this.fastVfpuWithoutPrefixes) {
+            const from = getMatrixRegs(source, size), to = getMatrixRegs(destination, size);
+            const values = this.vfpr_i, result = CpuState.vfpuMatrixResultBits;
+            for (let i = 0; i < from.length; i++) result[i] = values[from[i]];
+            for (let i = 0; i < to.length; i++) values[to[i]] = result[i];
+            this.eatPrefixes();
+            return;
+        }
         const rows = this.readVfpuMatrix(source, size);
         const last = size - 1;
         this.vpfxs.transformValues(rows[last], rows[last], true);
@@ -1670,6 +1715,9 @@ export class CpuState extends Instruction {
     }
 
     vfpuMatrixMultiply(destination: number, source: number, target: number, size: VectorSize) {
+        if (size >= VectorSize.Pair && this.fastVfpuWithoutPrefixes &&
+            this.tryFastMatrixProduct(getMatrixRegs(destination, size), getMatrixRegs(source, size),
+                getMatrixRegs(target, size), size, size, size)) return;
         const left = this.readVfpuMatrix(source, size);
         const right = this.readVfpuMatrix(target, size);
         const last = size - 1;
@@ -1688,6 +1736,9 @@ export class CpuState extends Instruction {
     int_vmmul() { this.vfpuMatrixMultiply(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }
 
     vfpuTransformVector(destination: number, source: number, target: number, size: VectorSize, inputSize: VectorSize) {
+        if (inputSize >= VectorSize.Pair && this.fastVfpuWithoutPrefixes &&
+            this.tryFastMatrixProduct(getVectorRegs(destination, size), getMatrixRegs(source, size),
+                getVectorRegs(target, size), size, inputSize, 1)) return;
         const matrix = this.readVfpuMatrix(source, size);
         const registers = getVectorRegs(target, size);
         const input = Array.from({length: 4}, (_, lane) => lane < size ? this.vfpr_i[registers[lane]] : 0);
@@ -1856,6 +1907,20 @@ export class CpuState extends Instruction {
     }
 
     vfpuMultiply(destination: number, source: number, target: number, size: VectorSize, scalar: boolean) {
+        if (this.fastVfpuWithoutPrefixes) {
+            const left = getVectorRegs(source, size), right = getVectorRegs(target, scalar ? VectorSize.Single : size);
+            const out = getVectorRegs(destination, size);
+            const floats = this.vfpr, bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
+            for (let i = 0; i < size; i++) {
+                const s = left[i], t = right[scalar ? 0 : i];
+                const a = floats[s], b = floats[t];
+                const product = (Math.abs(a) < 2 ** -126 ? a * 0 : a) * (Math.abs(b) < 2 ** -126 ? b * 0 : b);
+                result[i] = vfpuArithmeticBits(product, (bits[s] ^ bits[t]) & 0x80000000);
+            }
+            for (let i = 0; i < size; i++) bits[out[i]] = result[i];
+            this.eatPrefixes();
+            return;
+        }
         const left = this.readVfpuBits(source, size);
         const right = scalar ? this.readVfpuScalarFactors(target) : this.readVfpuBits(target, size, size, this.vpfxt);
         const values = left.map((bits, lane) => {
