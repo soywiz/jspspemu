@@ -56,7 +56,10 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
 export class EmulatorContext {
     private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
     get ge(): GeInterface { return EmulatorContext.remoteGe.get(this) ?? this.gpu; }
-    setGeBackend(ge: GeInterface) { EmulatorContext.remoteGe.set(this, ge); }
+    setGeBackend(ge?: GeInterface) {
+        if (ge) EmulatorContext.remoteGe.set(this, ge);
+        else EmulatorContext.remoteGe.delete(this);
+    }
 
     readonly kernelObjects = new KernelObjects();
     readonly avcContexts = new Map<number, MediaAvcContext>();

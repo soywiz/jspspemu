@@ -1,0 +1,278 @@
+import {SceCtrlData} from '../core/controller';
+import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
+import {GpuStats} from '../core/gpu/gpu_stats';
+import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
+import {createSharedMemory} from '../core/memory';
+import {Signal0} from '../global/utils';
+import {Config} from '../hle/config';
+import {Html5Audio2} from '../html5/Html5Audio';
+import {Html5Battery} from '../html5/Html5Battery';
+import {Html5Gamepad} from '../html5/Html5Gamepad';
+import {Html5Icons} from '../html5/Html5Icons';
+import {Html5Keyboard} from '../html5/Html5Keyboard';
+import {Html5Touch} from '../html5/Html5Touch';
+import {EmulatorUI, SystemDialogs} from '../ui/emulator_ui';
+import {DebugOverlay, type DebugRenderer} from './emulator_overlay';
+import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
+import {GeListMailbox} from './ge_list_protocol';
+import {type GpuWorkerControl, type GpuWorkerReply} from './gpu_worker_protocol';
+
+type CpuResult = Extract<EmulatorWorkerReply, {kind: 'result'}>;
+interface Reply<T> {resolve: (reply: T) => void; reject: (error: Error) => void}
+
+interface PlayerSession {
+    cpu: Worker;
+    ge: Worker;
+    input: WorkerInput;
+    mailbox: GeListMailbox;
+    audio: Set<number>;
+    dialogs: Map<number, AbortController>;
+    cpuReplies: Map<number, Reply<CpuResult>>;
+    geReplies: Map<number, Reply<GpuWorkerReply>>;
+}
+
+export class WorkerEmulatorController implements DebugRenderer {
+    readonly stats = new GpuStats();
+    readonly onDraw = new Signal0();
+    readonly supportsLazyReadback = true;
+    enableLazyReadback = true;
+    enableColors = true;
+    enableTextures = true;
+    enableSkinning = true;
+    enableBilinear = true;
+    preciseBlending = false;
+    fastBlend16Bit: boolean = defaultFastBlend16Bit;
+    antialiasing = false;
+    drawRatio = 1;
+
+    private readonly audio = new Html5Audio2();
+    private readonly cpuConfig = new CpuConfig();
+    private readonly input = new SceCtrlData();
+    private readonly gamepad = new Html5Gamepad();
+    private readonly keyboard = new Html5Keyboard();
+    private readonly touch: Html5Touch;
+    private readonly dialogs: SystemDialogs;
+    private readonly overlay: DebugOverlay;
+    private width: number;
+    private height: number;
+    private sequence = 0;
+    private session?: PlayerSession;
+    private savedSlots = new Set<number>();
+    private inputBlocked = false;
+    private frame = 0;
+    private statsTimer?: number;
+
+    constructor(private canvas: HTMLCanvasElement, private webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
+                debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement) {
+        this.width = webgpuCanvas.width;
+        this.height = webgpuCanvas.height;
+        this.touch = new Html5Touch(touchControls);
+        this.dialogs = new SystemDialogs(systemDialog, screen, blocked => {
+            this.inputBlocked = blocked;
+            if (blocked) this.session?.input.publish(0, 128, 128);
+        });
+        EmulatorUI.showError = message => this.dialogs.show(message, {language: Config.detectLanguage()});
+        this.overlay = new DebugOverlay(debugTools, this, this.cpuConfig,
+            frozen => { this.sendSettings({kind: 'freezeLists', frozen}); if (frozen) this.redrawLastTransfer(); },
+            () => this.sendSettings({kind: 'dumpLists'}),
+            precision => this.sendCpu({kind: 'precision', precision}));
+        Html5Battery.registerAndSetCallback(info => this.sendCpu({kind: 'battery', info}));
+    }
+
+    private request<T extends CpuResult | GpuWorkerReply, M extends {kind: string}>(worker: Worker, replies: Map<number, Reply<T>>,
+            message: M, transfer: Transferable[]) {
+        return new Promise<T>((resolve, reject) => {
+            const id = ++this.sequence;
+            replies.set(id, {resolve, reject});
+            try { worker.postMessage({...message, id}, transfer); }
+            catch (error) { replies.delete(id); reject(error); }
+        });
+    }
+
+    private complete<T extends {id: number; error?: string}>(replies: Map<number, Reply<T>>, message: T) {
+        const request = replies.get(message.id);
+        if (!request) return;
+        replies.delete(message.id);
+        if (message.error !== undefined) request.reject(new Error(message.error));
+        else request.resolve(message);
+    }
+
+    private receive(session: PlayerSession, message: EmulatorWorkerReply) {
+        if (this.session !== session) return;
+        switch (message.kind) {
+            case 'result':
+                this.savedSlots = new Set(message.slots);
+                this.complete(session.cpuReplies, message);
+                break;
+            case 'audioStart':
+                session.audio.add(message.channel);
+                this.audio.startChannel(message.channel);
+                break;
+            case 'audioStop':
+                session.audio.delete(message.channel);
+                this.audio.stopChannel(message.channel);
+                break;
+            case 'audio':
+                session.audio.add(message.channel);
+                void this.audio.playDataAsync(message.channel, message.channels, message.data, message.left, message.right, message.rate, message.realtime)
+                    .finally(() => { if (this.session === session) this.sendCpu({kind: 'audioDone', token: message.token}); });
+                break;
+            case 'dialog': {
+                const controller = new AbortController();
+                session.dialogs.set(message.token, controller);
+                void this.dialogs.show(message.message, {...message.options, signal: controller.signal}).then(answer => {
+                    if (this.session !== session) return;
+                    session.dialogs.delete(message.token);
+                    this.sendCpu({kind: 'dialogDone', token: message.token, answer});
+                });
+                break;
+            }
+            case 'dismissDialog':
+                if (message.token === undefined) this.dialogs.dismissAll();
+                else session.dialogs.get(message.token)?.abort();
+                break;
+            case 'gameIcon': Html5Icons.setPic0(message.data); break;
+            case 'display': this.showScreen(message.webGpu); break;
+            case 'error': this.fail(session, new Error(message.message)); break;
+        }
+    }
+
+    private fail(session: PlayerSession, error: Error) {
+        if (this.session !== session) return;
+        this.stop(error);
+        void this.dialogs.show(error.message);
+    }
+
+    private showScreen(webGpu: boolean) {
+        this.canvas.style.display = webGpu ? 'none' : 'block';
+        this.webgpuCanvas.style.display = webGpu ? 'block' : 'none';
+    }
+
+    private sampleInput = () => {
+        if (!this.session) return;
+        this.input.reset();
+        if (!this.inputBlocked) {
+            for (const source of [this.keyboard, this.gamepad, this.touch]) {
+                source.computeFrame();
+                this.input.setToMerge(this.input, source.data);
+            }
+        }
+        this.session.input.publish(this.input.buttons, this.input.lx, this.input.ly);
+        this.frame = requestAnimationFrame(this.sampleInput);
+    };
+
+    private releaseCanvases() {
+        // A WebGPU canvas cannot be transferred back after its worker has configured a context.
+        const canvas = this.canvas.cloneNode() as HTMLCanvasElement;
+        const webgpu = this.webgpuCanvas.cloneNode() as HTMLCanvasElement;
+        this.canvas.replaceWith(canvas);
+        this.webgpuCanvas.replaceWith(webgpu);
+        this.canvas = canvas;
+        this.webgpuCanvas = webgpu;
+    }
+
+    async load(source: string | File, backend: CpuBackend) {
+        this.stop();
+        const cpu = new Worker(new URL('emulator_worker.js', document.baseURI));
+        const ge = new Worker(new URL('gpu_worker.js', document.baseURI));
+        const session: PlayerSession = {
+            cpu, ge, input: WorkerInput.create(), mailbox: GeListMailbox.create(),
+            audio: new Set(), dialogs: new Map(), cpuReplies: new Map(), geReplies: new Map(),
+        };
+        this.session = session;
+        cpu.onmessage = ({data}: MessageEvent<EmulatorWorkerReply>) => this.receive(session, data);
+        ge.onmessage = ({data}: MessageEvent<GpuWorkerReply>) => this.complete(session.geReplies, data);
+        for (const worker of [cpu, ge]) {
+            worker.onerror = event => this.fail(session, new Error(event.message || 'The emulator worker stopped.'));
+            worker.onmessageerror = () => this.fail(session, new Error('Could not read the emulator worker reply.'));
+        }
+        const {buffer: ram} = createSharedMemory();
+        const channel = new MessageChannel();
+        this.webgpuCanvas.width = this.width;
+        this.webgpuCanvas.height = this.height;
+        this.showScreen(false);
+        const webgpu = this.webgpuCanvas.transferControlToOffscreen();
+        const canvas = this.canvas.transferControlToOffscreen();
+        this.keyboard.register();
+        this.touch.register();
+        this.sampleInput();
+        try {
+            await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram,
+                mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
+            this.redrawLastTransfer();
+            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend,
+                precision: this.cpuConfig.vfpuPrecision, language: Config.detectLanguage(), canvas, ram,
+                mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, [canvas, channel.port1]);
+            this.overlay.setGameActive(true);
+            if (result.title) document.title = `${result.title} - jspspemu`;
+            return result.title;
+        } catch (error) {
+            if (session === this.session) this.stop();
+            throw error;
+        }
+    }
+
+    stop(error = new Error('The active game changed.')) {
+        const session = this.session;
+        if (!session) return;
+        this.session = undefined;
+        session.cpu.terminate();
+        session.ge.terminate();
+        for (const replies of [session.cpuReplies, session.geReplies]) {
+            for (const reply of replies.values()) reply.reject(error);
+            replies.clear();
+        }
+        for (const channel of session.audio) this.audio.stopChannel(channel);
+        this.dialogs.dismissAll();
+        cancelAnimationFrame(this.frame);
+        this.keyboard.unregister();
+        this.touch.unregister();
+        this.savedSlots.clear();
+        this.overlay.setGameActive(false);
+        this.releaseCanvases();
+    }
+
+    showDeveloperTools(visible: boolean) {
+        this.overlay.setVisible(visible);
+        window.clearInterval(this.statsTimer);
+        if (visible) this.statsTimer = window.setInterval(() => {
+            const session = this.session;
+            if (session) void this.request(session.ge, session.geReplies, {kind: 'listStats'}, []).then(result => {
+                if (this.session === session && result.stats) {
+                    Object.assign(this.stats, result.stats);
+                    this.stats.onStats.dispatch(this.stats);
+                    this.onDraw.dispatch();
+                }
+            }, () => {});
+        }, 250);
+    }
+
+    clearTouchControls() { this.touch.clear(); }
+    get presentedFrames() { return this.session?.mailbox.frames ?? 0; }
+    hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
+
+    async saveState(slot = 1) { await this.changeState('save', slot); }
+    async loadState(slot = 1) { await this.changeState('load', slot); }
+    private async changeState(kind: 'save' | 'load', slot: number) {
+        const session = this.session;
+        if (!session) throw new Error('Start a game before saving or loading a state.');
+        await this.request(session.cpu, session.cpuReplies, {kind, slot}, []);
+    }
+
+    private sendCpu(message: Exclude<EmulatorWorkerRequest, {id: number}>) { this.session?.cpu.postMessage(message); }
+    private sendSettings(message: GpuWorkerControl) {
+        const session = this.session;
+        if (session) void this.request(session.ge, session.geReplies, message, []).catch(error => this.fail(session, error));
+    }
+
+    setFramebufferSize(width: number, height: number) { this.width = width; this.height = height; }
+    getFramebufferSize() { return {width: this.width, height: this.height}; }
+    redrawLastTransfer() {
+        this.sendSettings({kind: 'redraw', settings: {
+            width: this.width, height: this.height, drawRatio: this.drawRatio,
+            enableColors: this.enableColors, antialiasing: this.antialiasing, enableTextures: this.enableTextures,
+            enableSkinning: this.enableSkinning, enableBilinear: this.enableBilinear,
+            preciseBlending: this.preciseBlending, fastBlend16Bit: this.fastBlend16Bit, enableLazyReadback: this.enableLazyReadback,
+        }});
+    }
+}

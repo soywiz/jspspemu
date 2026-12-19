@@ -378,6 +378,10 @@ export class UidCollection<T>
         return this.items[id];
 	}
 
+    entries(): [number, T][] {
+        return Object.entries(this.items).map(([id, value]) => [Number(id), value]);
+    }
+
 	list():T[] {
         const out = <T[]>[];
         for (let key in this.items) out.push(this.items[key]);

@@ -6,7 +6,7 @@ import {createSharedMemory, Memory} from '../core/memory';
 import {Microtask} from '../global/utils';
 import {GeListMailbox, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 import {GeListProcessor} from './ge_list_processor';
-import {GeResult, GeWorkerMemory, GpuWorkerRequest, GpuWorkerSettings} from './gpu_worker_protocol';
+import {GeResult, GeWorkerMemory, GpuWorkerRequest, GpuWorkerSettings, type GpuWorkerStats} from './gpu_worker_protocol';
 
 class WorkerVram extends Memory {
     private readonly bytes = new ArrayBuffer(Memory.EDRAM_SIZE);
@@ -23,6 +23,8 @@ const memory = new WorkerVram();
 const stats = new GpuStats();
 let driver: WebGpuPspDrawDriver;
 let shared: GeWorkerMemory;
+let listProcessor: GeListProcessor | undefined;
+let listStats: GpuWorkerStats | undefined;
 let queue = Promise.resolve();
 
 function configure(settings: GpuWorkerSettings) {
@@ -53,19 +55,35 @@ async function receive(request: GpuWorkerRequest) {
                     const shown = driver.presentDisplay(frame);
                     mailbox.publishFrame(stats.presentedFrames, shown);
                 };
-                const lists = new GeListProcessor(ram, stats, mailbox, reply,
-                    async (buffer, batches, frame) => {
-                        present(frame);
-                        await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true));
-                        present(frame);
-                    }, present);
-                lists.gpu.drawBuffer.setTextureCapture(driver.captureTexture);
+                const createLists = () => {
+                    const lists = new GeListProcessor(ram, stats, mailbox, reply,
+                        async (buffer, batches, frame) => {
+                            present(frame);
+                            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true));
+                            present(frame);
+                        }, present);
+                    lists.gpu.drawBuffer.setTextureCapture(driver.captureTexture);
+                    return lists;
+                };
+                listProcessor = createLists();
+                stats.onStats.add(({onStats: _signal, ...counters}) => { listStats = counters; });
                 let pending = Promise.resolve();
                 port.onmessage = ({data}: MessageEvent<GeRendererRequest>) => {
                     pending = pending.then(async () => {
                         if (data.kind === 'restoreDisplay') {
                             await driver.reset();
                             driver.restoreFrame(data.frame);
+                            reply({kind: 'displayRestored', sequence: data.sequence});
+                        } else if (data.kind === 'captureDisplay') {
+                            const frame = driver.captureFrame();
+                            reply({kind: 'displayCaptured', sequence: data.sequence, frame});
+                        } else if (data.kind === 'resetLists') {
+                            listProcessor?.close();
+                            await driver.reset();
+                            listProcessor = createLists();
+                            mailbox.pendingVram.fill(0);
+                            mailbox.publishFrame(stats.presentedFrames, false);
+                            reply({kind: 'listsReset', sequence: data.sequence});
                         } else if (data.kind === 'hostDraw') {
                             ram.setEdramTranslation(data.vram.translation);
                             ram.invalidateVramRanges(data.vram.writes);
@@ -75,7 +93,7 @@ async function receive(request: GpuWorkerRequest) {
                             present(data.frame);
                             reply({kind: 'hostDrawDone', sequence: data.sequence});
                         } else {
-                            lists.handle(data);
+                            listProcessor!.handle(data);
                         }
                     }).catch(error => reply({kind: 'error', message: String(error)}));
                 };
@@ -116,6 +134,17 @@ async function receive(request: GpuWorkerRequest) {
                 configure(request.settings);
                 driver.redrawLastTransfer();
                 break;
+            case 'listStats': {
+                const {onStats: _signal, ...current} = stats;
+                self.postMessage({id: request.id, stats: {...(listStats ?? current), presentedFrames: current.presentedFrames,
+                    webgpuBufferCount: current.webgpuBufferCount, webgpuUploadBytes: current.webgpuUploadBytes,
+                    textureChecks: current.textureChecks, textureBytesChecked: current.textureBytesChecked}});
+                return;
+            }
+            case 'freezeLists':
+                if (listProcessor) listProcessor.gpu.freezing.value = request.frozen;
+                break;
+            case 'dumpLists': listProcessor?.gpu.dumpCommands(); break;
             case 'restore':
                 await driver.reset();
                 memory.setEdramTranslation(request.translation);

@@ -1,7 +1,7 @@
 {
   "scripts": {
-    "build": "tsc && node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name]",
-    "serve": "node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name] --servedir=dist --serve",
+    "build": "tsc && node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts src/emu/emulator_worker.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name]",
+    "serve": "node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts src/emu/emulator_worker.ts --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name] --servedir=dist --serve",
     "serve:isolated": "node utils/prepare_web.js && node utils/serve_isolated_web.js",
     "check_typescript": "npx tsc",
     "unit_test": "npx tsc && npx esbuild test/_unittests.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/tests.js && node --enable-source-maps dist/tests.js",

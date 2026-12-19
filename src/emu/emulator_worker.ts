@@ -1,0 +1,224 @@
+import './global';
+import {PspControllerContributor} from '../core/controller';
+import {OptimizedDrawBufferTransfer, type DisplayFrameState} from '../core/gpu/gpu_vertex';
+import {createSharedMemory} from '../core/memory';
+import {Microtask} from '../global/utils';
+import {ButtonPreference} from '../hle/structs';
+import {EmulatorUI} from '../ui/emulator_ui';
+import type {SystemMessageOptions, SystemMessageResult} from './context';
+import {Emulator, saveStateSlots} from './emulator';
+import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
+import {GeListClient} from './ge_list_client';
+import {GeListMailbox} from './ge_list_protocol';
+
+Microtask.useMessageChannel = true;
+const reply = (message: EmulatorWorkerReply, transfer: Transferable[] = []) => self.postMessage(message, {transfer});
+const describeError = (error: unknown) => error instanceof Error ? error.message : String(error);
+let runtime: WorkerRuntime | undefined;
+
+self.addEventListener('message', (event: MessageEvent<EmulatorWorkerRequest>) => {
+    const request = event.data;
+    if (request.kind === 'start') {
+        try {
+            runtime = new WorkerRuntime(request);
+            void runtime.start(request);
+        } catch (error) {
+            reply({kind: 'result', id: request.id, slots: [], error: describeError(error)});
+        }
+    } else runtime?.handle(request);
+});
+
+class SharedInputContributor extends PspControllerContributor {
+    constructor(private input: WorkerInput) { super(); }
+    computeFrame() { this.input.read(this.data); }
+}
+
+class WorkerRuntime {
+    readonly emulator: Emulator;
+    private readonly mailbox: GeListMailbox;
+    private readonly input: SharedInputContributor;
+    private ge?: GeListClient;
+    private remote = false;
+    private graphicsReady = false;
+    private preparing = Promise.resolve();
+    private rendering = false;
+    private displayMatched?: boolean;
+    private displayFrame?: DisplayFrameState;
+    private token = 0;
+    private readonly sounds = new Map<number, () => void>();
+    private readonly dialogs = new Map<number, (answer: SystemMessageResult) => void>();
+    private failure?: Error;
+
+    constructor(private launch: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
+        this.mailbox = new GeListMailbox(launch.mailbox);
+        this.input = new SharedInputContributor(new WorkerInput(launch.input));
+        const {memory} = createSharedMemory(launch.ram);
+        const emulator = this.emulator = new Emulator(memory);
+        emulator.canvas = launch.canvas;
+        // Preserve the host references in saves created by the main-thread player.
+        emulator.webgpu_canvas = new OffscreenCanvas(0, 0);
+        emulator.config.language = launch.language;
+        emulator.cpuConfig.backend = launch.backend;
+        emulator.cpuConfig.vfpuPrecision = launch.precision;
+        emulator.showSystemMessage = (message, options) => this.showDialog(message, options);
+        emulator.dismissSystemMessages = () => this.dismissDialogs();
+        EmulatorUI.showError = message => this.showDialog(message);
+        emulator.onPic0.add(data => reply({kind: 'gameIcon', data}, [data.buffer as ArrayBuffer]));
+        emulator.onRuntimeStarted = () => this.startGraphics();
+        emulator.captureDisplayFrame = () => this.displayFrame;
+        emulator.prepareDisplaySave = () => this.prepareSave();
+        emulator.prepareDisplayRestore = () => this.prepareRestore();
+        emulator.restoreDisplayFrame = async frame => { await this.ge?.restoreDisplay(frame); };
+        emulator.onDrawBatches.add(async (buffer, batches) => {
+            const gpu = emulator.gpu;
+            const display = emulator.display;
+            this.rendering = true;
+            try {
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+                await this.preparing;
+                if (!this.graphicsReady || gpu !== emulator.gpu) return;
+                await this.ge!.drawHostBatches(display.getFrameBuffer(false), transfer);
+            } catch (error) {
+                this.fail(error);
+            } finally {
+                this.rendering = false;
+                gpu.sync();
+                if (gpu === emulator.gpu) this.present();
+            }
+        });
+        emulator.audio.onStart.add(channel => reply({kind: 'audioStart', channel}));
+        emulator.audio.onStop.add(channel => reply({kind: 'audioStop', channel}));
+        emulator.audio.onPlayDataAsync.add((channel, channels, samples, left, right) => new Promise<number>(resolve => {
+            const token = ++this.token;
+            const data = samples.slice();
+            this.sounds.set(token, () => resolve(0));
+            reply({kind: 'audio', token, channel, channels, data, left, right, rate: emulator.audio.getChannelFrequency(channel),
+                realtime: emulator.audio.isClockedChannel(channel)}, [data.buffer]);
+        }));
+    }
+
+    private fail(error: unknown) {
+        if (this.failure) return;
+        this.failure = error instanceof Error ? error : new Error(String(error));
+        this.emulator.stop();
+        reply({kind: 'error', message: this.failure.message});
+    }
+
+    private startGraphics() {
+        const {gpu, controller, display} = this.emulator;
+        this.remote = false;
+        this.graphicsReady = false;
+        this.displayMatched = undefined;
+        if (!controller.getContributors().includes(this.input)) controller.addContributor(this.input);
+        if (this.ge) this.preparing = this.ge.reset(gpu);
+        else this.ge = new GeListClient(this.launch.ge, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
+        display.setHostVblankCallback(() => this.present());
+        this.preparing.then(() => {
+            if (gpu !== this.emulator.gpu || this.failure) return;
+            this.graphicsReady = true;
+            this.attachGe();
+        }, error => this.fail(error));
+    }
+
+    private attachGe() {
+        if (!this.graphicsReady || this.remote || this.rendering || !this.ge || this.failure) return;
+        const {gpu, context} = this.emulator;
+        const state = gpu.captureIdleState();
+        if (!state) return;
+        // Commands posted after the restore see this state even while the worker is acknowledging it.
+        void this.ge.restoreIdleState(state).catch(error => this.fail(error));
+        for (const [id, callback] of gpu.callbacks.entries()) this.ge.publishCallback(id, callback);
+        context.setGeBackend(this.ge);
+        this.remote = true;
+    }
+
+    private present() {
+        if (!this.graphicsReady) return;
+        this.attachGe();
+        const {display} = this.emulator;
+        if (this.remote) this.ge!.vblank(display.getFrameBuffer(false));
+        const matched = this.mailbox.displayMatches;
+        if (matched === this.displayMatched) return;
+        this.displayMatched = matched;
+        display.setEnabledDisplay(!matched);
+        reply({kind: 'display', webGpu: matched});
+    }
+
+    private async prepareSave() {
+        const ge = this.ge!;
+        if (this.remote) {
+            const state = await ge.captureIdleState();
+            if (!state) return false;
+            ge.flushVram();
+            this.emulator.gpu.restoreIdleState(state);
+        }
+        this.displayFrame = this.mailbox.frames ? await ge.captureDisplay() : undefined;
+        return true;
+    }
+
+    private async prepareRestore() {
+        const {context, gpu} = this.emulator;
+        this.graphicsReady = false;
+        this.remote = false;
+        context.setGeBackend();
+        await this.ge!.reset(gpu);
+        this.graphicsReady = true;
+    }
+
+    private showDialog(message: string, allOptions: SystemMessageOptions = {}) {
+        const {signal, ...options} = allOptions;
+        if (signal?.aborted) return Promise.resolve(undefined);
+        return new Promise<SystemMessageResult>(resolve => {
+            const token = ++this.token;
+            const abort = () => { reply({kind: 'dismissDialog', token}); this.dialogs.get(token)?.(undefined); };
+            signal?.addEventListener('abort', abort, {once: true});
+            this.dialogs.set(token, answer => {
+                this.dialogs.delete(token);
+                signal?.removeEventListener('abort', abort);
+                resolve(answer);
+            });
+            reply({kind: 'dialog', token, message, options: {language: this.emulator.config.language,
+                swapButtons: this.emulator.config.buttonPreference === ButtonPreference.JAP, ...options}});
+        });
+    }
+
+    private dismissDialogs() {
+        if (!this.dialogs.size) return;
+        for (const finish of this.dialogs.values()) finish(undefined);
+        reply({kind: 'dismissDialog'});
+    }
+
+    async start(request: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
+        try {
+            if (typeof request.source === 'string') await this.emulator.downloadAndExecuteAsync(request.source);
+            else await this.emulator.executeFileAsync(request.source);
+            if (this.failure) throw this.failure;
+            this.result(request.id, undefined, this.emulator.context.gameTitle);
+        } catch (error) {
+            this.result(request.id, error);
+        }
+    }
+
+    handle(request: Exclude<EmulatorWorkerRequest, {kind: 'start'}>) {
+        switch (request.kind) {
+            case 'audioDone':
+                this.sounds.get(request.token)?.();
+                this.sounds.delete(request.token);
+                break;
+            case 'dialogDone': this.dialogs.get(request.token)?.(request.answer); break;
+            case 'battery': Object.assign(this.emulator.battery, request.info); break;
+            case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
+            case 'load':
+            case 'save': {
+                const operation = request.kind === 'load' ? this.emulator.loadState(request.slot) : this.emulator.saveState(request.slot);
+                void operation.then(() => this.result(request.id), error => this.result(request.id, error));
+                break;
+            }
+        }
+    }
+
+    private result(id: number, error?: unknown, title?: string) {
+        reply({kind: 'result', id, error: error == null ? undefined : describeError(error), title,
+            slots: saveStateSlots.filter(slot => this.emulator.hasStateInSlot(slot))});
+    }
+}

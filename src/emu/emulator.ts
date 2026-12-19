@@ -14,7 +14,7 @@ import {getMemoryInstance, Memory} from "../core/memory";
 import {PspRtc} from "../core/rtc";
 import {InterruptManager} from "../core/interrupt";
 import {PspAudio} from "../core/audio";
-import {PspDisplay} from "../core/display";
+import {type DisplayCanvas, PspDisplay} from "../core/display";
 import {Battery} from "../core/battery";
 import {PspController} from "../core/controller";
 import {Config} from "../hle/config";
@@ -69,6 +69,7 @@ import {FileNotFoundError} from "../hle/vfs/errors";
 
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
+type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
 
 export class Emulator {
 	// @ts-ignore
@@ -86,9 +87,9 @@ export class Emulator {
 	fileManager: FileManager;
 	audio: PspAudio = new PspAudio();
     // @ts-ignore
-	canvas: HTMLCanvasElement;
+	canvas: DisplayCanvas;
     // @ts-ignore
-	webgpu_canvas: HTMLCanvasElement;
+	webgpu_canvas: DisplayCanvas;
     // @ts-ignore
 	display: PspDisplay;
     // @ts-ignore
@@ -133,7 +134,10 @@ export class Emulator {
     private stateOperationRunning = false;
     private persistentState?: {game: string, bindings: StateBindings, available: Set<number>};
     captureDisplayFrame?: () => DisplayFrameState | undefined;
-    restoreDisplayFrame?: (frame: DisplayFrameState) => void;
+    restoreDisplayFrame?: (frame: DisplayFrameState) => void | Promise<void>;
+    prepareDisplaySave?: () => Promise<boolean>;
+    prepareDisplayRestore?: () => Promise<void>;
+    onRuntimeStarted?: () => void;
 
     get hasSavedState() { return this.hasStateInSlot(1); }
 
@@ -176,7 +180,7 @@ export class Emulator {
                         data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
                             this.moduleManager.initializedModules);
                     }
-                });
+                }, this.prepareDisplaySave);
                 if (persistent && data) {
                     await storage.replaceFilesAsync([{path: this.stateFile(persistent.game, slot), data}]);
                     persistent.available.add(slot);
@@ -213,13 +217,14 @@ export class Emulator {
             let applied = false;
             try {
                 if (context !== this.context) throw new Error('The active game changed.');
-                await this.atStateBoundary(() => {
+                await this.atStateBoundary(async () => {
                     for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
                     const checkpoint = saved ? {...saved, restore: () => saved.state.restore()} :
                         decodeState(data!, persistent!.bindings, persistent!.game, files);
                     const channels = this.audio.playingChannels.elements.slice();
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
+                    if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     checkpoint.restore();
                     this.dismissSystemMessages?.();
                     applied = true;
@@ -250,9 +255,8 @@ export class Emulator {
         finally { this.stateOperationRunning = false; }
     }
 
-    private async atStateBoundary(operation: (vblankEnd: boolean) => {
-        vblankEnd: boolean, time: number, frame?: DisplayFrameState
-    } | void) {
+    private async atStateBoundary(operation: (vblankEnd: boolean) => StateBoundaryResult | Promise<StateBoundaryResult>,
+                                  prepare?: () => Promise<boolean>) {
         const context = this.context;
         const timeout = performance.now() + 5000;
         await waitAsync(0);
@@ -274,7 +278,12 @@ export class Emulator {
                     resume = undefined;
                 }
                 if (renderPending && !hostWork) resume ??= this.threadManager.pauseForSnapshot();
-                if (!Microtask.callbacks.length && !hostWork && !renderPending && !this.gpu.freezing.value) break;
+                if (!Microtask.callbacks.length && !hostWork && !renderPending && !this.gpu.freezing.value) {
+                    if (prepare || this.prepareDisplayRestore) resume ??= this.threadManager.pauseForSnapshot();
+                    if (!prepare || await prepare()) break;
+                    resume?.();
+                    resume = undefined;
+                }
                 if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
                 await waitAsync(16);
             }
@@ -285,7 +294,8 @@ export class Emulator {
             clock.leaveIdle();
             let restored;
             try {
-                restored = operation(vblankEnd);
+                restored = await operation(vblankEnd);
+                if (restored?.frame) await this.restoreDisplayFrame?.(restored.frame);
             } finally {
                 const rewindMs = restored ? performance.now() - restored.time : 0;
                 if (restored) {
@@ -297,7 +307,6 @@ export class Emulator {
                 this.display.resumeHostTimers(restored?.vblankEnd ?? vblankEnd, rewindMs);
                 this.controller.resumeHostSampling(rewindMs);
             }
-            if (restored?.frame) this.restoreDisplayFrame?.(restored.frame);
         } finally {
             resume?.();
         }
@@ -414,6 +423,7 @@ export class Emulator {
         this.display.vblankEnd.add(() => this.controller.frame(clock?.microseconds ?? this.rtc.getClockMicroseconds()))
         this.display.register()
         this.gpu.register()
+        this.onRuntimeStarted?.();
         this.audio.register()
         this.threadManager.register()
 
@@ -444,6 +454,12 @@ export class Emulator {
         if (!['elf', 'pbp', 'psp'].includes(format)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_OBJECT_FORMAT;
         if (this.context !== previous || !previous.threadManager.running) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
 
+        if (this.prepareDisplayRestore) {
+            if (this.stateOperationRunning) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
+            // Stop the guest and drain the renderer before resetting the shared RAM.
+            this.stop();
+            await this.prepareDisplayRestore();
+        }
         this.startRuntime(true);
         const directory = executable.path.lastIndexOf('/');
         this.fileManager.cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));

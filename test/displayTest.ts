@@ -2,6 +2,7 @@ import {PspDisplay} from '../src/core/display';
 import {InterruptManager, PspInterrupts} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
+import {WorkerInput} from '../src/emu/emulator_worker_protocol';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
@@ -248,6 +249,26 @@ describe('PSP scheduler clock', () => {
 });
 
 describe('PSP controller sampling', () => {
+    it('shares button and analogue input together with the CPU worker', () => {
+        const host = WorkerInput.create();
+        const worker = new WorkerInput(host.buffer);
+        const sample = new SceCtrlData();
+        worker.read(sample);
+        assert.equal(sample.lx, 128);
+        assert.equal(sample.ly, 128);
+
+        host.publish(PspCtrlButtons.leftTrigger | PspCtrlButtons.cross, 17, 253);
+        worker.read(sample);
+        assert.equal(sample.buttons, PspCtrlButtons.leftTrigger | PspCtrlButtons.cross);
+        assert.equal(sample.lx, 17);
+        assert.equal(sample.ly, 253);
+
+        host.publish(PspCtrlButtons.none, 128, 128);
+        worker.read(sample);
+        assert.equal(sample.buttons, PspCtrlButtons.none);
+        assert.equal(sample.lx, 128);
+        assert.equal(sample.ly, 128);
+    });
     it('sends neutral samples while a system overlay captures host input', () => {
         const controller = new PspController();
         const input = new class extends PspControllerContributor {}();

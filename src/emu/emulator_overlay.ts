@@ -7,6 +7,10 @@ import { dropboxClient } from '../hle/vfs/vfs_dropbox';
 import { EmulatorUI } from '../ui/emulator_ui';
 
 type CounterKey = Exclude<keyof GpuStats, 'onStats' | 'updateAndReset'>;
+export type DebugRenderer = Pick<WebGpuPspDrawDriver | WorkerPspDrawDriver, 'stats' | 'onDraw' | 'drawRatio' |
+    'getFramebufferSize' | 'setFramebufferSize' | 'redrawLastTransfer' | 'supportsLazyReadback' |
+    'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear' | 'preciseBlending' |
+    'fastBlend16Bit' | 'enableLazyReadback'>;
 
 const counters: [CounterKey, string][] = [
     ['timePerFrame', 'Frame time'],
@@ -40,10 +44,11 @@ export class DebugOverlay {
 
     constructor(
         root: HTMLElement,
-        private driver: WebGpuPspDrawDriver | WorkerPspDrawDriver,
+        private driver: DebugRenderer,
         cpuConfig: CpuConfig,
         private freezeGpu: (freeze: boolean) => void,
         dumpCommands: () => void,
+        setPrecision?: (precision: CpuConfig['vfpuPrecision']) => void,
     ) {
         this.metrics.className = 'debug-metrics';
         this.actions.className = 'debug-actions';
@@ -94,6 +99,7 @@ export class DebugOverlay {
         vfpu.addEventListener('change', () => {
             cpuConfig.vfpuPrecision = vfpu.value === 'fast' ? 'fast' : 'accurate';
             localStorage.setItem('jspspemu.vfpuPrecision', cpuConfig.vfpuPrecision);
+            setPrecision?.(cpuConfig.vfpuPrecision);
         });
         this.addField('VFPU precision', vfpu);
 

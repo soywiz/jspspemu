@@ -1,6 +1,7 @@
 import {Memory} from '../core/memory';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
+import type {GpuStats} from '../core/gpu/gpu_stats';
 
 export const vramPageSize = 4096;
 const pages = Memory.EDRAM_SIZE / vramPageSize;
@@ -12,7 +13,8 @@ export const enum GeResult {
 export const gpuWorkerSettings = ['enableColors', 'enableTextures', 'enableSkinning', 'enableBilinear', 'preciseBlending',
     'fastBlend16Bit', 'antialiasing', 'drawRatio'] as const;
 export type GpuWorkerSettings = Record<Exclude<typeof gpuWorkerSettings[number], 'drawRatio'>, boolean> &
-    {drawRatio: number; width: number; height: number};
+    {drawRatio: number; width: number; height: number; enableLazyReadback?: boolean};
+export type GpuWorkerStats = Omit<GpuStats, 'onStats' | 'updateAndReset'>;
 
 export type GpuWorkerControl =
     {kind: 'init'; canvas: OffscreenCanvas; shared: SharedArrayBuffer} |
@@ -20,6 +22,9 @@ export type GpuWorkerControl =
     {kind: 'reset'} |
     {kind: 'present'; frame: DisplayFrameBuffer} |
     {kind: 'redraw'; settings: GpuWorkerSettings} |
+    {kind: 'listStats'} |
+    {kind: 'freezeLists'; frozen: boolean} |
+    {kind: 'dumpLists'} |
     {kind: 'restore'; frame: DisplayFrameState | undefined; vram: Uint8Array; translation: number};
 
 export type GpuWorkerRequest = (GpuWorkerControl & {id: number}) |
@@ -30,6 +35,7 @@ export interface GpuWorkerReply {
     shown?: boolean;
     frames?: number;
     error?: string;
+    stats?: GpuWorkerStats;
 }
 
 type AsyncAtomics = typeof Atomics & {

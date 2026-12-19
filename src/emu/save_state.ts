@@ -26,6 +26,7 @@ export class SaveState {
             if (value instanceof InstructionCache || value instanceof InvalidatableCpuFunction ||
                 value instanceof BaseAsyncStream || value instanceof Promise || value instanceof PspControllerContributor || value instanceof MyStorage ||
                 (typeof CanvasRenderingContext2D !== 'undefined' && value instanceof CanvasRenderingContext2D) ||
+                (typeof OffscreenCanvasRenderingContext2D !== 'undefined' && value instanceof OffscreenCanvasRenderingContext2D) ||
                 (typeof ImageData !== 'undefined' && value instanceof ImageData)) return;
 
             objects.add(value);

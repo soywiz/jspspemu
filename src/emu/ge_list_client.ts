@@ -1,12 +1,14 @@
 import type {DisplayFrameBuffer} from '../core/display';
 import type {IdleGeState, PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
 import {DisplayListStatus, SyncType} from '../core/gpu/gpu_state';
+import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
 import {Memory} from '../core/memory';
 import type {Stream} from '../global/stream';
 import {PromiseFast} from '../global/utils';
 import {SceKernelErrors} from '../hle/SceKernelErrors';
 import type {GeInterface} from './context';
-import {gePageSize, type GeCommand, type GeListMailbox, type GeListReply, type GeListRequest, type GeListWait} from './ge_list_protocol';
+import {gePageSize, type GeCommand, type GeListMailbox, type GeListRequest, type GeListWait,
+    type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 
 type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessage' | 'close'>;
 
@@ -18,11 +20,12 @@ export class GeListClient implements GeInterface {
     private readonly hostWaits = new WeakMap<PromiseFast<number>, PromiseFast<void>>();
     private readonly waiters = new Map<number, {resolve: (value: number) => void; reject: (error: Error) => void; needsGuest?: () => void}>();
     private readonly snapshots = new Map<number, {resolve: (state: IdleGeState | undefined) => void; reject: (error: Error) => void}>();
+    private readonly frames = new Map<number, {resolve: (frame: DisplayFrameState | undefined) => void; reject: (error: Error) => void}>();
     private failure?: Error;
 
     constructor(private port: GeListPort, private mailbox: GeListMailbox, private gpu: PspGpu, private memory: Memory,
                 private onError: (error: Error) => void) {
-        port.onmessage = ({data}: MessageEvent<GeListReply>) => this.receive(data);
+        port.onmessage = ({data}: MessageEvent<GeRendererReply>) => this.receive(data);
         port.onmessageerror = () => this.fail(new Error('Could not read the GE worker reply.'));
         memory.setVramAccessHandler((start, size) => this.resolveVram(start, size));
     }
@@ -36,8 +39,10 @@ export class GeListClient implements GeInterface {
     private abort(error: Error) {
         for (const waiter of this.waiters.values()) waiter.reject(error);
         for (const snapshot of this.snapshots.values()) snapshot.reject(error);
+        for (const frame of this.frames.values()) frame.reject(error);
         this.waiters.clear();
         this.snapshots.clear();
+        this.frames.clear();
     }
 
     private fail(error: Error) {
@@ -47,7 +52,7 @@ export class GeListClient implements GeInterface {
         this.onError(error);
     }
 
-    private receive(data: GeListReply) {
+    private receive(data: GeRendererReply) {
         switch (data.kind) {
             case 'error': this.fail(new Error(data.message)); break;
             case 'waitDone': {
@@ -64,6 +69,15 @@ export class GeListClient implements GeInterface {
                 snapshot?.resolve(data.kind === 'snapshot' ? data.state : undefined);
                 break;
             }
+            case 'displayCaptured':
+            case 'displayRestored':
+            case 'hostDrawDone':
+            case 'listsReset': {
+                const frame = this.frames.get(data.sequence);
+                this.frames.delete(data.sequence);
+                frame?.resolve(data.kind === 'displayCaptured' ? data.frame : undefined);
+                break;
+            }
             case 'interrupt': {
                 const {id, token, pc, finish} = data.interrupt;
                 const handler = this.gpu.makeInterrupt(id, token, pc, finish);
@@ -74,9 +88,9 @@ export class GeListClient implements GeInterface {
         }
     }
 
-    private send(request: GeListRequest) {
+    private send(request: GeRendererRequest, transfer: Transferable[] = []) {
         if (this.failure) throw this.failure;
-        this.port.postMessage(request);
+        this.port.postMessage(request, transfer);
     }
 
     private vramChanges() {
@@ -117,6 +131,14 @@ export class GeListClient implements GeInterface {
         return new Promise<IdleGeState | undefined>((resolve, reject) => {
             this.snapshots.set(request.sequence, {resolve, reject});
             this.send(request);
+        });
+    }
+
+    private frameRequest(request: Extract<GeRendererRequest, {kind: 'hostDraw' | 'restoreDisplay' | 'captureDisplay' | 'resetLists'}>,
+                         transfer: Transferable[] = []) {
+        return new Promise<DisplayFrameState | undefined>((resolve, reject) => {
+            this.frames.set(request.sequence, {resolve, reject});
+            this.send(request, transfer);
         });
     }
 
@@ -237,4 +259,19 @@ export class GeListClient implements GeInterface {
     flushVram() { this.command({kind: 'flushVram'}); }
     captureIdleState() { return this.snapshotRequest({kind: 'snapshot', sequence: ++this.sequence}); }
     restoreIdleState(state: IdleGeState) { return this.snapshotRequest({kind: 'restore', sequence: ++this.sequence, state}); }
+
+    drawHostBatches(frame: DisplayFrameBuffer, transfer: BatchesTransfer) {
+        return this.frameRequest({kind: 'hostDraw', sequence: ++this.sequence, frame, transfer, vram: this.vramChanges()}, [transfer.buffer]);
+    }
+
+    captureDisplay() { return this.frameRequest({kind: 'captureDisplay', sequence: ++this.sequence}); }
+    restoreDisplay(frame: DisplayFrameState) { return this.frameRequest({kind: 'restoreDisplay', sequence: ++this.sequence, frame}); }
+
+    async reset(gpu: PspGpu) {
+        this.waiters.clear();
+        this.commandsThatMayStall.clear();
+        this.work = this.flushed = 0;
+        await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence});
+        this.gpu = gpu;
+    }
 }

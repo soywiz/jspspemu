@@ -2,6 +2,7 @@ import './emu/global';
 import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
+import { WorkerEmulatorController } from './emu/worker_emulator_controller';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
@@ -48,7 +49,8 @@ for (const slot of saveStateSlots) stateSlot.add(new Option(`Slot ${slot}`, Stri
 let touchEnabled = matchMedia('(pointer: coarse)').matches;
 let loading = false;
 let playing = false;
-let controller: EmulatorController | undefined;
+type PlayerController = EmulatorController | WorkerEmulatorController;
+let controller: PlayerController | undefined;
 let currentLaunch: string | File | undefined;
 let launchSequence = 0;
 let changingState = false;
@@ -118,14 +120,18 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
     backend.value = configuredBackend;
 }
 
-let initializing: Promise<EmulatorController> | undefined;
+let initializing: Promise<PlayerController> | undefined;
 async function initializeController() {
     if (controller) return controller;
     try {
-        initializing ??= EmulatorController.create(
+        const args = [
             element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
             touchControls, element('debug-overlay'), element<HTMLDialogElement>('psp-system-dialog'), screen,
-        );
+        ] as const;
+        const split = new URLSearchParams(location.search).get('ge') === 'lists';
+        initializing ??= split && crossOriginIsolated && typeof Worker !== 'undefined' &&
+            typeof SharedArrayBuffer !== 'undefined' && typeof args[0].transferControlToOffscreen === 'function' ?
+            Promise.resolve(new WorkerEmulatorController(...args)) : EmulatorController.create(...args);
         controller = await initializing;
         return controller;
     } finally {
@@ -185,7 +191,7 @@ function setStatus(state: string, label: string, title: string, details: string)
     message.hidden = state === 'playing';
 }
 
-function watchFrameRate(emulator?: EmulatorController) {
+function watchFrameRate(emulator?: PlayerController) {
     clearInterval(frameRateTimer);
     frameRate.hidden = true;
     if (!emulator) return;

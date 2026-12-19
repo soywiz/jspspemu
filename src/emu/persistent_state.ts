@@ -52,6 +52,7 @@ function external(value: object) {
     return value instanceof InstructionCache || value instanceof BaseAsyncStream || value instanceof MyStorage ||
         value instanceof PspControllerContributor ||
         (typeof CanvasRenderingContext2D !== 'undefined' && value instanceof CanvasRenderingContext2D) ||
+        (typeof OffscreenCanvasRenderingContext2D !== 'undefined' && value instanceof OffscreenCanvasRenderingContext2D) ||
         (typeof ImageData !== 'undefined' && value instanceof ImageData);
 }
 

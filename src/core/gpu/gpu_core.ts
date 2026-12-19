@@ -1259,6 +1259,7 @@ export class PspGpu implements Component {
 
     unregister() {
 		this.vblankSubscription?.cancel();
+		this.listRunner.reset();
 		this.clearBatches();
 		this.onDrawBatches.clear();
     }

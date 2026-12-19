@@ -1,0 +1,53 @@
+import type {BatteryInfo} from '../core/battery';
+import type {PspCtrlButtons, SceCtrlData} from '../core/controller';
+import type {CpuBackend, CpuConfig} from '../core/cpu/cpu_core';
+import type {PspLanguages} from '../hle/structs';
+import type {SystemMessageOptions, SystemMessageResult} from './context';
+
+export type EmulatorWorkerRequest =
+    {kind: 'start'; id: number; source: string | File; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
+        canvas: OffscreenCanvas; ram: SharedArrayBuffer; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
+    {kind: 'save' | 'load'; id: number; slot: number} |
+    {kind: 'audioDone'; token: number} |
+    {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
+    {kind: 'battery'; info: BatteryInfo} |
+    {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
+
+export type EmulatorWorkerReply =
+    {kind: 'result'; id: number; slots: number[]; title?: string; error?: string} |
+    {kind: 'audioStart' | 'audioStop'; channel: number} |
+    {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean} |
+    {kind: 'dialog'; token: number; message: string; options: Omit<SystemMessageOptions, 'signal'>} |
+    {kind: 'dismissDialog'; token?: number} |
+    {kind: 'gameIcon'; data: Uint8Array} |
+    {kind: 'display'; webGpu: boolean} |
+    {kind: 'error'; message: string};
+
+export class WorkerInput {
+    static create() { return new WorkerInput(new SharedArrayBuffer(12)); }
+    private readonly words = new Int32Array(this.buffer);
+    constructor(readonly buffer: SharedArrayBuffer) {}
+
+    publish(buttons: PspCtrlButtons, lx: number, ly: number) {
+        Atomics.add(this.words, 0, 1);
+        Atomics.store(this.words, 1, buttons);
+        Atomics.store(this.words, 2, lx | ly << 8);
+        Atomics.add(this.words, 0, 1);
+    }
+
+    read(data: SceCtrlData) {
+        // A host sample has two payload words. Read both from the same refresh.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const sequence = Atomics.load(this.words, 0);
+            if (sequence & 1) continue;
+            const buttons = Atomics.load(this.words, 1);
+            const axes = Atomics.load(this.words, 2);
+            if (sequence !== Atomics.load(this.words, 0)) continue;
+            if (sequence === 0) return;
+            data.buttons = buttons;
+            data.lx = axes & 255;
+            data.ly = axes >>> 8;
+            return;
+        }
+    }
+}

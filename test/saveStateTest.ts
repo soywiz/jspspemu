@@ -10,6 +10,7 @@ import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
+import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {assert, describe, it} from "./@microtest";
 
 const addToCounter = registerStateCallback('test.saveState.add', (counter: {value: number}, amount: number) => {
@@ -118,6 +119,79 @@ describe('save states', () => {
             completeHostWork?.();
             emulator.stop();
             await saving?.catch(() => undefined);
+        }
+    });
+
+    it('retries a busy worker display snapshot and restores display state after guest memory', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const address = 0x08001000;
+            emulator.memory.sb(address, 31);
+            const frame = {
+                transfer: null, normal: new Float32Array(3), texcoord: new Float32Array(2),
+                transferNormal: new Float32Array(3), transferTexcoord: new Float32Array(2),
+            };
+            let attempts = 0;
+            emulator.prepareDisplaySave = async () => {
+                await waitAsync(0);
+                return ++attempts > 1;
+            };
+            emulator.captureDisplayFrame = () => {
+                assert.equal(attempts, 2);
+                return frame;
+            };
+            await emulator.saveState();
+            assert.equal(attempts, 2);
+
+            emulator.memory.sb(address, 42);
+            let prepared = false;
+            let restored = false;
+            emulator.prepareDisplayRestore = async () => {
+                await waitAsync(0);
+                assert.equal(emulator.memory.lbu(address), 42);
+                prepared = true;
+            };
+            emulator.restoreDisplayFrame = async display => {
+                assert.ok(prepared);
+                assert.equal(emulator.memory.lbu(address), 31);
+                assert.equal(display, frame);
+                await waitAsync(0);
+                restored = true;
+            };
+            await emulator.loadState();
+            assert.ok(restored);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('drains worker graphics before replacing the program in shared memory', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const previous = emulator.context;
+            const address = 0x08001000;
+            emulator.memory.sb(address, 31);
+            const files = new MemoryVfs();
+            files.addFile('/replacement.elf', Uint8Array.of(0x7f, 0x45, 0x4c, 0x46).buffer);
+            previous.fileManager.mount('host0', files);
+            let prepared = false;
+            emulator.prepareDisplayRestore = async () => {
+                await waitAsync(0);
+                assert.equal(emulator.context, previous);
+                assert.ok(!previous.threadManager.running);
+                assert.equal(emulator.memory.lbu(address), 31);
+                prepared = true;
+            };
+            emulator['_loadAndExecuteAsync'] = async () => {
+                assert.ok(prepared);
+                assert.equal(emulator.memory.lbu(address), 0);
+            };
+            assert.equal(await previous.loadExec?.('host0:/replacement.elf', undefined), 0);
+        } finally {
+            emulator.stop();
         }
     });
 

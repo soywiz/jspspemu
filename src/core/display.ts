@@ -16,6 +16,8 @@ export interface DisplayFrameBuffer {
     pixelFormat: PixelFormat;
 }
 
+export type DisplayCanvas = HTMLCanvasElement | OffscreenCanvas;
+
 export interface IPspDisplay {
 	address: number;
 	bufferWidth: number;
@@ -99,7 +101,7 @@ const console = logger.named('display')
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     // The browser's display callback belongs to the current player, outside PSP save states.
     private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => void>();
-	private context: CanvasRenderingContext2D|null;
+	private context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
 	vblank = new Signal1<number>();
     vblankEnd = new Signal1<number>();
     // @ts-ignore
@@ -162,14 +164,14 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.vblankRest = inVblank ? Math.ceil((PspDisplay.VBLANK_SECONDS - phase) * PspDisplay.HORIZONTAL_SYNC_HZ) : -1;
     }
 
-	constructor(public memory: Memory, private interruptManager: InterruptManager, public canvas: HTMLCanvasElement,
-                private webgpuCanvas: HTMLCanvasElement, private clock?: EmulatedClock) {
+	constructor(public memory: Memory, private interruptManager: InterruptManager, public canvas: DisplayCanvas,
+                private webgpuCanvas: DisplayCanvas, private clock?: EmulatedClock) {
 		super();
 		if (this.canvas) {
             console.info('Canvas');
-			this.context = <CanvasRenderingContext2D>this.canvas.getContext('2d');
-			this.imageData = this.context.createImageData(this.canvas.width, this.canvas.height);
-			this.setEnabledDisplay(true);
+			this.context = this.canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+			if (this.context) this.imageData = this.context.createImageData(this.canvas.width, this.canvas.height);
+			this.setEnabledDisplay(!!this.context);
 		} else {
             console.info('NO Canvas');
 			this.context = null;
@@ -209,8 +211,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 	setEnabledDisplay(enable: boolean) {
 		//console.log(`display.setEnabledDisplay:${enable}`);
 		this.enabled = enable;
-		if (this.canvas) this.canvas.style.display = enable ? 'block' : 'none';
-		if (this.webgpuCanvas) this.webgpuCanvas.style.display = !enable ? 'block' : 'none';
+		if (this.canvas && 'style' in this.canvas) this.canvas.style.display = enable ? 'block' : 'none';
+		if (this.webgpuCanvas && 'style' in this.webgpuCanvas) this.webgpuCanvas.style.display = !enable ? 'block' : 'none';
 
 	}
 

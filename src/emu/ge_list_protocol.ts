@@ -63,10 +63,13 @@ export type GeListReply =
 
 export type GeRendererRequest = GeListRequest |
     {kind: 'hostDraw'; sequence: number; frame: DisplayFrameBuffer; transfer: BatchesTransfer; vram: GeVramChanges} |
-    {kind: 'restoreDisplay'; frame: DisplayFrameState};
+    {kind: 'restoreDisplay'; sequence: number; frame: DisplayFrameState} |
+    {kind: 'captureDisplay'; sequence: number} |
+    {kind: 'resetLists'; sequence: number};
 
 export type GeRendererReply = GeListReply |
-    {kind: 'hostDrawDone'; sequence: number};
+    {kind: 'hostDrawDone' | 'displayRestored' | 'listsReset'; sequence: number} |
+    {kind: 'displayCaptured'; sequence: number; frame: DisplayFrameState};
 
 const enum ReplyWord { Sequence, Result, Failed, PresentedFrames, DisplayMatches, Count }
 export const gePageSize = 4096;
