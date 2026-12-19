@@ -36,6 +36,7 @@ export class EmulatorController {
 
     private touch: Html5Touch;
     private debugOverlay: DebugOverlay;
+    private canvasFrames = 0;
 
     private constructor(private emulator: Emulator, private driver: WebGpuPspDrawDriver | WorkerPspDrawDriver,
                         canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
@@ -61,6 +62,7 @@ export class EmulatorController {
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
         emulator.canvas = canvas;
         emulator.webgpu_canvas = webgpuCanvas;
+        emulator.onRuntimeStarted = () => emulator.display.setHostCanvasFrameCallback(() => this.canvasFrames++);
         emulator.config.language = Config.detectLanguage();
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
         emulator.restoreDisplayFrame = frame => { if (frame) driver.restoreFrame(frame); };
@@ -135,6 +137,7 @@ export class EmulatorController {
 
     async load(source: string | File, backend: CpuBackend) {
         this.stop();
+        this.canvasFrames = 0;
         await this.driver.reset();
         this.emulator.cpuConfig.backend = backend;
         this.emulator.cpuConfig.compilation = new CpuCompilationStats();
@@ -163,7 +166,7 @@ export class EmulatorController {
 
     get hasSavedState() { return this.emulator.hasSavedState; }
     hasStateInSlot(slot: number) { return this.emulator.hasStateInSlot(slot); }
-    get presentedFrames() { return this.driver.stats.presentedFrames; }
+    get presentedFrames() { return this.driver.stats.presentedFrames + this.canvasFrames; }
     saveState(slot = 1) { return this.emulator.saveState(slot); }
     loadState(slot = 1) { return this.emulator.loadState(slot); }
 }

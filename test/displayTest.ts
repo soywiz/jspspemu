@@ -3,6 +3,7 @@ import {InterruptManager, PspInterrupts} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
+import {GeListMailbox} from '../src/emu/ge_list_protocol';
 import {selectPlayerExecution} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
@@ -10,6 +11,52 @@ import {KernelClock} from '../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
+    it('counts changed software frames separately from GE presentations, ignoring pitch padding and repeats', () => {
+        const memory = new TestMemory(0x14000);
+        const cpu = GeListMailbox.create();
+        const ge = new GeListMailbox(cpu.buffer);
+        let draws = 0;
+        const canvas = {
+            width: 2, height: 2,
+            getContext: () => ({
+                createImageData: () => ({width: 2, height: 2, data: new Uint8ClampedArray(16)}),
+                putImageData: () => draws++,
+                clearRect: () => {},
+            }),
+        } as unknown as OffscreenCanvas;
+        const display = new PspDisplay(memory, new InterruptManager(), canvas, null!);
+        display.setHostCanvasFrameCallback(() => cpu.addCanvasFrame());
+        display.address = 0x10000;
+        display.bufferWidth = 4;
+        ge.publishFrame(9, false);
+        display.update();
+        display.update();
+        memory.writeInt32(display.address + 8, 1); // Row padding is invisible.
+        display.update();
+        assert.equal(draws, 1);
+        assert.equal(cpu.presentedFrames, 10);
+        assert.equal(cpu.frames, 9); // GE capture still uses its own counter.
+        memory.writeInt32(display.address + 20, 1);
+        display.update();
+        assert.equal(cpu.presentedFrames, 11);
+        display.setEnabledDisplay(false);
+        ge.publishFrame(10, true);
+        display.update();
+        assert.equal(cpu.presentedFrames, 12);
+        display.setEnabledDisplay(true);
+        display.update();
+        assert.equal(cpu.presentedFrames, 13);
+        display.address = 0;
+        display.update();
+        assert.equal(cpu.presentedFrames, 13);
+        display.address = 0x10000;
+        display.update();
+        assert.equal(cpu.presentedFrames, 14);
+        display.restoreClock(new KernelClock(() => {}), 0);
+        display.update();
+        assert.equal(cpu.presentedFrames, 15);
+    });
+
     it('selects separate CPU and GE workers on a capable page without a URL flag', () => {
         assert.equal(selectPlayerExecution(true, null, null), 'split-workers');
         assert.equal(selectPlayerExecution(true, null, 'lists'), 'split-workers');

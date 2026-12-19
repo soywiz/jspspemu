@@ -118,6 +118,7 @@ class WorkerRuntime {
         if (this.ge) this.preparing = this.ge.reset(gpu);
         else this.ge = new GeListClient(this.launch.ge, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
         display.setHostVblankCallback(() => this.present());
+        display.setHostCanvasFrameCallback(() => this.mailbox.addCanvasFrame());
         this.preparing.then(() => {
             if (gpu !== this.emulator.gpu || this.failure) return;
             this.graphicsReady = true;

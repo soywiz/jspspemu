@@ -73,7 +73,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, Count,
 }
 export const gePageSize = 4096;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -93,6 +93,9 @@ export class GeListMailbox {
     constructor(readonly buffer: SharedArrayBuffer) {}
 
     get frames() { return Atomics.load(this.words, ReplyWord.PresentedFrames); }
+    // The CPU and GE publish independently. Keep the GE count separate for state capture.
+    get presentedFrames() { return this.frames + Atomics.load(this.words, ReplyWord.CanvasFrames); }
+    addCanvasFrame() { Atomics.add(this.words, ReplyWord.CanvasFrames, 1); }
     get displayMatches() { return Atomics.load(this.words, ReplyWord.DisplayMatches) !== 0; }
 
     publishFrame(frames: number, matches: boolean) {

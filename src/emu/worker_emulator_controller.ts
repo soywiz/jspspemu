@@ -251,7 +251,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     }
 
     clearTouchControls() { this.touch.clear(); }
-    get presentedFrames() { return this.session?.mailbox.frames ?? 0; }
+    get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
 
     async saveState(slot = 1) { await this.changeState('save', slot); }

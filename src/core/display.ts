@@ -101,6 +101,7 @@ const console = logger.named('display')
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     // The browser's display callback belongs to the current player, outside PSP save states.
     private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => void>();
+    private static readonly hostCanvasFrames = new WeakMap<PspDisplay, {present: () => void, previous: Uint8Array, valid: boolean}>();
 	private context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
 	vblank = new Signal1<number>();
     vblankEnd = new Signal1<number>();
@@ -184,6 +185,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 		if (!this.enabled) return;
         const baseAddress = this.address & Memory.MASK;
 		if (!baseAddress || !this.memory.isValidAddress(baseAddress) || !this.bufferWidth) {
+            this.invalidateCanvasFrame();
 			this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
 			return;
 		}
@@ -196,7 +198,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         const available = Math.floor(this.memory.availableAfterAddress(baseAddress) / bytesPerPixel) * bytesPerPixel;
         const size = Math.min(available, (height - 1) * pitch + rowBytes);
         const source = this.memory.readBytes(baseAddress, size);
-        const pixels = ArrayBufferUtils.uint8ToUint32(imageData.data as unknown as Uint8Array);
+        const rgba = new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength);
+        const pixels = ArrayBufferUtils.uint8ToUint32(rgba);
         if (pitch === rowBytes) {
             PixelConverter.decode(this.pixelFormat, source, pixels, false);
         } else {
@@ -205,11 +208,30 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
                 PixelConverter.decode(this.pixelFormat, row, pixels.subarray(y * width, (y + 1) * width), false);
             }
         }
-		this.context.putImageData(imageData, 0, 0);
+        // Movies can repeat a frame at every other vblank, even when the
+        // game flips addresses. Compare visible pixels only, excluding pitch.
+        const host = PspDisplay.hostCanvasFrames.get(this);
+        if (host?.valid && ArrayBufferUtils.equalBytes(host.previous, rgba)) return;
+        this.context.putImageData(imageData, 0, 0);
+        if (host) {
+            if (host.previous.length !== rgba.length) host.previous = new Uint8Array(rgba.length);
+            host.previous.set(rgba);
+            host.valid = true;
+            host.present();
+        }
 	}
 
+    setHostCanvasFrameCallback(present: () => void) {
+        PspDisplay.hostCanvasFrames.set(this, {present, previous: new Uint8Array(0), valid: false});
+    }
+
+    private invalidateCanvasFrame() {
+        const host = PspDisplay.hostCanvasFrames.get(this);
+        if (host) host.valid = false;
+    }
+
 	setEnabledDisplay(enable: boolean) {
-		//console.log(`display.setEnabledDisplay:${enable}`);
+        if (this.enabled && !enable) this.invalidateCanvasFrame();
 		this.enabled = enable;
 		if (this.canvas && 'style' in this.canvas) this.canvas.style.display = enable ? 'block' : 'none';
 		if (this.webgpuCanvas && 'style' in this.webgpuCanvas) this.webgpuCanvas.style.display = !enable ? 'block' : 'none';
@@ -252,6 +274,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     }
 
     restoreClock(clock: EmulatedClock, savedAt: number) {
+        this.invalidateCanvasFrame();
         if (this.clock) return;
         // Browser states made with a wall-clock display retain their position
         // within the PSP refresh when loading on an emulated display clock.
