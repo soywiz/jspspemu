@@ -1,5 +1,6 @@
 
-import {getMemoryInstance} from "../src/core/memory";
+import {DataCacheOperation} from "../src/core/cpu_data_cache";
+import {createSharedMemory, getMemoryInstance, Memory} from "../src/core/memory";
 import {assert, before, after, it, describe} from "./@microtest";
 
 export function ext() { }
@@ -7,6 +8,30 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('shares the GE bus view and VRAM with a second memory instance', () => {
+        const ramSize = 4096;
+        const {memory: cpu, buffer} = createSharedMemory(undefined, ramSize);
+        const {memory: ge} = createSharedMemory(buffer, ramSize);
+        const list = Memory.MAIN_OFFSET + 64;
+
+        cpu.sw(list, 0x0c000000);
+        assert.equal(ge.readGeWord(list >>> 2), 0);
+        assert.equal(ge.readGeBytes(list, 4)[3], 0);
+        cpu.maintainDataCacheLine(DataCacheOperation.Writeback, list);
+        assert.equal(ge.readGeWord(list >>> 2), 0x0c000000);
+        assert.equal(ge.readGeBytes(list, 4)[3], 0x0c);
+
+        cpu.enableWasmMemory();
+        ge.sw(Memory.DEFAULT_FRAME_ADDRESS, 0x12345678);
+        assert.equal(cpu.lwu(Memory.DEFAULT_FRAME_ADDRESS), 0x12345678);
+        const vram = cpu.getPointerStream(Memory.DEFAULT_FRAME_ADDRESS, 4)!;
+        const captured = vram.toArrayBuffer();
+        assert.ok(captured instanceof ArrayBuffer);
+        vram.writeUInt32(0x87654321);
+        assert.equal(ge.lwu(Memory.DEFAULT_FRAME_ADDRESS), 0x87654321);
+        assert.equal(new DataView(captured).getUint32(0, true), 0x12345678);
+    });
+
 	it('memory_hash', () => {
 		for (let n = 0; n < 400; n++) {
 			memory.hash(0x08000000, 1 * 1024 * 1024);

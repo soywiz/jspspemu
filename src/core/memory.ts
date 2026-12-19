@@ -173,7 +173,7 @@ export abstract class Memory {
         this.sw(address + 12, w);
     }
 
-	protected getBuffer(address: number):ArrayBuffer { throw `Must override`; }
+	protected getBuffer(address: number):ArrayBufferLike { throw `Must override`; }
 	protected getOffsetInBuffer(address: number):number { throw `Must override`; }
 	availableAfterAddress(address: number): number { throw `Must override`; }
 
@@ -690,7 +690,7 @@ export abstract class Memory {
 	}
 
 	dump(name = 'memory.bin') {
-		saveAs(new Blob([this.getPointerDataView(0x08000000, 0x2000000)]), name);
+		saveAs(new Blob([this.readArrayBuffer(0x08000000, 0x2000000)]), name);
 	}
 }
 
@@ -699,7 +699,7 @@ export const MemoryFields = fields<Memory>()
 const guestMemoryBase = 65536;
 
 class FastMemory extends Memory {
-	private buffer!: ArrayBuffer;
+	private buffer!: ArrayBufferLike;
 	private s8!: Int8Array;
 	private u8!: Uint8Array;
 	private s16!: Int16Array;
@@ -712,12 +712,12 @@ class FastMemory extends Memory {
 
 	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
 
-	constructor(private size: number) {
+	constructor(private size: number, shared?: SharedArrayBuffer) {
 		super();
-		this.setBuffer(new ArrayBuffer(guestMemoryBase + size));
+		this.setBuffer(shared ?? new ArrayBuffer(guestMemoryBase + size));
 	}
 
-    private setBuffer(buffer: ArrayBuffer) {
+    private setBuffer(buffer: ArrayBufferLike) {
         this.buffer = buffer;
         const size = guestMemoryBase + this.size;
         this.s8 = new Int8Array(buffer, 0, size);
@@ -731,7 +731,7 @@ class FastMemory extends Memory {
     }
 
     enableWasmMemory(preserve = true) {
-        if (this.triedWasmMemory || typeof WebAssembly === 'undefined') return;
+        if (this.triedWasmMemory || typeof WebAssembly === 'undefined' || !(this.buffer instanceof ArrayBuffer)) return;
         this.triedWasmMemory = true;
         // Keep the register scratch space and cache metadata before PSP memory.
         const pages = Math.ceil(this.size / guestMemoryBase) + 1;
@@ -843,7 +843,7 @@ class FastMemory extends Memory {
 		return this.u32[(guestMemoryBase >>> 2) + address];
     }
 
-	protected getBuffer(address: number):ArrayBuffer { return this.buffer; }
+	protected getBuffer(address: number):ArrayBufferLike { return this.buffer; }
 	protected getOffsetInBuffer(address: number):number { return guestMemoryBase + (address & MASK); }
 
 	availableAfterAddress(address: number): number {
@@ -1041,6 +1041,15 @@ export function create(mainRamSize = Memory.STANDARD_RAM_SIZE): Memory {
 	} else {
 		return new LowMemory(mainRamSize);
 	}
+}
+
+export function createSharedMemory(buffer?: SharedArrayBuffer, mainRamSize = Memory.STANDARD_RAM_SIZE):
+    {memory: Memory; buffer: SharedArrayBuffer} {
+    const size = Memory.MAIN_OFFSET + mainRamSize + 4;
+    const byteLength = guestMemoryBase + size;
+    const shared = buffer ?? new SharedArrayBuffer(byteLength);
+    if (shared.byteLength !== byteLength) throw new RangeError('Unexpected size for shared guest memory.');
+    return {memory: new FastMemory(size, shared), buffer: shared};
 }
 
 let _instance: Memory | null = null;

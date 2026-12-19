@@ -172,7 +172,7 @@ export class sceAtrac3plus {
         return {codec: codec as CodecType, info, data, capacity: capacity < 0 ? available : Math.min(capacity, available)};
     }
 
-    private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array<ArrayBuffer>, address: number, capacity: number) {
+    private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array, address: number, capacity: number) {
         id.info = info;
         id.guestBuffer = address;
         id.guestCapacity = capacity;

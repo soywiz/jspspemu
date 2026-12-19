@@ -180,7 +180,7 @@ export class FileAsyncStream extends BaseAsyncStream {
 export class Stream {
 	static INVALID = Stream.fromArray([]);
 
-	constructor(protected data: DataView<ArrayBuffer>, protected offset: number = 0) {
+	constructor(protected data: DataView<ArrayBufferLike>, protected offset: number = 0) {
 	}
 
 	static fromArrayBuffer(data: ArrayBuffer) {
@@ -242,8 +242,9 @@ export class Stream {
 	}
 
 	toArrayBuffer() {
-
-		return this.data.buffer.slice(this.data.byteOffset, this.data.byteOffset + this.data.byteLength);
+		const {buffer, byteOffset, byteLength} = this.data;
+		if (buffer instanceof ArrayBuffer) return buffer.slice(byteOffset, byteOffset + byteLength);
+		return new Uint8Array(buffer, byteOffset, byteLength).slice().buffer;
 	}
 
 	clone() {
