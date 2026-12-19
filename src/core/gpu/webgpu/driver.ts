@@ -471,9 +471,10 @@ export class WebGpuPspDrawDriver {
             const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
             const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
                 Math.hypot(c.x - b.x, c.y - b.y));
-            // Expand each edge by at least one GE subpixel when possible. The fragment shader
-            // applies the GE edge equations, so WebGPU can submit pixels on either side of a shared edge.
-            const expansion = Math.min(1, 3 / 16 * longestEdge / twiceArea);
+            // Native coverage tests GE subpixels after expanding the triangle.
+            // At higher scales use WebGPU sample positions for all adjacent
+            // triangles, retaining the GE planes for texture coordinates and LOD.
+            const expansion = this.frame.ratio > 1 && !this.preciseBlending ? 0 : Math.min(1, 3 / 16 * longestEdge / twiceArea);
             const canvasScale = this.getScaleRatio();
             const centerX = (a.x + b.x + c.x) / 3 * canvasScale;
             const centerY = (a.y + b.y + c.y) / 3 * canvasScale;
@@ -794,8 +795,11 @@ export class WebGpuPspDrawDriver {
             (projectedSprite ? -viewport.height * 2 : height) / capacity,
             (viewport.x - offset.x) * 2 / drawWidth - 1, 1 - (viewport.y - offset.y) * 2 / capacity);
         const ratio = this.frame.ratio;
-        const step = (texturePlanes && !textureProjection) || (!vs.transform2D && !line && vs.position === NumericEnum.Float) ||
-            projectedSprite || point ? 0 : 1 / 16;
+        // A shared edge must land on the same subpixel regardless of batch
+        // size, vertex format or whether the draw has a GE texture plane.
+        const unbiased = (triangle && !this.preciseBlending) || (texturePlanes && !textureProjection) ||
+            (!vs.transform2D && !line && vs.position === NumericEnum.Float) || projectedSprite || point;
+        const step = unbiased ? 0 : 1 / 16;
         const x = throughSprite ? 0 : line ? step : -step;
         // WebGPU covers the top/left edges of a primitive. Keep sprite edges on
         // their exact subpixels and put integer lines inside the addressed row.

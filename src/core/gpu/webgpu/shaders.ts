@@ -388,7 +388,7 @@ fn stripVertex(raw: u32) -> u32 {
                 xy = (center / size - 0.5) * flips * clip.w;
             }
         }
-        if (has(TexturePlane) && !has(Projection)) {
+        if (has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0) {
             let i = select(select(2, 1, id == p.vertexIds.y), 0, id == p.vertexIds.x);
             let screen = vec2f(p.vertexX[i], p.vertexY[i]);
             let center = vec2f(dot(p.vertexX.xyz,vec3f(1.0/3.0)),dot(p.vertexY.xyz,vec3f(1.0/3.0)));
@@ -698,7 +698,7 @@ struct Fragment {
         rgba = combine(rgba,sampleTexture(uv,lodQ,gradient));
     }
     if (has(Depth) && !(depth >= p.depth.z && depth <= p.depth.w)) { discard; }
-    if (has(TexturePlane) && !has(Projection) && !inside(subpixel)) { discard; }
+    if (has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 && !inside(subpixel)) { discard; }
     if (!alphaPass(rgba.a) || (p.alphaTest.w != 0 && (rgba.a & p.alphaTest.w) == 0)) { discard; }
     var rgb = clamp(rgba.rgb + vec3i(round(specular * 255.0)),vec3i(0),vec3i(255));
     if (has(Fog)) {

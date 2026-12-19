@@ -4,7 +4,7 @@ import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
 import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
-import {OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from '../src/core/gpu/gpu_vertex';
+import {maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from '../src/core/gpu/gpu_vertex';
 import {WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {PixelFormat} from '../src/core/pixelformat';
@@ -51,6 +51,41 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('covers a diagonal shared by a batched mesh and an individual texture plane', async () => {
+        const {state, memory, buffer} = atlas();
+        // Put the shared edge one GE subpixel past the pixel centers. Split
+        // the square across the two triangle paths used by the renderer.
+        const triangle = (xy: number[][], count: number) => {
+            const vertices = xy.flatMap(([x,y]) => [6, 6, x + 1 / 16, y, 0]);
+            const data = Float32Array.from(Array.from({length: count}, () => vertices).flat());
+            buffer.addVertices(new Uint8Array(data.buffer), count * 3, data.byteLength);
+            return buffer.createBatch(state, PrimitiveType.Triangles);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            triangle([[2,2],[2,18],[18,2]], maxTexturePlaneTriangles + 1),
+            triangle([[2,18],[18,18],[18,2]], 1),
+        ]);
+        for (const scale of [1, 2, 3, 4]) {
+            memory.reset();
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480 * scale, 272 * scale), new GpuStats(), memory);
+            try {
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                let holes = 0;
+                let extra = 0;
+                for (let y = 0; y < 20 * scale; y++) for (let x = 0; x < 20 * scale; x++) {
+                    if (x >= 2 * scale && y >= 2 * scale && x < 18 * scale && y < 18 * scale) {
+                        if (color(x, y) !== 0x00ff00) holes++;
+                    } else if (color(x, y) !== 0) extra++;
+                }
+                assert.equal(holes, 0);
+                assert.equal(extra, 0);
+            } finally {
+                driver.dispose();
+            }
+        }
+    });
+
     it('keeps neighbouring texels out of aligned, half-pixel and stretched sprites', async () => {
         const {state, memory, buffer} = atlas();
         const sprite = (x: number, size: number, offset = 0) => [
