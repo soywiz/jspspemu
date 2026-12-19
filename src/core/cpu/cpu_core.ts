@@ -2799,7 +2799,8 @@ export class FunctionGenerator {
         const func = ast.func(
             info.start,
             ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0, wordAddress = 0;
-                const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;
+                const memory = state.memory, s32 = memory.s32, gpr = state.gpr, gpr_f = state.gpr_f;
+                const fpr = state.fpr, fpr_i = state.fpr_i, vfpr = state.vfpr, vfpr_i = state.vfpr_i;
                 const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;`),
             ast.raw_stm(`${state_jumpCall} = null; return;`),
             []

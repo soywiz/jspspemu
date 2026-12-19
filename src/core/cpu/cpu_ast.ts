@@ -300,12 +300,12 @@ export class MipsAstBuilder extends AstBuilder {
 	tempr(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.temp[${index}]`); }
 	vector_vs(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.vector_vs[${index}]`); }
 	vector_vt(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.vector_vt[${index}]`); }
-	vfpr(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.vfpr[${index}]`); }
+	vfpr(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`vfpr[${index}]`); }
 	vfprc(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.vfprc[${index}]`); }
 
-	vfpr_i(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.vfpr_i[${index}]`); }
-	fpr(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.fpr[${index}]`); }
-	fpr_i(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`state.fpr_i[${index}]`); }
+	vfpr_i(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`vfpr_i[${index}]`); }
+	fpr(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`fpr[${index}]`); }
+	fpr_i(index: number): ANodeExprLValueVar { return new ANodeExprLValueVar(`fpr_i[${index}]`); }
 	lo() { return new ANodeExprLValueVar('state.LO'); }
 	hi() { return new ANodeExprLValueVar('state.HI'); }
 	ic() { return new ANodeExprLValueVar('state.IC'); }

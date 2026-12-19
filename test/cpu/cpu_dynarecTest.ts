@@ -4,7 +4,7 @@ import {CpuDataCache, DataCacheOperation} from '../../src/core/cpu_data_cache';
 import {Memory, TestMemory} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
-import {assert, describe, it} from '../@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 
 describe('Dynarec regions', () => {
     const entry = 0x100;
@@ -17,6 +17,26 @@ describe('Dynarec regions', () => {
         state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
         return state;
     }
+
+    it('binds floating-point views once per execution of a shared compiled region', () => {
+        const state = cpu();
+        const other = state.clone();
+        const code = [0x460208c0, 0x46011902, ret, 0]; // f3 = f1 + f2, f4 = f3 * f1
+        code.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+        const block = state.getFunction(entry);
+        for (const [thread, x] of [[state, 2], [other, 3]] as const) {
+            const registers = thread.fpr;
+            registers[1] = x;
+            registers[2] = 4;
+            let reads = 0;
+            Object_definePropertyTemporarilly(thread, 'fpr', {
+                configurable: true, get: () => { reads++; return registers; },
+            }, () => block.execute(thread));
+            assert.equal(reads, 1);
+        }
+        assert.equal(state.fpr[4], 12);
+        assert.equal(other.fpr[4], 21);
+    });
 
     it('uses fast scalar math only with compatible live FCR31 settings', () => {
         const state = cpu();

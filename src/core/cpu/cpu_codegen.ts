@@ -50,7 +50,7 @@ function i_simm16(i: Instruction) { return imm32(i.imm16); }
 function i_uimm16(i: Instruction) { return u_imm32(i.u_imm16); }
 function rs_imm16(i: Instruction) { return binop(binop(gpr(i.rs), '+', imm32(i.imm16)), '|', imm32(0)); }
 // Keep the original address for VRAM, aliases, MMIO and the accurate data cache.
-const ramWord = ast.raw(`memory.s32[(${guestMemoryBase} + wordAddress) >>> 2]`);
+const ramWord = ast.raw(`s32[(${guestMemoryBase} + wordAddress) >>> 2]`);
 function directWord(i: Instruction) {
     return ast.raw(`(wordAddress = ${rs_imm16(i).toJs()}) >= ${Memory.MAIN_OFFSET} && wordAddress < memory.directRamEnd`);
 }
@@ -378,7 +378,7 @@ export class InstructionAst {
 
 	"lv.q"(i: Instruction) {
         const registers = getVectorRegs(i.VT5_1, VectorSize.Quad);
-        return call_stm(`memory.${MemoryFields.loadQuad}`, [address_RS_IMM14(i), ast.raw(`state.${CpuStateFields.vfpr_i}`),
+        return call_stm(`memory.${MemoryFields.loadQuad}`, [address_RS_IMM14(i), ast.raw('vfpr_i'),
             ...registers.map(imm32)]);
     }
 	"lvl.q"(i: Instruction) { return call_stm(`state.${CpuStateFields.lvl_q}`, [address_RS_IMM14(i, 0), ast.array(getVectorRegs(i.VT5_1, VectorSize.Quad).map(item => imm32(item)))]); }
