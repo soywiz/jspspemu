@@ -3066,6 +3066,8 @@ describe('gpu', () => {
         memory.sw(address, 0xFF112233);
         state.texture.clut.load(memory, 1);
         const first = drawBuffer.createBatch(state, PrimitiveType.Points);
+        state.texture.clut.load(memory, 1);
+        const repeated = drawBuffer.createBatch(state, PrimitiveType.Points);
         memory.sw(address, 0xFF445566);
         state.texture.clut.load(memory, 1);
         const second = drawBuffer.createBatch(state, PrimitiveType.Points);
@@ -3073,7 +3075,7 @@ describe('gpu', () => {
         state.texture.clut.load(memory, 0);
         const third = drawBuffer.createBatch(state, PrimitiveType.Points);
 
-        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, [first, second, third]);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(drawBuffer, [first, repeated, second, third]);
         new Uint8Array(transfer.buffer)[transfer.batches[0].textureLow] = 0;
         const uploaded: number[] = [];
         const device = {
@@ -3084,10 +3086,24 @@ describe('gpu', () => {
         } as unknown as GPUDevice;
         const params = new DrawParameters();
         const textures = new TextureHandler(device, new GpuStats());
-        const views = transfer.batches.map(batch => textures.bindTexture(params, state, true, transfer.buffer, batch));
-        assert.ok(views[0] !== views[1]);
-        assert.equal(views[1], views[2]);
+        const checks: number[] = [];
+        const views = transfer.batches.map(batch => {
+            const before = textures.stats.textureBytesChecked;
+            const view = textures.bindTexture(params, state, true, transfer.buffer, batch);
+            checks.push(textures.stats.textureBytesChecked - before);
+            return view;
+        });
+        assert.equal(views[0], views[1]);
+        assert.ok(views[1] !== views[2]);
+        assert.equal(views[2], views[3]);
+        assert.equal(checks[1], state.texture.clut.snapshot.byteLength);
+        assert.equal(checks[3], 0);
         assert.equal(uploaded.join(','), [0xFF112233, 0xFF445566].join(','));
+        // The same offsets in another transfer can contain different indices.
+        textures.startFrame();
+        new Uint8Array(transfer.buffer)[transfer.batches[3].textureLow] = 1;
+        textures.bindTexture(params, state, true, transfer.buffer, transfer.batches[3]);
+        assert.equal(uploaded[2], 0xFF000000);
     });
 
     it('transfers vertex 65535 of a full sprite batch as a 32-bit index', () => {

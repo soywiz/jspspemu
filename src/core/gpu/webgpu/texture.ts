@@ -38,8 +38,8 @@ class Texture {
 
     constructor(private device: GPUDevice, private stats: GpuStats, private getDecodePixels: (count: number) => Uint32Array) {}
 
-    matchesTransfer(batch: OptimizedBatchTransfer, paletteOffset: number) {
-        return this.dataOffset === batch.textureLow && this.paletteOffset === paletteOffset &&
+    matchesImageRanges(batch: OptimizedBatchTransfer) {
+        return this.dataOffset === batch.textureLow &&
             this.sources[0]?.byteLength === batch.textureHigh - batch.textureLow &&
             (this.mipmapRanges?.length ?? 0) === (batch.mipmapRanges?.length ?? 0) &&
             !this.mipmapRanges?.some(({offset, length}, level) =>
@@ -213,17 +213,22 @@ export class TextureHandler {
 
         const decodeKey = textureState.getDecodeKey();
         const paletteOffset = hasClut ? batch.clutLow : -1;
-        if (!texture.valid || texture.decodeKey !== decodeKey || !texture.matchesTransfer(batch, paletteOffset)) {
+        // A CLUT load snapshots the palette even when its bytes are unchanged.
+        // The image and all mip levels at the same offsets are immutable until startFrame().
+        const sameImage = texture.valid && texture.decodeKey === decodeKey && texture.matchesImageRanges(batch);
+        if (!sameImage || texture.paletteOffset !== paletteOffset) {
             const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
             const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
             const sources = [textureData, ...(batch.mipmapRanges ?? []).map(range =>
                 range.length ? new Uint8Array(buffer, range.offset, range.length) : null)];
             this.stats.textureChecks++;
             this.stats.textureBytesChecked += clutData.byteLength;
-            for (const source of sources) this.stats.textureBytesChecked += source?.byteLength ?? 0;
-
-
-            if (texture.decodeKey !== decodeKey || !texture.matches(sources, clutData)) {
+            if (!sameImage) {
+                for (const source of sources) this.stats.textureBytesChecked += source?.byteLength ?? 0;
+            }
+            const matches = sameImage ? ArrayBufferUtils.equalBytes(texture.palette!, clutData) :
+                texture.decodeKey === decodeKey && texture.matches(sources, clutData);
+            if (!matches) {
                 const fingerprint = textureFingerprint(sources, clutData);
                 entry.keepVersions ||= !!texture.resource && texture.lastUsed === this.frame;
                 const key = this.versionKey(addressKey, decodeKey, fingerprint);
