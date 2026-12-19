@@ -21,6 +21,7 @@ These notes reconstruct the conversation from repository history, retained verif
 - [Tekken character assets and live save-state coverage](2026-12-19-tekken-assets-and-live-savestates.md)
 - [Tekken combat profiling and worker experiments](2026-12-19-tekken-cpu-and-ge-worker-experiments.md)
 - [CPU and GE workers in the browser player](2026-12-19-worker-player-integration.md)
+- [Tekken Arcade round timing through the knockout](2026-12-19-tekken-arcade-round-timing.md)
 
 ## Execution metadata
 
