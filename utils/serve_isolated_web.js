@@ -18,7 +18,7 @@ async function serve() {
         request.pipe(upstream);
     });
     server.on('error', error => { console.error(error.message); void build.dispose(); process.exitCode = 1; });
-    server.listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${server.address().port}/?ge=lists`));
+    server.listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${server.address().port}/`));
 }
 
 serve().catch(error => { console.error(error); process.exitCode = 1; });

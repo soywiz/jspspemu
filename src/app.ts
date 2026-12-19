@@ -3,6 +3,7 @@ import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
 import { WorkerEmulatorController } from './emu/worker_emulator_controller';
+import { selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
@@ -30,6 +31,9 @@ const touchControls = element('touch-buttons');
 const touchToggle = element<HTMLButtonElement>('toggle-touch');
 const developerPanel = element<HTMLDialogElement>('developer-tools');
 const developerToggle = element<HTMLButtonElement>('show-developer-tools');
+const workers = element<HTMLInputElement>('use-workers');
+const workerStatus = element('worker-status');
+const reloadForWorkers = element<HTMLButtonElement>('reload-for-workers');
 const choose = element<HTMLButtonElement>('choose-file');
 const fileInput = element<HTMLInputElement>('load_file');
 const urlInput = element<HTMLInputElement>('game-url');
@@ -120,6 +124,23 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
     backend.value = configuredBackend;
 }
 
+const workersKey = 'jspspemu.workers';
+const workersAvailable = globalThis.crossOriginIsolated === true && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' &&
+    typeof OffscreenCanvas !== 'undefined' && typeof element<HTMLCanvasElement>('canvas').transferControlToOffscreen === 'function';
+const execution = selectPlayerExecution(workersAvailable, localStorage.getItem(workersKey),
+    new URLSearchParams(location.search).get('ge'));
+workers.checked = execution !== 'main';
+workers.disabled = !workersAvailable;
+workerStatus.textContent = !workersAvailable ? 'Separate workers require cross-origin isolation and browser support for worker rendering.' :
+    execution === 'split-workers' ? 'CPU and GE run in separate workers.' :
+    execution === 'renderer-worker' ? 'WebGPU rendering runs in a worker.' : 'CPU and GE run on the main thread.';
+workers.addEventListener('change', () => {
+    if (workers.checked) localStorage.removeItem(workersKey);
+    else localStorage.setItem(workersKey, 'off');
+    reloadForWorkers.hidden = workers.checked === (execution !== 'main');
+});
+reloadForWorkers.addEventListener('click', () => location.reload());
+
 let initializing: Promise<PlayerController> | undefined;
 async function initializeController() {
     if (controller) return controller;
@@ -128,10 +149,8 @@ async function initializeController() {
             element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
             touchControls, element('debug-overlay'), element<HTMLDialogElement>('psp-system-dialog'), screen,
         ] as const;
-        const split = new URLSearchParams(location.search).get('ge') === 'lists';
-        initializing ??= split && crossOriginIsolated && typeof Worker !== 'undefined' &&
-            typeof SharedArrayBuffer !== 'undefined' && typeof args[0].transferControlToOffscreen === 'function' ?
-            Promise.resolve(new WorkerEmulatorController(...args)) : EmulatorController.create(...args);
+        initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
+            EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
         return controller;
     } finally {

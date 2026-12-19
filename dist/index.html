@@ -140,6 +140,11 @@
 
   <dialog class="developer-panel" id="developer-tools" aria-labelledby="developer-title">
     <h2 id="developer-title">Developer tools</h2>
+    <div class="worker-settings">
+      <label><input id="use-workers" type="checkbox" aria-describedby="worker-status"> Use workers when available</label>
+      <p id="worker-status"></p>
+      <button id="reload-for-workers" type="button" class="button secondary" hidden>Reload player to apply</button>
+    </div>
     <div id="debug-overlay"></div>
     <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
   </dialog>

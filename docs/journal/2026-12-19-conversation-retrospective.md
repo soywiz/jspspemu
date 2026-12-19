@@ -22,6 +22,7 @@ These notes reconstruct the conversation from repository history, retained verif
 - [Tekken combat profiling and worker experiments](2026-12-19-tekken-cpu-and-ge-worker-experiments.md)
 - [CPU and GE workers in the browser player](2026-12-19-worker-player-integration.md)
 - [Tekken Arcade round timing through the knockout](2026-12-19-tekken-arcade-round-timing.md)
+- [Default CPU and GE workers in the player](2026-12-19-default-player-workers.md)
 
 ## Execution metadata
 

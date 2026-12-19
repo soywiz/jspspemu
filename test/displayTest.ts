@@ -3,10 +3,28 @@ import {InterruptManager, PspInterrupts} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
+import {selectPlayerExecution} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
+
+describe('Browser player execution', () => {
+    it('selects separate CPU and GE workers on a capable page without a URL flag', () => {
+        assert.equal(selectPlayerExecution(true, null, null), 'split-workers');
+        assert.equal(selectPlayerExecution(true, null, 'lists'), 'split-workers');
+    });
+
+    it('honors the disabled preference and falls back when workers are unavailable', () => {
+        assert.equal(selectPlayerExecution(true, 'off', null), 'main');
+        assert.equal(selectPlayerExecution(true, 'off', 'worker'), 'main');
+        assert.equal(selectPlayerExecution(false, null, 'lists'), 'main');
+    });
+
+    it('still supports the original renderer-only benchmark link', () => {
+        assert.equal(selectPlayerExecution(true, null, 'worker'), 'renderer-worker');
+    });
+});
 
 describe('PSP vblank', () => {
     it('restores a state captured after the VBlank interrupt line was created', () => {

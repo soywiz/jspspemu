@@ -2,6 +2,8 @@
 
 The browser's **CPU backend** selector offers the interpreter, JavaScript dynarec and experimental WebAssembly dynarec. It remembers the selection and restarts the current game when changed. JavaScript is the default. Minifire and Compiler Performance are available in the sample list. Launch Compiler Performance and press Cross (`S` on the default keyboard mapping) to start the benchmark.
 
+On a cross-origin isolated page with worker rendering support, the browser runs the CPU and GE in separate workers by default. `npm run serve` supplies the necessary headers for local development. **Developer tools → Use workers when available** controls that preference. Save your progress before applying it with **Reload player to apply**. Browsers and hosts without those capabilities use the main thread.
+
 ## WebAssembly prototype
 
 The dynarec translates bounded regions of integer code with a single backward conditional branch and its delay slot. It emits one WebAssembly module per eligible loop and compiles it with `WebAssembly.compile`. An interpreted version of the loop can run in slices pending compilation. The JavaScript dynarec handles code outside these loops. With the default `FastMemory`, PSP RAM lives in a `WebAssembly.Memory` buffer. JavaScript reads it through the existing typed-array views. The GE uploads draw data to WebGPU buffers. Translated loads and stores check guest addresses and access the same buffer directly. One reserved page holds a copy of the active thread's integer registers for each synchronous Wasm call. Other memory implementations use the existing JavaScript accessors through imports. Cache invalidation drops overlapping Wasm loops and JavaScript functions.

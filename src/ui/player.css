@@ -183,7 +183,7 @@ main.shell { display: grid; min-height: 0; padding-block: 12px; }
 .url-form, .share-field { display: flex; gap: 6px; margin-top: 12px; }
 .backend-field { display: grid; gap: 5px; border-top: 1px solid var(--border); margin-top: 9px; padding-top: 9px; font-size: 13px; }
 .backend-field select { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; color: inherit; background: #202127; font: inherit; font-size: 16px; }
-input:not([type='range']):not([type='file']) { width: 100%; min-width: 0; padding: 8px; border: 1px solid #3c3d48; border-radius: 8px; background: #101114; color: inherit; font-size: 16px; }
+input:not([type='range']):not([type='file']):not([type='checkbox']) { width: 100%; min-width: 0; padding: 8px; border: 1px solid #3c3d48; border-radius: 8px; background: #101114; color: inherit; font-size: 16px; }
 
 .demos { display: flex; min-height: 0; flex-direction: column; }
 #demo-search { min-height: 36px; margin-top: 8px; }
@@ -234,6 +234,10 @@ input:not([type='range']):not([type='file']) { width: 100%; min-width: 0; paddin
 
 .developer-panel[open] { position: fixed; z-index: 20; inset: 56px 12px auto auto; margin: 0; max-height: calc(100dvh - 68px); }
 .developer-panel form { margin-top: 12px; }
+.worker-settings { display: grid; justify-items: start; gap: 8px; margin-bottom: 14px; }
+.worker-settings label { display: flex; align-items: center; gap: 8px; }
+.worker-settings input { margin: 0; accent-color: var(--accent); }
+.worker-settings p { margin: 0; color: var(--muted); font-size: 13px; }
 .debug-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; margin: 0 0 14px; }
 .debug-metrics div { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: #14151a; }
 .debug-metrics dt { color: var(--muted); font-size: 11px; }

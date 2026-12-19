@@ -18,9 +18,8 @@ import { EmulatorUI, SystemDialogs } from '../ui/emulator_ui';
 
 export class EmulatorController {
     static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
-                        debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement) {
+                        debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement, worker: boolean) {
         const emulator = new Emulator();
-        const worker = new URLSearchParams(location.search).get('ge') === 'worker';
         const driver = worker ? await WorkerPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory) :
             await WebGpuPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory);
         const dialogs = new SystemDialogs(systemDialog, screen, active => emulator.controller?.setHostInputBlocked(active));
