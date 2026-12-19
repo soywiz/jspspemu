@@ -11,7 +11,7 @@ export const enum GeResult {
 }
 
 export const gpuWorkerSettings = ['enableColors', 'enableTextures', 'enableSkinning', 'enableBilinear', 'preciseBlending',
-    'fastBlend16Bit', 'antialiasing', 'drawRatio'] as const;
+    'bicubicTextureScaling', 'fastBlend16Bit', 'antialiasing', 'drawRatio'] as const;
 export type GpuWorkerSettings = Record<Exclude<typeof gpuWorkerSettings[number], 'drawRatio'>, boolean> &
     {drawRatio: number; width: number; height: number; enableLazyReadback?: boolean};
 export type GpuWorkerStats = Omit<GpuStats, 'onStats' | 'updateAndReset'>;

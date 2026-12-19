@@ -95,6 +95,21 @@ describe('WebGPU scaled edges', () => {
                 const mixed = color(24 * scale, 5 * scale);
                 assert.ok((mixed & 0xff00) > 0 && (mixed & 0xff0000) > 0);
             }
+            driver.bicubicTextureScaling = true;
+            driver.setFramebufferSize(960, 544);
+            await driver.drawBatchesTransfer(transfer);
+            const smooth = await pixels(driver);
+            // Catmull-Rom on a checkerboard at (0.25, 0.25) mixes 26.37% blue.
+            assert.equal(smooth(9, 9), (67 << 16) | (188 << 8));
+            for (let y = 4; y < 20; y++) for (let x = 4; x < 20; x++) {
+                assert.equal(smooth(x, y) & 255, 0);
+                assert.equal(smooth(x, y), smooth(39 - x, y));
+            }
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            const reference = await pixels(driver);
+            assert.equal(reference(20, 9), precise(20, 9));
+            assert.equal(reference(9, 9), precise(9, 9));
         } finally {
             driver.dispose();
         }
@@ -215,7 +230,8 @@ describe('WebGPU scaled edges', () => {
             const precise = await pixels(driver);
             assert.ok((precise(4, 4) & 255) > 0);
             driver.preciseBlending = false;
-            for (const scale of [2, 3, 4]) {
+            for (const [scale, bicubic] of [[2, false], [3, false], [4, false], [2, true], [4, true]] as const) {
+                driver.bicubicTextureScaling = bicubic;
                 driver.setFramebufferSize(480 * scale, 272 * scale);
                 await driver.drawBatchesTransfer(transfer);
                 const color = await pixels(driver);
@@ -229,6 +245,32 @@ describe('WebGPU scaled edges', () => {
                     }
                 }
             }
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('does not tint magnified sprites with the RGB of transparent texels', async () => {
+        const {state, memory, buffer} = atlas();
+        const address = Memory.MAIN_OFFSET + 0x100;
+        // The transparent half has a red matte. Visible samples must stay green.
+        for (let y = 2; y < 10; y++) for (let x = 6; x < 10; x++) {
+            memory.sw(address + (y * 16 + x) * 4, 0x000000ff);
+        }
+        const vertices = Float32Array.of(2, 2, 2, 2, 0, 10, 10, 10, 10, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = false;
+            driver.bicubicTextureScaling = true;
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            assert.equal(color(11, 8), 0x00ff00);
+            assert.equal(color(12, 8), 0x00ff00);
+            driver.enableBilinear = false;
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal((await pixels(driver))(12, 8), 0x0000ff);
         } finally {
             driver.dispose();
         }

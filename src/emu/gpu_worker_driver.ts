@@ -16,6 +16,7 @@ export class WorkerPspDrawDriver {
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
+    bicubicTextureScaling = false;
     preciseBlending = false;
     fastBlend16Bit: boolean = defaultFastBlend16Bit;
     antialiasing = false;

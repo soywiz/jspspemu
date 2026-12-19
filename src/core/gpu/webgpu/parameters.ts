@@ -15,6 +15,7 @@ const layout = {
     edgeBase: 'vec4i', edgeX: 'vec4i', edgeY: 'vec4i',
     vertexIds: 'vec4u', vertexX: 'vec4f', vertexY: 'vec4f', expansion: 'vec4f',
     textureMode: 'vec4i', textureEnv: 'vec4i', filterMode: 'vec4i', mip: 'vec4i',
+    textureBounds: 'vec4i',
     mipRects: 'array<vec4i, 8>', mipScales: 'array<vec4f, 8>',
     blend: 'vec4i', fixSource: 'vec4i', fixDest: 'vec4i', writeMask: 'vec4i',
     dither: 'vec4i', alphaTest: 'vec4i', framebuffer: 'vec4i',

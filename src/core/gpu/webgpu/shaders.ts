@@ -5,6 +5,7 @@ export enum Effect {
     Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
+    Bicubic = 2097152,
 }
 
 export const geShader = /* wgsl */ `
@@ -330,6 +331,7 @@ fn stripVertex(raw: u32) -> u32 {
                     // endpoints and their UVs back half a pixel leaves it unchanged.
                     if (centered) { pos = vec4f(pos.xy - 0.5,pos.zw); }
                     out.spriteBasis.w = 1.0;
+                    if (has(Bicubic)) { out.spriteUV = vec4f(floor(lo) + 0.5,floor(hi) - 0.5); }
                 } else if (aligned) {
                     out.spriteUV = vec4f(lo + 0.5,hi - 0.5);
                 }
@@ -491,13 +493,48 @@ fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
     return (top * (16-f.y) + bottom * f.y) >> vec4u(4);
 }
 fn lodLog(v: f32) -> i32 { return i32((bitcast<u32>(v) >> 19u) & 4095u) - 2032; }
-fn sampleTexture(uv: vec2f, q: f32, gradient: f32) -> vec4i {
+// Catmull-Rom interpolates the original texel centers. Bound all sixteen
+// taps independently so the kernel cannot pull color from another sprite.
+fn cubicWeights(t: f32) -> vec4f {
+    let s = 1.0 - t;
+    return vec4f(-0.5*t*s*s, 1.0-t*t*(2.5-1.5*t), 1.0-s*s*(2.5-1.5*s), -0.5*s*t*t);
+}
+fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
+    let rect = p.mipRects[0];
+    let pos = coord - 0.5;
+    let base = vec2i(floor(pos)) - 1;
+    let wx = cubicWeights(fract(pos.x));
+    let wy = cubicWeights(fract(pos.y));
+    var sum = vec4f(0);
+    for (var y = 0; y < 4; y++) {
+        var row = vec4f(0);
+        for (var x = 0; x < 4; x++) {
+            var xy = base + vec2i(x,y);
+            if (has(Through)) {
+                xy = clamp(xy, bounds.xy, bounds.zw - 1);
+            } else {
+                xy = vec2i(wrapTexel(xy.x,rect.z,p.filterMode.z),wrapTexel(xy.y,rect.w,p.filterMode.w));
+            }
+            let c = textureLoad(image, xy + rect.xy, 0);
+            // Transparent padding can contain any RGB. Filter in premultiplied space.
+            let a = select(1.0, c.a, p.textureMode.y != 0);
+            row += vec4f(c.rgb * a, a) * wx[x];
+        }
+        sum += row * wy[y];
+    }
+    if (sum.a <= 0.0) { return vec4i(0); }
+    return vec4i(round(saturate(vec4f(sum.rgb / sum.a, sum.a)) * 255.0));
+}
+fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i) -> vec4i {
     let coord = uv * p.mipScales[0].xy;
     let dx = dpdx(coord);
     let dy = dpdy(coord);
     if (p.mip.x == 0) {
-        let minifying = max(length(dx),length(dy)) > 1.0;
-        return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,minifying) != 0);
+        let footprint = max(length(dx),length(dy));
+        if (has(Bicubic) && footprint < 1.0 && (!has(Through) || all(bounds.zw > bounds.xy))) {
+            return sampleBicubic(coord, bounds);
+        }
+        return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
     }
     var detail = p.mip.z;
     if (p.mip.y == 0) {
@@ -652,6 +689,7 @@ struct Fragment {
     }
     if (has(Textured)) {
         var uv = v.uv.xy;
+        var bounds = p.textureBounds;
         var lodQ = q;
         var gradient = -1.0;
         if (has(Projection) || (has(Triangle) && (!has(Through) || has(TexturePlane)))) {
@@ -696,7 +734,8 @@ struct Fragment {
                 uv = float24(vec3f(vec2f(sum >> vec2u(14)) * v.spriteBasis.xy,0)).xy;
                 if (has(ScaledSprite)) {
                     let size = p.mipScales[0].xy;
-                    if (v.spriteBasis.w != 0.0) {
+                    if (has(Bicubic)) { bounds = vec4i(v.spriteUV + vec4f(0,0,0.5,0.5)); }
+                    if (v.spriteBasis.w != 0.0 && !has(Bicubic)) {
                         uv = (floor(uv * size) + 0.5) / size;
                     } else if (v.spriteUV.z > 0.0) {
                         uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
@@ -706,7 +745,7 @@ struct Fragment {
                 gradient = max(slope.x,slope.y);
             }
         }
-        rgba = combine(rgba,sampleTexture(uv,lodQ,gradient));
+        rgba = combine(rgba,sampleTexture(uv,lodQ,gradient,bounds));
     }
     if (has(Depth) && !(depth >= p.depth.z && depth <= p.depth.w)) { discard; }
     if (has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 && !inside(subpixel)) { discard; }

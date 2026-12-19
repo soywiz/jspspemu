@@ -10,7 +10,7 @@ type CounterKey = Exclude<keyof GpuStats, 'onStats' | 'updateAndReset'>;
 export type DebugRenderer = Pick<WebGpuPspDrawDriver | WorkerPspDrawDriver, 'stats' | 'onDraw' | 'drawRatio' |
     'getFramebufferSize' | 'setFramebufferSize' | 'redrawLastTransfer' | 'supportsLazyReadback' |
     'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear' | 'preciseBlending' |
-    'fastBlend16Bit' | 'enableLazyReadback'>;
+    'bicubicTextureScaling' | 'fastBlend16Bit' | 'enableLazyReadback'>;
 
 const counters: [CounterKey, string][] = [
     ['timePerFrame', 'Frame time'],
@@ -123,6 +123,8 @@ export class DebugOverlay {
         this.addRenderToggle('Textures', 'enableTextures');
         this.addRenderToggle('Skinning', 'enableSkinning');
         this.addRenderToggle('Bilinear filtering', 'enableBilinear');
+        this.addRenderToggle('Bicubic texture scaling', 'bicubicTextureScaling').title =
+            'Smooth enlarged textures at 2× and above. Requires bilinear filtering and disables itself in precise mode.';
         this.addRenderToggle('Precise blending', 'preciseBlending');
         this.addRenderToggle('Fast 16-bit blending', 'fastBlend16Bit').title =
             'Avoid framebuffer copies for compatible RGB565 and RGBA5551 draws. Precise blending takes precedence.';
@@ -182,7 +184,7 @@ export class DebugOverlay {
     }
 
     private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' |
-                            'enableBilinear' | 'preciseBlending' | 'fastBlend16Bit' | 'enableLazyReadback') {
+                            'enableBilinear' | 'bicubicTextureScaling' | 'preciseBlending' | 'fastBlend16Bit' | 'enableLazyReadback') {
         const button = this.addButton(name, () => {
             this.driver[key] = !this.driver[key];
             button.setAttribute('aria-pressed', String(this.driver[key]));

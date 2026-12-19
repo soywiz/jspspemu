@@ -94,7 +94,8 @@ function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uin
             Math.abs(c.y - a.y) !== Math.abs(c.v - a.v) || Math.max(a.u, b.u) > sampledWidth ||
             Math.min(a.v, c.v) < 0 || Math.max(a.v, c.v) > sampledHeight ||
             (span === sampledWidth && Math.abs(c.y - a.y) === sampledHeight)) return;
-        return {pixelMapped: true};
+        return {pixelMapped: true, x: Math.min(a.u, b.u), y: Math.min(a.v, c.v),
+            endX: Math.max(a.u, b.u), endY: Math.max(a.v, c.v)};
     }
     // A through quad can address a narrow framebuffer slice by advancing
     // both the texture pointer and U by a whole texture width.
@@ -167,6 +168,7 @@ export class WebGpuPspDrawDriver {
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
+    bicubicTextureScaling = false;
     preciseBlending = false;
     fastBlend16Bit: boolean = defaultFastBlend16Bit;
     enableLazyReadback: boolean;
@@ -808,6 +810,15 @@ export class WebGpuPspDrawDriver {
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
         if (spriteTexturePlane && this.frame.ratio > 1 && !this.preciseBlending && !resident && !texture.mipmapMaxLevel &&
             this.frame.colorStride >= drawWidth && vs.texture !== NumericEnum.Byte) effects |= Effect.ScaledSprite;
+        if (this.bicubicTextureScaling && image && this.enableBilinear && this.frame.ratio > 1 && !this.preciseBlending &&
+            !resident && !texture.mipmapMaxLevel && !Memory.isVramAddress(spriteMip.address)) {
+            if (sampling?.pixelMapped) {
+                params.int('textureBounds', sampling.x, sampling.y, sampling.endX, sampling.endY);
+                effects |= Effect.Bicubic;
+            } else if ((effects & Effect.ScaledSprite) || (!vs.transform2D && triangle)) {
+                effects |= Effect.Bicubic;
+            }
+        }
         if (feedback) effects |= Effect.Feedback;
         if (state.dithering.enabled) effects |= Effect.Dither;
         if (depth) effects |= Effect.Depth;
