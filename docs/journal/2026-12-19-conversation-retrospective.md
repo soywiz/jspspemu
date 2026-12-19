@@ -24,6 +24,8 @@ These notes reconstruct the conversation from repository history, retained verif
 - [Tekken Arcade round timing through the knockout](2026-12-19-tekken-arcade-round-timing.md)
 - [Background dynarec generation in Tekken](2026-12-19-parallel-dynarec-experiment.md)
 - [Default CPU and GE workers in the player](2026-12-19-default-player-workers.md)
+- [Cold Tekken Arcade CPU and GE profile](2026-12-19-tekken-cold-cpu-profile.md)
+- [Wasm register save states and Tekken warm-up](2026-12-19-wasm-register-state-and-tekken.md)
 
 ## Execution metadata
 

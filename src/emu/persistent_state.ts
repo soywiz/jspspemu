@@ -37,6 +37,7 @@ type Node = (
 
 const version = 1;
 const pageSize = 4096;
+const wasmPageSize = 64 * 1024;
 const maxFileSize = 256 * 1024 * 1024;
 const maxBufferBytes = 512 * 1024 * 1024;
 const maxMetadataSize = 16 * 1024 * 1024;
@@ -287,6 +288,17 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     const objects: object[] = [];
     const actions: (() => void)[] = [];
     const assigned = new Set<object>();
+    // A view can reference a register buffer before the memory that owns it.
+    const newWasmMemories = new Map<number, number>();
+    nodes.forEach((node, index) => {
+        if (node?.kind !== 'wasm' || node.anchor !== undefined) return;
+        check(Array.isArray(node.buffer) && typeof node.buffer[0] === 'number');
+        const [bufferId] = node.buffer;
+        const buffer = nodes[bufferId];
+        check(Number.isInteger(bufferId) && buffer?.kind === 'buffer' && buffer.anchor === undefined &&
+            !newWasmMemories.has(bufferId));
+        newWasmMemories.set(bufferId, index);
+    });
     let cursor = start;
     let bufferBytes = 0;
 
@@ -311,7 +323,8 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     }
 
     function create(index: number): object {
-        if (objects[index]) return objects[index];
+        const existing = objects[index];
+        if (existing) return existing;
         const node = nodes[index];
         // Older quick saves reference the canvas by the previous renderer's name.
         const name = node.anchor === '<webglCanvas>' ? '<webgpuCanvas>' : node.anchor;
@@ -333,6 +346,14 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                 check(Number.isSafeInteger(node.size) && node.size >= 0);
                 bufferBytes += node.size;
                 check(bufferBytes <= maxBufferBytes);
+                const wasmIndex = newWasmMemories.get(index);
+                if (wasmIndex !== undefined) {
+                    const pages = node.size / wasmPageSize;
+                    check(typeof WebAssembly !== 'undefined' && Number.isInteger(pages));
+                    const memory = new WebAssembly.Memory({initial: pages, maximum: pages});
+                    objects[wasmIndex] = memory;
+                    return objects[index] = memory.buffer;
+                }
                 const buffer = anchor ?? new ArrayBuffer(node.size);
                 check(ArrayBufferUtils.isBuffer(buffer) && buffer.byteLength === node.size);
                 return objects[index] = buffer;
@@ -340,11 +361,9 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
             case 'wasm': {
                 check(node.buffer instanceof Array && typeof node.buffer[0] === 'number');
                 const buffer = read(node.buffer);
-                if (anchor) {
-                    check(anchor instanceof WebAssembly.Memory && anchor.buffer === buffer);
-                    return objects[index] = anchor;
-                }
-                throw new Error('The saved WebAssembly memory is unavailable in this session.');
+                const memory = anchor ?? objects[index];
+                check(memory instanceof WebAssembly.Memory && memory.buffer === buffer);
+                return objects[index] = memory;
             }
             case 'view': {
                 const view = views.get(node.type);

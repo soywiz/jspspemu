@@ -359,6 +359,39 @@ describe('save states', () => {
         }
     });
 
+    it('recreates Wasm register memory for a thread that did not exist at launch', () => {
+        const freshRuntime = () => {
+            const root = {
+                fixed: new WebAssembly.Memory({initial: 1, maximum: 1}),
+                thread: undefined as {gpr: Int32Array; fpr: Float32Array; registers: WebAssembly.Memory} | undefined,
+            };
+            return {root, bindings: new StateBindings(root, {})};
+        };
+        const original = freshRuntime();
+        const registers = new WebAssembly.Memory({initial: 1, maximum: 1});
+        const gpr = new Int32Array(registers.buffer, 0, 32);
+        const fpr = new Float32Array(registers.buffer, 0, 32);
+        original.root.thread = {gpr, fpr, registers};
+        gpr[2] = 0x3f800000;
+        const data = encodeState(original.root, original.bindings, 'PSP00001', 10, true);
+
+        const next = freshRuntime();
+        const fixed = next.root.fixed;
+        decodeState(data, next.bindings, 'PSP00001').restore();
+
+        const thread = next.root.thread!;
+        assert.equal(next.root.fixed, fixed);
+        assert.ok(thread.registers instanceof WebAssembly.Memory);
+        assert.ok(thread.registers !== registers);
+        assert.equal(thread.gpr.buffer, thread.registers.buffer);
+        assert.equal(thread.fpr.buffer, thread.registers.buffer);
+        assert.equal(thread.gpr[2], 0x3f800000);
+        assert.equal(thread.fpr[2], 1);
+        thread.gpr[2] = 0x40000000;
+        assert.equal(thread.fpr[2], 2);
+        assert.equal(gpr[2], 0x3f800000);
+    });
+
     it('saves and restores independent slots while preserving the original default slot', async () => {
         const emulator = new Emulator();
         emulator.start();
