@@ -1338,7 +1338,7 @@ export class CpuState extends Instruction {
 
     // Keep this small enough for the host to inline in hot blocks. A zero
     // cycle label must still poll timers and count toward the host deadline.
-    checkCompiledCycles(clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
+    checkCompiledCycles(clock: KernelClock | undefined, cycles: number, countHostCycles: boolean, afterCheck: number) {
         const timerDue = clock?.advance(cycles) ?? false;
         if (countHostCycles) this.cycles += cycles || 1;
         // All three inactive PCs are -1. Any active PC clears at least one bit.
@@ -1346,6 +1346,9 @@ export class CpuState extends Instruction {
             (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) !== -1) {
             this.checkCycleBoundary(timerDue);
         }
+        // A yield above resumes at the branch. Charge it and its delay slot
+        // together only when the guest is actually about to execute them.
+        if (afterCheck) clock?.advance(afterCheck);
     }
 
 	checkCycleBoundary(timerDue: boolean) {
@@ -2805,19 +2808,22 @@ export class FunctionGenerator {
 
 		let cycles = 0;
 
-		function createCycles(PC:number) {
-			const out = ast.raw(`${state_PC} = ${addressToHex(PC)}; state.checkCompiledCycles(clock, ${cycles}, countHostCycles);`);
+		function createCycles(PC: number, afterCheck = 0) {
+			const out = ast.raw(`${state_PC} = ${addressToHex(PC)}; state.checkCompiledCycles(clock, ${cycles}, countHostCycles, ${afterCheck});`);
 			cycles = 0;
 			return out;
 		}
 			
 		for (let PC = info.start; PC <= info.max; PC += 4) {
+            const di = instructions[(PC - info.start) / 4];
+            const type = di.type;
             if (labels[PC]) {
                 this.instructionAst.forgetPrefixes();
                 if (cycles) func.add(createCycles(PC));
                 func.add(labels[PC]);
-                func.add(createCycles(PC));
                 const loop = this.instructionCache.getWasmLoop(PC, info);
+                // Branches and ERET include the entry poll in their own check.
+                if (loop || (!type.hasDelayedBranch && type.name !== 'eret')) func.add(createCycles(PC));
                 if (loop) {
                     const argument = `wasmLoop_${PC.toString(16)}`;
                     args[argument] = loop;
@@ -2827,8 +2833,6 @@ export class FunctionGenerator {
                     continue;
                 }
             }
-            const di = instructions[(PC - info.start) / 4];
-            const type = di.type;
             const ins = this.generatePspInstruction(di);
             let delayedSlotInstruction: PspInstructionStm;
 
@@ -2839,23 +2843,20 @@ export class FunctionGenerator {
 			}
 
             if (type.name === 'eret') {
-                if (!labels[PC]) func.add(createCycles(PC));
-                func.add(ast.raw(KernelClock.emitAdvance(1)));
+                func.add(createCycles(PC, 1));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
 				if (type.name !== 'syscall') cycles++;
 				func.add(ins);
 			} else {
-                if (!labels[PC]) func.add(createCycles(PC));
                 const di2 = instructions[(PC - info.start) / 4 + 1];
+                func.add(createCycles(PC, di2.type.hasDelayedBranch ? 0 : 2));
                 if (di2.type.hasDelayedBranch) {
                     func.add(ast.raw(`state.interpretBranchPair(${PC}); return;`));
                     this.instructionAst.forgetPrefixes();
                     PC += 4;
                     continue;
                 }
-                // Charge the branch and its delay slot together without yielding between them.
-                func.add(ast.raw(KernelClock.emitAdvance(2)));
                 delayedSlotInstruction = this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
                 const delayedCode = ast.stm(di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction);

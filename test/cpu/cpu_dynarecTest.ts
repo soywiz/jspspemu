@@ -82,10 +82,18 @@ describe('Dynarec regions', () => {
         state.memory.sw(entry + 8, add);
         state.compareFpu(1, 2, 4, entry - 8);
         state.getFunction(entry).execute(state, clock);
-        assert.equal(advances.join(), '0,1');
+        assert.equal(advances.join(), '0,1,2');
         assert.equal(clock.microseconds, 3 / 333);
         assert.ok(state.readFpuBranchCondition(entry - 4));
         assert.equal(state.getGPR(1), 2);
+
+        // The branch can also be the entry when a deadline interrupted the block.
+        advances.length = 0;
+        state.setPC(entry + 4);
+        state.getFunction(entry + 4).execute(state, clock);
+        assert.equal(advances.join(), '0,2');
+        assert.ok(Math.abs(clock.microseconds * 333 - 5) < 1e-12);
+        assert.equal(state.getGPR(1), 3);
     });
 
     it('yields at a compiled block boundary as soon as the PSP clock reaches a deadline', () => {
