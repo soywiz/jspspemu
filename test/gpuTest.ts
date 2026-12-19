@@ -2333,6 +2333,27 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
+    it('uses the fixed source color for fast additive blending on dithered RGB565', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        state.data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        state.data[GpuOpCodes.DITHERENABLE] = 1;
+        state.data[GpuOpCodes.ALPHA] = 0xaa;
+        state.data[GpuOpCodes.SFIX] = 0xafafaf;
+        state.data[GpuOpCodes.DFIX] = 0xffffff;
+        const fast = nativeColorBlend(state, false);
+        assert.equal(fast?.component.srcFactor, 'constant');
+        assert.equal(fast?.component.dstFactor, 'one');
+        assert.equal(fast?.constant, 0xafafaf);
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        state.data[GpuOpCodes.DFIX] = 0x808080;
+        assert.equal(nativeColorBlend(state, false), undefined);
+        state.data[GpuOpCodes.DFIX] = 0xffffff;
+        state.data[GpuOpCodes.PMSKC] = 0x80;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
     it('uses native blending for dithered RGBA5551 draws in fast mode', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;

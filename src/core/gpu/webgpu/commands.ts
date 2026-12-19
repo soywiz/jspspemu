@@ -44,12 +44,15 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     {component: GPUBlendComponent; constant?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
-    // The fast 5551 path dithers the source before native blending and keeps
-    // the result at host precision. Exact output dithering needs feedback.
-    const fast5551 = fastBlend16Bit && !precise && state.drawPixelFormat === PixelFormat.RGBA_5551;
+    // Dither the source before native blending in fast mode. For RGB565 limit
+    // this approximation to additive passes that keep the full destination.
+    const additive565 = state.drawPixelFormat === PixelFormat.RGBA_5650 && equation === GuBlendingEquation.Add &&
+        functionSource === GuBlendingFactor.GU_FIX && functionDestination === GuBlendingFactor.GU_FIX &&
+        (data[Op.DFIX] & 0xffffff) === 0xffffff;
+    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || additive565);
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
-        (state.dithering.enabled && !fast5551) ||
+        (state.dithering.enabled && !fastDither) ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
