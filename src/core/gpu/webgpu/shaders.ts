@@ -370,7 +370,9 @@ fn stripVertex(raw: u32) -> u32 {
         if (!has(Through)) {
             if (has(ClampDepth) && clip.w < 0.0 && clip.z == -clip.w) { clip *= -1.0; }
             xy = clip.xy * select(vec2f(1), vec2f(-1), p.viewport.xy * vec2f(1,-1) < vec2f(0));
-            if (has(Triangle | Point) && clip.w > 0.0) {
+            // Points round to the nearest subpixel below. Truncating them
+            // first can move a normalized 16-bit position to the previous pixel.
+            if (has(Triangle) && clip.w > 0.0) {
                 let rows = transpose(p.mvp);
                 let w = matrixRow(pos,rows[3]);
                 if (w > 0.0 && all(p.viewport.xy != vec2f(0))) {
