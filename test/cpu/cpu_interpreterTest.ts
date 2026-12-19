@@ -3,9 +3,9 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
-import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager} from "../../src/core/cpu/cpu_core";
+import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager, VFPU_CTRL} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
-import {getMatrixRegs, getVectorRegs, VectorSize} from "../../src/core/cpu/cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
 import {Int32} from "../../src/global/struct";
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
@@ -157,6 +157,64 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr[8], 29);
         state.vfpuDot(8, 0x20, 4, VectorSize.Pair, false);
         assert.equal(state.vfpr[8], 26);
+    });
+
+    it('reuses VFPU lanes across overlapping moves, swizzled conversions and packed colors', () => {
+        const config = new CpuConfig();
+        config.vfpuPrecision = 'fast';
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const quad = VectorSize.Quad;
+        const s = getVectorRegs(0, quad), t = getVectorRegs(0x20, quad);
+        Object_definePropertyTemporarilly(state, 'readVfpuBits', {
+            configurable: true,
+            value: () => { throw new Error('Moves, scaled converts and byte packing should reuse scratch lanes'); },
+        }, () => {
+            s.forEach((reg, i) => state.vfpr_i[reg] = (2 * i + 1) << 16);
+            state.vfpuMove(0x20, 0, quad);
+            state.setVpfxs(0x39);
+            state.vfpuScaledConvert(0x20, 0x20, quad, 16, -1);
+            assert.equal(t.map(reg => state.vfpr[reg]).join(','), '3,5,7,1');
+            t.forEach((reg, i) => state.vfpr[reg] = [-1, 0.5, 1, NaN][i]);
+            state.vfpuScaledConvert(0x20, 0x20, quad, 31, 0);
+            state.vfpuPackedConvert(8, 0x20, quad, VfpuPackOperation.IntToUnsignedByte);
+            assert.equal(state.vfpr_i[8] >>> 0, 0xffff8000);
+            state.vfpuPackedConvert(0, 0x20, quad, VfpuPackOperation.IntToSignedByte);
+            assert.equal(state.vfpr_i[0] >>> 0, 0x7f7f4080);
+            state.setVpfxd(1 << 8);
+            state.vfpuPackedConvert(8, 0x20, VectorSize.Pair, VfpuPackOperation.IntToSignedByte);
+            assert.equal(state.vfpr_i[8] >>> 0, 0xffff8000);
+            state.vfpuPackedConvert(8, 0x20, VectorSize.Pair, VfpuPackOperation.IntToSignedByte);
+            assert.equal(state.vfpr_i[8], 0x407f);
+        });
+    });
+
+    it('normalizes vectors without temporary reads while honoring conditional lanes and destination prefixes', () => {
+        const config = new CpuConfig();
+        config.vfpuPrecision = 'fast';
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const s = getVectorRegs(0, VectorSize.Quad);
+        s.forEach((reg, i) => state.vfpr[reg] = [4, -3, 1, 8][i]);
+        state.vfpr[1] = 4;
+        Object_definePropertyTemporarilly(state, 'readVfpuBits', {
+            configurable: true,
+            value: () => { throw new Error('Normalizing a vector should reuse scratch lanes'); },
+        }, () => {
+            state.initVfpuVector(33, VectorSize.Single, 0);
+            state.vfpuUnaryMath(1, 1, VectorSize.Single, VfpuMathOperation.ReciprocalSqrt);
+            state.writeVfpuControl(VFPU_CTRL.CC, 0);
+            state.vcmovtf(0, true, 1, 33, VectorSize.Single);
+            assert.equal(state.vfpr[1], 0.5);
+            state.setVpfxd(0x83f); // Clamp xyz to [-1, 1] and mask w.
+            state.vfpuMultiply(0, 0, 1, VectorSize.Quad, true);
+            assert.equal(s.map(reg => state.vfpr[reg]).join(','), '1,-1,0.5,8');
+            state.writeVfpuControl(VFPU_CTRL.CC, 5);
+            state.setVpfxt(0xe1);
+            state.initVfpuVector(4, VectorSize.Quad, 0x55);
+            assert.equal(state.readVfpuControl(VFPU_CTRL.TPREFIX), 0xe4);
+            state.setVpfxt(0xe1);
+            state.vcmovtf(6, false, 0, 4, VectorSize.Quad);
+            assert.equal(s.map(reg => state.vfpr[reg]).join(','), '-1,1,0.5,1');
+        });
     });
 
     it('uses the fast matrix path with aliased registers and honors prefixes and exceptional values', () => {

@@ -19,7 +19,7 @@ import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
-    vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, VfpuPackOperation, vfpuPackVector,
+    vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector,
     VfpuPrecision, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
@@ -283,6 +283,8 @@ export class CpuConfig {
 const uninitializedThreadRegister = 0xdeadbeef | 0;
 const uninitializedFloatRegister = 0x7f800001;
 const minNormalFloat = 2 ** -126;
+const vfpuRounding = [Math.rint, Math.trunc, Math.ceil, Math.floor];
+
 function dotOperand(value: number) {
     return Math.abs(value) < minNormalFloat ? 0 : value;
 }
@@ -441,13 +443,15 @@ export class CpuState extends Instruction {
     }
 
     vcmovtf(register: number, whenTrue: boolean, destination: number, source: number, size: VectorSize) {
-        const values = this.readVfpuBits(source, size);
-        const previous = this.readVfpuBits(destination, size, size, this.vpfxt);
+        const values = CpuState.vfpuScratchLeft, previous = CpuState.vfpuScratchRight;
+        this.readVfpuScratch(values, source, size, this.vpfxs);
+        this.readVfpuScratch(previous, destination, size, this.vpfxt);
         const compare = Number(whenTrue);
         const cc = this.vfprc[VFPU_CTRL.CC];
-        const result = values.map((value, lane) => ((cc >> (register === 6 ? lane : register)) & 1) === compare
-            ? value : previous[lane]);
-        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), result, true);
+        for (let lane = 0; lane < size; lane++) {
+            if (((cc >> (register === 6 ? lane : register)) & 1) !== compare) values[lane] = previous[lane];
+        }
+        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
         this.eatPrefixes();
     }
 
@@ -495,6 +499,12 @@ export class CpuState extends Instruction {
     }
 
     initVfpuVector(destination: number, size: VectorSize, constants: number) {
+        if (this.fastVfpuWithoutPrefixes) {
+            // VZERO, VONE and VIDT only select zero or one in each two-bit field.
+            const regs = getVectorRegs(destination, size);
+            for (let lane = 0; lane < size; lane++) this.vfpr[regs[lane]] = (constants >>> (lane * 2)) & 1;
+            return;
+        }
         const values = new Array<number>(size).fill(0);
         this.vpfxs.transformValues(values, values, true, 0xff, 0xf000 | constants);
         this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
@@ -1604,9 +1614,10 @@ export class CpuState extends Instruction {
     }
 
     private readLatchedVfpuSource(source: number, size: VectorSize, replayInvalid: boolean) {
-        const values = this.readVfpuBits(source, size);
+        const values = CpuState.vfpuScratchLeft;
+        this.readVfpuScratch(values, source, size, this.vpfxs);
         for (let lane = 0; lane < size; lane++) {
-            if (this.vpfxs.hasInvalidSwizzle(lane, size)) {
+            if (this.vpfxs.enabled && this.vpfxs.hasInvalidSwizzle(lane, size)) {
                 // Integer unpacking retains the previous source value when no lane is selected.
                 if (replayInvalid) values[lane] = this.vfpuSourceLatch[lane];
             } else {
@@ -1627,6 +1638,12 @@ export class CpuState extends Instruction {
                 this.vfpr_i[output[lane * 2]] = word << 16;
                 this.vfpr_i[output[lane * 2 + 1]] = word & 0xffff0000;
             }
+            return;
+        }
+        if (operation === VfpuPackOperation.IntToUnsignedByte || operation === VfpuPackOperation.IntToSignedByte) {
+            const values = CpuState.vfpuScratchLeft;
+            this.readVfpuScratch(values, source, size, this.vpfxs);
+            this.vfpuWriteImmediate(destination, vfpuPackBytes(values, operation === VfpuPackOperation.IntToSignedByte));
             return;
         }
         const fullPrefix = operation === VfpuPackOperation.FloatToHalf || operation >= VfpuPackOperation.IntToUnsignedByte;
@@ -1661,28 +1678,22 @@ export class CpuState extends Instruction {
 
     vfpuScaledConvert(destination: number, source: number, size: VectorSize, shift: number, rounding: number) {
         const registers = getVectorRegs(destination, size);
-        if (rounding < 0 && this.fastVfpuWithoutPrefixes) {
-            const input = getVectorRegs(source, size), values = CpuState.vfpuScratchLeft;
-            const factor = 2 ** -shift;
-            for (let lane = 0; lane < size; lane++) values[lane] = this.vfpr_i[input[lane]];
-            for (let lane = 0; lane < size; lane++) this.vfpr[registers[lane]] = values[lane] * factor;
-            return;
-        }
-        const values = this.readVfpuBits(source, size);
+        const values = CpuState.vfpuScratchLeft;
+        this.readVfpuScratch(values, source, size, this.vpfxs);
         const scale = 2 ** shift;
         if (rounding < 0) {
-            const scaled = values.map(value => value / scale);
-            this.vpfxd.storeTransformedValues(this.vfpr, registers, scaled);
+            for (let lane = 0; lane < size; lane++) values[lane] /= scale;
+            this.vpfxd.storeTransformedValues(this.vfpr, registers, values);
         } else {
-            const round = [Math.rint, Math.trunc, Math.ceil, Math.floor][rounding];
-            const scaled = values.map(bits => {
-                const value = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits)) * scale;
-                if (Number.isNaN(value) || value >= 2147483647) return 2147483647;
-                if (value <= -2147483648) return -2147483648;
-                return round(value);
-            });
+            const round = vfpuRounding[rounding];
+            for (let lane = 0; lane < size; lane++) {
+                const value = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(values[lane])) * scale;
+                if (Number.isNaN(value) || value >= 2147483647) values[lane] = 2147483647;
+                else if (value <= -2147483648) values[lane] = -2147483648;
+                else values[lane] = round(value);
+            }
             // Float-to-integer conversions honor the D write mask and bypass float saturation.
-            this.vpfxd.storeTransformedValues(this.vfpr_i, registers, scaled, true, false);
+            this.vpfxd.storeTransformedValues(this.vfpr_i, registers, values, true, false);
         }
         this.eatPrefixes();
     }
@@ -1910,6 +1921,10 @@ export class CpuState extends Instruction {
     }
 
     vfpuUnaryMath(destination: number, source: number, size: VectorSize, operation: VfpuMathOperation) {
+        if (size === VectorSize.Single && !this.vpfxs.enabled) {
+            this.vfpuWriteImmediate(destination, vfpuMathBits(this.vfpr_i[source], operation));
+            return;
+        }
         const input = getVectorRegs(source, size).map(register => this.vfpr_i[register]);
         const last = size - 1;
         // These math operations apply the first prefix lane to their final component.
@@ -1969,7 +1984,7 @@ export class CpuState extends Instruction {
     }
 
     vfpuMultiply(destination: number, source: number, target: number, size: VectorSize, scalar: boolean) {
-        if (this.fastVfpuWithoutPrefixes) {
+        if (this.config.vfpuPrecision === 'fast' && !this.vpfxs.enabled && !this.vpfxt.enabled) {
             const left = getVectorRegs(source, size), right = getVectorRegs(target, scalar ? VectorSize.Single : size);
             const out = getVectorRegs(destination, size);
             const floats = this.vfpr, bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
@@ -1979,7 +1994,7 @@ export class CpuState extends Instruction {
                 const product = (Math.abs(a) < 2 ** -126 ? a * 0 : a) * (Math.abs(b) < 2 ** -126 ? b * 0 : b);
                 result[i] = vfpuArithmeticBits(product, (bits[s] ^ bits[t]) & 0x80000000);
             }
-            for (let i = 0; i < size; i++) bits[out[i]] = result[i];
+            this.vpfxd.storeTransformedValues(bits, out, result, true);
             this.eatPrefixes();
             return;
         }

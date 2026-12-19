@@ -180,6 +180,15 @@ function vfpuFloatToHalfBits(bits: number) {
     return sign | ((exponent - 112) << 10) | ((bits >>> 13) & 0x3ff);
 }
 
+export function vfpuPackBytes(source: number[], signed: boolean) {
+    let packed = 0;
+    for (let lane = 0; lane < 4; lane++) {
+        const byte = signed ? source[lane] >>> 24 : Math.max(0, source[lane]) >>> 23;
+        packed |= byte << (lane * 8);
+    }
+    return packed;
+}
+
 export function vfpuPackVector(source: number[], size: VectorSize, operation: VfpuPackOperation) {
     const result: number[] = [];
     switch (operation) {
@@ -209,16 +218,9 @@ export function vfpuPackVector(source: number[], size: VectorSize, operation: Vf
             break;
         }
         case VfpuPackOperation.IntToUnsignedByte:
-        case VfpuPackOperation.IntToSignedByte: {
-            const signed = operation === VfpuPackOperation.IntToSignedByte;
-            let packed = 0;
-            for (let lane = 0; lane < 4; lane++) {
-                const byte = signed ? source[lane] >>> 24 : Math.max(0, source[lane]) >>> 23;
-                packed |= byte << (lane * 8);
-            }
-            result.push(packed);
+        case VfpuPackOperation.IntToSignedByte:
+            result.push(vfpuPackBytes(source, operation === VfpuPackOperation.IntToSignedByte));
             break;
-        }
         case VfpuPackOperation.IntToUnsignedShort:
         case VfpuPackOperation.IntToSignedShort: {
             const signed = operation === VfpuPackOperation.IntToSignedShort;
