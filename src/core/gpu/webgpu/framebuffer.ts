@@ -32,24 +32,32 @@ function colorTarget(state: GpuState) {
     const stride = state.frameBuffer.width & 0x7fc;
     const offset = state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
     const width = Math.min(drawWidth, stride);
-    let rows = Math.min(renderHeight(state), Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
+    let rows = renderHeight(state);
     // Narrow stencil effects can keep the LCD viewport. A full-width
     // drawing region bounds the target even as individual scissors shrink.
-    if (stride < drawWidth && (format === PixelFormat.RGBA_5551 || format === PixelFormat.RGBA_4444)) {
+    if (stride < drawWidth && format !== PixelFormat.RGBA_5650) {
         const scissor = state.clipPlane;
         if (scissor.scissorEnabled) {
             const {x2, y2} = state.region;
-            if (x2 + 1 === stride && scissor.right <= x2 && scissor.bottom <= y2) {
+            // RGBA8888 effects may sit back to back in VRAM. Require the
+            // viewport to confirm the full region before shortening these.
+            const viewportWidth = Math.abs(state.viewport.width * 2);
+            const viewportHeight = Math.abs(state.viewport.height * 2);
+            if (x2 + 1 === stride && scissor.right <= x2 && scissor.bottom <= y2 &&
+                (format !== PixelFormat.RGBA_8888 || (viewportWidth === stride && viewportHeight === y2 + 1))) {
                 rows = Math.min(rows, y2 + 1);
-            } else if (scissor.right + 1 === stride && Math.abs(state.viewport.width * 2) === stride &&
-                scissor.bottom + 1 === Math.abs(state.viewport.height * 2)) {
+            } else if (format !== PixelFormat.RGBA_8888 && scissor.right + 1 === stride &&
+                viewportWidth === stride && scissor.bottom + 1 === viewportHeight) {
                 // Other games leave the region at LCD size.
                 rows = Math.min(rows, scissor.bottom + 1);
             }
         }
     }
+    const available = Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes));
+    const truncated = rows > available;
+    if (truncated) rows = available;
     if (!width || !rows) return;
-    return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes,
+    return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes, truncated,
         size: (stride * (rows - 1) + width) * bytes};
 }
 type ColorTarget = NonNullable<ReturnType<typeof colorTarget>>;
@@ -965,7 +973,7 @@ export class Framebuffer {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
         if (!pipeline || !this.allowLazyReadback || (!rgb565 && target.stride !== target.width) ||
-            (target.bytes === 4 && target.rows < drawHeight)) return false;
+            (target.bytes === 4 && target.truncated)) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depth?: VramWrite}[] = [];
@@ -1100,7 +1108,7 @@ export class Framebuffer {
         const size = stride * drawHeight * bytes;
         if (address < Memory.DEFAULT_FRAME_ADDRESS || address + size > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             address % bytes) return false;
-        this.uploadColorRows({address, width: stride, stride, format, bytes, size, rows: drawHeight}, 0, drawHeight, true);
+        this.uploadColorRows({address, width: stride, stride, format, bytes, size, rows: drawHeight, truncated: false}, 0, drawHeight, true);
         const encoder = this.device.createCommandEncoder();
         this.copyToDisplay(encoder, this.scratch);
         this.device.queue.submit([encoder.finish()]);

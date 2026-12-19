@@ -243,8 +243,16 @@ describe('WebGPU framebuffer restore', () => {
                 for (const row of [0, 1]) {
                     state.data[GpuOpCodes.FRAMEBUFPTR] = offset + row * 1024;
                     state.data[GpuOpCodes.FRAMEBUFWIDTH] = 256;
+                    // The second binding has explicit, matching effect bounds
+                    // and reads a mix of the first surface and guest memory.
+                    if (row) {
+                        state.data[GpuOpCodes.REGION2] = state.data[GpuOpCodes.SCISSOR2] = 255 | (15 << 10);
+                        state.data[GpuOpCodes.VIEWPORTX1] = MathFloat.reinterpretFloatAsInt(128) >>> 8;
+                        state.data[GpuOpCodes.VIEWPORTY1] = MathFloat.reinterpretFloatAsInt(-8) >>> 8;
+                    }
                     const encoder = device.createCommandEncoder();
                     frame.select(state, false, encoder);
+                    assert.equal(frame.rows, row ? 16 : 272);
                     encoder.copyTextureToBuffer({texture: frame.color}, {buffer: read, bytesPerRow}, [width, height]);
                     if (!row) {
                         frame.markColorRows(0, height);

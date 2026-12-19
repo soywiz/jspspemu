@@ -1357,6 +1357,31 @@ describe('gpu', () => {
         state.data[GpuOpCodes.SCISSOR2] = 63 | (75 << 10);
         tall.select(state, true, encoder);
         assert.equal(tall.rows, 272);
+
+        // Two consecutive 128x64 RGBA targets share the same depth bank.
+        // Rebinding the first must not pull the second or its own pixels into RAM.
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 128;
+        state.data[GpuOpCodes.REGION2] = state.data[GpuOpCodes.SCISSOR2] = 127 | (63 << 10);
+        state.data[GpuOpCodes.VIEWPORTX1] = MathFloat.reinterpretFloatAsInt(64) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTY1] = MathFloat.reinterpretFloatAsInt(-32) >>> 8;
+        for (const offset of [0x88000, 0x90000]) {
+            state.data[GpuOpCodes.FRAMEBUFPTR] = offset;
+            tall.select(state, false, encoder);
+            assert.equal(tall.rows, 64);
+            tall.markColorRows(0, 64 * tall.ratio);
+            tall.stage(encoder);
+            assert.equal(tall.readback(), true);
+        }
+        const beforeEffects = downloads;
+        state.data[GpuOpCodes.FRAMEBUFPTR] = 0x88000;
+        state.data[GpuOpCodes.SCISSOR2] = 95 | (31 << 10);
+        tall.select(state, false, encoder);
+        assert.equal(tall.rows, 64);
+        assert.equal(downloads, beforeEffects);
+        state.data[GpuOpCodes.SCISSOR2] = 127 | (64 << 10);
+        tall.select(state, false, encoder);
+        assert.equal(tall.rows, 272);
         tall.dispose();
     });
 
@@ -1757,7 +1782,7 @@ describe('gpu', () => {
             const pending = memory.deferVramWrite(start, pixels.byteLength, pitch,
                 snapshot.retain((bytes, source) => bytes.set(new Uint8Array(source.buffer))));
             snapshot.release();
-            const target = {address: start, width: drawWidth, stride: drawWidth, rows, size: pixels.byteLength, format, bytes: 4};
+            const target = {address: start, width: drawWidth, stride: drawWidth, rows, size: pixels.byteLength, format, bytes: 4, truncated: false};
             frame['colorWrites'].set(pending, {target, start, pending, snapshot, firstRow: 0, endRow: rows});
             return buffer;
         };
