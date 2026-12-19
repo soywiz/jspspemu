@@ -278,8 +278,11 @@ export class Emulator {
                     resume();
                     resume = undefined;
                 }
-                if (renderPending && !hostWork) resume ??= this.threadManager.pauseForSnapshot();
-                if (!Microtask.callbacks.length && !hostWork && !renderPending && !this.gpu.freezing.value) {
+                // A runnable thread queues its next slice before yielding. Pause
+                // dispatch so the queued callbacks can drain even between draws.
+                const draining = renderPending || Microtask.callbacks.length > 0;
+                if (draining && !hostWork) resume ??= this.threadManager.pauseForSnapshot();
+                if (!draining && !hostWork && !this.gpu.freezing.value) {
                     if (prepare || this.prepareDisplayRestore) resume ??= this.threadManager.pauseForSnapshot();
                     if (!prepare || await prepare()) break;
                     resume?.();

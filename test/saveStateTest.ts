@@ -118,6 +118,30 @@ describe('save states', () => {
         }
     });
 
+    it('saves and restores while a runnable thread keeps scheduling the next CPU slice', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const entry = 0x08001000;
+            emulator.memory.sw(entry | 0x40000000, 0x1000ffff); // b .
+            emulator.memory.sw((entry + 4) | 0x40000000, 0x24420001); // addiu v0, v0, 1
+            const thread = emulator.context.threadManager.create('busy loop', entry, 10);
+            thread.start();
+            await emulator.saveState();
+            const count = thread.preemptionCount;
+            assert.ok(count > 0);
+            await waitAsync(16);
+            assert.ok(thread.preemptionCount > count);
+            await emulator.loadState();
+            assert.equal(thread.preemptionCount, count);
+            await waitAsync(16);
+            assert.ok(thread.preemptionCount > count);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('lets guest timers complete media work while waiting for the renderer', async () => {
         const emulator = new Emulator();
         emulator.start();
