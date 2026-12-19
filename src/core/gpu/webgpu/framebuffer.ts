@@ -51,11 +51,23 @@ interface ColorSurface {
 
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
+    decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
     offset: number;
     first: number;
     end: number;
     x: number;
     width: number;
+}
+
+// Sorted strips can overlap vertically. A row is included only when the
+// strips together cover its full sampled width.
+function forEachRowGap(ranges: SnapshotRows[], height: number, visit: (first: number, end: number) => void) {
+    let first = 0;
+    for (const range of ranges) {
+        if (first < range.first) visit(first, range.first);
+        first = Math.max(first, range.end);
+    }
+    if (first < height) visit(first, height);
 }
 
 export class ResidentFramebufferTexture implements ResidentTextureSource {
@@ -72,18 +84,12 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         for (const {snapshot} of snapshots) snapshot.keep();
         const pitch = stride * this.bytes;
         const captureGap = (first: number, end: number) => {
-            if (first === end) return;
             const rows = end - first;
             const size = (rows - 1) * pitch + width * this.bytes;
             this.memoryRows.push({first, rows, data: memory.readBytes(address + first * pitch, size).slice()});
         };
         try {
-            let first = 0;
-            for (const range of snapshots) {
-                if (first < range.first) captureGap(first, range.first);
-                first = Math.max(first, range.end);
-            }
-            captureGap(first, capturedRows);
+            forEachRowGap(snapshots, capturedRows, captureGap);
         } catch (error) {
             this.release();
             throw error;
@@ -93,8 +99,9 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.capturedRows];
         this.texture = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-        for (const {snapshot, offset, first, end, x, width} of this.snapshots) {
-            encoder.copyBufferToTexture({buffer: snapshot.buffer!, offset: offset * 4, bytesPerRow: drawWidth * 4},
+        for (const {snapshot, offset, first, end, x, width, decodeWords} of this.snapshots) {
+            const buffer = decodeWords ? decodeWords(encoder) : snapshot.buffer!;
+            encoder.copyBufferToTexture({buffer, offset: offset * 4, bytesPerRow: drawWidth * (decodeWords ? 8 : 4)},
                 {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
         for (const {first, rows, data} of this.memoryRows) {
@@ -110,12 +117,15 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
         for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
-        for (const {snapshot, offset, first, end, x, width} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords} of this.snapshots) {
             const source = snapshot.readPixels();
+            const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
             for (let y = first; y < end; y++) {
-                const start = offset + (y - first) * drawWidth;
+                const start = offset + (y - first) * drawWidth * (words ? 2 : 1);
                 const destination = y * this.stride + x;
-                if (this.bytes === 4) {
+                if (words) {
+                    pixels.set(words.subarray(start, start + width), destination);
+                } else if (this.bytes === 4) {
                     pixels.set(source.subarray(start, start + width), destination);
                 } else {
                     for (let i = 0; i < width; i++) {
@@ -191,6 +201,14 @@ fn unpackRGB565(pixel: u32) -> vec4f {
 }
 
 @compute @workgroup_size(8, 8)
+fn decode565(@builtin(global_invocation_id) id: vec3u) {
+    let index = id.y * 512u + id.x;
+    let word = restorePixels[index];
+    pixels[2u * index] = pack4x8unorm(unpackRGB565(word));
+    pixels[2u * index + 1u] = pack4x8unorm(unpackRGB565(word >> 16u));
+}
+
+@compute @workgroup_size(8, 8)
 fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(restoreColor);
     let x = id.x * 4u;
@@ -239,6 +257,9 @@ export class Framebuffer {
     private readonly packRows: GPUBuffer;
     private readonly packRowData = new Uint32Array(4);
     private readonly restoreRGBA?: GPUComputePipeline;
+    private readonly decode565?: GPUComputePipeline;
+    private decodedPixels?: GPUBuffer;
+    private decodedSource?: FramebufferSnapshot;
     private restorePixels?: GPUBuffer;
     private restoreRows?: GPUBuffer;
     private unusedStencil?: GPUBuffer;
@@ -291,6 +312,7 @@ export class Framebuffer {
         const module = device.createShaderModule({code: transferShader});
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
         if (lazyReadback && Number.isInteger(ratio)) {
+            this.decode565 = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decode565'}});
             this.restoreRGBA = device.createComputePipeline({layout: 'auto',
                 compute: {module, entryPoint: 'restoreRGBA', constants: {restoreScale: ratio}}});
         }
@@ -470,7 +492,58 @@ export class Framebuffer {
         // A texture may include padding above a scissored draw or cross into the
         // next framebuffer. Only fetch the rows that have no matching GPU source.
         ranges.sort((a, b) => a.first - b.first);
+        if (this.decode565 && format === PixelFormat.RGBA_5650 && stride === drawWidth * 2) {
+            this.capturePackedRows(ranges, address, width, capturedRows);
+        }
         return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, address, undefined, capturedRows);
+    }
+
+    // At the same byte pitch an RGBA8888 row contains twice as many RGB565
+    // pixels. Only reuse the parts still owned by the original VRAM write.
+    private capturePackedRows(ranges: SnapshotRows[], address: number, width: number, height: number) {
+        const pitch = drawWidth * 4;
+        const gaps: SnapshotRows[] = [];
+        for (const {target, snapshot, pending, endRow} of this.colorWrites.values()) {
+            if (target.format !== PixelFormat.RGBA_8888 || target.stride !== drawWidth ||
+                pending.end <= address || pending.start >= address + height * pitch) continue;
+            const column = (address - target.address) & (pitch - 1);
+            if (column + width * 2 > pitch) continue;
+            const available = this.memory.pendingVramRanges(pending, address, address + height * pitch);
+            forEachRowGap(ranges, height, (first, end) => {
+                const start = address + first * pitch, last = address + (end - 1) * pitch + width * 2;
+                if (available.some(range => range.start <= start && last <= range.end)) {
+                    gaps.push({snapshot, offset: (start - target.address) / 2, first, end, x: 0, width,
+                        decodeWords: encoder => this.decodePackedRows(encoder, snapshot, endRow)});
+                }
+            });
+        }
+        if (gaps.length) {
+            ranges.push(...gaps);
+            ranges.sort((a, b) => a.first - b.first);
+        }
+    }
+
+    private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number) {
+        if (!this.decodedPixels) {
+            this.decodedPixels = this.device.createBuffer({size: drawWidth * drawHeight * 8,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            this.stats.webgpuBufferCount++;
+        }
+        // All copies are ordered on the GE queue. Several texture windows
+        // can share the conversion until another snapshot uses the buffer.
+        if (this.decodedSource !== snapshot) {
+            const pipeline = this.decode565!;
+            const group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+                {binding: 3, resource: {buffer: this.decodedPixels}}, {binding: 5, resource: {buffer: snapshot.buffer!}},
+            ]});
+            const pass = encoder.beginComputePass();
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, group);
+            pass.dispatchWorkgroups(drawWidth / 8, Math.ceil(endRow / 8));
+            pass.end();
+            this.decodedSource = snapshot;
+        }
+        return this.decodedPixels;
     }
 
     // Effects can slide the framebuffer horizontally over the same padded
@@ -910,6 +983,10 @@ export class Framebuffer {
         this.mapped.destroy();
         this.packRows.destroy();
         this.stats.webgpuBufferCount -= 3;
+        if (this.decodedPixels) {
+            this.decodedPixels.destroy();
+            this.stats.webgpuBufferCount--;
+        }
         if (this.restorePixels) {
             this.restorePixels.destroy();
             this.restoreRows!.destroy();

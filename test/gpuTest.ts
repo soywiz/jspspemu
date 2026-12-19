@@ -1041,6 +1041,66 @@ describe('gpu', () => {
         resident.release();
     });
 
+    it('decodes the surviving RGBA words around a padded RGB565 strip once on the GPU', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const colorWrites = new Map();
+        let downloads = 0, dispatches = 0;
+        const add = (format: PixelFormat, first: number, end: number, word: number) => {
+            const bytes = format === PixelFormat.RGBA_8888 ? 4 : 2;
+            const target = {address, width: drawWidth, stride: pitch / bytes, format, bytes};
+            const start = address + first * pitch;
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                return new Uint32Array(drawWidth * end).fill(word);
+            }, undefined, {label: String(bytes)} as GPUBuffer);
+            const pending = memory.deferVramWrite(start, (end - first - 1) * pitch + drawWidth * bytes, pitch,
+                snapshot.retain(() => {}), start, {writtenRowBytes: drawWidth * bytes, replaceOverlaps: true});
+            colorWrites.set(pending, {target, start, pending, snapshot, firstRow: first, endRow: end});
+            snapshot.release();
+        };
+        add(PixelFormat.RGBA_8888, 0, 4, 0xf800001f);
+        add(PixelFormat.RGBA_5650, 1, 3, 0xff00ff00);
+        const device = {
+            createBuffer: () => ({label: 'decoded'}), createBindGroup: () => ({}),
+            createTexture: () => ({createView: () => ({}), destroy() {}}),
+            queue: {writeTexture() { throw new Error('Unexpected texture upload'); }},
+        } as unknown as GPUDevice;
+        const stats = new GpuStats();
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites, device, stats, decode565: {getBindGroupLayout() {}},
+        });
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | (pitch / 2);
+        state.data[GpuOpCodes.TSIZE0] = 0x0209;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        const resident = frame.captureTexture(state.texture)!;
+        assert.ok(resident);
+        assert.equal(downloads, 0);
+        const copies: string[] = [];
+        const encoder = {
+            beginComputePass: () => ({setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { dispatches++; }, end() {}}),
+            copyBufferToTexture(source: GPUTexelCopyBufferInfo, destination: {origin: number[]}, size: number[]) {
+                copies.push([source.buffer.label, source.offset, source.bytesPerRow, ...destination.origin, ...size].join());
+            },
+        } as unknown as GPUCommandEncoder;
+        resident.upload(device, encoder, stats);
+        assert.equal(copies.join(';'), 'decoded,0,4096,0,0,512,1;2,2048,2048,0,1,512,2;decoded,12288,4096,0,3,512,1');
+        assert.equal(dispatches, 1);
+        assert.equal(downloads, 0);
+        const saved = new Uint16Array(resident.read().buffer);
+        assert.equal([saved[0], saved[1], saved[1024], saved[3073]].join(), [0x001f, 0xf800, 0x07e0, 0xf800].join());
+        resident.release();
+
+        // A later partial write to a gap must win over the older packed words.
+        const last = address + 3 * pitch;
+        memory.deferVramWrite(last, 2, pitch, data => { if (data) data.set([0x34, 0x12]); }, last,
+            {writtenRowBytes: 2, replaceOverlaps: true});
+        const mixed = frame.captureTexture(state.texture)!;
+        assert.equal(new Uint16Array(mixed.read().buffer)[3072], 0x1234);
+        mixed.release();
+    });
+
     it('can retain a full set of overlapping effects and recycles the bounded snapshot pool', () => {
         const buffers = new Map<GPUBuffer, GPUBindGroup>();
         const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
