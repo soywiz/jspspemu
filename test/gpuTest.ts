@@ -1110,6 +1110,27 @@ describe('gpu', () => {
         assert.equal(snapshots[snapshots.length - 1].colorRows, 272);
         assert.ok(tall.presentDisplay({...display, address: display.address + 0x178000}));
         assert.equal(copySize.join(), '1024,544');
+
+        // A GE list follows the 128x128 depth target in VRAM. A shorter
+        // scissor later in the same submission must retain the first draw.
+        state.data[GpuOpCodes.ZBUFPTR] = 0x15c000;
+        state.data[GpuOpCodes.ZBUFWIDTH] = 128;
+        state.data[GpuOpCodes.SCISSOR2] = 127 | (127 << 10);
+        tall.select(state, true, encoder);
+        state.data[GpuOpCodes.SCISSOR2] = 127 | (63 << 10);
+        tall.select(state, true, encoder);
+        tall.stage(encoder);
+        assert.equal(tall.readback(), true);
+        assert.equal(snapshots[snapshots.length - 1].depthRows, 128);
+        const beforeList = downloads;
+        memory.lwu(base + 0x164000);
+        assert.equal(downloads, beforeList);
+
+        state.data[GpuOpCodes.SCISSOR2] = 0;
+        tall.select(state, true, encoder);
+        tall.stage(encoder);
+        assert.equal(tall.readback(), true);
+        assert.equal(snapshots[snapshots.length - 1].depthRows, 272);
         tall.dispose();
     });
 
@@ -1121,7 +1142,7 @@ describe('gpu', () => {
         pixels[0] = 0xff123456;
         for (let i = 0; i < width * height; i++) pixels[width * height + i] = (i * 13 + 19) & 0xffff;
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
-            memory, capacity: height, depthStride: width, depthOffset: depth - Memory.DEFAULT_FRAME_ADDRESS,
+            memory, capacity: height, depthStride: width, depthOffset: depth - Memory.DEFAULT_FRAME_ADDRESS, endDepthRow: height,
             target: {rows: height}, surfaces: new Map(), colorWrites: new Map(), depthWrites: new Map(),
             decodeDepth: {}, residentTextures: new WeakMap(),
         });

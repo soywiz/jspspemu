@@ -1011,7 +1011,7 @@ export class WebGpuPspDrawDriver {
     private regions(wrap: boolean) {
         const {frame, state} = this;
         const scissor = state.clipPlane;
-        const enabled = state.data[Op.SCISSOR1] || state.data[Op.SCISSOR2] || scissor.enabled;
+        const enabled = scissor.scissorEnabled;
         const left = enabled ? scissor.left : 0, top = enabled ? scissor.top : 0;
         const right = enabled ? Math.min(drawWidth, scissor.right + 1) : drawWidth;
         const rows = Math.max(drawHeight, frame.rows);

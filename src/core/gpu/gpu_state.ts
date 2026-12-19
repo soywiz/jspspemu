@@ -670,6 +670,7 @@ export class ClipPlane {
 	constructor(private data: Uint32Array) { }
 	
 	get enabled() { return bool1(this.data[Op.CLIPENABLE]); }
+	get scissorEnabled() { return !!(this.data[Op.SCISSOR1] || this.data[Op.SCISSOR2] || this.enabled); }
 	get scissor() { return new Rectangle(this.left, this.top, this.right, this.bottom); }
 	get left() { return param10(this.data[Op.SCISSOR1], 0); }
 	get top() { return param10(this.data[Op.SCISSOR1], 10); }

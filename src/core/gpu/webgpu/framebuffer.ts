@@ -2,7 +2,6 @@ import {GPUTextureUsage, GPUBufferUsage, GPUMapMode} from './flags';
 import {Memory} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState, TextureState, WrapMode} from '../gpu_state';
-import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {GpuStats} from '../gpu_stats';
 import type {ResidentTextureSource} from '../gpu_vertex';
 import type {DisplayFrameBuffer} from '../../display';
@@ -319,6 +318,7 @@ export class Framebuffer {
     private presented?: ColorSurface;
     private depthOffset = 0;
     private depthStride = 0;
+    private endDepthRow = 0;
     private firstColorRow: number;
     private endColorRow = 0;
     private validColorRows?: {first: number; end: number};
@@ -689,6 +689,12 @@ export class Framebuffer {
         if (writesDepth) {
             this.depthOffset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
             this.depthStride = state.depthTest.bufferStride;
+            // A small depth target can be followed immediately by GE commands.
+            // Cover the union of the draws in this submission, up to the inclusive scissor.
+            const scissor = state.clipPlane;
+            const rows = Math.max(drawHeight, this.rows);
+            const end = scissor.scissorEnabled ? Math.min(rows, scissor.bottom + 1) : rows;
+            this.endDepthRow = Math.max(this.endDepthRow, end);
         }
         const target = this.target;
         if (!target) return;
@@ -706,7 +712,7 @@ export class Framebuffer {
             const first = Math.min(target.rows, scissor.top), end = Math.min(target.rows, scissor.bottom + 1);
             const valid = this.validColorRows;
             if (changed && valid && first < end && end - first <= 96 && (first < valid.first || end > valid.end) &&
-                (scissor.enabled || state.data[Op.SCISSOR1] || state.data[Op.SCISSOR2]) &&
+                scissor.scissorEnabled &&
                 this.restoreColorFromSnapshots(target, encoder, first, end)) this.validColorRows = {first, end};
             return;
         }
@@ -925,6 +931,7 @@ export class Framebuffer {
             this.firstColorRow = this.capacity;
             this.endColorRow = 0;
             this.depthStride = 0;
+            this.endDepthRow = 0;
             return true;
         }
         const snapshot = this.stagedSnapshot;
@@ -960,7 +967,7 @@ export class Framebuffer {
     }
 
     private get depthRows() {
-        return this.depthStride ? Math.min(Math.max(drawHeight, this.rows), Math.floor((Memory.EDRAM_SIZE - this.depthOffset) / (this.depthStride * 2))) : 0;
+        return this.depthStride ? Math.min(this.endDepthRow, Math.floor((Memory.EDRAM_SIZE - this.depthOffset) / (this.depthStride * 2))) : 0;
     }
 
     private storeSnapshot(snapshot: FramebufferSnapshot) {
@@ -975,10 +982,9 @@ export class Framebuffer {
         }
         this.firstColorRow = this.capacity;
         this.endColorRow = 0;
-        if (this.depthStride) {
-            this.storeDepth(this.depthOffset, this.depthStride, snapshot);
-            this.depthStride = 0;
-        }
+        if (this.depthStride) this.storeDepth(this.depthOffset, this.depthStride, snapshot);
+        this.depthStride = 0;
+        this.endDepthRow = 0;
         snapshot.release();
     }
 
