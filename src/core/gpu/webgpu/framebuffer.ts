@@ -15,7 +15,14 @@ export const depthFormat = 'depth24plus-stencil8';
 // target or extend a pixel past it. Keep the LCD size as the default.
 export function renderHeight(state: GpuState) {
     const {x2, y2} = state.region;
-    return y2 >= drawHeight && y2 < 512 && x2 < (state.frameBuffer.width & 0x7fc) ? y2 + 1 : drawHeight;
+    const stride = state.frameBuffer.width & 0x7fc;
+    if (y2 < drawHeight || y2 >= 512 || x2 >= stride) return drawHeight;
+    // A projected subregion can extend beyond the LCD during a clipped
+    // effect. Only grow past that viewport if the region spans its width.
+    const width = Math.abs(state.viewport.width * 2);
+    if (!state.vertex.transform2D && x2 + 1 < width && width <= stride &&
+        Math.abs(state.viewport.height * 2) === drawHeight) return drawHeight;
+    return y2 + 1;
 }
 
 function colorTarget(state: GpuState) {

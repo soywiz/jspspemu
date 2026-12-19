@@ -13,7 +13,7 @@ import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
-import {drawWidth, Framebuffer, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
+import {drawWidth, Framebuffer, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
@@ -867,6 +867,28 @@ describe('gpu', () => {
         assert.ok(draws.every(draw => draw.depthCompare === 'greater-equal' && draw.depthWriteEnabled));
         assert.equal(feedback, 0);
         assert.equal(draws.map(draw => draw.writeMask).join(), '3,0');
+    });
+
+    it('keeps an LCD viewport when a narrower projected region extends below the screen', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.REGION2] = state.data[GpuOpCodes.SCISSOR2] = 262 | (299 << 10);
+        assert.equal(renderHeight(state), 272);
+        state.data[GpuOpCodes.REGION2] = 330 | (328 << 10);
+        assert.equal(renderHeight(state), 272);
+        // Through-mode sprites ignore the viewport. Full-width offscreen
+        // targets and explicitly tall viewports also need the extra rows.
+        state.data[GpuOpCodes.VERTEXTYPE] = 1 << 23;
+        assert.equal(renderHeight(state), 329);
+        state.data[GpuOpCodes.VERTEXTYPE] = 0;
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-165);
+        assert.equal(renderHeight(state), 329);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.REGION2] = 511 | (319 << 10);
+        assert.equal(renderHeight(state), 320);
     });
 
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
