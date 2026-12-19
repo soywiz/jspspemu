@@ -37,6 +37,67 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const run = (scale: number, sprite: boolean, bottom = 272, linear = sprite, shift = 0, targetRow = 272) => {
+            const display = new DummyPspDisplay();
+            const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+            gpu.drawBuffer.setRenderer({fastTextureScale: scale, captureTexture: () => undefined});
+            const target = new GpuState();
+            target.data[GpuOpCodes.FRAMEBUFPTR] = targetRow * pitch;
+            target.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            target.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            gpu.queueBatch(gpu.drawBuffer.createBatch(target, PrimitiveType.Triangles));
+            let barriers = 0;
+            gpu.onDrawBatches.add(() => { barriers++; gpu.sync(); });
+            const state = gpu.state, data = state.data;
+            const float = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+            state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+            state.viewMatrix.set(state.worldMatrix);
+            state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0]);
+            data[GpuOpCodes.VIEWPORTY1] = float(-136);
+            data[GpuOpCodes.VIEWPORTY2] = float(136);
+            data[GpuOpCodes.TEXSCALEV] = float(1);
+            data[GpuOpCodes.TEXOFFSETV] = float(shift);
+            data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+            data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+            data[GpuOpCodes.TSIZE0] = 0x0909;
+            data[GpuOpCodes.TPSM] = sprite ? PixelFormat.RGBA_8888 : PixelFormat.PALETTE_T32;
+            data[GpuOpCodes.TFLT] = linear ? 0x101 : 0;
+            data[GpuOpCodes.VERTEXTYPE] = sprite ? 0x800102 : 0x183;
+            const input = sprite ? new Uint16Array([0,204,0,102,0, 32,bottom,16,136,0]) :
+                new Float32Array([0,204/512,-1,-0.5,1, 1/16,204/512,-0.875,-0.5,1,
+                    0,bottom/512,-1,-1,1, 1/16,bottom/512,-0.875,-1,1]);
+            memory.writeUint8Array(0x10100, new Uint8Array(input.buffer));
+            const prim = sprite ? PrimitiveType.Sprites : PrimitiveType.TriangleStrip;
+            const count = sprite ? 2 : 4;
+            memory.sw(0x10000, (GpuOpCodes.VADDR << 24) | 0x10100);
+            memory.sw(0x10004, (GpuOpCodes.PRIM << 24) | (prim << 16) | count);
+            memory.sw(0x10008, GpuOpCodes.END << 24);
+            let reads = 0;
+            const neighbour = address + targetRow * pitch;
+            const pending = memory.deferVramWrite(neighbour, pitch, pitch, () => { reads++; });
+            gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            assert.equal(state.vertexAddress, 0x10100 + input.byteLength);
+            assert.equal(barriers, reads);
+            const result = reads;
+            if (memory.hasPendingVramWrite(neighbour, pending)) memory.readBytes(neighbour, 1);
+            gpu.unregister();
+            return result;
+        };
+        assert.equal(run(2, false), 0);
+        assert.equal(run(2, true), 0);
+        assert.equal(run(2, false, 273), 1);
+        assert.equal(run(2, false, 272, true), 1);
+        assert.equal(run(2, false, 272, false, 1/512), 1);
+        assert.equal(run(2, false, 272, false, 0, 271), 1);
+        assert.equal(run(2, true, 273), 1);
+        assert.equal(run(3, true), 1);
+        assert.equal(run(0, false), 1);
+    });
+
     it('reads texture and mipmap bytes from the GE instance memory', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

@@ -4,7 +4,7 @@ import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
 import {PixelFormat} from "../pixelformat";
 import type {DisplayFrameBuffer} from "../display";
-import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo, WrapMode} from "./gpu_state";
+import {GpuState, NumericEnum, PrimitiveType, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
 export const maxTexturePlaneTriangles = 16;
@@ -218,6 +218,52 @@ export interface ResidentTextureSource {
 interface BatchRenderer {
     captureTexture(texture: TextureState, endRow?: number): ResidentTextureSource | undefined;
     readonly fastMeshBatching?: boolean;
+    readonly fastTextureScale?: number;
+}
+
+export interface TextureFootprint {
+    endRow: number;
+    bytes: number;
+}
+
+const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
+const identityTransform = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
+const unitProjection = [1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0];
+
+// A screen-sized image can share the unused rows of a power-of-two texture
+// with another render target. Only accept tiles whose vertical mapping is exact.
+function mapsScreenRows(state: GpuState, format: VertexInfo, vertices: Uint8Array) {
+    const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+    const stride = format.size;
+    if (format.transform2D) {
+        // A 2:1 reduction at 2x samples at half-texel centers. The bilinear
+        // tap outside either edge has zero weight. Higher scales can cross it.
+        const x = format.positionOffset, y = x + 2, v = format.textureOffset + 2;
+        const top = view.getInt16(y, true), bottom = view.getInt16(stride + y, true);
+        return view.getInt16(x, true) >= 0 && view.getInt16(x, true) < view.getInt16(stride + x, true) &&
+            view.getInt16(stride + x, true) <= 512 &&
+            top >= 0 && top < bottom && bottom <= 136 &&
+            view.getUint16(v, true) === top * 2 && view.getUint16(stride + v, true) === bottom * 2;
+    }
+
+    const {texture, viewport, offset} = state;
+    if (texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || texture.scaleV !== 1 || texture.offsetV !== 0 ||
+        texture.filterMinification || texture.filterMagnification || viewport.height !== -136 || viewport.y - offset.y !== 136 ||
+        !identityTransform.every((v, i) => state.worldMatrix[i] === v && state.viewMatrix[i] === v) ||
+        !unitProjection.every((v, i) => state.projectionMatrix[i] === v)) return false;
+    // At Z = W = 1 a nearest-filtered strip maps each screen row to
+    // exactly one texel. Require horizontal, integer-aligned top and bottom.
+    const y = (i: number) => 136 - 136 * view.getFloat32(i * stride + format.positionOffset + 4, true);
+    const x = (i: number) => view.getFloat32(i * stride + format.positionOffset, true);
+    if (x(0) !== x(2) || x(1) !== x(3) || x(0) >= x(1)) return false;
+    if (y(0) !== y(1) || y(2) !== y(3) || y(0) >= y(2)) return false;
+    for (let i = 0; i < 4; i++) {
+        const row = y(i), pos = i * stride + format.positionOffset;
+        if (!Number.isInteger(row) || row < 0 || row > 272 || view.getFloat32(pos + 8, true) !== 1 ||
+            !(Math.abs(x(i)) <= 1) ||
+            view.getFloat32(i * stride + format.textureOffset + 4, true) * 512 !== row) return false;
+    }
+    return true;
 }
 const batchRenderers = new WeakMap<OptimizedDrawBuffer, BatchRenderer>();
 const textureMemory = new WeakMap<OptimizedDrawBuffer, Memory>();
@@ -372,11 +418,31 @@ export class OptimizedDrawBuffer {
 		return this.dataOffset > this.batchDataOffset;
 	}
 	
-	createBatch(state: GpuState, primType: PrimitiveType) {
+    screenTile(state: GpuState, primitive: PrimitiveType, count: number, format: VertexInfo) {
+        const sprite = primitive === PrimitiveType.Sprites && count === 2;
+        if ((!sprite && (primitive !== PrimitiveType.TriangleStrip || count !== 4)) || this.hasElements ||
+            !state.isTextured || batchRenderers.get(this)?.fastTextureScale !== 2) return;
+        const texture = state.texture, mip = texture.mipmap;
+        if (!Memory.isVramAddress(mip.address) || texture.swizzled || texture.mipmapMaxLevel ||
+            mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
+            texture.pixelFormat !== (sprite ? PixelFormat.RGBA_8888 : PixelFormat.PALETTE_T32)) return;
+        format.setState(state);
+        const type = sprite ? NumericEnum.Short : NumericEnum.Float;
+        if (format.transform2D !== sprite || format.position !== type || format.texture !== type ||
+            format.hasWeight || format.hasIndex || format.realMorphingVertexCount !== 1) return;
+        const memory = textureMemory.get(this), address = state.vertexAddress, size = count * format.size;
+        if (!memory || Memory.isVramAddress(address) || !memory.isValidAddress(address) ||
+            size > memory.availableAfterAddress(address)) return;
+        // Validate and draw the same bytes even if the CPU is running concurrently.
+        const vertices = memory.readGeBytes(address, size).slice();
+        if (mapsScreenRows(state, format, vertices)) return {vertices, footprint: screenRows};
+    }
+
+	createBatch(state: GpuState, primType: PrimitiveType, footprint?: TextureFootprint) {
         const data = new OptimizedBatch(
             state, this, primType,
             this.batchDataOffset, this.dataOffset,
-            this.batchIndexOffset, this.indexOffset
+            this.batchIndexOffset, this.indexOffset, footprint
         );
         this.dataOffset = this.batchDataOffset = (this.dataOffset + 15) & ~0xF;
 		this.batchIndexOffset = this.indexOffset;
@@ -522,16 +588,16 @@ export class OptimizedBatch {
 		public drawBuffer: OptimizedDrawBuffer,
 		public primType: PrimitiveType,
 		public dataLow: number, public dataHigh: number,
-		public indexLow: number, public indexHigh: number
+		public indexLow: number, public indexHigh: number, footprint?: TextureFootprint
 	) {
 		this.stateData = state.readData();
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();
             const mipmap = state.texture.mipmaps[0];
-            const resident = batchRenderers.get(drawBuffer)?.captureTexture(state.texture, this.sampledTextureRows(state));
+            const resident = batchRenderers.get(drawBuffer)?.captureTexture(state.texture, footprint?.endRow ?? this.sampledTextureRows(state));
             if (resident) residentTextures.set(this, resident);
-            else this.textureData = memory.readBytes(mipmap.address, mipmap.sizeInBytes);
+            else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ?? mipmap.sizeInBytes);
 			if (state.texture.mipmapMaxLevel) {
 				this.mipmapData = state.texture.mipmaps.slice(1, state.texture.mipmapMaxLevel + 1).map(level => {
 					const size = level.sizeInBytes;

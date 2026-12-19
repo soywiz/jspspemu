@@ -5,7 +5,7 @@ import { Memory } from '../memory';
 import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
-import { OptimizedDrawBuffer, OptimizedBatch, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
+import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
 import { copyGeTransfer, geTransferUsesVram, geVramUploadRange } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
@@ -331,10 +331,10 @@ class PspGpuList {
 
 	primBatchPrimitiveType: number = -1;
 
-	finishPrimBatch() {
+	finishPrimBatch(footprint?: TextureFootprint) {
 		if (this.gpu.drawBuffer.hasElements) {
 			this.batchPrimCount = 0;
-            const batch = this.gpu.drawBuffer.createBatch(this.state, this.primBatchPrimitiveType);
+            const batch = this.gpu.drawBuffer.createBatch(this.state, this.primBatchPrimitiveType, footprint);
             this.gpu.queueBatch(batch);
 			if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
 			this.primBatchPrimitiveType = -1;
@@ -451,7 +451,8 @@ class PspGpuList {
 
 			switch (op) {
 				case Op.PRIM: {
-                    if (this.gpu.textureReadsRenderTarget(state)) {
+                    const tile = this.gpu.drawBuffer.screenTile(state, param3(p, 16), param16(p, 0), this.vertexInfo);
+                    if (this.gpu.textureReadsRenderTarget(state, false, tile?.footprint)) {
                         this.finishPrimBatch();
                         if (this.gpu.finishRenderTargetWrites()) {
                             // Retry this instruction once WebGPU has made the texture visible in VRAM.
@@ -461,8 +462,8 @@ class PspGpuList {
                     }
                     this.current4 = current4;
 					localPrimCount++;
-					if (this.prim(param24(p)) == PrimAction.FLUSH_PRIM) {
-						this.finishPrimBatch();
+					if (this.prim(param24(p), tile?.vertices) == PrimAction.FLUSH_PRIM) {
+						this.finishPrimBatch(tile?.footprint);
 					}
 					current4 = this.current4;
 					//stats.primCount++;
@@ -633,7 +634,7 @@ class PspGpuList {
         return indices;
     }
 
-	private prim(p: number):PrimAction {
+	private prim(p: number, tile?: Uint8Array):PrimAction {
         const vertexCount = param16(p, 0);
         const primitiveType = <PrimitiveType>param3(p, 16);
         const state = this.state;
@@ -671,6 +672,16 @@ class PspGpuList {
 		}
 
         const drawType = DRAW_TYPE_CONV[primitiveType];
+
+        if (tile) {
+            // A neighbouring PRIM has its own bounds and must be checked separately.
+            if (primitiveType === PrimitiveType.Sprites) this.gpu.drawBuffer.addSpriteVertices(tile, vertexCount, vertexInfo);
+            else this.gpu.drawBuffer.addVertices(tile, vertexCount, tile.length);
+            this.continuation.remember(vertexInfo, tile, vertexSize, vertexCount);
+            state.vertexAddress += tile.length;
+            stats.vertexCount += vertexCount;
+            return PrimAction.FLUSH_PRIM;
+        }
 
 		switch (vertexInfo.index) {
 			case IndexEnum.Void:
@@ -1378,12 +1389,12 @@ export class PspGpu implements Component {
 		return this.overlapsRenderTarget(range.start, range.start + range.size);
 	}
 
-	textureReadsRenderTarget(state: GpuState, forceTexture = false) {
+	textureReadsRenderTarget(state: GpuState, forceTexture = false, footprint?: TextureFootprint) {
 		if (!this.colorTargets.size || (!forceTexture && !state.isTextured)) return false;
 		const texture = state.texture;
 		for (let level = 0; level <= texture.mipmapMaxLevel; level++) {
 			const mipmap = texture.mipmaps[level];
-			if (this.readsRenderTarget(mipmap.address, mipmap.sizeInBytes)) return true;
+			if (this.readsRenderTarget(mipmap.address, footprint?.bytes ?? mipmap.sizeInBytes)) return true;
 		}
 		return false;
 	}
