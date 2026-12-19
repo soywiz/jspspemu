@@ -51,6 +51,27 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('samples the addressed texel at an exact integer UV on both halves of a strip', async () => {
+        const {state, memory, buffer} = atlas();
+        state.data[Op.TFLT] = 0;
+        // At W=1, even a small reciprocal error moves UV (2, 2) onto the red border.
+        const vertices = Float32Array.of(
+            2, 2, 0, 0, 0,  2, 2, 16, 0, 0,
+            2, 2, 0, 8, 0,  2, 2, 16, 8, 0);
+        buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+        const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            assert.equal(color(1, 1), 0x00ff00);
+            assert.equal(color(14, 6), 0x00ff00);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('covers a diagonal shared by a batched mesh and an individual texture plane', async () => {
         const {state, memory, buffer} = atlas();
         // Put the shared edge one GE subpixel past the pixel centers. Split

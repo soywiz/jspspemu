@@ -91,7 +91,9 @@ fn reciprocal(q: f32) -> f32 {
     let mantissa = (bits >> 8u) & 32767u;
     let segment = segments[mantissa >> 8u];
     let value = (64 * segment.x + 63 + segment.y * i32(mantissa & 255u)) >> 7u;
-    return sign(q) * f32(value) * exp2(f32(111 - exponent));
+    // Scale the table result exactly. An approximate exp2 can turn 1/w
+    // into slightly less than 1 at w=1 and select the previous texel.
+    return sign(q) * ldexp(f32(value), 111 - exponent);
 }
 fn reciprocalSqrt(value: f32) -> f32 {
     let bits = bitcast<u32>(value);
@@ -100,7 +102,7 @@ fn reciprocalSqrt(value: f32) -> f32 {
     let mantissa = (bits >> 8u) & 32767u;
     let segment = segments[128 + ((exponent & 1) << 7u) + i32(mantissa >> 8u)];
     let result = (64 * segment.x + 63 + segment.y * i32(mantissa & 255u)) >> 7u;
-    return f32(result) * exp2(f32(-16 - (exponent >> 1u)));
+    return ldexp(f32(result), -16 - (exponent >> 1u));
 }
 
 // Products are aligned to the largest exponent before the GE adds them.
@@ -108,7 +110,7 @@ fn matrixRow(v: vec4f, row: vec4f) -> f32 {
     let e = select(vec4f(-256), exponents(v) + exponents(row), v * row != vec4f(0));
     let largest = max(max(e.x, e.y), max(e.z, e.w));
     if (largest < -111.0 || largest >= 143.0) { return truncate24(dot(v, row)); }
-    let weight = exp2(largest - 15.0);
+    let weight = ldexp(1.0, i32(largest) - 15);
     let a = bitcast<vec4f>(bitcast<vec4u>(v) & vec4u(0xffffff00u));
     let b = bitcast<vec4f>(bitcast<vec4u>(row) & vec4u(0xffffff00u));
     let terms = trunc(a * b / weight);
@@ -119,7 +121,7 @@ fn viewportCoordinate(v: f32, q: f32, factor: f32, center: f32) -> f32 {
     let largest = max(abs(scaled), abs(center));
     let e = i32((bitcast<u32>(largest) >> 23u) & 255u);
     if (e < 16 || e == 255) { return scaled + center; }
-    let weight = exp2(f32(e - 142));
+    let weight = ldexp(1.0, e - 142);
     return (trunc(scaled / weight) + trunc(center / weight)) * weight;
 }
 fn unit(v: vec3f) -> vec3f {
@@ -138,7 +140,7 @@ fn lightDirection(v: vec3f) -> vec3f {
 fn lightOffset(pos: vec3f, light: vec3f) -> vec3f {
     let translation = p.world[3].xyz;
     let e = max(exponents(vec4f(light,0)), exponents(vec4f(translation,0))).xyz;
-    let weight = exp2(max(vec3f(-126), e - 15.0));
+    let weight = ldexp(vec3f(1), vec3i(max(vec3f(-126), e - 15.0)));
     let offset = float24((trunc(light / weight) - trunc(translation / weight)) * weight);
     let rows = transpose(p.world);
     let v = vec4f(pos,1);
@@ -161,7 +163,7 @@ fn lightPower(base: f32, exponent: f32) -> f32 {
     if (!(base > 0.0)) { return 0.0; }
     let power = bitcast<f32>(min(bits, bitcast<u32>(496.0)) & 0xfff80000u);
     let value = (f32(bitcast<i32>(min(base, 1.0)) - 0x3f800000) / 8388608.0) * power;
-    return exp2(floor(value)) * (1.0 + fract(value));
+    return ldexp(1.0 + fract(value), i32(floor(value)));
 }
 fn lightProduct(a: vec4f, b: vec4f) -> vec4i {
     return ((2 * vec4i(round(a * 255.0)) + 1) * (2 * vec4i(round(b * 255.0)) + 1)) >> vec4u(10);
@@ -370,9 +372,7 @@ fn stripVertex(raw: u32) -> u32 {
         if (!has(Through)) {
             if (has(ClampDepth) && clip.w < 0.0 && clip.z == -clip.w) { clip *= -1.0; }
             xy = clip.xy * select(vec2f(1), vec2f(-1), p.viewport.xy * vec2f(1,-1) < vec2f(0));
-            // Points round to the nearest subpixel below. Truncating them
-            // first can move a normalized 16-bit position to the previous pixel.
-            if (has(Triangle) && clip.w > 0.0) {
+            if (has(Triangle | Point) && clip.w > 0.0) {
                 let rows = transpose(p.mvp);
                 let w = matrixRow(pos,rows[3]);
                 if (w > 0.0 && all(p.viewport.xy != vec2f(0))) {
