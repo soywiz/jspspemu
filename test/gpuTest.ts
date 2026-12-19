@@ -17,7 +17,7 @@ import {drawWidth, Framebuffer} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
-import {clipThroughSpriteRows, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {clipThroughSpriteRows, clipWrappedSprite, throughSpriteBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay} from "../src/core/display";
@@ -2091,6 +2091,28 @@ describe('gpu', () => {
         assert.equal(rect.height, 65);
         vertices[7] = NaN;
         assert.equal(clipThroughSpriteRows(scissor, vertices, format, indices, 2), scissor);
+    });
+
+    it('excludes untouched rows and columns when sprites wrap at the framebuffer pitch', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        const format = new VertexInfo().setState(state);
+        const vertices = Int16Array.of(58, 64, 0, 58, 0, 0, 64, 0, 0, 64, 64, 0,
+            62, 44, 0, 62, 0, 0, 70, 0, 0, 70, 44, 0);
+        const indices = Uint32Array.of(0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7);
+        const view = new DataView(vertices.buffer);
+        const rect = {x: 0, y: 0, width: 128, height: 130};
+        const next = {x: 0, y: 2, width: 2, height: 130};
+        const bounds = throughSpriteBounds(view, format, indices, 0, 2);
+        assert.equal(clipWrappedSprite(rect, bounds, 0, 0)?.height, 128);
+        assert.equal(clipWrappedSprite(next, bounds, 128, 2), undefined);
+        const crossing = throughSpriteBounds(view, format, indices, 6, 2);
+        const wrapped = clipWrappedSprite(next, crossing, 128, 2);
+        assert.equal(wrapped?.y, 2);
+        assert.equal(wrapped?.height, 88);
+        assert.equal(wrapped?.width, 2);
+        indices[11] = 100;
+        assert.equal(clipWrappedSprite(next, throughSpriteBounds(view, format, indices, 6, 2), 128, 2), next);
     });
 
     it('preserves GE winding and last-vertex flat shading in WebGPU lists', () => {

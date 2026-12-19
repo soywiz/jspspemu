@@ -66,22 +66,42 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
     return start === result.length ? result : result.subarray(0, start);
 }
 
+export function throughSpriteBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number) {
+    if (first + 6 > indices.length || (format.position !== NumericEnum.Short && format.position !== NumericEnum.Float)) return;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let i = first; i < first + 6; i++) {
+        const address = indices[i] * format.size + format.positionOffset;
+        if (address + 2 * format.positionSize > view.byteLength) return;
+        const x = Math.trunc(readVertexComponent(view, address, format.position) * 16) / 16;
+        const y = Math.trunc(readVertexComponent(view, address + format.positionSize, format.position) * 16) / 16;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+    }
+    return {left: Math.floor(left * ratio), right: Math.ceil(right * ratio),
+        top: Math.floor(top * ratio), bottom: Math.ceil(bottom * ratio)};
+}
+
+export function clipWrappedSprite(rect: Rect, bounds: ReturnType<typeof throughSpriteBounds>, dx: number, dy: number): Rect | undefined {
+    if (!bounds) return rect;
+    // Through sprites have zero raster bias. A right edge exactly on the
+    // pitch cannot touch the first pixel of the next row.
+    const x = Math.max(rect.x, bounds.left - dx), y = Math.max(rect.y, bounds.top + dy);
+    const right = Math.min(rect.x + rect.width, bounds.right - dx);
+    const bottom = Math.min(rect.y + rect.height, bounds.bottom + dy);
+    if (right > x && bottom > y) return {x, y, width: right - x, height: bottom - y};
+}
+
 export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
                                       indices: Uint32Array, ratio: number): Rect {
     const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
-    let top = Infinity, bottom = -Infinity;
-    for (const index of indices) {
-        const address = index * format.size + format.positionOffset + format.positionSize;
-        if (address + format.positionSize > view.byteLength) return rect;
-        const y = readVertexComponent(view, address, format.position);
-        if (!Number.isFinite(y)) return rect;
-        const subpixel = Math.trunc(y * 16) / 16;
-        top = Math.min(top, subpixel);
-        bottom = Math.max(bottom, subpixel);
-    }
+    const bounds = throughSpriteBounds(view, format, indices, 0, ratio);
+    if (!bounds) return rect;
     // Pad the raster bounds by one host pixel for viewport rounding.
-    const y = Math.max(rect.y, Math.floor(top * ratio) - 1);
-    const end = Math.min(rect.y + rect.height, Math.ceil(bottom * ratio) + 1);
+    const y = Math.max(rect.y, bounds.top - 1);
+    const end = Math.min(rect.y + rect.height, bounds.bottom + 1);
     return {...rect, y, height: Math.max(0, end - y)};
 }
 
@@ -834,6 +854,8 @@ export class WebGpuPspDrawDriver {
         const nibble = framebufferStencilBits === 4 ? stencilStep : 0;
         const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
         const regions = this.regions(wrap);
+        const wrappedVertices = wrap && !batch.immediate && !vs.hasWeight
+            ? new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength) : undefined;
         if (throughSprite && !wrap && !batch.immediate && !vs.hasWeight &&
             vs.position !== NumericEnum.Byte && elements.length === 6 && regions.length === 1) {
             const region = regions[0];
@@ -859,7 +881,11 @@ export class WebGpuPspDrawDriver {
                     params.int('edgeY', a.y,b.y,c.y);
                 }
             }
-            for (const {rect, left, row} of regions) {
+            const bounds = wrappedVertices && throughSpriteBounds(wrappedVertices, vs, elements, start, ratio);
+            for (const region of regions) {
+                const {left, row} = region;
+                const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;
+                if (!rect) continue;
                 params.float('pixel', ratio, this.frame.height, left, -row);
                 if (feedback) this.commands.feedback(rect, blendReadsStencil);
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
