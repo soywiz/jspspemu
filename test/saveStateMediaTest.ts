@@ -1,12 +1,14 @@
 import {findMp3Sync, Mp3Decoder, prepareMp3, readMp3Frame} from "../src/core/mp3";
 import type {Mp3Frame} from "../src/core/mp3";
 import {OpenH264Decoder} from "../src/core/openh264";
-import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
+import {decodeState, encodeState, prepareStateResources, StateBindings} from "../src/emu/persistent_state";
 import {PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from "../src/format/psmf";
 import {downloadFileAsync} from "../src/global/async";
 import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {ArrayBufferUtils} from "../src/global/utils";
+import {StorageVfs} from "../src/hle/vfs/vfs_storage";
+import {SineWin} from "../src/me/MeUtils";
 import {Atrac3Decoder, Atrac3Mode} from "../src/me/atrac3/Atrac3Decoder";
 import {Atrac3plusDecoder} from "../src/me/atrac3plus/Atrac3plusDecoder";
 import {Atrac3PlusUtil, AtracFileInfo} from "../src/me/atrac3plus/Atrac3PlusUtil";
@@ -73,7 +75,7 @@ describe('persistent media state', () => {
         for (let index = 5; index < 10; index++) assert.equal(render(restored, index), render(decoder, index));
     });
 
-    it('restores ATRAC3plus history after dropping the last input accessor', async () => {
+    it('restores ATRAC3plus history and synthesis windows in a cold worker', async () => {
         const data = await downloadFileAsync('data/pspautotests/tests/audio/atrac/sample.at3');
         const info = new AtracFileInfo();
         Atrac3PlusUtil.analyzeRiffFile(Stream.fromArrayBuffer(data), 0, data.byteLength, info);
@@ -86,8 +88,24 @@ describe('persistent media state', () => {
             return ArrayBufferUtils.hashFast(pcm.toUInt8Array());
         };
         for (let index = 0; index < 5; index++) render(decoder, index);
-        const restored = resumeDecoder(decoder);
-        for (let index = 5; index < 10; index++) assert.equal(render(restored, index), render(decoder, index));
+        const root: {decoder?: Atrac3plusDecoder} = {};
+        const bindings = new StateBindings(root, {});
+        root.decoder = decoder;
+        const bytes = encodeState(root, bindings, 'media', 0, false);
+        const expected = Array.from({length: 5}, (_, i) => render(decoder, i + 5));
+
+        // A newly started worker has never called init() on the saved decoder.
+        const windows = [SineWin.ff_sine_64, SineWin.ff_sine_128];
+        const original = windows.map(window => window.slice());
+        try {
+            for (const window of windows) window.fill(0);
+            const next: typeof root = {};
+            const resources = await prepareStateResources(bytes, 'media', new StorageVfs('media-test'));
+            decodeState(bytes, new StateBindings(next, {}), 'media', resources.files).restore();
+            expected.forEach((hash, i) => assert.equal(render(next.decoder!, i + 5), hash));
+        } finally {
+            windows.forEach((window, i) => window.set(original[i]));
+        }
     });
 
     it('restores the native MP3 reservoir and synthesis memory', async () => {

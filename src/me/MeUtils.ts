@@ -858,13 +858,6 @@ export class FFT {
 		this.revtab = new Int32Array(n)
 		this.tmpBuf = new Float32Array(n * 2)
 
-		FFT.initFfCosTabs(FFT.ff_cos_16, 16)
-		FFT.initFfCosTabs(FFT.ff_cos_32, 32)
-		FFT.initFfCosTabs(FFT.ff_cos_64, 64)
-		FFT.initFfCosTabs(FFT.ff_cos_128, 128)
-		FFT.initFfCosTabs(FFT.ff_cos_256, 256)
-		FFT.initFfCosTabs(FFT.ff_cos_512, 512)
-
         for (let i = 0; i < n; i++) {
             this.revtab[-FFT.splitRadixPermutation(i, n, inverse) & (n - 1)] = i
 		}
@@ -1245,6 +1238,12 @@ export class FFT {
     private static ff_cos_128 = new Float32Array(128 / 2)
     private static ff_cos_256 = new Float32Array(256 / 2)
     private static ff_cos_512 = new Float32Array(512 / 2)
+
+    static {
+        for (const table of [this.ff_cos_16, this.ff_cos_32, this.ff_cos_64, this.ff_cos_128, this.ff_cos_256, this.ff_cos_512]) {
+            this.initFfCosTabs(table, table.length * 2)
+        }
+    }
 
     private static initFfCosTabs(tab: Float32Array, m: Int) {
         const freq = 2 * Math.PI / m

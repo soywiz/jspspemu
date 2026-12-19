@@ -24,7 +24,7 @@ const TEMP_pwcsp = new Float32Array(Atrac3plusConstants.ATRAC3P_SUBBAND_SAMPLES)
 // noinspection JSMethodCanBeStatic
 export class Atrac3plusDsp {
 	initImdct(mdctCtx: FFT) {
-		SineWin.initFfSineWindows()
+		Atrac3plusDsp.initTables()
 
 		// Initialize the MDCT transform
 		mdctCtx.mdctInit(8, true, -1.0)
@@ -337,7 +337,8 @@ export class Atrac3plusDsp {
         return (ph & 0x1F) << 6
     }
 
-    static initWaveSynth() {
+    static initTables() {
+        SineWin.initFfSineWindows()
         // generate sine wave table
         for (let i = 0; i < 2048; i++) {
             this.sine_table[i] = Math.sin(TWOPI * i / 2048)

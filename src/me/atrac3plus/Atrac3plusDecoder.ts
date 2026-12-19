@@ -6,7 +6,7 @@ import {BitReader, CodecUtils, FFT, IMemory} from "../MeUtils";
 import {ChannelUnit} from "./ChannelUnit";
 import {Atrac3plusDsp} from "./Atrac3plusDsp";
 import {Atrac3plusConstants} from "./Atrac3plusConstants";
-import {registerStateTypes} from "../../global/state_callback";
+import {registerStatePrototype} from "../../global/state_callback";
 
 type Int = number
 
@@ -41,8 +41,6 @@ export class Atrac3plusDecoder {
 
         ctx.mdctCtx = new FFT()
         ctx.dsp.initImdct(ctx!!.mdctCtx!!)
-
-        Atrac3plusDsp.initWaveSynth()
 
         ctx.gaincCtx = new Atrac()
         ctx.gaincCtx.initGainCompensation(6, 2)
@@ -126,4 +124,8 @@ export class Atrac3plusDecoder {
     }
 }
 
-registerStateTypes('atrac3plus', {Atrac3plusDecoder});
+// Restoring the saved transform and overlap history bypasses init(). Only
+// rebuild the shared tables, leaving the channel state at the saved sample.
+registerStatePrototype('atrac3plus.Atrac3plusDecoder', Atrac3plusDecoder.prototype, async () => {
+    Atrac3plusDsp.initTables();
+});
