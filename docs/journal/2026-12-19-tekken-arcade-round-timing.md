@@ -24,6 +24,7 @@ Both long recordings contained a short sequence near 30 FPS around the knockout.
 - Expanding the host clock's recovery window from 32 to 128 milliseconds went from 52.38 to 50.66 FPS. Inlining the unprefixed VFPU transform in a temporary build produced 50.33 FPS. Neither experiment showed a throughput benefit. The production emulator was left unchanged.
 - Guest PCs sampled at scheduler deadlines included matrix and vector instructions alongside integer and scalar floating-point code. The samples indicated several execution paths rather than one dominant instruction or a single busy-wait loop.
 - The full test run reported a scheduling mismatch in `threads/scheduling/callcosts`. The current revision and the revision before player integration both passed that case when run on their own.
+- All 18 graphics case failures observed in that run reproduced on `7125ec6`, before browser player integration.
 
 ## Execution metadata
 
