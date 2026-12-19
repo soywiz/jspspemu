@@ -710,6 +710,19 @@ describe('gpu', () => {
         assert.equal(stagingCopies - beforeReinterpretCopies, 59);
         assert.equal(lastCopy.join(), [60 * 512 * 4, 58 * 512 * 2, 512 * 2].join());
         assert.equal(downloads, beforeReinterpret);
+
+        // A wide scissor can cover most of VRAM even when the first sprite
+        // needs only a small portion of the previous target.
+        state.data[GpuOpCodes.SCISSOR1] = 0;
+        state.data[GpuOpCodes.SCISSOR2] = 511 | (252 << 10);
+        select(0xf0800);
+        const beforeSprite = stagingCopies;
+        frame.ensureColorRows(0, 33 * frame.ratio, encoder);
+        assert.equal(stagingCopies - beforeSprite, 33);
+        assert.equal(lastCopy.join(), [33 * 512 * 4, 32 * 512 * 2, 512 * 2].join());
+        assert.equal(downloads, beforeReinterpret);
+        frame.ensureColorRows(0, 33 * frame.ratio, encoder);
+        assert.equal(stagingCopies - beforeSprite, 33);
         frame.dispose();
     });
 

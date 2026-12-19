@@ -260,7 +260,7 @@ export class Commands {
     feedback(rect: Rect, stencil: boolean) {
         this.endPass();
         const frame = this.frame;
-        if (this.collectColorWrites) frame.ensureColorRows(rect.y, rect.height);
+        if (this.collectColorWrites) frame.ensureColorRows(rect.y, rect.height, this.encoder);
         const origin = [rect.x, rect.y];
         this.encoder.copyTextureToTexture({texture: frame.color, origin}, {texture: frame.previousColor, origin}, [rect.width,rect.height]);
         if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
@@ -268,7 +268,7 @@ export class Commands {
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number) {
         if (this.collectColorWrites && count) {
-            this.frame.ensureColorRows(rect.y, rect.height);
+            this.frame.ensureColorRows(rect.y, rect.height, this.pass ? undefined : this.encoder);
             if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(rect.y, rect.height);
         }
         if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {

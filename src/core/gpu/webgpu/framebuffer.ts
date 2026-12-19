@@ -652,7 +652,7 @@ export class Framebuffer {
         return true;
     }
 
-    ensureColorRows(y: number, height: number) {
+    ensureColorRows(y: number, height: number, encoder?: GPUCommandEncoder) {
         const target = this.target, valid = this.validColorRows;
         if (!target || !valid) return;
         const first = Math.min(target.rows, Math.floor(y / this.ratio));
@@ -661,7 +661,11 @@ export class Framebuffer {
         // Earlier draws in this encoder only accessed the valid interval.
         // Queue uploads of its missing rows cannot overwrite those draws.
         if (valid.first >= valid.end) {
-            this.uploadColorRows(target, first, end);
+            // Before the first render pass the actual draw bounds can be
+            // much tighter than the scissor used when binding the target.
+            if (!encoder || !this.restoreColorFromSnapshots(target, encoder, first, end)) {
+                this.uploadColorRows(target, first, end);
+            }
             valid.first = first;
             valid.end = end;
         } else {
