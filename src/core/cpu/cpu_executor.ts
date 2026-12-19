@@ -27,7 +27,7 @@ export class CpuExecutor {
                 while (true) {
                     const linked = state.jumpCall;
                     const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
-                    next.execute(state, clock);
+                    next.run(state, clock);
                 }
             }
         } catch (e) {

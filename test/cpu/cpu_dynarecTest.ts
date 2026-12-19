@@ -356,6 +356,32 @@ describe('Dynarec regions', () => {
         assert.equal(clock.microseconds, 22 / 222);
     });
 
+    it('calls compiled regions directly and relinks a replaced callee', () => {
+        const state = cpu();
+        const target = 0x400;
+        const call = 0x0c000000 | (target >>> 2);
+        [call, add, 0x02200008, 0].forEach((word, i) => state.memory.sw(entry + i * 4, word));
+        state.setGPR(17, CpuSpecialAddresses.EXIT_INTERRUPT);
+        state.memory.sw(target, ret);
+        state.memory.sw(target + 4, add);
+
+        let wrapperCalls = 0;
+        for (const block of [state.getFunction(entry), state.getFunction(target)]) {
+            const execute = block.execute.bind(block);
+            block.execute = (...args) => { wrapperCalls++; execute(...args); };
+        }
+        CpuExecutor.executeAtPC(state);
+        state.setPC(entry);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 4);
+        state.memory.sw(target + 4, add + 1);
+        state.icache.invalidateRange(target, target + 8);
+        state.setPC(entry);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 7);
+        assert.equal(wrapperCalls, 0);
+    });
+
     it('reuses linked conditional exits after invalidating the destination', () => {
         const state = cpu();
         const target = 0x4000;

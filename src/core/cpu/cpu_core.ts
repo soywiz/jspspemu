@@ -2509,15 +2509,21 @@ interface CompiledRegion {
 }
 
 export class InvalidatableCpuFunction {
-	private func: ICpuFunction | null = null;
+    // All incoming links share this entry, even when its code is replaced.
+    run: ICpuFunction = this.compile;
     revision = 0;
 
-	public constructor(public PC: number, private generator: IFunctionGenerator) { }
-	public invalidate() { this.func = null; this.revision++; }
-	public execute(state: CpuState, clock = state.kernelClock): void {
-		const func = this.func ??= this.generator(this.PC, 0);
-		func(state, clock);
-	}
+    public constructor(public PC: number, private generator: IFunctionGenerator) { }
+    public invalidate() { this.run = this.compile; this.revision++; }
+
+    private compile(state: CpuState, clock: KernelClock | undefined) {
+        const func = this.run = this.generator(this.PC, 0);
+        func(state, clock);
+    }
+
+    public execute(state: CpuState, clock = state.kernelClock): void {
+        this.run(state, clock);
+    }
 }
 
 export class InstructionCache {
@@ -2904,8 +2910,8 @@ export class FunctionGenerator {
                     } else {
                         func.add(ast.raw(`expectedRA = ${state_RA} = ${nextAddressHex};`));
                         func.add(delayedCode);
-                        func.add(ast.raw(`args.${cachefuncName}.execute(state, clock);`));
-                        func.add(ast.raw(`while (${state_PC} !== expectedRA && ${state_jumpCall} !== null) ${state_jumpCall}.execute(state, clock);`));
+                        func.add(ast.raw(`args.${cachefuncName}.run(state, clock);`));
+                        func.add(ast.raw(`while (${state_PC} !== expectedRA && ${state_jumpCall} !== null) ${state_jumpCall}.run(state, clock);`));
                         const next = instructions[(PC - info.start) / 4 + 2];
                         if (next) {
                             // A callee can replace the code we were about to run.
@@ -2925,8 +2931,8 @@ export class FunctionGenerator {
 					func.add(ast.raw(`${state_PC} = ${type.isRegister ? `BRANCHPC & ${Memory.MASK}` : targetAddressHex};`));
 					func.add(ast.raw(`expectedRA = ${nextAddressHex};`));
 					func.add(ast.raw(`if (args.${cacheaddrName} != ${state_PC}) args.${cachefuncName} = state.${CpuStateFields.getFunction}(args.${cacheaddrName} = ${state_PC});`));
-					func.add(ast.raw(`args.${cachefuncName}.execute(state, clock);`));
-					func.add(ast.raw(`while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.execute(state, clock);`));
+					func.add(ast.raw(`args.${cachefuncName}.run(state, clock);`));
+					func.add(ast.raw(`while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.run(state, clock);`));
 					func.add(ast.raw(`if (${state_PC} != expectedRA) { ${state_jumpCall} = null; return; }`));
 					func.add(ast.raw(`} else { ${state_PC} = ${nextAddressHex}; }`));
 				} else if (type.isJumpNoLink) {
