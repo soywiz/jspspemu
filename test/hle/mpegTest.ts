@@ -8,9 +8,46 @@ import {PromiseFast} from "../../src/global/utils";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {writeAvcYCbCr} from "../../src/hle/module/mpeg_ycbcr";
 import {sceMpeg} from "../../src/hle/module/sceMpeg";
+import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('advances to the next vblank while a movie polls the ring without consuming packets', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.display.pauseHostTimers();
+            const {memory, threadManager} = emulator.context;
+            const thread = threadManager.create('Movie poll', 0x08810000, 0x20);
+            threadManager.dispatchEnabled = false;
+            const mpeg = new sceMpeg(emulator.context);
+            const display = new sceDisplay(emulator.context);
+            const address = 0x08811000;
+            const ring = memory.getPointerStream(address, 48)!;
+            assert.equal(mpeg.sceMpegRingbufferConstruct(ring, 4, 0x08812000, mpeg.sceMpegRingbufferQueryMemSize(4), 0, 0, thread.state), 0);
+            assert.equal(mpeg.sceMpegCreate(0x08810000, 0x08820000, sceMpeg.MPEG_MEMSIZE, address, 512, 0, 0, thread), 0);
+            // Older ring layouts omit the trailing GP. Read from a nonzero stream position.
+            const view = memory.getPointerStream(address - 4, 48)!;
+            view.position = 4;
+            memory.writeInt32(address + 12, 1);
+            const clock = threadManager.clock;
+            const start = clock.microseconds;
+            const frame = display.sceDisplayGetVcount();
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(view), 3);
+            assert.equal(clock.microseconds - start, clock.cyclesToMicroseconds(2020 + 150));
+            memory.writeInt32(address + 12, 2);
+            for (let i = 0; i < 1800; i++) {
+                assert.equal(mpeg.sceMpegRingbufferAvailableSize(view), 2);
+                if (display.sceDisplayGetVcount() !== frame) break;
+            }
+            assert.equal(display.sceDisplayGetVcount(), frame + 1);
+            assert.equal(view.position, 4);
+            assert.equal(memory.readInt32(address + 12), 2);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('restores a registered video stream waiting for packets on an empty ring', async () => {
         const freshRuntime = () => {
             const memory = createMemory();

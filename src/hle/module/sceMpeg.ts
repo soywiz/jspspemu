@@ -262,9 +262,18 @@ export class sceMpeg {
         if (!buffer || buffer === Stream.INVALID || buffer.available < RingBuffer.struct.length - 4) {
             return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         }
-        const ringbuffer = RingBuffer.struct.createProxy(buffer);
-        const mpeg = this.getMpeg(ringbuffer.mpeg);
-        return mpeg ? mpeg.availablePackets(ringbuffer) : SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
+        // Avoid building a full struct proxy on every poll. The guest can
+        // edit the counters or redirect the handle between calls.
+        const ring = buffer.clone();
+        ring.position = ringMpegOffset;
+        const mpeg = this.getMpeg(ring.readInt32LE());
+        if (!mpeg) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
+        // Movie players poll this and Vcount in a tight loop between frames.
+        this.context.threadManager.clock.advance(2020);
+        ring.position = 0;
+        const packets = ring.readInt32LE();
+        ring.position = ringPacketsAvailOffset;
+        return mpeg.availablePackets({packets, packetsAvail: ring.readInt32LE()});
 	}
 
 	@nativeFunction(0xD7A29F46, 150)
@@ -713,7 +722,7 @@ class Mpeg {
 		return track.video || !this.audioStreams || this.audioStreams.includes(track.num);
 	}
 
-	availablePackets(ring: RingBuffer) {
+	availablePackets(ring: Pick<RingBuffer, 'packets' | 'packetsAvail'>) {
 		return ring.packets - (this.bytesWritten ? this.bufferedPackets : ring.packetsAvail);
 	}
 
@@ -926,5 +935,8 @@ class RingBuffer extends Struct {
 	// Note: not available in all versions.
     @StructInt32_l gp: number = 0
 }
+
+const ringMpegOffset = RingBuffer.struct.offsetOfField('mpeg');
+const ringPacketsAvailOffset = RingBuffer.struct.offsetOfField('packetsAvail');
 
 registerStateTypes('hle.mpeg', {Mpeg, MpegTrack, RawAvcVideo, RingBuffer});

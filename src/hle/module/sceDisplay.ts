@@ -80,6 +80,7 @@ export class sceDisplay {
 
 	@nativeFunction(0x9C6EAAD7, 150)
     @I32 sceDisplayGetVcount() {
+		this.context.threadManager.clock.advance(150);
 		this.context.display.updateTime();
 		return this.context.display.vblankCount;
 	}
