@@ -10,7 +10,7 @@ Use the same scissor enable test as the rasterizer. Track the maximum inclusive 
 
 ## Verification
 
-The regression returned 272 instead of 128 before the change. It covers a second shorter scissor, reading the first address beyond the plane, a previous tall submission and disabled scissoring. The build, 297 unit tests and 17 PSP graphics tests passed. The same 2× grid now runs near 9 FPS with no command-fetch downloads in the sampled window. Separating the scratch depth attachment in a temporary build removed the black patch. Adjusting the row count alone did not remove it.
+The regression returned 272 instead of 128 before the change. It covers a second shorter scissor, reading the first address beyond the plane, a previous tall submission and disabled scissoring. The build, 297 unit tests and 17 PSP graphics tests passed. The same 2× grid now runs near 9 FPS with no command-fetch downloads in the sampled window. The first test used a save with damaged GE commands. A [comparison from an intact state](2026-12-19-wipeout-pulse-grid.md) showed that limiting the rows alone also fixed the visual defects.
 
 ## Execution metadata
 

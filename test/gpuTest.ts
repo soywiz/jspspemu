@@ -1113,6 +1113,9 @@ describe('gpu', () => {
 
         // A GE list follows the 128x128 depth target in VRAM. A shorter
         // scissor later in the same submission must retain the first draw.
+        const skyList = base + 0x1680c0;
+        const maxZ = (GpuOpCodes.MAXZ << 24) | 946;
+        memory.sw(skyList, maxZ);
         state.data[GpuOpCodes.ZBUFPTR] = 0x15c000;
         state.data[GpuOpCodes.ZBUFWIDTH] = 128;
         state.data[GpuOpCodes.SCISSOR2] = 127 | (127 << 10);
@@ -1124,6 +1127,7 @@ describe('gpu', () => {
         assert.equal(snapshots[snapshots.length - 1].depthRows, 128);
         const beforeList = downloads;
         memory.lwu(base + 0x164000);
+        assert.equal(memory.readGeWord(skyList >>> 2) >>> 0, maxZ >>> 0);
         assert.equal(downloads, beforeList);
 
         state.data[GpuOpCodes.SCISSOR2] = 0;
