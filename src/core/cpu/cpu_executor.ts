@@ -21,9 +21,11 @@ export class CpuExecutor {
                     state.checkCycles(1);
                 }
             } else {
+                // Every compiled block in this dispatch runs on the same guest clock.
+                const clock = state.kernelClock;
                 // noinspection InfiniteLoopJS
                 while (true) {
-                    state.getFunction(state.PC).execute(state);
+                    state.getFunction(state.PC).execute(state, clock);
                 }
             }
         } catch (e) {

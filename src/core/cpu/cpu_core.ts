@@ -2477,7 +2477,7 @@ interface FunctionInfo {
     instructions: DecodedInstruction[];
 }
 
-type ICpuFunction = (state: CpuState) => void;
+type ICpuFunction = (state: CpuState, clock: KernelClock | undefined) => void;
 type IFunctionGenerator = (address: number, level: number) => ICpuFunction;
 
 interface CompiledRegion {
@@ -2491,9 +2491,9 @@ export class InvalidatableCpuFunction {
 
 	public constructor(public PC: number, private generator: IFunctionGenerator) { }
 	public invalidate() { this.func = null; }
-	public execute(state: CpuState): void {
+	public execute(state: CpuState, clock = state.kernelClock): void {
 		const func = this.func ??= this.generator(this.PC, 0);
-		func(state);
+		func(state, clock);
 	}
 }
 
@@ -2649,7 +2649,7 @@ export class FunctionGenerator {
         const code = this.getFunctionCode(info, level);
         try {
             const startHex = addressToHex(info.start);
-            const func: ICpuFunction = <ICpuFunction>(new Function('args', `return function func_${startHex}(state) { "use strict"; ${code.code} }`)(code.args));
+            const func: ICpuFunction = <ICpuFunction>(new Function('args', `return function func_${startHex}(state, clock) { "use strict"; ${code.code} }`)(code.args));
             const result = new FunctionGeneratorResult(func, code, info);
             const elapsed = performance.now() - start;
             if (elapsed >= 20) {
@@ -2749,7 +2749,7 @@ export class FunctionGenerator {
         const func = ast.func(
             info.start,
             ast.raw_stm(`let BRANCHPC = 0, BRANCHFLAG = false, expectedRA = 0;
-                const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f, clock = state.kernelClock;
+                const memory = state.memory, gpr = state.gpr, gpr_f = state.gpr_f;
                 const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;`),
             ast.raw_stm(`${state_jumpCall} = null; return;`),
             []
@@ -2857,8 +2857,8 @@ export class FunctionGenerator {
                     } else {
                         func.add(ast.raw(`expectedRA = ${state_RA} = ${nextAddressHex};`));
                         func.add(delayedCode);
-                        func.add(ast.raw(`args.${cachefuncName}.execute(state);`));
-                        func.add(ast.raw(`while (${state_PC} !== expectedRA && ${state_jumpCall} !== null) ${state_jumpCall}.execute(state);`));
+                        func.add(ast.raw(`args.${cachefuncName}.execute(state, clock);`));
+                        func.add(ast.raw(`while (${state_PC} !== expectedRA && ${state_jumpCall} !== null) ${state_jumpCall}.execute(state, clock);`));
                         func.add(ast.raw(`if (${state_PC} != expectedRA) break loop_label;`))
                     }
 				} else if (type.isJal) { // jalr, bgezal...
@@ -2870,8 +2870,8 @@ export class FunctionGenerator {
 					func.add(ast.raw(`${state_PC} = ${type.isRegister ? `BRANCHPC & ${Memory.MASK}` : targetAddressHex};`));
 					func.add(ast.raw(`expectedRA = ${nextAddressHex};`));
 					func.add(ast.raw(`if (args.${cacheaddrName} != ${state_PC}) args.${cachefuncName} = state.${CpuStateFields.getFunction}(args.${cacheaddrName} = ${state_PC});`));
-					func.add(ast.raw(`args.${cachefuncName}.execute(state);`));
-					func.add(ast.raw(`while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.execute(state);`));
+					func.add(ast.raw(`args.${cachefuncName}.execute(state, clock);`));
+					func.add(ast.raw(`while ((${state_PC} != expectedRA) && (${state_jumpCall} != null)) ${state_jumpCall}.execute(state, clock);`));
 					func.add(ast.raw(`if (${state_PC} != expectedRA) { ${state_jumpCall} = null; return; }`));
 					func.add(ast.raw(`} else { ${state_PC} = ${nextAddressHex}; }`));
 				} else if (type.isJumpNoLink) {

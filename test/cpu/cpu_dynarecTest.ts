@@ -237,6 +237,9 @@ describe('Dynarec regions', () => {
 
     it('follows a direct call through external tail jumps until its return address', () => {
         const state = cpu();
+        const clock = new KernelClock(() => {});
+        let clockReads = 0;
+        Object.defineProperty(state, 'kernelClock', {get: () => { clockReads++; return clock; }});
         const callee = entry + 0x1000, trampoline = callee + 0x1000, body = trampoline + 0x1000;
         const jump = (opcode: number, address: number) => (opcode << 26) | (address >>> 2);
         state.memory.sw(entry, jump(3, callee));
@@ -250,6 +253,25 @@ describe('Dynarec regions', () => {
         state.getFunction(entry).execute(state);
         assert.equal(state.PC, entry + 8);
         assert.equal(state.getGPR(1), 4);
+        assert.equal(clock.microseconds * 222, 8);
+        assert.equal(clockReads, 1);
+    });
+
+    it('reuses the guest clock when the executor dispatches another compiled region', () => {
+        const state = cpu();
+        const clock = new KernelClock(() => {});
+        let clockReads = 0;
+        Object.defineProperty(state, 'kernelClock', {get: () => { clockReads++; return clock; }});
+        const target = 0x400;
+        state.memory.sw(entry, 0x08000000 | (target >>> 2)); // j target
+        state.memory.sw(entry + 4, add);
+        state.memory.sw(target, ret);
+        state.memory.sw(target + 4, add);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.getGPR(1), 2);
+        assert.equal(clock.microseconds * 222, 4);
+        // The executor reads the clock once, and the exit handler checks it again.
+        assert.equal(clockReads, 2);
     });
 
     it('hands off after two local back edges and falls through a conditional call', () => {
