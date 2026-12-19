@@ -12,6 +12,13 @@ export const drawWidth = 512;
 export const drawHeight = 272;
 export const depthFormat = 'depth24plus-stencil8';
 
+// REGION2 is inclusive. A scissor may cover only a small portion of this
+// target or extend a pixel past it. Keep the LCD size as the default.
+export function renderHeight(state: GpuState) {
+    const {x2, y2} = state.region;
+    return y2 >= drawHeight && y2 < 512 && x2 < (state.frameBuffer.width & 0x7fc) ? y2 + 1 : drawHeight;
+}
+
 function colorTarget(state: GpuState) {
     const format = state.drawPixelFormat;
     if (format > PixelFormat.RGBA_8888) return;
@@ -19,7 +26,7 @@ function colorTarget(state: GpuState) {
     const stride = state.frameBuffer.width & 0x7fc;
     const offset = state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
     const width = Math.min(drawWidth, stride);
-    const rows = Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
+    const rows = Math.min(renderHeight(state), Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
     if (!width || !rows) return;
     return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes,
         size: (stride * (rows - 1) + width) * bytes};
@@ -161,6 +168,7 @@ fn rgb565(rgba: u32) -> u32 {
 @compute @workgroup_size(8, 8)
 fn pack(@builtin(global_invocation_id) id: vec3u) {
     let ratio = textureDimensions(color).x / 512u;
+    let plane = 512u * (textureDimensions(color).y / ratio);
     if id.y < rows.y {
         let y = rows.x + id.y;
         let pos = vec2u(id.x, y) * ratio + ratio / 2u;
@@ -175,7 +183,7 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
             pixel |= ((pixel >> 5u) & 0x00070007u) | ((pixel >> 6u) & 0x00000300u) | 0xff000000u;
             if (id.x & 1u) == 0u {
                 let right = pack4x8unorm(textureLoad(color, pos + vec2u(ratio, 0), 0));
-                pixels[2u * 512u * 272u + y * 256u + id.x / 2u] = rgb565(pixel) | (rgb565(right) << 16u);
+                pixels[2u * plane + y * 256u + id.x / 2u] = rgb565(pixel) | (rgb565(right) << 16u);
             }
         }
         pixels[y * 512u + id.x] = pixel;
@@ -183,7 +191,7 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
     if id.y < rows.z {
         let pos = id.xy * ratio + ratio / 2u;
         let index = id.y * 512u + id.x;
-        pixels[512u * 272u + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
+        pixels[plane + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
     }
 }
 
@@ -281,7 +289,7 @@ export class Framebuffer {
     private presented?: ColorSurface;
     private depthOffset = 0;
     private depthStride = 0;
-    private firstColorRow = drawHeight;
+    private firstColorRow: number;
     private endColorRow = 0;
     private validColorRows?: {first: number; end: number};
     private lastPixels?: Uint32Array;
@@ -291,9 +299,11 @@ export class Framebuffer {
     allowLazyReadback = true;
 
     constructor(private device: GPUDevice, private context: GPUCanvasContext, private memory: Memory,
-                private stats: GpuStats, readonly ratio: number, supersample: boolean, private lazyReadback?: LazyFramebufferReadback) {
+                private stats: GpuStats, readonly ratio: number, supersample: boolean, private lazyReadback?: LazyFramebufferReadback,
+                readonly capacity = drawHeight) {
+        this.firstColorRow = capacity;
         this.width = drawWidth * ratio;
-        this.height = drawHeight * ratio;
+        this.height = capacity * ratio;
         this.uploadStencil = new Uint8Array(this.width * this.height);
         this.scaled = new Uint32Array(this.width * this.height);
         const size = [this.width, this.height];
@@ -304,9 +314,9 @@ export class Framebuffer {
         this.stencilView = this.depth.createView({aspect: 'stencil-only'});
         this.previousColor = device.createTexture({size, format: 'rgba8unorm', usage});
         this.previousDepth = device.createTexture({size, format: depthFormat, usage});
-        this.packed = device.createBuffer({size: drawWidth * drawHeight * snapshotBytesPerPixel,
+        this.packed = device.createBuffer({size: drawWidth * this.capacity * snapshotBytesPerPixel,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
-        this.mapped = device.createBuffer({size: drawWidth * drawHeight * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+        this.mapped = device.createBuffer({size: drawWidth * this.capacity * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
         this.packRows = device.createBuffer({size: this.packRowData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
         stats.webgpuBufferCount += 3;
         const module = device.createShaderModule({code: transferShader});
@@ -378,7 +388,7 @@ export class Framebuffer {
         if (!target) return this.scratch;
         const cached = this.surfaces.get(target.address);
         this.surfaces.delete(target.address);
-        if (cached?.target?.format === target.format && cached.target.stride === target.stride) {
+        if (cached?.target?.format === target.format && cached.target.stride === target.stride && cached.target.rows === target.rows) {
             this.surfaces.set(target.address, cached);
             return cached;
         }
@@ -431,7 +441,7 @@ export class Framebuffer {
         // The GE may already be drawing an effect or the next back buffer.
         // A CPU read resolves a snapshot into RAM but leaves its GPU image intact.
         if (!source.scanoutValid) {
-            if (source !== this.surface || !source.scanoutDirty || target.rows !== drawHeight) return false;
+            if (source !== this.surface || !source.scanoutDirty || target.rows < drawHeight) return false;
             this.ensureColorRows(0, this.height);
             source.scanoutValid = true;
         }
@@ -525,7 +535,7 @@ export class Framebuffer {
 
     private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number) {
         if (!this.decodedPixels) {
-            this.decodedPixels = this.device.createBuffer({size: drawWidth * drawHeight * 8,
+            this.decodedPixels = this.device.createBuffer({size: drawWidth * this.capacity * 8,
                 usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
             this.stats.webgpuBufferCount++;
         }
@@ -588,7 +598,7 @@ export class Framebuffer {
     changesTarget(state: GpuState, writesDepth: boolean) {
         const next = colorTarget(state);
         return next?.address !== this.target?.address || next?.format !== this.target?.format ||
-            next?.stride !== this.target?.stride || (writesDepth && this.depthStride !== 0 &&
+            next?.stride !== this.target?.stride || next?.rows !== this.target?.rows || (writesDepth && this.depthStride !== 0 &&
             (this.depthOffset !== (state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16)) ||
              this.depthStride !== state.depthTest.bufferStride));
     }
@@ -640,7 +650,7 @@ export class Framebuffer {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
         if (!pipeline || !this.allowLazyReadback || target.width !== drawWidth ||
-            (!rgb565 && (target.format !== PixelFormat.RGBA_8888 || target.stride !== drawWidth || target.rows !== drawHeight))) return false;
+            (!rgb565 && (target.format !== PixelFormat.RGBA_8888 || target.stride !== drawWidth || target.rows < drawHeight))) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number}[] = [];
@@ -649,7 +659,7 @@ export class Framebuffer {
                 (source.format !== PixelFormat.RGBA_8888 && source.format !== PixelFormat.RGBA_5650)) continue;
             const pitch = source.stride * source.bytes;
             const packedPitch = drawWidth * source.bytes;
-            const nativeOffset = source.bytes === 2 ? drawWidth * drawHeight * 8 : 0;
+            const nativeOffset = source.bytes === 2 ? drawWidth * this.capacity * 8 : 0;
             for (const range of this.memory.pendingVramRanges(pending, address, end)) {
                 // A 16-bit guest write can leave a partial RGBA word. Import
                 // only complete words directly and let memory supply the rest.
@@ -671,7 +681,7 @@ export class Framebuffer {
         }
         if (!sources.some(source => rows.some(row => row.start < source.end && source.start < row.end))) return false;
         if (!this.restorePixels) {
-            this.restorePixels = this.device.createBuffer({size: drawWidth * drawHeight * 4,
+            this.restorePixels = this.device.createBuffer({size: drawWidth * this.capacity * 4,
                 usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE});
             this.restoreRows = this.device.createBuffer({size: this.restoreRowData.byteLength,
                 usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
@@ -795,7 +805,7 @@ export class Framebuffer {
             pass.draw(3);
             pass.end();
         } else {
-            encoder.copyTextureToTexture({texture: source.color}, {texture}, [this.width, this.height]);
+            encoder.copyTextureToTexture({texture: source.color}, {texture}, [this.width, drawHeight * this.ratio]);
         }
     }
 
@@ -815,8 +825,8 @@ export class Framebuffer {
         this.stagedSnapshot = deferred?.snapshot;
         // The mapped path also supplies the headless screenshot. Keep the full
         // layout there and only scope the snapshots consumed through VRAM.
-        const colorRows = deferred ? rows.colorRows : drawHeight;
-        const packedDepthRows = deferred ? depthRows : drawHeight;
+        const colorRows = deferred ? rows.colorRows : this.capacity;
+        const packedDepthRows = deferred ? depthRows : this.capacity;
         this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, Number(stencil)]);
         this.device.queue.writeBuffer(this.packRows, 0, this.packRowData);
         const pass = encoder.beginComputePass();
@@ -833,7 +843,7 @@ export class Framebuffer {
     readback(): true | Promise<false> {
         if (this.stagedNoWrites) {
             this.stagedNoWrites = false;
-            this.firstColorRow = drawHeight;
+            this.firstColorRow = this.capacity;
             this.endColorRow = 0;
             this.depthStride = 0;
             return true;
@@ -871,7 +881,7 @@ export class Framebuffer {
     }
 
     private get depthRows() {
-        return this.depthStride ? Math.min(drawHeight, Math.floor((Memory.EDRAM_SIZE - this.depthOffset) / (this.depthStride * 2))) : 0;
+        return this.depthStride ? Math.min(Math.max(drawHeight, this.rows), Math.floor((Memory.EDRAM_SIZE - this.depthOffset) / (this.depthStride * 2))) : 0;
     }
 
     private storeSnapshot(snapshot: FramebufferSnapshot) {
@@ -881,10 +891,10 @@ export class Framebuffer {
             const {start, pending} = this.surface.write;
             this.invalidateScanout(start, pending.end, this.surface);
             const valid = this.validColorRows;
-            this.surface.scanoutValid = color.target.rows === drawHeight && (!valid || (valid.first === 0 && valid.end === drawHeight));
+            this.surface.scanoutValid = color.target.rows >= drawHeight && (!valid || (valid.first === 0 && valid.end >= drawHeight));
             this.surface.scanoutDirty = true;
         }
-        this.firstColorRow = drawHeight;
+        this.firstColorRow = this.capacity;
         this.endColorRow = 0;
         if (this.depthStride) {
             this.storeDepth(this.depthOffset, this.depthStride, snapshot);
@@ -945,7 +955,7 @@ export class Framebuffer {
                     const run = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
                     let physical = memory.mapVramAddress(virtual) - range.start;
                     for (let n = 0; n < run; n++, physical += 2) {
-                        const z = data[drawWidth * drawHeight + y * drawWidth + x + n];
+                        const z = data[drawWidth * this.capacity + y * drawWidth + x + n];
                         destination[physical] = z;
                         destination[physical + 1] = z >>> 8;
                     }

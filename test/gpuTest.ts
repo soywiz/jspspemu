@@ -590,7 +590,7 @@ describe('gpu', () => {
         };
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
             state, vs: new VertexInfo(), clipCache: new GeClipCache(),
-            frame: {ratio: 1, height: 272},
+            frame: {ratio: 1, height: 272, rows: 272, capacity: 272},
             setMatrices() {}, transformMatrix: identity, transformMatrix2d: identity,
             commands: {params, load: () => ({start: 0, plane: 0}), draw: (pipeline: PipelineState) => draws.push(pipeline)},
         }) as {drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, vertices: Uint8Array,
@@ -614,6 +614,7 @@ describe('gpu', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
         const presented: GPUTexture[] = [];
+        let copySize: number[] = [];
         let lastCopy: number[] = [];
         const snapshots: FramebufferReadbackRows[] = [];
         const packRows: number[] = [];
@@ -626,7 +627,10 @@ describe('gpu', () => {
                 lastCopy = [sourceOffset, destinationOffset, size];
             }, copyTextureToBuffer() {}, finish() {},
             copyBufferToTexture() { stencilRestores++; },
-            copyTextureToTexture(source: GPUTexelCopyTextureInfo) { presented.push(source.texture); },
+            copyTextureToTexture(source: GPUTexelCopyTextureInfo, _dst: unknown, size: number[]) {
+                presented.push(source.texture);
+                copySize = size;
+            },
         } as unknown as GPUCommandEncoder;
         const device = {
             createTexture: () => ({createView: () => ({}), destroy() {}}),
@@ -817,6 +821,37 @@ describe('gpu', () => {
         frame.ensureColorRows(0, 33 * frame.ratio, encoder);
         assert.equal(stagingCopies - beforeSprite, 33);
         frame.dispose();
+
+        // A 512x320 render target is sampled into a separate 480x272 display.
+        const tall = new Framebuffer(device, canvas, memory, new GpuStats(), 2, false,
+            lazyReadback as unknown as LazyFramebufferReadback, 320);
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.FRAMEBUFPTR] = 0x88000;
+        state.data[GpuOpCodes.REGION2] = 511 | (319 << 10);
+        state.data[GpuOpCodes.SCISSOR2] = 512 | (320 << 10);
+        state.data[GpuOpCodes.ZBUFPTR] = 0x128000;
+        state.data[GpuOpCodes.ZBUFWIDTH] = 512;
+        tall.select(state, true, encoder);
+        assert.equal(tall.rows, 320);
+        tall.markColorRows(0, tall.height);
+        tall.stage(encoder);
+        assert.equal(tall.readback(), true);
+        assert.equal(snapshots[snapshots.length - 1].colorRows, 320);
+        assert.equal(snapshots[snapshots.length - 1].depthRows, 320);
+        assert.equal(packRows[packRows.length - 1], 40);
+        state.data[GpuOpCodes.FRAMEBUFPTR] = 0x178000;
+        state.data[GpuOpCodes.REGION2] = 479 | (271 << 10);
+        state.data[GpuOpCodes.SCISSOR2] = 480 | (272 << 10);
+        tall.select(state, false, encoder);
+        assert.equal(tall.rows, 272);
+        tall.markColorRows(0, tall.height);
+        tall.stage(encoder);
+        assert.equal(tall.readback(), true);
+        assert.equal(snapshots[snapshots.length - 1].colorRows, 272);
+        assert.ok(tall.presentDisplay({...display, address: display.address + 0x178000}));
+        assert.equal(copySize.join(), '1024,544');
+        tall.dispose();
     });
 
     it('downloads shared color and depth on the first guest read and skips superseded snapshots', () => {
@@ -1227,9 +1262,10 @@ describe('gpu', () => {
 
     it('can retain a full set of overlapping effects and recycles the bounded snapshot pool', () => {
         const buffers = new Map<GPUBuffer, GPUBindGroup>();
+        let destroyed = 0;
         const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
-            available: [], buffers, allocate() {
-                const buffer = {} as GPUBuffer;
+            available: [], buffers, stats: new GpuStats(), allocate(size: number) {
+                const buffer = {size, destroy() { destroyed++; }} as GPUBuffer;
                 buffers.set(buffer, {} as GPUBindGroup);
                 return buffer;
             },
@@ -1243,6 +1279,12 @@ describe('gpu', () => {
         const next = pool.capture(1024, rows)!;
         assert.equal(next.buffer, last.buffer);
         next.snapshot.release();
+        const larger = pool.capture(2048, rows)!;
+        assert.equal(larger.buffer.size, 2048);
+        assert.equal(destroyed, 1);
+        assert.equal(buffers.size, 16);
+        assert.ok(!buffers.has(last.buffer));
+        larger.snapshot.release();
         effects.forEach(effect => effect!.snapshot.release());
     });
 

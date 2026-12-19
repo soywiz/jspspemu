@@ -42,13 +42,12 @@ const downloadShader = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> pixels: array<u32>;
 @group(0) @binding(1) var<uniform> rows: vec4u;
 override width: u32;
-override height: u32;
 
 @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn encode(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let count = width * height;
+    let count = arrayLength(&pixels) * 4u / ${snapshotBytesPerPixel}u;
     let y = u32(position.y);
     let x = u32(position.x);
     if y < rows.y { return vec4f(unpack4x8unorm(pixels[(rows.x + y) * width + x]).rgb, 1.0); }
@@ -78,7 +77,7 @@ export class LazyFramebufferReadback {
             context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque', colorSpace: 'srgb'});
             const shader = device.createShaderModule({code: downloadShader});
             const pipeline = await device.createRenderPipelineAsync({layout: 'auto', vertex: {module: shader, entryPoint: 'corner'},
-                fragment: {module: shader, entryPoint: 'encode', constants: {width, height}, targets: [{format: 'rgba8unorm'}]}});
+                fragment: {module: shader, entryPoint: 'encode', constants: {width}, targets: [{format: 'rgba8unorm'}]}});
             const readback = new LazyFramebufferReadback(device, stats, canvas, context, output, pipeline);
             if (readback.verifyBytes()) return readback;
             readback.dispose();
@@ -124,9 +123,16 @@ export class LazyFramebufferReadback {
 
     capture(size: number, rows: FramebufferReadbackRows) {
         let buffer = this.available.pop();
+        // Outstanding snapshots retain the layout they were packed with.
+        if (buffer && buffer.size !== size) {
+            this.buffers.delete(buffer);
+            buffer.destroy();
+            this.stats.webgpuBufferCount--;
+            buffer = undefined;
+        }
         if (!buffer) {
             // A strip effect can keep 14 independent versions alive until the
-            // next texture lookup. Bound the on-demand pool to about 21 MiB.
+            // next texture lookup. Bound the on-demand pool to 16 snapshots.
             if (this.buffers.size === 16) return undefined;
             buffer = this.allocate(size);
         }
@@ -136,7 +142,10 @@ export class LazyFramebufferReadback {
     private download(buffer: GPUBuffer, {firstColorRow, colorRows, depthRows, stencil}: FramebufferReadbackRows) {
         const {width, height} = this.canvas;
         const readRows = colorRows + Math.max(stencil ? colorRows : 0, depthRows);
-        const count = width * height / 2;
+        const count = buffer.size / snapshotBytesPerPixel;
+        if (height < readRows) {
+            this.canvas.height = this.output.canvas.height = count * 2 / width;
+        }
         this.rowData.set([firstColorRow, colorRows, depthRows, Number(stencil)]);
         this.device.queue.writeBuffer(this.rows, 0, this.rowData);
         const encoder = this.device.createCommandEncoder();

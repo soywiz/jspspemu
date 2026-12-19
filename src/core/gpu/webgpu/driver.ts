@@ -20,7 +20,7 @@ import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, stencilReference} from './commands';
-import {Framebuffer, drawWidth, drawHeight, ResidentFramebufferTexture} from './framebuffer';
+import {Framebuffer, drawWidth, drawHeight, renderHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {LazyFramebufferReadback} from './readback';
 
@@ -152,7 +152,6 @@ export class WebGpuPspDrawDriver {
         this.commands = new Commands(device, stats);
         this.textures = new TextureHandler(device, stats);
         this.setFramebufferSize(canvas.width, canvas.height);
-        mat4.ortho(this.transformMatrix2d, 0, drawWidth, drawHeight, 0, 0, -0xFFFF);
     }
 
     async reset() {
@@ -192,10 +191,11 @@ export class WebGpuPspDrawDriver {
     getFramebufferSize() { return {width: this.visibleWidth, height: this.canvas.height}; }
     get supportsLazyReadback() { return !!this.lazyReadback; }
     private getScaleRatio() { return this.canvas.width / drawWidth * (this.antialiasing ? 2 : 1); }
-    private resize() {
+    private resize(capacity = this.frame?.capacity ?? drawHeight) {
         this.resizeRequested = false;
         this.frame?.dispose();
-        this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing, this.lazyReadback);
+        this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing, this.lazyReadback, capacity);
+        mat4.ortho(this.transformMatrix2d, 0, drawWidth, capacity, 0, 0, -0xFFFF);
     }
 
     presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
@@ -441,11 +441,11 @@ export class WebGpuPspDrawDriver {
                 continue;
             }
             const coverage = setup.coverage();
-            if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + 272 * 16 * Math.abs(edge.y) >= 0x80000000)) return;
+            if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + this.frame.capacity * 16 * Math.abs(edge.y) >= 0x80000000)) return;
             const {viewport, offset} = this.state;
             const x = vertex.transform2D ? points.map(point => point.x * 2 / drawWidth - 1) :
                 points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
-            const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / 272) :
+            const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / this.frame.capacity) :
                 points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
             const [a, b, c] = points;
             const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
@@ -510,14 +510,23 @@ export class WebGpuPspDrawDriver {
             if (sync) {
                 const writesDepth = state.clearing ? !!(state.clearFlags & Clear.Depth) :
                     state.depthTest.enabled && !state.depthTest.mask;
-                if (i && this.frame.changesTarget(state, writesDepth)) {
+                const rows = renderHeight(state);
+                const grow = rows > this.frame.capacity;
+                const submit = i && (grow || this.frame.changesTarget(state, writesDepth));
+                if (submit) {
                     this.commands.submit(false, true);
                     const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
                     if (pending) await pending;
                     submittedUploadBytes = this.stats.webgpuUploadBytes;
                     if (this.disposed) return;
-                    this.commands.begin(this.frame);
                 }
+                if (grow) {
+                    // Grow only after submitting the old attachments. Later LCD
+                    // draws still use their own 272-row VRAM range and scissor.
+                    this.resize(rows);
+                    this.frame.allowLazyReadback = this.enableLazyReadback;
+                }
+                if (submit || grow) this.commands.begin(this.frame);
                 this.commands.selectTarget(state, writesDepth);
             }
             this.drawOptimized(buffer, batch, vertices, indices, i);
@@ -758,9 +767,10 @@ export class WebGpuPspDrawDriver {
         params.float('depth', viewport.depth, viewport.z, clipDepthRange ? depthTest.minZ : 0, clipDepthRange ? depthTest.maxZ : 65535);
         params.float('viewport', viewport.width, viewport.height, viewport.x, viewport.y);
         const width = Math.abs(viewport.width * 2), height = Math.abs(viewport.height * 2);
+        const capacity = this.frame.capacity;
         params.float('screen', (projectedSprite ? viewport.width * 2 : width) / drawWidth,
-            (projectedSprite ? -viewport.height * 2 : height) / drawHeight,
-            (viewport.x - offset.x) * 2 / drawWidth - 1, 1 - (viewport.y - offset.y) * 2 / drawHeight);
+            (projectedSprite ? -viewport.height * 2 : height) / capacity,
+            (viewport.x - offset.x) * 2 / drawWidth - 1, 1 - (viewport.y - offset.y) * 2 / capacity);
         const ratio = this.frame.ratio;
         const step = (texturePlanes && !textureProjection) || (!vs.transform2D && !line && vs.position === NumericEnum.Float) ||
             projectedSprite || point ? 0 : 1 / 16;
@@ -769,7 +779,7 @@ export class WebGpuPspDrawDriver {
         // their exact subpixels and put integer lines inside the addressed row.
         const y = throughSprite ? 0 : line ? -step : step;
         params.float('bias', 2 * x / ((vs.transform2D ? drawWidth : width || 1) * ratio),
-            2 * y / ((vs.transform2D ? drawHeight : height || 1) * ratio), x, y);
+            2 * y / ((vs.transform2D ? capacity : height || 1) * ratio), x, y);
         params.int('alphaTest', !state.clearing && alphaTest.enabled ? alphaTest.func : TestFunctionEnum.Always,
             alphaTest.value, alphaTest.mask);
         params.int('framebuffer', state.clearing || !blend.enabled || blendFramebuffer ? state.drawPixelFormat :
@@ -921,7 +931,8 @@ export class WebGpuPspDrawDriver {
         const enabled = state.data[Op.SCISSOR1] || state.data[Op.SCISSOR2] || scissor.enabled;
         const left = enabled ? scissor.left : 0, top = enabled ? scissor.top : 0;
         const right = enabled ? Math.min(drawWidth, scissor.right + 1) : drawWidth;
-        const bottom = enabled ? Math.min(drawHeight, scissor.bottom + 1) : drawHeight;
+        const rows = Math.max(drawHeight, frame.rows);
+        const bottom = enabled ? Math.min(rows, scissor.bottom + 1) : rows;
         const stride = wrap ? frame.colorStride : drawWidth;
         const regions = [];
         for (let row = Math.floor(left / stride); row * stride < right; row++) {
@@ -930,7 +941,7 @@ export class WebGpuPspDrawDriver {
             const x = Math.max(0, left - start) * frame.ratio;
             const y = (top + row) * frame.ratio;
             const width = Math.min(stride, right - start) * frame.ratio - x;
-            const height = Math.min(wrap ? frame.rows : drawHeight, bottom + row) * frame.ratio - y;
+            const height = Math.min(wrap ? frame.rows : rows, bottom + row) * frame.ratio - y;
             if (width > 0 && height > 0) regions.push({rect: {x,y,width,height}, left: start, row});
         }
         return regions;

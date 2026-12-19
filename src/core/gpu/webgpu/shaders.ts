@@ -379,7 +379,7 @@ fn stripVertex(raw: u32) -> u32 {
         let ratio = u32(p.pixel.x);
         shift += (vec2f(f32(instance % ratio),f32(instance / ratio)) + 0.5) / p.pixel.x - 0.5;
     }
-    out.position = vec4f(clip.xy + shift * vec2f(2.0/512.0,-2.0/272.0) * clip.w, z, clip.w);
+    out.position = vec4f(clip.xy + shift * vec2f(2.0/512.0,-2.0*p.pixel.x/p.pixel.y) * clip.w, z, clip.w);
     if (has(Depth)) {
         var depth = pos.z;
         if (!has(Through)) {
