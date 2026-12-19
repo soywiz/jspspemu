@@ -307,6 +307,40 @@ describe('gpu', () => {
         }
     });
 
+    it('resumes GE work after a render barrier before a queued CPU store can force a readback', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const base = Memory.DEFAULT_FRAME_ADDRESS, list = Memory.MAIN_OFFSET + 0x100;
+        const op = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        [op(GpuOpCodes.BASE, 0x80000), op(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7), op(GpuOpCodes.VADDR, 0x300),
+            op(GpuOpCodes.FRAMEBUFWIDTH, 0x40008), op(GpuOpCodes.PSM, PixelFormat.RGBA_8888),
+            op(GpuOpCodes.PRIM, PrimitiveType.Triangles << 16 | 3),
+            op(GpuOpCodes.TRXSBP, 0x200), op(GpuOpCodes.TRXSBW, 0x80008), op(GpuOpCodes.TRXDBW, 0x40008),
+            op(GpuOpCodes.TRXKICK, 1), op(GpuOpCodes.FINISH), op(GpuOpCodes.END)]
+            .forEach((word, i) => memory.sw((list | 0x40000000) + 4 * i, word));
+        memory.sw((Memory.MAIN_OFFSET | 0x40000000) + 0x200, 0x12345678);
+        let downloads = 0;
+        const processor = new GeListProcessor(memory, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+        }, async () => {
+            memory.deferVramWrite(base + gePageSize, 64, 64, target => { if (target) downloads++; });
+        }, () => {});
+        try {
+            processor.gpu.listEnqueue(list, 0, 0, null);
+            assert.ok(processor.gpu.renderPending);
+            // Drain the draw promise and its completion, without a port turn.
+            await Promise.resolve();
+            await Promise.resolve();
+            processor.handle({kind: 'command', sequence: 1, vram: {translation: memory.vramTranslation, writes: []},
+                command: {kind: 'accessVram', start: base + gePageSize, size: 4, writing: true}});
+            assert.equal(mailbox.wait(1), 1);
+            assert.equal(memory.lwu(base), 0x12345678);
+            assert.equal(downloads, 0);
+        } finally {
+            processor.close();
+        }
+    });
+
     it('replaces resident bytes without downloading old pixels once drawing has finished', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

@@ -64,6 +64,7 @@ export class GeListProcessor {
     private readonly display = new DummyPspDisplay();
     private readonly interrupts: GeWorkerInterrupts;
     private readonly drawWaits = new Set<number>();
+    private resumeStart?: number;
     private readonly vramPages: Uint8Array;
     readonly gpu: WorkerGpu;
 
@@ -79,10 +80,25 @@ export class GeListProcessor {
             void this.draw(buffer, batches)
                 .catch(error => this.reportError(error)).finally(() => {
                     this.publishPendingVram();
-                    this.gpu.sync();
+                    this.resumeAfterDraw();
                     this.checkAfterDecode();
                 });
         });
+    }
+
+    private resumeAfterDraw() {
+        // Continue across render barriers on the GE worker before servicing
+        // queued CPU stores. FINISH can then release the old target without
+        // downloading it. Yield to port traffic on long chains of submissions.
+        const now = performance.now();
+        this.resumeStart ??= now;
+        if (now - this.resumeStart >= 8) {
+            this.resumeStart = undefined;
+            this.gpu.sync();
+            return;
+        }
+        Microtask.queueExecuteNow(() => this.gpu.sync());
+        if (!this.gpu.renderPending) this.resumeStart = undefined;
     }
 
     close() {
