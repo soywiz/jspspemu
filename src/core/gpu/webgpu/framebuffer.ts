@@ -32,7 +32,15 @@ function colorTarget(state: GpuState) {
     const stride = state.frameBuffer.width & 0x7fc;
     const offset = state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
     const width = Math.min(drawWidth, stride);
-    const rows = Math.min(renderHeight(state), Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
+    let rows = Math.min(renderHeight(state), Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
+    // Small stencil effects can leave REGION2 set to the LCD. Only shorten
+    // the target when the full-width viewport and inclusive scissor agree.
+    if (stride < drawWidth && (format === PixelFormat.RGBA_5551 || format === PixelFormat.RGBA_4444)) {
+        const scissor = state.clipPlane;
+        const height = Math.abs(state.viewport.height * 2);
+        if (scissor.scissorEnabled && scissor.right + 1 === stride && Math.abs(state.viewport.width * 2) === stride &&
+            scissor.bottom + 1 === height) rows = Math.min(rows, height);
+    }
     if (!width || !rows) return;
     return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes,
         size: (stride * (rows - 1) + width) * bytes};
@@ -176,7 +184,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     pixels.set(source.subarray(start, start + width), destination);
                 } else {
                     for (let i = 0; i < width; i++) {
-                        pixels[destination + i] = PixelConverter.packFramebufferColor(this.format, source[start + i], 0);
+                        const pixel = source[start + i];
+                        pixels[destination + i] = PixelConverter.packFramebufferColor(this.format, pixel, 0, pixel >>> 24);
                     }
                 }
             }
@@ -215,7 +224,16 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
         let rgb = textureLoad(color, pos, 0).rgb;
         var pixel = pack4x8unorm(vec4f(rgb,0));
         if rows.w != 0u {
-            pixel |= textureLoad(stencil, pos, 0).x << 24u;
+            let alpha = textureLoad(stencil, pos, 0).x;
+            if rows.w == ${PixelFormat.RGBA_5551}u {
+                pixel &= 0x00f8f8f8u;
+                pixel |= ((pixel >> 5u) & 0x00070707u) | select(0u, 0xff000000u, (alpha & 0x80u) != 0u);
+            } else if rows.w == ${PixelFormat.RGBA_4444}u {
+                pixel = (pixel | (alpha << 24u)) & 0xf0f0f0f0u;
+                pixel |= (pixel >> 4u) & 0x0f0f0f0fu;
+            } else {
+                pixel |= alpha << 24u;
+            }
         } else {
             // Texturing from the snapshot sees the PSP's RGB565 values even
             // when the render attachment uses higher precision for blending.
@@ -572,7 +590,7 @@ export class Framebuffer {
 
     captureTexture(texture: TextureState, endRow?: number) {
         const format = texture.pixelFormat;
-        if ((format !== PixelFormat.RGBA_8888 && format !== PixelFormat.RGBA_5650) || texture.swizzled || texture.mipmapMaxLevel) return;
+        if (format > PixelFormat.RGBA_8888 || texture.swizzled || texture.mipmapMaxLevel) return;
         const mip = texture.mipmap;
         if (!Memory.isVramAddress(mip.address) || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
@@ -1052,7 +1070,7 @@ export class Framebuffer {
         // layout there and only scope the snapshots consumed through VRAM.
         const colorRows = deferred ? rows.colorRows : this.capacity;
         const packedDepthRows = deferred ? depthRows : this.capacity;
-        this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, Number(stencil)]);
+        this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, this.target?.format ?? PixelFormat.RGBA_8888]);
         this.device.queue.writeBuffer(this.packRows, 0, this.packRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pack);

@@ -1,14 +1,89 @@
 import {assert, describe, it} from './@microtest';
 import {Memory, TestMemory} from '../src/core/memory';
-import {PixelFormat} from '../src/core/pixelformat';
+import {PixelConverter, PixelFormat} from '../src/core/pixelformat';
 import {GpuOpCodes} from '../src/core/gpu/gpu_opcodes';
 import {GpuState} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
+import {MathFloat} from '../src/global/math';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {Framebuffer} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('reuses narrow 5551 and 4444 effects as textures with the correct stencil alpha', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        let packed!: GPUBuffer;
+        const lazy = {capture(size: number) {
+            packed = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                undefined, packed);
+            return {buffer: packed, snapshot};
+        }};
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false,
+            lazy as unknown as LazyFramebufferReadback);
+        try {
+            const state = new GpuState();
+            const select = (offset: number, width: number, format: PixelFormat, encoder: GPUCommandEncoder) => {
+                state.data[GpuOpCodes.FRAMEBUFPTR] = offset;
+                state.data[GpuOpCodes.FRAMEBUFWIDTH] = width;
+                state.data[GpuOpCodes.PSM] = format;
+                state.data[GpuOpCodes.SCISSOR2] = (width - 1) | ((width - 1) << 10);
+                state.data[GpuOpCodes.REGION2] = 479 | (271 << 10);
+                state.data[GpuOpCodes.VIEWPORTX1] = MathFloat.reinterpretFloatAsInt(width / 2) >>> 8;
+                state.data[GpuOpCodes.VIEWPORTY1] = MathFloat.reinterpretFloatAsInt(-width / 2) >>> 8;
+                frame.select(state, false, encoder);
+            };
+            const read = device.createBuffer({size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+            for (const [offset, width, format, stencil] of [[0xd4000, 64, PixelFormat.RGBA_5551, 0x80],
+                [0xcc000, 128, PixelFormat.RGBA_4444, 0x5a]]) {
+                const encoder = device.createCommandEncoder();
+                select(offset, width, format, encoder);
+                assert.equal(frame.rows, width);
+                encoder.beginRenderPass({
+                    colorAttachments: [{view: frame.color.createView(), loadOp: 'clear', storeOp: 'store',
+                        clearValue: [37 / 255, 170 / 255, 232 / 255, 1]}],
+                    depthStencilAttachment: {...frame.pass.depthStencilAttachment!, stencilLoadOp: 'clear', stencilClearValue: stencil},
+                }).end();
+                frame.markColorRows(0, width * frame.ratio);
+                frame.stage(encoder);
+                encoder.copyBufferToBuffer(packed, 0, read, 0, 4);
+                device.queue.submit([encoder.finish()]);
+                assert.equal(frame.readback(), true);
+                const size = Math.log2(width);
+                state.data[GpuOpCodes.TEXADDR0] = offset;
+                state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+                state.data[GpuOpCodes.TSIZE0] = size | (size << 8);
+                state.data[GpuOpCodes.TPSM] = format;
+                const texture = frame.captureTexture(state.texture);
+                assert.ok(texture);
+                const upload = device.createCommandEncoder();
+                texture!.upload(device, upload, stats);
+                device.queue.submit([upload.finish()]);
+                texture!.release();
+                await read.mapAsync(GPUMapMode.READ);
+                const native = PixelConverter.packFramebufferColor(format, 0xffe8aa25, 0, stencil);
+                assert.equal(new Uint32Array(read.getMappedRange())[0], PixelConverter.unpackToRGBA(format, native) >>> 0);
+                read.unmap();
+            }
+            const rebind = device.createCommandEncoder();
+            const before = stats.webgpuUploadBytes;
+            select(0xd4000, 64, PixelFormat.RGBA_5551, rebind);
+            select(0xcc000, 128, PixelFormat.RGBA_4444, rebind);
+            assert.equal(stats.webgpuUploadBytes, before);
+            state.data[GpuOpCodes.SCISSOR2] = 127 | (139 << 10);
+            assert.ok(frame.changesTarget(state, false));
+            device.queue.submit([rebind.finish()]);
+            read.destroy();
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('preserves scene depth across a small offscreen pass and a color buffer swap', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

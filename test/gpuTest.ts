@@ -1684,6 +1684,22 @@ describe('gpu', () => {
         resident.release();
     });
 
+    it('retains the stencil bits when serializing resident 16-bit textures', () => {
+        const memory = new TestMemory(16);
+        const colors = Uint32Array.of(0x80225577, 0x50225577);
+        for (const format of [PixelFormat.RGBA_5551, PixelFormat.RGBA_4444]) {
+            const snapshot = new FramebufferSnapshot(() => colors);
+            const texture = new ResidentFramebufferTexture([{snapshot, offset: 0, first: 0, end: 1, x: 0, width: 2}],
+                2, 1, 2, format, memory, 0);
+            snapshot.release();
+            const saved = new Uint16Array(texture.read().buffer);
+            for (let x = 0; x < colors.length; x++) {
+                assert.equal(saved[x], PixelConverter.packFramebufferColor(format, colors[x], 0, colors[x] >>> 24));
+            }
+            texture.release();
+        }
+    });
+
     it('packs four narrow RGB565 rows into each RGBA texture row without a download', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 256, capacity = 16;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
