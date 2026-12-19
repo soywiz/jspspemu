@@ -104,6 +104,7 @@ export class GeListProcessor {
                 }
                 case 'uncallback': this.gpu.workerCallbacks.delete(request.id); break;
                 case 'interruptDone':
+                    this.updateVram(request.vram);
                     this.interrupts.finish(request.sequence);
                     this.checkAfterDecode();
                     break;
@@ -185,7 +186,10 @@ export class GeListProcessor {
             case 'registers':
                 new Uint32Array(this.mailbox.data.buffer, this.mailbox.data.byteOffset, GpuState.contextSize / 4).set(gpu.state.data);
                 return 0;
-            case 'readVram':
+            case 'accessVram':
+                // Do not race an active list reading shared VRAM. Partial
+                // overwrites are reconciled before the next read or enqueue.
+                if (command.writing && gpu.canDeferVramStores) return 1;
                 this.memory.readVramRange(command.start, command.size);
                 this.publishPendingVram();
                 return 0;

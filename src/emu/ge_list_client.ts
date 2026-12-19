@@ -14,6 +14,7 @@ type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessag
 
 export class GeListClient implements GeInterface {
     private sequence = 0;
+    private canOverwriteVram = false;
     private work = 0;
     private flushed = 0;
     private readonly commandsThatMayStall = new Set<number>();
@@ -27,7 +28,7 @@ export class GeListClient implements GeInterface {
                 private onError: (error: Error) => void) {
         port.onmessage = ({data}: MessageEvent<GeRendererReply>) => this.receive(data);
         port.onmessageerror = () => this.fail(new Error('Could not read the GE worker reply.'));
-        memory.setVramAccessHandler((start, size) => this.resolveVram(start, size));
+        memory.setVramAccessHandler((start, size, writing) => this.resolveVram(start, size, writing));
     }
 
     close() {
@@ -81,7 +82,7 @@ export class GeListClient implements GeInterface {
             case 'interrupt': {
                 const {id, token, pc, finish} = data.interrupt;
                 const handler = this.gpu.makeInterrupt(id, token, pc, finish);
-                handler.onExit = () => this.send({kind: 'interruptDone', sequence: data.sequence});
+                handler.onExit = () => this.send({kind: 'interruptDone', sequence: data.sequence, vram: this.vramChanges()});
                 this.gpu.interrupts.enqueue(handler);
                 break;
             }
@@ -90,6 +91,7 @@ export class GeListClient implements GeInterface {
 
     private send(request: GeRendererRequest, transfer: Transferable[] = []) {
         if (this.failure) throw this.failure;
+        this.canOverwriteVram = false;
         this.port.postMessage(request, transfer);
     }
 
@@ -103,14 +105,18 @@ export class GeListClient implements GeInterface {
         return this.mailbox.wait(sequence);
     }
 
-    private resolveVram(start: number, size: number) {
+    private resolveVram(start: number, size: number, writing: boolean) {
+        // After drawing finishes, the CPU owns the bytes it replaces until
+        // the next GE request publishes the merged ranges.
+        if (writing && this.canOverwriteVram) return;
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const pages = this.mailbox.pendingVram;
         const first = Math.max(0, Math.floor((start - base) / gePageSize));
         const last = Math.min(pages.length, Math.ceil((start + size - base) / gePageSize));
         for (let page = first; page < last; page++) {
             if (!Atomics.load(pages, page)) continue;
-            this.command({kind: 'readVram', start, size});
+            if (this.canOverwriteVram && this.memory.cpuVramWritesCover(start, size)) return;
+            this.canOverwriteVram = this.command({kind: 'accessVram', start, size, writing}) === 1;
             return;
         }
     }

@@ -93,7 +93,7 @@ export interface WordMmio {
 }
 
 export abstract class Memory {
-    private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number) => void>();
+    private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number, writing: boolean) => void>();
     private static readonly cleanGePage = new WeakMap<Memory, number>();
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
@@ -259,6 +259,10 @@ export abstract class Memory {
         return this.cpuVramWrites.some(range => range.start < start + size && range.end > start);
     }
 
+    cpuVramWritesCover(start: number, size: number) {
+        return this.cpuVramWrites.some(range => range.start <= start && range.end >= start + size);
+    }
+
     takeCpuVramWriteRanges() {
         const ranges = this.cpuVramWrites;
         this.cpuVramWrites = [];
@@ -272,7 +276,7 @@ export abstract class Memory {
         }
     }
 
-    setVramAccessHandler(handler?: (start: number, size: number) => void) {
+    setVramAccessHandler(handler?: (start: number, size: number, writing: boolean) => void) {
         if (handler) Memory.beforeVramAccess.set(this, handler);
         else Memory.beforeVramAccess.delete(this);
     }
@@ -397,10 +401,10 @@ export abstract class Memory {
         this.resolveVramWrites(start, size);
     }
 
-    protected resolveVramWrites(start: number, size: number, includeOverwritten = false) {
+    protected resolveVramWrites(start: number, size: number, includeOverwritten = false, writing = false) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             start + size <= Memory.DEFAULT_FRAME_ADDRESS) return;
-        Memory.beforeVramAccess.get(this)?.(start, size);
+        Memory.beforeVramAccess.get(this)?.(start, size, writing);
         if (!this.pendingVramWrites.size) return;
         for (const write of this.pendingVramWrites.keys()) {
             const address = write.start;
@@ -434,7 +438,7 @@ export abstract class Memory {
         let aligned = (address & MASK) & ~(size - 1);
         if (Memory.isVramAddress(aligned)) {
             aligned = this.mapVramAddress(aligned);
-            this.resolveVramWrites(aligned, size);
+            this.resolveVramWrites(aligned, size, false, writing);
             if (writing) this.markVramWrite(aligned, size);
         }
         return aligned;

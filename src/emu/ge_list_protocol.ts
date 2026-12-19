@@ -35,7 +35,7 @@ export type GeCommand =
     {kind: 'saveContext' | 'restoreContext'; bytes: number} |
     {kind: 'stack'; bytes: number; index: number} |
     {kind: 'registers'} |
-    {kind: 'readVram'; start: number; size: number} |
+    {kind: 'accessVram'; start: number; size: number; writing: boolean} |
     {kind: 'flushVram'};
 
 export type GeListWait =
@@ -47,7 +47,7 @@ export type GeListRequest =
     {kind: 'wait'; sequence: number; wait: GeListWait; vram: GeVramChanges} |
     {kind: 'callback'; callback: GeCallback} |
     {kind: 'uncallback'; id: number} |
-    {kind: 'interruptDone'; sequence: number} |
+    {kind: 'interruptDone'; sequence: number; vram: GeVramChanges} |
     {kind: 'vblank'; frame: DisplayFrameBuffer; vram: GeVramChanges} |
     {kind: 'finishWrites'; immediate?: DisplayFrameBuffer; vram: GeVramChanges} |
     {kind: 'snapshot'; sequence: number} |

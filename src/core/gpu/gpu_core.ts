@@ -1181,8 +1181,16 @@ export class PspGpu implements Component {
     setCallback(callback: PspGpuCallback) { return this.callbacks.allocate(callback); }
     unsetCallback(id: number) { this.callbacks.remove(id); }
 
+    get canDeferVramStores() {
+        // A completed list cannot issue more reads. Queued lists wait for
+        // the FINISH callback to return and publish any CPU writes.
+        const list = this.listRunner.current;
+        if (list && list.status !== DisplayListStatus.Completed) return false;
+        return !this.renderPending && !this.batches.length && this.remainingBoundingWork <= 0;
+    }
+
     get isIdle() {
-        return !this.listRunner.current && !this.renderPending && !this.batches.length && this.remainingBoundingWork <= 0;
+        return !this.listRunner.current && this.canDeferVramStores;
     }
 
     captureIdleState(): IdleGeState | undefined {

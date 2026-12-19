@@ -87,9 +87,9 @@ describe('gpu', () => {
             assert.equal(event.interrupt.token, 0x37);
             assert.equal(worker.gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE], 0);
             assert.equal(replies.length, 0);
-            worker.handle({kind: 'interruptDone', sequence: event.sequence + 1});
+            worker.handle({kind: 'interruptDone', sequence: event.sequence + 1, vram});
             assert.equal(replies.length, 0);
-            worker.handle({kind: 'interruptDone', sequence: event.sequence});
+            worker.handle({kind: 'interruptDone', sequence: event.sequence, vram});
             worker.handle({kind: 'command', sequence: 3, command: {kind: 'listStatus', id, mode: SyncType.Peek, waitError: 0}, vram});
             assert.equal(mailbox.wait(3), DisplayListStatus.Completed);
             worker.handle({kind: 'command', sequence: 4, command: {kind: 'registers'}, vram});
@@ -256,6 +256,80 @@ describe('gpu', () => {
             assert.equal(mailbox.pendingVram[1], 1);
             assert.equal(cpu.lbu(second), 0xd0);
             assert.equal(readbacks.join(), [base, second].join());
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
+    it('replaces resident bytes without downloading old pixels once drawing has finished', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        let finish: GeListReply | undefined;
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+            if (data.kind === 'interrupt') finish = data;
+        }, async () => {}, () => {});
+        let commands = 0, downloads = 0, releases = 0;
+        const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
+            commands++;
+            processor.handle(request);
+        }, close() {}};
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const produce = () => {
+            ge.deferVramWrite(base, 64, 64, target => {
+                if (target) { downloads++; target.fill(0xc0); }
+                releases++;
+            });
+            mailbox.pendingVram[0] = 1;
+        };
+        try {
+            produce();
+            for (let i = 0; i < 16; i++) cpu.sw(base + i * 4, i);
+            assert.equal(commands, 1);
+            assert.equal(downloads, 0);
+            client.flushVram();
+            assert.equal(releases, 1);
+            assert.equal(downloads, 0);
+            assert.equal(ge.lwu(base + 60), 15);
+
+            produce();
+            cpu.sh(base + 2, 0x1234);
+            const afterStore = commands;
+            assert.equal(cpu.lhu(base + 2), 0x1234);
+            assert.equal(commands, afterStore);
+            assert.equal(downloads, 0);
+            assert.equal(cpu.lwu(base), 0x1234c0c0);
+            assert.equal(downloads, 1);
+
+            // FINISH is visible to the guest before it returns from the callback.
+            const start = Memory.MAIN_OFFSET + 0x100;
+            cpu.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+            cpu.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+            const callback = client.setCallback(new PspGpuCallback(null, 0, 0, start, 0));
+            assert.ok(client.listEnqueue(start, 0, callback, null) >= 0);
+            assert.equal(client.drawSync(SyncType.Peek), DisplayListStatus.Completed);
+            assert.equal(processor.gpu.isIdle, false);
+            produce();
+            cpu.sw(base, 0x12345678);
+            assert.equal(downloads, 1);
+
+            // The queued list cannot start until FINISH returns. Publish all
+            // bytes written in the callback before allowing it to resume.
+            assert.ok(client.listEnqueue(start + 8, start + 8, 0, null) >= 0);
+            cpu.sb(base + 4, 0x42);
+            assert.equal(downloads, 1);
+            assert.ok(finish);
+            port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data: finish}));
+            assert.equal(ge.lwu(base), 0x12345678);
+            assert.equal(ge.lbu(base + 4), 0x42);
+            assert.equal(downloads, 1);
+            cpu.sb(base + 5, 0x22);
+            assert.equal(downloads, 2);
+            assert.equal(ge.lwu(base + 4), 0xc0c02242);
         } finally {
             client.close();
             processor.close();
