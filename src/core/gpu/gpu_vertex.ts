@@ -230,6 +230,42 @@ const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
 const identityTransform = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
 const unitProjection = [1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0];
 
+function hasUnitProjection(state: GpuState) {
+    return identityTransform.every((v, i) => state.worldMatrix[i] === v && state.viewMatrix[i] === v) &&
+        unitProjection.every((v, i) => state.projectionMatrix[i] === v);
+}
+
+// Each pair spans the same column at a strictly decreasing Y. Degenerate
+// connectors may start a new column only to the right of the previous one.
+// Thus every sample is covered at most once, including shared raster edges.
+export function isDisjointScreenGrid(state: GpuState, format: VertexInfo, input: Uint8Array, indices: Uint32Array) {
+    if (indices.length < 4 || (indices.length & 1) || format.transform2D ||
+        format.position !== NumericEnum.Float || format.hasWeight || format.realMorphingVertexCount !== 1 ||
+        !hasUnitProjection(state)) return false;
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    let left = -1, right = -1, previousY = 0;
+    for (let i = 0; i < indices.length; i += 2) {
+        const connector = i > 0 && indices[i] === indices[i - 1];
+        if (connector) {
+            if (i + 3 >= indices.length || indices[i + 1] !== indices[i + 2]) return false;
+            i += 2;
+        }
+        const a = indices[i] * format.size + format.positionOffset;
+        const b = indices[i + 1] * format.size + format.positionOffset;
+        if (Math.max(a, b) + 12 > view.byteLength) return false;
+        const x0 = view.getFloat32(a, true), x1 = view.getFloat32(b, true), y = view.getFloat32(a + 4, true);
+        if (view.getFloat32(a + 8, true) !== 1 || view.getFloat32(b + 8, true) !== 1 ||
+            view.getFloat32(b + 4, true) !== y || Math.abs(y) > 1) return false;
+        if (!i || connector) {
+            if (!(right <= x0 && x0 < x1 && x1 <= 1)) return false;
+            left = x0;
+            right = x1;
+        } else if (x0 !== left || x1 !== right || y >= previousY) return false;
+        previousY = y;
+    }
+    return true;
+}
+
 // A screen-sized image can share the unused rows of a power-of-two texture
 // with another render target. Only accept tiles whose vertical mapping is exact.
 function mapsScreenRows(state: GpuState, format: VertexInfo, vertices: Uint8Array) {
@@ -249,8 +285,7 @@ function mapsScreenRows(state: GpuState, format: VertexInfo, vertices: Uint8Arra
     const {texture, viewport, offset} = state;
     if (texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || texture.scaleV !== 1 || texture.offsetV !== 0 ||
         texture.filterMinification || texture.filterMagnification || viewport.height !== -136 || viewport.y - offset.y !== 136 ||
-        !identityTransform.every((v, i) => state.worldMatrix[i] === v && state.viewMatrix[i] === v) ||
-        !unitProjection.every((v, i) => state.projectionMatrix[i] === v)) return false;
+        !hasUnitProjection(state)) return false;
     // At Z = W = 1 a nearest-filtered strip maps each screen row to
     // exactly one texel. Require horizontal, integer-aligned top and bottom.
     const y = (i: number) => 136 - 136 * view.getFloat32(i * stride + format.positionOffset + 4, true);

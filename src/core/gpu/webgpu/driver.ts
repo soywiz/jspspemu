@@ -10,7 +10,7 @@ import {TextureHandler} from './texture';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
-    readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
+    isDisjointScreenGrid, readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, projectLines, projectTriangles} from '../gpu_clipping';
@@ -968,7 +968,11 @@ export class WebGpuPspDrawDriver {
                 }
             }
         };
-        if (feedback || nibble || texturePlanes || wrap) {
+        // A non-overlapping grid reads the same destination in every triangle.
+        // Share one copy while keeping the GE blend equation and dither order.
+        const sharedFeedback = feedback && mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
+            !texturePlanes && !nibble && isDisjointScreenGrid(state, vs, input, drawIndices);
+        if ((feedback && !sharedFeedback) || nibble || texturePlanes || wrap) {
             if (rasterized?.lineEnds) {
                 let start = 0;
                 for (const end of rasterized.lineEnds) {

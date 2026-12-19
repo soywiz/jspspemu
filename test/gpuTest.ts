@@ -3,7 +3,7 @@
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
-import {getResidentTexture, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
+import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
@@ -37,6 +37,37 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('shares framebuffer feedback only across non-overlapping projected strip cells', () => {
+        const state = new GpuState();
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0]);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const positions = new Float32Array([
+            -1,1,1, 0,1,1, -1,0,1, 0,0,1, -1,-1,1, 0,-1,1,
+            0,1,1, 1,1,1, 0,-1,1, 1,-1,1,
+        ]);
+        const strip = new Uint32Array([0,1,2,3,4,5, 5,6, 6,7,8,9]);
+        const check = () => isDisjointScreenGrid(state, format, new Uint8Array(positions.buffer), strip);
+        assert.ok(check());
+        strip[6] = 4;
+        assert.ok(!check()); // An actual triangle between columns.
+        strip[6] = 5;
+        positions[18] = positions[24] = -0.5;
+        assert.ok(!check()); // Second column overlaps the first.
+        positions[18] = positions[24] = 0;
+        positions[13] = positions[16] = 0.5;
+        assert.ok(!check()); // A strip folds back over a previous row.
+        positions[13] = positions[16] = -1;
+        positions[8] = 0.5;
+        assert.ok(!check());
+        positions[8] = 1;
+        assert.ok(check());
+        state.projectionMatrix[3] = 1;
+        assert.ok(!check());
+    });
+
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
