@@ -299,7 +299,10 @@ export class Emulator {
             let restored;
             try {
                 restored = await operation(vblankEnd);
-                if (restored) await this.restoreDisplayFrame?.(restored.frame);
+                if (restored) {
+                    const frame = restored.frame;
+                    await this.restoreDisplayFrame?.(frame && {...frame, scanout: this.display.getFrameBuffer(false)});
+                }
             } finally {
                 const rewindMs = restored ? performance.now() - restored.time : 0;
                 if (restored) {

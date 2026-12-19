@@ -1033,14 +1033,31 @@ export class Framebuffer {
         if (valid.first === 0 && valid.end === target.rows) this.validColorRows = undefined;
     }
 
-    private uploadColorRows(target: ColorTarget, first: number, end: number) {
+    // A transfer can include offscreen passes or just part of the back
+    // buffer. The visible buffer was already flushed to VRAM at save time.
+    restoreDisplay(frame: DisplayFrameBuffer) {
+        const address = frame.address & Memory.MASK;
+        const {bufferWidth: stride, pixelFormat: format} = frame;
+        if (stride < 480 || stride > drawWidth || format < 0 || format > PixelFormat.RGBA_8888) return false;
+        const bytes = PixelConverter.getSizeInBytes(format, 1);
+        const size = stride * drawHeight * bytes;
+        if (address < Memory.DEFAULT_FRAME_ADDRESS || address + size > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
+            address % bytes) return false;
+        this.uploadColorRows({address, width: stride, stride, format, bytes, size, rows: drawHeight}, 0, drawHeight, true);
+        const encoder = this.device.createCommandEncoder();
+        this.copyToDisplay(encoder, this.scratch);
+        this.device.queue.submit([encoder.finish()]);
+        return true;
+    }
+
+    private uploadColorRows(target: ColorTarget, first: number, end: number, preview = false) {
         const {address, width, stride, format, bytes} = target;
         const size = ((end - first - 1) * stride + width) * bytes;
         const source = this.memory.getPointerU8Array(address + first * stride * bytes, size);
         const rgba = bytes === 4 ? new Uint32Array(source.buffer, source.byteOffset, size / 4) :
             PixelConverter.decode(format, source, this.uploadPixels.length >= size / 2
                 ? this.uploadPixels.subarray(0, size / 2) : new Uint32Array(size / 2));
-        const stencil = PixelConverter.framebufferStencilBits(format);
+        const stencil = !preview && PixelConverter.framebufferStencilBits(format);
         const hostWidth = width * this.ratio, hostHeight = (end - first) * this.ratio;
         for (let y = 0; y < hostHeight; y++) {
             const row = Math.floor(y / this.ratio) * stride;
@@ -1050,7 +1067,7 @@ export class Framebuffer {
                 if (stencil) this.uploadStencil[y * this.width + x] = pixel >>> 24;
             }
         }
-        this.device.queue.writeTexture({texture: this.color, origin: [0, first * this.ratio]}, this.scaled,
+        this.device.queue.writeTexture({texture: preview ? this.scratch.color : this.color, origin: [0, first * this.ratio]}, this.scaled,
             {bytesPerRow: this.width * 4}, [hostWidth, hostHeight]);
         this.stats.webgpuUploadBytes += hostWidth * hostHeight * 4;
         if (stencil) {

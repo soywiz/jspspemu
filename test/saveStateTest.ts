@@ -178,6 +178,7 @@ describe('save states', () => {
             emulator.context.symbolLookup = {getSymbolAt: () => null};
             const address = 0x08001000;
             emulator.memory.sb(address, 31);
+            emulator.display.address = 0x04088000;
             const frame = {
                 transfer: null, normal: new Float32Array(3), texcoord: new Float32Array(2),
                 transferNormal: new Float32Array(3), transferTexcoord: new Float32Array(2),
@@ -195,6 +196,7 @@ describe('save states', () => {
             assert.equal(attempts, 2);
 
             emulator.memory.sb(address, 42);
+            emulator.display.address = 0x04000000;
             let prepared = false;
             let restored = false;
             emulator.prepareDisplayRestore = async () => {
@@ -205,7 +207,8 @@ describe('save states', () => {
             emulator.restoreDisplayFrame = async display => {
                 assert.ok(prepared);
                 assert.equal(emulator.memory.lbu(address), 31);
-                assert.equal(display, frame);
+                assert.equal(display?.normal, frame.normal);
+                assert.equal(display?.scanout?.address, 0x04088000);
                 await waitAsync(0);
                 restored = true;
             };

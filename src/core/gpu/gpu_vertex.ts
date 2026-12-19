@@ -3,6 +3,7 @@ import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
 import {PixelFormat} from "../pixelformat";
+import type {DisplayFrameBuffer} from "../display";
 import {GpuState, NumericEnum, PrimitiveType, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
@@ -197,6 +198,8 @@ export interface BatchesTransfer {
 }
 
 export interface DisplayFrameState {
+    // Supplied by the restored display registers, outside the saved transfer.
+    scanout?: DisplayFrameBuffer;
     transfer: BatchesTransfer | null;
     normal: Float32Array;
     texcoord: Float32Array;

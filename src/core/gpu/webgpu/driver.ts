@@ -283,7 +283,7 @@ export class WebGpuPspDrawDriver {
         this.lastTransferTexcoord.set(frame.transferTexcoord);
         this.carriedNormal.set(frame.normal);
         this.carriedTexcoord.set(frame.texcoord);
-        this.redrawLastTransfer();
+        if (!frame.scanout || !this.frame.restoreDisplay(frame.scanout)) this.redrawLastTransfer();
     }
 
     redrawLastTransfer(): void {

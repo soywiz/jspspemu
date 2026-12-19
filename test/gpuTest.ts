@@ -894,6 +894,46 @@ describe('gpu', () => {
         assert.equal(renderHeight(state), 320);
     });
 
+    it('restores the saved scanout without replaying offscreen passes into the display', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        memory.sw(address, 0x11223344);
+        memory.sw(address + 512 * 4, 0x55667788);
+        const preview = {};
+        let copied = false, uploads = 0, redraws = 0;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, ratio: 2, width: 1024, height: 544, scratch: {color: preview},
+            scaled: new Uint32Array(1024 * 544), context: {getCurrentTexture: () => ({})},
+            device: {
+                createCommandEncoder: () => ({
+                    copyTextureToTexture(source: {texture: GPUTexture}) { copied = source.texture === preview; },
+                    finish() {},
+                }),
+                queue: {submit() {}, writeTexture(dst: {texture: GPUTexture}, pixels: Uint32Array) {
+                    uploads++;
+                    assert.equal(dst.texture, preview);
+                    assert.equal(pixels[1025], 0x11223344);
+                    assert.equal(pixels[2048], 0x55667788);
+                }},
+            }, stats: new GpuStats(),
+        });
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            frame, lastTransferNormal: new Float32Array(3), lastTransferTexcoord: new Float32Array(2),
+            carriedNormal: new Float32Array(3), carriedTexcoord: new Float32Array(2),
+            redrawLastTransfer() { redraws++; },
+        });
+        const state = {transfer: null, normal: new Float32Array(3), texcoord: new Float32Array(2),
+            transferNormal: new Float32Array(3), transferTexcoord: new Float32Array(2)};
+        const scanout = {address, bufferWidth: 512, pixelFormat: PixelFormat.RGBA_8888};
+        driver.restoreFrame({...state, scanout});
+        assert.ok(copied);
+        assert.equal(uploads, 1);
+        assert.equal(redraws, 0);
+        driver.restoreFrame({...state, scanout: {...scanout, address: 0}});
+        driver.restoreFrame(state);
+        assert.equal(redraws, 2);
+    });
+
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
