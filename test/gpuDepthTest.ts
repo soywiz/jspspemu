@@ -5,23 +5,24 @@ import {drawWidth, transferShader} from '../src/core/gpu/webgpu/framebuffer';
 import {snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU depth textures', () => {
-    it('matches mirror 3 when sampling aligned depth words as physical RGBA bytes', async () => {
+    for (const stride of [512, 128]) it(`matches mirror 3 when sampling ${stride}-wide depth as physical RGBA bytes`, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
         try {
             const module = device.createShaderModule({code: transferShader});
             const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decodeDepth'}});
-            const count = drawWidth * 320;
-            const size = count * 2;
+            const rows = 320, count = drawWidth * rows;
+            const size = stride * rows * 2;
             const input = device.createBuffer({size: count * snapshotBytesPerPixel, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
             const words = new Uint32Array(input.getMappedRange(), count * 4, count);
             const memory = new TestMemory(0x10000);
-            const expected = new Uint16Array(count);
+            const expected = new Uint16Array(stride * rows);
             const base = Memory.DEFAULT_FRAME_ADDRESS + 0x128000;
-            for (let i = 0; i < count; i++) {
+            for (let i = 0; i < expected.length; i++) {
                 const physical = memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + i * 2);
-                expected[(physical - base) / 2] = words[i] = (i * 13 + 19) & 0xffff;
+                const index = Math.floor(i / stride) * drawWidth + i % stride;
+                expected[(physical - base) / 2] = words[index] = (i * 13 + 19) & 0xffff;
             }
             input.unmap();
             const output = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
@@ -32,7 +33,7 @@ describe('WebGPU depth textures', () => {
             pass.setBindGroup(0, device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
                 {binding: 3, resource: {buffer: output}}, {binding: 5, resource: {buffer: input}},
             ]}));
-            pass.dispatchWorkgroups(drawWidth / 8, 320 / 16);
+            pass.dispatchWorkgroups(stride / 16, rows / 8);
             pass.end();
             encoder.copyBufferToBuffer(output, 0, read, 0, size);
             device.queue.submit([encoder.finish()]);
