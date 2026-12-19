@@ -244,8 +244,8 @@ fn decodeDepth(@builtin(global_invocation_id) id: vec3u) {
 fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(restoreColor);
     let x = id.x * 4u;
-    if x >= size.x || id.y >= restoreRows.y { return; }
-    let row = (id.y / restoreScale) * 512u;
+    if x >= restoreRows.w * restoreScale || id.y >= restoreRows.y { return; }
+    let row = (id.y / restoreScale) * restoreRows.w;
     if restoreRows.z != 0u {
         for (var lane = 0u; lane < 4u; lane++) {
             let column = (x + lane) / restoreScale;
@@ -693,26 +693,31 @@ export class Framebuffer {
     private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows) {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
-        if (!pipeline || !this.allowLazyReadback || target.width !== drawWidth ||
+        if (!pipeline || !this.allowLazyReadback ||
             (!rgb565 && (target.format !== PixelFormat.RGBA_8888 || target.stride !== drawWidth || target.rows < drawHeight))) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number}[] = [];
         for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
-            if (source.width !== drawWidth ||
-                (source.format !== PixelFormat.RGBA_8888 && source.format !== PixelFormat.RGBA_5650)) continue;
+            if (source.format !== PixelFormat.RGBA_5650 &&
+                (source.format !== PixelFormat.RGBA_8888 || source.width !== drawWidth)) continue;
             const pitch = source.stride * source.bytes;
             const packedPitch = drawWidth * source.bytes;
             const nativeOffset = source.bytes === 2 ? drawWidth * this.capacity * 8 : 0;
             for (const range of this.memory.pendingVramRanges(pending, address, end)) {
                 // A 16-bit guest write can leave a partial RGBA word. Import
                 // only complete words directly and let memory supply the rest.
-                const first = Math.max(address, (range.start + 3) & ~3);
+                let first = Math.max(address, (range.start + 3) & ~3);
                 const last = Math.min(end, range.end & ~3);
-                if (first >= last) continue;
-                const delta = first - pending.start;
-                const row = firstRow + Math.floor(delta / pitch), column = delta % pitch;
-                sources.push({snapshot, start: first, end: last, sourceOffset: nativeOffset + row * packedPitch + column});
+                // Narrow rows are consecutive in VRAM but the snapshot always
+                // has a 512-pixel pitch. Split a run at each source row.
+                while (first < last) {
+                    const delta = first - pending.start;
+                    const row = firstRow + Math.floor(delta / pitch), column = delta % pitch;
+                    const next = pitch === packedPitch ? last : Math.min(last, first + pitch - column);
+                    sources.push({snapshot, start: first, end: next, sourceOffset: nativeOffset + row * packedPitch + column});
+                    first = next;
+                }
             }
         }
         if (!sources.length) return false;
@@ -765,12 +770,12 @@ export class Framebuffer {
             for (const {snapshot} of sources) snapshot.release();
         }
         const height = (endRow - firstRow) * this.ratio;
-        this.restoreRowData.set([firstRow * this.ratio, height, Number(rgb565), 0]);
+        this.restoreRowData.set([firstRow * this.ratio, height, Number(rgb565), target.width]);
         this.device.queue.writeBuffer(this.restoreRows!, 0, this.restoreRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.surface.restoreGroup);
-        pass.dispatchWorkgroups(Math.ceil(this.width / 32), Math.ceil(height / 8));
+        pass.dispatchWorkgroups(Math.ceil(target.width * this.ratio / 32), Math.ceil(height / 8));
         pass.end();
         if (!rgb565 && this.ratio === 1) encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4},
             {texture: this.color}, [this.width,this.height]);

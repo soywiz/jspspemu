@@ -12,4 +12,5 @@ if (includeStandaloneTests) {
     require('./saveStateMediaTest');
     require('./gpuStripTest');
     require('./gpuDepthTest');
+    require('./gpuRestoreTest');
 }
