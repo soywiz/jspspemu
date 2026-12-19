@@ -2673,8 +2673,8 @@ export class FunctionGenerator {
             return {start: address, max: address, labels, instructions};
         }
 
-        // Follow fallthrough only. Forward branches stay local if their target
-        // is on this path. Never compile the gap to a distant target.
+        // Follow fallthrough and adjacent, reachable block entries. Never
+        // compile the gap to a distant target.
         const branches: DecodedInstruction[] = [];
         const limit = address + FunctionGenerator.maxInstructions * 4;
         let backEdges = 0;
@@ -2696,7 +2696,13 @@ export class FunctionGenerator {
             const slot = this.decodeInstruction(pc);
             instructions.push(slot);
             pc += 4;
-            if (slot.type.hasDelayedBranch || (type.isJumpNoLink && type.isRegister)) break;
+            if (slot.type.hasDelayedBranch) break;
+            if (type.isJumpNoLink && type.isRegister) {
+                // A forward conditional branch can jump over the return to a
+                // block that rejoins the same loop.
+                if (!branches.some(branch => branch.targetAddress === pc)) break;
+                continue;
+            }
 
             // A suspended call resumes at its return address. Make that a
             // separate cache entry unless a local loop crosses the call.
@@ -2804,20 +2810,20 @@ export class FunctionGenerator {
             let delayedSlotInstruction: PspInstructionStm;
 
 			if (type.name == 'syscall') {
-				func.add(createCycles(PC));
+				if (!labels[PC]) func.add(createCycles(PC));
 				func.add(ast.raw(`${state_PC} = ${PC + 4};`));
                 this.instructionAst.forgetPrefixes();
 			}
 
             if (type.name === 'eret') {
-                func.add(createCycles(PC));
+                if (!labels[PC]) func.add(createCycles(PC));
                 func.add(ast.raw(KernelClock.emitAdvance(1)));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
 				if (type.name !== 'syscall') cycles++;
 				func.add(ins);
 			} else {
-                func.add(createCycles(PC));
+                if (!labels[PC]) func.add(createCycles(PC));
                 const di2 = instructions[(PC - info.start) / 4 + 1];
                 if (di2.type.hasDelayedBranch) {
                     func.add(ast.raw(`state.interpretBranchPair(${PC}); return;`));
@@ -2852,6 +2858,7 @@ export class FunctionGenerator {
                         func.add(ast.raw(`expectedRA = ${state_RA} = ${nextAddressHex};`));
                         func.add(delayedCode);
                         func.add(ast.raw(`args.${cachefuncName}.execute(state);`));
+                        func.add(ast.raw(`while (${state_PC} !== expectedRA && ${state_jumpCall} !== null) ${state_jumpCall}.execute(state);`));
                         func.add(ast.raw(`if (${state_PC} != expectedRA) break loop_label;`))
                     }
 				} else if (type.isJal) { // jalr, bgezal...
@@ -2906,7 +2913,7 @@ export class FunctionGenerator {
 						func.add(ast.raw(`return;`));
 						func.add(ast.raw(`}`));
 					}
-					func.add(createCycles(nextAddress));
+					if (!labels[nextAddress]) func.add(createCycles(nextAddress));
 				}
 
                 this.instructionAst.forgetPrefixes();

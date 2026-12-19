@@ -160,6 +160,35 @@ describe('Dynarec regions', () => {
         assert.equal(state.config.compilation.javascript.count, compiled + 1);
     });
 
+    it('keeps a reachable loop tail directly after a return in the compiled region', () => {
+        const state = cpu();
+        const tail = entry + 20;
+        const words = [
+            0x2442ffff, 0x54400003, 0x24630001, // decrement v0 / bnel v0, zero, tail / increment v1
+            ret, 0x24840001,                    // jr ra / increment a0
+            0x08000000 | (entry >>> 2), 0x24a50001, // j entry / increment a1
+        ];
+        words.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+        const region = state.getFunction(entry);
+        state.setGPR(2, 4);
+        region.execute(state);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(state.getGPR(2), 0);
+        assert.equal(state.getGPR(3), 3);
+        assert.equal(state.getGPR(4), 1);
+        assert.equal(state.getGPR(5), 3);
+
+        state.memory.sw(tail, ret);
+        state.icache.invalidateRange(tail, tail + 4);
+        state.setPC(entry);
+        state.setGPR(2, 4);
+        region.execute(state);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+        assert.equal(state.getGPR(2), 3);
+        assert.equal(state.getGPR(4), 1);
+        assert.equal(state.getGPR(5), 4);
+    });
+
     it('keeps a short loop local after resuming for the first time at the back edge', () => {
         const state = cpu();
         state.memory.sw(entry, 0x2421ffff); // addiu r1, r1, -1
@@ -204,6 +233,23 @@ describe('Dynarec regions', () => {
             assert.equal(state.getGPR(16), run * 3);
             assert.equal(state.config.compilation.javascript.count, 4);
         }
+    });
+
+    it('follows a direct call through external tail jumps until its return address', () => {
+        const state = cpu();
+        const callee = entry + 0x1000, trampoline = callee + 0x1000, body = trampoline + 0x1000;
+        const jump = (opcode: number, address: number) => (opcode << 26) | (address >>> 2);
+        state.memory.sw(entry, jump(3, callee));
+        state.memory.sw(entry + 4, add);
+        state.memory.sw(callee, jump(2, trampoline));
+        state.memory.sw(callee + 4, add);
+        state.memory.sw(trampoline, jump(2, body));
+        state.memory.sw(trampoline + 4, add);
+        state.memory.sw(body, ret);
+        state.memory.sw(body + 4, add);
+        state.getFunction(entry).execute(state);
+        assert.equal(state.PC, entry + 8);
+        assert.equal(state.getGPR(1), 4);
     });
 
     it('hands off after two local back edges and falls through a conditional call', () => {
