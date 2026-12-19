@@ -15,8 +15,13 @@ export class KernelClock {
     private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
         const index = clock.timers.indexOf(timer);
         if (index < 0) return;
+        // The idle timeout closes over the old head. Account for elapsed time
+        // against its deadline before replacing it with the next wakeup.
+        const rearm = index === 0 && clock.isIdle;
+        if (rearm) clock.leaveIdle();
         clock.timers.splice(index, 1);
         if (index === 0) clock.nextDeadline = clock.timers[0]?.deadline ?? Infinity;
+        if (rearm) clock.resumeIdle();
     });
     // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
     private cycles = 0;
@@ -65,11 +70,13 @@ export class KernelClock {
         const index = this.timers.findIndex(other => other.deadline > timer.deadline);
         this.timers.splice(index < 0 ? this.timers.length : index, 0, timer);
         this.nextDeadline = this.timers[0].deadline;
-        if (wasIdle) {
-            if (this.timeUntilDeadline <= 0) this.wakeScheduler();
-            else this.idle();
-        }
+        if (wasIdle) this.resumeIdle();
         return KernelClock.cancelScheduled({clock: this, timer});
+    }
+
+    private resumeIdle() {
+        if (this.timeUntilDeadline <= 0) this.wakeScheduler();
+        else this.idle();
     }
 
     runDue() {

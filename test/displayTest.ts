@@ -259,6 +259,37 @@ describe('PSP scheduler clock', () => {
         });
     });
 
+    it('replaces an idle host wakeup when cancelling the next guest deadline', () => {
+        const clock = new KernelClock(() => {});
+        const delays: number[] = [], cancelled: number[] = [];
+        let hostMs = 0;
+        const setTimer = (_callback: () => void, delay: number) => delays.push(delay);
+        const clearTimer = (timer: number) => cancelled.push(timer);
+        Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+            Object_definePropertyTemporarilly(globalThis, 'setTimeout', {configurable: true, value: setTimer}, () => {
+                Object_definePropertyTemporarilly(globalThis, 'clearTimeout', {configurable: true, value: clearTimer}, () => {
+                    const first = clock.schedule(10_000, () => {});
+                    const last = clock.schedule(30_000, () => {});
+                    const middle = clock.schedule(20_000, () => {});
+                    clock.idle();
+                    hostMs = 3;
+                    middle();
+                    assert.equal(cancelled.length, 0);
+                    first();
+                    assert.equal(cancelled.join(), '1');
+                    assert.equal(delays.join(), '10,27');
+                    assert.equal(clock.microseconds, 3000);
+                    hostMs = 5;
+                    last();
+                    assert.equal(clock.microseconds, 5000);
+                    assert.equal(cancelled.join(), '1,2');
+                    assert.equal(delays.length, 2);
+                    assert.ok(clock.isIdle);
+                });
+            });
+        });
+    });
+
     it('checks the next CPU deadline after timer cancellation and dispatch', () => {
         const clock = new KernelClock(() => {});
         const fired: number[] = [];

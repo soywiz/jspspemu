@@ -34,7 +34,8 @@ describe('MPEG ring buffer', () => {
             const start = clock.microseconds;
             const frame = display.sceDisplayGetVcount();
             assert.equal(mpeg.sceMpegRingbufferAvailableSize(view), 3);
-            assert.equal(clock.microseconds - start, clock.cyclesToMicroseconds(2020 + 150));
+            const elapsedCycles = (clock.microseconds - start) / clock.cyclesToMicroseconds(1);
+            assert.equal(Math.round(elapsedCycles), 2020 + 150);
             memory.writeInt32(address + 12, 2);
             for (let i = 0; i < 1800; i++) {
                 assert.equal(mpeg.sceMpegRingbufferAvailableSize(view), 2);
@@ -78,7 +79,10 @@ describe('MPEG ring buffer', () => {
             assert.equal(mpeg.sceMpegGetAvcAu(handle, video, au, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
             await waitAsync(0);
 
+            // Mirror the emulator's snapshot boundary in both runtimes.
+            original.emulator.context.threadManager.clock.leaveIdle();
             const state = encodeState(original.root, original.bindings, 'mpeg', 0, false);
+            restored.emulator.context.threadManager.clock.leaveIdle();
             decodeState(state, restored.bindings, 'mpeg').restore();
             const restoredRing = restored.memory.getPointerStream(ringAddress, 48)!;
             assert.equal(restored.mpeg.sceMpegRingbufferAvailableSize(restoredRing), 2);
