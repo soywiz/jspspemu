@@ -1,4 +1,4 @@
-import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
+import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {CpuDataCache, DataCacheOperation} from '../../src/core/cpu_data_cache';
 import {Memory, TestMemory} from '../../src/core/memory';
@@ -67,6 +67,29 @@ describe('Dynarec regions', () => {
         assert.ok(firstEntry !== otherEntry);
         assert.equal(state.getFunction(entry), firstEntry);
         assert.equal(state.getFunction(other), otherEntry);
+    });
+
+    it('recompiles a replaced import when a kernel alias is invalidated', () => {
+        const kernelEntry = 0x88000100;
+        const physicalEntry = kernelEntry & Memory.MASK;
+        const state = new CpuState(new TestMemory(physicalEntry + 0x100), new SyscallManager({}), new CpuConfig());
+        const syscalls = state.syscallManager;
+        const oldImport = Object.assign(new NativeFunction(), {call: () => { state.V0 = 11; }});
+        const newImport = Object.assign(new NativeFunction(), {call: () => { state.V0 = 22; }});
+        const oldId = syscalls.register(oldImport);
+        const newId = syscalls.register(newImport);
+        state.memory.sw(kernelEntry, ret);
+        state.memory.sw(kernelEntry + 4, (oldId << 6) | 12);
+        const compiledImport = state.getFunction(physicalEntry);
+        compiledImport.execute(state);
+        assert.equal(state.V0, 11);
+
+        syscalls.unregister(oldId);
+        state.memory.sw(kernelEntry + 4, (newId << 6) | 12);
+        state.icache.invalidateRange(kernelEntry, kernelEntry + 8);
+
+        compiledImport.execute(state);
+        assert.equal(state.V0, 22);
     });
 
     it('preserves the uncached bytes through repeated writes to the most recently used way', () => {

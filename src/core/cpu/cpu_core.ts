@@ -2517,11 +2517,18 @@ export class InstructionCache {
     }
 
     invalidateRange(from: number, to: number) {
+        const size = to - from;
+        if (size <= 0) return;
+        // The cache keys use physical PCs, even when the loader uses a kernel alias.
+        const low = from & Memory.MASK;
+        const high = low + size;
+        const wrappedEnd = high - (Memory.MASK + 1);
+        const overlaps = (start: number, end: number) => (start < high && end > low) || start < wrappedEnd;
         for (const [start, loop] of this.wasmLoops) {
-            if (loop.start < to && loop.end > from) this.wasmLoops.delete(start);
+            if (overlaps(start, loop.end)) this.wasmLoops.delete(start);
         }
         for (const [start, region] of this.compiledRegions) {
-            if (start < to && region.end > from) {
+            if (overlaps(start, region.end)) {
                 this.cache[start].invalidate();
                 this.compiledRegions.delete(start);
             }
