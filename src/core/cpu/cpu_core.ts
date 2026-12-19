@@ -2658,7 +2658,19 @@ export class FunctionGenerator {
 		return this.instructions.findByData(i.IDATA, i.PC);
 	}
 
-	private generatePspInstruction(di: DecodedInstruction): PspInstructionStm {
+	private generatePspInstruction(di: DecodedInstruction, next?: DecodedInstruction): PspInstructionStm {
+        // Only a COP1 branch at PC + 4 can observe the old condition. If the
+        // next straight-line instruction consumes that slot, no hazard survives.
+        if (next && !next.type.hasDelayedBranch && !next.type.isSyscall && !next.type.isBreak && next.type.name !== 'eret') {
+            const name = di.type.name;
+            const op = name === 'c.eq.s' ? '===' : name === 'c.lt.s' || name === 'c.olt.s' ? '<' :
+                name === 'c.le.s' || name === 'c.ole.s' ? '<=' : undefined;
+            if (op) {
+                const {fs, ft} = di.instruction;
+                const compare = ast.binop(ast.fpr(fs), op, ast.fpr(ft));
+                return new PspInstructionStm(di, ast.stm(ast.assign(ast.raw('state.fcr31_cc'), compare)));
+            }
+        }
 		return new PspInstructionStm(di, this.generateInstructionAstNode(di));
 	}
 
@@ -2833,7 +2845,7 @@ export class FunctionGenerator {
                     continue;
                 }
             }
-            const ins = this.generatePspInstruction(di);
+            const ins = this.generatePspInstruction(di, labels[PC + 4] ? undefined : instructions[(PC - info.start) / 4 + 1]);
             let delayedSlotInstruction: PspInstructionStm;
 
 			if (type.name == 'syscall') {

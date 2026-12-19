@@ -49,6 +49,29 @@ describe('Dynarec regions', () => {
         assert.equal(run(0), 4);
     });
 
+    it('only carries the old FPU condition into an immediately following branch', () => {
+        function compare(op: number, left: number, right: number, gap: boolean) {
+            const state = cpu();
+            state.fpr[1] = left;
+            state.fpr[2] = right;
+            const code = [0x46020830 | op, ...(gap ? [0] : []), 0x45010002, 0, add, ret, 0];
+            code.forEach((value, index) => state.memory.sw(entry + 4 * index, value));
+            let checks = 0;
+            const boundary = state.checkCycleBoundary.bind(state);
+            state.checkCycleBoundary = due => { checks++; boundary(due); };
+            state.getFunction(entry).execute(state);
+            if (gap) assert.equal(checks, 0);
+            return state.getGPR(1);
+        }
+        // BC1T skips the increment when it sees a true condition.
+        assert.equal(compare(12, 1, 2, false), 1);
+        assert.equal(compare(12, 1, 2, true), 0);
+        assert.equal(compare(14, 2, 2, true), 0);
+        assert.equal(compare(2, 0, -0, true), 0);
+        assert.equal(compare(4, NaN, 2, true), 1);
+        assert.equal(compare(6, 2, NaN, true), 1);
+    });
+
     it('counts compiled instructions without entering the full clock check in each block', () => {
         const state = cpu();
         const clock = new KernelClock(() => {});
