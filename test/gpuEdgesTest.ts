@@ -51,6 +51,46 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps wrapped VRAM slices separate when scaling a through-mode strip', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x110000;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TEXBUFWIDTH0] = 0x040020;
+        data[Op.TSIZE0] = 0x0403;
+        // The two sides of the join are green. The opposite ends of both slices are red.
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sw(address + (y * 32 + x) * 4, x >= 4 && x < 12 ? 0xff00ff00 : 0xff0000ff);
+        }
+        const strip = (x: number, u: number, periods = 1) => {
+            data[Op.TEXADDR0] = (address + u * 4) & 0xffffff;
+            const end = u + 8 * periods;
+            const vertices = Int16Array.of(
+                u, 0, x, 0, 0,  end, 0, x + 7, 0, 0,
+                u, 8, x, 8, 0,  end, 8, x + 7, 8, 0);
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [strip(0, 0), strip(7, 8), strip(14, 0, 2)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const [scale, precise] of [[1, false], [2, true], [2, false], [3, false], [4, false]] as const) {
+                driver.preciseBlending = precise;
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (const x of [7 * scale - 1, 7 * scale]) {
+                    if (precise) assert.ok((color(x, 4 * scale) & 255) > 0);
+                    else assert.equal(color(x, 4 * scale), 0x00ff00);
+                }
+                // A draw spanning two periods still wraps to red after its midpoint.
+                assert.equal(color(18 * scale, 4 * scale), 0x0000ff);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('samples the addressed texel at an exact integer UV on both halves of a strip', async () => {
         const {state, memory, buffer} = atlas();
         state.data[Op.TFLT] = 0;

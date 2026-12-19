@@ -2,7 +2,7 @@ import {GPUTextureUsage} from './flags';
 import "../../../emu/global";
 import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
-    TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState} from '../gpu_state';
+    TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
@@ -64,6 +64,29 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
         start += 3;
     }
     return start === result.length ? result : result.subarray(0, start);
+}
+
+// A through quad can address a narrow slice of a wider framebuffer by
+// advancing both the texture pointer and U by a whole texture width.
+// Only isolate a single aligned period whose native sample centers fit inside it.
+function sliceEndU(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
+    const {textureWidth: width, bufferWidth, address} = texture.mipmap;
+    if (indices.length !== 4 || width >= bufferWidth || !Memory.isVramAddress(address) ||
+        texture.wrapU !== WrapMode.Repeat || texture.mipmapMaxLevel || texture.swizzled || texture.hasClut ||
+        format.texture === NumericEnum.Byte) return 0;
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    const corner = (index: number) => {
+        const base = indices[index] * format.size;
+        const x = readVertexComponent(view, base + format.positionOffset, format.position);
+        const y = readVertexComponent(view, base + format.positionOffset + format.positionSize, format.position);
+        const u = readVertexComponent(view, base + format.textureOffset, format.texture, true);
+        return {x, y, u};
+    };
+    const a = corner(0), b = corner(1), c = corner(2), d = corner(3);
+    if (a.x !== c.x || b.x !== d.x || a.y !== b.y || c.y !== d.y || a.u !== c.u || b.u !== d.u ||
+        !Number.isInteger(a.x) || !Number.isInteger(b.x) || Math.abs(b.x - a.x) > width ||
+        Math.abs(b.u - a.u) !== width || Math.min(a.u, b.u) < 0 || a.u % width !== 0) return 0;
+    return Math.max(a.u, b.u) / width;
 }
 
 export function throughSpriteBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number) {
@@ -743,6 +766,9 @@ export class WebGpuPspDrawDriver {
             vs.position !== NumericEnum.Byte && spriteMip.bufferWidth > 0;
         const params = this.commands.params;
         const texture = state.texture;
+        const sliceEnd = texturePlanes && vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip &&
+            this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear
+            ? sliceEndU(input, vs, clipped?.indices ?? drawIndices, texture) : 0;
         const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
         const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear, data, batch,
             resident && this.commands.residentTexture(resident)) : undefined;
@@ -875,7 +901,7 @@ export class WebGpuPspDrawDriver {
                 params.int('textureBase', s.base,t.base,q.base);
                 params.int('textureDx', s.dx,t.dx,q.dx);
                 params.int('textureDy', s.dy,t.dy,q.dy);
-                params.float('textureScale', s.scale,t.scale,q.scale);
+                params.float('textureScale', s.scale,t.scale,q.scale,sliceEnd);
                 if (raster) {
                     const {coverage: [a,b,c], ids, x, y, centerX, centerY, expansion, rightEdge} = raster;
                     params.int('vertexIds', ids[0],ids[1],ids[2]);

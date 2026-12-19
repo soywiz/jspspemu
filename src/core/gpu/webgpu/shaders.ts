@@ -673,7 +673,16 @@ struct Fragment {
             }
             uv = select(vec2f(0),vec2f(1.0-1.0/65536.0),has(Projection));
             if (stq.z > 0.0) { uv = stq.xy * reciprocal(stq.z); }
-            if (has(TexturePlane) && !has(Projection)) { uv = float24(vec3f(uv,0)).xy; }
+            if (has(TexturePlane) && !has(Projection)) {
+                uv = float24(vec3f(uv,0)).xy;
+                // Upscaling adds samples outside the native centers. Keep their
+                // bilinear taps in the same slice before applying repeat wrap.
+                let end = p.textureScale.w;
+                if (end > 0.0) {
+                    let inset = 0.5 / p.mipScales[0].x;
+                    uv.x = clamp(uv.x, end - 1.0 + inset, end - inset);
+                }
+            }
         } else if (has(Projected) && p.formats.y != 0u) {
             let delta = pixel - v.spriteBasis.xy;
             uv = v.spriteUV.xy + select(delta,delta.yx,v.spriteBasis.z != 0.0) * v.spriteUV.zw;
