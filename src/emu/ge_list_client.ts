@@ -29,9 +29,11 @@ export class GeListClient implements GeInterface {
         port.onmessage = ({data}: MessageEvent<GeRendererReply>) => this.receive(data);
         port.onmessageerror = () => this.fail(new Error('Could not read the GE worker reply.'));
         memory.setVramAccessHandler((start, size, writing) => this.resolveVram(start, size, writing));
+        gpu.interrupts.setExternalSource(() => this.takeInterrupt());
     }
 
     close() {
+        this.gpu.interrupts.setExternalSource();
         this.port.close();
         this.memory.setVramAccessHandler();
         this.abort(new Error('The GE worker connection closed.'));
@@ -51,6 +53,15 @@ export class GeListClient implements GeInterface {
         this.failure = error;
         this.abort(error);
         this.onError(error);
+    }
+
+    private takeInterrupt(expected?: number) {
+        const pending = this.mailbox.takeInterrupt(expected);
+        if (!pending) return;
+        const {id, token, pc, finish, sequence} = pending;
+        const handler = this.gpu.makeInterrupt(id, token, pc, finish);
+        handler.onExit = () => this.send({kind: 'interruptDone', sequence, vram: this.vramChanges()});
+        return handler;
     }
 
     private receive(data: GeRendererReply) {
@@ -80,10 +91,8 @@ export class GeListClient implements GeInterface {
                 break;
             }
             case 'interrupt': {
-                const {id, token, pc, finish} = data.interrupt;
-                const handler = this.gpu.makeInterrupt(id, token, pc, finish);
-                handler.onExit = () => this.send({kind: 'interruptDone', sequence: data.sequence, vram: this.vramChanges()});
-                this.gpu.interrupts.enqueue(handler);
+                const handler = this.takeInterrupt(data.sequence);
+                if (handler) this.gpu.interrupts.enqueue(handler);
                 break;
             }
         }
@@ -274,10 +283,12 @@ export class GeListClient implements GeInterface {
     restoreDisplay(frame: DisplayFrameState) { return this.frameRequest({kind: 'restoreDisplay', sequence: ++this.sequence, frame}); }
 
     async reset(gpu: PspGpu) {
+        this.gpu.interrupts.setExternalSource();
         this.waiters.clear();
         this.commandsThatMayStall.clear();
         this.work = this.flushed = 0;
         await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence});
         this.gpu = gpu;
+        gpu.interrupts.setExternalSource(() => this.takeInterrupt());
     }
 }

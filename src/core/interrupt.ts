@@ -43,6 +43,14 @@ export class InterruptHandlers {
 }
 
 export class InterruptManager {
+    // The host transport must stay out of guest snapshots.
+    private static readonly sources = new WeakMap<InterruptManager, () => InterruptHandler | undefined>();
+
+    setExternalSource(poll?: () => InterruptHandler | undefined) {
+        if (poll) InterruptManager.sources.set(this, poll);
+        else InterruptManager.sources.delete(this);
+    }
+
 	enabled: boolean = true;
 	interruptHandlers: NumberDictionary<InterruptHandlers> = {};
 	event = new Signal0();
@@ -107,6 +115,8 @@ export class InterruptManager {
 
 	execute(_state: CpuState | null) {
 		if (!this.enabled || this.activeHandler) return;
+        const external = InterruptManager.sources.get(this)?.();
+        if (external) this.queueHandler(external);
         if (this.interruptPending) {
             // The kernel takes the exception even when no guest subinterrupt handler is registered.
             this.interruptPending = false;

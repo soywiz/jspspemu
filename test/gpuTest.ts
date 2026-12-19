@@ -84,7 +84,7 @@ describe('gpu', () => {
             worker.handle({kind: 'wait', sequence: 2, wait: {kind: 'listSync', id, mode: SyncType.WaitForCompletion, waitError: 0}, vram});
             const event = replies.shift();
             if (event?.kind !== 'interrupt') throw new Error('Expected the PSP signal callback.');
-            assert.equal(event.interrupt.token, 0x37);
+            assert.equal(mailbox.takeInterrupt(event.sequence)?.token, 0x37);
             assert.equal(worker.gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE], 0);
             assert.equal(replies.length, 0);
             worker.handle({kind: 'interruptDone', sequence: event.sequence + 1, vram});
@@ -256,6 +256,51 @@ describe('gpu', () => {
             assert.equal(mailbox.pendingVram[1], 1);
             assert.equal(cpu.lbu(second), 0xd0);
             assert.equal(readbacks.join(), [base, second].join());
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
+    it('services shared FINISH interrupts between CPU slices exactly once before port delivery', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const replies: GeListReply[] = [];
+        const processor = new GeListProcessor(ge, new GpuStats(), new GeListMailbox(mailbox.buffer),
+            data => replies.push(data), async () => {}, () => {});
+        const completed: number[] = [];
+        const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
+            if (request.kind === 'interruptDone') completed.push(request.sequence);
+            processor.handle(request);
+        }, close() {}};
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const deliver = (index: number) => port.onmessage?.call(port as unknown as MessagePort,
+            new MessageEvent('message', {data: replies[index]}));
+        try {
+            cpu.sw(start | 0x40000000, GpuOpCodes.FINISH << 24 | 0x37);
+            cpu.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+            const callback = client.setCallback(new PspGpuCallback(null, 0, 0, start, 0));
+            const submit = () => {
+                assert.ok(client.listEnqueue(start, 0, callback, null) >= 0);
+                assert.equal(client.drawSync(SyncType.Peek), DisplayListStatus.Completed);
+            };
+            submit();
+            const flags = local.interrupts.suspend();
+            local.interrupts.execute(null);
+            assert.equal(completed.length, 0);
+            local.interrupts.resume(flags);
+            local.interrupts.execute(null);
+            assert.equal(completed.join(), '1');
+            submit();
+            deliver(0);
+            assert.equal(completed.join(), '1');
+            deliver(1);
+            local.interrupts.execute(null);
+            assert.equal(completed.join(), '1,2');
+            assert.equal(processor.gpu.isIdle, true);
         } finally {
             client.close();
             processor.close();

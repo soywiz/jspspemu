@@ -56,7 +56,7 @@ export type GeListRequest =
 export type GeListReply =
     {kind: 'waitDone'; sequence: number; result: number} |
     {kind: 'waitNeedsGuest'; sequence: number} |
-    {kind: 'interrupt'; sequence: number; interrupt: GeInterrupt} |
+    {kind: 'interrupt'; sequence: number} |
     {kind: 'snapshot'; sequence: number; state?: IdleGeState} |
     {kind: 'restored'; sequence: number} |
     {kind: 'error'; message: string};
@@ -71,7 +71,10 @@ export type GeRendererReply = GeListReply |
     {kind: 'hostDrawDone' | 'displayRestored' | 'listsReset'; sequence: number} |
     {kind: 'displayCaptured'; sequence: number; frame: DisplayFrameState};
 
-const enum ReplyWord { Sequence, Result, Failed, PresentedFrames, DisplayMatches, Count }
+const enum ReplyWord {
+    Sequence, Result, Failed, PresentedFrames, DisplayMatches,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Count,
+}
 export const gePageSize = 4096;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
 const dataOffset = ReplyWord.Count * 4;
@@ -95,6 +98,30 @@ export class GeListMailbox {
     publishFrame(frames: number, matches: boolean) {
         Atomics.store(this.words, ReplyWord.DisplayMatches, Number(matches));
         Atomics.store(this.words, ReplyWord.PresentedFrames, frames);
+    }
+
+    // GeWorkerInterrupts retains one handler until interruptDone. Publish
+    // the sequence last so the CPU can also service it between time slices.
+    publishInterrupt(sequence: number, interrupt: GeInterrupt) {
+        this.words[ReplyWord.CallbackId] = interrupt.id;
+        this.words[ReplyWord.Token] = interrupt.token;
+        this.words[ReplyWord.Pc] = interrupt.pc;
+        this.words[ReplyWord.Finish] = +interrupt.finish;
+        Atomics.store(this.words, ReplyWord.InterruptSequence, sequence);
+    }
+
+    clearInterrupt() {
+        Atomics.store(this.words, ReplyWord.InterruptSequence, 0);
+    }
+
+    takeInterrupt(expected?: number) {
+        const sequence = Atomics.load(this.words, ReplyWord.InterruptSequence);
+        if (!sequence || (expected !== undefined && sequence !== expected)) return;
+        // The CPU worker is the sole consumer. A delayed wakeup for an
+        // already serviced interrupt must not claim the next one.
+        this.clearInterrupt();
+        return {sequence, id: this.words[ReplyWord.CallbackId], token: this.words[ReplyWord.Token],
+            pc: this.words[ReplyWord.Pc] >>> 0, finish: !!this.words[ReplyWord.Finish]};
     }
 
     publish(sequence: number, result: number, failed = false) {

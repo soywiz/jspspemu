@@ -15,7 +15,7 @@ class GeWorkerInterrupts extends InterruptManager {
     private pending?: {sequence: number; handler: InterruptHandler};
     private sequence = 0;
 
-    constructor(private reply: (message: GeListReply) => void) { super(); }
+    constructor(private mailbox: GeListMailbox, private reply: (message: GeListReply) => void) { super(); }
 
     execute() {
         if (this.pending || !this.enabled) return;
@@ -27,7 +27,8 @@ class GeWorkerInterrupts extends InterruptManager {
             if (handler.address && interrupt) {
                 const sequence = ++this.sequence;
                 this.pending = {sequence, handler};
-                this.reply({kind: 'interrupt', sequence, interrupt});
+                this.mailbox.publishInterrupt(sequence, interrupt);
+                this.reply({kind: 'interrupt', sequence});
                 return;
             }
             handler.onExit?.();
@@ -70,7 +71,7 @@ export class GeListProcessor {
                 private reply: (message: GeListReply) => void,
                 private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[]) => Promise<void>,
                 private present: (frame: DisplayFrameBuffer) => void) {
-        this.interrupts = new GeWorkerInterrupts(reply);
+        this.interrupts = new GeWorkerInterrupts(mailbox, reply);
         this.gpu = new WorkerGpu(memory, this.display, this.interrupts, stats);
         this.vramPages = new Uint8Array(mailbox.pendingVram.length);
         this.gpu.register();
@@ -84,7 +85,10 @@ export class GeListProcessor {
         });
     }
 
-    close() { this.gpu.unregister(); }
+    close() {
+        this.gpu.unregister();
+        this.mailbox.clearInterrupt();
+    }
 
     handle(request: GeListRequest) {
         try {
