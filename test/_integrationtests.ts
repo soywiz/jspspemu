@@ -11,6 +11,7 @@ import {includeStandaloneTests} from './pspautotests';
 if (includeStandaloneTests) {
     require('./saveStateMediaTest');
     require('./gpuStripTest');
+    require('./gpuEdgesTest');
     require('./gpuDepthTest');
     require('./gpuRestoreTest');
 }

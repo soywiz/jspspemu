@@ -4,7 +4,7 @@ export enum Effect {
     Through = 1, Projected = 2, Sprite = 4, Point = 8, Triangle = 16, Flat = 32,
     Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
-    Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288,
+    Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
 }
 
 export const geShader = /* wgsl */ `
@@ -31,7 +31,7 @@ struct Varyings {
     @location(4) @interpolate(flat) flatColor: vec4f,
     @location(5) @interpolate(flat) flatSpecular: vec3f,
     @location(6) @interpolate(flat) spritePlane: vec4i,
-    @location(7) @interpolate(flat) spriteBasis: vec3f,
+    @location(7) @interpolate(flat) spriteBasis: vec4f,
     @location(8) @interpolate(flat) spriteUV: vec4f,
 }
 
@@ -237,6 +237,12 @@ fn shade(index: i32, pos: vec3f, normal: vec3f, eye: vec3f) -> f32 {
 // ProjectedSpriteBuffer aligns coverage to whole pixels and adjusts both
 // endpoints' UVs. Recover that exact span instead of interpolating rounded
 // clip coordinates, which can move a fragment across a 1/16-texel boundary.
+fn spriteCorner(base: u32) -> vec4f {
+    let pos = xyz(base + p.offsets.x, p.formats.x).xy;
+    let addr = base + p.offsets.y;
+    let t = p.formats.y;
+    return vec4f(pos,component(addr,t,true),component(addr + (1u << (t - 1u)),t,true));
+}
 fn projectedCorner(base: u32) -> vec4f {
     let pos = xyz(base,3u).xy * p.screen.xy + p.screen.zw;
     let pixel = round(pos * vec2f(256,-136) + vec2f(256,136));
@@ -302,7 +308,31 @@ fn stripVertex(raw: u32) -> u32 {
     if (has(SpritePlane)) {
         let start = p.geometry.z + id * 7u;
         out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
-        out.spriteBasis = bitcast<vec3f>(vec3u(vertices[start+4], vertices[start+5], vertices[start+6]));
+        out.spriteBasis = vec4f(bitcast<vec3f>(vec3u(vertices[start+4], vertices[start+5], vertices[start+6])),0);
+        if (has(ScaledSprite) && out.spriteBasis.x != 0.0) {
+            // The first two vertices of each expanded sprite are the guest endpoints.
+            let first = p.geometry.x + (id & ~3u) * p.geometry.y;
+            let a = spriteCorner(first);
+            let b = spriteCorner(first + p.geometry.y);
+            let span = b.xy - a.xy;
+            let extent = abs(b.zw - a.zw);
+            let aligned = all(fract(a) == vec4f(0)) && all(fract(b) == vec4f(0));
+            let centered = all(fract(a) == vec4f(0.5)) && all(fract(b) == vec4f(0.5));
+            let exact = all(span == extent);
+            let lo = min(a.zw,b.zw);
+            let hi = max(a.zw,b.zw);
+            if (all(span > vec2f(0)) && all(extent > vec2f(0)) &&
+                all(lo >= vec2f(0)) && all(floor(hi) <= p.mipScales[0].xy)) {
+                if (exact && (aligned || centered)) {
+                    // The plane uses absolute screen coordinates, so moving both
+                    // endpoints and their UVs back half a pixel leaves it unchanged.
+                    if (centered) { pos = vec4f(pos.xy - 0.5,pos.zw); }
+                    out.spriteBasis.w = 1.0;
+                } else if (aligned) {
+                    out.spriteUV = vec4f(lo + 0.5,hi - 0.5);
+                }
+            }
+        }
     }
     if (has(Textured) && (p.formats.y != 0u || (has(Projected) && has(Projection)))) {
         let addr = base + p.offsets.y;
@@ -419,7 +449,7 @@ fn stripVertex(raw: u32) -> u32 {
                 let b = projectedCorner(first + p.geometry.y);
                 let span = b.xy - a.xy;
                 let rotate = span.x * span.y < 0.0;
-                out.spriteBasis = vec3f(a.xy,select(0.0,1.0,rotate));
+                out.spriteBasis = vec4f(a.xy,select(0.0,1.0,rotate),0);
                 out.spriteUV = vec4f(a.zw,(b.zw-a.zw) / select(span,span.yx,rotate));
             }
             if (has(Environment)) {
@@ -653,6 +683,14 @@ struct Fragment {
                 let coord = select(subpixel,subpixel.yx,v.spriteBasis.z != 0.0);
                 let sum = v.spritePlane.xy + coord * v.spritePlane.zw;
                 uv = float24(vec3f(vec2f(sum >> vec2u(14)) * v.spriteBasis.xy,0)).xy;
+                if (has(ScaledSprite)) {
+                    let size = p.mipScales[0].xy;
+                    if (v.spriteBasis.w != 0.0) {
+                        uv = (floor(uv * size) + 0.5) / size;
+                    } else if (v.spriteUV.z > 0.0) {
+                        uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
+                    }
+                }
                 let slope = vec2f(abs(v.spritePlane.zw)) * v.spriteBasis.xy * p.mipScales[0].xy / 1024.0;
                 gradient = max(slope.x,slope.y);
             }

@@ -99,8 +99,8 @@ export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, for
     const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
     const bounds = throughSpriteBounds(view, format, indices, 0, ratio);
     if (!bounds) return rect;
-    // Pad the raster bounds by one host pixel for viewport rounding.
-    const y = Math.max(rect.y, bounds.top - 1);
+    // Include a half-pixel origin adjustment at high render scales.
+    const y = Math.max(rect.y, bounds.top - Math.ceil(ratio / 2));
     const end = Math.min(rect.y + rect.height, bounds.bottom + 1);
     return {...rect, y, height: Math.max(0, end - y)};
 }
@@ -767,6 +767,8 @@ export class WebGpuPspDrawDriver {
         if (plane) effects |= Effect.ColorPlane;
         if (texturePlanes) effects |= Effect.TexturePlane;
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
+        if (spriteTexturePlane && this.frame.ratio > 1 && !this.preciseBlending && !resident && !texture.mipmapMaxLevel &&
+            this.frame.colorStride >= drawWidth && vs.texture !== NumericEnum.Byte) effects |= Effect.ScaledSprite;
         if (feedback) effects |= Effect.Feedback;
         if (state.dithering.enabled) effects |= Effect.Dither;
         if (depth) effects |= Effect.Depth;
