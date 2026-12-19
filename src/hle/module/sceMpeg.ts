@@ -811,6 +811,8 @@ class Mpeg {
 	}
 
 	private consumeThrough(track: MpegTrack, offset: number) {
+		// A split access unit can finish after its first sector has already been reused.
+		if (track.startOffset + offset <= track.readOffset) return;
 		track.readOffset = track.startOffset + offset;
 		this.updateAvailablePackets();
 	}
@@ -838,7 +840,12 @@ class Mpeg {
 	private read(track: MpegTrack, offset: number, size: number) {
 		const ring = this.ring;
 		if (!ring || !track.active || offset >= this.streamSize) return new ArrayBuffer(0);
-		if (offset >= this.bytesWritten) return null;
+		if (offset >= this.bytesWritten) {
+			// The demuxer owns copies of all preceding bytes, including incomplete units.
+			// Let the producer refill the ring even if the next boundary needs more data.
+			this.consumeThrough(track, this.bytesWritten - track.startOffset);
+			return null;
+		}
 		const capacity = ring.packets * sceMpeg.RING_BUFFER_PACKET_SIZE;
 		const position = offset % capacity;
 		const count = Math.min(size, this.bytesWritten - offset, this.streamSize - offset, capacity - position);

@@ -56,6 +56,49 @@ describe('MPEG ring buffer', () => {
         }
     });
 
+    it('reuses a sector while an AVC delimiter straddles a ring wrap', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000, work = 0x08820000, ringAddress = 0x08811000;
+            const data = 0x08812000, au = 0x0881b000;
+            const ring = memory.getPointerStream(ringAddress, 48)!;
+            const thread = threadManager.create('MPEG wrap', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const mpeg = new sceMpeg(emulator.context);
+            assert.equal(mpeg.sceMpegRingbufferConstruct(ring, 1, data, mpeg.sceMpegRingbufferQueryMemSize(1), 0, 0, thread.state), 0);
+            assert.equal(mpeg.sceMpegCreate(handle, work, sceMpeg.MPEG_MEMSIZE, ringAddress, 512, 0, 0, thread), 0);
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            const audio = mpeg.sceMpegRegistStream(handle, 1, 0);
+            const session = mpeg['getMpeg'](handle)!;
+            const put = (payload: number[]) => {
+                const sector = memory.getPointerStream(data, 2048)!;
+                sector.writeBytes(new Uint8Array(2048).fill(0xff));
+                sector.position = 0;
+                sector.writeBytes(new Uint8Array([0, 0, 1, 0xe0, 0, payload.length + 3, 0x80, 0, 0, ...payload]));
+                session.addPackets(1);
+            };
+
+            const slice = [0, 0, 1, 0x65, 0x80, 0x55];
+            put([...slice, 0, 0, 1]);
+            assert.equal(mpeg.sceMpegGetAvcAu(handle, video, au, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            await waitAsync(0);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 0); // Audio has not read it yet.
+            assert.equal(mpeg.sceMpegGetAtracAu(handle, audio, au + 32, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            await waitAsync(0);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 1);
+
+            put([9, 0xf0, ...slice]);
+            await waitAsync(0);
+            assert.equal(mpeg.sceMpegGetAvcAu(handle, video, au, null, thread), 0);
+            assert.equal(session.units.get(au)!.unit.bytes.join(), slice.join());
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('advances the write position after a callback that blocks and resumes', async () => {
         const emulator = new Emulator();
         emulator.start();
