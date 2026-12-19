@@ -25,6 +25,7 @@ export class CpuExecutor {
                 const clock = state.kernelClock;
                 // noinspection InfiniteLoopJS
                 while (true) {
+                    if (clock && state.icache.blocks?.execute(state, Math.min(2048, clock.cyclesUntilDeadline))) continue;
                     const linked = state.jumpCall;
                     const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
                     next.run(state, clock);

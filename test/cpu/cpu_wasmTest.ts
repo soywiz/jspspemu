@@ -1,6 +1,118 @@
 import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
-import {Memory, TestMemory} from '../../src/core/memory';
+import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
+import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it} from '../@microtest';
+
+describe('shared worker CPU blocks', () => {
+    const entry = Memory.MAIN_OFFSET + 0x4000;
+    function setup(words: number[]) {
+        const {memory} = createSharedMemory(allocateWorkerRam(true));
+        memory.setDataCacheEnabled(false);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig());
+        const clock = new KernelClock(() => {});
+        Object.defineProperty(state, 'kernelClock', {value: clock});
+        state.config.vfpuPrecision = 'fast';
+        state.fcr31 = 0;
+        state.RA = entry + 0x800;
+        words.forEach((word, i) => memory.sw(entry + i * 4, word));
+        state.setPC(entry);
+        return {state, memory, clock};
+    }
+
+    it('links integer and scalar blocks, charging branches with their slots and respecting the clock budget', async () => {
+        const {state, memory, clock} = setup([
+            0x24010003, // li r1, 3
+            0x46020840, // add.s f1, f1, f2
+            0x2421ffff, // addiu r1, r1, -1
+            0x1c20fffd, // bgtz r1, entry+4
+            0x24630001, // addiu r3, r3, 1
+            0x03e00008, // jr ra
+            0xe4810000, // swc1 f1, 0(r4)
+        ]);
+        state.fpr[2] = 1.25;
+        state.setGPR(4, entry + 256);
+        state.getFunction(entry).execute(state);
+        const expected = memory.lw(entry + 256);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        state.setPC(entry);
+        state.setGPR(3, 0);
+        state.fpr[1] = 0;
+        memory.sw(entry + 256, 0);
+        assert.equal(blocks.execute(state, 4), false);
+        const start = clock.microseconds;
+        assert.equal(blocks.execute(state, 5), true);
+        assert.equal(state.PC, entry + 4);
+        assert.equal(state.getGPR(3), 1);
+        assert.equal(blocks.execute(state, 100), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.getGPR(3), 3);
+        assert.equal(state.fpr[1], 3.75);
+        assert.equal(memory.lw(entry + 256), expected);
+        assert.equal(Math.round((clock.microseconds - start) * 222), 15);
+        state.setPC(entry);
+        state.config.vfpuPrecision = 'accurate';
+        assert.equal(blocks.execute(state, 100), false);
+        state.config.vfpuPrecision = 'fast';
+        memory.setDataCacheEnabled(true);
+        assert.equal(blocks.execute(state, 100), false);
+        memory.setDataCacheEnabled(false);
+        state.icache.invalidateRange(entry + 16, entry + 20);
+        assert.equal(blocks.execute(state, 100), false);
+    });
+
+    it('checks full PCs, annuls untaken likely slots and keeps aliased RAM coherent', async () => {
+        const {state, memory} = setup([
+            0x50200002, // beql r1, r0, entry+12
+            0x24840004, // addiu r4, r4, 4
+            0x2402002a, // li r2, 42
+            0x03e00008, // jr ra
+            0xac820000, // sw r2, 0(r4)
+        ]);
+        state.setGPR(4, entry + 256);
+        state.setGPR(1, 1);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const alias = (entry + 256) | 0x40000000;
+        state.setGPR(4, alias);
+        memory.sw(alias, 0);
+        state.setPC(entry + 0x400000);
+        assert.equal(blocks.execute(state, 20), false);
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 20), true);
+        assert.equal(state.getGPR(4), alias);
+        assert.equal(memory.lw(entry + 256), 42);
+        state.setPC(entry);
+        state.setGPR(1, 0);
+        state.setGPR(2, 123);
+        assert.equal(blocks.execute(state, 20), true);
+        assert.equal(state.getGPR(4), alias + 4);
+        assert.equal(memory.lw(entry + 260), 123);
+    });
+
+    it('discards stale asynchronous links and revalidates code after restore', async () => {
+        const {state, memory} = setup([0x03e00008, 0x24010001]);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        const compiling = blocks.flush();
+        state.icache.invalidateAll();
+        await compiling;
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 8), false);
+        state.getFunction(entry).execute(state);
+        await blocks.flush();
+        state.setPC(entry);
+        state.icache.revalidateAfterRestore();
+        assert.equal(blocks.execute(state, 8), true);
+        memory.sw(entry + 4, 0x24010002);
+        state.icache.revalidateAfterRestore();
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 8), false);
+        state.getFunction(entry).execute(state);
+        assert.equal(state.getGPR(1), 2);
+    });
+});
 
 describe('Wasm CPU loops', () => {
     it('matches the JS dynarec before and after asynchronous compilation', async () => {

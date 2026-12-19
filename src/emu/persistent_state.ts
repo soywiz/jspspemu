@@ -16,6 +16,7 @@ import {MyStorage} from "../hle/vfs/indexeddb";
 import {FileOpenFlags, VfsEntry, VfsEntryStream} from "../hle/vfs/vfs";
 import {StorageVfs, StorageVfsEntry} from "../hle/vfs/vfs_storage";
 import {MemoryVfsEntry} from "../hle/vfs/vfs_memory";
+import {savedBufferLength} from "../core/memory";
 
 type Value = string | number | boolean | null | [number] | [string];
 type Properties = [string, Value, number][];
@@ -161,9 +162,9 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
                 offset: value.byteOffset, length: value instanceof DataView ? value.byteLength : (value as Uint8Array).length};
         } else if (ArrayBufferUtils.isBuffer(value)) {
             const pages: Page[] = [];
-            const bytes = new Uint8Array(value);
+            const bytes = new Uint8Array(value, 0, savedBufferLength(value));
             const stride = bytes.length < 1024 * 1024 ? Math.max(1, bytes.length) : pageSize;
-            const words = stride === pageSize && bytes.length % 4 === 0 ? new Uint32Array(value) : undefined;
+            const words = stride === pageSize && bytes.length % 4 === 0 ? new Uint32Array(value, 0, bytes.length / 4) : undefined;
             for (let offset = 0; offset < bytes.length; offset += stride) {
                 const end = Math.min(offset + stride, bytes.length);
                 if (words) {
@@ -355,7 +356,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                     return objects[index] = memory.buffer;
                 }
                 const buffer = anchor ?? new ArrayBuffer(node.size);
-                check(ArrayBufferUtils.isBuffer(buffer) && buffer.byteLength === node.size);
+                check(ArrayBufferUtils.isBuffer(buffer) && savedBufferLength(buffer) === node.size);
                 return objects[index] = buffer;
             }
             case 'wasm': {

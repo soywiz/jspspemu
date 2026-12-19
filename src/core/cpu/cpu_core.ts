@@ -11,7 +11,8 @@ import {
 import {BitUtils, MathFloat, MathUtils} from "../../global/math";
 import {compareNumbers} from "../../global/array";
 import {Integer64} from "../../global/int64";
-import {Memory} from "../memory";
+import {Memory, workerWasmMemory} from "../memory";
+import {WasmBlockCache} from "./cpu_wasm_blocks";
 import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
@@ -1071,6 +1072,11 @@ export class CpuState extends Instruction {
         // Fast relies on the float32 register store for rounding and skips exception flags.
         return this.config.vfpuPrecision === 'fast' && this.fcr31_rm === 0 &&
             !this.fcr31_fs && (this.fcr31Exceptions & 0xf80) === 0;
+    }
+
+    get canRunWasmBlocks() {
+        return this.fastScalar && this.memory.coherentRam && this.delaySlot === DelaySlot.None &&
+            (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) === -1;
     }
 
     private setFpuExceptions(exceptions: number) {
@@ -2492,7 +2498,7 @@ class PspInstructionStm extends ANodeStm {
 	optimize() { return new PspInstructionStm(this.di, this.code.optimize()); }
 }
 
-interface FunctionInfo {
+export interface FunctionInfo {
     start: number;
     max: number; // Last instruction, including any delay slot.
     labels: NumberDictionary<boolean>;
@@ -2533,6 +2539,8 @@ export class InstructionCache {
     private readonly compiledRegions = new Map<number, CompiledRegion>();
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
+    blocks?: WasmBlockCache;
+    private triedBlocks = false;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, private config?: CpuConfig) {
 		this.functionGenerator = new FunctionGenerator(memory, syscallManager, this);
@@ -2540,6 +2548,7 @@ export class InstructionCache {
 	}
 
     invalidateAll() {
+        this.blocks?.invalidate();
         this.wasmLoops.clear();
         this.compiledRegions.clear();
         for (const pc in this.cache) this.cache[pc].invalidate();
@@ -2553,28 +2562,34 @@ export class InstructionCache {
         const high = low + size;
         const wrappedEnd = high - (Memory.MASK + 1);
         const overlaps = (start: number, end: number) => (start < high && end > low) || start < wrappedEnd;
+        const removed = this.blocks && new Set<number>();
         for (const [start, loop] of this.wasmLoops) {
             if (overlaps(start, loop.end)) this.wasmLoops.delete(start);
         }
         for (const [start, region] of this.compiledRegions) {
             if (overlaps(start, region.end)) {
+                removed?.add(start);
                 this.cache[start].invalidate();
                 this.compiledRegions.delete(start);
             }
         }
+        if (removed?.size) this.blocks?.invalidate(removed);
     }
 
     revalidateAfterRestore() {
         // Existing wrappers keep their Wasm loops. New wrappers will compile
         // loops from the restored memory.
         this.wasmLoops.clear();
+        const removed = this.blocks && new Set<number>();
         for (const [start, region] of this.compiledRegions) {
             const matches = region.words.every((word, index) => this.memory.fetchInstruction(start + index * 4) === word);
             if (!matches || region.loops?.some(loop => !loop.matchesCode(this.memory))) {
+                removed?.add(start);
                 this.cache[start].invalidate();
                 this.compiledRegions.delete(start);
             }
         }
+        if (removed?.size) this.blocks?.invalidate(removed);
     }
 
     isCompiled(pc: number) {
@@ -2599,6 +2614,15 @@ export class InstructionCache {
     private create(address: number, level: number): ICpuFunction {
         const start = performance.now();
         const result = this.functionGenerator.create(address, level);
+        if (!this.triedBlocks) {
+            this.triedBlocks = true;
+            const ram = workerWasmMemory(this.memory);
+            if (ram && this.config?.backend === 'javascript') {
+                try { this.blocks = new WasmBlockCache(this.memory, ram); }
+                catch { this.config.compilation.wasmFailures++; }
+            }
+        }
+        this.blocks?.add(result.info);
         this.compiledRegions.set(address, {
             end: result.info.max + 4,
             words: Int32Array.from(result.info.instructions, entry => entry.instruction.IDATA),

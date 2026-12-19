@@ -1,0 +1,311 @@
+import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
+import type {CpuState, FunctionInfo} from './cpu_core';
+import type {DecodedInstruction} from './cpu_instruction';
+import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
+
+// Worker RAM is rounded up to whole Wasm pages. The registers live in the
+// final padding, outside all guest views, cache data and persistent saves.
+const lo = 64, hi = 65, cc = 66, remaining = 67;
+const scratchWords = remaining + 1;
+const slots = 1 << 20;
+const slot = (pc: number) => (pc >>> 2) & (slots - 1);
+const i32 = 0x7f, voidType = 0x40;
+const get = (index: number) => [Op.LocalGet, index];
+const put = (index: number) => [Op.LocalSet, index];
+
+const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul.s': Op.F32Mul, 'div.s': Op.F32Div};
+const compares: Record<string, Op> = {
+    'c.eq.s': Op.F32Eq, 'c.lt.s': Op.F32Lt, 'c.olt.s': Op.F32Lt, 'c.le.s': Op.F32Le, 'c.ole.s': Op.F32Le,
+};
+const loads: Record<string, Op> = {
+    lw: Op.Load, lwc1: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
+};
+const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
+
+interface Block {
+    pc: number;
+    code: number[];
+}
+
+class BlockEmitter {
+    private readonly offsets: number[][];
+    constructor(scratch: number, private ramSize: number) {
+        this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
+    }
+
+    private read(index: number, op = Op.Load) {
+        return index ? [...constant(0), op, 2, ...this.offsets[index]] : constant(0);
+    }
+
+    private write(index: number, value: number[], op = Op.Store) {
+        return index ? [...constant(0), ...value, op, 2, ...this.offsets[index]] : [...value, Op.Drop];
+    }
+
+    // Only aligned physical RAM uses direct loads. Preserve the JS memory
+    // path for bus aliases, mapped devices and pending VRAM dependencies.
+    private access(di: DecodedInstruction, op: Op) {
+        const {rs, rt, imm16} = di.instruction;
+        const name = di.type.name;
+        const index = rt + (name.endsWith('c1') ? 32 : 0);
+        const align = op === Op.Load || op === Op.Store ? 2 :
+            op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
+        const direct = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : []), Op.LocalTee, 2,
+            ...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(this.ramSize), Op.LtU];
+        const address = [...get(2), ...(align ? [...constant(-1 << align), Op.And] : [])];
+        const offset = unsignedLeb(guestMemoryBase);
+        if (loads[name]) {
+            return this.write(index, [...direct, Op.If, i32, ...address, op, align, ...offset,
+                Op.Else, ...get(2), ...constant(op), Op.Call, 0, Op.End]);
+        }
+        return [...direct, Op.If, voidType, ...address, ...this.read(index), op, align, ...offset,
+            Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
+    }
+
+    private instruction(di: DecodedInstruction, next?: DecodedInstruction): number[] | undefined {
+        const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
+        const op = di.type.name;
+        if (!di.instruction.IDATA) return [];
+        if (registerBinary[op]) return this.write(rd, [...this.read(rs), ...this.read(rt), registerBinary[op]]);
+        if (immediateBinary[op]) {
+            const unsigned = op === 'andi' || op === 'ori' || op === 'xori';
+            return this.write(rt, [...this.read(rs), ...constant(unsigned ? u_imm16 : imm16), immediateBinary[op]]);
+        }
+        if (immediateShift[op]) return this.write(rd, [...this.read(rt), ...constant(fd), immediateShift[op]]);
+        if (op === 'sllv' || op === 'srlv' || op === 'srav') {
+            return this.write(rd, [...this.read(rt), ...this.read(rs), immediateShift[op.slice(0, 3)]]);
+        }
+        if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
+        if (floats[op]) return this.write(fd + 32, [
+            ...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), floats[op],
+        ], Op.F32Store);
+        // Keep compare/branch hazards on the dynarec path, including delay slots.
+        if (compares[op] && next && !next.type.hasDelayedBranch && !next.type.isSyscall &&
+            !next.type.isBreak && next.type.name !== 'eret') {
+            return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), compares[op]]);
+        }
+        switch (op) {
+            case 'lui': return this.write(rt, constant(u_imm16 << 16));
+            case 'nor': return this.write(rd, [...this.read(rs), ...this.read(rt), Op.Or, ...constant(-1), Op.Xor]);
+            case 'movn': case 'movz': return this.write(rd, [...this.read(rs), ...this.read(rd), ...this.read(rt),
+                ...(op === 'movz' ? [Op.Eqz] : []), Op.Select]);
+            case 'mfc1': return this.write(rt, this.read(fs + 32));
+            case 'mtc1': return this.write(fs + 32, this.read(rt));
+            case 'mov.s': return this.write(fd + 32, this.read(fs + 32));
+            case 'neg.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x80000000), Op.Xor]);
+            case 'abs.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x7fffffff), Op.And]);
+            case 'clz': return this.write(rd, [...this.read(rs), Op.Clz]);
+            case 'seb': return this.write(rd, [...this.read(rt), Op.Extend8S]);
+            case 'seh': return this.write(rd, [...this.read(rt), Op.Extend16S]);
+            case 'mflo': return this.write(rd, this.read(lo));
+            case 'mfhi': return this.write(rd, this.read(hi));
+            case 'mult': case 'multu': {
+                const extend = op === 'mult' ? Op.ExtendS : Op.ExtendU;
+                return this.write(lo, [...this.read(rs), extend, ...this.read(rt), extend, Op.I64Mul], Op.I64Store);
+            }
+        }
+    }
+
+    private branch(di: DecodedInstruction, delay: number[], body: number[]) {
+        const {rs, rt, rd} = di.instruction;
+        const name = di.type.name;
+        const fall = di.PC + 8;
+        if (name === 'j' || name === 'jal') {
+            if (name === 'jal') body.push(...this.write(31, constant(fall)));
+            body.push(...delay);
+            return constant(di.targetAddress);
+        }
+        if (name === 'jr' || name === 'jalr') {
+            body.push(...this.read(rs), ...constant(-4), Op.And, ...put(3));
+            if (name === 'jalr') body.push(...this.write(rd, constant(fall)));
+            body.push(...delay);
+            return get(3);
+        }
+        const comparison = branchComparisons[di.type.isLikely ? name.slice(0, -1) : name];
+        if (comparison) {
+            const right = comparison === Op.Eq || comparison === Op.Ne ? rt : 0;
+            body.push(...this.read(rs), ...this.read(right), comparison);
+        } else if (name === 'bc1f' || name === 'bc1fl') body.push(...this.read(cc), Op.Eqz);
+        else if (name === 'bc1t' || name === 'bc1tl') body.push(...this.read(cc));
+        else return;
+        body.push(...put(3));
+        if (di.type.isLikely) body.push(...get(3), Op.If, voidType, ...delay, Op.End);
+        else body.push(...delay);
+        return [...constant(di.targetAddress), ...constant(fall), ...get(3), Op.Select];
+    }
+
+    block(instructions: DecodedInstruction[], start: number): Block | undefined {
+        const pc = instructions[start].PC;
+        const body: number[] = [];
+        let count = 0, target: number[] | undefined;
+        for (let j = start; j < instructions.length && count < 64; j++) {
+            const di = instructions[j];
+            if (di.type.hasDelayedBranch) {
+                const delay = instructions[j + 1] && this.instruction(instructions[j + 1]);
+                if (delay) {
+                    target = this.branch(di, delay, body);
+                    if (target) count += 2;
+                }
+                break;
+            }
+            const bytes = this.instruction(di, instructions[j + 1]);
+            if (!bytes) break;
+            body.push(...bytes);
+            count++;
+        }
+        if (!count) return;
+        // (PC, budget) -> (next PC, remaining). A negative result encodes
+        // ~budget on a table collision or when the whole block will not fit.
+        return {pc, code: [
+            1, 2, i32, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
+            Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
+            ...body, ...(target ?? constant(pc + count * 4)), ...get(1), ...constant(count), Op.Sub, Op.End,
+        ]};
+    }
+
+    dispatcher() {
+        return [
+            1, 1, i32, Op.Block, voidType, Op.Loop, voidType,
+            ...get(0), ...constant(2), Op.ShrU, ...constant(slots - 1), Op.And, Op.LocalTee, 2,
+            Op.TableGet, 0, Op.RefIsNull, Op.BranchIf, 1,
+            ...get(0), ...get(1), ...get(2), Op.CallIndirect, 0, 0, ...put(1), ...put(0),
+            ...get(1), ...constant(0), Op.GtS, Op.BranchIf, 0, Op.End, Op.End,
+            ...this.write(remaining, [...get(1), ...get(1), ...constant(-1), Op.Xor,
+                ...get(1), ...constant(0), Op.GeS, Op.Select]),
+            ...get(0), Op.End,
+        ];
+    }
+}
+
+function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[]) {
+    const code = blocks.length ? blocks.map(block => block.code) : [emitter.dispatcher()];
+    return new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        ...section(1, [4, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
+            0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32]),
+        ...section(2, [4, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+            ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
+            ...field('env'), ...field('ram'), 2, 3, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
+        ...section(3, [...unsignedLeb(code.length), ...code.map(() => blocks.length ? 0 : 3)]),
+        ...(blocks.length ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
+            [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(index + 2)])]) :
+            section(7, [1, ...field('run'), 0, 2])),
+        ...section(10, [...unsignedLeb(code.length), ...code.flatMap(body => [...unsignedLeb(body.length), ...body])]),
+    ]);
+}
+
+// Only the CPU worker enters this dispatcher. It shares RAM with the GE but
+// copies registers at the JS boundary so every guest thread keeps its own state.
+export class WasmBlockCache {
+    private readonly table = new WebAssembly.Table({initial: slots, element: 'anyfunc'});
+    private readonly entries = new Uint32Array(slots);
+    private readonly owners = new Map<number, number>();
+    private readonly emitter: BlockEmitter;
+    private readonly imports: WebAssembly.Imports;
+    private readonly registers: Int32Array;
+    private readonly gpr: Int32Array;
+    private readonly fpr: Int32Array;
+    private readonly pages: number;
+    private readonly run: (pc: number, budget: number) => number;
+    private pending: Block[] = [];
+    private timer?: ReturnType<typeof setTimeout>;
+    private generation = 0;
+    private disabled = false;
+
+    constructor(memory: Memory, ram: WebAssembly.Memory) {
+        this.pages = ram.buffer.byteLength / 65536;
+        const scratch = savedBufferLength(ram.buffer);
+        this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
+        this.gpr = this.registers.subarray(0, 32);
+        this.fpr = this.registers.subarray(32, 64);
+        this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
+        this.imports = {env: {
+            ram, table: this.table,
+            load: (address: number, op: Op) => {
+                switch (op) {
+                    case Op.Load: return memory.lw(address);
+                    case Op.Load16S: return memory.lh(address);
+                    case Op.Load16U: return memory.lhu(address);
+                    case Op.Load8S: return memory.lb(address);
+                    default: return memory.lbu(address);
+                }
+            },
+            store: (address: number, value: number, op: Op) => {
+                if (op === Op.Store) memory.sw(address, value);
+                else if (op === Op.Store16) memory.sh(address, value);
+                else memory.sb(address, value);
+            },
+        }};
+        const module = new WebAssembly.Module(moduleBytes(this.pages, this.emitter, []));
+        this.run = new WebAssembly.Instance(module, this.imports).exports.run as typeof this.run;
+    }
+
+    add(info: FunctionInfo) {
+        if (this.disabled || info.start < Memory.MAIN_OFFSET) return;
+        const {instructions, labels} = info;
+        for (let i = 0; i < instructions.length; i++) {
+            const pc = instructions[i].PC;
+            if (i && !labels[pc] && !instructions[i - 2]?.type.hasDelayedBranch) continue;
+            if (this.owners.has(pc)) continue;
+            const block = this.emitter.block(instructions, i);
+            if (!block) continue;
+            this.owners.set(pc, info.start);
+            this.pending.push(block);
+            if (this.pending.length === 128) void this.flush();
+        }
+        if (this.pending.length && !this.timer) this.timer = setTimeout(() => void this.flush(), 32);
+    }
+
+    async flush() {
+        if (this.timer !== undefined) clearTimeout(this.timer);
+        this.timer = undefined;
+        if (!this.pending.length || this.disabled) return;
+        const generation = this.generation;
+        const blocks = this.pending;
+        this.pending = [];
+        try {
+            const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks));
+            // Instantiation writes the table. Reject late completions before linking.
+            if (generation !== this.generation || this.disabled) return;
+            new WebAssembly.Instance(module, this.imports);
+            for (const {pc} of blocks) this.entries[slot(pc)] = pc;
+        } catch {
+            // JS regions already exist and remain the fallback on a compilation failure.
+            this.disabled = true;
+        }
+    }
+
+    invalidate(removed?: Set<number>) {
+        this.generation++;
+        this.pending = [];
+        if (this.timer !== undefined) clearTimeout(this.timer);
+        this.timer = undefined;
+        for (const [pc, owner] of this.owners) {
+            if (removed && !removed.has(owner) && this.entries[slot(pc)] === pc) continue;
+            this.owners.delete(pc);
+            if (this.entries[slot(pc)] !== pc) continue;
+            this.entries[slot(pc)] = 0;
+            this.table.set(slot(pc), null);
+        }
+    }
+
+    execute(state: CpuState, budget: number) {
+        const pc = state.PC;
+        if (this.disabled || !pc || this.entries[slot(pc)] !== pc || budget < 1 || !state.canRunWasmBlocks) return false;
+        const r = this.registers;
+        this.fpr.set(state.fpr_i);
+        r[lo] = state.LO;
+        r[hi] = state.HI;
+        r[cc] = +state.fcr31_cc;
+        const next = state.withWasmRegisters(this.gpr, () => this.run(pc, budget));
+        const elapsed = budget - r[remaining];
+        if (!elapsed) return false;
+        state.fpr_i.set(this.fpr);
+        state.LO = r[lo];
+        state.HI = r[hi];
+        state.fcr31_cc = !!r[cc];
+        state.PC = next;
+        state.jumpCall = null;
+        state.checkCycles(elapsed);
+        return true;
+    }
+}

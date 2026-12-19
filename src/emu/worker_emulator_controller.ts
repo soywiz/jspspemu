@@ -2,7 +2,7 @@ import {SceCtrlData} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
 import {GpuStats} from '../core/gpu/gpu_stats';
 import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
-import {createSharedMemory} from '../core/memory';
+import {allocateWorkerRam} from '../core/memory';
 import {Signal0} from '../global/utils';
 import {Config} from '../hle/config';
 import {Html5Audio2} from '../html5/Html5Audio';
@@ -187,7 +187,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             worker.onerror = event => this.fail(session, new Error(event.message || 'The emulator worker stopped.'));
             worker.onmessageerror = () => this.fail(session, new Error('Could not read the emulator worker reply.'));
         }
-        const {buffer: ram} = createSharedMemory();
+        const ram = allocateWorkerRam(backend === 'javascript' && this.cpuConfig.vfpuPrecision === 'fast');
         const channel = new MessageChannel();
         this.webgpuCanvas.width = this.width;
         this.webgpuCanvas.height = this.height;

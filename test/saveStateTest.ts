@@ -1,5 +1,5 @@
 import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
-import {create as createMemory} from "../src/core/memory";
+import {create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {SaveState} from "../src/emu/save_state";
@@ -30,6 +30,31 @@ function freshHleRuntime() {
 }
 
 describe('save states', () => {
+    it('exchanges worker saves with page-aligned shared Wasm memory without serializing scratch bytes', () => {
+        const ramSize = 4096;
+        const legacy = createSharedMemory(undefined, ramSize);
+        const pages = Math.ceil(legacy.buffer.byteLength / 65536);
+        const wasm = new WebAssembly.Memory({initial: pages, maximum: pages, shared: true});
+        const shared = createSharedMemory(wasm, ramSize);
+        const ge = createSharedMemory(structuredClone(wasm), ramSize);
+        const save = (buffer: SharedArrayBuffer) => {
+            const root = {buffer};
+            return encodeState(root, new StateBindings(root, {}), 'worker', 0, false);
+        };
+        const load = (buffer: SharedArrayBuffer, data: ArrayBuffer) =>
+            decodeState(data, new StateBindings({buffer}, {}), 'worker').restore();
+        const last = Memory.MAIN_OFFSET + ramSize - 4;
+        legacy.memory.setDataCacheEnabled(false);
+        legacy.memory.sw(last, 123);
+        load(shared.buffer, save(legacy.buffer));
+        assert.equal(ge.memory.readGeWord(last >>> 2), 123);
+        shared.memory.setDataCacheEnabled(false);
+        shared.memory.sw(last, 456);
+        new Uint8Array(shared.buffer, legacy.buffer.byteLength).fill(0xff);
+        load(legacy.buffer, save(shared.buffer));
+        assert.equal(legacy.memory.lw(last), 456);
+    });
+
     it('rebinds the initialized HLE modules to a fresh runtime', () => {
         const original = freshHleRuntime();
         const restored = freshHleRuntime();

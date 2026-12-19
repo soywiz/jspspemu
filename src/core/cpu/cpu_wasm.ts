@@ -29,8 +29,12 @@ export class CpuCompilationStats {
 
 // The imported memory starts with 128 bytes of GPR scratch space. On FastMemory,
 // PSP RAM follows that reserved page in the same buffer used by JavaScript.
-const enum Op {
-    Loop = 0x03, If = 0x04, Else = 0x05, End = 0x0b, BranchIf = 0x0d, Return = 0x0f, Call = 0x10, Drop = 0x1a,
+export const enum Op {
+    Block = 0x02, Loop = 0x03, If = 0x04, Else = 0x05, End = 0x0b, BranchIf = 0x0d, Return = 0x0f, Call = 0x10, Drop = 0x1a,
+    CallIndirect = 0x11, Select = 0x1b, TableGet = 0x25, RefIsNull = 0xd1,
+    F32Load = 0x2a, F32Store = 0x38, I64Store = 0x37, I64Mul = 0x7e,
+    F32Eq = 0x5b, F32Lt = 0x5d, F32Le = 0x5f, F32Add = 0x92, F32Sub = 0x93, F32Mul = 0x94, F32Div = 0x95,
+    Clz = 0x67, ExtendS = 0xac, ExtendU = 0xad, Extend8S = 0xc0, Extend16S = 0xc1,
     LocalGet = 0x20, LocalSet = 0x21, LocalTee = 0x22, Load = 0x28, Load8S = 0x2c, Load8U = 0x2d,
     Load16S = 0x2e, Load16U = 0x2f, Store = 0x36, Store8 = 0x3a, Store16 = 0x3b,
     Const = 0x41, Eqz = 0x45, Eq = 0x46, Ne = 0x47, LtS = 0x48, LtU = 0x49,
@@ -38,7 +42,7 @@ const enum Op {
     Or = 0x72, Xor = 0x73, Shl = 0x74, ShrS = 0x75, ShrU = 0x76,
 }
 
-function unsignedLeb(value: number) {
+export function unsignedLeb(value: number) {
     const bytes: number[] = [];
     do {
         const byte = value & 0x7f;
@@ -48,7 +52,7 @@ function unsignedLeb(value: number) {
     return bytes;
 }
 
-function constant(value: number) {
+export function constant(value: number) {
     const bytes = [Op.Const];
     while (true) {
         const byte = value & 0x7f;
@@ -64,14 +68,14 @@ function constant(value: number) {
 const register = (index: number) => index ? [...constant(0), Op.Load, 2, index * 4] : constant(0);
 const assign = (index: number, value: number[]) => index ? [...constant(0), ...value, Op.Store, 2, index * 4] : [];
 
-const registerBinary: Record<string, Op> = {
+export const registerBinary: Record<string, Op> = {
     add: Op.Add, addu: Op.Add, sub: Op.Sub, subu: Op.Sub, and: Op.And, or: Op.Or, xor: Op.Xor,
     slt: Op.LtS, sltu: Op.LtU,
 };
-const immediateBinary: Record<string, Op> = {
+export const immediateBinary: Record<string, Op> = {
     addi: Op.Add, addiu: Op.Add, andi: Op.And, ori: Op.Or, xori: Op.Xor, slti: Op.LtS, sltiu: Op.LtU,
 };
-const immediateShift: Record<string, Op> = {sll: Op.Shl, sra: Op.ShrS, srl: Op.ShrU};
+export const immediateShift: Record<string, Op> = {sll: Op.Shl, sra: Op.ShrS, srl: Op.ShrU};
 const loads = ['lb', 'lbu', 'lh', 'lhu', 'lw'] as const;
 const stores = ['sb', 'sh', 'sw'] as const;
 const directLoads = [[Op.Load8S, 1], [Op.Load8U, 1], [Op.Load16S, 2], [Op.Load16U, 2], [Op.Load, 4]];
@@ -152,7 +156,7 @@ function encodeInstruction(name: string, instruction: Instruction, layout?: Wasm
     return undefined;
 }
 
-const branchComparisons: Record<string, Op> = {
+export const branchComparisons: Record<string, Op> = {
     beq: Op.Eq, bne: Op.Ne, bgez: Op.GeS, bgtz: Op.GtS, blez: Op.LeS, bltz: Op.LtS,
 };
 
@@ -160,8 +164,8 @@ function name(instruction: Instruction) {
     return Instructions.instance.findByData(instruction.IDATA, instruction.PC).name;
 }
 
-function section(id: number, bytes: number[]) { return [id, ...unsignedLeb(bytes.length), ...bytes] }
-function field(value: string) { return [value.length, ...Array.from(value, char => char.charCodeAt(0))] }
+export function section(id: number, bytes: number[]) { return [id, ...unsignedLeb(bytes.length), ...bytes] }
+export function field(value: string) { return [value.length, ...Array.from(value, char => char.charCodeAt(0))] }
 
 function moduleBytes(body: number[], condition: number[], delay: number[]) {
     const i32 = 0x7f;

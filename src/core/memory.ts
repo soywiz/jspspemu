@@ -96,6 +96,7 @@ export abstract class Memory {
     private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number) => void>();
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
+    get coherentRam() { return this.directRamEnd !== 0; }
     wasmLayout?: WasmMemoryLayout;
     wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
@@ -1092,12 +1093,42 @@ export function create(mainRamSize = Memory.STANDARD_RAM_SIZE): Memory {
 	}
 }
 
-export function createSharedMemory(buffer?: SharedArrayBuffer, mainRamSize = Memory.STANDARD_RAM_SIZE):
+// Keep the host allocation and its padding out of the serializable PSP state.
+const workerMemories = new WeakMap<Memory, WebAssembly.Memory>();
+const guestLengths = new WeakMap<ArrayBufferLike, number>();
+export function workerWasmMemory(memory: Memory) { return workerMemories.get(memory); }
+export function savedBufferLength(buffer: ArrayBufferLike) { return guestLengths.get(buffer) ?? buffer.byteLength; }
+
+export function allocateWorkerRam(useWasm: boolean) {
+    const bytes = guestMemoryBase + Memory.MAIN_OFFSET + Memory.STANDARD_RAM_SIZE + 4;
+    if (useWasm && typeof WebAssembly !== 'undefined') {
+        const pages = Math.ceil(bytes / 65536);
+        try {
+            const memory = new WebAssembly.Memory({initial: pages, maximum: pages, shared: true});
+            if (memory.buffer instanceof SharedArrayBuffer) return memory;
+        } catch {
+            // Some browsers support shared buffers without shared Wasm memory.
+        }
+    }
+    return new SharedArrayBuffer(bytes);
+}
+
+export function createSharedMemory(buffer?: SharedArrayBuffer | WebAssembly.Memory, mainRamSize = Memory.STANDARD_RAM_SIZE):
     {memory: Memory; buffer: SharedArrayBuffer} {
     const size = Memory.MAIN_OFFSET + mainRamSize + 4;
     const byteLength = guestMemoryBase + size;
+    if (buffer && typeof WebAssembly !== 'undefined' && buffer instanceof WebAssembly.Memory) {
+        const shared = buffer.buffer as ArrayBufferLike;
+        if (!(shared instanceof SharedArrayBuffer) || shared.byteLength !== Math.ceil(byteLength / 65536) * 65536) {
+            throw new RangeError('Unexpected shared Wasm guest memory.');
+        }
+        const memory = new FastMemory(size, shared);
+        workerMemories.set(memory, buffer);
+        guestLengths.set(shared, byteLength);
+        return {memory, buffer: shared};
+    }
     const shared = buffer ?? new SharedArrayBuffer(byteLength);
-    if (shared.byteLength !== byteLength) throw new RangeError('Unexpected size for shared guest memory.');
+    if (!(shared instanceof SharedArrayBuffer) || shared.byteLength !== byteLength) throw new RangeError('Unexpected size for shared guest memory.');
     return {memory: new FastMemory(size, shared), buffer: shared};
 }
 
