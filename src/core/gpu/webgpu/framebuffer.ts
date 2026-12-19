@@ -3,7 +3,7 @@ import {Memory} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
-import type {ResidentTextureSource} from '../gpu_vertex';
+import type {BatchesTransfer, ResidentTextureSource} from '../gpu_vertex';
 import type {DisplayFrameBuffer} from '../../display';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
 
@@ -53,6 +53,56 @@ function colorTarget(state: GpuState) {
         size: (stride * (rows - 1) + width) * bytes};
 }
 type ColorTarget = NonNullable<ReturnType<typeof colorTarget>>;
+
+function sameTarget(a: ColorTarget, b: ColorTarget) {
+    return a.address === b.address && a.stride === b.stride && a.format === b.format && a.rows === b.rows;
+}
+
+// Two independent tile passes may be interleaved by the guest. Keep the
+// original order within each target, including the final carried vertex and
+// framebuffer. The texture must already be a single immutable transfer range.
+export function groupScreenTiles({batches, buffer}: BatchesTransfer, state: GpuState) {
+    let ordered: typeof batches | undefined;
+    for (let start = 0; start < batches.length;) {
+        const source = batches[start];
+        if (!source.screenTile || source.textureHigh === source.textureLow) {
+            start++;
+            continue;
+        }
+        let first: ColorTarget | undefined, second: ColorTarget | undefined;
+        const a: typeof batches = [], b: typeof batches = [];
+        let end = start, firstRun = 0, prefix = 0;
+        for (; end < batches.length; end++) {
+            const batch = batches[end];
+            if (!batch.screenTile || batch.textureLow !== source.textureLow || batch.textureHigh !== source.textureHigh) break;
+            state.writeData(new Uint32Array(buffer, batch.stateOffset, state.data.length));
+            if (state.depthTest.enabled || state.stencil.enabled || state.vertex.normal || state.lightning.enabled) break;
+            const target = colorTarget(state);
+            if (!target) break;
+            first ??= target;
+            if (sameTarget(target, first)) {
+                a.push(batch);
+            } else {
+                if (first.address < target.address + target.size && target.address < first.address + first.size) break;
+                second ??= target;
+                if (!sameTarget(target, second)) break;
+                if (!b.length) firstRun = a.length;
+                prefix = a.length;
+                b.push(batch);
+            }
+        }
+        if (prefix > firstRun) {
+            // Stop at the last draw to B. Any trailing A draws must stay last.
+            ordered ??= batches.slice();
+            let i = start;
+            for (let j = 0; j < prefix; j++) ordered[i++] = a[j];
+            for (const batch of b) ordered[i++] = batch;
+        }
+        start = Math.max(start + 1, end);
+    }
+    return ordered ?? batches;
+}
+
 type VramWrite = ReturnType<Memory['deferVramWrite']>;
 
 interface ColorWrite {

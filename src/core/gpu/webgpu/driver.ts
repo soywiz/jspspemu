@@ -20,7 +20,7 @@ import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
-import {Framebuffer, drawWidth, drawHeight, renderHeight, ResidentFramebufferTexture} from './framebuffer';
+import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {LazyFramebufferReadback} from './readback';
 
@@ -553,7 +553,9 @@ export class WebGpuPspDrawDriver {
     private async render(transfer: BatchesTransfer, sync: boolean) {
         if (this.resizeRequested || this.frame.ratio !== this.getScaleRatio()) this.resize();
         this.frame.allowLazyReadback = this.enableLazyReadback;
-        const {buffer, data, batches} = transfer;
+        const {buffer, data} = transfer;
+        const batches = sync && !this.preciseBlending && this.drawRatio === 1 && !this.presentOnSubmit
+            ? groupScreenTiles(transfer, this.state) : transfer.batches;
         const vertices = new Uint8Array(buffer, data.data, data.datasize);
         const indices = new Uint32Array(buffer, data.indices, data.indicesCount);
         const state = this.state;

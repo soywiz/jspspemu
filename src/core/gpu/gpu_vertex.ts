@@ -180,6 +180,7 @@ export interface OptimizedDrawBufferDataTransfer {
 
 export interface OptimizedBatchTransfer {
 	stateOffset: number;
+    screenTile?: boolean;
 	immediate?: boolean;
 	immediateColorPlane?: ImmediateColorPlane;
 	primType: PrimitiveType;
@@ -357,6 +358,7 @@ export class OptimizedDrawBufferTransfer {
 			const bcl = palette ? paletteSegments.get(palette)! : 0;
 			const transfer = {
 				stateOffset: allocData(batch.stateData),
+                screenTile: batch.screenTile,
 				immediate: batch.immediate,
 				immediateColorPlane: batch.immediateColorPlane,
 				primType: batch.primType,
@@ -611,6 +613,7 @@ export class OptimizedDrawBuffer {
 
 export class OptimizedBatch {
 	public stateData:Uint32Array;
+    screenTile?: boolean;
 	public immediate?: boolean;
 	public immediateColorPlane?: ImmediateColorPlane;
 	public textureData:Uint8Array|null = null;
@@ -626,6 +629,7 @@ export class OptimizedBatch {
 		public indexLow: number, public indexHigh: number, footprint?: TextureFootprint
 	) {
 		this.stateData = state.readData();
+        if (footprint) this.screenTile = true;
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();

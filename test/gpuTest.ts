@@ -13,7 +13,7 @@ import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
-import {drawWidth, Framebuffer, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
+import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
@@ -37,6 +37,46 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('groups independent screen tiles in target order without changing the last draw or debugger order', () => {
+        const state = new GpuState(), draw = new OptimizedDrawBuffer();
+        const tile = (address: number) => {
+            state.data[GpuOpCodes.FRAMEBUFPTR] = address;
+            state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+            const batch = draw.createBatch(state, PrimitiveType.TriangleStrip);
+            batch.textureData = image;
+            batch.screenTile = true;
+            return batch;
+        };
+        const image = new Uint8Array(64);
+        const pitch = 512 * 2, next = 272 * pitch;
+        const a = tile(0), b = tile(next), c = tile(0), d = tile(next);
+        const build = () => OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c,d]);
+        const order = () => {
+            const transfer = build();
+            const grouped = groupScreenTiles(transfer, new GpuState());
+            const original = transfer.batches;
+            return grouped.map(item => original.indexOf(item)).join();
+        };
+        assert.equal(order(), '0,2,1,3');
+        const trailing = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c,d,tile(0)]);
+        assert.equal(groupScreenTiles(trailing, new GpuState()).map(batch => trailing.batches.indexOf(batch)).join(), '0,2,1,3,4');
+        c.stateData[GpuOpCodes.ZTESTENABLE] = 1;
+        assert.equal(order(), '0,1,2,3');
+        c.stateData[GpuOpCodes.ZTESTENABLE] = 0;
+        b.stateData[GpuOpCodes.FRAMEBUFPTR] = next - pitch;
+        assert.equal(order(), '0,1,2,3');
+        b.stateData[GpuOpCodes.FRAMEBUFPTR] = next;
+        d.stateData[GpuOpCodes.FRAMEBUFPTR] = 0;
+        assert.equal(order(), '0,1,2,3');
+        d.stateData[GpuOpCodes.FRAMEBUFPTR] = next;
+        c.textureData = image.slice();
+        assert.equal(order(), '0,1,2,3');
+        c.textureData = image;
+        c.screenTile = false;
+        assert.equal(order(), '0,1,2,3');
+    });
+
     it('shares framebuffer feedback only across non-overlapping projected strip cells', () => {
         const state = new GpuState();
         state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
