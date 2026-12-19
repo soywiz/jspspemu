@@ -373,6 +373,27 @@ describe('gpu', () => {
         assert.equal(fences.length, 3);
     });
 
+    it('lets small resident passes share a fence until presentation, 32 submits or 8 MiB', async () => {
+        let fences = 0;
+        const stats = new GpuStats();
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            frame: {readback: () => true}, stats, enableLazyReadback: true, presentOnSubmit: false,
+            device: {queue: {onSubmittedWorkDone: async () => { fences++; }}},
+            unfencedSubmissions: 0, unfencedUploadBytes: 0, lastFenceFrame: 0,
+        }) as {finishSubmission(uploadBytes: number): Promise<void> | undefined};
+        for (let i = 0; i < 24; i++) await driver.finishSubmission(128);
+        assert.equal(fences, 0);
+        stats.presentedFrames++;
+        await driver.finishSubmission(128);
+        assert.equal(fences, 1);
+        for (let i = 0; i < 31; i++) await driver.finishSubmission(128);
+        assert.equal(fences, 1);
+        await driver.finishSubmission(128);
+        assert.equal(fences, 2);
+        await driver.finishSubmission(8 * 1024 * 1024);
+        assert.equal(fences, 3);
+    });
+
     it('matches the GE dot product when sharing position exponents across transform rows', () => {
         const matrix = Float32Array.of(3, -7, 0.125, -0, -8192.25, 0, 0, 1e-40,
             1.33333, -0.5, 0, -1, 2024.25, 0.00125, Infinity, 0);

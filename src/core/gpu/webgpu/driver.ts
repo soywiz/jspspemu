@@ -107,6 +107,7 @@ export class WebGpuPspDrawDriver {
     private submissionFence?: Promise<void>;
     private unfencedSubmissions = 0;
     private unfencedUploadBytes = 0;
+    private lastFenceFrame = 0;
     enableColors = true;
     enableTextures = true;
     enableSkinning = true;
@@ -541,7 +542,13 @@ export class WebGpuPspDrawDriver {
         }
         this.unfencedSubmissions++;
         this.unfencedUploadBytes += uploadBytes;
-        if (this.unfencedSubmissions < 8 && this.unfencedUploadBytes < 8 * 1024 * 1024) return;
+        // A single display image can use dozens of small offscreen passes.
+        // Keep them queued in order, bounding the group even without a flip.
+        const resident = this.enableLazyReadback && !this.presentOnSubmit && !this.preciseBlending;
+        if (this.unfencedUploadBytes < 8 * 1024 * 1024 &&
+            (resident ? this.unfencedSubmissions < 32 && this.lastFenceFrame === this.stats.presentedFrames :
+                this.unfencedSubmissions < 8)) return;
+        if (resident) this.lastFenceFrame = this.stats.presentedFrames;
 
         // Several small GE lists can share one fence. When a group is queued,
         // wait for the preceding group to bound the work still on the GPU.
