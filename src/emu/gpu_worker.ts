@@ -57,11 +57,8 @@ async function receive(request: GpuWorkerRequest) {
                 };
                 const createLists = () => {
                     const lists = new GeListProcessor(ram, stats, mailbox, reply,
-                        async (buffer, batches, frame) => {
-                            present(frame);
-                            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true));
-                            present(frame);
-                        }, present);
+                        (buffer, batches) => driver.drawBatchesTransfer(
+                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true)), present);
                     lists.gpu.drawBuffer.setTextureCapture(driver.captureTexture);
                     return lists;
                 };

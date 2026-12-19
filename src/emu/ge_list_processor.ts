@@ -68,14 +68,14 @@ export class GeListProcessor {
 
     constructor(private memory: Memory, stats: GpuStats, private mailbox: GeListMailbox,
                 private reply: (message: GeListReply) => void,
-                private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[], frame: DisplayFrameBuffer) => Promise<void>,
+                private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[]) => Promise<void>,
                 private present: (frame: DisplayFrameBuffer) => void) {
         this.interrupts = new GeWorkerInterrupts(reply);
         this.gpu = new WorkerGpu(memory, this.display, this.interrupts, stats);
         this.vramPages = new Uint8Array(mailbox.pendingVram.length);
         this.gpu.register();
         this.gpu.onDrawBatches.add((buffer, batches) => {
-            void this.draw(buffer, batches, this.display.getFrameBuffer(false))
+            void this.draw(buffer, batches)
                 .catch(error => this.reportError(error)).finally(() => {
                     this.publishPendingVram();
                     this.gpu.sync();

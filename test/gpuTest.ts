@@ -460,8 +460,10 @@ describe('gpu', () => {
     it('counts new display frames once even when the host checks the same buffer again', () => {
         const stats = new GpuStats();
         const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};
+        const surface = {target, color: {}, scanoutValid: true, scanoutDirty: true};
         const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
-            target, readyToPresent: true, stats, memory: new TestMemory(1024), surface: {color: {}},
+            target, stats, memory: new TestMemory(1024), surface,
+            surfaces: new Map([[target.address, surface]]), displayAddresses: [],
             context: {getCurrentTexture: () => ({})},
             device: {
                 createCommandEncoder: () => ({copyTextureToTexture() {}, finish() {}}),
@@ -518,6 +520,7 @@ describe('gpu', () => {
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
+        const presented: GPUTexture[] = [];
         let lastCopy: number[] = [];
         const snapshots: FramebufferReadbackRows[] = [];
         const packRows: number[] = [];
@@ -530,6 +533,7 @@ describe('gpu', () => {
                 lastCopy = [sourceOffset, destinationOffset, size];
             }, copyTextureToBuffer() {}, finish() {},
             copyBufferToTexture() { stencilRestores++; },
+            copyTextureToTexture(source: GPUTexelCopyTextureInfo) { presented.push(source.texture); },
         } as unknown as GPUCommandEncoder;
         const device = {
             createTexture: () => ({createView: () => ({}), destroy() {}}),
@@ -548,7 +552,8 @@ describe('gpu', () => {
                 return new Uint32Array(size / 4).fill(0xffffffff);
             }, undefined, buffer)};
         }};
-        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
+        const canvas = {getCurrentTexture: () => ({})} as GPUCanvasContext;
+        const frame = new Framebuffer(device, canvas, memory, new GpuStats(), 2, false,
             lazyReadback as unknown as LazyFramebufferReadback);
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
@@ -566,10 +571,24 @@ describe('gpu', () => {
         assert.equal(stagingCopies, 0);
         select(0x88000);
         assert.ok(front !== frame.color);
+        const back = frame.color;
+        const display = {address: Memory.DEFAULT_FRAME_ADDRESS, bufferWidth: 512, pixelFormat: PixelFormat.RGBA_8888};
+        assert.equal(frame.presentDisplay(display), true);
+        assert.equal(frame.presentDisplay(display), true);
+        assert.equal(presented.length, 1);
+        assert.equal(presented[0], front);
+        assert.equal(frame.color, back);
+        assert.equal(downloads, 0);
         frame.allowLazyReadback = false;
         frame.markColorRows(0, frame.height);
         frame.stage(encoder);
         assert.equal(await frame.readback(), false);
+        const backDisplay = {...display, address: display.address + 0x88000};
+        assert.equal(frame.presentDisplay(backDisplay), true);
+        assert.equal(frame.presentDisplay(display), true);
+        assert.equal(presented.length, 3);
+        assert.equal(presented[1], back);
+        assert.equal(presented[2], front);
         assert.equal(stagingCopies, 1);
         select(0);
         assert.equal(frame.color, front);
@@ -577,6 +596,7 @@ describe('gpu', () => {
         assert.equal(stencilRestores, 1);
 
         memory.sw(Memory.DEFAULT_FRAME_ADDRESS + 0x88000, 0xfedcba98);
+        assert.equal(frame.presentDisplay(backDisplay), false);
         select(0x88000);
         assert.equal(uploads, 6);
         assert.equal(stencilRestores, 1);
@@ -644,6 +664,8 @@ describe('gpu', () => {
         for (let offset = 0x20000; offset <= 0x70000; offset += 0x10000) select(offset);
         select(0x10000);
         assert.equal(frame.color, firstEffectTarget);
+        assert.equal(frame.presentDisplay(display), true);
+        assert.equal(frame.color, firstEffectTarget);
 
         state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
@@ -652,11 +674,14 @@ describe('gpu', () => {
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
         const beforeAlias = downloads;
+        const aliasedDisplay = {...display, address: display.address + 0x90000};
+        assert.equal(frame.presentDisplay(aliasedDisplay), true);
         select(0x90400);
         assert.equal(lastCopy.join(), [0x400, 0, 512 * 272 * 4 - 0x400].join());
         frame.markColorRows(0, frame.height);
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
+        assert.equal(frame.presentDisplay(aliasedDisplay), false);
         assert.equal(downloads, beforeAlias);
 
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
@@ -665,6 +690,9 @@ describe('gpu', () => {
         select(0x90800);
         assert.ok(stagingCopies > beforeCopies);
         assert.equal(downloads, beforeAlias);
+
+        assert.equal(memory.lwu(base + 0x90400), 0xffffffff);
+        assert.equal(frame.presentDisplay({...display, address: base + 0x90400}), true);
         frame.dispose();
     });
 

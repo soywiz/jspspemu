@@ -35,6 +35,8 @@ interface ColorSurface {
     restoreGroup?: GPUBindGroup;
     resolveGroup?: GPUBindGroup;
     stencil?: GPUBuffer;
+    scanoutValid?: boolean;
+    scanoutDirty?: boolean;
     write?: {start: number; pending: VramWrite; snapshot: FramebufferSnapshot; firstRow: number; endRow: number};
 }
 
@@ -234,6 +236,7 @@ export class Framebuffer {
     private readonly stencilView: GPUTextureView;
     private readonly scratch: ColorSurface;
     private readonly surfaces = new Map<number, ColorSurface>();
+    private readonly displayAddresses: number[] = [];
     private readonly residentTextures = new WeakMap<FramebufferSnapshot, Map<string, ResidentFramebufferTexture>>();
     private surface: ColorSurface;
     private reloadColor = false;
@@ -241,8 +244,7 @@ export class Framebuffer {
     private readonly uploadStencil: Uint8Array;
     private readonly scaled: Uint32Array;
     private target?: ColorTarget;
-    private presented?: ColorTarget;
-    private readyToPresent = false;
+    private presented?: ColorSurface;
     private depthOffset = 0;
     private depthStride = 0;
     private firstColorRow = drawHeight;
@@ -329,6 +331,7 @@ export class Framebuffer {
     }
 
     private disposeColorSurface(surface: ColorSurface) {
+        if (this.presented === surface) this.presented = undefined;
         surface.color.destroy();
         if (surface.stencil) {
             surface.stencil.destroy();
@@ -345,13 +348,16 @@ export class Framebuffer {
             return cached;
         }
         if (cached) this.disposeColorSurface(cached);
-        // Keep both display buffers resident alongside smaller effect targets.
-        // At higher render scales, keep the smaller cache to bound VRAM usage.
-        const limit = this.ratio <= 2 ? 8 : 4;
-        if (this.surfaces.size === limit) {
-            const [address, oldest] = this.surfaces.entries().next().value!;
-            this.surfaces.delete(address);
-            this.disposeColorSurface(oldest);
+        // Effects can cycle through the render target cache within a single frame.
+        // Reserve room for the two most recent scanout buffers.
+        const limit = (this.ratio <= 2 ? 8 : 4) + this.displayAddresses.length;
+        if (this.surfaces.size >= limit) {
+            for (const [address, oldest] of this.surfaces) {
+                if (this.displayAddresses.includes(address)) continue;
+                this.surfaces.delete(address);
+                this.disposeColorSurface(oldest);
+                break;
+            }
         }
         const surface = this.createColorSurface(target);
         this.surfaces.set(target.address, surface);
@@ -361,21 +367,46 @@ export class Framebuffer {
     invalidateColor() {
         this.reloadColor = true;
         this.surface.write = undefined;
+        this.surface.scanoutValid = false;
+        this.surface.scanoutDirty = false;
+    }
+
+    private invalidateScanout(start: number, end: number, writer?: ColorSurface) {
+        for (const surface of this.surfaces.values()) {
+            const target = surface.target!;
+            if (surface !== writer && target.address < end && target.address + target.size > start) {
+                surface.scanoutValid = false;
+                surface.scanoutDirty = false;
+            }
+        }
     }
 
     // Keep the front buffer on the canvas while the GE draws the back buffer.
     // Present once the display latches its address, including swaps at vblank.
     presentDisplay(frame: DisplayFrameBuffer) {
-        const matches = (target?: ColorTarget) => target && target.address === (frame.address & Memory.MASK) &&
-            target.stride === frame.bufferWidth && target.format === frame.pixelFormat &&
-            !this.memory.hasCpuVramWrites(target.address, target.size);
-        if (this.readyToPresent && matches(this.target)) {
+        const address = frame.address & Memory.MASK;
+        if (Memory.isVramAddress(address) && this.displayAddresses[0] !== address) {
+            if (this.displayAddresses.length === 2) this.displayAddresses.pop();
+            this.displayAddresses.unshift(address);
+        }
+        const source = this.surfaces.get(address);
+        const target = source?.target;
+        if (!source || !target || target.stride !== frame.bufferWidth || target.format !== frame.pixelFormat ||
+            this.memory.hasCpuVramWrites(target.address, target.size)) return false;
+        // The GE may already be drawing an effect or the next back buffer.
+        // A CPU read resolves a snapshot into RAM but leaves its GPU image intact.
+        if (!source.scanoutValid) {
+            if (source !== this.surface || !source.scanoutDirty || target.rows !== drawHeight) return false;
+            this.ensureColorRows(0, this.height);
+            source.scanoutValid = true;
+        }
+        if (source !== this.presented || source.scanoutDirty) {
             const encoder = this.device.createCommandEncoder();
-            this.present(encoder);
+            this.copyToDisplay(encoder, source);
             this.device.queue.submit([encoder.finish()]);
             this.stats.presentedFrames++;
         }
-        return !!matches(this.presented);
+        return true;
     }
 
     get colorStride() { return this.target?.stride ?? drawWidth; }
@@ -434,7 +465,6 @@ export class Framebuffer {
     }
 
     select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder) {
-        this.readyToPresent = false;
         const changed = this.changesTarget(state, false);
         const restore = changed || this.reloadColor;
         this.reloadColor = false;
@@ -450,6 +480,7 @@ export class Framebuffer {
         const target = this.target;
         if (!target) return;
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
+        if (dirty) this.invalidateScanout(dirty.start, dirty.end);
         if (!restore && !dirty) return;
         const {write, stencil} = this.surface;
         // If VRAM still points to this snapshot, those rows have not been
@@ -617,19 +648,23 @@ export class Framebuffer {
 
     present(encoder: GPUCommandEncoder) {
         this.ensureColorRows(0, this.height);
-        this.presented = this.target;
-        this.readyToPresent = false;
+        this.copyToDisplay(encoder, this.surface);
+    }
+
+    private copyToDisplay(encoder: GPUCommandEncoder, source: ColorSurface) {
+        this.presented = source;
+        source.scanoutDirty = false;
         const texture = this.context.getCurrentTexture();
         if (this.resolve) {
             const pass = encoder.beginRenderPass({colorAttachments: [
                 {view: texture.createView(), loadOp: 'clear', storeOp: 'store'},
             ]});
             pass.setPipeline(this.resolve);
-            pass.setBindGroup(0, this.surface.resolveGroup!);
+            pass.setBindGroup(0, source.resolveGroup!);
             pass.draw(3);
             pass.end();
         } else {
-            encoder.copyTextureToTexture({texture: this.color}, {texture}, [this.width, this.height]);
+            encoder.copyTextureToTexture({texture: source.color}, {texture}, [this.width, this.height]);
         }
     }
 
@@ -639,7 +674,6 @@ export class Framebuffer {
     }
 
     stage(encoder: GPUCommandEncoder) {
-        this.readyToPresent = true;
         const color = this.colorWriteRows();
         const depthRows = this.depthRows;
         this.stagedNoWrites = !!this.target && !color && !depthRows;
@@ -711,7 +745,14 @@ export class Framebuffer {
 
     private storeSnapshot(snapshot: FramebufferSnapshot) {
         const color = this.colorWriteRows();
-        if (color) this.surface.write = this.storeColor(color.target, snapshot, color.first, color.end, color.supersedes);
+        if (color) {
+            this.surface.write = this.storeColor(color.target, snapshot, color.first, color.end, color.supersedes);
+            const {start, pending} = this.surface.write;
+            this.invalidateScanout(start, pending.end, this.surface);
+            const valid = this.validColorRows;
+            this.surface.scanoutValid = color.target.rows === drawHeight && (!valid || (valid.first === 0 && valid.end === drawHeight));
+            this.surface.scanoutDirty = true;
+        }
         this.firstColorRow = drawHeight;
         this.endColorRow = 0;
         if (this.depthStride) {
@@ -756,6 +797,7 @@ export class Framebuffer {
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
         const rowBytes = stride * 2;
         const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
+        this.invalidateScanout(range.start, range.start + range.size);
         memory.deferVramWrite(range.start, range.size, rowBytes, snapshot.retain((destination, data) => {
             for (let y = 0; y < rows; y++) {
                 for (let x = 0; x < width;) {
