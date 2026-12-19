@@ -95,6 +95,7 @@ export class DebugOverlay {
         const vfpu = document.createElement('select');
         vfpu.add(new Option('Accurate', 'accurate'));
         vfpu.add(new Option('Fast', 'fast'));
+        vfpu.title = 'Fast uses native arithmetic and can skip scalar FPU exception flags. Accurate tracks flags and PSP vector rounding.';
         cpuConfig.vfpuPrecision = localStorage.getItem('jspspemu.vfpuPrecision') === 'accurate' ? 'accurate' : 'fast';
         vfpu.value = cpuConfig.vfpuPrecision;
         vfpu.addEventListener('change', () => {
@@ -102,7 +103,7 @@ export class DebugOverlay {
             localStorage.setItem('jspspemu.vfpuPrecision', cpuConfig.vfpuPrecision);
             setPrecision?.(cpuConfig.vfpuPrecision);
         });
-        this.addField('VFPU precision', vfpu);
+        this.addField('FPU / VFPU precision', vfpu);
 
         const ram = document.createElement('select');
         ram.add(new Option('Fast', 'fast'));

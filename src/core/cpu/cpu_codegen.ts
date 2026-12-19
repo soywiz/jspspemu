@@ -13,6 +13,12 @@ function assignFpr_I(index: number, expr: ANodeStm) { return ast.assignFpr_I(ind
 function assignIC(expr: ANodeStm) { return ast.assignIC(expr); }
 
 function fpuBranchCondition(pc: number) { return ast.call(`state.${CpuStateFields.readFpuBranchCondition}`, [imm32(pc)]); }
+function scalarArithmetic(i: Instruction, op: '+' | '-' | '*' | '/', method: string) {
+    const left = fpr(i.fs), right = fpr(i.ft);
+    const fast = binop(left, op, right);
+    const accurate = call(`state.${method}`, op === '-' ? [left, right, imm32(1)] : [left, right]);
+    return assignFpr(i.fd, ast.raw(`(state.${CpuStateFields.fastScalar} ? ${fast.toJs()} : ${accurate.toJs()})`));
+}
 function fpr(index: number) { return ast.fpr(index); }
 function fpr_i(index: number) { return ast.fpr_i(index); }
 function gpr(index: number) { return ast.gpr(index); }
@@ -773,10 +779,10 @@ export class InstructionAst {
 	_trace_state() { return stm(ast.call(`state.${CpuStateFields._trace_state}`, [])); }
 
 	"mov.s"(i: Instruction) { return assignFpr_I(i.fd, fpr_i(i.fs)); }
-	"add.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuAdd}`, [fpr(i.fs), fpr(i.ft)])); }
-	"sub.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuAdd}`, [fpr(i.fs), fpr(i.ft), imm32(1)])); }
-	"mul.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuMul}`, [fpr(i.fs), fpr(i.ft)])); }
-	"div.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuDiv}`, [fpr(i.fs), fpr(i.ft)])); }
+	"add.s"(i: Instruction) { return scalarArithmetic(i, '+', CpuStateFields.fpuAdd); }
+	"sub.s"(i: Instruction) { return scalarArithmetic(i, '-', CpuStateFields.fpuAdd); }
+	"mul.s"(i: Instruction) { return scalarArithmetic(i, '*', CpuStateFields.fpuMul); }
+	"div.s"(i: Instruction) { return scalarArithmetic(i, '/', CpuStateFields.fpuDiv); }
 	"abs.s"(i: Instruction) { return assignFpr_I(i.fd, binop(fpr_i(i.fs), '&', imm32(0x7fffffff))); }
 	"sqrt.s"(i: Instruction) { return assignFpr(i.fd, call(`state.${CpuStateFields.fpuSqrt}`, [fpr(i.fs)])); }
 	"neg.s"(i: Instruction) { return assignFpr_I(i.fd, binop(fpr_i(i.fs), '^', imm32(0x80000000))); }

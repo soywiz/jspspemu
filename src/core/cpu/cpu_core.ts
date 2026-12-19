@@ -1067,6 +1067,12 @@ export class CpuState extends Instruction {
         return condition;
     }
 
+    get fastScalar() {
+        // Fast relies on the float32 register store for rounding and skips exception flags.
+        return this.config.vfpuPrecision === 'fast' && this.fcr31_rm === 0 &&
+            !this.fcr31_fs && (this.fcr31Exceptions & 0xf80) === 0;
+    }
+
     private setFpuExceptions(exceptions: number) {
         const previous = this.fcr31Exceptions;
         const enables = (previous >>> 7) & 31;

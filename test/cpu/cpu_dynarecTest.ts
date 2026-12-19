@@ -18,6 +18,37 @@ describe('Dynarec regions', () => {
         return state;
     }
 
+    it('uses fast scalar math only with compatible live FCR31 settings', () => {
+        const state = cpu();
+        // add.s, sub.s, mul.s, div.s with f1 and f2 as inputs
+        for (let op = 0; op < 4; op++) state.memory.sw(entry + op * 4, 0x46020800 | ((3 + op) << 6) | op);
+        state.memory.sw(entry + 16, ret);
+        state.memory.sw(entry + 20, 0);
+        const block = state.getFunction(entry);
+        function run(control: number, left = 1, right = 2 ** -24) {
+            state.setPC(entry);
+            state.fcr31 = control;
+            state.fpr[1] = left;
+            state.fpr[2] = right;
+            block.execute(state);
+            return state.fcr31;
+        }
+        assert.equal(run(0), 4); // Inexact sticky flag from add.s
+        state.config.vfpuPrecision = 'fast';
+        assert.equal(run(0), 0);
+        assert.equal(state.fpr[3], 1);
+        assert.equal(state.fpr[4], 1 - 2 ** -24);
+        assert.equal(state.fpr[5], 2 ** -24);
+        assert.equal(state.fpr[6], 2 ** 24);
+        run(2); // round up
+        assert.equal(state.fpr[3], 1 + 2 ** -23);
+        assert.equal(run(0x800) & 4, 4); // exception enables
+        run(1 << 24, 2 ** -126, 0.5); // flush subnormal product
+        assert.equal(state.fpr[5], 0);
+        state.config.vfpuPrecision = 'accurate';
+        assert.equal(run(0), 4);
+    });
+
     it('counts compiled instructions without entering the full clock check in each block', () => {
         const state = cpu();
         const clock = new KernelClock(() => {});
