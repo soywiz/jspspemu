@@ -260,7 +260,10 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
     var stencil = 0u;
     for (var lane = 0u; lane < 4u; lane++) {
         let pixel = restorePixels[row + (x + lane) / restoreScale];
-        if restoreScale > 1u { textureStore(restoreColor, vec2u(x + lane, id.y), unpack4x8unorm(pixel)); }
+        // Full-width native RGBA uses a single buffer-to-texture copy.
+        if restoreScale > 1u || restoreRows.w != size.x {
+            textureStore(restoreColor, vec2u(x + lane, id.y), unpack4x8unorm(pixel));
+        }
         stencil |= (pixel >> 24u) << (lane * 8u);
     }
     restoreStencil[id.y * (size.x / 4u) + id.x] = stencil;
@@ -730,13 +733,13 @@ export class Framebuffer {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
         if (!pipeline || !this.allowLazyReadback ||
-            (!rgb565 && (target.format !== PixelFormat.RGBA_8888 || target.stride !== drawWidth || target.rows < drawHeight))) return false;
+            (!rgb565 && (target.format !== PixelFormat.RGBA_8888 || target.stride !== target.width || target.rows < drawHeight))) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
-        const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number}[] = [];
+        const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depthRows?: number}[] = [];
         for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
             if (source.format !== PixelFormat.RGBA_5650 &&
-                (source.format !== PixelFormat.RGBA_8888 || source.width !== drawWidth)) continue;
+                (source.format !== PixelFormat.RGBA_8888 || source.width !== source.stride)) continue;
             const pitch = source.stride * source.bytes;
             const packedPitch = drawWidth * source.bytes;
             const nativeOffset = source.bytes === 2 ? drawWidth * this.capacity * 8 : 0;
@@ -754,6 +757,15 @@ export class Framebuffer {
                     sources.push({snapshot, start: first, end: next, sourceOffset: nativeOffset + row * packedPitch + column});
                     first = next;
                 }
+            }
+        }
+        // Depth snapshots cover complete translated banks. Decode to physical
+        // VRAM order before reinterpreting their surviving bytes as color.
+        for (const [pending, snapshot] of this.depthWrites) {
+            const depthRows = (pending.end - pending.start) / (drawWidth * 4);
+            for (const range of this.memory.pendingVramRanges(pending, address, end)) {
+                const first = (range.start + 3) & ~3, last = range.end & ~3;
+                if (first < last) sources.push({snapshot, start: first, end: last, sourceOffset: first - pending.start, depthRows});
             }
         }
         if (!sources.length) return false;
@@ -796,7 +808,9 @@ export class Framebuffer {
                     const copyStart = Math.max(first, source.start), copyEnd = Math.min(row.end, source.end);
                     if (copyStart >= copyEnd) continue;
                     uploadGap(first, copyStart, row.offset + first - row.start);
-                    encoder.copyBufferToBuffer(source.snapshot.buffer!, source.sourceOffset + copyStart - source.start, pixels,
+                    const buffer = source.depthRows ? this.decodePackedRows(encoder, source.snapshot, source.depthRows, this.decodeDepth!) :
+                        source.snapshot.buffer!;
+                    encoder.copyBufferToBuffer(buffer, source.sourceOffset + copyStart - source.start, pixels,
                         row.offset + copyStart - row.start, copyEnd - copyStart);
                     first = copyEnd;
                 }
@@ -813,8 +827,9 @@ export class Framebuffer {
         pass.setBindGroup(0, this.surface.restoreGroup);
         pass.dispatchWorkgroups(Math.ceil(target.width * this.ratio / 32), Math.ceil(height / 8));
         pass.end();
-        if (!rgb565 && this.ratio === 1) encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4},
-            {texture: this.color}, [this.width,this.height]);
+        if (!rgb565 && this.ratio === 1 && target.width === drawWidth) {
+            encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: this.color}, [this.width,height]);
+        }
         if (stencil) encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
             {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
         return true;
@@ -1054,7 +1069,7 @@ export class Framebuffer {
             const pending = memory.deferVramWrite(range.start, range.size, rowBytes, destination => {
                 writes.delete(pending);
                 copyDepth(destination);
-            }, address);
+            }, address, {writtenRowBytes: rowBytes, replaceOverlaps: true});
             writes.set(pending, snapshot);
         } else {
             memory.deferVramWrite(range.start, range.size, rowBytes, copyDepth, address);
