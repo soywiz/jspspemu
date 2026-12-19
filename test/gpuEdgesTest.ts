@@ -51,6 +51,55 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('reconstructs adjacent and mirrored palette tiles without sampling their atlas neighbours', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TPSM] = PixelFormat.PALETTE_T8;
+        data[Op.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        data[Op.TWRAP] = 0x101;
+        data[Op.TFLT] = 0x107;
+        const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
+        palette.set([0xff0000ff, 0xff00ff00, 0xffff0000]);
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            const inside = x >= 2 && x < 10 && y >= 2 && y < 10;
+            memory.sb(address + y * 16 + x, inside ? 1 + ((x + y) & 1) : 0);
+        }
+        const tile = (a: number, b: number) => {
+            const vertices = Int16Array.of(
+                2, 2, a, 2, 0, 10, 2, b, 2, 0,
+                2, 10, a, 10, 0, 10, 10, b, 10, 0);
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [tile(2, 10), tile(18, 10), tile(20, 36)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = true;
+            driver.setFramebufferSize(960, 544);
+            await driver.drawBatchesTransfer(transfer);
+            const precise = await pixels(driver);
+            assert.ok((precise(20, 9) & 255) > 0);
+            driver.preciseBlending = false;
+            for (const scale of [1, 2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let y = 2 * scale; y < 10 * scale; y++) for (let x = 2 * scale; x < 18 * scale; x++) {
+                    const u = Math.floor(x / scale), v = Math.floor(y / scale);
+                    const index = 1 + (((u < 10 ? u : 19 - u) + v) & 1);
+                    assert.equal(color(x, y), palette[index] & 0xffffff);
+                }
+                // A stretched strip still interpolates between different palette entries.
+                const mixed = color(24 * scale, 5 * scale);
+                assert.ok((mixed & 0xff00) > 0 && (mixed & 0xff0000) > 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps wrapped VRAM slices separate when scaling a through-mode strip', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
