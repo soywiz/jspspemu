@@ -1200,6 +1200,31 @@ describe('gpu', () => {
         tall.stage(encoder);
         assert.equal(tall.readback(), true);
         assert.equal(snapshots[snapshots.length - 1].depthRows, 272);
+
+        // A 64x64 offscreen pass may retain the LCD viewport and tighten
+        // its scissor for individual draws. Its tail is unrelated VRAM.
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        state.data[GpuOpCodes.FRAMEBUFPTR] = 0x154000;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 64;
+        state.data[GpuOpCodes.ZBUFPTR] = 0x158000;
+        state.data[GpuOpCodes.ZBUFWIDTH] = 64;
+        state.data[GpuOpCodes.REGION2] = state.data[GpuOpCodes.SCISSOR2] = 63 | (63 << 10);
+        tall.select(state, true, encoder);
+        assert.equal(tall.rows, 64);
+        state.data[GpuOpCodes.SCISSOR2] = 15 | (15 << 10);
+        assert.ok(!tall.changesTarget(state, true));
+        tall.markColorRows(0, 64 * tall.ratio);
+        tall.stage(encoder);
+        assert.equal(tall.readback(), true);
+        state.data[GpuOpCodes.FRAMEBUFPTR] = 0;
+        tall.select(state, false, encoder);
+        const beforeReturn = downloads;
+        state.data[GpuOpCodes.FRAMEBUFPTR] = 0x154000;
+        tall.select(state, true, encoder);
+        assert.equal(downloads, beforeReturn);
+        state.data[GpuOpCodes.SCISSOR2] = 63 | (75 << 10);
+        tall.select(state, true, encoder);
+        assert.equal(tall.rows, 272);
         tall.dispose();
     });
 

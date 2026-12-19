@@ -33,13 +33,20 @@ function colorTarget(state: GpuState) {
     const offset = state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
     const width = Math.min(drawWidth, stride);
     let rows = Math.min(renderHeight(state), Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes)));
-    // Small stencil effects can leave REGION2 set to the LCD. Only shorten
-    // the target when the full-width viewport and inclusive scissor agree.
+    // Narrow stencil effects can keep the LCD viewport. A full-width
+    // drawing region bounds the target even as individual scissors shrink.
     if (stride < drawWidth && (format === PixelFormat.RGBA_5551 || format === PixelFormat.RGBA_4444)) {
         const scissor = state.clipPlane;
-        const height = Math.abs(state.viewport.height * 2);
-        if (scissor.scissorEnabled && scissor.right + 1 === stride && Math.abs(state.viewport.width * 2) === stride &&
-            scissor.bottom + 1 === height) rows = Math.min(rows, height);
+        if (scissor.scissorEnabled) {
+            const {x2, y2} = state.region;
+            if (x2 + 1 === stride && scissor.right <= x2 && scissor.bottom <= y2) {
+                rows = Math.min(rows, y2 + 1);
+            } else if (scissor.right + 1 === stride && Math.abs(state.viewport.width * 2) === stride &&
+                scissor.bottom + 1 === Math.abs(state.viewport.height * 2)) {
+                // Other games leave the region at LCD size.
+                rows = Math.min(rows, scissor.bottom + 1);
+            }
+        }
     }
     if (!width || !rows) return;
     return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes,
