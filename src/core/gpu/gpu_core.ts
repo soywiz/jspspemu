@@ -1114,6 +1114,10 @@ export interface IdleGeState {
     lists: {valid: boolean; completed: boolean; status: DisplayListStatus}[];
 }
 
+// A submission can interleave hundreds of TRXKICKs with unrelated RAM textures.
+// Index only on the first upload and keep derived data out of save states.
+const vramTextureBatches = new WeakMap<OptimizedBatch[], {indexed: number, candidates: OptimizedBatch[]}>();
+
 export class PspGpu implements Component {
     private static readonly prepareInterrupt = registerStateCallback('gpu.prepareInterrupt', (pc: number, state: CpuState) => state.setGPR(6, pc));
     private static readonly interruptEntered = registerStateCallback('gpu.interruptEntered', (
@@ -1368,10 +1372,25 @@ export class PspGpu implements Component {
 		const upload = geVramUploadRange(data, command);
 		if (!upload || this.overlapsRenderTarget(upload.start, upload.start + upload.size)) return true;
 
+		let index = vramTextureBatches.get(this.batches);
+		if (!index) {
+			index = {indexed: 0, candidates: []};
+			vramTextureBatches.set(this.batches, index);
+		}
+		if (index.indexed < this.batches.length) {
+			const vram = this.memory.physicalViewRange(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
+			const live = (view: Uint8Array | null) => view && view.buffer === vram.buffer &&
+				view.byteOffset < vram.end && view.byteOffset + view.byteLength > vram.start;
+			while (index.indexed < this.batches.length) {
+				const batch = this.batches[index.indexed++];
+				if (live(batch.textureData) || batch.mipmapData?.some(live)) index.candidates.push(batch);
+			}
+		}
+		if (!index.candidates.length) return false;
 		// A later texture upload may replace VRAM views held by earlier draws.
 		const range = this.memory.physicalViewRange(upload.start, upload.size);
 		const copies = new Map<number, Uint8Array>();
-		for (const batch of this.batches) batch.snapshotUploadedTexture(range, copies);
+		for (const batch of index.candidates) batch.snapshotUploadedTexture(range, copies);
 		return false;
 	}
 
@@ -1469,6 +1488,7 @@ export class PspGpu implements Component {
 
 	private lastTime = 0;
 	materializeBatchTextures() {
+		vramTextureBatches.delete(this.batches);
 		for (const batch of this.batches) batch.materializeTexture();
 	}
 

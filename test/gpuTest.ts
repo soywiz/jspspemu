@@ -1399,6 +1399,34 @@ describe('gpu', () => {
         }
     });
 
+    it('skips RAM-only batches across uploads and snapshots newly queued VRAM mipmaps', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const state = new GpuState();
+        state.data[GpuOpCodes.TRXSBW] = 0x80008;
+        state.data[GpuOpCodes.TRXDBW] = 0x40008;
+        state.data[GpuOpCodes.TRXDBP] = 0x800;
+        state.data[GpuOpCodes.TRXSIZE] = 7;
+        const ram = gpu.drawBuffer.createBatch(state, PrimitiveType.TriangleStrip);
+        ram.textureData = memory.getPointerU8Array(Memory.MAIN_OFFSET, 32);
+        gpu.queueBatch(ram);
+        const destination = Memory.DEFAULT_FRAME_ADDRESS + 0x800;
+        let scans = 0;
+        Object_definePropertyTemporarilly(ram, 'snapshotUploadedTexture', {configurable: true, value: () => scans++}, () => {
+            assert.equal(gpu.transferNeedsBarrier(state.data, 1), false);
+            const batch = gpu.drawBuffer.createBatch(state, PrimitiveType.TriangleStrip);
+            batch.textureData = ram.textureData;
+            batch.mipmapData = [null, memory.getPointerU8Array(destination - 16, 32)];
+            gpu.queueBatch(batch);
+            memory.sw(destination, 42);
+            assert.equal(gpu.transferNeedsBarrier(state.data, 1), false);
+            memory.sw(destination, 77);
+            assert.equal(batch.mipmapData[1]![16], 42);
+            assert.equal(batch.textureData, ram.textureData);
+            assert.equal(scans, 0);
+        });
+    });
+
     it('runs a GE upload past disjoint draws while preserving their texture bytes', () => {
         const memory = createMemory(0x1000);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
