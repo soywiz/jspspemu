@@ -2,6 +2,7 @@ import {InvalidatableCpuFunction, InstructionCache} from "../core/cpu/cpu_core";
 import {PspControllerContributor} from "../core/controller";
 import {BaseAsyncStream} from "../global/stream";
 import {getStateCallback} from "../global/state_callback";
+import {ArrayBufferUtils} from "../global/utils";
 import {MyStorage} from "../hle/vfs/indexeddb";
 
 // HLE functions and wait callbacks close over live objects. Restore those objects
@@ -12,7 +13,7 @@ export class SaveState {
     constructor(root: object, liveObjects: readonly unknown[]) {
         const visited = new Set(liveObjects);
         const objects = new Set<object>();
-        const buffers: ArrayBuffer[] = [];
+        const buffers: ArrayBufferLike[] = [];
         const weakMaps: WeakMap<object, unknown>[] = [];
         const visit = (value: unknown) => {
             if (value === null || (typeof value !== 'object' && typeof value !== 'function') || visited.has(value)) return;
@@ -36,7 +37,7 @@ export class SaveState {
                 visit(value.buffer);
                 return;
             }
-            if (value instanceof ArrayBuffer) {
+            if (ArrayBufferUtils.isBuffer(value)) {
                 buffers.push(value);
                 return;
             }
@@ -105,7 +106,7 @@ export class SaveState {
     }
 }
 
-function saveBuffer(buffer: ArrayBuffer) {
+function saveBuffer(buffer: ArrayBufferLike) {
     const bytes = new Uint8Array(buffer);
     if (buffer.byteLength < 4 * 1024 * 1024 || buffer.byteLength % 4 !== 0) {
         const copy = bytes.slice();

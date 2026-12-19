@@ -6,7 +6,7 @@ import {DisplayFrameState, OptimizedBatch} from "../core/gpu/gpu_vertex";
 import {Integer64} from "../global/int64";
 import {getStateCallback, getStatePrototype, getStateTypeName, getStateTypePreparation, restoreStateCallback} from "../global/state_callback";
 import {BaseAsyncStream, BufferedAsyncStream, GrowableStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../global/stream";
-import {PromiseFast, WaitingThreadInfo} from "../global/utils";
+import {ArrayBufferUtils, PromiseFast, WaitingThreadInfo} from "../global/utils";
 import {HleDirectory, HleFile, Uri} from "../hle/manager/file";
 import {Callback} from "../hle/manager/callback";
 import type {ModuleWrapper} from "../hle/manager/module";
@@ -40,7 +40,7 @@ const pageSize = 4096;
 const maxFileSize = 256 * 1024 * 1024;
 const maxBufferBytes = 512 * 1024 * 1024;
 const maxMetadataSize = 16 * 1024 * 1024;
-const views = new Map<string, new (buffer: ArrayBuffer, offset: number, length: number) => ArrayBufferView>([
+const views = new Map<string, new (buffer: ArrayBufferLike, offset: number, length: number) => ArrayBufferView>([
     Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
     Uint8Array, Uint8ClampedArray, Uint16Array, Uint32Array, DataView,
 ].map(type => [type.name, type] as const));
@@ -101,7 +101,7 @@ export class StateBindings {
                 }
                 index++;
             }
-        } else if (!(value instanceof ArrayBuffer || value instanceof WeakMap || value instanceof Date)) {
+        } else if (!(ArrayBufferUtils.isBuffer(value) || value instanceof WeakMap || value instanceof Date)) {
             const prototype = Object.getPrototypeOf(value);
             const name = prototype?.constructor?.name;
             if (name && !this.types.has(name)) {
@@ -157,7 +157,7 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
         } else if (ArrayBuffer.isView(value)) {
             node = {kind: 'view', type: value.constructor.name, buffer: encode(value.buffer, path + '/buffer'),
                 offset: value.byteOffset, length: value instanceof DataView ? value.byteLength : (value as Uint8Array).length};
-        } else if (value instanceof ArrayBuffer) {
+        } else if (ArrayBufferUtils.isBuffer(value)) {
             const pages: Page[] = [];
             const bytes = new Uint8Array(value);
             const stride = bytes.length < 1024 * 1024 ? Math.max(1, bytes.length) : pageSize;
@@ -333,7 +333,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                 bufferBytes += node.size;
                 check(bufferBytes <= maxBufferBytes);
                 const buffer = anchor ?? new ArrayBuffer(node.size);
-                check(buffer instanceof ArrayBuffer && buffer.byteLength === node.size);
+                check(ArrayBufferUtils.isBuffer(buffer) && buffer.byteLength === node.size);
                 return objects[index] = buffer;
             }
             case 'wasm': {
@@ -348,7 +348,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
             case 'view': {
                 const view = views.get(node.type);
                 const buffer = read(node.buffer);
-                check(view && buffer instanceof ArrayBuffer);
+                check(view && ArrayBufferUtils.isBuffer(buffer));
                 check(Number.isSafeInteger(node.offset) && Number.isSafeInteger(node.length) && node.offset >= 0 && node.length >= 0);
                 if (anchor) {
                     check(ArrayBuffer.isView(anchor) && anchor.constructor === view && anchor.buffer === buffer &&
@@ -428,7 +428,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                     return {offset, bytes};
                 });
                 actions.push(() => {
-                    const buffer = new Uint8Array(target as ArrayBuffer);
+                    const buffer = new Uint8Array(target as ArrayBufferLike);
                     buffer.fill(0);
                     for (const {offset, bytes} of pages) buffer.set(bytes, offset);
                 });

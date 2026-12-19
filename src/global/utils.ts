@@ -563,6 +563,10 @@ if (!_self.requestAnimationFrame) {
 }
 
 export class ArrayBufferUtils {
+    static isBuffer(value: unknown): value is ArrayBufferLike {
+        return value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer);
+    }
+
     static equalBytes(a: Uint8Array, b: Uint8Array) {
         if (a.length !== b.length) return false;
         let offset = 0;

@@ -2,6 +2,7 @@ import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
 import {create as createMemory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
+import {SaveState} from "../src/emu/save_state";
 import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
 import {registerStateCallback} from "../src/global/state_callback";
@@ -247,6 +248,41 @@ describe('save states', () => {
         catch { failed = true; }
         assert.ok(failed);
         assert.equal(root.value, 63);
+    });
+
+    it('saves and restores shared RAM in session checkpoints', () => {
+        const ram = new SharedArrayBuffer(4 * 1024 * 1024);
+        const bytes = new Uint8Array(ram);
+        const words = new Uint32Array(ram);
+        words[2048] = 0x12345678;
+        const state = new SaveState({bytes, words}, []);
+
+        words[2048] = 0;
+        bytes[4096] = 42;
+        state.restore();
+        assert.equal(words[2048], 0x12345678);
+        assert.equal(bytes[4096], 0);
+    });
+
+    it('keeps persistent saves compatible between shared and ordinary RAM', () => {
+        const size = 2 * 1024 * 1024;
+        const layouts = [new ArrayBuffer(size), new SharedArrayBuffer(size)];
+        for (const [index, ram] of layouts.entries()) {
+            const root = {bytes: new Uint8Array(ram), word: new DataView(ram, 8192, 4)};
+            root.word.setUint32(0, 0x12345678, true);
+            const state = encodeState(root, new StateBindings(root, {}), 'memory', 10, true);
+            assert.ok(state.byteLength < 8192);
+
+            const target = layouts[1 - index];
+            const next = {bytes: new Uint8Array(target), word: new DataView(target, 8192, 4)};
+            next.bytes.fill(42);
+            decodeState(state, new StateBindings(next, {}), 'memory').restore();
+
+            assert.equal(next.bytes.buffer, target);
+            assert.equal(next.word.buffer, target);
+            assert.equal(next.word.getUint32(0, true), 0x12345678);
+            assert.equal(next.bytes[4096], 0);
+        }
     });
 
     it('saves and restores independent slots while preserving the original default slot', async () => {
