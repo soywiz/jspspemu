@@ -32,6 +32,8 @@ export class Device {
     }
 }
 
+function isUmdDevice(name: string) { return /^(disc|umd)[01]$/.test(name); }
+
 export class HleFile {
 	cursor = 0;
 	onAsyncComplete?: () => void;
@@ -40,6 +42,7 @@ export class HleFile {
 	}
 
     get onMemoryStick() { return this.device === 'ms0' || this.device === 'fatms0' || this.device === 'mscmhc0'; }
+    get onUmd() { return isUmdDevice(this.device); }
 
 	close() {
 		this.entry.close();
@@ -140,7 +143,7 @@ export class FileManager {
 			if (/^flash[0-3]$/.test(device.name) && !children.some(child => child.name === '.')) {
 				return new HleDirectory([{...entry.stat(), name: '.'}, ...children], false);
 			}
-			return new HleDirectory(children, /^(disc|umd)[01]$/.test(device.name));
+            return new HleDirectory(children, isUmdDevice(device.name));
 		} finally {
 			entry.close();
 		}

@@ -69,6 +69,32 @@ describe('iso', () => {
         }
     });
 
+    it('paces cached asynchronous UMD reads in bytes even when the caller uses sectors', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('UMD reader', 0, 0x20, 0x22000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const sectors = 64, bytes = sectors * SECTOR_SIZE;
+            for (const [path, length] of [['umd0:', sectors], ['disc1:/sce_lbn0x0_size0x20000', bytes]] as const) {
+                const handle = await io.sceIoOpen(path, FileOpenFlags.Read, 0, thread);
+                if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open ' + path);
+                let elapsed = 0;
+                const start = manager.clock.microseconds;
+                io.getFileById(handle).onAsyncComplete = () => { elapsed = manager.clock.microseconds - start; };
+                assert.equal(io.sceIoReadAsync(thread, handle, thread.stackPartition.low, length), 0);
+                assert.equal(await collectIoResult(io, thread, handle), length);
+                assert.ok(elapsed >= Math.floor(bytes / 4.2), `${path} completed after ${elapsed} us`);
+                assert.equal(io.sceIoClose(handle, thread), 0);
+            }
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reads sectors through a UMD device path with a file name', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();

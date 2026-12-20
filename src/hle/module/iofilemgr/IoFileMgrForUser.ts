@@ -466,7 +466,11 @@ export class IoFileMgrForUser {
         const byteLength = outputLength * file.entry.blockSize;
         const error = this.bufferError(outputPointer, byteLength);
         if (error) return error;
-        return this.asyncIo.start(fileId, file, thread, Math.max(100, byteLength / 100),
+        // A cached UMD read still occupies the drive. Publishing it immediately
+        // can let a level load finish before its sound banks are ready.
+        // AsyncIo counts host I/O against this deadline in guest microseconds.
+        const transferUs = file.onUmd ? Math.min(byteLength, Math.max(0, file.entry.size - file.cursor)) / 4.2 : byteLength / 100;
+        return this.asyncIo.start(fileId, file, thread, Math.max(100, transferUs),
             IoFileMgrForUser.readAsyncOperation({module: this, file, thread, address: outputPointer, length: byteLength}));
 	}
 
