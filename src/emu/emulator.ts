@@ -138,6 +138,8 @@ export class Emulator {
     prepareDisplaySave?: () => Promise<boolean>;
     prepareDisplayRestore?: () => Promise<void>;
     onRuntimeStarted?: () => void;
+    onStateSlotsChanged?: () => void;
+    persistSaveStates = typeof indexedDB !== 'undefined';
 
     get hasSavedState() { return this.hasStateInSlot(1); }
 
@@ -494,8 +496,8 @@ export class Emulator {
 		console.log(psf.entriesByName);
 	}
 
-    private preparePersistedState(executable: ArrayBuffer) {
-        if (typeof indexedDB === 'undefined') return;
+    private async preparePersistedState(executable: ArrayBuffer) {
+        if (!this.persistSaveStates) return;
         const hash = Stream.fromSize(20);
         sha1Hash.digest(Stream.fromArrayBuffer(executable), executable.byteLength, hash);
         const digest = Array.from(hash.toUInt8Array(), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -503,7 +505,12 @@ export class Emulator {
         const game = id + '-' + digest + '-' + this.cpuConfig.backend;
         const bindings = new StateBindings(this.context, this.stateReferences());
         this.moduleManager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
-        this.persistentState = {game, bindings, available: new Set()};
+        const persistent = this.persistentState = {game, bindings, available: new Set<number>()};
+        const files = saveStateSlots.map(slot => this.stateFile(game, slot));
+        const existing = await this.storageVfs.filterExistingPaths(files);
+        for (const [index, slot] of saveStateSlots.entries()) {
+            if (existing.has(files[index])) persistent.available.add(slot);
+        }
     }
 
 	public onPic0 = new Signal1<Uint8Array>();
@@ -636,9 +643,16 @@ export class Emulator {
                     };
                 }
                 thread.state.GP = moduleInfo.gp
+                // LoadExec builds a fresh runtime. Its callbacks and slots belong
+                // to the new executable even when it shares the launcher's disc ID.
+                const context = this.context;
+                await this.preparePersistedState(executableArrayBuffer);
+                if (context !== this.context || !this.threadManager.running) return;
+                // While IndexedDB was pending the scheduler could observe zero
+                // runnable threads. Only enable automatic exit at thread start.
                 this.threadManager.exitWhenThreadsFinish = replacing;
-                if (!replacing) this.preparePersistedState(executableArrayBuffer);
                 thread.start();
+                if (replacing) this.onStateSlotsChanged?.();
                 return;
             }
             default:
@@ -691,16 +705,7 @@ export class Emulator {
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
-            const result = await this._loadAndExecuteAsync(asyncStream, guestPath);
-            const persistent = this.persistentState;
-            if (persistent) {
-                const files = saveStateSlots.map(slot => this.stateFile(persistent.game, slot));
-                const existing = await this.storageVfs.filterExistingPaths(files);
-                for (const [index, slot] of saveStateSlots.entries()) {
-                    if (existing.has(files[index])) persistent.available.add(slot);
-                }
-            }
-            return result;
+            return await this._loadAndExecuteAsync(asyncStream, guestPath);
         } catch (e) {
 			console.error(e);
 			if (e instanceof Error && e.stack) console.error(e.stack);

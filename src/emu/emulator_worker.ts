@@ -66,6 +66,7 @@ class WorkerRuntime {
         EmulatorUI.showError = message => this.showDialog(message);
         emulator.onPic0.add(data => reply({kind: 'gameIcon', data}, [data.buffer as ArrayBuffer]));
         emulator.onRuntimeStarted = () => this.startGraphics();
+        emulator.onStateSlotsChanged = () => reply({kind: 'stateSlots', slots: saveStateSlots.filter(slot => emulator.hasStateInSlot(slot))});
         emulator.captureDisplayFrame = () => this.displayFrame;
         emulator.prepareDisplaySave = () => this.prepareSave();
         emulator.prepareDisplayRestore = () => this.prepareRestore();

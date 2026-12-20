@@ -152,6 +152,7 @@ async function initializeController() {
         initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
+        controller.onStateSlotsChanged = updateStateControls;
         return controller;
     } finally {
         initializing = undefined;

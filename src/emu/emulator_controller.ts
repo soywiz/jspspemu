@@ -17,6 +17,8 @@ import { WorkerPspDrawDriver } from './gpu_worker_driver';
 import { EmulatorUI, SystemDialogs } from '../ui/emulator_ui';
 
 export class EmulatorController {
+    set onStateSlotsChanged(callback: () => void) { this.emulator.onStateSlotsChanged = callback; }
+
     static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
                         debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement, worker: boolean) {
         const emulator = new Emulator();

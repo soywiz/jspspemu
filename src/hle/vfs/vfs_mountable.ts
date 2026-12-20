@@ -12,7 +12,12 @@ export class MountableVfs extends Vfs {
 	}
 
 	mountFileData(path: string, data: ArrayBuffer) {
-		this.mounts.unshift(new MountableEntry(this.normalizePath(path), null as any, new MemoryVfsEntry(path, data)));
+		const normalized = this.normalizePath(path);
+		// LoadExec remounts virtual/EBOOT.ELF. Keeping shadowed copies would
+		// make save-state paths depend on the sequence of previous launches.
+		const previous = this.mounts.findIndex(entry => entry.file && entry.path === normalized);
+		if (previous >= 0) this.mounts.splice(previous, 1);
+		this.mounts.unshift(new MountableEntry(normalized, null as any, new MemoryVfsEntry(path, data)));
 	}
 
 	private normalizePath(path: string) {

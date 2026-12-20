@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
@@ -348,6 +349,45 @@ describe('save states', () => {
                 assert.equal(emulator.memory.lbu(address), 0);
             };
             assert.equal(await previous.loadExec?.('host0:/replacement.elf', undefined), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('persists and rediscovers only the active executable’s slots after sceKernelLoadExec', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        try {
+            const storage = emulator['storageVfs'];
+            const checkPaths = storage.filterExistingPaths.bind(storage);
+            storage.filterExistingPaths = async paths => {
+                // IndexedDB yields to the scheduler before the main thread starts.
+                emulator.context.threadManager.eventOcurredCallback();
+                return checkPaths(paths);
+            };
+            const files = new MemoryVfs();
+            for (const name of ['displayWait', 'cubevfpu']) {
+                files.addFile('/' + name + '.prx', Uint8Array.from(readFileSync('data/samples/' + name + '.prx')).buffer);
+            }
+            emulator.fileManager.mount('host0', files);
+            const launch = async (name: string) => {
+                assert.equal(await emulator.context.loadExec?.('host0:/' + name + '.prx', undefined), 0);
+            };
+            const slots: boolean[] = [];
+            emulator.onStateSlotsChanged = () => slots.push(emulator.hasStateInSlot(3));
+            await launch('displayWait');
+            const address = 0x09001000;
+            emulator.memory.sb(address, 67);
+            await emulator.saveState(3);
+            await launch('cubevfpu');
+            assert.ok(!emulator.hasStateInSlot(3));
+            await launch('displayWait');
+            assert.ok(emulator.hasStateInSlot(3));
+            assert.equal(slots.join(','), 'false,false,true');
+            assert.equal(emulator.memory.lbu(address), 0);
+            await emulator.loadState(3);
+            assert.equal(emulator.memory.lbu(address), 67);
         } finally {
             emulator.stop();
         }

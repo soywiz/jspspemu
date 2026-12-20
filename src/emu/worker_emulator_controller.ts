@@ -60,6 +60,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private sequence = 0;
     private session?: PlayerSession;
     private savedSlots = new Set<number>();
+    onStateSlotsChanged?: () => void;
     private inputBlocked = false;
     private frame = 0;
     private statsTimer?: number;
@@ -103,6 +104,10 @@ export class WorkerEmulatorController implements DebugRenderer {
     private receive(session: PlayerSession, message: EmulatorWorkerReply) {
         if (this.session !== session) return;
         switch (message.kind) {
+            case 'stateSlots':
+                this.savedSlots = new Set(message.slots);
+                this.onStateSlotsChanged?.();
+                break;
             case 'result':
                 this.savedSlots = new Set(message.slots);
                 this.complete(session.cpuReplies, message);
