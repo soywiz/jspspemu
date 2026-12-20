@@ -1475,14 +1475,45 @@ export class Framebuffer {
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
         const rowBytes = stride * 2;
         const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
-        this.invalidateScanout(range.start, range.start + range.size);
+        const translation = memory.vramTranslation;
+        const replace = !!snapshot.buffer && stride === width && translation > 0 &&
+            !(offset % translation) && !((rows * rowBytes) % translation);
+        if (replace && range.size !== rows * rowBytes) {
+            // Mirror 3 swaps the two halves of each bank. A partial bank
+            // can leave live color data in the gap between physical runs.
+            const half = memory.vramMappedRange(address, 1).size / 2;
+            if (half % rowBytes === 0) {
+                for (let first = 0; first < rows;) {
+                    const source = address + first * rowBytes;
+                    const remaining = (rows - first) * rowBytes;
+                    const whole = source % (half * 2) === 0 ? remaining - remaining % (half * 2) : 0;
+                    const start = memory.mapVramAddress(source) & ~((whole ? half * 2 : translation) - 1);
+                    const size = whole || Math.min(remaining, half - source % half);
+                    const end = first + size / rowBytes;
+                    this.storeDepthSpan(snapshot, address, stride, first, end, start, size, true);
+                    first = end;
+                }
+                return;
+            }
+        }
+        const full = replace && range.size === rows * rowBytes;
+        // The depth texture shader currently decodes complete 0x400 banks.
+        const decode = full && !!this.decodeDepth && translation === 0x400 && !(stride & 15) && !(rows & 7);
+        this.storeDepthSpan(snapshot, address, stride, 0, rows, range.start, range.size, full, decode);
+    }
+
+    private storeDepthSpan(snapshot: FramebufferSnapshot, address: number, stride: number, first: number, end: number,
+                           start: number, size: number, replace: boolean, decode = false) {
+        const memory = this.memory;
+        const rowBytes = stride * 2, width = Math.min(drawWidth, stride);
+        this.invalidateScanout(start, start + size);
         const copyDepth = snapshot.retain((destination, data) => {
             const depthStart = data.length / 2;
-            for (let y = 0; y < rows; y++) {
+            for (let y = first; y < end; y++) {
                 for (let x = 0; x < width;) {
                     const virtual = address + y * rowBytes + x * 2;
                     const run = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
-                    let physical = memory.mapVramAddress(virtual) - range.start;
+                    let physical = memory.mapVramAddress(virtual) - start;
                     for (let n = 0; n < run; n++, physical += 2) {
                         const z = data[depthStart + y * drawWidth + x + n];
                         destination[physical] = z;
@@ -1492,17 +1523,11 @@ export class Framebuffer {
                 }
             }
         });
-        if (this.decodeDepth && snapshot.buffer && stride === width && memory.vramTranslation === 0x400 &&
-            !(offset & 0x3fff) && !((rows * rowBytes) & 0x3fff) && !(stride & 15) && !(rows & 7)) {
-            const writes = this.depthWrites;
-            const pending = memory.deferVramWrite(range.start, range.size, rowBytes, destination => {
-                writes.delete(pending);
-                copyDepth(destination);
-            }, address, {writtenRowBytes: rowBytes, replaceOverlaps: true});
-            writes.set(pending, snapshot);
-        } else {
-            memory.deferVramWrite(range.start, range.size, rowBytes, copyDepth, address);
-        }
+        const pending = memory.deferVramWrite(start, size, rowBytes, destination => {
+            if (decode) this.depthWrites.delete(pending);
+            copyDepth(destination);
+        }, address + first * rowBytes, replace ? {writtenRowBytes: rowBytes, replaceOverlaps: true} : undefined);
+        if (decode) this.depthWrites.set(pending, snapshot);
     }
 
     readFramebuffer() {

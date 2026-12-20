@@ -1917,6 +1917,46 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('replaces translated depth without reading older surfaces or discarding gaps between banks', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: 512, depthOffset: 0, depthWrites: new Map(), decodeDepth: [],
+        });
+        for (const [translation, rows, offset] of [
+            [0x1000, 272, 0], [0x1000, 308, 0], [0x1000, 252, 0x9000], [0x800, 276, 0], [0x200, 277, 0],
+        ]) {
+            memory.setEdramTranslation(translation);
+            frame.endDepthRow = rows;
+            frame.depthOffset = offset;
+            const size = 0x50000;
+            const expected = new Uint16Array(size / 2).fill(0xcafe);
+            let reads = 0, releases = 0;
+            memory.deferVramWrite(base, size, 1024, destination => {
+                if (!destination) return;
+                reads++;
+                new Uint16Array(destination.buffer, destination.byteOffset, size / 2).fill(0xcafe);
+            });
+            for (const value of [0, 13]) {
+                const pixels = new Uint32Array(512 * rows * 2);
+                for (let i = 0; i < 512 * rows; i++) {
+                    const physical = memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + offset + i * 2);
+                    expected[(physical - base) / 2] = pixels[512 * rows + i] = (i * value + 19) & 0xffff;
+                }
+                const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, () => releases++, {} as GPUBuffer);
+                frame.storeDepth(offset, 512, snapshot);
+                snapshot.release();
+            }
+            assert.equal(reads, 0);
+            assert.equal(releases, 1);
+            const data = memory.readBytes(base, size);
+            const actual = new Uint16Array(data.buffer, data.byteOffset, size / 2);
+            assert.equal(actual.findIndex((v, i) => v !== expected[i]), -1);
+            assert.equal(reads, 2);
+            assert.equal(releases, 2);
+        }
+    });
+
     it('keeps original CLUT32 indices for saved batches and rejects partial color views', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64, pitch = width * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
