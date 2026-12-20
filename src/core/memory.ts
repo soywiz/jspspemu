@@ -61,9 +61,30 @@ export interface DisplayRows {
 
 type VramAccess = (start: number, size: number, writing: boolean, rows?: DisplayRows) => void;
 
-function mergeVramRange(ranges: VramRange[], start: number, end: number) {
+function mergeVramRange(ranges: VramRange[], start: number, end: number, hint = 0) {
+    // Consecutive command words often extend a list below other dirty regions.
+    // Recheck both ends because a flush can split or replace the ranges.
+    const previous = ranges[hint];
+    if (previous && previous.end === start && (hint + 1 === ranges.length || ranges[hint + 1].start > end)) {
+        previous.end = end;
+        return hint;
+    }
+
+    // Most out-of-order writes are near the tail. Bound the backward scan
+    // for fragmented lists by finding the first touching interval by end.
+    const tail = 8;
     let first = ranges.length;
-    while (first > 0 && ranges[first - 1].end >= start) first--;
+    if (first >= tail && ranges[first - tail].end >= start) {
+        let low = 0;
+        first -= tail;
+        while (low < first) {
+            const middle = (low + first) >>> 1;
+            if (ranges[middle].end < start) low = middle + 1;
+            else first = middle;
+        }
+    } else {
+        while (first > 0 && ranges[first - 1].end >= start) first--;
+    }
     let last = first;
     let high = end;
     while (last < ranges.length && ranges[last].start <= high) high = Math.max(high, ranges[last++].end);
@@ -74,6 +95,7 @@ function mergeVramRange(ranges: VramRange[], start: number, end: number) {
     } else {
         ranges.splice(first, 0, {start, end});
     }
+    return first;
 }
 
 function overlapsVramWrite(start: number, end: number, address: number, write: PendingVramWrite, rows?: DisplayRows) {
@@ -206,6 +228,7 @@ export abstract class Memory {
 
     private readonly pendingVramWrites = new Map<PendingVramWrite, true>();
     private cpuVramWrites: VramRange[] = [];
+    private cpuVramWriteIndex = 0;
     private edramTranslation = 0x400;
     private edramBankXor = 0x2040;
     private edramRotateMask = 0x3E0;
@@ -264,7 +287,7 @@ export abstract class Memory {
         start = Math.max(start, base);
         if (start >= end) return;
 
-        mergeVramRange(this.cpuVramWrites, start, end);
+        this.cpuVramWriteIndex = mergeVramRange(this.cpuVramWrites, start, end, this.cpuVramWriteIndex);
     }
 
     hasCpuVramWrites(start: number, size: number) {

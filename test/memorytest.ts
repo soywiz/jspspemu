@@ -8,6 +8,42 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('locates an early overwrite without scanning all later VRAM intervals', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const pending = memory.deferVramWrite(base, 8192, 8192, () => {});
+        const spans = Array.from({length: 512}, (_, i) => {
+            const start = base + 16 * i + 4;
+            return {start, end: start + 4};
+        });
+        let probes = 0;
+        pending.overwritten = new Proxy(spans, {
+            get(target, key, receiver) {
+                if (key !== 'length') probes++;
+                return Reflect.get(target, key, receiver);
+            }
+        });
+        memory.invalidateVramRanges([{start: base + 24, end: base + 28}]);
+        assert.ok(probes < 32, `Looked up ${probes} intervals`);
+        assert.equal(spans[1].end, base + 28);
+        assert.equal(spans.length, 512);
+    });
+
+    it('extends consecutive VRAM stores up to a gap and merges ranges only when they touch', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const take = () => memory.takeCpuVramWriteRanges().map(r => [r.start - base, r.end - base].join('-')).join();
+        for (const offset of [64, 32, 12, 0, 4]) memory.sw(base + offset, 1);
+        assert.ok(!memory.hasCpuVramWrites(base + 8, 4));
+        memory.sw(base + 8, 2);
+        assert.equal(take(), '0-16,32-36,64-68');
+        // The next series starts in an empty list, then a partial flush splits it.
+        memory.writeUint8Array(base, new Uint8Array(32));
+        memory.takeCpuVramWrites(base + 8, 16);
+        for (const offset of [8, 12, 16, 20]) memory.sw(base + offset, 3);
+        assert.equal(take(), '0-32');
+    });
+
     it('keeps scanout padding lazy until a CPU read and resolves a write that crosses the next row', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS + 4;
