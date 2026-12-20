@@ -1045,9 +1045,12 @@ export class Framebuffer {
                 if (target.format !== format || !this.memory.hasPendingVramWrite(pending.start, pending)) continue;
                 const delta = (physical - target.address) / bytes;
                 const y = Math.floor(delta / target.stride), column = delta - y * target.stride;
-                if (y < firstRow || y >= endRow || column + count > target.width) continue;
-                parts.push({snapshot, offset: y * drawWidth + column, first: row, end: row + 1, x, width: count});
-                x += count;
+                if (y < firstRow || y >= endRow || column >= target.width) continue;
+                // A contiguous filter tap can span several narrow target rows.
+                // Recheck the owner and physical address at each row boundary.
+                const run = Math.min(count, target.width - column);
+                parts.push({snapshot, offset: y * drawWidth + column, first: row, end: row + 1, x, width: run});
+                x += run;
                 continue runs;
             }
             // A contiguous 32-bit filter row can straddle narrow 16-bit

@@ -2700,6 +2700,42 @@ describe('gpu', () => {
         }
     });
 
+    it('assembles a wrapped filter row from two narrower rows of the next render target', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), capacity: 272, restoreRGBA: {},
+        });
+        const format = PixelFormat.RGBA_8888, half = drawWidth / 2;
+        let reads = 0;
+        const store = (start: number, width: number, rows: number) => {
+            const pixels = Uint32Array.from({length: drawWidth * rows}, (_, i) => i + 1);
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address: start, width, stride: width, rows, bytes: 4, format}, snapshot, 0, rows);
+            snapshot.release();
+        };
+        store(address, drawWidth, 272);
+        store(address + 400 * pitch, half, 256);
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        state.data[GpuOpCodes.TSIZE0] = 0x0909;
+        state.data[GpuOpCodes.TPSM] = format;
+        const resident = frame.captureTexture(state.texture, 272) as ResidentFramebufferTexture;
+        assert.ok(resident);
+        assert.equal(reads, 0);
+        const copies: string[] = [];
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}})} as unknown as GPUDevice;
+        const encoder = {copyBufferToTexture({offset}: {offset: number}, {origin}: {origin: number[]}, size: number[]) {
+            if (origin[1] === 511) copies.push([origin[0], offset / pitch, ...size].join());
+        }} as unknown as GPUCommandEncoder;
+        resident.upload(device, encoder, new GpuStats());
+        assert.equal(copies.join('/'), '0,222,256,1/256,223,256,1');
+        const data = resident.read();
+        const expected = memory.readBytes(address + 511 * pitch, pitch);
+        assert.equal(expected.findIndex((byte, i) => byte !== data[511 * pitch + i]), -1);
+        resident.release();
+    });
+
     it('keeps wrapped through slices and their mirrored last filter row on the GPU', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);
