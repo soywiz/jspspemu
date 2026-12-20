@@ -48,6 +48,7 @@ class WorkerGpu extends PspGpu {
     readonly workerCallbacks = new Map<number, PspGpuCallback>();
     private stallList?: number;
     private stallSequence = 0;
+    private readonly stallWrites: GeVramChanges['writes'] = [];
 
     constructor(memory: Memory, display: DummyPspDisplay, private workerInterrupts: GeWorkerInterrupts, stats: GpuStats) {
         super(memory, display, workerInterrupts, stats);
@@ -74,8 +75,17 @@ class WorkerGpu extends PspGpu {
             return this.finishRenderTargetWrites();
         } finally {
             // Close before returning to the list runner, even on a draw error.
-            list.updateStall(mailbox.endDrawingStall());
+            list.updateStall(mailbox.endDrawingStall(this.stallWrites));
+            if (!this.renderPending) this.flushStallWrites();
         }
+    }
+
+    // Let the active draw finish using its targets before applying CPU
+    // overwrites, unless a subsequent ordered request needs them first.
+    flushStallWrites() {
+        if (!this.stallWrites.length) return;
+        this.memory.invalidateVramRanges(this.stallWrites);
+        this.stallWrites.length = 0;
     }
 
     makeInterrupt(id: number, token: number, pc: number, finish: boolean, onEnter?: () => void) {
@@ -104,6 +114,7 @@ export class GeListProcessor {
         this.gpu.onDrawBatches.add((buffer, batches) => {
             void this.draw(buffer, batches)
                 .catch(error => this.reportError(error)).finally(() => {
+                    this.gpu.flushStallWrites();
                     this.publishPendingVram();
                     this.resumeAfterDraw();
                     this.checkAfterDecode();
@@ -133,6 +144,7 @@ export class GeListProcessor {
 
     handle(request: GeListRequest) {
         try {
+            this.gpu.flushStallWrites();
             switch (request.kind) {
                 case 'command':
                     this.updateVram(request.vram);

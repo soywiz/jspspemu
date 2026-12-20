@@ -347,11 +347,12 @@ describe('gpu', () => {
         const start = Memory.MAIN_OFFSET + 0x100;
         const vram = {translation: memory.vramTranslation, writes: []};
         const updates: boolean[] = [];
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 0x1000;
         const worker = new GeListProcessor(memory, new GpuStats(), ge, () => {}, async () => {
-            updates.push(cpu.tryAdvanceStall(start + 12));
-            updates.push(cpu.tryAdvanceStall(start + 8));
+            updates.push(cpu.tryAdvanceStall(start + 12, [{start: base, end: base + 2}]));
+            updates.push(cpu.tryAdvanceStall(start + 8, [{start: base + 2, end: base + 4}]));
             updates.push(cpu.tryAdvanceStall(0));
-            updates.push(cpu.tryAdvanceStall((start + 16) | 0x40000000));
+            updates.push(cpu.tryAdvanceStall((start + 16) | 0x40000000, [{start: base + 4, end: base + 8}]));
         }, () => {});
         const target = new GpuState();
         target.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
@@ -377,8 +378,12 @@ describe('gpu', () => {
             assert.equal(updates.join(), 'true,true,false,false,true');
             assert.equal(cpu.wait(3), 0);
             assert.ok(!cpu.tryAdvanceStall(start + 20));
+            assert.ok(!memory.hasCpuVramWrites(base, 8));
             await Promise.resolve();
             await Promise.resolve();
+            assert.ok(memory.cpuVramWritesCover(base, 2));
+            assert.ok(!memory.hasCpuVramWrites(base + 2, 2));
+            assert.ok(memory.cpuVramWritesCover(base + 4, 4));
             assert.equal(worker.gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE] & 1, 1);
             draw();
             stall(6, start + 24);
@@ -388,18 +393,21 @@ describe('gpu', () => {
         }
     });
 
-    it('publishes forward stalls directly only while the same list is drawing with unchanged VRAM', () => {
+    it('publishes small VRAM ranges with forward stalls only while the same list is drawing', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create(), ge = new GeListMailbox(mailbox.buffer);
         const local = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
         const posted: number[] = [];
+        const sent: number[] = [];
         const port = {onmessage: null, onmessageerror: null, postMessage(request: GeListRequest) {
             if (request.kind !== 'command') return;
             posted.push(request.sequence);
+            sent.push(request.vram.writes.length);
             ge.publish(request.sequence, 0);
         }, close() {}};
         const client = new GeListClient(port, mailbox, local, memory, error => { throw error; });
         const start = Memory.MAIN_OFFSET + 0x100;
+        const writes: {start: number; end: number}[] = [];
         try {
             assert.equal(client.updateStallAddr(1, start), 0);
             ge.offerStall(2);
@@ -408,20 +416,55 @@ describe('gpu', () => {
             assert.equal(client.updateStallAddr(1, start + 8), 0);
             memory.sw(Memory.DEFAULT_FRAME_ADDRESS, 42);
             assert.equal(client.updateStallAddr(1, start + 12), 0);
-            assert.equal(ge.endDrawingStall(), start + 8);
+            assert.equal(ge.endDrawingStall(writes), start + 12);
+            assert.equal(writes.length, 1);
+            assert.equal(writes[0].start, Memory.DEFAULT_FRAME_ADDRESS);
+            assert.equal(writes[0].end, Memory.DEFAULT_FRAME_ADDRESS + 4);
             ge.offerStall(5);
             assert.ok(ge.beginDrawingStall(5, start + 12));
             assert.equal(client.updateStallAddr(2, start + 16), 0);
-            assert.equal(ge.endDrawingStall(), start + 12);
+            assert.equal(ge.endDrawingStall(writes), start + 12);
+            assert.equal(writes.length, 1);
             assert.equal(client.updateStallAddr(2, start + 20), 0);
-            assert.equal(posted.join(), '1,4,5,6');
+            assert.equal(posted.join(), '1,5,6');
             ge.offerStall(7);
-            assert.ok(mailbox.tryStall(7, 0));
-            assert.ok(!ge.beginDrawingStall(7, start));
+            assert.ok(ge.beginDrawingStall(7, start));
+            for (let i = 0; i < 16; i++) memory.sw(Memory.DEFAULT_FRAME_ADDRESS + i * 8, i);
+            assert.equal(client.updateStallAddr(2, start + 24), 0);
+            assert.equal(sent.join(), '0,0,0,16');
+            assert.equal(ge.endDrawingStall(writes), start);
+            assert.equal(writes.length, 1);
+            ge.offerStall(8);
+            assert.ok(mailbox.tryStall(8, 0));
+            assert.ok(!ge.beginDrawingStall(8, start));
             assert.equal(ge.takeStall(), 0);
         } finally {
             client.close();
         }
+    });
+
+    it('keeps already published writes intact on stall overflow, close and a new draw', () => {
+        const cpu = GeListMailbox.create(), ge = new GeListMailbox(cpu.buffer);
+        const start = Memory.MAIN_OFFSET;
+        const ranges = Array.from({length: 16}, (_, i) => {
+            const start = Memory.DEFAULT_FRAME_ADDRESS + 8 * i;
+            return {start, end: start + 2};
+        });
+        const writes: typeof ranges = [];
+        ge.offerStall(1);
+        assert.ok(ge.beginDrawingStall(1, start));
+        assert.ok(cpu.tryAdvanceStall(start + 4, ranges.slice(0, 7)));
+        assert.ok(!cpu.tryAdvanceStall(start + 8, ranges.slice(7)));
+        assert.ok(cpu.tryAdvanceStall(start + 8, ranges.slice(7, 15)));
+        assert.ok(cpu.tryAdvanceStall(Memory.MASK - 3));
+        cpu.data.fill(0xff);
+        assert.equal(ge.endDrawingStall(writes), Memory.MASK - 3);
+        assert.equal(JSON.stringify(writes), JSON.stringify(ranges.slice(0, 15)));
+        assert.ok(!cpu.tryAdvanceStall(start + 12, ranges));
+        ge.offerStall(2);
+        assert.ok(ge.beginDrawingStall(2, start));
+        assert.equal(ge.endDrawingStall(writes), start);
+        assert.equal(writes.length, 15);
     });
 
     it('keeps stall updates on the port across VRAM writes, list changes and intervening messages', () => {

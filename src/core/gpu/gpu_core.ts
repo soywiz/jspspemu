@@ -1177,7 +1177,7 @@ export class PspGpu implements Component {
 	callbacks = new UidCollection<PspGpuCallback>(1);
 	private vblankSubscription?: Cancelable;
 
-	constructor(private memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats,
+	constructor(protected readonly memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats,
 	            private clock?: EmulatedClock) {
         this.drawBuffer = new OptimizedDrawBuffer(memory);
 		this.listRunner = new PspGpuListRunner(memory, this.stats, this, clock);

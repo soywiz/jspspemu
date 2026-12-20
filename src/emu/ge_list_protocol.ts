@@ -78,19 +78,25 @@ const enum ReplyWord {
 export const gePageSize = 4096;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
 const dataOffset = ReplyWord.Count * 4;
-// Outside the range of both a normal address + 1 and a negative offer.
-const drawingStall = 0x20000000;
+const stallWritesOffset = dataOffset + GpuState.contextSize + pageCount * 4;
+// In-draw updates use a 26-bit GE word address and a 4-bit range count.
+// Bit 30 distinguishes them from a normal byte address + 1 or a negative offer.
+const drawingStall = 0x40000000;
+const stallWordMask = Memory.MASK >>> 2;
+const stallCountShift = 26;
+const maxStallWrites = 15;
 
 // Only the CPU worker blocks. The GE can keep decoding immediately after it
 // has published a synchronous result, before the CPU receives its next task.
 export class GeListMailbox {
     static create() {
-        return new GeListMailbox(new SharedArrayBuffer(dataOffset + GpuState.contextSize + pageCount * 4));
+        return new GeListMailbox(new SharedArrayBuffer(stallWritesOffset + maxStallWrites * 8));
     }
 
     private readonly words = new Int32Array(this.buffer, 0, ReplyWord.Count);
     readonly data = new Uint8Array(this.buffer, dataOffset, GpuState.contextSize);
     readonly pendingVram = new Int32Array(this.buffer, dataOffset + GpuState.contextSize, pageCount);
+    private readonly stallWrites = new Int32Array(this.buffer, stallWritesOffset, maxStallWrites * 2);
 
     constructor(readonly buffer: SharedArrayBuffer) {}
 
@@ -143,25 +149,42 @@ export class GeListMailbox {
     // A render barrier stops command fetch on a known, live list. While
     // encoding the draw, the CPU can advance its stall register directly.
     beginDrawingStall(sequence: number, address: number) {
-        const previous = Atomics.compareExchange(this.words, ReplyWord.Stall, -sequence, drawingStall | (address & Memory.MASK));
+        const previous = Atomics.compareExchange(this.words, ReplyWord.Stall, -sequence, drawingStall | ((address & Memory.MASK) >>> 2));
         if (previous === -sequence) return true;
         // The CPU won the race and is waiting for its reply. Preserve a
         // request to release the stall (zero) for the normal command path.
         if (previous <= 1 || previous > Memory.MASK + 1) return false;
-        Atomics.store(this.words, ReplyWord.Stall, drawingStall | (previous - 1));
+        Atomics.store(this.words, ReplyWord.Stall, drawingStall | ((previous - 1) >>> 2));
         this.publish(sequence, 0);
         return true;
     }
 
-    tryAdvanceStall(address: number) {
+    tryAdvanceStall(address: number, writes?: GeVramChanges['writes']) {
         const current = Atomics.load(this.words, ReplyWord.Stall);
-        const next = drawingStall | (address & Memory.MASK);
-        return current >= drawingStall && next > current &&
-            Atomics.compareExchange(this.words, ReplyWord.Stall, current, next) === current;
+        const word = (address & Memory.MASK) >>> 2;
+        if (current < drawingStall || word <= (current & stallWordMask)) return false;
+        let count = (current >>> stallCountShift) & maxStallWrites;
+        if (writes?.length) {
+            if (count + writes.length > maxStallWrites) return false;
+            // Only the CPU appends. Publish the new count with the address so
+            // a racing close never consumes a partial or rejected update.
+            for (const {start, end} of writes) {
+                this.stallWrites[count * 2] = start;
+                this.stallWrites[count * 2 + 1] = end;
+                count++;
+            }
+        }
+        const next = drawingStall | (count << stallCountShift) | word;
+        return Atomics.compareExchange(this.words, ReplyWord.Stall, current, next) === current;
     }
 
-    endDrawingStall() {
-        return Atomics.exchange(this.words, ReplyWord.Stall, 0) & Memory.MASK;
+    endDrawingStall(writes: GeVramChanges['writes']) {
+        const state = Atomics.exchange(this.words, ReplyWord.Stall, 0);
+        const count = (state >>> stallCountShift) & maxStallWrites;
+        for (let i = 0; i < count; i++) {
+            writes.push({start: this.stallWrites[i * 2], end: this.stallWrites[i * 2 + 1]});
+        }
+        return (state & stallWordMask) << 2;
     }
 
     takeStall(poll = false) {
