@@ -589,8 +589,18 @@ export class PspGpuList {
                 case Op.CULL:
                     if (state.data[op] === p || !this.gpu.drawBuffer.hasElements) break;
                     if (p <= 1 && state.data[op] <= 1 && this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
-                        this.gpu.drawBuffer.canBatchStripCull(state, this.vertexInfo)) {
+                        !Memory.isVramAddress(state.texture.mipmap.address) &&
+                        this.gpu.drawBuffer.canBatchMipmappedStrip(state, this.vertexInfo)) {
                         this.batchCull ??= state.data[op];
+                    } else this.finishPrimBatch();
+                    break;
+                case Op.TBIAS:
+                    if (state.data[op] === p || !this.gpu.drawBuffer.hasElements) break;
+                    // Only the signed bias byte can vary within a draw. Changing
+                    // how the level is computed still requires another batch.
+                    if (!((state.data[op] ^ p) & 0xffff) && this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
+                        this.gpu.drawBuffer.canBatchMipmappedStrip(state, this.vertexInfo)) {
+                        this.gpu.drawBuffer.endMipBiasRun(state.texture.mipmapBias);
                     } else this.finishPrimBatch();
                     break;
 

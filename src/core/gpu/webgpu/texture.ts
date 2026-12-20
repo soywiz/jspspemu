@@ -193,8 +193,6 @@ export class TextureHandler {
         const texture = resident ? undefined : this.cachedTexture(textureState, buffer, batch);
         params.int('filterMode', Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
             Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
-        params.int('mip', textureState.mipmapMaxLevel, textureState.levelMode, textureState.mipmapBias,
-            (textureState.filterMinification >>> 1) & 1);
         const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame) : undefined;
         if (scaled) params.int('mipRects', 0, mipmap.sampledHeight * factor, mipmap.sampledWidth, mipmap.sampledHeight);
         else if (texture) params.setMipRects(texture.mipRects);

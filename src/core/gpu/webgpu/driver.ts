@@ -12,7 +12,7 @@ import type {TextureScaling} from './xbrz';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
-    isDisjointScreenGrid, readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
+    isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, projectLines, projectTriangles} from '../gpu_clipping';
@@ -817,12 +817,13 @@ export class WebGpuPspDrawDriver {
         const rasterizableTriangles = rasterizable && (!fog || rasterizableFog) && !feedback &&
             primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan;
         const largeViewport = Math.abs(state.viewport.width) > drawWidth / 2 || Math.abs(state.viewport.height) > 272 / 2;
-        // A whole strip can be pulled from the storage buffer in one draw. Keep
-        // CPU clipping for per-triangle feedback, software planes and precise mode.
+        // Filtered, mipmapped meshes can use WebGPU derivatives even on short
+        // strips. Keep through-mode blits and precise draws on GE texture planes.
         const mesh = !morph && !vs.transform2D && !vs.hasWeight && !batch.immediate;
         const pullStrip = mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
             state.clipPlane.enabled && !rasterizableTriangles && !feedback && framebufferStencilBits !== 4 &&
-            drawIndices.length > maxTexturePlaneTriangles + 2;
+            (drawIndices.length > maxTexturePlaneTriangles + 2 ||
+                (drawIndices.length >= 3 && this.fastMeshBatching && this.enableBilinear && isFilteredMipStrip(state, vs)));
         const merged = pullStrip && this.drawRatio === 1 && textured && vs.hasPosition && vs.hasTexture && !vs.hasIndex &&
             state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS &&
             state.texture.mipmap.textureWidth <= state.texture.mipmap.bufferWidth
@@ -922,7 +923,7 @@ export class WebGpuPspDrawDriver {
             state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL;
         const directTexture = textured && (vs.transform2D || state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS) && vs.hasTexture &&
             (!state.texture.mipmapMaxLevel || state.texture.levelMode === TextureLevelMode.Auto);
-        const texturePlanes = !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
+        const texturePlanes = !pullStrip && !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
             triangle && (normalProjection || directTexture)
             ? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
         const spriteMip = state.texture.mipmap;
@@ -983,7 +984,12 @@ export class WebGpuPspDrawDriver {
         const factor = (effects & Effect.Magnify) && this.textureScaling === 'xbrz' ? (this.visibleWidth > 960 ? 4 : 2) : 0;
         const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped, data, batch,
             resident && this.commands.residentTexture(resident), factor) : undefined;
-        const geometry = this.commands.load(vertices, elements, merged?.uv ?? planes, image);
+        const biases = batch.mipBiasOffset === undefined ? undefined :
+            new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
+        const geometry = this.commands.load(vertices, elements, biases ?? merged?.uv ?? planes, image);
+        if (biases) effects |= Effect.StripBias;
+        if (image) params.int('mip', texture.mipmapMaxLevel, texture.levelMode,
+            biases ? geometry.plane : texture.mipmapBias, (texture.filterMinification >>> 1) & 1);
         if (image) effects |= Effect.Textured;
         if (feedback) effects |= Effect.Feedback;
         if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;

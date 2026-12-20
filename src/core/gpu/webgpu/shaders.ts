@@ -6,7 +6,7 @@ export enum Effect {
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
-    StripUV = 33554432, AtlasQuads = 67108864,
+    StripUV = 33554432, AtlasQuads = 67108864, StripBias = 134217728,
 }
 
 export const geShader = /* wgsl */ `
@@ -35,6 +35,7 @@ struct Varyings {
     @location(6) @interpolate(flat) spritePlane: vec4i,
     @location(7) @interpolate(flat) spriteBasis: vec4f,
     @location(8) @interpolate(flat) spriteUV: vec4f,
+    @location(9) @interpolate(flat) mipBias: i32,
 }
 
 // GE vertex strides need only byte or halfword alignment. Pulling attributes
@@ -324,6 +325,8 @@ fn stripVertex(raw: u32) -> u32 {
         }
     }
     let base = vertexAddress(id);
+    out.mipBias = p.mip.z;
+    if (has(StripBias)) { out.mipBias = bitcast<i32>(vertices[u32(p.mip.z) + id]); }
     let kind = p.formats.x;
     var pos = vec4f(xyz(base + p.offsets.x, select(kind, 3u, has(Projected))), 1);
     var normal = p.carriedNormal.xyz;
@@ -570,7 +573,7 @@ fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
     }
     return vec4i(round(saturate(vec4f(sum.rgb / sum.a, sum.a)) * 255.0));
 }
-fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i) -> vec4i {
+fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, bias: i32) -> vec4i {
     let coord = uv * p.mipScales[0].xy;
     let dx = dpdx(coord);
     let dy = dpdy(coord);
@@ -595,7 +598,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i) -> vec4i {
         }
         return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
     }
-    var detail = p.mip.z;
+    var detail = bias;
     if (p.mip.y == 0) {
         let slope = max(abs(dx),abs(dy));
         detail += select(lodLog(max(slope.x,slope.y)),lodLog(gradient) - lodLog(q),gradient >= 0.0);
@@ -808,7 +811,7 @@ struct Fragment {
             let size = p.mipScales[0].xy;
             uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
         }
-        var sample = sampleTexture(uv,lodQ,gradient,bounds);
+        var sample = sampleTexture(uv,lodQ,gradient,bounds,v.mipBias);
         if (has(Magnify) && has(ScaledSprite) && p.filterMode.y == 0 && p.textureMode.y != 0 && p.alphaTest.x > 1) {
             // A nearest-filtered glyph can use alpha as a discrete mask. Even
             // a tiny reconstructed alpha would pass a greater-than-zero test.

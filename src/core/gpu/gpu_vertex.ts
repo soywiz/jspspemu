@@ -11,6 +11,16 @@ import type {TransferRenderer} from "./gpu_transfer";
 
 export const maxTexturePlaneTriangles = 16;
 
+// Filtered 3D meshes can use hardware interpolation across the entire
+// strip. Leave pixel-aligned blits on their own GE texture planes.
+export function isFilteredMipStrip(state: GpuState, format: VertexInfo) {
+    const texture = state.texture;
+    return !format.hasIndex && !format.hasWeight && !format.transform2D && format.realMorphingVertexCount === 1 &&
+        format.hasPosition && format.hasTexture && state.clipPlane.enabled && state.depthTest.enabled &&
+        state.isTextured && texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS &&
+        texture.mipmapMaxLevel > 0 && (texture.filterMinification & texture.filterMagnification & 1) !== 0;
+}
+
 export function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint8Array | Uint16Array | Uint32Array,
                                      type: PrimitiveType, start: number, triangle: number, base = 0) {
     const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
@@ -192,6 +202,7 @@ export interface OptimizedBatchTransfer {
 	indexCount: number,
 	textureLow: number, textureHigh: number,
 	mipmapRanges?: {offset: number, length: number}[],
+    mipBiasOffset?: number,
 	clutLow: number, clutHigh: number
 }
 
@@ -453,6 +464,7 @@ export class OptimizedDrawBufferTransfer {
 				textureLow: btl,
 				textureHigh: btl + (textureData?.length ?? 0),
 				mipmapRanges: batch.mipmapData?.map(data => ({offset: allocMemoryData(data), length: data?.length ?? 0})),
+                mipBiasOffset: batch.mipBiases && allocData(batch.mipBiases),
 				clutLow: bcl,
 				clutHigh: bcl + (batch.clutData ? batch.clutData.length : 0),
 			};
@@ -514,6 +526,7 @@ export class OptimizedDrawBuffer {
 	private vertexIndex = 0;
 	private batchDataOffset: number = 0;
 	private batchIndexOffset: number = 0;
+    private mipBiasRuns?: number[];
 
     constructor(memory?: Memory) {
         if (memory) textureMemory.set(this, memory);
@@ -532,6 +545,7 @@ export class OptimizedDrawBuffer {
 		this.vertexIndex = 0;
 		this.batchDataOffset = 0;
 		this.batchIndexOffset = 0;
+        this.mipBiasRuns = undefined;
 	}
 	
 	getData() { return this.data.subarray(0, this.dataOffset); }
@@ -575,12 +589,29 @@ export class OptimizedDrawBuffer {
         return true;
     }
 
+    endMipBiasRun(bias: number) {
+        const runs = this.mipBiasRuns ??= [];
+        if (runs[runs.length - 2] !== this.vertexIndex) runs.push(this.vertexIndex, bias);
+    }
+
 	createBatch(state: GpuState, primType: PrimitiveType, footprint?: TextureFootprint) {
         const data = new OptimizedBatch(
             state, this, primType,
             this.batchDataOffset, this.dataOffset,
             this.batchIndexOffset, this.indexOffset, footprint
         );
+        if (this.mipBiasRuns) {
+            // Use vertex ranges so degenerate connectors and winding changes
+            // do not consume bias entries. Preserve the final guest register.
+            const runs = this.mipBiasRuns;
+            this.endMipBiasRun(state.texture.mipmapBias);
+            data.mipBiases = new Int32Array(this.vertexIndex);
+            for (let i = 0, start = 0; i < runs.length; i += 2) {
+                data.mipBiases.fill(runs[i + 1], start, runs[i]);
+                start = runs[i];
+            }
+            this.mipBiasRuns = undefined;
+        }
         this.dataOffset = this.batchDataOffset = (this.dataOffset + 15) & ~0xF;
 		this.batchIndexOffset = this.indexOffset;
 		this.vertexIndex = 0;
@@ -736,17 +767,10 @@ export class OptimizedDrawBuffer {
             batchRenderers.get(this)?.fastMeshBatching === true;
     }
 
-    canBatchStripCull(state: GpuState, format: VertexInfo) {
-        // Mipmapped 3D meshes can use hardware interpolation across the
-        // entire draw. Keep small pixel-aligned blits on their own UV planes.
+    canBatchMipmappedStrip(state: GpuState, format: VertexInfo) {
         const renderer = this.renderer;
-        const texture = state.texture;
         return renderer?.fastMeshBatching && renderer.enableBilinear && this.vertexIndex < 65536 &&
-            !format.hasIndex && !format.hasWeight && !format.transform2D && format.realMorphingVertexCount === 1 &&
-            format.hasPosition && format.hasTexture && state.clipPlane.enabled && state.depthTest.enabled &&
-            state.isTextured && texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS &&
-            texture.mipmapMaxLevel > 0 && (texture.filterMinification & texture.filterMagnification & 1) !== 0 &&
-            !Memory.isVramAddress(texture.mipmap.address);
+            isFilteredMipStrip(state, format);
     }
 
     joinTriangleStrip(reverse = false) {
@@ -768,6 +792,7 @@ export class OptimizedBatch {
 	public immediateColorPlane?: ImmediateColorPlane;
 	public textureData:Uint8Array|null = null;
 	public mipmapData?: (Uint8Array | null)[];
+    mipBiases?: Int32Array;
 	public clutData: Uint8Array|null = null;
 	public indexCount: number;
 	

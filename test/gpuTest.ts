@@ -4148,6 +4148,49 @@ describe('gpu', () => {
         assert.equal(run(true, 1, 0).draws, 5);
     });
 
+    it('keeps signed mip biases across adjacent strips and flushes on a level mode change', () => {
+        const run = (fastMeshBatching: boolean, bilinear = true) => {
+            const memory = new TestMemory(0x11000);
+            const display = new DummyPspDisplay();
+            const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+            gpu.drawBuffer.setRenderer({fastMeshBatching, enableBilinear: bilinear, captureTexture: () => undefined});
+            const op = GpuOpCodes;
+            const cmd = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+            const strip = (count: number) => cmd(op.PRIM, (PrimitiveType.TriangleStrip << 16) | count);
+            const commands = [
+                cmd(op.VERTEXTYPE, (NumericEnum.Short << 7) | NumericEnum.Short),
+                cmd(op.CLIPENABLE, 1), cmd(op.ZTESTENABLE, 1), cmd(op.TEXTUREMAPENABLE, 1),
+                cmd(op.TEXADDR0, 0x10400), cmd(op.TEXBUFWIDTH0, 4), cmd(op.TSIZE0, 0x0202),
+                cmd(op.TMODE, 1 << 16), cmd(op.TEXADDR1, 0x10500), cmd(op.TEXBUFWIDTH1, 2),
+                cmd(op.TSIZE1, 0x0101), cmd(op.TFLT, 0x107), cmd(op.VADDR, 0x10100),
+                cmd(op.TBIAS, 0xf90000), strip(3), cmd(op.TBIAS, 0xf00000), cmd(op.TBIAS, 0x120000),
+                strip(4), cmd(op.TBIAS), strip(3), cmd(op.TBIAS, 0x100001), strip(4), cmd(op.END),
+            ];
+            commands.forEach((value, i) => memory.sw(0x10000 + i * 4, value));
+            const draws: string[] = [];
+            gpu.onDrawBatches.add((buffer, batches) => {
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+                for (const batch of transfer.batches) {
+                    draws.push(batch.mipBiasOffset === undefined ? 'uniform' :
+                        new Int32Array(transfer.buffer, batch.mipBiasOffset, 10).join());
+                }
+            });
+            gpu.register();
+            try {
+                gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+                Microtask.execute();
+                display.vblank.dispatch(1);
+                assert.equal(gpu.state.data[op.TBIAS], 0x100001);
+                return draws.join(';');
+            } finally {
+                gpu.unregister();
+            }
+        };
+        assert.equal(run(false), 'uniform;uniform;uniform;uniform');
+        assert.equal(run(true, false), run(false));
+        assert.equal(run(true), '-7,-7,-7,18,18,18,18,0,0,0;uniform');
+    });
+
     it('joins complete mesh triangles to long strips without changing GE winding or continuation', () => {
         const run = (fastMeshBatching: boolean, stripCount = 19, triangleCount = 6, through = false) => {
             const memory = new TestMemory(0x11000);
