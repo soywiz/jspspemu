@@ -9,6 +9,7 @@ import type {Rect} from './commands';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
 
 export const drawWidth = 512;
+export const lcdWidth = 480;
 export const drawHeight = 272;
 export const depthFormat = 'depth24plus-stencil8';
 
@@ -26,13 +27,13 @@ export function renderHeight(state: GpuState) {
     return y2 + 1;
 }
 
-function colorTarget(state: GpuState) {
+function colorTarget(state: GpuState, pageX?: number) {
     const format = state.drawPixelFormat;
     if (format > PixelFormat.RGBA_8888) return;
     const bytes = PixelConverter.getSizeInBytes(format, 1);
     const stride = state.frameBuffer.width & 0x7fc;
-    const offset = state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16);
-    const width = Math.min(drawWidth, stride);
+    const offset = (state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16)) + (pageX ?? 0) * bytes;
+    const width = pageX === undefined ? Math.min(drawWidth, stride) : lcdWidth;
     let rows = renderHeight(state);
     // Narrow stencil effects can keep the LCD viewport. A full-width
     // drawing region bounds the target even as individual scissors shrink.
@@ -54,17 +55,17 @@ function colorTarget(state: GpuState) {
             }
         }
     }
-    const available = Math.floor((Memory.EDRAM_SIZE - offset) / (stride * bytes));
+    const available = Math.floor((Memory.EDRAM_SIZE - offset + (stride - width) * bytes) / (stride * bytes));
     const truncated = rows > available;
     if (truncated) rows = available;
-    if (!width || !rows) return;
+    if (!width || rows <= 0) return;
     return {address: Memory.DEFAULT_FRAME_ADDRESS + offset, width, rows, stride, format, bytes, truncated,
         size: (stride * (rows - 1) + width) * bytes};
 }
 type ColorTarget = NonNullable<ReturnType<typeof colorTarget>>;
 
 function sameTarget(a: ColorTarget, b: ColorTarget) {
-    return a.address === b.address && a.stride === b.stride && a.format === b.format && a.rows === b.rows;
+    return a.address === b.address && a.stride === b.stride && a.format === b.format && a.rows === b.rows && a.width === b.width;
 }
 
 // Two independent tile passes may be interleaved by the guest. Keep the
@@ -683,7 +684,7 @@ export class Framebuffer {
         if (!target) return this.scratch;
         const cached = this.surfaces.get(target.address);
         this.surfaces.delete(target.address);
-        if (cached?.target?.format === target.format && cached.target.stride === target.stride && cached.target.rows === target.rows) {
+        if (cached?.target && sameTarget(cached.target, target)) {
             this.surfaces.set(target.address, cached);
             return cached;
         }
@@ -715,6 +716,14 @@ export class Framebuffer {
         for (const surface of this.surfaces.values()) {
             const target = surface.target!;
             if (surface !== writer && target.address < end && target.address + target.size > start) {
+                // Side-by-side images overlap as flat byte ranges, but neither
+                // writes into the other's columns on any row of the same pitch.
+                const other = writer?.target;
+                const pitch = target.stride * target.bytes;
+                if (other && pitch === other.stride * other.bytes) {
+                    const x = ((start - target.address) % pitch + pitch) % pitch;
+                    if (x >= target.width * target.bytes && x + other.width * other.bytes <= pitch) continue;
+                }
                 surface.scanoutValid = false;
                 surface.scanoutDirty = false;
             }
@@ -1037,23 +1046,22 @@ export class Framebuffer {
         }
     }
 
-    private changesColor(state: GpuState) {
-        const next = colorTarget(state);
-        return next?.address !== this.target?.address || next?.format !== this.target?.format ||
-            next?.stride !== this.target?.stride || next?.rows !== this.target?.rows;
+    private changesColor(state: GpuState, pageX?: number) {
+        const next = colorTarget(state, pageX);
+        return next && this.target ? !sameTarget(next, this.target) : next !== this.target;
     }
 
-    changesTarget(state: GpuState, writesDepth: boolean) {
-        return this.changesColor(state) || this.changesDepth(state, writesDepth);
+    changesTarget(state: GpuState, writesDepth: boolean, pageX?: number) {
+        return this.changesColor(state, pageX) || this.changesDepth(state, writesDepth);
     }
 
-    select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder) {
-        const changed = this.changesColor(state);
+    select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder, pageX?: number) {
+        const changed = this.changesColor(state, pageX);
         if (this.changesDepth(state, writesDepth)) this.selectDepth(state, changed, encoder);
         const restore = changed || this.reloadColor;
         this.reloadColor = false;
         if (changed) {
-            this.target = colorTarget(state);
+            this.target = colorTarget(state, pageX);
             this.surface = this.selectColorSurface(this.target);
             this.pass.colorAttachments = [this.surface.attachment];
         }
@@ -1266,12 +1274,12 @@ export class Framebuffer {
     restoreDisplay(frame: DisplayFrameBuffer) {
         const address = frame.address & Memory.MASK;
         const {bufferWidth: stride, pixelFormat: format} = frame;
-        if (stride < 480 || stride > drawWidth || format < 0 || format > PixelFormat.RGBA_8888) return false;
+        if (!Number.isInteger(stride) || stride < lcdWidth || format < 0 || format > PixelFormat.RGBA_8888) return false;
         const bytes = PixelConverter.getSizeInBytes(format, 1);
-        const size = stride * drawHeight * bytes;
+        const size = (stride * (drawHeight - 1) + lcdWidth) * bytes;
         if (address < Memory.DEFAULT_FRAME_ADDRESS || address + size > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             address % bytes) return false;
-        this.uploadColorRows({address, width: stride, stride, format, bytes, size, rows: drawHeight, truncated: false}, 0, drawHeight, true);
+        this.uploadColorRows({address, width: lcdWidth, stride, format, bytes, size, rows: drawHeight, truncated: false}, 0, drawHeight, true);
         const encoder = this.device.createCommandEncoder();
         this.copyToDisplay(encoder, this.scratch);
         this.device.queue.submit([encoder.finish()]);

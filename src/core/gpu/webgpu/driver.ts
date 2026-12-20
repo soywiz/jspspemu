@@ -21,7 +21,7 @@ import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
-import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from './framebuffer';
+import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, renderHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
 import {joinUvStrips} from './strips';
 import {LazyFramebufferReadback} from './readback';
@@ -175,6 +175,29 @@ export function clipProjectedSpriteRows(rect: Rect, vertices: ArrayBufferView, s
     const y = Math.max(rect.y, Math.floor(Math.min(a, b)) - 1);
     const end = Math.min(rect.y + rect.height, Math.ceil(Math.max(a, b)) + 1);
     return {...rect, y, height: Math.max(0, end - y)};
+}
+
+// The GE can blit two LCD pages next to each other on a wide pitch.
+// Rebase a complete page into one host attachment. Keep the original
+// coordinates for texture planes and dithering via the pixel origin.
+function displayPageX(state: GpuState, batch: OptimizedBatchTransfer, vertices: Uint8Array, format: VertexInfo) {
+    const stride = state.frameBuffer.width & 0x7fc;
+    if (stride < 2 * lcdWidth || batch.primType !== PrimitiveType.Sprites || batch.immediate ||
+        !state.vertex.transform2D || state.clearing || state.depthTest.enabled || state.stencil.enabled) return;
+    format.setState(state);
+    if (format.hasWeight || format.realMorphingVertexCount > 1 ||
+        (format.position !== NumericEnum.Short && format.position !== NumericEnum.Float)) return;
+    const view = new DataView(vertices.buffer, vertices.byteOffset + batch.dataLow, batch.dataHigh - batch.dataLow);
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let i = 0; i + format.size <= view.byteLength; i += format.size) {
+        const x = readVertexComponent(view, i + format.positionOffset, format.position);
+        const y = readVertexComponent(view, i + format.positionOffset + format.positionSize, format.position);
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+    }
+    if (left >= 0 && left % 8 === 0 && right <= stride && right - left === lcdWidth && top === 0 && bottom === drawHeight) return left;
 }
 
 export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
@@ -616,12 +639,13 @@ export class WebGpuPspDrawDriver {
         for (let i = 0; i < count; i++) {
             const batch = batches[i];
             state.writeData(new Uint32Array(buffer, batch.stateOffset, 512));
+            const pageX = displayPageX(state, batch, vertices, this.vs);
             if (sync) {
                 const writesDepth = state.clearing ? !!(state.clearFlags & Clear.Depth) :
                     state.depthTest.enabled && !state.depthTest.mask;
                 const rows = renderHeight(state);
                 const grow = rows > this.frame.capacity;
-                const submit = i && (grow || this.frame.changesTarget(state, writesDepth));
+                const submit = i && (grow || this.frame.changesTarget(state, writesDepth, pageX));
                 if (submit) {
                     this.commands.submit(false, true);
                     const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
@@ -636,9 +660,9 @@ export class WebGpuPspDrawDriver {
                     this.frame.allowLazyReadback = this.enableLazyReadback;
                 }
                 if (submit || grow) this.commands.begin(this.frame);
-                this.commands.selectTarget(state, writesDepth);
+                this.commands.selectTarget(state, writesDepth, pageX);
             }
-            i += this.drawOptimized(buffer, batches, vertices, indices, i) ?? 0;
+            i += this.drawOptimized(buffer, batches, vertices, indices, i, pageX) ?? 0;
         }
         this.commands.submit(!sync || this.presentOnSubmit, sync && count > 0);
         this.textures.endFrame();
@@ -678,7 +702,7 @@ export class WebGpuPspDrawDriver {
         return previous;
     }
 
-    private drawOptimized(data: ArrayBuffer, batches: OptimizedBatchTransfer[], verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number) {
+    private drawOptimized(data: ArrayBuffer, batches: OptimizedBatchTransfer[], verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number, pageX?: number) {
         const batch = batches[slot];
         const state = this.state;
         this.setMatrices(state.projectionMatrix, state.viewMatrix, state.worldMatrix);
@@ -1003,7 +1027,7 @@ export class WebGpuPspDrawDriver {
         }
         const nibble = framebufferStencilBits === 4 ? stencilStep : 0;
         const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
-        const regions = this.regions(wrap);
+        const regions = this.regions(wrap, pageX);
         const wrappedVertices = wrap && !batch.immediate && !vs.hasWeight
             ? new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength) : undefined;
         const groupedBounds = wrappedVertices && !this.preciseBlending && !feedback && !nibble && !texturePlanes && regions[0]?.left === 0
@@ -1114,12 +1138,14 @@ export class WebGpuPspDrawDriver {
         }
     }
 
-    private regions(wrap: boolean) {
+    private regions(wrap: boolean, pageX?: number) {
         const {frame, state} = this;
         const scissor = state.clipPlane;
         const enabled = scissor.scissorEnabled;
-        const left = enabled ? scissor.left : 0, top = enabled ? scissor.top : 0;
-        const right = enabled ? Math.min(drawWidth, scissor.right + 1) : drawWidth;
+        const origin = pageX ?? 0;
+        const limit = pageX === undefined ? drawWidth : lcdWidth;
+        const left = enabled ? Math.max(0, scissor.left - origin) : 0, top = enabled ? scissor.top : 0;
+        const right = enabled ? Math.min(limit, scissor.right + 1 - origin) : limit;
         const rows = Math.max(drawHeight, frame.rows);
         const bottom = enabled ? Math.min(rows, scissor.bottom + 1) : rows;
         const stride = wrap ? frame.colorStride : drawWidth;
@@ -1131,7 +1157,7 @@ export class WebGpuPspDrawDriver {
             const y = (top + row) * frame.ratio;
             const width = Math.min(stride, right - start) * frame.ratio - x;
             const height = Math.min(wrap ? frame.rows : rows, bottom + row) * frame.ratio - y;
-            if (width > 0 && height > 0) regions.push({rect: {x,y,width,height}, left: start, row});
+            if (width > 0 && height > 0) regions.push({rect: {x,y,width,height}, left: start + origin, row});
         }
         return regions;
     }

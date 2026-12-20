@@ -249,8 +249,8 @@ export class Commands {
         this.byteOffset = this.uniformOffset = 0;
     }
 
-    selectTarget(state: GpuState, writesDepth: boolean) {
-        this.frame.select(state, writesDepth, this.encoder);
+    selectTarget(state: GpuState, writesDepth: boolean, pageX?: number) {
+        this.frame.select(state, writesDepth, this.encoder, pageX);
     }
 
     residentTexture(source: ResidentFramebufferTexture) {

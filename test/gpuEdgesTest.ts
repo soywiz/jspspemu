@@ -54,6 +54,49 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps both 480-pixel display pages in a single 1024-pixel RGB565 row', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 0xd4000;
+        data[Op.FRAMEBUFPTR] = base & 0xffffff;
+        data[Op.FRAMEBUFWIDTH] = 0x040400;
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 0xfffff;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        const page = (left: number, color: number) => {
+            data[Op.MATERIALAMBIENT] = color;
+            data[Op.MATERIALALPHA] = 255;
+            const vertices = [];
+            for (let x = left; x < left + 480; x += 32) vertices.push(x, 0, 0, x + 32, 272, 0);
+            buffer.addSpriteVertices(new Uint8Array(Int16Array.from(vertices).buffer), 30, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [page(0, 0xff), page(480, 0xff00)]);
+        for (const scale of [1, 2]) {
+            memory.reset();
+            memory.sh(base + 960 * 2, 0x1234);
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480 * scale, 272 * scale), new GpuStats(), memory, false);
+            try {
+                await driver.drawBatchesTransfer(transfer);
+                for (const y of [0, 135, 271]) {
+                    const row = base + y * 2048;
+                    for (const x of [0, 31, 32, 479]) {
+                        assert.equal(memory.lhu(row + x * 2), 0x001f);
+                        assert.equal(memory.lhu(row + (480 + x) * 2), 0x07e0);
+                    }
+                }
+                assert.equal(memory.lhu(base + 960 * 2), 0x1234);
+                for (const address of [base, base + 960, base]) {
+                    assert.ok(driver.presentDisplay({address, pixelFormat: PixelFormat.RGBA_5650, bufferWidth: 1024}));
+                }
+                assert.ok(driver['frame'].restoreDisplay({address: base + 960, pixelFormat: PixelFormat.RGBA_5650, bufferWidth: 1024}));
+            } finally {
+                driver.dispose();
+            }
+        }
+    });
+
     it('keeps the full PSP pixel width of untextured 16-bit dialogue borders', async () => {
         const {state, memory, buffer} = atlas();
         state.data[Op.TEXTUREMAPENABLE] = 0;
