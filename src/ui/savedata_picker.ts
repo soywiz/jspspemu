@@ -49,6 +49,7 @@ function timestamp(ms: number, {dateFormat, use12HourClock}: SavedataPicker) {
 
 export class SavedataView {
     private readonly icons = this.view.querySelector<HTMLElement>('.psp-save-icons')!;
+    private readonly info = this.view.querySelector<HTMLElement>('.psp-save-info')!;
     private readonly buttons: HTMLButtonElement[] = [];
     private readonly urls: string[] = [];
     private selected: number;
@@ -64,7 +65,7 @@ export class SavedataView {
         this.setText('heading', this.strings[0]);
         this.setText('notice', !entries.length ? this.strings[1] : phase === 'loaded' || phase === 'saved' ? this.strings[2] :
             phase === 'failed' ? this.strings[3] : '');
-        this.view.querySelector<HTMLElement>('.psp-save-info')!.hidden = !entries.length;
+        this.info.hidden = !entries.length;
         this.view.hidden = false;
         this.view.classList.toggle('has-result', phase !== 'list');
         for (const [i, entry] of entries.entries()) {
@@ -95,22 +96,33 @@ export class SavedataView {
     }
 
     private select(index: number) {
+        const direction = Math.sign(index - this.selected);
         this.selected = index;
         const {entries, phase} = this.data;
         const current = entries[index];
-        // The selected icon stays at the center. Only its neighbours move.
+        // Keep one thumbnail just beyond each clipped edge so it can slide in.
+        // Translate in units of the full 80-pixel icon before scaling to 45px.
         this.buttons.forEach((button, i) => {
             const offset = i - index;
-            button.hidden = Math.abs(offset) > 2;
+            button.hidden = Math.abs(offset) > 3;
             button.tabIndex = offset ? -1 : 0;
             button.setAttribute('aria-current', String(!offset));
-            button.style.top = (offset === 0 ? 97 : offset < 0 ? 84 + 45 * offset : 145 + 45 * offset) / 2.72 + '%';
+            const y = offset * 45 + (offset < 0 ? -13 : offset > 0 ? 48 : 0);
+            button.style.setProperty('--slot-y', y / 80 * 100 + '%');
         });
         this.setText('count', phase === 'list' ? (index + 1) + ' / ' + entries.length : '');
         this.setText('title', current.empty ? this.strings[1] : current.broken ? this.strings[4] : current.title || current.name);
         this.setText('stats', current.empty ? '' : timestamp(current.modified, this.data) + '    ' + Math.floor(current.size / 1024) + ' KB');
         this.setText('name', current.saveTitle || current.name);
         this.setText('detail', current.detail);
+        this.view.querySelector<HTMLElement>('.psp-save-detail')!.scrollTop = 0;
+        if (direction && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+            for (const animation of this.info.getAnimations()) animation.cancel();
+            this.info.animate([
+                {opacity: .3, transform: `translateY(${direction * .85}em)`},
+                {opacity: 1, transform: 'translateY(0)'},
+            ], {duration: 180, easing: 'cubic-bezier(.2,.8,.25,1)'});
+        }
         this.focus();
     }
 

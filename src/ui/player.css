@@ -322,7 +322,8 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 .psp-system-dialog button:focus-visible { outline: 1px solid #f4f6ff; outline-offset: 0; }
 .psp-system-dialog:has(.psp-save-view:not([hidden])) {
     overflow: hidden;
-    background: linear-gradient(165deg, #555f70f7, #272d3af7);
+    background: radial-gradient(ellipse at 18% 50%, #9cc9ff30, transparent 56%),
+        linear-gradient(165deg, #555f70f7, #272d3af7);
     text-shadow: 0 1px 3px #0007;
 }
 .psp-save-view:not([hidden]) + .psp-dialog-panel { display: none; }
@@ -352,8 +353,10 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 .psp-save-icons button {
     position: absolute;
     left: 50%;
-    transform: translateX(-50%);
-    height: 16.54%;
+    top: 35.66%;
+    transform-origin: center top;
+    transform: translate(-50%, var(--slot-y)) scale(var(--slot-scale, .5625));
+    height: 29.41%;
     aspect-ratio: 81 / 45;
     min-height: 0;
     min-width: 0;
@@ -364,9 +367,10 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     opacity: .7;
 }
 .psp-save-icons button[aria-current="true"] {
-    height: 29.41%;
+    --slot-scale: 1;
+    z-index: 1;
     outline: .25cqw solid #fff;
-    box-shadow: 0 0 1.5cqw #dce8ff55;
+    box-shadow: 0 0 1.5cqw #cbe6ff91, 0 .45cqw 1cqw #11192966;
     opacity: 1;
 }
 .psp-save-icons img { display: block; width: 100%; height: 100%; object-fit: contain; background: black; }
@@ -427,6 +431,46 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     font: inherit;
 }
 .psp-keys button:focus { background: #f4f6ff; color: #202636; }
+@keyframes psp-panel-in {
+    from { opacity: 0; transform: translateY(.45em) scale(.97); }
+}
+@keyframes psp-controls-in {
+    from { opacity: 0; transform: translateY(.7em); }
+}
+@keyframes psp-highlight {
+    from { opacity: .8; transform: translateX(-100%); }
+    to { opacity: 0; transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .psp-system-dialog[open] {
+        --psp-ease: cubic-bezier(.2, .8, .25, 1);
+    }
+    .psp-system-dialog[open] :is(.psp-dialog-panel, .psp-save-view) {
+        animation: psp-panel-in 180ms var(--psp-ease);
+    }
+    .psp-system-dialog[open] .psp-dialog-controls {
+        animation: psp-controls-in 170ms 35ms var(--psp-ease) backwards;
+    }
+    .psp-dialog-choices button, .psp-keys button {
+        transition: transform 120ms var(--psp-ease), background-color 120ms, box-shadow 120ms;
+    }
+    .psp-dialog-choices button:focus, .psp-keys button:focus {
+        transform: scale(1.055);
+        box-shadow: 0 0 .7em #cbe6ff50;
+    }
+    .psp-save-icons button {
+        overflow: hidden;
+        transition: transform 210ms var(--psp-ease), opacity 150ms, box-shadow 170ms;
+    }
+    .psp-save-icons button[aria-current="true"]::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(115deg, transparent 26%, #eaf7ff66, transparent 74%);
+        pointer-events: none;
+        animation: psp-highlight 390ms ease-out;
+    }
+}
 .key-list { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 11px 6px; color: #dedde4; font-size: 13px; }
 .key-list dd { margin: 0; }
 kbd { display: inline-block; padding: 2px 5px; border: 1px solid #40414c; border-radius: 4px; background: #272831; font-size: 12px; }
