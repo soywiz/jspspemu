@@ -240,6 +240,47 @@ describe('gpu', () => {
         assert.equal(glyphs(256).length, 512 * 192);
     });
 
+    it('bounds a single orthographic glow pass after GE sprite alignment in Fast mode', () => {
+        const state = new GpuState(), data = state.data;
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        state.projectionMatrix.set([1/240,0,0,0, 0,-1/136,0,0, 0,0,-2,0, -1,1,-1,1]);
+        data[GpuOpCodes.VIEWPORTX1] = data[GpuOpCodes.VIEWPORTX2] = float24(240);
+        data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        data[GpuOpCodes.VIEWPORTY2] = float24(136);
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x1c1700;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 256;
+        data[GpuOpCodes.TEXSCALEV] = float24(1);
+        data[GpuOpCodes.TSIZE0] = 0x0908;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x183;
+        const draw = new OptimizedDrawBuffer(new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE));
+        const copy = (bottom: number, v: number, scale = 2, right = 480) => {
+            let rows: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows = end; return undefined; }});
+            draw.reset();
+            const vertices = new Float32Array([0,0,0,0,0, 15/256,v/512,right,bottom,0]);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            draw.createBatch(state, PrimitiveType.Sprites);
+            return rows;
+        };
+        assert.equal(copy(272, 4.25), 7);
+        // The aligned end moves out to five pixels, so a fourfold reduction
+        // needs additional source rows beyond the original V endpoint.
+        const rows = copy(4.75, 19);
+        assert.ok(rows !== undefined && rows >= 21 && rows <= 24);
+        assert.equal(copy(272, 4.25, 0), undefined);
+        assert.equal(copy(272, 4.25, 2, -480), undefined);
+        assert.equal(copy(272, NaN), undefined);
+        state.projectionMatrix[11] = 1;
+        assert.equal(copy(272, 4.25), undefined);
+        state.projectionMatrix[11] = 0;
+        data[GpuOpCodes.TEXOFFSETV] = float24(0.5);
+        assert.equal(copy(272, 4.25), undefined);
+    });
+
     it('bounds every sprite in a reduced framebuffer copy before capturing neighbouring VRAM', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.TEXTUREMAPENABLE] = 1;

@@ -18,6 +18,24 @@ export function addViewportCenter(position: number, center: number) {
     return (Math.trunc(position * scale) + Math.trunc(center * scale)) / scale;
 }
 
+export function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number,
+                         offset: number, startBias: number) {
+    const a = Math.floor((addViewportCenter(truncateFloat24(first) * scale, center) - offset) * 16);
+    const b = Math.floor((addViewportCenter(truncateFloat24(second) * scale, center) - offset) * 16);
+    if (!scale || a === b) {
+        output[0] = output[1] = first;
+        output[2] = 0;
+        output[3] = 1;
+        return;
+    }
+    const start = Math.floor((a + (a < b ? startBias : 7)) / 16);
+    const end = Math.floor((b + (a < b ? 7 : startBias)) / 16);
+    output[0] = (start + offset - center) / scale;
+    output[1] = (end + offset - center) / scale;
+    output[2] = (16 * start - a) / (b - a);
+    output[3] = (16 * end - a) / (b - a);
+}
+
 function productExponent(left: number, right: number) {
     if (!left || !right) return -Infinity;
     return biasedExponent(left) + biasedExponent(right);

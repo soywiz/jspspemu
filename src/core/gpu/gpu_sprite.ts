@@ -1,4 +1,4 @@
-import {addViewportCenter, geTexturePlane, geTriangleSetup, truncateFloat24} from './gpu_math';
+import {alignSpriteSpan, geTexturePlane, geTriangleSetup, truncateFloat24} from './gpu_math';
 import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
 import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
 
@@ -236,22 +236,4 @@ export class ProjectedSpriteBuffer {
         this.vertices[offset + 5] = q;
         this.colors[offset + 6] = color;
     }
-}
-
-function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number,
-                         offset: number, startBias: number) {
-    const a = Math.floor((addViewportCenter(truncateFloat24(first) * scale, center) - offset) * 16);
-    const b = Math.floor((addViewportCenter(truncateFloat24(second) * scale, center) - offset) * 16);
-    if (!scale || a === b) {
-        output[0] = output[1] = first;
-        output[2] = 0;
-        output[3] = 1;
-        return;
-    }
-    const start = Math.floor((a + (a < b ? startBias : 7)) / 16);
-    const end = Math.floor((b + (a < b ? 7 : startBias)) / 16);
-    output[0] = (start + offset - center) / scale;
-    output[1] = (end + offset - center) / scale;
-    output[2] = (16 * start - a) / (b - a);
-    output[3] = (16 * end - a) / (b - a);
 }

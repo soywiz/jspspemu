@@ -3,6 +3,7 @@ import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
 import {PixelFormat} from "../pixelformat";
+import {alignSpriteSpan} from "./gpu_math";
 import type {DisplayFrameBuffer} from "../display";
 import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
@@ -233,9 +234,12 @@ const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
 const identityTransform = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
 const unitProjection = [1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0];
 
+function hasIdentityWorldView(state: GpuState) {
+    return identityTransform.every((v, i) => state.worldMatrix[i] === v && state.viewMatrix[i] === v);
+}
+
 function hasUnitProjection(state: GpuState) {
-    return identityTransform.every((v, i) => state.worldMatrix[i] === v && state.viewMatrix[i] === v) &&
-        unitProjection.every((v, i) => state.projectionMatrix[i] === v);
+    return hasIdentityWorldView(state) && unitProjection.every((v, i) => state.projectionMatrix[i] === v);
 }
 
 // Each pair spans the same column at a strictly decreasing Y. Degenerate
@@ -764,6 +768,35 @@ export class OptimizedBatch {
         return last;
     }
 
+    private sampledProjectedSpriteRows(state: GpuState, format: VertexInfo) {
+        const {texture, viewport, projectionMatrix: p} = state;
+        const mip = texture.mipmap, stride = format.size;
+        if (!batchRenderers.get(this.drawBuffer)?.fastTextureScale || this.dataHigh - this.dataLow !== 2 * stride ||
+            format.position !== NumericEnum.Float || format.texture !== NumericEnum.Float ||
+            format.hasWeight || format.realMorphingVertexCount !== 1 || mip.textureHeight !== mip.sampledHeight ||
+            texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || texture.scaleV !== 1 || texture.offsetV !== 0 ||
+            !hasIdentityWorldView(state) || p[1] !== 0 || p[3] !== 0 || p[4] !== 0 || p[7] !== 0 ||
+            p[8] !== 0 || p[9] !== 0 || p[11] !== 0 || p[15] !== 1) return;
+
+        // A single upright orthographic rectangle has V varying only along Y.
+        // Use the same snapped edges as ProjectedSpriteBuffer. Snapping a small
+        // downsample pass outwards can extend V by several source texels.
+        const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const x = format.positionOffset, y = x + 4, v = format.textureOffset + 4;
+        const project = (offset: number, scale: number, bias: number) =>
+            Math.fround(view.getFloat32(offset, true) * scale + bias);
+        const top = project(y, p[5], p[13]), bottom = project(y + stride, p[5], p[13]);
+        const dx = (project(x + stride, p[0], p[12]) - project(x, p[0], p[12])) * viewport.width;
+        const last = view.getFloat32(v + stride, true);
+        if (!(dx > 0 && (bottom - top) * viewport.height > 0 && last > 0 && last <= 1) ||
+            view.getFloat32(v, true) !== 0) return;
+        const span = new Float32Array(4);
+        alignSpriteSpan(span, top, bottom, viewport.height, viewport.y, state.offset.y, 7);
+        const end = last * mip.textureHeight * span[3];
+        if (end > 0 && end + 2 < mip.sampledHeight) return Math.ceil(end) + 2;
+    }
+
     private sampledTextureRows(state: GpuState) {
         const texture = state.texture;
         const mip = texture.mipmap;
@@ -777,6 +810,7 @@ export class OptimizedBatch {
         if (!quad && texture.wrapV !== WrapMode.Clamp) return;
         if (!quad && !sprites && this.indexCount - 2 <= maxTexturePlaneTriangles) return;
         const format = new VertexInfo().setState(state);
+        if (sprites && !format.transform2D) return this.sampledProjectedSpriteRows(state, format);
         const floatPosition = pair && format.position === NumericEnum.Float;
         if (!format.transform2D || (!floatPosition && format.position !== NumericEnum.Short) || format.texture !== NumericEnum.Short ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
