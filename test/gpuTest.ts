@@ -2,7 +2,7 @@
 
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
 import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
-import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
+import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
@@ -2646,6 +2646,60 @@ describe('gpu', () => {
         } finally {
             gpu.unregister();
         }
+    });
+
+    it('omits framebuffer AA overlays in fast mode but consumes their vertices, indices and strip endpoint', () => {
+        const run = (fastTextureScale: number, vram = true, blend = true) => {
+            const memory = new TestMemory(0x11000);
+            const display = new DummyPspDisplay();
+            const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+            let captures = 0;
+            gpu.drawBuffer.setRenderer({fastTextureScale, captureTexture: () => {
+                captures++;
+                return {read: () => new Uint8Array(64), retain() {}, release() {}};
+            }});
+            const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+            const draw = (type: PrimitiveType, count: number) => command(GpuOpCodes.PRIM, (type << 16) | count);
+            const format = NumericEnum.Float << 7;
+            const commands = [
+                command(GpuOpCodes.VERTEXTYPE, format), command(GpuOpCodes.VADDR, 0x10100),
+                command(GpuOpCodes.TEXTUREMAPENABLE, 1), command(GpuOpCodes.TEXBUFWIDTH0, vram ? 0x040004 : 0x080004),
+                command(GpuOpCodes.TSIZE0, 0x0202), command(GpuOpCodes.TFUNC, TextureEffect.Replace),
+                command(GpuOpCodes.ALPHABLENDENABLE, Number(blend)), command(GpuOpCodes.ANTIALIASENABLE, 1),
+                draw(PrimitiveType.Triangles, 3), draw(PrimitiveType.LineStrip, 3),
+                command(GpuOpCodes.ANTIALIASENABLE, 0), draw(PrimitiveType.KeepPrevious, 1),
+                command(GpuOpCodes.ANTIALIASENABLE, 1), command(GpuOpCodes.IADDR, 0x10200),
+                command(GpuOpCodes.VERTEXTYPE, format | (1 << 11)), draw(PrimitiveType.Lines, 2),
+                command(GpuOpCodes.TFUNC, TextureEffect.Modulate), draw(PrimitiveType.Lines, 2),
+                command(GpuOpCodes.END),
+            ];
+            commands.forEach((value, i) => memory.sw(0x10000 + i * 4, value));
+            for (let i = 0; i < 10; i++) memory.sw(0x10100 + i * 12, i);
+            memory.sw(0x10200, 0x02010100);
+            const draws: string[] = [];
+            gpu.onDrawBatches.add((buffer, batches) => {
+                const vertices = new DataView(buffer.getData().buffer);
+                for (const batch of batches) {
+                    const indices = buffer.getIndices().subarray(batch.indexLow, batch.indexHigh);
+                    draws.push(Array.from(indices, i => vertices.getUint32(batch.dataLow + i * 12, true)).join());
+                }
+            });
+            gpu.register();
+            try {
+                gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+                Microtask.execute();
+                display.vblank.dispatch(1);
+                assert.equal(captures, draws.length);
+                return draws.join(';');
+            } finally {
+                gpu.unregister();
+            }
+        };
+        const all = '0,1,2;3,4,5;5,6;7,8;8,9';
+        assert.equal(run(0), all);
+        assert.equal(run(2, false), all);
+        assert.equal(run(2, true, false), all);
+        assert.equal(run(2), '0,1,2;5,6;8,9');
     });
 
     it('joins complete mesh triangles to long strips without changing GE winding or continuation', () => {

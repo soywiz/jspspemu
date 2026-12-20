@@ -334,10 +334,12 @@ export class PspGpuList {
 	finishPrimBatch(footprint?: TextureFootprint) {
 		if (this.gpu.drawBuffer.hasElements) {
 			this.batchPrimCount = 0;
-            const batch = this.gpu.drawBuffer.createBatch(this.state, this.primBatchPrimitiveType, footprint);
+            const primitive = this.primBatchPrimitiveType;
+            this.primBatchPrimitiveType = -1;
+            if (this.gpu.drawBuffer.discardAntialiasLines(this.state, primitive)) return;
+            const batch = this.gpu.drawBuffer.createBatch(this.state, primitive, footprint);
             this.gpu.queueBatch(batch);
 			if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
-			this.primBatchPrimitiveType = -1;
 			this.stats.batchCount++;
 		}
 	}

@@ -4,7 +4,7 @@ import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
 import {PixelFormat} from "../pixelformat";
 import type {DisplayFrameBuffer} from "../display";
-import {GpuState, NumericEnum, PrimitiveType, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
+import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 
 export const maxTexturePlaneTriangles = 16;
@@ -473,6 +473,20 @@ export class OptimizedDrawBuffer {
         // Validate and draw the same bytes even if the CPU is running concurrently.
         const vertices = memory.readGeBytes(address, size).slice();
         if (mapsScreenRows(state, format, vertices)) return {vertices, footprint: screenRows};
+    }
+
+    discardAntialiasLines(state: GpuState, primitive: PrimitiveType) {
+        // Like PPSSPP's hardware renderer, skip AA + REPLACE lines that would
+        // draw the mesh as a wireframe. Limit this to blended VRAM overlays in
+        // fast mode. PRIM has already consumed the stream and saved its endpoint.
+        if ((primitive !== PrimitiveType.Lines && primitive !== PrimitiveType.LineStrip) ||
+            !state.lineSmoothState.enabled || state.texture.effect !== TextureEffect.Replace ||
+            !state.isTextured || !state.blending.enabled || !Memory.isVramAddress(state.texture.mipmap.address) ||
+            !batchRenderers.get(this)?.fastTextureScale) return false;
+        this.dataOffset = this.batchDataOffset;
+        this.indexOffset = this.batchIndexOffset;
+        this.vertexIndex = 0;
+        return true;
     }
 
 	createBatch(state: GpuState, primType: PrimitiveType, footprint?: TextureFootprint) {
