@@ -1957,6 +1957,45 @@ describe('gpu', () => {
         }
     });
 
+    it('samples a narrow RGB565 window and a split tail from 4096-byte translated depth', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, rows = 272;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        memory.setEdramTranslation(0x1000);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: 512, depthOffset: 0, endDepthRow: rows,
+            depthWrites: new Map(), colorWrites: new Map(), decodeDepth: [], capacity: rows,
+        });
+        const pixels = Uint32Array.from({length: 512 * rows * 2}, (_, i) => (i * 13 + 19) & 0xffff);
+        let reads = 0;
+        const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeDepth(0, 512, snapshot);
+        snapshot.release();
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040400;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        const capture = (offset: number, size: number) => {
+            data[GpuOpCodes.TEXADDR0] = offset;
+            data[GpuOpCodes.TSIZE0] = size;
+            return frame.captureTexture(state.texture);
+        };
+        const window = capture(0x20780, 0x0606), tail = capture(0x48000, 0x0306);
+        assert.ok(window && tail);
+        assert.equal(capture(0x40000, 0x0306), undefined);
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040060; // Expanded pitch is not a multiple of WebGPU's 256 bytes.
+        assert.equal(capture(0x20780, 0x0607), undefined);
+        assert.equal(reads, 0);
+        memory.setEdramTranslation(0x400);
+        for (const [offset, height, image] of [[0x20780, 64, window], [0x48000, 8, tail]] as const) {
+            const saved = image!.read();
+            for (let y = 0; y < height; y++) {
+                const row = memory.readBytes(base + offset + y * 2048, 128);
+                assert.ok(row.every((value, i) => value === saved[y * 2048 + i]));
+            }
+            image!.release();
+        }
+        assert.equal(reads, 1);
+    });
+
     it('keeps original CLUT32 indices for saved batches and rejects partial color views', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64, pitch = width * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

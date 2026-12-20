@@ -115,6 +115,14 @@ export function groupScreenTiles({batches, buffer}: BatchesTransfer, state: GpuS
 
 type VramWrite = ReturnType<Memory['deferVramWrite']>;
 
+interface DepthWrite {
+    snapshot: FramebufferSnapshot;
+    base: number;
+    translation: number;
+    stride: number;
+    rows: number;
+}
+
 interface ColorWrite {
     target: ColorTarget;
     start: number;
@@ -155,7 +163,7 @@ interface SnapshotRows {
     packed16?: {base: number; format: PixelFormat};
     reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
-    depth?: {stride: number; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
+    depth?: {stride: number; translation: number; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     offset: number;
     first: number;
     end: number;
@@ -271,11 +279,12 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     // A save state needs the original indices, before palette lookup.
                     pixels.set(source.subarray(start, start + width), destination);
                 } else if (depth) {
-                    // Undo the default eDRAM bank permutation to look up each
-                    // physical texel in the snapshot's linear depth plane.
+                    // A queued texture retains the translation active when drawn.
+                    const mask = depth.translation - 32;
+                    const shift = Math.log2(depth.translation) - 6;
                     for (let i = 0; i < width; i++) {
-                        const byte = ((start + i) * this.bytes) ^ 0x2040;
-                        const linear = (byte & ~0x3e0) | ((byte & 0x3c0) >>> 1) | ((byte & 0x20) << 4);
+                        const byte = ((start + i) * this.bytes) ^ ((depth.translation << 3) | 0x40);
+                        const linear = (byte & ~mask) | (((byte & mask) >>> 1) & mask) | ((byte & 0x20) << shift);
                         const sample = linear / 2;
                         const z = source.length / 2 + Math.floor(sample / depth.stride) * drawWidth + sample % depth.stride;
                         pixels[destination + i] = this.bytes === 2 ? source[z] : source[z] | (source[z + 1] << 16);
@@ -400,8 +409,8 @@ fn decode16(@builtin(global_invocation_id) id: vec3u) {
 }
 
 // A physical texture sees one or two depth samples per texel in eDRAM
-// order. This path requires whole, aligned 16 KiB banks and the
-// default 0x400 translation. Match Memory.mapVramAddress for mirror 3.
+// order. Match Memory.mapVramAddress for mirror 3 at the captured width.
+override depthTranslation: u32 = 0x400u;
 @compute @workgroup_size(8, 8)
 fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
     // Each workgroup covers 16 depth samples per row. Only the snapshot
@@ -409,9 +418,10 @@ fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups
     let index = id.y * (groups.x * 8u) + id.x;
     let z = arrayLength(&restorePixels) * 4u / ${snapshotBytesPerPixel}u + id.y * 512u + 2u * id.x;
     let address = 4u * index;
-    let bank = address & 0x3e0u;
-    let rotated = ((bank << 1u) | (bank >> 4u)) & 0x3e0u;
-    let physical = ((address & ~0x3e0u) | rotated) ^ 0x2040u;
+    let mask = depthTranslation - 32u;
+    let bank = address & mask;
+    let rotated = ((bank << 1u) | (bank >> (firstLeadingBit(depthTranslation) - 6u))) & mask;
+    let physical = ((address & ~mask) | rotated) ^ ((depthTranslation << 3u) | 0x40u);
     if decodeFormat == ${PixelFormat.RGBA_8888}u {
         pixels[physical / 4u] = restorePixels[z] | (restorePixels[z + 1u] << 16u);
     } else {
@@ -481,7 +491,7 @@ export class Framebuffer {
     private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline[];
     private clutPipeline?: GPUComputePipeline;
-    private readonly depthWrites = new Map<VramWrite, FramebufferSnapshot>();
+    private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
     private decodedSource?: FramebufferSnapshot;
@@ -771,8 +781,9 @@ export class Framebuffer {
         const capturedRows = endRow ?? sampledHeight;
         const physical = Memory.DEFAULT_FRAME_ADDRESS + (address & (Memory.EDRAM_SIZE - 1));
         if (physical + capturedRows * rowStride * 2 > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
-        for (const [pending, snapshot] of this.depthWrites) {
-            if (pending.rowBytes !== rowStride * 2 || !this.memory.hasPendingVramWrite(physical, pending)) continue;
+        for (const [pending, {snapshot, base, rows}] of this.depthWrites) {
+            if (pending.rowBytes !== rowStride * 2 || pending.start !== base || pending.end - base !== rows * pending.rowBytes ||
+                !this.memory.hasPendingVramWrite(physical, pending)) continue;
             const end = Math.min(capturedRows, (pending.end - pending.start) / pending.rowBytes);
             return this.captureClut(texture, snapshot, drawWidth * this.capacity, end, capturedRows);
         }
@@ -857,6 +868,19 @@ export class Framebuffer {
         if (!ranges.length && stride > width) {
             this.captureTextureStrips(ranges, address, stride, format, bytes, width, capturedRows);
         }
+        if (!ranges.length && this.decodeDepth && width <= stride && stride % 64 === 0 && !wrapLast) {
+            // A narrow window can start in the last columns of a wide depth
+            // plane. Only the sampled pixels of the final row must fit.
+            for (const [pending, depth] of this.depthWrites) {
+                if (address < pending.start || endAddress > pending.end ||
+                    !this.memory.hasPendingVramWrite(pending.start, pending)) continue;
+                const source = {stride: depth.stride, translation: depth.translation,
+                    decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, format)};
+                return new ResidentFramebufferTexture([{snapshot: depth.snapshot, depth: source,
+                    offset: (address - depth.base) / bytes, first: 0, end: capturedRows, x: 0, width}],
+                    width, height, stride, format, this.memory, mip.address, undefined, capturedRows);
+            }
+        }
         if (!ranges.length) return;
         if (!wrapLast && ranges.length === 1 && ranges[0].first === 0 && ranges[0].end === capturedRows) {
             const {snapshot, offset} = ranges[0];
@@ -881,15 +905,16 @@ export class Framebuffer {
             // Complete the texture even when filtering or wrapping can reach
             // beyond the color plane. Leave partial writes to the RAM path.
             const pitch = stride * bytes;
-            for (const [pending, snapshot] of this.depthWrites) {
+            for (const [pending, depth] of this.depthWrites) {
                 if (!this.memory.hasPendingVramWrite(pending.start, pending)) continue;
                 const y = (pending.start - address) / pitch;
                 if (!Number.isInteger(y)) continue;
                 const rows = (pending.end - pending.start) / pitch;
                 const first = Math.max(0, y), end = Math.min(capturedRows, y + rows);
                 if (first >= end || !Number.isInteger(rows)) continue;
-                ranges.push({snapshot, offset: (first - y) * stride, first, end, x: 0, width,
-                    depth: {stride: pending.rowBytes / 2, decode: encoder => this.decodeDepthRows(encoder, snapshot, pending, format)}});
+                ranges.push({snapshot: depth.snapshot, offset: (pending.start - depth.base) / bytes + (first - y) * stride,
+                    first, end, x: 0, width, depth: {stride: depth.stride, translation: depth.translation,
+                        decode: encoder => this.decodeDepthRows(encoder, depth, format)}});
             }
             if (this.depthWrites.size) ranges.sort((a, b) => a.first - b.first);
         }
@@ -977,10 +1002,12 @@ export class Framebuffer {
         }
     }
 
-    private decodeDepthRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, pending: VramWrite,
-                            format = PixelFormat.RGBA_8888) {
-        const rows = (pending.end - pending.start) / pending.rowBytes;
-        return this.decodePackedRows(encoder, snapshot, rows, this.decodeDepth![format], pending.rowBytes / 4);
+    private decodeDepthRows(encoder: GPUCommandEncoder, depth: DepthWrite, format = PixelFormat.RGBA_8888) {
+        const {translation, snapshot, stride, rows} = depth;
+        const key = translation === 0x400 ? format : translation + format;
+        const pipeline = this.decodeDepth![key] ??= this.device.createComputePipeline({layout: 'auto',
+            compute: {module: this.transferModule, entryPoint: 'decodeDepth', constants: {decodeFormat: format, depthTranslation: translation}}});
+        return this.decodePackedRows(encoder, snapshot, rows, pipeline, stride / 2);
     }
 
     private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number,
@@ -1139,7 +1166,7 @@ export class Framebuffer {
             (target.bytes === 4 && target.truncated)) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
-        const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depth?: VramWrite}[] = [];
+        const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depth?: DepthWrite}[] = [];
         for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
             if (source.width !== source.stride && source.bytes === 4) continue;
             const pitch = source.stride * source.bytes;
@@ -1161,12 +1188,11 @@ export class Framebuffer {
                 }
             }
         }
-        // Depth snapshots cover complete translated banks. Decode to physical
-        // VRAM order before reinterpreting their surviving bytes as color.
-        for (const [pending, snapshot] of this.depthWrites) {
+        // All physical spans of a translated bank share the same decode.
+        for (const [pending, depth] of this.depthWrites) {
             for (const range of this.memory.pendingVramRanges(pending, address, end)) {
                 const first = (range.start + 3) & ~3, last = range.end & ~3;
-                if (first < last) sources.push({snapshot, start: first, end: last, sourceOffset: first - pending.start, depth: pending});
+                if (first < last) sources.push({snapshot: depth.snapshot, start: first, end: last, sourceOffset: first - depth.base, depth});
             }
         }
         if (!sources.length) return false;
@@ -1196,7 +1222,7 @@ export class Framebuffer {
                     const copyStart = Math.max(first, source.start), copyEnd = Math.min(row.end, source.end);
                     if (copyStart >= copyEnd) continue;
                     uploadGap(first, copyStart, row.offset + first - row.start);
-                    const buffer = source.depth ? this.decodeDepthRows(encoder, source.snapshot, source.depth) :
+                    const buffer = source.depth ? this.decodeDepthRows(encoder, source.depth) :
                         source.snapshot.buffer!;
                     encoder.copyBufferToBuffer(buffer, source.sourceOffset + copyStart - source.start, pixels,
                         row.offset + copyStart - row.start, copyEnd - copyStart);
@@ -1478,6 +1504,9 @@ export class Framebuffer {
         const translation = memory.vramTranslation;
         const replace = !!snapshot.buffer && stride === width && translation > 0 &&
             !(offset % translation) && !((rows * rowBytes) % translation);
+        const depth = replace && this.decodeDepth && range.start === Memory.DEFAULT_FRAME_ADDRESS + offset &&
+            !(stride & 15) && !(rows & 7) && range.size <= drawWidth * this.capacity * 4
+            ? {base: range.start, stride, rows, snapshot, translation} : undefined;
         if (replace && range.size !== rows * rowBytes) {
             // Mirror 3 swaps the two halves of each bank. A partial bank
             // can leave live color data in the gap between physical runs.
@@ -1490,20 +1519,18 @@ export class Framebuffer {
                     const start = memory.mapVramAddress(source) & ~((whole ? half * 2 : translation) - 1);
                     const size = whole || Math.min(remaining, half - source % half);
                     const end = first + size / rowBytes;
-                    this.storeDepthSpan(snapshot, address, stride, first, end, start, size, true);
+                    this.storeDepthSpan(snapshot, address, stride, first, end, start, size, true, depth);
                     first = end;
                 }
                 return;
             }
         }
         const full = replace && range.size === rows * rowBytes;
-        // The depth texture shader currently decodes complete 0x400 banks.
-        const decode = full && !!this.decodeDepth && translation === 0x400 && !(stride & 15) && !(rows & 7);
-        this.storeDepthSpan(snapshot, address, stride, 0, rows, range.start, range.size, full, decode);
+        this.storeDepthSpan(snapshot, address, stride, 0, rows, range.start, range.size, full, full ? depth : undefined);
     }
 
     private storeDepthSpan(snapshot: FramebufferSnapshot, address: number, stride: number, first: number, end: number,
-                           start: number, size: number, replace: boolean, decode = false) {
+                           start: number, size: number, replace: boolean, depth?: DepthWrite) {
         const memory = this.memory;
         const rowBytes = stride * 2, width = Math.min(drawWidth, stride);
         this.invalidateScanout(start, start + size);
@@ -1524,10 +1551,10 @@ export class Framebuffer {
             }
         });
         const pending = memory.deferVramWrite(start, size, rowBytes, destination => {
-            if (decode) this.depthWrites.delete(pending);
+            if (depth) this.depthWrites.delete(pending);
             copyDepth(destination);
         }, address + first * rowBytes, replace ? {writtenRowBytes: rowBytes, replaceOverlaps: true} : undefined);
-        if (decode) this.depthWrites.set(pending, snapshot);
+        if (depth) this.depthWrites.set(pending, depth);
     }
 
     readFramebuffer() {
