@@ -788,6 +788,7 @@ export class ThreadManager implements Component {
         if (ThreadManager.snapshotPauses.has(this)) return;
         this.clock.leaveIdle();
         const start = window.performance.now();
+        if (this.clock.waitForPlayback(start)) return;
 
         while (!this.hostPending) {
 			if (this.threads.elements.length > 0) {

@@ -11,8 +11,12 @@ const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
 const MAX_IDLE_CATCH_UP_MS = 100;
 const MAX_HOST_CLOCK_LEAD_MS = 0.75;
+const VIDEO_PACING_MS = 100;
+const VIDEO_LEAD_MS = 8;
 
 export class KernelClock {
+    // Host-only wakeups do not belong in a saved PSP timer queue.
+    private static readonly playbackTimers = new WeakMap<KernelClock, ReturnType<typeof setTimeout>>();
     private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
         const index = clock.timers.indexOf(timer);
         if (index < 0) return;
@@ -32,6 +36,7 @@ export class KernelClock {
     private idleStart: number | undefined;
     private idleTimer: ReturnType<typeof setTimeout> | undefined;
     private hostClockOffset?: number;
+    private playbackUntil = 0;
 
     constructor(private wakeScheduler: () => void, private readonly followHostTime = false) { }
 
@@ -85,6 +90,30 @@ export class KernelClock {
         const timer = this.timers.shift()!;
         this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
         timer.run();
+        return true;
+    }
+
+    // A movie player can keep a low-priority thread runnable between every
+    // decode. Such a loop never enters idle(), where we normally pace the PSP.
+    paceMovie() {
+        if (!this.followHostTime) return;
+        if (this.cycles >= this.playbackUntil) {
+            this.hostClockOffset = performance.now() - this.cycles / CYCLES_PER_MILLISECOND;
+        }
+        this.playbackUntil = this.cycles + VIDEO_PACING_MS * CYCLES_PER_MILLISECOND;
+    }
+
+    waitForPlayback(now: number) {
+        if (this.cycles >= this.playbackUntil || this.hostClockOffset === undefined) return false;
+        if (KernelClock.playbackTimers.has(this)) return true;
+        const ahead = this.hostClockOffset + this.cycles / CYCLES_PER_MILLISECOND - now;
+        if (ahead < -MAX_IDLE_OVERRUN_MS) this.hostClockOffset -= ahead + MAX_IDLE_OVERRUN_MS;
+        if (ahead <= VIDEO_LEAD_MS) return false;
+        // Hold the CPU, without advancing to a timer deadline as idle() does.
+        KernelClock.playbackTimers.set(this, setTimeout(() => {
+            KernelClock.playbackTimers.delete(this);
+            this.wakeScheduler();
+        }, Math.ceil(ahead - MAX_HOST_CLOCK_LEAD_MS)));
         return true;
     }
 
@@ -144,7 +173,13 @@ export class KernelClock {
     }
 
     resetHostTiming() {
+        const playbackTimer = KernelClock.playbackTimers.get(this);
+        if (playbackTimer !== undefined) {
+            clearTimeout(playbackTimer);
+            KernelClock.playbackTimers.delete(this);
+        }
         this.hostClockOffset = undefined;
+        this.playbackUntil = 0;
         // A state from an older build has the queued deadlines without a cached head.
         this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
     }

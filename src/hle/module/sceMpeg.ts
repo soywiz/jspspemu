@@ -43,6 +43,23 @@ interface AuWait {
 	cancelWait?: () => void;
 }
 
+interface AvcWait {
+	module: sceMpeg;
+	mpeg: Mpeg;
+	generation: number;
+	streamGeneration: number;
+	bytes: Uint8Array;
+	readyAt?: number;
+	frame?: AvcFrame;
+	ycbcr: boolean;
+	buffer: Stream;
+	status: Stream;
+	address: number;
+	stride: number;
+	cancelled: boolean;
+	cancelWait?: () => void;
+}
+
 export class sceMpeg {
 	private static readonly continuePut = registerStateCallback('mpeg.continuePut', (put: RingPut) => put.module.putPackets(put));
 	private static readonly resumePut = registerStateCallback('mpeg.resumePut',
@@ -52,6 +69,26 @@ export class sceMpeg {
 		return unit ? writeAu(wait.au, wait.attributes, unit, wait.track.video) : SceKernelErrors.ERROR_MPEG_NO_DATA;
 	});
 	private static readonly cancelAu = registerStateCallback('mpeg.cancelAu', (wait: AuWait) => {
+		wait.cancelled = true;
+		wait.cancelWait?.();
+	});
+	private static readonly completeAvc = registerStateCallback('mpeg.completeAvc', (wait: AvcWait) => {
+		const {module, mpeg, generation, streamGeneration, readyAt, ycbcr, buffer, status, stride} = wait;
+		if (wait.cancelled || mpeg.videoGeneration !== generation || mpeg.generation !== streamGeneration) {
+			return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
+		}
+		let frame = wait.frame;
+		let frames: AvcFrame[];
+		if (mpeg.rawVideo && readyAt !== undefined) {
+			frames = mpeg.rawVideo.complete(readyAt, frame, mpeg.decoder, ycbcr);
+		} else {
+			if (mpeg.videoCodec) frame = mpeg.videoCodec.update(wait.bytes, frame, () => mpeg.decoder?.flush(ycbcr));
+			if (!ycbcr) return module.outputVideo(mpeg, frame, wait.address, stride, status);
+			frames = frame ? [frame] : [];
+		}
+		return ycbcr ? module.outputYCbCrFrames(frames, buffer, status) : module.outputVideoFrames(mpeg, frames, buffer, stride, status);
+	});
+	private static readonly cancelAvc = registerStateCallback('mpeg.cancelAvc', (wait: AvcWait) => {
 		wait.cancelled = true;
 		wait.cancelWait?.();
 	});
@@ -401,12 +438,7 @@ export class sceMpeg {
 	@U32 sceMpegAvcDecode(@U32 mpegAddr: number, @U32 auAddr: number, @I32 frameWidth: number,
 		@PTR buffer: Stream | null, @PTR status: Stream | null, @THREAD thread: Thread) {
 		if (!buffer || buffer.available < 4 || !status || status.available < 4) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		const address = buffer.slice().readUInt32();
-		return this.decodeAvc(mpegAddr, auAddr, status, thread, false, (mpeg, frames) => {
-			const stride = frameWidth || mpeg.frameWidth;
-			return mpeg.rawVideo ? this.outputVideoFrames(mpeg, frames, buffer, stride, status) :
-				this.outputVideo(mpeg, frames[0], address, stride, status);
-		});
+		return this.decodeAvc(mpegAddr, auAddr, status, thread, false, buffer, frameWidth);
 	}
 
 	@nativeFunction(0x211A057C, 150)
@@ -428,7 +460,7 @@ export class sceMpeg {
 	@U32 sceMpegAvcDecodeYCbCr(@U32 mpegAddr: number, @U32 auAddr: number, @PTR buffer: Stream | null,
 		@PTR status: Stream | null, @THREAD thread: Thread) {
 		if (!buffer || buffer.available < 4 || !status || status.available < 4) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		return this.decodeAvc(mpegAddr, auAddr, status, thread, true, (_mpeg, frames) => this.outputYCbCrFrames(frames, buffer, status));
+		return this.decodeAvc(mpegAddr, auAddr, status, thread, true, buffer);
 	}
 
 	@nativeFunction(0xF2930C9C, 150)
@@ -465,7 +497,7 @@ export class sceMpeg {
 	}
 
 	private decodeAvc(mpegAddr: number, auAddr: number, status: Stream, thread: Thread, ycbcr: boolean,
-		output: (mpeg: Mpeg, frames: AvcFrame[]) => number) {
+		buffer: Stream, frameWidth = 0) {
 		const mpeg = this.getMpeg(mpegAddr);
 		const au = this.context.memory.getPointerStream(auAddr);
 		const prepared = mpeg?.units.get(auAddr);
@@ -489,25 +521,36 @@ export class sceMpeg {
 			catch { return SceKernelErrors.ERROR_AVC_VIDEO_FATAL; }
 		}
 		if (!bytes) return SceKernelErrors.ERROR_AVC_VIDEO_FATAL;
+		const address = ycbcr ? 0 : buffer.slice().readUInt32();
 		const generation = mpeg.videoGeneration;
 		const streamGeneration = mpeg.generation;
 		mpeg.units.delete(auAddr);
 		auSize.writeUInt32(0);
 		status.slice().writeUInt32(0);
+		thread.manager.clock.paceMovie();
 		const wait = thread.delay(3000, AcceptCallbacks.NO);
-		let cancelled = false;
-		const result = Promise.all([mpeg.decodeVideo(bytes, ycbcr), wait.promise]).then(([frame]) => {
-			if (cancelled || mpeg.videoGeneration !== generation || mpeg.generation !== streamGeneration) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
-			if (mpeg.rawVideo && readyAt !== undefined) {
-				return output(mpeg, mpeg.rawVideo.complete(readyAt, frame, mpeg.decoder, ycbcr));
+		const state: AvcWait = {module: this, mpeg, generation, streamGeneration, bytes, readyAt, ycbcr, buffer, status,
+			address, stride: frameWidth || mpeg.frameWidth, cancelled: false, cancelWait: wait.cancel};
+		const complete = sceMpeg.completeAvc(state);
+		let result: Promise<number> | PromiseFast<number>;
+		if (mpeg.decoder) {
+			// Once OpenH264 is ready the picture is already available. Waiting for
+			// native promises here can cost a full host timeslice per frame.
+			try {
+				state.frame = mpeg.decoder.decode(bytes, ycbcr);
+			} catch {
+				wait.cancel?.();
+				return SceKernelErrors.ERROR_MPEG_NO_DATA;
 			}
-			if (mpeg.videoCodec) frame = mpeg.videoCodec.update(bytes, frame, () => mpeg.decoder?.flush(ycbcr));
-			return output(mpeg, frame ? [frame] : []);
-		}, () => SceKernelErrors.ERROR_MPEG_NO_DATA);
-		return new WaitingThreadInfo(ycbcr ? 'sceMpegAvcDecodeYCbCr' : 'sceMpegAvcDecode', mpeg, result, AcceptCallbacks.NO, Compensate.NO, () => {
-			cancelled = true;
-			wait.cancel?.();
-		});
+			result = PromiseFast.ensure(wait.promise).thenFast(complete);
+		} else {
+			result = Promise.all([mpeg.openAndDecodeVideo(bytes, ycbcr), wait.promise]).then(([frame]) => {
+				state.frame = frame;
+				return complete();
+			}, () => SceKernelErrors.ERROR_MPEG_NO_DATA);
+		}
+		return new WaitingThreadInfo(ycbcr ? 'sceMpegAvcDecodeYCbCr' : 'sceMpegAvcDecode', mpeg, result,
+			AcceptCallbacks.NO, Compensate.NO, sceMpeg.cancelAvc(state));
 	}
 
 	@nativeFunction(0x0F6C18D7, 150)
@@ -589,6 +632,7 @@ export class sceMpeg {
 			track.audio.init(bytes.length, 2, 2, 0);
 		}
 		const pcm = buffer.sliceWithLength(0, size);
+		thread.manager.clock.paceMovie();
 		const consumed = track.audio.decode({read8: offset => bytes[offset] ?? 0}, 0, bytes.length, pcm);
 		return this.finishOperation(thread, 2300, consumed < 0 || pcm.position !== size ? SceKernelErrors.ERROR_MPEG_NO_DATA : 0);
 	}
@@ -788,24 +832,21 @@ class Mpeg {
 		this.videoCodec?.resetOutput();
 	}
 
-	async decodeVideo(bytes: Uint8Array, ycbcr = false) {
+	async openAndDecodeVideo(bytes: Uint8Array, ycbcr: boolean) {
 		const generation = this.videoGeneration;
-		if (!this.decoder) {
-			const decoder = await (this.opening ??= OpenH264Decoder.create().then(decoder => {
-				if (this.videoGeneration !== generation) decoder.close();
-				else {
-					this.decoder = decoder;
-					this.opening = undefined;
-				}
-				return decoder;
-			}, error => {
-				if (this.videoGeneration === generation) this.opening = undefined;
-				throw error;
-			}));
-			if (this.videoGeneration !== generation) return;
-			return decoder.decode(bytes, ycbcr);
-		}
-		return this.decoder.decode(bytes, ycbcr);
+		const decoder = await (this.opening ??= OpenH264Decoder.create().then(decoder => {
+			if (this.videoGeneration !== generation) decoder.close();
+			else {
+				this.decoder = decoder;
+				this.opening = undefined;
+			}
+			return decoder;
+		}, error => {
+			if (this.videoGeneration === generation) this.opening = undefined;
+			throw error;
+		}));
+		if (this.videoGeneration !== generation) return;
+		return decoder.decode(bytes, ycbcr);
 	}
 
 	getAu(track: MpegTrack, address: number) {

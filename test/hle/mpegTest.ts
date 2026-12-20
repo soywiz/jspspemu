@@ -4,7 +4,8 @@ import {create as createMemory} from "../../src/core/memory";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {waitAsync} from "../../src/global/async";
-import {PromiseFast} from "../../src/global/utils";
+import {Microtask, PromiseFast} from "../../src/global/utils";
+import type {OpenH264Decoder} from "../../src/core/openh264";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {writeAvcYCbCr} from "../../src/hle/module/mpeg_ycbcr";
 import {sceMpeg} from "../../src/hle/module/sceMpeg";
@@ -12,6 +13,67 @@ import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('completes a warm AVC decode at the guest deadline while another PSP thread stays busy', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.display.pauseHostTimers();
+            emulator.controller.pauseHostSampling();
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000, au = handle + 64, output = handle + 128;
+            const thread = threadManager.create('Busy movie', handle, 0x20);
+            const mpeg = new sceMpeg(emulator.context);
+            threadManager.dispatchEnabled = false;
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, 512, 0, 0, thread), 0);
+            const stream = mpeg.sceMpegRegistStream(handle, 0, 0);
+            const session = mpeg['getMpeg'](handle)!;
+            const track = session.streams.get(stream)!;
+            const frame = {width: 1, height: 1, rgba: new Uint8Array([9, 8, 7, 6])};
+            session.decoder = {decode: () => frame, close: () => {}} as unknown as OpenH264Decoder;
+            threadManager.dispatchEnabled = true;
+            const clock = threadManager.clock;
+            clock.leaveIdle();
+            const decode = () => {
+                session.units.set(au, {track, unit: {bytes: new Uint8Array([1]), endOffset: 1, endsPacket: true}});
+                memory.writeInt32(au + 20, 1);
+                memory.writeInt32(output, output + 16);
+                const wait = mpeg.sceMpegAvcDecode(handle, au, 512, memory.getPointerStream(output, 4),
+                    memory.getPointerStream(output + 4, 4), thread);
+                if (typeof wait === 'number') throw new Error('Expected a device wait');
+                return wait;
+            };
+            const tick = (us: number) => {
+                clock.advanceMicroseconds(us);
+                while (clock.runDue()) {}
+                Microtask.execute();
+            };
+            // Bind live PSP resources separately so the snapshot must carry
+            // the pending result, its output pointers and both callbacks.
+            const root = {clock, wait: undefined as ReturnType<typeof decode> | undefined};
+            const bindings = new StateBindings(root, {thread, mpeg, session, ram: memory.getPointerU8Array(handle, 4)!.buffer});
+            const wait = root.wait = decode();
+            tick(3009);
+            assert.equal(memory.readInt32(output + 4), 0);
+            clock.leaveIdle();
+            const saved = encodeState(root, bindings, 'avc', 0, false);
+            tick(1);
+            assert.equal(memory.readInt32(output + 4), 1);
+            assert.equal(memory.readInt32(output + 16), 0x06070809);
+            assert.ok(wait.promise instanceof PromiseFast && wait.promise.settled);
+            memory.writeInt32(output + 4, 0);
+            memory.writeInt32(output + 16, 0);
+            decodeState(saved, bindings, 'avc').restore();
+            tick(1);
+            assert.equal(memory.readInt32(output + 4), 1);
+            assert.equal(memory.readInt32(output + 16), 0x06070809);
+            decode().cancel!();
+            tick(3010);
+            assert.equal(memory.readInt32(output + 4), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('demuxes both streams from a populated ring before the next host task', async () => {
         const emulator = new Emulator();
         emulator.start();

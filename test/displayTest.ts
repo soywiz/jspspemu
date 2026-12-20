@@ -238,6 +238,42 @@ describe('PSP scheduler clock', () => {
         }
     });
 
+    it('paces a busy movie loop without advancing guest time or slowing later loading', () => {
+        let hostMs = 100, delay = 0, wakes = 0;
+        let wake!: () => void;
+        const clock = new KernelClock(() => wakes++, true);
+        const setTimer = (callback: () => void, milliseconds: number) => {
+            wake = callback;
+            delay = milliseconds;
+            return 0;
+        };
+        Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+            Object_definePropertyTemporarilly(globalThis, 'setTimeout', {configurable: true, value: setTimer}, () => {
+                clock.advanceMicroseconds(5_000_000);
+                clock.paceMovie();
+                clock.advanceMicroseconds(17_000);
+                hostMs += 5;
+                assert.equal(clock.waitForPlayback(hostMs), true);
+                assert.equal(delay, 12);
+                hostMs += delay;
+                wake();
+                assert.equal(wakes, 1);
+                assert.equal(clock.eventMicroseconds, 5_017_000);
+                assert.equal(clock.waitForPlayback(hostMs), false);
+                clock.advanceMicroseconds(200_000);
+                assert.equal(clock.waitForPlayback(hostMs), false);
+                clock.paceMovie();
+                clock.advanceMicroseconds(17_000);
+                clock.resetHostTiming();
+                assert.equal(clock.waitForPlayback(hostMs), false);
+                const headless = new KernelClock(() => {});
+                headless.paceMovie();
+                headless.advanceMicroseconds(17_000);
+                assert.equal(headless.waitForPlayback(hostMs), false);
+            });
+        });
+    });
+
     it('bounds browser catch-up after a long CPU burst without shortening the next guest timer', () => {
         let hostMs = 0, delay = 0;
         let wake!: () => void;
