@@ -490,11 +490,29 @@ export class TextureState {
 		return PixelFormatUtils.hasClut(this.pixelFormat);
 	}
 	
-    getDecodeKey() {
-        const levels = this.mipmaps.slice(0, this.mipmapMaxLevel + 1)
-            .map(level => `${level.address}:${level.bufferWidth}:${level.textureWidth}:${level.textureHeight}`).join('/');
-        const format = `${levels}:${this.pixelFormat}:${+this.swizzled}:${this.colorComponent}`;
-        return this.hasClut ? `${format}:${this.clut.cmode}:${+this.mipmapSeparateClut}` : format;
+    getDecodeKey(previous?: readonly number[]): readonly number[] {
+        const count = this.mipmapMaxLevel + 1;
+        const cmode = this.hasClut ? this.clut.cmode : 0;
+        const separate = Number(this.hasClut && this.mipmapSeparateClut);
+        // Keep the key immutable so alternating texture versions can each
+        // retain their layout. Most draws only compare a few register values.
+        if (previous && previous.length === 5 + count * 4 &&
+            previous[0] === this.pixelFormat && previous[1] === +this.swizzled &&
+            previous[2] === this.colorComponent && previous[3] === cmode && previous[4] === separate) {
+            let i = 0;
+            for (; i < count; i++) {
+                const level = this.mipmaps[i], offset = 5 + i * 4;
+                if (previous[offset] !== level.address || previous[offset + 1] !== level.bufferWidth ||
+                    previous[offset + 2] !== level.textureWidth || previous[offset + 3] !== level.textureHeight) break;
+            }
+            if (i === count) return previous;
+        }
+        const key = [this.pixelFormat, +this.swizzled, this.colorComponent, cmode, separate];
+        for (let i = 0; i < count; i++) {
+            const level = this.mipmaps[i];
+            key.push(level.address, level.bufferWidth, level.textureWidth, level.textureHeight);
+        }
+        return key;
     }
 	
 	get mipmap() { return this.mipmaps[0]; }

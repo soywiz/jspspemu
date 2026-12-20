@@ -4599,6 +4599,34 @@ describe('gpu', () => {
         assert.equal(uploadBuffers.size, 1);
     });
 
+    it('reuses a numeric texture layout until an active mip or palette decode setting changes', () => {
+        const {data, texture} = new GpuState(), op = GpuOpCodes;
+        data[op.TEXBUFWIDTH0] = 0x080010;
+        data[op.TEXBUFWIDTH1] = 0x080008;
+        data[op.TSIZE0] = 0x0404;
+        data[op.TSIZE1] = 0x0303;
+        data[op.TPSM] = PixelFormat.PALETTE_T8;
+        data[op.TMODE] = 0x10100;
+        data[op.TFLT] = 0x107;
+        data[op.CMODE] = 0xff00 | PixelFormat.RGBA_8888;
+        const key = texture.getDecodeKey();
+        assert.ok(Array.isArray(key));
+        data[op.TEXADDR2] = 0x20100;
+        data[op.TWRAP] = 0x101;
+        data[op.TFLT] = 0x104;
+        assert.ok(texture.getDecodeKey(key) === key);
+        for (const [reg, bit] of [[op.TEXADDR1, 16], [op.TEXBUFWIDTH1, 0x10000], [op.TEXBUFWIDTH1, 8],
+            [op.TSIZE1, 1], [op.TSIZE1, 0x100], [op.TMODE, 1], [op.TFLT, 4], [op.TFUNC, 0x100],
+            [op.TPSM, 1], [op.CMODE, 4], [op.CLOAD, 0x40]]) {
+            data[reg] ^= bit;
+            const changed = texture.getDecodeKey(key);
+            assert.notEqual(changed.join(), key.join());
+            assert.ok(texture.getDecodeKey(changed) === changed);
+            data[reg] ^= bit;
+            assert.ok(texture.getDecodeKey(key) === key);
+        }
+    });
+
     it('shares a normal T8 palette across mip levels and distinguishes extended loads in the texture cache', () => {
         const uploads: number[] = [];
         const device = {

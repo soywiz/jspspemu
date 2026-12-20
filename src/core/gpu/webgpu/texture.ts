@@ -27,7 +27,7 @@ class Texture {
     valid = false;
     sources: (Uint8Array | null)[] = [];
     palette?: Uint8Array;
-    decodeKey = '';
+    decodeKey: readonly number[] = [];
     dataOffset = -1;
     paletteOffset = -1;
     mipmapRanges?: OptimizedBatchTransfer['mipmapRanges'];
@@ -225,7 +225,7 @@ export class TextureHandler {
         }
         let texture = entry.current;
 
-        const decodeKey = textureState.getDecodeKey();
+        const decodeKey = textureState.getDecodeKey(texture.decodeKey);
         const paletteOffset = hasClut ? batch.clutLow : -1;
         // A CLUT load snapshots the palette even when its bytes are unchanged.
         // The image and all mip levels at the same offsets are immutable until startFrame().
@@ -278,7 +278,7 @@ export class TextureHandler {
         return texture;
     }
 
-    private versionKey(address: string, decodeKey: string, fingerprint: number) {
+    private versionKey(address: string, decodeKey: readonly number[], fingerprint: number) {
         return `${address}:${decodeKey}:${fingerprint}`;
     }
 
