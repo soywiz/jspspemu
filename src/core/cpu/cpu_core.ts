@@ -2009,13 +2009,23 @@ export class CpuState extends Instruction {
         return input;
     }
 
+    private directTargetSwizzle(size: VectorSize) {
+        if (!this.vpfxt.enabled) return 0xe4;
+        // All four selectors are valid for a quad. Shorter vectors and
+        // modifiers such as abs, constants and negation need the full prefix.
+        const mask = this.vpfxt.getInfo();
+        return size === VectorSize.Quad && (mask & ~0xff) === 0 && this.config.vfpuPrecision === 'fast' ? mask : -1;
+    }
+
     vfpuMultiply(destination: number, source: number, target: number, size: VectorSize, scalar: boolean) {
-        if (this.config.vfpuPrecision === 'fast' && !this.vpfxs.enabled && !this.vpfxt.enabled) {
-            const left = getVectorRegs(source, size), right = getVectorRegs(target, scalar ? VectorSize.Single : size);
+        const targetSize = scalar ? VectorSize.Single : size;
+        const swizzle = this.directTargetSwizzle(targetSize);
+        if (this.config.vfpuPrecision === 'fast' && !this.vpfxs.enabled && swizzle >= 0) {
+            const left = getVectorRegs(source, size), right = getVectorRegs(target, targetSize);
             const out = getVectorRegs(destination, size);
             const floats = this.vfpr, bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
             for (let i = 0; i < size; i++) {
-                const s = left[i], t = right[scalar ? 0 : i];
+                const s = left[i], t = right[scalar ? 0 : (swizzle >>> (i * 2)) & 3];
                 const a = floats[s], b = floats[t];
                 const product = (Math.abs(a) < 2 ** -126 ? a * 0 : a) * (Math.abs(b) < 2 ** -126 ? b * 0 : b);
                 result[i] = vfpuArithmeticBits(product, (bits[s] ^ bits[t]) & 0x80000000);
@@ -2040,13 +2050,13 @@ export class CpuState extends Instruction {
     vfpuAddSubtract(destination: number, source: number, target: number, size: VectorSize, subtract: boolean) {
         const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
         const out = getVectorRegs(destination, size);
-        const prefixed = this.vpfxs.enabled || this.vpfxt.enabled;
-        if (!prefixed && !this.vpfxd.enabled) {
+        const swizzle = this.directTargetSwizzle(size);
+        if (!this.vpfxs.enabled && !this.vpfxd.enabled && swizzle >= 0) {
             const sourceRegs = getVectorRegs(source, size), targetRegs = getVectorRegs(target, size);
             const values = this.vfpr;
             // Read all lanes before writing because the three register views can overlap.
             for (let lane = 0; lane < size; lane++) {
-                const s = values[sourceRegs[lane]], t = values[targetRegs[lane]];
+                const s = values[sourceRegs[lane]], t = values[targetRegs[(swizzle >>> (lane * 2)) & 3]];
                 const a = Math.abs(s) < 2 ** -126 ? s * 0 : s;
                 const b = Math.abs(t) < 2 ** -126 ? t * 0 : t;
                 const result = subtract ? a - b : a + b;
@@ -2063,7 +2073,7 @@ export class CpuState extends Instruction {
         this.readVfpuScratch(left, source, size, this.vpfxs);
         this.readVfpuScratch(right, target, size, this.vpfxt);
         for (let lane = 0; lane < size; lane++) {
-            if (prefixed && (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size))) {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) {
                 left[lane] = 0;
                 continue;
             }

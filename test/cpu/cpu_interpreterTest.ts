@@ -112,6 +112,30 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr_i[s[1]], 0x7f800001);
     });
 
+    it('reads quad T swizzles directly in fast arithmetic before writing overlapping lanes', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const quad = VectorSize.Quad;
+        const run = (fast: boolean, mask: number, op: string) => {
+            state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
+            state.vfpr.set([1.5, -2, Infinity, -0, -3, 0.125, -Infinity, 2 ** -128]);
+            state.setVpfxt(mask);
+            // T is also the destination, so the last lane can still need the old first lane.
+            if (op === 'mul') state.vfpuMultiply(0x24, 0x20, 0x24, quad, false);
+            else state.vfpuAddSubtract(0x24, 0x20, 0x24, quad, op === 'sub');
+            assert.equal(state.readVfpuControl(VFPU_CTRL.TPREFIX), 0xe4);
+            return state.vfpr_i.slice(4, 8).join();
+        };
+        for (const op of ['add', 'sub', 'mul']) {
+            const expected = Array.from({length: 256}, (_, mask) => run(false, mask, op));
+            Object_definePropertyTemporarilly(state['vpfxt'], 'transformValues', {
+                configurable: true, value: () => { throw new Error('Quad swizzles should read T directly'); },
+            }, () => {
+                expected.forEach((value, mask) => assert.equal(run(true, mask, op), value));
+            });
+            for (const mask of [0x1e4, 0xf055, 0xf00e4]) assert.equal(run(true, mask, op), run(false, mask, op));
+        }
+    });
+
     it('sets the inexact flag for nearest rounding and preserves sticky flags across exact operations', () => {
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
         assert.equal(state.fpuAdd(1, 2 ** -24), 1);
