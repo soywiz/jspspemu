@@ -345,10 +345,15 @@ export class PspElfLoader implements ISymbolLookup {
 
         for (const section of sectionHeaders) {
             switch (section.type) {
-                case ElfSectionHeaderType.Relocation:
-                    console.log(section);
-                    console.error('Not implemented ElfSectionHeaderType.Relocation');
+                case ElfSectionHeaderType.Relocation: {
+                    // Fixed-address executables can retain the linker's SHT_REL tables.
+                    // Relocations for non-loaded sections (e.g. debug info) are also inert.
+                    if (!this.elfLoader.needsRelocation) break;
+                    const target = sectionHeaders[section.info];
+                    if (target && !(target.flags & ElfSectionHeaderFlags.Allocate)) break;
+                    console.error('Unsupported ELF relocation for section', target?.name || section.info);
                     break;
+                }
                 case ElfSectionHeaderType.PrxRelocation:
                     this.relocateRelocs(StructArray(ElfReloc.struct, section.stream.length / entrySize).read(section.stream));
                     break;

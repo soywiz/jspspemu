@@ -1,5 +1,5 @@
 ﻿
-import {assert, before, after, it, describe} from "../@microtest";
+import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
 import {downloadFileAsync} from "../../src/global/async";
 import { DummyPspDisplay } from '../../src/core/display';
 import { ElfPspModuleExport, ElfPspModuleImport, PspElfLoader } from '../../src/hle/elf_psp';
@@ -18,7 +18,7 @@ import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser"
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {FileOpenFlags, VfsEntryStream} from "../../src/hle/vfs/vfs";
 import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
-    ElfSectionHeader, ElfSectionHeaderType, ElfType} from "../../src/format/elf";
+    ElfSectionHeader, ElfSectionHeaderFlags, ElfSectionHeaderType, ElfType} from "../../src/format/elf";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -289,6 +289,49 @@ describe('elf', () => {
             }
         } finally {
             loader.release();
+        }
+    });
+
+    it('only reports unsupported SHT_REL when the target needs runtime relocation', () => {
+        for (const [type, flags, expectedErrors] of [
+            [ElfType.Executable, ElfSectionHeaderFlags.Allocate, 0],
+            [ElfType.Prx, ElfSectionHeaderFlags.None, 0],
+            [ElfType.Prx, ElfSectionHeaderFlags.Allocate, 1],
+        ]) {
+            const address = type === ElfType.Executable ? 0x08810000 : 0;
+            const image = Stream.fromSize(0x200);
+            image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+            image.position = 16;
+            image.writeUInt16(type).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1).writeUInt32(address + 0x40)
+                .writeUInt32(ElfHeader.struct.length).writeUInt32(0x180).writeUInt32(0)
+                .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1)
+                .writeUInt16(ElfSectionHeader.struct.length).writeUInt16(3).writeUInt16(0);
+            ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+                type: ElfProgramHeaderType.Load, offset: 0x100, virtualAddress: address, psysicalAddress: 0x100,
+                fileSize: 0x44, memorySize: 0x44,
+            }));
+            image.sliceFrom(0x140).writeUInt32(address + 0x20);
+            image.sliceFrom(0x150).writeUInt32(address + 0x40).writeUInt32(ElfRelocType.Mips32);
+            const sections = image.sliceFrom(0x180);
+            ElfSectionHeader.struct.write(sections, new ElfSectionHeader());
+            ElfSectionHeader.struct.write(sections, Object.assign(new ElfSectionHeader(), {
+                type: ElfSectionHeaderType.ProgramBits, flags, address: address + 0x40, offset: 0x140, size: 4,
+            }));
+            ElfSectionHeader.struct.write(sections, Object.assign(new ElfSectionHeader(), {
+                type: ElfSectionHeaderType.Relocation, info: 1, offset: 0x150, size: 8,
+            }));
+            const memory = getMemoryInstance();
+            const context = new EmulatorContext();
+            const loader = new PspElfLoader(memory, new MemoryManager(), new ModuleManager(context), new SyscallManager(context));
+            const errors: string[] = [];
+            Object_definePropertyTemporarilly(console, 'error', {configurable: true, value: (...args: unknown[]) => errors.push(args.join(' '))},
+                () => loader.load(image.sliceFrom(0)));
+            try {
+                assert.equal(memory.readUInt32(loader.baseAddress + address + 0x40), address + 0x20);
+                assert.equal(errors.length, expectedErrors, errors.join('\n'));
+            } finally {
+                loader.release();
+            }
         }
     });
 
