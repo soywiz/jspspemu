@@ -854,8 +854,25 @@ export class OptimizedBatch {
             const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
             const width = right - x, height = view.getInt16(pos + stride + 2, true);
             const v = view.getUint16(uv + stride + 2, true);
-            if (x < 0 || right > (repeat ? 1024 : 512) || width <= 0 || height <= 0 || v >= mip.sampledHeight ||
-                view.getInt16(pos + 2, true) || view.getUint16(uv + 2, true)) return;
+            const top = view.getInt16(pos + 2, true), first = view.getUint16(uv + 2, true);
+            if (x < 0 || right > 1024 || width <= 0 || height <= 0 || v >= mip.sampledHeight) return;
+            if (!repeat && texture.pixelFormat === PixelFormat.RGBA_8888 && texture.wrapV === WrapMode.Clamp) {
+                // An upright tiled upscale can start below the first row.
+                // Include both the endpoint and a bilinear neighbour.
+                if (right <= 512 && top >= 0 && height <= 512 && first < v && v - first < height - top &&
+                    (top === 0) === (first === 0)) {
+                    last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
+                    continue;
+                }
+                // An exact nearest copy into either half of a wide target
+                // never samples the following framebuffer.
+                if (nearest && !top && !first && v === height && height <= 272 &&
+                    view.getUint16(uv + stride, true) - view.getUint16(uv, true) === width) {
+                    last = Math.max(last, v);
+                    continue;
+                }
+            }
+            if (top || first || (!repeat && right > 512)) return;
             // Side-by-side display pages may start past X=480. For repeat
             // only trim exact copies. The top filter tap is captured separately.
             if (repeat && (v !== height || height > 272 ||
@@ -945,10 +962,21 @@ export class OptimizedBatch {
         const mip = texture.mipmap;
         const sprites = this.primType === PrimitiveType.Sprites;
         const pair = this.primType === PrimitiveType.Triangles && this.indexCount === 6;
-        if ((!sprites && !pair && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
+        const point = this.primType === PrimitiveType.Points && this.indexCount === 1;
+        if ((!sprites && !pair && !point && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
             mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
-        if (pair && !batchRenderers.get(this.drawBuffer)?.fastTextureScale) return;
+        if ((pair || point) && !this.drawBuffer.renderer?.fastTextureScale) return;
         const format = new VertexInfo().setState(state);
+        if (point) {
+            // A through point has one constant UV, even when replicated at
+            // higher resolution. Leave edge and wrapping taps to the full view.
+            if (!format.transform2D || format.hasIndex || format.hasWeight || format.realMorphingVertexCount !== 1 ||
+                format.texture !== NumericEnum.Short || this.dataHigh - this.dataLow !== format.size ||
+                mip.textureHeight !== mip.sampledHeight || texture.pixelFormat !== PixelFormat.RGBA_8888) return;
+            const data = this.drawBuffer.getData();
+            const v = new DataView(data.buffer, data.byteOffset + this.dataLow, format.size).getUint16(format.textureOffset + 2, true);
+            return v >= 2 && v + 2 < mip.sampledHeight ? v + 2 : undefined;
+        }
         if (format.transform2D && !pair && format.position === NumericEnum.Float && format.texture === NumericEnum.Float) {
             return this.sampledFloatRows(texture, format);
         }

@@ -436,6 +436,47 @@ describe('gpu', () => {
         assert.equal(copy(0), undefined);
     });
 
+    it('bounds clamped sprite tiles and isolated point samples in tall VRAM textures', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x170000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer();
+        const rows = (values: number[], point = false, scale = 2) => {
+            let end: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, row) => {
+                end = row;
+                return {retain() {}, release() {}, read: () => new Uint8Array(0)};
+            }});
+            draw.reset();
+            const vertices = new Uint8Array(new Uint16Array(values).buffer);
+            if (point) draw.addVertices(vertices, values.length / 5, vertices.length);
+            else draw.addSpriteVertices(vertices, values.length / 5, new VertexInfo().setState(state));
+            draw.createBatch(state, point ? PrimitiveType.Points : PrimitiveType.Sprites);
+            return end;
+        };
+        const tiles = [0,0,0,0,0, 17,56,32,96,0, 0,113,0,192,0, 17,169,32,288,0];
+        assert.equal(rows(tiles), 171);
+        assert.equal(rows(tiles, false, 0), undefined);
+        assert.equal(rows([...tiles, 0,169,32,288,0, 17,113,64,384,0]), undefined);
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(rows(tiles), undefined);
+        data[GpuOpCodes.TEXADDR0] = 0x4c000;
+        const point = [222,121,480,0,0];
+        assert.equal(rows(point, true), 123);
+        assert.equal(rows(point, true, 0), undefined);
+        assert.equal(rows([222,512,480,0,0], true), undefined);
+        assert.equal(rows([...point, ...point], true), undefined);
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0;
+        assert.equal(rows([0,0,480,0,0, 32,272,512,272,0, 32,0,512,0,0, 64,272,544,272,0]), 272);
+    });
+
     it('keeps a through quad of two triangles inside its framebuffer despite a wrapping texture extent', () => {
         const state = new GpuState(), data = state.data;
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x14c000;
