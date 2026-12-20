@@ -924,15 +924,16 @@ export class Framebuffer {
             } else if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
                 const offset = (y + first) * drawWidth + x;
                 ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
-            } else if (width === stride) {
-                // A neighbouring effect can overwrite the head of this target.
-                // Keep intact rows on the GPU and let captureGap merge split rows.
+            } else {
+                // Only the visible columns have to survive an overlapping
+                // write. A complete last row need not include its padding.
+                // Leave rows split inside the sampled span to captureGap.
                 const pitch = stride * bytes;
                 for (const range of this.memory.pendingVramRanges(write.pending, address, endAddress)) {
                     const start = Math.ceil((range.start - address) / pitch);
-                    const stop = Math.floor((range.end - address) / pitch);
+                    const stop = Math.floor((range.end - address - width * bytes) / pitch) + 1;
                     if (start >= stop) continue;
-                    ranges.push({snapshot: write.snapshot, offset: (y + start) * drawWidth, first: start, end: stop, x: 0, width});
+                    ranges.push({snapshot: write.snapshot, offset: (y + start) * drawWidth + x, first: start, end: stop, x: 0, width});
                 }
             }
         }

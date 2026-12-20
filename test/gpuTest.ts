@@ -1925,6 +1925,52 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('keeps narrow texture rows resident across offset framebuffer writes, including the final short row', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        const address = base + 256 * 4, format = PixelFormat.RGBA_8888;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), depthWrites: new Map(), restoreRGBA: {}, residentTextures: new WeakMap(),
+        });
+        let reads = 0;
+        const store = (address: number, rows: number, tag: number) => {
+            const pixels = Uint32Array.from({length: drawWidth * rows}, (_, i) => tag + i);
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address, width: drawWidth, stride: drawWidth, bytes: 4, format}, snapshot, 0, rows);
+            snapshot.release();
+        };
+        store(base, 8, 10000);
+        store(address, 3, 20000);
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        state.data[GpuOpCodes.TSIZE0] = 0x0307; // 128 visible pixels in each of eight 512-pixel rows.
+        state.data[GpuOpCodes.TPSM] = format;
+        const original = frame.captureTexture(state.texture)!;
+        const copies: number[][] = [];
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}})};
+        const encoder = {copyBufferToTexture(source: {offset: number}, dest: {origin: number[]}, size: number[]) {
+            copies.push([source.offset, ...dest.origin, ...size]);
+        }};
+        original.upload(device, encoder, new GpuStats());
+        assert.equal(copies.length, 2);
+        assert.equal(copies[0].join(), [0, 0, 0, 128, 3].join());
+        assert.equal(copies[1].join(), [3 * pitch + 256 * 4, 0, 3, 128, 5].join());
+        assert.equal(reads, 0);
+        const split = address + 5 * pitch + 127 * 4;
+        memory.deferVramWrite(split, 4, 4, dst => dst?.fill(0xce), split, {replaceOverlaps: true, writtenRowBytes: 4});
+        const changed = frame.captureTexture(state.texture)!;
+        assert.equal(reads, 1);
+        const before = new Uint32Array(original.read().buffer), after = new Uint32Array(changed.read().buffer);
+        for (let y = 0; y < 8; y++) for (const x of [0, 127]) {
+            const i = y * drawWidth + x;
+            assert.equal(before[i], (y < 3 ? 20000 : 10000 + 256) + i);
+            assert.equal(after[i], y === 5 && x === 127 ? 0xcececece : before[i]);
+        }
+        original.release();
+        changed.release();
+    });
+
     it('keeps intact depth rows behind a color effect and merges a split row through RAM', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, rows = 272, width = 256, pitch = width * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
