@@ -154,10 +154,10 @@ function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uin
     if (span <= width && extent === width && a.u % width === 0) return {sliceEnd: Math.max(a.u, b.u) / width};
 }
 
-export function throughSpriteBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number) {
-    if (first + 6 > indices.length || (format.position !== NumericEnum.Short && format.position !== NumericEnum.Float)) return;
+export function throughVertexBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number, count = 6) {
+    if (!count || first + count > indices.length || (format.position !== NumericEnum.Short && format.position !== NumericEnum.Float)) return;
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
-    for (let i = first; i < first + 6; i++) {
+    for (let i = first; i < first + count; i++) {
         const address = indices[i] * format.size + format.positionOffset;
         if (address + 2 * format.positionSize > view.byteLength) return;
         const x = Math.trunc(readVertexComponent(view, address, format.position) * 16) / 16;
@@ -172,7 +172,7 @@ export function throughSpriteBounds(view: DataView, format: VertexInfo, indices:
         top: Math.floor(top * ratio), bottom: Math.ceil(bottom * ratio)};
 }
 
-export function clipWrappedSprite(rect: Rect, bounds: ReturnType<typeof throughSpriteBounds>, dx: number, dy: number): Rect | undefined {
+export function clipWrappedSprite(rect: Rect, bounds: ReturnType<typeof throughVertexBounds>, dx: number, dy: number): Rect | undefined {
     if (!bounds) return rect;
     // Through sprites have zero raster bias. A right edge exactly on the
     // pitch cannot touch the first pixel of the next row.
@@ -188,7 +188,7 @@ function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint
     if (indices.length <= 6 || indices.length % 6) return;
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (let i = 0; i < indices.length; i += 6) {
-        const bounds = throughSpriteBounds(view, format, indices, i, ratio);
+        const bounds = throughVertexBounds(view, format, indices, i, ratio);
         if (!bounds || bounds.right > pitch * ratio) return;
         // Offscreen sprites must not extend the dirty VRAM rows.
         const visible = clipWrappedSprite(rect, bounds, 0, 0);
@@ -242,7 +242,7 @@ function displayPageX(state: GpuState, batch: OptimizedBatchTransfer, vertices: 
 export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
                                       indices: Uint32Array, ratio: number): Rect {
     const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
-    const bounds = throughSpriteBounds(view, format, indices, 0, ratio);
+    const bounds = throughVertexBounds(view, format, indices, 0, ratio);
     if (!bounds) return rect;
     // Include a half-pixel origin adjustment at high render scales.
     const y = Math.max(rect.y, bounds.top - Math.ceil(ratio / 2));
@@ -1083,15 +1083,24 @@ export class WebGpuPspDrawDriver {
                 viewport.y - offset.y + region.row, ratio);
             if (!writtenRows.height) return;
         }
+        // Post-processing strips often keep the LCD scissor on much smaller
+        // targets. Limit VRAM ownership, leaving the actual scissor unchanged.
+        if (primType === PrimitiveType.TriangleStrip && vs.transform2D && !this.preciseBlending &&
+            !batch.immediate && !vs.hasWeight && !morph && !rasterized && !texturePlanes &&
+            drawIndices.length <= 128 && regions.length === 1 && regions[0].left === 0) {
+            const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+            const bounds = throughVertexBounds(view, vs, drawIndices, 0, ratio, drawIndices.length);
+            writtenRows = clipWrappedSprite(regions[0].rect, bounds, 0, 0);
+        }
         // A HUD quad can have a scissor wider than the LCD. Through sprites
         // have no horizontal bias. Exclude expanded or projected triangles.
-        if (vs.transform2D && !batch.immediate && !vs.hasWeight && !morph && !wrap && !rasterized &&
+        else if (vs.transform2D && !batch.immediate && !vs.hasWeight && !morph && !wrap && !rasterized &&
             (throughSprite || (triangle && ratio > 1 && !this.preciseBlending)) &&
             elements.length === 6 && regions.length === 1 && this.frame.colorStride === drawWidth) {
             const rect = regions[0].rect;
             if (rect.x < lcdWidth * ratio && rect.x + rect.width > lcdWidth * ratio) {
                 const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-                const bounds = throughSpriteBounds(view, vs, elements, 0, ratio);
+                const bounds = throughVertexBounds(view, vs, elements, 0, ratio);
                 if (bounds && bounds.right <= lcdWidth * ratio) writtenRows = {...rect, width: lcdWidth * ratio - rect.x};
             }
         }
@@ -1114,7 +1123,7 @@ export class WebGpuPspDrawDriver {
                     params.int('edgeY', a.y,b.y,c.y);
                 }
             }
-            const bounds = groupedBounds ?? (wrappedVertices && throughSpriteBounds(wrappedVertices, vs, elements, start, ratio));
+            const bounds = groupedBounds ?? (wrappedVertices && throughVertexBounds(wrappedVertices, vs, elements, start, ratio));
             for (const region of regions) {
                 const {left, row} = region;
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;

@@ -54,6 +54,35 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps through strips with a full LCD scissor out of adjacent VRAM', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;
+        const next = address + 64 * 64 * 2;
+        memory.sh(next, 0x1234);
+        data[Op.FRAMEBUFWIDTH] = 0x040040;
+        data[Op.PSM] = PixelFormat.RGBA_5551;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7);
+        data[Op.MATERIALAMBIENT] = 0xff;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
+        try {
+            driver.preciseBlending = false;
+            // Degenerate triangles separate the strips. Only the last vertices reach row 63.
+            const strip = Float32Array.of(0,0,0, 32,0,0, 0,32,0, 32,32,0, 32,32,0,
+                32,0,0, 32,0,0, 64,0,0, 32,64,0, 64,64,0);
+            buffer.addVertices(new Uint8Array(strip.buffer), 10, strip.byteLength);
+            const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+            const write = driver['frame']['surface'].write!;
+            assert.equal(write.endRow, 64);
+            assert.equal(memory.lhu(next), 0x1234);
+            assert.ok(memory.hasPendingVramWrite(address, write.pending));
+            assert.equal(memory.lhu(next - 2) & 0x7fff, 0x1f);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps palettes in LCD row padding independent until a draw reaches column 480', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;

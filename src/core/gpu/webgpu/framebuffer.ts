@@ -975,7 +975,8 @@ export class Framebuffer {
                 (target.format !== format && format !== PixelFormat.RGBA_8888) ||
                 pending.end <= address || pending.start >= limit) continue;
             const rowBytes = target.stride * target.bytes, rows = pitch / rowBytes;
-            if (!Number.isInteger(rows) || rows > 8 || (address - target.address) % rowBytes) continue;
+            // A 512-pixel RGBA8888 row contains sixteen 64-pixel 16-bit strips.
+            if (!Number.isInteger(rows) || rows > 16 || (address - target.address) % rowBytes) continue;
             const packed16 = target.bytes === bytes ? undefined : {base: drawWidth * this.capacity * 8, format: target.format};
             const stripWidth = rowBytes / bytes;
             for (const range of this.memory.pendingVramRanges(pending, address, limit)) {

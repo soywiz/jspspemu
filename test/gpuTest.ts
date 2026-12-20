@@ -17,7 +17,7 @@ import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebuf
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
-import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughSpriteBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
@@ -2681,7 +2681,7 @@ describe('gpu', () => {
     });
 
     it('packs narrow 16-bit and RGBA rows into wide RGBA textures without a download', () => {
-        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 256, capacity = 16;
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 256, capacity = 64;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, capacity, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {},
@@ -2702,9 +2702,11 @@ describe('gpu', () => {
         store(address + width * 16, 128, PixelFormat.RGBA_8888, 4);
         store(address + width * 24, 128, PixelFormat.RGBA_5551, 4);
         store(address + width * 28, 64, PixelFormat.RGBA_4444, 8);
+        store(address + width * 32, 32, PixelFormat.RGBA_5551, 64);
+        store(address + width * 48, width, PixelFormat.RGBA_8888, 4);
         const state = new GpuState();
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
-        state.data[GpuOpCodes.TSIZE0] = 0x0308;
+        state.data[GpuOpCodes.TSIZE0] = 0x0408;
         state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
         const texture = frame.captureTexture(state.texture)!;
         assert.equal(downloads, 0);
@@ -2714,16 +2716,17 @@ describe('gpu', () => {
             copies.push([source.buffer.label, source.offset, source.bytesPerRow, ...destination.origin, ...size].join());
         }} as unknown as GPUCommandEncoder;
         texture.upload(device, encoder, new GpuStats());
-        assert.equal(copies.length, 19);
+        assert.equal(copies.length, 36);
         for (let i = 0; i < 4; i++) {
             assert.equal(copies[i + 1], [2, drawWidth * capacity * 8 + i * 1024, 4096, i * 64, 2, 64, 2].join());
         }
         assert.equal(copies[6], [4, 2048, 4096, 128, 4, 128, 2].join());
         assert.equal(copies[10], [2, drawWidth * capacity * 8 + 3072, 4096, 192, 6, 64, 1].join());
         assert.equal(copies[18], [2, drawWidth * capacity * 8 + 7168, 8192, 224, 7, 32, 1].join());
+        assert.equal(copies[34], [2, drawWidth * capacity * 8 + 15360, 16384, 240, 8, 16, 4].join());
         assert.equal(downloads, 0);
         const pixels = new Uint32Array(texture.read().buffer);
-        const expected = new Uint32Array(memory.readBytes(address, width * 8 * 4).slice().buffer);
+        const expected = new Uint32Array(memory.readBytes(address, width * 16 * 4).slice().buffer);
         assert.ok(expected.every((word, i) => word === pixels[i]));
         assert.equal(pixels[3 * width + 255], 0x80070007);
         assert.equal(pixels[6 * width], 0xc0000000);
@@ -4033,16 +4036,16 @@ describe('gpu', () => {
         const view = new DataView(vertices.buffer);
         const rect = {x: 0, y: 0, width: 128, height: 130};
         const next = {x: 0, y: 2, width: 2, height: 130};
-        const bounds = throughSpriteBounds(view, format, indices, 0, 2);
+        const bounds = throughVertexBounds(view, format, indices, 0, 2);
         assert.equal(clipWrappedSprite(rect, bounds, 0, 0)?.height, 128);
         assert.equal(clipWrappedSprite(next, bounds, 128, 2), undefined);
-        const crossing = throughSpriteBounds(view, format, indices, 6, 2);
+        const crossing = throughVertexBounds(view, format, indices, 6, 2);
         const wrapped = clipWrappedSprite(next, crossing, 128, 2);
         assert.equal(wrapped?.y, 2);
         assert.equal(wrapped?.height, 88);
         assert.equal(wrapped?.width, 2);
         indices[11] = 100;
-        assert.equal(clipWrappedSprite(next, throughSpriteBounds(view, format, indices, 6, 2), 128, 2), next);
+        assert.equal(clipWrappedSprite(next, throughVertexBounds(view, format, indices, 6, 2), 128, 2), next);
     });
 
     it('preserves GE winding and last-vertex flat shading in WebGPU lists', () => {
