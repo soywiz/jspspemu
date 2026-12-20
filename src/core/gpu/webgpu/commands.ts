@@ -154,13 +154,26 @@ export function stencilReference(state: GpuState) {
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
+function pipelineKey(state: PipelineState) {
+    const {blend, cullMode} = state;
+    if (state.topology !== 'triangle-list' || state.stencil || state.stencilReadMask !== 255 || state.stencilWriteMask ||
+        (blend && (blend.operation !== 'add' || blend.srcFactor !== 'src-alpha' || blend.dstFactor !== 'one-minus-src-alpha'))) {
+        return JSON.stringify(state);
+    }
+    // Opaque and source-alpha meshes only vary in the four color mask
+    // bits, depth write, blend enable, two cull bits and three compare bits.
+    const cull = cullMode === 'front' ? 1 : cullMode === 'back' ? 2 : 0;
+    return state.writeMask | (Number(state.depthWriteEnabled) << 4) | (Number(!!blend) << 5) |
+        (cull << 6) | (compare.indexOf(state.depthCompare) << 8);
+}
+
 export class Commands {
     readonly params = new DrawParameters();
     private readonly module: GPUShaderModule;
     private readonly layout: GPUPipelineLayout;
     private readonly inputs: GPUBindGroupLayout;
     private readonly images: GPUBindGroupLayout;
-    private readonly pipelines = new Map<string, GPURenderPipeline>();
+    private readonly pipelines = new Map<string | number, GPURenderPipeline>();
     private readonly constants: GPUBuffer;
     private readonly uniforms: GPUBuffer;
     private readonly uniformData = new Uint32Array(512 * 1024);
@@ -230,7 +243,7 @@ export class Commands {
     }
 
     private pipeline(state: PipelineState) {
-        const key = JSON.stringify(state);
+        const key = pipelineKey(state);
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
             const {topology, cullMode, blend, writeMask, stencil, ...depth} = state;

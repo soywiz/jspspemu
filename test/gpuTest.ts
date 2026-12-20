@@ -1129,6 +1129,43 @@ describe('gpu', () => {
         }
     });
 
+    it('keeps distinct WebGPU triangle pipelines for each cull, blend, write mask and depth state', () => {
+        const pipelines = new Map<number | string, GPURenderPipeline>();
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            pipelines, device: {createRenderPipeline: () => ({})},
+        });
+        const alpha: GPUBlendComponent = {operation: 'add', srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha'};
+        const state: PipelineState = {
+            topology: 'triangle-list', cullMode: 'none', writeMask: 7, depthWriteEnabled: false,
+            depthCompare: 'always', stencilReadMask: 255, stencilWriteMask: 0,
+        };
+        const pipeline = () => commands['pipeline'](state);
+        const distinct = new Set<GPURenderPipeline>();
+        for (const cull of ['none', 'front', 'back'] as const) for (const blend of [undefined, alpha]) {
+            for (const depth of ['never', 'always', 'greater-equal'] as const) for (const write of [true, false]) {
+                for (const mask of [0, 7, 15]) {
+                    Object.assign(state, {cullMode: cull, blend, depthCompare: depth, depthWriteEnabled: write, writeMask: mask});
+                    const first = pipeline();
+                    assert.equal(first, pipeline());
+                    distinct.add(first);
+                }
+            }
+        }
+        assert.equal(distinct.size, 108);
+        assert.ok([...pipelines.keys()].every(key => typeof key === 'number'));
+        state.blend = {...alpha, dstFactor: 'one'};
+        distinct.add(pipeline());
+        state.blend = alpha;
+        state.stencil = {passOp: 'replace'};
+        distinct.add(pipeline());
+        state.stencilWriteMask = 0xff;
+        distinct.add(pipeline());
+        state.stencil = undefined;
+        state.topology = 'line-list';
+        distinct.add(pipeline());
+        assert.equal(distinct.size, 112);
+    });
+
     it('uploads each geometry range once across uniform wraps and starts over on a new list', () => {
         const writes: string[] = [];
         const geometry = {}, stats = new GpuStats(), params = new DrawParameters();
