@@ -38,6 +38,53 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('packs adjacent GE contexts without aliasing earlier draws or reordered transfers', () => {
+        const state = new GpuState(), draw = new OptimizedDrawBuffer();
+        const source = Array.from({length: 100}, (_, i) => {
+            state.data[0] = i;
+            state.data[511] = 1000 + i;
+            const batch = draw.createBatch(state, PrimitiveType.Triangles);
+            batch.textureData = Uint8Array.of(i);
+            return batch;
+        });
+        assert.ok(new Set(source.map(b => b.stateData.buffer)).size < 10);
+        const order = [6, 7, 9, 8, 8, ...source.map((_, i) => i)];
+        const {buffer, batches} = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, order.map(i => source[i]));
+        draw.reset();
+        state.data.fill(0);
+        draw.createBatch(state, PrimitiveType.Triangles);
+        source[8].stateData.fill(0);
+        for (const [j, batch] of batches.entries()) {
+            const words = new Uint32Array(buffer, batch.stateOffset, 512);
+            assert.equal(words[0], order[j]);
+            assert.equal(words[511], 1000 + order[j]);
+            assert.equal(new Uint8Array(buffer)[batch.textureLow], order[j]);
+            if (j) assert.equal(batch.stateOffset, batches[j - 1].stateOffset + GpuState.contextSize);
+        }
+    });
+
+    it('keeps restored context slices intact when a stalled draw resumes', () => {
+        const state = new GpuState();
+        const create = () => {
+            const draw = new OptimizedDrawBuffer();
+            const root = {draw, batches: [] as ReturnType<typeof draw.createBatch>[]};
+            return {root, bindings: new StateBindings(root, {})};
+        };
+        const original = create(), restored = create();
+        for (const word of [71, 72]) {
+            state.data[0] = word;
+            original.root.batches.push(original.root.draw.createBatch(state, PrimitiveType.Triangles));
+        }
+        const bytes = encodeState(original.root, original.bindings, 'contexts', 0, false);
+        decodeState(bytes, restored.bindings, 'contexts').restore();
+        const {draw, batches} = restored.root;
+        state.data[0] = 73;
+        batches.push(draw.createBatch(state, PrimitiveType.Triangles));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, batches);
+        const words = new Uint32Array(transfer.buffer);
+        assert.equal(transfer.batches.map(batch => words[batch.stateOffset / 4]).join(), '71,72,73');
+    });
+
     it('restarts UV strips on even triangles and stops at state, texture or palette changes', () => {
         const state = new GpuState(), draw = new OptimizedDrawBuffer();
         const image = new Uint8Array(64), palette = new Uint8Array(32);

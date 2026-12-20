@@ -309,6 +309,22 @@ function mapsScreenRows(state: GpuState, format: VertexInfo, vertices: Uint8Arra
 }
 const batchRenderers = new WeakMap<OptimizedDrawBuffer, BatchRenderer>();
 const textureMemory = new WeakMap<OptimizedDrawBuffer, Memory>();
+// The cursor is host allocation state. Each batch owns its register view,
+// including after a save is loaded without the original allocation cursor.
+const lastContext = new WeakMap<OptimizedDrawBuffer, Uint32Array>();
+
+function captureContext(draw: OptimizedDrawBuffer, state: GpuState) {
+    const last = lastContext.get(draw);
+    const bytes = GpuState.contextSize;
+    // Keep small submissions cheap, then allocate 64 KiB at a time for meshes.
+    const next = last && last.byteOffset + 2 * bytes <= last.buffer.byteLength
+        ? new Uint32Array(last.buffer, last.byteOffset + bytes, state.data.length)
+        : new Uint32Array(new ArrayBuffer((last ? 32 : 4) * bytes), 0, state.data.length);
+    next.set(state.data);
+    lastContext.set(draw, next);
+    return next;
+}
+
 const residentTextures = new WeakMap<OptimizedBatch | OptimizedBatchTransfer, ResidentTextureSource>();
 export function getResidentTexture(batch: OptimizedBatch | OptimizedBatchTransfer) { return residentTextures.get(batch); }
 
@@ -341,6 +357,22 @@ export class OptimizedDrawBufferTransfer {
 			indices: allocData(odbIndices), indicesCount: odbIndices.length,
 		}
 
+        // Keep contexts together even when consecutive draws change textures.
+        // Restored batches or a partial replay can start anywhere in a page.
+        let stateOffset = alloc(batches2.length * GpuState.contextSize);
+        let context: typeof chunks[number] | undefined;
+        function packContext(data: Uint32Array) {
+            const start = stateOffset;
+            if (context && context.data.buffer === data.buffer && context.data.byteOffset + context.size === data.byteOffset) {
+                context.size += data.byteLength;
+            } else {
+                context = {offset: start, size: data.byteLength, data};
+                chunks.push(context);
+            }
+            stateOffset += data.byteLength;
+            return start;
+        }
+
         const memorySegments = new Map<ArrayBufferLike, Map<number, {size: number; offset: number}>>();
         const paletteSegments = new Map<Uint8Array, number>();
 
@@ -363,7 +395,7 @@ export class OptimizedDrawBufferTransfer {
 			if (palette && !paletteSegments.has(palette)) paletteSegments.set(palette, allocData(palette));
 			const bcl = palette ? paletteSegments.get(palette)! : 0;
 			const transfer = {
-				stateOffset: allocData(batch.stateData),
+				stateOffset: packContext(batch.stateData),
                 screenTile: batch.screenTile,
 				immediate: batch.immediate,
 				immediateColorPlane: batch.immediateColorPlane,
@@ -447,6 +479,7 @@ export class OptimizedDrawBuffer {
 	}
 	
 	reset() {
+		lastContext.delete(this);
 		this.dataOffset = 0;
 		this.indexOffset = 0;
 		this.vertexIndex = 0;
@@ -684,7 +717,7 @@ export class OptimizedBatch {
 		public dataLow: number, public dataHigh: number,
 		public indexLow: number, public indexHigh: number, footprint?: TextureFootprint
 	) {
-		this.stateData = state.readData();
+		this.stateData = captureContext(drawBuffer, state);
         if (footprint) this.screenTile = true;
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
