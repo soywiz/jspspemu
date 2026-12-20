@@ -179,6 +179,54 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr[8], 26);
     });
 
+    it('moves and packs fast vertex lanes directly without losing aliases or the source latch', () => {
+        const config = new CpuConfig();
+        config.vfpuPrecision = 'fast';
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const quad = VectorSize.Quad;
+        const bits = state.vfpr_i;
+        Object_definePropertyTemporarilly(state, 'readVfpuScratch', {
+            configurable: true, value: () => { throw new Error('Expected direct VFPU register access'); },
+        }, () => {
+            bits.set([0x80000007, 0x40000000, 0x7f800123, 0x01000000]);
+            state.vfpuMove(1, 0x20, quad); // The first write overlaps the second source.
+            assert.equal(bits[65], 0x7f800123);
+            state.vfpuPackedConvert(8, 1, quad, VfpuPackOperation.IntToUnsignedByte);
+            state.vfpuPackedConvert(97, 1, quad, VfpuPackOperation.IntToSignedByte);
+            assert.equal(bits[8], 0x02ff8000);
+            assert.equal(bits[97], 0x017f4080);
+
+            bits.set([2, 4, 6, 8]);
+            state.setVpfxs(0x39);
+            state.vfpuScaledConvert(0x20, 0x20, quad, 1, -1);
+            assert.equal(state.vfpr.slice(0, 4).join(), '2,3,4,1');
+            bits.set([0x11111111, 0x22222222, 0x33333333, 0x44444444]);
+            state.vfpuPackColors(2, 0x20, quad, 1);
+            assert.equal(bits[2], 0x22221111);
+            assert.equal(bits[34], 0x44443333);
+        });
+        state.setVpfxs(3); // Invalid W on a scalar replays the last move's first lane.
+        state.vfpuPackedConvert(12, 0, VectorSize.Single, VfpuPackOperation.SignedShortToInt);
+        assert.equal(bits[12], 7 << 16);
+        assert.equal(bits[44] >>> 0, 0x80000000);
+        state.setVpfxd(1 << 8);
+        state.vfpuMove(12, 0, VectorSize.Single);
+        assert.equal(bits[12], 7 << 16);
+    });
+
+    it('matches accurate in-place VI2F for every quad swizzle and consumes both source prefixes', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const convert = (fast: boolean, mask: number) => {
+            state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
+            state.vfpr_i.set([-2147483648, -32769, 0, 2147483647]);
+            state.setVpfxs(mask);
+            state.setVpfxt(0);
+            state.vfpuScaledConvert(0x20, 0x20, VectorSize.Quad, mask & 31, -1);
+            return [state.vfprc[VFPU_CTRL.SPREFIX], state.vfprc[VFPU_CTRL.TPREFIX], ...state.vfpr_i.slice(0, 4)].join();
+        };
+        for (let mask = 0; mask <= 0xff; mask++) assert.equal(convert(true, mask), convert(false, mask));
+    });
+
     it('reuses VFPU lanes across overlapping moves, swizzled conversions and packed colors', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';

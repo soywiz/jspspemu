@@ -1627,23 +1627,35 @@ export class CpuState extends Instruction {
         return values;
     }
 
+    private latchVfpuRegisters(source: number, size: VectorSize) {
+        const input = getVectorRegs(source, size);
+        for (let lane = 0; lane < size; lane++) this.vfpuSourceLatch[lane] = this.vfpr_i[input[lane]];
+        return this.vfpuSourceLatch;
+    }
+
     vfpuPackedConvert(destination: number, source: number, size: VectorSize, operation: VfpuPackOperation) {
         if (operation === VfpuPackOperation.SignedShortToInt && size <= VectorSize.Pair && this.fastVfpuWithoutPrefixes) {
-            const input = getVectorRegs(source, size), output = getVectorRegs(destination, size * 2);
+            const output = getVectorRegs(destination, size * 2);
             // Latch every word before expanding in place. Invalid swizzles on
             // subsequent unpack operations can replay this source.
-            for (let lane = 0; lane < size; lane++) this.vfpuSourceLatch[lane] = this.vfpr_i[input[lane]];
+            const values = this.latchVfpuRegisters(source, size);
             for (let lane = 0; lane < size; lane++) {
-                const word = this.vfpuSourceLatch[lane];
+                const word = values[lane];
                 this.vfpr_i[output[lane * 2]] = word << 16;
                 this.vfpr_i[output[lane * 2 + 1]] = word & 0xffff0000;
             }
             return;
         }
         if (operation === VfpuPackOperation.IntToUnsignedByte || operation === VfpuPackOperation.IntToSignedByte) {
+            const signed = operation === VfpuPackOperation.IntToSignedByte;
+            if (size === VectorSize.Quad && this.fastVfpuWithoutPrefixes) {
+                const s = getVectorRegs(source, size), v = this.vfpr_i;
+                v[destination] = vfpuPackBytes(signed, v[s[0]], v[s[1]], v[s[2]], v[s[3]]);
+                return;
+            }
             const values = CpuState.vfpuScratchLeft;
             this.readVfpuScratch(values, source, size, this.vpfxs);
-            this.vfpuWriteImmediate(destination, vfpuPackBytes(values, operation === VfpuPackOperation.IntToSignedByte));
+            this.vfpuWriteImmediate(destination, vfpuPackBytes(signed, values[0], values[1], values[2], values[3]));
             return;
         }
         const fullPrefix = operation === VfpuPackOperation.FloatToHalf || operation >= VfpuPackOperation.IntToUnsignedByte;
@@ -1678,9 +1690,24 @@ export class CpuState extends Instruction {
 
     vfpuScaledConvert(destination: number, source: number, size: VectorSize, shift: number, rounding: number) {
         const registers = getVectorRegs(destination, size);
+        const scale = 2 ** shift;
+        if (rounding < 0 && size === VectorSize.Quad && this.config.vfpuPrecision === 'fast' && !this.vpfxd.enabled) {
+            const mask = this.vpfxs.enabled ? this.vpfxs.getInfo() : 0xe4;
+            // A pure swizzle selects registers directly. Read all four before
+            // converting in place, including when a source lane is repeated.
+            if ((mask & ~0xff) === 0) {
+                const s = getVectorRegs(source, size), v = this.vfpr_i;
+                const x = v[s[mask & 3]], y = v[s[(mask >> 2) & 3]], z = v[s[(mask >> 4) & 3]], w = v[s[mask >> 6]];
+                this.vfpr[registers[0]] = x / scale;
+                this.vfpr[registers[1]] = y / scale;
+                this.vfpr[registers[2]] = z / scale;
+                this.vfpr[registers[3]] = w / scale;
+                this.eatPrefixes();
+                return;
+            }
+        }
         const values = CpuState.vfpuScratchLeft;
         this.readVfpuScratch(values, source, size, this.vpfxs);
-        const scale = 2 ** shift;
         if (rounding < 0) {
             for (let lane = 0; lane < size; lane++) values[lane] /= scale;
             this.vpfxd.storeTransformedValues(this.vfpr, registers, values);
@@ -1851,6 +1878,11 @@ export class CpuState extends Instruction {
     int_vfad() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, false); this.advance_pc(); }
     int_vavg() { this.vfpuSum(this.VD, this.VS, this.ONE_TWO, true); this.advance_pc(); }
     vfpuMove(destination: number, source: number, size: VectorSize) {
+        if (this.fastVfpuWithoutPrefixes) {
+            const input = this.latchVfpuRegisters(source, size), output = getVectorRegs(destination, size);
+            for (let lane = 0; lane < size; lane++) this.vfpr_i[output[lane]] = input[lane];
+            return;
+        }
         const values = this.readLatchedVfpuSource(source, size, false);
         this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true);
         this.eatPrefixes();
@@ -2375,6 +2407,13 @@ export class CpuState extends Instruction {
         const pack = format === 1 ? this._vt4444_step : format === 2 ? this._vt5551_step : this._vt5650_step;
         const output = getVectorRegs(destination, size === VectorSize.Single ? VectorSize.Single : VectorSize.Pair);
         // All formats read four colors before writing either packed word.
+        if (size === VectorSize.Quad && this.fastVfpuWithoutPrefixes) {
+            const s = getVectorRegs(source, size), v = this.vfpr_i;
+            const low = pack(v[s[0]], v[s[1]]), high = pack(v[s[2]], v[s[3]]);
+            v[output[0]] = low;
+            v[output[1]] = high;
+            return;
+        }
         const input = CpuState.vfpuScratchLeft, result = CpuState.vfpuScratchRight;
         this.readVfpuScratch(input, source, VectorSize.Quad, this.vpfxs);
         result[0] = pack(input[0], input[1]);
