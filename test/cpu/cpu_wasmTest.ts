@@ -209,6 +209,65 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('transfers raw VFPU lanes directly in aligned RAM and keeps aliases and VRAM on the bus', async () => {
+        const words = [
+            0xd880fff1, // lv.q R000, -16(r4)
+            0xf8800001, // sv.q R000, 0(r4)
+            0xc89f000f, // lv.s S733, 12(r4)
+            0x4866007f, // mfv r6, S733
+            0x48e5007f, // mtv r5, S733
+            0x03e00008, // jr ra
+            0xe89f0013, // sv.s S733, 16(r4)
+        ];
+        const {state, memory} = setup(words);
+        const ram = entry + 256;
+        const bits = state.vfpr_i, floats = state.vfpr;
+        state.setGPR(4, ram);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const load = memory.loadQuad.bind(memory);
+        const reads: number[] = [];
+        Object_definePropertyTemporarilly(memory, 'loadQuad', {
+            configurable: true, value: (...args: Parameters<typeof load>) => {
+                reads.push(args[0]);
+                load(...args);
+            },
+        }, () => {
+            for (const address of [ram, ram + 4, ram | 0x40000000, Memory.DEFAULT_FRAME_ADDRESS + 16]) {
+                state.setPC(entry);
+                state.setGPR(4, address);
+                state.setGPR(5, 0x80000000);
+                state.setVpfxd(0xf00);
+                bits.fill(-1);
+                const input = [address, -7, 42, 0x7f800123];
+                input.forEach((value, i) => memory.sw(address - 16 + 4 * i, value));
+                assert.ok(blocks.execute(state, words.length));
+                assert.equal(state.vfpr_i, bits);
+                assert.equal(state.vfpr, floats);
+                assert.equal(bits.slice(0, 4).join(), input.join());
+                input.forEach((value, i) => assert.equal(memory.lw(address + 4 * i), value));
+                assert.equal(state.getGPR(6), input[3]);
+                assert.equal(bits[127], -0x80000000);
+                assert.equal(memory.lw(address + 16), -0x80000000);
+                assert.equal(state.vfprc[VFPU_CTRL.DPREFIX], 0xf00);
+            }
+        });
+        assert.equal(reads.join(), [ram - 12, (ram | 0x40000000) - 16, Memory.DEFAULT_FRAME_ADDRESS].join());
+
+        // A failed VRAM store must not leave the thread using the worker's scratch registers.
+        const failure = new Error('VRAM write failed');
+        state.setPC(entry);
+        bits.fill(0);
+        const error = await assert.catchExceptionAsync(() => Object_definePropertyTemporarilly(memory, 'storeQuad', {
+            configurable: true, value: () => { throw failure; },
+        }, () => blocks.execute(state, words.length)));
+        assert.equal(error, failure);
+        assert.equal(state.vfpr_i, bits);
+        assert.equal(state.vfpr, floats);
+        assert.equal(bits[3], 0x7f800123);
+    });
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)

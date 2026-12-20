@@ -8,7 +8,8 @@ import {branchComparisons, constant, field, immediateBinary, immediateShift, Op,
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
 // final padding, outside all guest views, cache data and persistent saves.
 const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
-const scratchWords = remaining + 1;
+const vfpuBase = remaining + 1;
+const scratchWords = vfpuBase + 128;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const i32 = 0x7f, voidType = 0x40;
@@ -23,7 +24,7 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -40,8 +41,7 @@ function isHomogeneousTransform(instructions: DecodedInstruction[], start: numbe
     return true;
 }
 
-// Keep the VFPU register file in CpuState and share the dynarec's prefix and
-// overlap handling. Each operation can return directly to the running block.
+// Share the dynarec's prefix and overlap handling for vector arithmetic.
 function packColors(state: CpuState, i: Instruction) {
     state.vfpuPackColors(i.VD, i.VS, i.ONE_TWO, (i.IDATA >>> 16) & 3);
 }
@@ -178,6 +178,26 @@ class BlockEmitter {
             Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
     }
 
+    private vectorAccess(di: DecodedInstruction) {
+        const {rs, IMM14, VT5_1, VT5_2} = di.instruction;
+        const load = di.type.name.startsWith('lv'), quad = di.type.name.endsWith('.q');
+        const kind = quad ? (load ? Transfer.LoadQuad : Transfer.StoreQuad) :
+            (load ? Transfer.LoadScalar : Transfer.StoreScalar);
+        const reg = quad ? VT5_1 : VT5_2;
+        const lanes = getVectorRegs(reg, quad ? VectorSize.Quad : VectorSize.Single);
+        // Physical RAM ends on a quad boundary. One aligned range check
+        // covers all lanes, including a transposed row. Keep raw NaN bits.
+        const code = [...this.read(rs), ...constant(IMM14 * 4), Op.Add, Op.LocalTee, 2, ...this.ramLimit,
+            ...get(2), ...constant(quad ? 15 : 3), Op.And, Op.Eqz, Op.And, Op.If, voidType];
+        for (let lane = 0; lane < lanes.length; lane++) {
+            const index = vfpuBase + lanes[lane];
+            const offset = unsignedLeb(guestMemoryBase + lane * 4);
+            if (load) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
+            else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
+        }
+        return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
@@ -217,15 +237,9 @@ class BlockEmitter {
                     ...this.read(rs), ...constant(pos), Op.Shl, ...constant(mask), Op.And, Op.Or]);
             }
             case 'vfim': return transfer(Transfer.Immediate, di.instruction.VT, constant(vfpuHalfToFloatBits(u_imm16)));
-            case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': {
-                const {IMM14, VT5_1, VT5_2} = di.instruction;
-                const kind = op === 'lv.q' ? Transfer.LoadQuad : op === 'sv.q' ? Transfer.StoreQuad :
-                    op === 'lv.s' ? Transfer.LoadScalar : Transfer.StoreScalar;
-                const address = [...this.read(rs), ...constant(IMM14 * 4), Op.Add];
-                return transfer(kind, op.endsWith('.q') ? VT5_1 : VT5_2, address);
-            }
-            case 'mtv': return transfer(Transfer.Write, di.instruction.VD, this.read(rt));
-            case 'mfv': return rt ? transfer(Transfer.Read, di.instruction.VD, constant(rt)) : [];
+            case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': return this.vectorAccess(di);
+            case 'mtv': return this.write(vfpuBase + di.instruction.VD, this.read(rt));
+            case 'mfv': return this.write(rt, this.read(vfpuBase + di.instruction.VD));
             case 'trunc.w.s': return transfer(Transfer.Truncate, fs, constant(fd));
             case 'cvt.w.s': return transfer(Transfer.ConvertToInt, fs, constant(fd));
             case 'cvt.s.w': return transfer(Transfer.Convert, fs, constant(fd));
@@ -380,6 +394,8 @@ export class WasmBlockCache {
     private readonly registers: Int32Array;
     private readonly gpr: Int32Array;
     private readonly fpr: Int32Array;
+    private readonly vectorBits: Int32Array;
+    private readonly vectorFloats: Float32Array;
     private readonly pages: number;
     private readonly run: (pc: number, budget: number) => number;
     private pending: Block[] = [];
@@ -394,13 +410,15 @@ export class WasmBlockCache {
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
         this.fpr = this.registers.subarray(32, 64);
+        this.vectorBits = this.registers.subarray(vfpuBase);
+        this.vectorFloats = new Float32Array(ram.buffer, this.vectorBits.byteOffset, this.vectorBits.length);
         const floats = new Float32Array(ram.buffer, this.fpr.byteOffset, 32);
         const vector = new Instruction(0, 0);
         this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
         this.imports = {env: {
             ram, table: this.table,
-            // Touch just the requested vector lanes. Scalar conversions must
-            // update FCR31 even when normal arithmetic runs at host precision.
+            // Scalar conversions must update FCR31 even when normal
+            // arithmetic runs at host precision.
             transfer: (op: Transfer, reg: number, value: number) => {
                 const state = this.active!;
                 const v = state.vfpr_i;
@@ -413,8 +431,6 @@ export class WasmBlockCache {
                     }
                     case Transfer.LoadScalar: v[reg] = memory.lw(value); break;
                     case Transfer.StoreScalar: memory.sw(value, v[reg]); break;
-                    case Transfer.Read: this.gpr[value] = v[reg]; break;
-                    case Transfer.Write: v[reg] = value; break;
                     case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
                     case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
                     case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
@@ -519,10 +535,21 @@ export class WasmBlockCache {
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
+        // JS arithmetic helpers and native transfers must see the same lanes.
+        // Restore the thread's own views before returning to the scheduler.
+        const bits = state.vfpr_i, floats = state.vfpr;
+        this.vectorBits.set(bits);
+        state.vfpr_i = this.vectorBits;
+        state.vfpr = this.vectorFloats;
         this.active = state;
         let next: number;
         try { next = state.withWasmRegisters(this.gpr, () => this.run(pc, budget)); }
-        finally { this.active = undefined; }
+        finally {
+            this.active = undefined;
+            state.vfpr_i = bits;
+            state.vfpr = floats;
+            bits.set(this.vectorBits);
+        }
         const elapsed = budget - r[remaining];
         if (!elapsed) return false;
         state.fpr_i.set(this.fpr);
