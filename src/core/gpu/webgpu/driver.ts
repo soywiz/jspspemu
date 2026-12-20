@@ -658,17 +658,24 @@ export class WebGpuPspDrawDriver {
         const format = state.drawPixelFormat;
         const fastBlend16Bit = this.fastBlend16Bit && format <= PixelFormat.RGBA_4444;
         const preciseBlend = this.preciseBlending || (format !== PixelFormat.RGBA_8888 && !fastBlend16Bit);
-        const nativeBlend = preciseBlend && (isSprite || alphaTriangles || alphaLines) ? undefined :
+        // FIX white + FIX black is exactly the source. Use the unblended path
+        // so dithering and RGB565 quantization still happen in the shader.
+        const overwrite = !preciseBlend && format === PixelFormat.RGBA_5650 && !colorMask && logicOp === 3 &&
+            blend.equation === GuBlendingEquation.Add && blend.functionSource === GuBlendingFactor.GU_FIX &&
+            blend.functionDestination === GuBlendingFactor.GU_FIX && (state.data[Op.SFIX] & 0xffffff) === 0xffffff &&
+            (state.data[Op.DFIX] & 0xffffff) === 0;
+        const blending = blend.enabled && !overwrite;
+        const nativeBlend = !blending || (preciseBlend && (isSprite || alphaTriangles || alphaLines)) ? undefined :
             nativeColorBlend(state, preciseBlend, fastBlend16Bit);
         // Depth and stencil tests still run when every RGB channel is protected.
         const writesColor = !state.clearing && colorMask !== 0xffffff;
-        const blendFramebuffer = writesColor && blend.enabled && !nativeBlend;
+        const blendFramebuffer = writesColor && blending && !nativeBlend;
         const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
         const blendReadsStencil = blendFramebuffer && framebufferStencilBits > 0 && blend.equation <= GuBlendingEquation.ReverseSubstract &&
             (usesDestAlpha(blend.functionSource) || usesDestAlpha(blend.functionDestination));
-        const feedback = blendFramebuffer || (writesColor && !blend.enabled && (logicOp !== 3 || rgbWriteMask(colorMask) === undefined));
+        const feedback = blendFramebuffer || (writesColor && !blending && (logicOp !== 3 || rgbWriteMask(colorMask) === undefined));
 
         const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
         const morph = vs.realMorphingVertexCount > 1;
@@ -815,7 +822,7 @@ export class WebGpuPspDrawDriver {
         if (texturePlanes) effects |= Effect.TexturePlane;
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
         if (spriteTexturePlane && this.frame.ratio > 1 && !texture.mipmapMaxLevel && vs.texture !== NumericEnum.Byte) {
-            if (feedback && !blend.enabled) effects |= Effect.MaskedSprite;
+            if (feedback && !blending) effects |= Effect.MaskedSprite;
             else if (!this.preciseBlending && !resident && this.frame.colorStride >= drawWidth) effects |= Effect.ScaledSprite;
         }
         if (this.bicubicTextureScaling && image && this.enableBilinear && this.frame.ratio > 1 && !this.preciseBlending &&
@@ -867,7 +874,7 @@ export class WebGpuPspDrawDriver {
             2 * y / ((vs.transform2D ? capacity : height || 1) * ratio), x, y);
         params.int('alphaTest', !state.clearing && alphaTest.enabled ? alphaTest.func : TestFunctionEnum.Always,
             alphaTest.value, alphaTest.mask);
-        params.int('framebuffer', state.clearing || !blend.enabled || blendFramebuffer || format === PixelFormat.RGBA_4444 ? format :
+        params.int('framebuffer', state.clearing || !blending || blendFramebuffer || format === PixelFormat.RGBA_4444 ? format :
             PixelFormat.RGBA_8888, Number(blendReadsStencil));
         const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>
             params.int(name, value & 255, (value >>> 8) & 255, (value >>> 16) & 255);

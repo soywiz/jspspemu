@@ -51,6 +51,55 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('skips framebuffer copies for a fixed overwrite while preserving RGB565 dithering', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TFLT] = 0;
+        data[Op.ALPHABLENDENABLE] = data[Op.DITHERENABLE] = 1;
+        data[Op.DTH0] = 0xf321;
+        data[Op.ALPHA] = 0xaa;
+        data[Op.SFIX] = 0xffffff;
+        data[Op.DFIX] = 0;
+        for (let i = 0; i < 256; i++) memory.sw(Memory.MAIN_OFFSET + 0x100 + i * 4, 0xff000000 | i * 0x010101);
+        const vertices = Int16Array.of(0, 0, 0, 0, 0, 16, 16, 16, 16, 0);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => {
+                copies++;
+                feedback(rect, stencil);
+            };
+            const draw = async (expectedCopies: number) => {
+                copies = 0;
+                buffer.reset();
+                buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+                const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                assert.equal(copies, expectedCopies);
+            };
+            driver.preciseBlending = true;
+            await draw(1);
+            const reference = await pixels(driver);
+            driver.preciseBlending = false;
+            await draw(0);
+            const fast = await pixels(driver);
+            for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) assert.equal(fast(x, y), reference(x, y));
+            for (const [op, value] of [[Op.SFIX, 0xfffffe], [Op.DFIX, 1], [Op.ALPHA, 0x2aa],
+                [Op.ALPHA, 0xa2], [Op.PMSKC, 0x80], [Op.LOGICOPENABLE, 1]]) {
+                const old = data[op];
+                data[op] = value;
+                await draw(1);
+                data[op] = old;
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('blends independent fixed colors within one byte of the GE for every destination value', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
