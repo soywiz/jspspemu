@@ -39,6 +39,32 @@ describe('iso', () => {
         isoData = new Uint8Array(await downloadFileAsync('data/samples/cube.iso'))
 	})
 
+    it('reports absent disc files distinctly from I/O failures when collecting async opens', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('disc reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const open = (path: string) => io.sceIoOpenAsync('disc0:/' + path, FileOpenFlags.Read, 0, thread);
+            for (const [path, error] of [
+                ['PSP_GAME/USRDIR/CAPTION/OP_01.GIM', SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND],
+                ['sce_lbnFFFFFF_size800', SceKernelErrors.ERROR_ERRNO_IO_ERROR],
+            ] as const) {
+                const id = open(path);
+                assert.ok(io.hasFileById(id));
+                assert.equal(await collectIoResult(io, thread, id), error);
+                assert.equal(io.hasFileById(id), false);
+            }
+            const id = open('PSP_GAME/PARAM.SFO');
+            assert.equal(await collectIoResult(io, thread, id), id);
+            assert.equal(io.getFileById(id).entry.size, iso.get('PSP_GAME/PARAM.SFO').size);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reads and seeks on the bare UMD device in sectors', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();

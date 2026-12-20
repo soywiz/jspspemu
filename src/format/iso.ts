@@ -218,6 +218,12 @@ export class Iso extends BaseAsyncStream {
 	}
 
 	get(path: string): IIsoNode {
+        const node = this.find(path);
+        if (!node) throw new Error(`Can't find node '${path}'`);
+        return node;
+    }
+
+    find(path: string): IIsoNode | undefined {
 		path = path.replace(/^\/+/, '');
 
         const extent = path.match(/^sce_lbn((?:0x)?[0-9a-f]+)_size((?:0x)?[0-9a-f]+)$/i);
@@ -234,12 +240,7 @@ export class Iso extends BaseAsyncStream {
 		}
 
 		if (path == '') return this.root;
-        const node = this._childrenByPath[path];
-        if (!node) {
-			//console.info(this);
-			throw (new Error(`Can't find node '${path}'`));
-		}
-		return node;
+        return this._childrenByPath[path];
 	}
 
 	get size() { return this.asyncStream.size; }

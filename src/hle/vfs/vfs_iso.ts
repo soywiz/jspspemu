@@ -4,7 +4,7 @@ import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from ".
 import {IIsoNode, Iso, SECTOR_SIZE, UmdDiscType} from "../../format/iso";
 import {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {VfsError} from "./errors";
+import {FileNotFoundError, VfsError} from "./errors";
 
 export class IsoVfs extends Vfs {
 	constructor(private iso: Iso, private rawDevice = false, private namedRawUnits: 'bytes' | 'sectors' = 'sectors') {
@@ -55,17 +55,19 @@ class IsoVfsFile extends VfsEntry {
 
 	constructor(private iso: Iso, private path: string) {
 		super();
-		IsoVfsFile.nodes.set(this, iso.get(path));
+        this.resolveNode();
 	}
+
+    private resolveNode() {
+        const node = this.iso.find(this.path);
+        if (!node) throw new FileNotFoundError(this.path);
+        IsoVfsFile.nodes.set(this, node);
+        return node;
+    }
 
 	// Restore the path against the mounted disc without copying its directory tree into the state.
 	private get node() {
-		let node = IsoVfsFile.nodes.get(this);
-		if (!node) {
-			node = this.iso.get(this.path);
-			IsoVfsFile.nodes.set(this, node);
-		}
-		return node;
+        return IsoVfsFile.nodes.get(this) ?? this.resolveNode();
 	}
 
 	get isDirectory() { return this.node.isDirectory; }
