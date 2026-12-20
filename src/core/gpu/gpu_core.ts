@@ -702,7 +702,8 @@ export class PspGpuList {
         const drawType = DRAW_TYPE_CONV[primitiveType];
 
         if (primitiveType === PrimitiveType.Sprites && vertexCount === 2 && !tile && this.gpu.canCopyVramStrip) {
-            const vertices = copyVramStrip(this.memory, state);
+            const renderer = this.gpu.drawBuffer.renderer!;
+            const vertices = copyVramStrip(this.memory, state, vertexInfo, renderer.enableBilinear ? renderer.fastTextureScale : 0);
             if (vertices) {
                 this.continuation.remember(vertexInfo, vertices, vertexSize, vertexCount);
                 state.vertexAddress += vertices.length;

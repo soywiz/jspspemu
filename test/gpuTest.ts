@@ -20,7 +20,7 @@ import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
-import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
+import {copyGeTransfer, copyVramStrip} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay, PspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
@@ -3925,6 +3925,65 @@ describe('gpu', () => {
             assert.equal(winding.join(';'), '0,1,2;3,4,5;5,4,6;7,8,9');
         } finally {
             gpu.unregister();
+        }
+    });
+
+    it('filters a projected reduction strip before replacing any aliased input texels', () => {
+        const {memory} = createSharedMemory(undefined, 0x2000);
+        const state = new GpuState(), data = state.data;
+        const base = Memory.DEFAULT_FRAME_ADDRESS, scratch = base + 0x883c0;
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        state.projectionMatrix.set([2,0,0,0, 0,-2,0,0, 0,0,2,0, -1,1,-1,1]);
+        data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        data[GpuOpCodes.VIEWPORTX2] = data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        data[GpuOpCodes.OFFSETX] = 1808 * 16;
+        data[GpuOpCodes.OFFSETY] = 1912 * 16;
+        data[GpuOpCodes.VERTEXTYPE] = 0x102;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x40200;
+        data[GpuOpCodes.TEXSCALEU] = data[GpuOpCodes.TEXSCALEV] = float24(1);
+        data[GpuOpCodes.TSIZE0] = 0x909;
+        data[GpuOpCodes.TFLT] = data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFUNC] = TextureEffect.Replace;
+        data[GpuOpCodes.FRAMEBUFPTR] = 0x883c0;
+        data[GpuOpCodes.FRAMEBUFWIDTH] = 256;
+        data[GpuOpCodes.PSM] = data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.SCISSOR2] = 479 | (271 << 10);
+        data[GpuOpCodes.ZTESTENABLE] = data[GpuOpCodes.ZTST] = data[GpuOpCodes.ZMSK] = 1;
+        data[GpuOpCodes.MAXZ] = 65535;
+        state.vertexAddress = Memory.MAIN_OFFSET + 0x400;
+        memory.getPointerU16Array(state.vertexAddress | 0x40000000, 20).set([
+            15392,32,0,0,16384, 19232,17440,1092,15419,16384,
+        ]);
+        // The 4× resolve takes host sample (2,2). Both first-pixel filter
+        // weights truncate to 5/16. The last row taps the old first row.
+        const tap = base + (512 + 242) * 4;
+        memory.sw(tap, 0xff);
+        memory.sw(tap + 4, 0xff00);
+        memory.sw(tap + 2048, 0xff0000);
+        memory.sw(scratch, 0x6a000000);
+        memory.sw(scratch + 8, 0xff);
+        memory.sw(scratch + 12, 0xff);
+        memory.sw(scratch + 64, 0x12345678);
+        const draw = (scale = 4) => copyVramStrip(memory, state, new VertexInfo().setState(state), scale);
+        assert.equal(draw()?.length, 20);
+        assert.equal(memory.lwu(scratch), 0x6a363678);
+        assert.equal(memory.lwu(scratch + 127 * 1024), 47);
+        assert.equal(memory.lwu(scratch + 64), 0x12345678);
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xa0;
+        assert.equal(draw()?.length, 20);
+        assert.equal(memory.lwu(scratch), 0x6a0b0b38);
+        assert.equal(draw(0), undefined);
+        for (const [mode, value] of [[GpuOpCodes.ZMSK, 0], [GpuOpCodes.ZTST, 2], [GpuOpCodes.DFIX, 1],
+            [GpuOpCodes.TFLT, 0], [GpuOpCodes.SCISSOR2, 14 | (271 << 10)], [GpuOpCodes.TEXOFFSETV, float24(1)]]) {
+            const old = data[mode];
+            data[mode] = value;
+            assert.equal(draw(), undefined);
+            data[mode] = old;
         }
     });
 

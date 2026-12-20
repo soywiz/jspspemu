@@ -246,7 +246,7 @@ const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
 const identityTransform = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
 const unitProjection = [1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0];
 
-function hasIdentityWorldView(state: GpuState) {
+export function hasIdentityWorldView(state: GpuState) {
     return identityTransform.every((v, i) => state.worldMatrix[i] === v && state.viewMatrix[i] === v);
 }
 
