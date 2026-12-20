@@ -4,6 +4,7 @@ import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import type {BatchesTransfer, ResidentTextureSource} from '../gpu_vertex';
+import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
@@ -523,6 +524,7 @@ export class Framebuffer {
     private readonly surfaces = new Map<number, ColorSurface>();
     private readonly displayAddresses: number[] = [];
     private readonly colorWrites = new Map<VramWrite, ColorWrite>();
+    private transfers?: Map<VramWrite, {snapshot: FramebufferSnapshot; offset: number}>;
     private readonly residentTextures = new WeakMap<FramebufferSnapshot, Map<string, ResidentFramebufferTexture>>();
     private surface: ColorSurface;
     private reloadColor = false;
@@ -859,8 +861,13 @@ export class Framebuffer {
                 (sampledHeight > 1 && rowStride !== pitch)) continue;
             const delta = physical - target.address;
             const y = Math.floor(delta / pitch), column = delta % pitch;
-            if (y < firstRow || y + sampledHeight > endRow || column + sampledWidth > target.width * 4 ||
-                !this.memory.hasPendingVramWrite(start, pending)) continue;
+            if (y < firstRow || y + sampledHeight > endRow || column + sampledWidth > target.width * 4) continue;
+            if (!this.memory.hasPendingVramWrite(start, pending)) {
+                // A transfer can replace a different rectangle in the same snapshot.
+                const end = physical + sampledWidth;
+                if (sampledHeight !== 1 || !this.memory.pendingVramRanges(pending, physical, end)
+                    .some(range => range.start === physical && range.end === end)) continue;
+            }
             return this.captureClut(texture, [{snapshot, offset: y * drawWidth + column / 4,
                 first: 0, end: sampledHeight, x: 0, width: sampledWidth}], sampledHeight);
         }
@@ -1238,6 +1245,46 @@ export class Framebuffer {
         return true;
     }
 
+    // Keep an immutable view of an RGBA rectangle across TRXKICK. A game can
+    // draw over the original pixels before copying the saved rectangle back.
+    copyVram({src, srcPitch, dst, dstPitch, widthBytes, height}: VramTransfer) {
+        if (!this.restoreRGBA) return false;
+        const transfers = this.transfers ??= new Map();
+        // Many small copies can retain the same large snapshot. Bound the
+        // number of ranges that every subsequent restore has to inspect.
+        if (transfers.size >= 16) return false;
+        const size = (height - 1) * dstPitch + widthBytes;
+        const defer = (snapshot: FramebufferSnapshot, offset: number) => {
+            const copy = snapshot.retain((destination, pixels) => {
+                for (let y = 0; y < height; y++) {
+                    const row = pixels.byteOffset + offset + y * drawWidth * 4;
+                    destination.set(new Uint8Array(pixels.buffer, row, widthBytes), y * dstPitch);
+                }
+            });
+            const pending = this.memory.deferVramWrite(dst, size, dstPitch, destination => {
+                transfers.delete(pending);
+                copy(destination);
+            }, dst, {writtenRowBytes: widthBytes, replaceOverlaps: true});
+            transfers.set(pending, {snapshot, offset});
+            return true;
+        };
+        for (const [pending, source] of transfers) {
+            if (pending.rowBytes === srcPitch && pending.writtenRowBytes === widthBytes &&
+                pending.end === src + (height - 1) * srcPitch + widthBytes && this.memory.hasPendingVramWrite(src, pending)) {
+                return defer(source.snapshot, source.offset);
+            }
+        }
+        for (const {target, snapshot, start, pending} of this.colorWrites.values()) {
+            if (target.format !== PixelFormat.RGBA_8888 || target.stride * 4 !== srcPitch ||
+                src < start || src + (height - 1) * srcPitch + widthBytes > pending.end ||
+                !this.memory.hasPendingVramWrite(start, pending)) continue;
+            const delta = src - target.address, column = delta % srcPitch;
+            if (column + widthBytes > target.width * 4) continue;
+            return defer(snapshot, Math.floor(delta / srcPitch) * drawWidth * 4 + column);
+        }
+        return false;
+    }
+
     private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows) {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
@@ -1246,11 +1293,8 @@ export class Framebuffer {
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depth?: DepthWrite}[] = [];
-        for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
-            if (source.width !== source.stride && source.bytes === 4) continue;
-            const pitch = source.stride * source.bytes;
-            const packedPitch = drawWidth * source.bytes;
-            const nativeOffset = source.bytes === 2 ? drawWidth * this.capacity * 8 : 0;
+        const appendRows = (pending: VramWrite, snapshot: FramebufferSnapshot, offset: number, packedPitch: number) => {
+            const pitch = pending.rowBytes;
             for (const range of this.memory.pendingVramRanges(pending, address, end)) {
                 // A 16-bit guest write can leave a partial RGBA word. Import
                 // only complete words directly and let memory supply the rest.
@@ -1260,12 +1304,21 @@ export class Framebuffer {
                 // has a 512-pixel pitch. Split a run at each source row.
                 while (first < last) {
                     const delta = first - pending.start;
-                    const row = firstRow + Math.floor(delta / pitch), column = delta % pitch;
+                    const row = Math.floor(delta / pitch), column = delta % pitch;
                     const next = pitch === packedPitch ? last : Math.min(last, first + pitch - column);
-                    sources.push({snapshot, start: first, end: next, sourceOffset: nativeOffset + row * packedPitch + column});
+                    sources.push({snapshot, start: first, end: next, sourceOffset: offset + row * packedPitch + column});
                     first = next;
                 }
             }
+        };
+        for (const {target: source, snapshot, pending, firstRow} of this.colorWrites.values()) {
+            if (source.width !== source.stride && source.bytes === 4) continue;
+            const packedPitch = drawWidth * source.bytes;
+            const nativeOffset = source.bytes === 2 ? drawWidth * this.capacity * 8 : 0;
+            appendRows(pending, snapshot, nativeOffset + firstRow * packedPitch, packedPitch);
+        }
+        if (this.transfers) for (const [pending, {snapshot, offset}] of this.transfers) {
+            appendRows(pending, snapshot, offset, drawWidth * 4);
         }
         // All physical spans of a translated bank share the same decode.
         for (const [pending, depth] of this.depthWrites) {

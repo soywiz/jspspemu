@@ -542,7 +542,7 @@ export class PspGpuList {
 						current4 = instructionPC4;
 						break loop;
 					}
-					const bytes = copyGeTransfer(memory, state.data, p);
+					const bytes = copyGeTransfer(memory, state.data, p, this.gpu.drawBuffer.renderer);
 					if (this.clock) {
 						// Estimate block-transfer throughput at the PSP's default GE clock.
 						this.operationDeadline = Math.max(this.operationDeadline, this.clock.microseconds) + bytes * (1.6 / 222);

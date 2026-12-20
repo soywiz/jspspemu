@@ -4,6 +4,7 @@ import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
     TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
+import type {VramTransfer} from '../gpu_transfer';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
@@ -370,6 +371,10 @@ export class WebGpuPspDrawDriver {
     readFramebuffer() { return this.frame.readFramebuffer(); }
     readonly captureTexture = (texture: TextureState, endRow?: number) => !this.disposed && this.enableLazyReadback ?
         this.frame.captureTexture(texture, endRow) : undefined;
+
+    copyVram(transfer: VramTransfer) {
+        return !this.disposed && this.enableLazyReadback && !this.preciseBlending && this.frame.copyVram(transfer);
+    }
 
     private setLastTransfer(transfer: BatchesTransfer | null) {
         if (this.lastTransfer === transfer) return;

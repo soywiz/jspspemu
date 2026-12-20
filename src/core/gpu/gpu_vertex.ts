@@ -7,6 +7,7 @@ import {alignSpriteSpan} from "./gpu_math";
 import type {DisplayFrameBuffer} from "../display";
 import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import type {ImmediateColorPlane} from "./gpu_immediate";
+import type {TransferRenderer} from "./gpu_transfer";
 
 export const maxTexturePlaneTriangles = 16;
 
@@ -218,7 +219,7 @@ export interface ResidentTextureSource {
     release(): void;
 }
 
-interface BatchRenderer {
+interface BatchRenderer extends TransferRenderer {
     captureTexture(texture: TextureState, endRow?: number): ResidentTextureSource | undefined;
     readonly fastMeshBatching?: boolean;
     readonly enableBilinear?: boolean;
@@ -477,6 +478,8 @@ export class OptimizedDrawBuffer {
 	setRenderer(renderer: BatchRenderer) {
 		batchRenderers.set(this, renderer);
 	}
+
+    get renderer() { return batchRenderers.get(this); }
 	
 	reset() {
 		lastContext.delete(this);

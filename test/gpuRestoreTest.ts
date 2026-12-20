@@ -1,7 +1,8 @@
 import {assert, describe, it} from './@microtest';
-import {Memory, TestMemory} from '../src/core/memory';
+import {create as createMemory, Memory, TestMemory} from '../src/core/memory';
 import {PixelConverter, PixelFormat} from '../src/core/pixelformat';
 import {GpuOpCodes} from '../src/core/gpu/gpu_opcodes';
+import {copyGeTransfer} from '../src/core/gpu/gpu_transfer';
 import {GpuState} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {MathFloat} from '../src/global/math';
@@ -10,6 +11,53 @@ import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/fra
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('rebinds a pitched TRXKICK copy with an intervening CPU upload on the GPU', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory(0x1000);
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 1, false, {} as LazyFramebufferReadback);
+        const read = device.createBuffer({size: 512, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const buffer = device.createBuffer({size: drawWidth * 12, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const pixels = new Uint32Array(buffer.getMappedRange());
+            pixels.set([0xff112233, 0xff445566], drawWidth + 3);
+            pixels.set([0xff778899, 0xffaabbcc], 2 * drawWidth + 3);
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            frame['storeColor']({address: Memory.DEFAULT_FRAME_ADDRESS, width: 64, stride: 64, rows: 3,
+                format: PixelFormat.RGBA_8888, bytes: 4, size: 3 * 256, truncated: false}, snapshot, 1, 3);
+            snapshot.release();
+            const state = new GpuState(), data = state.data;
+            data[GpuOpCodes.TRXSBW] = 0x040040;
+            data[GpuOpCodes.TRXDBW] = 0x040200;
+            data[GpuOpCodes.TRXSPOS] = (1 << 10) | 3;
+            data[GpuOpCodes.TRXDBP] = data[GpuOpCodes.FRAMEBUFPTR] = 0x80000;
+            data[GpuOpCodes.TRXSIZE] = (1 << 10) | 1;
+            assert.equal(copyGeTransfer(memory, data, 1, frame), 16);
+            memory.sw(Memory.MAIN_OFFSET, 0xffabcdef);
+            memory.copyToVram(Memory.MAIN_OFFSET, Memory.DEFAULT_FRAME_ADDRESS + 0x80004, 4);
+            data[GpuOpCodes.FRAMEBUFWIDTH] = 0x040200;
+            data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            encoder.copyTextureToBuffer({texture: frame.color}, {buffer: read, bytesPerRow: 256}, [2, 2]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const result = new Uint32Array(read.getMappedRange());
+            assert.equal(result[0], 0xff112233);
+            assert.equal(result[1], 0xffabcdef);
+            assert.equal(result[64], 0xff778899);
+            assert.equal(result[65], 0xffaabbcc);
+            memory.reset();
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('keeps scaled color and stencil outside a pitched VRAM patch on the active target', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

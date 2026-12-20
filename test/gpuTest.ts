@@ -2229,6 +2229,59 @@ describe('gpu', () => {
         }
     });
 
+    it('keeps a strided VRAM round trip independent of later framebuffer draws', () => {
+        const memory = createMemory(0x1000), base = Memory.DEFAULT_FRAME_ADDRESS;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [{}, {}],
+        });
+        const target = {address: base, width: 512, stride: 512, format: PixelFormat.RGBA_8888, bytes: 4};
+        const temp = 0x170000, row = drawWidth * 4, start = base + row + 12;
+        const ge = new GpuState().data;
+        let downloads = 0, released = 0;
+        const draw = (value: number) => {
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                return Uint32Array.from({length: drawWidth * 4}, (_, i) => value + i);
+            }, () => released++, {} as GPUBuffer);
+            frame.storeColor(target, snapshot, 0, 4);
+            snapshot.release();
+        };
+        const transfer = (save: boolean) => {
+            ge[GpuOpCodes.TRXSBP] = save ? 0 : temp;
+            ge[GpuOpCodes.TRXDBP] = save ? temp : 0;
+            ge[GpuOpCodes.TRXSBW] = 0x40000 | (save ? 512 : 64);
+            ge[GpuOpCodes.TRXDBW] = 0x40000 | (save ? 64 : 512);
+            ge[GpuOpCodes.TRXSPOS] = save ? 1027 : 0;
+            ge[GpuOpCodes.TRXDPOS] = save ? 0 : 1027;
+            ge[GpuOpCodes.TRXSIZE] = 1024 | 13;
+            assert.equal(copyGeTransfer(memory, ge, 1, frame), 112);
+        };
+        draw(0x1000);
+        transfer(true);
+        draw(0x2000);
+        transfer(false);
+        assert.equal(downloads, 0);
+        assert.equal(released, 0);
+        const view = new GpuState();
+        view.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+        view.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+        view.data[GpuOpCodes.TSIZE0] = 2;
+        view.data[GpuOpCodes.TEXADDR0] = row + 16;
+        assert.equal(frame.captureTexture(view.texture), undefined);
+        view.data[GpuOpCodes.TEXADDR0] = row + 1920;
+        const intact = frame.captureTexture(view.texture);
+        assert.ok(intact);
+        intact.release();
+        assert.equal(memory.lwu(base + temp + 56), 0);
+        assert.equal(downloads, 0);
+        assert.equal(memory.lwu(start + row + 52), 0x1000 + 2 * drawWidth + 16);
+        assert.equal(memory.lwu(start - 4), 0x2000 + drawWidth + 2);
+        assert.equal(memory.lwu(start), 0x1000 + drawWidth + 3);
+        assert.equal(memory.lwu(base + temp + 256), 0x1000 + 2 * drawWidth + 3);
+        assert.equal(downloads, 2);
+        assert.equal(released, 2);
+    });
+
     it('reuses hazard checks for GE words in VRAM and sees new writes inside a previously clear run', () => {
         const memory = createMemory(0x1000);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

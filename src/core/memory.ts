@@ -290,7 +290,7 @@ export abstract class Memory {
         return {start: Memory.DEFAULT_FRAME_ADDRESS + start, size: end - start};
     }
 
-    private markVramWrite(start: number, size: number) {
+    markVramWrite(start: number, size: number) {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const end = Math.min(start + size, base + Memory.EDRAM_SIZE);
         start = Math.max(start, base);
