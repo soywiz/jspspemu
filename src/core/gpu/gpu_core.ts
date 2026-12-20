@@ -1383,11 +1383,20 @@ export class PspGpu implements Component {
 	}
 	
 	private batches: OptimizedBatch[] = [];
-	private readonly colorTargets = new Map<number, number>();
+	// A numeric end covers the full range, including depth and mixed pitches.
+	private readonly colorTargets = new Map<number, number | {end: number; pitch: number; rowBytes: number}>();
 
-	private overlapsRenderTarget(start: number, end: number) {
-		for (const [address, targetEnd] of this.colorTargets) {
-			if (address < end && start < targetEnd) return true;
+	private overlapsRenderTarget(start: number, end: number, reading = false) {
+		for (const [address, target] of this.colorTargets) {
+			const targetEnd = typeof target === 'number' ? target : target.end;
+			if (address >= end || start >= targetEnd) continue;
+			// A palette can occupy the tail of each display row. Only skip
+			// reads entirely within one such tail. Uploads still need ordering.
+			if (reading && typeof target !== 'number') {
+				const x = (start - address) % target.pitch;
+				if (x >= target.rowBytes && x + (end - start) <= target.pitch) continue;
+			}
+			return true;
 		}
 		return false;
 	}
@@ -1397,7 +1406,7 @@ export class PspGpu implements Component {
 		const offset = address & (Memory.EDRAM_SIZE - 1);
 		if (offset + size > Memory.EDRAM_SIZE) return true;
 		const range = this.memory.vramMappedRange(address, size);
-		return this.overlapsRenderTarget(range.start, range.start + range.size);
+		return this.overlapsRenderTarget(range.start, range.start + range.size, true);
 	}
 
 	textureReadsRenderTarget(state: GpuState, forceTexture = false, footprint?: TextureFootprint) {
@@ -1458,8 +1467,10 @@ export class PspGpu implements Component {
 				(primitive !== PrimitiveType.Sprites || stride >= 512);
 			const top = scissored ? (data[Op.SCISSOR1] >>> 10) & 1023 : 0;
 			const bottom = scissored ? Math.min(272, ((data[Op.SCISSOR2] >>> 10) & 1023) + 1) : 272;
-			const bytes = PixelConverter.getSizeInBytes(format, stride);
-			this.trackRenderTarget(address + top * bytes, Math.min(limit, address + bottom * bytes));
+			const pitch = PixelConverter.getSizeInBytes(format, stride);
+			const right = scissored ? (data[Op.SCISSOR2] & 1023) + 1 : stride;
+			this.trackRenderTarget(address + top * pitch, Math.min(limit, address + bottom * pitch),
+				pitch, PixelConverter.getSizeInBytes(format, right));
 		}
 		const depthStride = data[Op.ZBUFWIDTH] & 0x7fc;
 		const writesDepth = (data[Op.CLEAR] & 1) ? data[Op.CLEAR] & 0x400 :
@@ -1472,8 +1483,18 @@ export class PspGpu implements Component {
 		}
 	}
 
-	private trackRenderTarget(start: number, end: number) {
-		if (start < end) this.colorTargets.set(start, Math.max(end, this.colorTargets.get(start) ?? 0));
+	private trackRenderTarget(start: number, end: number, pitch = 0, rowBytes = pitch) {
+		if (start >= end) return;
+		const previous = this.colorTargets.get(start);
+		if (rowBytes < pitch && previous === undefined) {
+			this.colorTargets.set(start, {end, pitch, rowBytes});
+		} else if (rowBytes < pitch && typeof previous === 'object' && previous.pitch === pitch) {
+			previous.end = Math.max(end, previous.end);
+			previous.rowBytes = Math.max(rowBytes, previous.rowBytes);
+		} else {
+			const previousEnd = typeof previous === 'object' ? previous.end : previous ?? 0;
+			this.colorTargets.set(start, Math.max(end, previousEnd));
+		}
 	}
 
 	private flushCommands() {

@@ -3095,6 +3095,43 @@ describe('gpu', () => {
         }
     });
 
+    it('reads palettes from scissored row padding without flushing queued draws', () => {
+        for (const bytes of [2, 4]) {
+            const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+            const state = new GpuState(), data = state.data;
+            const base = Memory.DEFAULT_FRAME_ADDRESS + 0x800;
+            const palette = base + (17 * 512 + 480) * bytes;
+            data[GpuOpCodes.FRAMEBUFPTR] = base;
+            data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            data[GpuOpCodes.PSM] = bytes === 2 ? PixelFormat.RGBA_5551 : PixelFormat.RGBA_8888;
+            data[GpuOpCodes.SCISSOR1] = 4 << 10;
+            data[GpuOpCodes.SCISSOR2] = (271 << 10) | 479;
+            gpu.queueBatch(gpu.drawBuffer.createBatch(state, PrimitiveType.Triangles));
+            assert.equal(gpu.readsRenderTarget(palette, 32 * bytes), false);
+            assert.equal(gpu.readsRenderTarget(palette | 0x40000000, 32 * bytes), false);
+            assert.equal(gpu.readsRenderTarget(palette - 1, 2), true);
+            assert.equal(gpu.readsRenderTarget(palette, 32 * bytes + 1), true);
+            data[GpuOpCodes.TRXSBW] = 0x80008;
+            data[GpuOpCodes.TRXDBW] = 0x40008;
+            data[GpuOpCodes.TRXDBP] = palette;
+            data[GpuOpCodes.TRXSIZE] = 7;
+            assert.equal(gpu.transferNeedsBarrier(data, 1), true);
+            data[GpuOpCodes.SCISSOR2] = (18 << 10) | 487;
+            gpu.trackRenderTargets(data, PrimitiveType.Sprites);
+            assert.equal(gpu.readsRenderTarget(palette, 8 * bytes), true);
+            assert.equal(gpu.readsRenderTarget(palette + 8 * bytes, 24 * bytes), false);
+            data[GpuOpCodes.SCISSOR2] = (271 << 10) | 479;
+            gpu.trackRenderTargets(data, PrimitiveType.Triangles);
+            assert.equal(gpu.readsRenderTarget(palette, 8 * bytes), true);
+            // A second pitch with the same starting byte invalidates the shortcut.
+            data[GpuOpCodes.SCISSOR1] = 2 << 10;
+            data[GpuOpCodes.FRAMEBUFWIDTH] = 1024;
+            data[GpuOpCodes.SCISSOR2] = (271 << 10) | 479;
+            gpu.trackRenderTargets(data, PrimitiveType.Triangles);
+            assert.equal(gpu.readsRenderTarget(palette + 8 * bytes, 24 * bytes), true);
+        }
+    });
+
     it('skips RAM-only batches across uploads and snapshots newly queued VRAM mipmaps', () => {
         const memory = createMemory(0x1000);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
