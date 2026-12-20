@@ -230,7 +230,7 @@ function savedataFixture(id: string) {
     context.threadManager = manager;
     const thread = {state: {IC: true}, manager} as unknown as Thread;
     function request(mode: number, name: string) {
-        const params = Stream.fromSize(1480);
+        const params = Stream.fromSize(mode === 4 ? 1500 : 1480);
         params.slice().writeInt32(params.length);
         params.sliceFrom(0x30).writeInt32(mode);
         params.sliceFrom(0x3c).writeStringz('TEST99901');
@@ -239,8 +239,7 @@ function savedataFixture(id: string) {
         params.sliceFrom(0x74).writeUInt32(0x10000).writeUInt32(128).writeUInt32(1);
         return params;
     }
-    function start(params: Stream) {
-        const utility = new sceUtility(context);
+    function start(params: Stream, utility = new sceUtility(context)) {
         assert.equal(utility.sceUtilitySavedataInitStart(params), 0);
         clock.advanceMicroseconds(100000);
         assert.ok(clock.runDue());
@@ -312,5 +311,140 @@ describe('savedata writes', () => {
         const remaining = await run(15, 'OTHER.BIN');
         assert.equal(remaining.result, 0);
         assert.equal(remaining.text, 'Another file');
+    });
+});
+
+describe('Memory Stick load dialog', () => {
+    function picker(id: string) {
+        const fixture = savedataFixture(id);
+        const {context, request, thread, start, run} = fixture;
+        const params = request(4, 'A');
+        params.sliceFrom(4).writeUInt32(3).writeUInt32(ButtonPreference.JAP);
+        params.sliceFrom(0x60).writeUInt32(0x10300);
+        const names = context.memory.getPointerStream(0x10300, 80)!;
+        names.writeStringz('B');
+        names.sliceFrom(20).writeStringz('missing');
+        names.sliceFrom(40).writeStringz('A');
+        const dialogs: SystemMessageOptions[] = [];
+        let answer: (value: SystemMessageResult) => void;
+        context.showSystemMessage = (_, options) => new Promise(resolve => {
+            dialogs.push(options!);
+            answer = resolve;
+        });
+        async function save(slot: string, value: number) {
+            const save = request(1, slot);
+            save.sliceFrom(0x80).writeStringz('Example Game');
+            save.sliceFrom(0x100).writeStringz('Chapter ' + slot);
+            save.sliceFrom(0x180).writeStringz('At the castle');
+            context.memory.getPointerStream(0x10000, 1)!.writeUInt8(value);
+            assert.equal(await run(save), 0);
+        }
+        let utility: sceUtility;
+        async function waitForDialogOrResult(previous: number) {
+            for (let i = 0; i < 100 && dialogs.length === previous && utility.sceUtilitySavedataGetStatus() === 2; i++) {
+                await new Promise<void>(resolve => setTimeout(resolve, 0));
+            }
+        }
+        async function open(instance?: sceUtility) {
+            utility = start(params, instance);
+            assert.equal(utility.sceUtilitySavedataUpdate(1, thread), 0);
+            await waitForDialogOrResult(0);
+            assert.equal(utility.sceUtilitySavedataGetStatus(), 2);
+            assert.equal(utility.sceUtilitySavedataUpdate(1, thread), 0);
+            assert.equal(dialogs.length, 1);
+            return utility;
+        }
+        return {...fixture, params, dialogs, open, save, result: () => params.sliceFrom(0x1c).readUInt32(),
+            async respond(value: SystemMessageResult) {
+                const previous = dialogs.length;
+                answer(value);
+                await waitForDialogOrResult(previous);
+            }};
+    }
+
+    it('waits for Back before reporting no data, without creating an empty slot', async () => {
+        const p = picker('picker-empty');
+        const utility = await p.open();
+        assert.equal(p.dialogs[0].savedata!.entries.length, 0);
+        assert.equal(p.dialogs[0].language, 3);
+        assert.equal(p.dialogs[0].swapButtons, true);
+        await p.respond(null);
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
+        assert.equal(p.result(), SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA);
+    });
+
+    it('matches each wildcard once and selects the last available save when requested', async () => {
+        const p = picker('picker-wildcards');
+        await p.save('A', 1);
+        await p.save('B', 2);
+        const names = p.context.memory.getPointerStream(0x10300, 80)!;
+        names.sliceFrom(20).writeStringz('<>');
+        names.sliceFrom(40).writeStringz('<>');
+        p.params.sliceFrom(0x5c8).writeUInt32(6);
+        await p.open();
+        const list = p.dialogs[0].savedata!;
+        assert.equal(list.entries.map(entry => entry.name).join(), 'B,A');
+        assert.equal(list.selected, 1);
+        await p.respond(null);
+        assert.equal(p.result(), 1);
+    });
+
+    it('reopens the load dialog on restore without serializing the pending browser request', async () => {
+        const p = picker('picker-restore');
+        const first = {utility: new sceUtility(p.context), params: p.params};
+        const bindings = new StateBindings(first, {context: p.context});
+        await p.open(first.utility);
+        const bytes = encodeState(first, bindings, 'picker', 0, false);
+        const next = savedataFixture('picker-restored');
+        const root = {utility: new sceUtility(next.context), params: next.request(4, 'A')};
+        decodeState(bytes, new StateBindings(root, {context: next.context}), 'picker').restore();
+        let opened = false;
+        next.context.showSystemMessage = () => { opened = true; return null; };
+        assert.equal(root.utility.sceUtilitySavedataUpdate(1, next.thread), 0);
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        assert.ok(opened);
+        assert.equal(root.utility.sceUtilitySavedataGetStatus(), 3);
+        await p.respond(null);
+    });
+
+    it('orders only eligible saves, focuses by name and loads the selected bytes after confirmation', async () => {
+        const p = picker('picker-choice');
+        await p.save('B', 2);
+        await p.save('A', 1);
+        await p.save('C', 3);
+        const utility = await p.open();
+        const list = p.dialogs[0].savedata!;
+        assert.equal(list.entries.map(entry => entry.name).join(), 'B,A');
+        assert.equal(list.selected, 1);
+        assert.equal(list.entries[0].title, 'Example Game');
+        assert.equal(list.entries[0].saveTitle, 'Chapter B');
+        assert.equal(list.entries[0].detail, 'At the castle');
+        assert.equal(p.context.memory.getPointerStream(0x10000, 1)!.readUInt8(), 3);
+        await p.respond('B');
+        assert.equal(p.dialogs[1].savedata!.phase, 'loaded');
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 2);
+        await p.respond(null);
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
+        assert.equal(p.result(), 0);
+        assert.equal(p.params.sliceFrom(0x4c).readStringz(20), 'B');
+        assert.equal(p.context.memory.getPointerStream(0x10000, 1)!.readUInt8(), 2);
+    });
+
+    it('lets the user retry a damaged entry and cancel without loading a different save', async () => {
+        const p = picker('picker-damaged');
+        await p.save('A', 1);
+        await p.save('B', 2);
+        await p.storage.deleteAsync('PSP/SAVEDATA/TEST99901B/PARAM.SFO');
+        p.params.sliceFrom(0x5c8).writeUInt32(1);
+        await p.open();
+        assert.equal(p.dialogs[0].savedata!.selected, 0);
+        assert.equal(p.dialogs[0].savedata!.entries[0].broken, true);
+        await p.respond('B');
+        assert.equal(p.dialogs[1].savedata!.phase, 'failed');
+        await p.respond(null);
+        assert.equal(p.dialogs[2].savedata!.phase, 'list');
+        await p.respond(null);
+        assert.equal(p.result(), 1);
+        assert.equal(p.context.memory.getPointerStream(0x10000, 1)!.readUInt8(), 2);
     });
 });

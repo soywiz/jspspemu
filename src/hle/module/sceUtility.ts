@@ -10,7 +10,7 @@ import {
     UInt8
 } from "../../global/struct";
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
-import {EmulatorContext, SystemMessageResult} from "../../emu/context";
+import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
 import {memoryStickClusterBytes} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
@@ -46,6 +46,7 @@ const moduleLoadErrors = {
 export class sceUtility {
     private static readonly pendingMessages = new WeakMap<MessageDialog, AbortController>();
     // Keep host requests outside snapshots. A restored dialog opens again on its next update.
+    private static readonly pendingPickers = new WeakSet<SavedataDialog>();
     private static readonly pendingKeyboards = new WeakSet<OskDialog>();
     private static readonly oskReady = registerStateCallback('utility.oskReady', (
         {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
@@ -352,6 +353,14 @@ export class sceUtility {
             return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         }
 
+        if (dialog.params.mode === PspUtilitySavedataMode.ListLoad && this.context.showSystemMessage) {
+            const pending = sceUtility.pendingPickers;
+            if (!pending.has(dialog)) {
+                pending.add(dialog);
+                void this.finishSavedataUpdate(dialog).finally(() => pending.delete(dialog));
+            }
+            return 0;
+        }
         dialog.updating = true;
         // Games can start a savedata update in a VBlank handler without waiting for I/O there.
         const update = this.finishSavedataUpdate(dialog);
@@ -363,6 +372,7 @@ export class sceUtility {
             console.error('Savedata update failed', error);
             return SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
         });
+        if (result === undefined || dialog !== this.savedata) return 0;
         const resultOffset = PspUtilityDialogCommon.struct.offsetOfField('result');
         dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
@@ -581,38 +591,120 @@ export class sceUtility {
     }
 
     private async loadListedSavedata(params: SceUtilitySavedataParam, directory: string) {
-        const {fileManager: files, memory} = this.context;
-        if (!params.saveNameListPointer) return this.loadSavedata(params, directory, params.fileName);
-        if (!memory.isValidAddress(params.saveNameListPointer)) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
-        const names = memory.getPointerStream(params.saveNameListPointer)!;
+        const {fileManager: files, memory, showSystemMessage} = this.context;
         const candidates: string[] = [];
-        let terminated = false;
-        while (names.available >= 20) {
-            const name = names.readString(20).split('\0', 1)[0];
-            if (!name) {
-                terminated = true;
-                break;
+        if (params.saveNameListPointer) {
+            if (!memory.isValidAddress(params.saveNameListPointer)) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+            const names = memory.getPointerStream(params.saveNameListPointer)!;
+            while (true) {
+                if (names.available < 20) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                const name = names.readString(20).split('\0', 1)[0];
+                if (!name) break;
+                if (/[\\/:]/.test(name) || name === '.' || name === '..') return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                candidates.push(name);
             }
-            if (/[\\/:]/.test(name) || name === '.' || name === '..') return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
-            candidates.push(name);
         }
-        if (!terminated) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
-        if (candidates.length === 0) return this.loadSavedata(params, directory, params.fileName);
-        try {
-            const saves = (await files.openDirectoryAsync(savedataPath)).childs.filter(entry => entry.isDirectory && entry.name);
-            const prefix = params.gameName.toUpperCase();
-            for (const candidate of candidates) {
-                const match = saves.find(entry => candidate === '<>' ? entry.name!.toUpperCase().startsWith(prefix) :
-                    entry.name!.toUpperCase() === prefix + candidate.toUpperCase());
-                if (!match) continue;
-                const result = await this.loadSavedata(params, savedataPath + match.name, params.fileName);
-                if (result === 0) params.saveName = match.name!.slice(prefix.length);
+        if (!candidates.length) {
+            if (!showSystemMessage) return this.loadSavedata(params, directory, params.fileName);
+            candidates.push(params.saveName === '<>' ? '' : params.saveName);
+        }
+
+        const prefix = params.gameName.toUpperCase();
+        if (!prefix) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        const root = await files.openDirectoryAsync(savedataPath).catch(error => error instanceof FileNotFoundError ? null : undefined);
+        if (root === undefined) return SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
+        const saves = new Map<string, string>();
+        for (const {name, isDirectory} of root?.childs ?? []) {
+            if (isDirectory && name && name.toUpperCase().startsWith(prefix) && name.length < prefix.length + 20) {
+                saves.set(name.toUpperCase(), name);
+            }
+        }
+        const entries: SavedataPreview[] = [];
+        for (const candidate of candidates) {
+            // Each <> in the game's list picks one directory that has not already been used.
+            const match = candidate === '<>' ? saves.values().next().value : saves.get(prefix + candidate.toUpperCase());
+            if (!match) continue;
+            saves.delete(match.toUpperCase());
+            const name = match.slice(prefix.length);
+            if (showSystemMessage) {
+                entries.push(await this.savedataPreview(savedataPath + match, name));
+            } else {
+                const result = await this.loadSavedata(params, savedataPath + match, params.fileName);
+                if (result === 0) params.saveName = name;
                 if (result !== SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA) return result;
             }
-            return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
-        } catch {
-            return SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
         }
+        if (!showSystemMessage) return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
+
+        const {dateFormat, use12HourClock} = this.context.config;
+        let selected = this.savedataFocus(params, entries);
+        const show = (phase: SavedataPicker['phase']) => showSystemMessage('', {
+            language: params.base.language, swapButtons: params.base.buttonSwap === ButtonPreference.JAP,
+            savedata: {phase, entries: phase === 'list' ? entries : [entries[selected]], selected: phase === 'list' ? selected : 0,
+                dateFormat, use12HourClock},
+        });
+        while (true) {
+            const answer = await show('list');
+            if (answer === undefined) return;
+            if (!entries.length) return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
+            selected = entries.findIndex(entry => entry.name === answer);
+            if (selected < 0) return 1; // SCE_UTILITY_DIALOG_RESULT_CANCEL
+            const entry = entries[selected];
+            const result = await this.loadSavedata(params, savedataPath + params.gameName + entry.name, params.fileName);
+            if (result === 0) {
+                params.saveName = entry.name;
+                if (await show('loaded') === undefined) return;
+                return 0;
+            }
+            if (await show('failed') === undefined) return;
+        }
+    }
+
+    private async savedataPreview(directory: string, name: string): Promise<SavedataPreview> {
+        const preview: SavedataPreview = {name, title: '', saveTitle: '', detail: '', modified: 0, size: 0, broken: true};
+        const listing = await this.context.fileManager.openDirectoryAsync(directory).catch(() => undefined);
+        const files = listing?.childs.filter(file => !file.isDirectory) ?? [];
+        const sfo = files.find(file => file.name?.toUpperCase() === 'PARAM.SFO');
+        preview.size = files.reduce((total, file) => total + file.size, 0);
+        preview.modified = (sfo ?? files[0])?.timeLastModification.getTime() ?? 0;
+        if (sfo && sfo.size <= 1024 * 1024) {
+            try {
+                const fields = Psf.fromStream(Stream.fromArrayBuffer(await this.readSaveFile(directory + '/PARAM.SFO'))).entriesByName;
+                const text = (key: string) => typeof fields[key] === 'string' ? fields[key] : '';
+                preview.title = text('TITLE');
+                preview.saveTitle = text('SAVEDATA_TITLE');
+                preview.detail = text('SAVEDATA_DETAIL');
+                preview.broken = false;
+            } catch { /* Leave damaged entries visible and selectable. */ }
+        }
+        const icon = files.find(file => file.name?.toUpperCase() === 'ICON0.PNG');
+        if (icon && icon.size > 0 && icon.size <= 1024 * 1024) {
+            const data = await this.readSaveFile(directory + '/ICON0.PNG').catch(() => undefined);
+            if (data) preview.icon = new Uint8Array(data);
+        }
+        return preview;
+    }
+
+    private savedataFocus(params: SceUtilitySavedataParam, entries: SavedataPreview[]) {
+        const focus = params.focus;
+        let selected = 0;
+        if (focus === PspUtilitySavedataFocus.Name) {
+            return Math.max(0, entries.findIndex(entry => entry.name === params.saveName));
+        }
+        if (focus === PspUtilitySavedataFocus.LastList) return Math.max(0, entries.length - 1);
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry.size === 0) {
+                if (focus === PspUtilitySavedataFocus.FirstEmpty) return i;
+                if (focus === PspUtilitySavedataFocus.LastEmpty) selected = i;
+            } else {
+                if (focus === PspUtilitySavedataFocus.FirstData) return i;
+                if (focus === PspUtilitySavedataFocus.LastData) selected = i;
+                if (focus === PspUtilitySavedataFocus.Latest && (!entries[selected].size || entry.modified > entries[selected].modified)) selected = i;
+                if (focus === PspUtilitySavedataFocus.Oldest && (!entries[selected].size || entry.modified < entries[selected].modified)) selected = i;
+            }
+        }
+        return selected;
     }
 
     private savedataCryptSettings(params: SceUtilitySavedataParam): {mode: SavedataCryptMode, key?: Uint8Array} | undefined {
@@ -1403,15 +1495,8 @@ enum PspUtilitySavedataMode {
 }
 
 enum PspUtilitySavedataFocus {
-	PSP_UTILITY_SAVEDATA_FOCUS_UNKNOWN = 0, // 
-	PSP_UTILITY_SAVEDATA_FOCUS_FIRSTLIST = 1, // First in list
-	PSP_UTILITY_SAVEDATA_FOCUS_LASTLIST = 2, // Last in list
-	PSP_UTILITY_SAVEDATA_FOCUS_LATEST = 3, // Most recent date
-	PSP_UTILITY_SAVEDATA_FOCUS_OLDEST = 4, // Oldest date
-	PSP_UTILITY_SAVEDATA_FOCUS_UNKNOWN2 = 5, //
-	PSP_UTILITY_SAVEDATA_FOCUS_UNKNOWN3 = 6, //
-	PSP_UTILITY_SAVEDATA_FOCUS_FIRSTEMPTY = 7, // First empty slot
-	PSP_UTILITY_SAVEDATA_FOCUS_LASTEMPTY = 8, // Last empty slot
+    Name = 0, FirstList = 1, LastList = 2, Latest = 3, Oldest = 4,
+    FirstData = 5, LastData = 6, FirstEmpty = 7, LastEmpty = 8,
 }
 
 class PspUtilitySavedataFileData extends Struct {
@@ -1454,7 +1539,7 @@ class SceUtilitySavedataParam extends Struct {
 	@StructMember(PspUtilitySavedataFileData.struct) pic1FileData = new PspUtilitySavedataFileData(); // 05A4 - (16)
 	@StructMember(PspUtilitySavedataFileData.struct) snd0FileData = new PspUtilitySavedataFileData(); // 05B4 - (16)
 	@StructUInt32 newDataPointer = 0; // 05C4 -Pointer to an PspUtilitySavedataListSaveNewData structure (PspUtilitySavedataListSaveNewData *)
-	@StructUInt32 focus = PspUtilitySavedataFocus.PSP_UTILITY_SAVEDATA_FOCUS_UNKNOWN; // 05C8 -Initial focus for lists
+	@StructUInt32 focus = PspUtilitySavedataFocus.Name; // 05C8 -Initial focus for lists
 	@StructUInt32 abortStatus = 0; // 05CC -
 	@StructUInt32 msFreeAddr = 0; // 05D0 -
 	@StructUInt32 msDataAddr = 0; // 05D4 -

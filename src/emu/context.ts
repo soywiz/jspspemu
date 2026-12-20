@@ -34,6 +34,25 @@ export interface ISymbolLookup {
 	getSymbolAt(address: number): ISymbol | null;
 }
 
+export interface SavedataPreview {
+    name: string;
+    title: string;
+    saveTitle: string;
+    detail: string;
+    modified: number;
+    size: number;
+    broken: boolean;
+    icon?: Uint8Array;
+}
+
+export interface SavedataPicker {
+    phase: 'list' | 'loaded' | 'failed';
+    entries: SavedataPreview[];
+    selected: number;
+    dateFormat: Config['dateFormat'];
+    use12HourClock: boolean;
+}
+
 export interface SystemMessageOptions {
     language?: PspLanguages;
     yesNo?: boolean;
@@ -41,6 +60,7 @@ export interface SystemMessageOptions {
     canCancel?: boolean;
     swapButtons?: boolean;
     input?: {value: string, maxLength: number, type: number, password: boolean};
+    savedata?: SavedataPicker;
     signal?: AbortSignal;
 }
 

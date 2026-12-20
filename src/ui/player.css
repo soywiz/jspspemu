@@ -320,6 +320,86 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 }
 .psp-system-dialog button:is(:hover, :focus) { background: #f4f6ff33; }
 .psp-system-dialog button:focus-visible { outline: 1px solid #f4f6ff; outline-offset: 0; }
+.psp-system-dialog:has(.psp-save-view:not([hidden])) {
+    overflow: hidden;
+    background: linear-gradient(165deg, #555f70f7, #272d3af7);
+    text-shadow: 0 1px 3px #0007;
+}
+.psp-save-view:not([hidden]) + .psp-dialog-panel { display: none; }
+.psp-save-view {
+    position: absolute;
+    inset: 0;
+    font-size: 2.85cqw;
+    line-height: 1.32;
+}
+.psp-save-view header {
+    display: flex;
+    align-items: center;
+    gap: .55em;
+    padding-inline: 5.5%;
+    height: 12.5%;
+    background: #10152050;
+    border-bottom: 1px solid #ffffff70;
+    font-size: 1.15em;
+}
+.psp-save-view svg { width: 1.2em; }
+.psp-save-count { margin-left: auto; font-size: .82em; font-variant-numeric: tabular-nums; }
+.psp-save-icons {
+    position: absolute;
+    inset: 0 62% 0 0;
+    clip-path: inset(12.5% 0 12.5%);
+}
+.psp-save-icons button {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    height: 16.54%;
+    aspect-ratio: 81 / 45;
+    min-height: 0;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: #ffffff20;
+    opacity: .7;
+}
+.psp-save-icons button[aria-current="true"] {
+    height: 29.41%;
+    outline: .25cqw solid #fff;
+    box-shadow: 0 0 1.5cqw #dce8ff55;
+    opacity: 1;
+}
+.psp-save-icons img { display: block; width: 100%; height: 100%; object-fit: contain; background: black; }
+.psp-save-info { position: absolute; inset: 0 4% 0 38%; }
+.psp-save-title, .psp-save-name, .psp-save-stats, .psp-save-detail {
+    position: absolute;
+    width: 100%;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    overflow: hidden;
+}
+.psp-save-title { bottom: 50%; max-height: 31%; padding-bottom: .2em; border-bottom: 1px solid #fff; font-size: 1.1em; }
+.psp-save-stats { top: 51%; font-size: .9em; color: #e4e9f4; font-variant-numeric: tabular-nums; }
+.psp-save-name { top: 59%; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.psp-save-detail { top: 68%; max-height: 18%; overflow: auto; font-size: .9em; }
+.psp-save-notice:not(:empty) {
+    position: absolute;
+    inset: 50% 8% auto;
+    transform: translateY(-50%);
+    padding-block: 1em;
+    border-block: 1px solid #dfe4f1b3;
+    text-align: center;
+    font-size: 1.14em;
+}
+.psp-save-view.has-result .psp-save-notice { inset-block-start: 23%; padding-block: .35em; border: 0; }
+.psp-save-view.has-result .psp-save-title { max-height: 19%; }
+.psp-save-view:not([hidden]) ~ .psp-dialog-controls {
+    inset: auto 0 0;
+    height: 12.5%;
+    border-top: 1px solid #ffffff70;
+    background: #10152050;
+    font-size: 2.85cqw;
+}
 .psp-dialog-panel:has(.psp-keyboard:not([hidden])) {
     font-size: 3cqw;
     gap: .35em;

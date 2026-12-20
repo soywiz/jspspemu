@@ -3,6 +3,7 @@ import type {SystemMessageOptions, SystemMessageResult} from "../emu/context";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {PspLanguages} from "../hle/structs";
 import {normalizeOskText} from "../hle/osk";
+import {SavedataView} from "./savedata_picker";
 
 const dialogLabels = {
     [PspLanguages.JAPANESE]: ['はい', 'いいえ', 'OK', '決定', '戻る'],
@@ -35,6 +36,8 @@ interface DialogRequest {
 }
 
 export class SystemDialogs {
+    private readonly saveView = this.dialog.querySelector<HTMLElement>('.psp-save-view')!;
+    private picker?: SavedataView;
     private readonly text = this.dialog.querySelector<HTMLElement>('.psp-dialog-message')!;
     private readonly accept = this.dialog.querySelector<HTMLButtonElement>('[data-answer="yes"]')!;
     private readonly decline = this.dialog.querySelector<HTMLButtonElement>('[data-answer="no"]')!;
@@ -114,7 +117,9 @@ export class SystemDialogs {
         const {yesNo, defaultNo, canCancel, swapButtons, language = PspLanguages.ENGLISH} = request.options;
         const [yesLabel, noLabel, okLabel, enterLabel, backLabel] = dialogLabels[language] ?? dialogLabels[PspLanguages.ENGLISH];
         this.text.textContent = request.message;
-        const {input} = request.options;
+        const {input, savedata} = request.options;
+        if (savedata) this.picker = new SavedataView(this.saveView, savedata, language, request.finish);
+        this.enterHint.hidden = !!savedata && (!savedata.entries.length || savedata.phase !== 'list');
         this.keyboard.hidden = !input;
         if (input) {
             this.input.type = input.password ? 'password' : 'text';
@@ -130,7 +135,10 @@ export class SystemDialogs {
         this.back.textContent = `${swapButtons ? '×' : '○'} ${backLabel}`;
         this.position();
         this.dialog.showModal();
-        if (input) {
+        if (this.picker) {
+            if (this.enterHint.hidden) this.back.focus();
+            else this.picker.focus();
+        } else if (input) {
             this.input.focus();
             this.input.select();
         } else (yesNo && defaultNo ? this.decline : this.accept).focus();
@@ -145,6 +153,8 @@ export class SystemDialogs {
 
     private close() {
         cancelAnimationFrame(this.frame);
+        this.picker?.close();
+        this.picker = undefined;
         this.input.value = '';
         this.keys.replaceChildren();
         this.resize.disconnect();
@@ -157,7 +167,8 @@ export class SystemDialogs {
     }
 
     private chooseFocused() {
-        if (document.activeElement === this.back) this.cancel();
+        if (this.picker && (this.enterHint.hidden || document.activeElement !== this.back)) this.picker.confirm();
+        else if (document.activeElement === this.back) this.cancel();
         else if (document.activeElement === this.decline) this.decline.click();
         else if (document.activeElement instanceof HTMLButtonElement && this.keys.contains(document.activeElement)) {
             document.activeElement.click();
@@ -212,7 +223,9 @@ export class SystemDialogs {
     }
 
     private select(direction: number) {
-        if (this.active?.options.input) {
+        if (this.picker) {
+            if (Math.abs(direction) === 10) this.picker.move(Math.sign(direction));
+        } else if (this.active?.options.input) {
             const keys = Array.from(this.keys.querySelectorAll('button'));
             keys.push(this.accept);
             const current = keys.findIndex(button => button === document.activeElement);
