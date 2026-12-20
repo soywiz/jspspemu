@@ -1,6 +1,6 @@
 import {geColorPlane} from './gpu_immediate';
 import {geInterpolationScale, geTriangleSetup} from './gpu_math';
-import {VertexInfo} from './gpu_state';
+import {NumericEnum, VertexInfo} from './gpu_state';
 
 const rasterWidth = 512;
 const rasterHeight = 272;
@@ -49,13 +49,16 @@ export function rasterizeThroughLines(vertices: Uint8Array, indices: Uint16Array
     const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
     const output = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     const {size, positionOffset, colorOffset} = format;
+    const short = format.position === NumericEnum.Short;
+    const coordinate = (offset: number) => short ? input.getInt16(offset, true) * 16 : Math.trunc(input.getFloat32(offset, true) * 16);
+    const depth = (offset: number) => short ? input.getUint16(offset + 4, true) : readDepth(input, offset);
     let dest = 0;
     for (let index = 0; index < indices.length; index += 2) {
         const first = indices[index] * size, last = indices[index + 1] * size;
-        const x = Math.trunc(input.getFloat32(first + positionOffset, true) * 16);
-        const y = Math.trunc(input.getFloat32(first + positionOffset + 4, true) * 16);
-        const endX = Math.trunc(input.getFloat32(last + positionOffset, true) * 16);
-        const endY = Math.trunc(input.getFloat32(last + positionOffset + 4, true) * 16);
+        const x = coordinate(first + positionOffset);
+        const y = coordinate(first + positionOffset + format.positionSize);
+        const endX = coordinate(last + positionOffset);
+        const endY = coordinate(last + positionOffset + format.positionSize);
         if (!(Math.max(Math.abs(x), Math.abs(y), Math.abs(endX), Math.abs(endY)) <= 524288)) return;
         const dx = endX - x, dy = endY - y;
         if (!dx && !dy) continue;
@@ -69,11 +72,11 @@ export function rasterizeThroughLines(vertices: Uint8Array, indices: Uint16Array
         const minorLimit = (across ? rasterHeight : rasterWidth) - 1;
         const direction = Math.sign(along);
         const scale = geInterpolationScale(Math.abs(along));
-        const z = readDepth(input, first + positionOffset);
-        const endZ = readDepth(input, last + positionOffset);
+        const z = depth(first + positionOffset);
+        const endZ = depth(last + positionOffset);
         const dz = Math.floor((endZ - z) * scale);
-        const firstColor = input.getUint32((smooth ? first : last) + colorOffset, true);
-        const lastColor = input.getUint32(last + colorOffset, true);
+        const firstColor = format.hasColor ? input.getUint32((smooth ? first : last) + colorOffset, true) : 0;
+        const lastColor = format.hasColor ? input.getUint32(last + colorOffset, true) : 0;
         const rgba = [0, 8, 16, 24].map(shift => (firstColor >>> shift) & 255);
         const gradient = rgba.map((channel, i) => Math.floor((((lastColor >>> (8 * i)) & 255) - channel) * scale));
         const coverageSlope = antialias ? Math.floor(-16 * otherDelta * scale) : 0;
@@ -87,12 +90,17 @@ export function rasterizeThroughLines(vertices: Uint8Array, indices: Uint16Array
                 const offset = otherStart - (candidate * 16 + 8);
                 if (!coversPixel(offset - distance, -offset - distance, along + otherDelta, along - otherDelta)) continue;
                 if (dest + size > buffer.byteLength) return;
-                writePosition(output, dest + positionOffset, across ? major : candidate, across ? candidate : major,
-                    clamp(z + Math.floor(dz * walk / 16384), 65535));
-                for (let channel = 0; channel < 4; channel++) {
+                const px = across ? major : candidate, py = across ? candidate : major;
+                const pz = clamp(z + Math.floor(dz * walk / 16384), 65535);
+                if (short) {
+                    output.setInt16(dest + positionOffset, px, true);
+                    output.setInt16(dest + positionOffset + 2, py, true);
+                    output.setUint16(dest + positionOffset + 4, pz, true);
+                } else writePosition(output, dest + positionOffset, px, py, pz);
+                for (let channel = 0; format.hasColor && channel < 4; channel++) {
                     output.setUint8(dest + colorOffset + channel, clamp(rgba[channel] + Math.floor(gradient[channel] * walk / 16384), 255));
                 }
-                if (antialias) {
+                if (antialias && format.hasColor) {
                     // The GE attenuates alpha using the minor-axis distance from the line.
                     const distance = Math.floor(-offset * 16 + coverageSlope * walk / 16384);
                     output.setUint8(dest + colorOffset + 3, Math.max(0, 128 - Math.abs(distance)));

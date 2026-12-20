@@ -54,6 +54,34 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps the full PSP pixel width of untextured 16-bit dialogue borders', async () => {
+        const {state, memory, buffer} = atlas();
+        state.data[Op.TEXTUREMAPENABLE] = 0;
+        state.data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        state.data[Op.MATERIALAMBIENT] = 0x0080ff;
+        state.data[Op.MATERIALALPHA] = 255;
+        const vertices = Int16Array.of(3, 5, -1, 21, 5, -1, 22, 6, -1, 22, 18, -1);
+        buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Lines)]);
+        for (const scale of [1, 2, 3, 4]) {
+            // A previous 1× resolve would fill the missing samples on resize.
+            memory.reset();
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480 * scale, 272 * scale), new GpuStats(), memory);
+            try {
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let i = 0; i < scale; i++) {
+                    assert.equal(color(10 * scale, 5 * scale + i), 0x0080ff);
+                    assert.equal(color(22 * scale + i, 12 * scale), 0x0080ff);
+                }
+                assert.equal(color(10 * scale, 5 * scale - 1), 0);
+                assert.equal(color(23 * scale, 12 * scale), 0);
+            } finally {
+                driver.dispose();
+            }
+        }
+    });
+
     it('compares masked source RGB before writing color or stencil', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

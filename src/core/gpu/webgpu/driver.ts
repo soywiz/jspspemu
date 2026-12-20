@@ -773,7 +773,12 @@ export class WebGpuPspDrawDriver {
         const filtered = pullStrip ? undefined : cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :
             clipPrimitives(state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles);
         let rasterized: RasterizedPrimitiveBatch | undefined;
-        if (rasterizable && !fog && linePrimitive) {
+        // A one-host-pixel line can vanish when a scaled target is sampled
+        // again. Expand GE pixels just as for floating-point lines.
+        const scaledLine = vs.transform2D && this.frame.ratio > 1 && vs.position === NumericEnum.Short &&
+            (vs.color === ColorEnum.Color8888 || (!vs.hasColor && !(state.data[Op.ANTIALIASENABLE] & 1))) &&
+            !batch.immediate && !vs.hasWeight && !textured && !state.clearing && !state.stencil.enabled;
+        if ((rasterizable || scaledLine) && !fog && linePrimitive) {
             const visible = filtered?.indices ?? drawIndices, type = filtered?.primitive ?? primType;
             if (vs.transform2D) {
                 rasterized = this.rasterizeLineBatch(input, vs, visible, type);
