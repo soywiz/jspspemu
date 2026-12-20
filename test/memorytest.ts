@@ -8,6 +8,23 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('recognizes pitched VRAM writes only for equal runs on consecutive rows', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = 1024;
+        const take = () => memory.takeCpuVramWrites(base, 4 * pitch, pitch);
+        memory.sw(base + 4 * pitch, 1);
+        for (const y of [2, 0, 1]) memory.sw(base + y * pitch + 20, 2);
+        assert.equal(take()!.rowBytes, 4);
+        assert.equal(take(), undefined);
+        assert.ok(memory.hasCpuVramWrites(base + 4 * pitch, 4));
+        for (const offset of [2 * pitch, pitch + 4, pitch]) {
+            memory.sw(base, 3);
+            if (offset === pitch) memory.sh(base + offset, 4);
+            else memory.sw(base + offset, 4);
+            assert.equal(take()!.rowBytes, 0);
+        }
+    });
+
     it('reconciles cached and bus writes before switching to coherent RAM', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 4096);
         const {memory: ge} = createSharedMemory(buffer, 4096);

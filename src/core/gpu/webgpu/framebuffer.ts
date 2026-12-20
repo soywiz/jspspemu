@@ -371,7 +371,8 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(5) var<storage, read> restorePixels: array<u32>;
 @group(0) @binding(6) var restoreColor: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(7) var<storage, read_write> restoreStencil: array<u32>;
-@group(0) @binding(8) var<uniform> restoreRows: vec4u;
+struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32 }
+@group(0) @binding(8) var<uniform> rect: RestoreRect;
 struct DepthClut { shift: u32, colors: array<u32, 256> }
 @group(0) @binding(9) var<storage, read> depthClut: DepthClut;
 
@@ -424,26 +425,27 @@ fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups
 fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(restoreColor);
     let x = id.x * 4u;
-    if x >= restoreRows.w * restoreScale || id.y >= restoreRows.y { return; }
-    let row = (id.y / restoreScale) * restoreRows.w;
+    if x >= rect.width * restoreScale || id.y >= rect.height { return; }
+    let row = (id.y / restoreScale) * rect.width;
+    let dst = rect.origin + vec2u(x, id.y);
     var stencil = 0u;
     for (var lane = 0u; lane < 4u; lane++) {
         let index = row + (x + lane) / restoreScale;
         var pixel: u32;
-        if restoreRows.z == ${PixelFormat.RGBA_8888}u {
+        if rect.format == ${PixelFormat.RGBA_8888}u {
             pixel = restorePixels[index];
         } else {
             let word = restorePixels[index / 2u] >> ((index & 1u) * 16u);
-            pixel = expand16(word, restoreRows.z);
+            pixel = expand16(word, rect.format);
         }
         // Full-width native RGBA uses a single buffer-to-texture copy.
-        if restoreRows.z != ${PixelFormat.RGBA_8888}u || restoreScale > 1u || restoreRows.w != size.x {
-            textureStore(restoreColor, vec2u(x + lane, id.y + restoreRows.x), unpack4x8unorm(pixel));
+        if rect.format != ${PixelFormat.RGBA_8888}u || restoreScale > 1u || rect.width != size.x {
+            textureStore(restoreColor, dst + vec2u(lane, 0), unpack4x8unorm(pixel));
         }
         stencil |= (pixel >> 24u) << (lane * 8u);
     }
-    if restoreRows.z != ${PixelFormat.RGBA_5650}u {
-        restoreStencil[(id.y + restoreRows.x) * (size.x / 4u) + id.x] = stencil;
+    if rect.format != ${PixelFormat.RGBA_5650}u {
+        restoreStencil[(dst.y * size.x + dst.x) / 4u] = stencil;
     }
 }
 
@@ -487,7 +489,7 @@ export class Framebuffer {
     private restorePixels?: GPUBuffer;
     private restoreRows?: GPUBuffer;
     private unusedStencil?: GPUBuffer;
-    private readonly restoreRowData = new Uint32Array(4);
+    private readonly restoreRowData = new Uint32Array(8);
     private readonly resolve?: GPURenderPipeline;
     private readonly transferModule: GPUShaderModule;
     private stencilAlpha?: GPURenderPipeline;
@@ -1047,7 +1049,7 @@ export class Framebuffer {
         }
         const target = this.target;
         if (!target) return;
-        const dirty = this.memory.takeCpuVramWrites(target.address, target.size);
+        const dirty = this.memory.takeCpuVramWrites(target.address, target.size, target.stride * target.bytes);
         if (dirty) this.invalidateScanout(dirty.start, dirty.end);
         if (!restore && !dirty) return;
         const {write, stencil} = this.surface;
@@ -1072,7 +1074,34 @@ export class Framebuffer {
             return;
         }
         if (changed && this.restoreColorFromSnapshots(target, encoder)) return;
+        if (!restore && dirty?.rowBytes && this.uploadColorPatch(target, encoder, dirty)) return;
         this.uploadColorRows(target, 0, target.rows);
+    }
+
+    // A block transfer can restore a temporary effect in the corner of the
+    // active scene. Rebuilding the whole scene from VRAM loses scaled detail.
+    private uploadColorPatch(target: ColorTarget, encoder: GPUCommandEncoder, dirty: {start: number; end: number; rowBytes: number}) {
+        const stencil = this.surface.stencil;
+        if (!this.restoreRGBA || !this.allowLazyReadback || !stencil) return false;
+        const pitch = target.stride * target.bytes, offset = dirty.start - target.address;
+        const x = (offset % pitch) / target.bytes, y = Math.floor(offset / pitch);
+        const width = dirty.rowBytes / target.bytes, rows = (dirty.end - dirty.start - dirty.rowBytes) / pitch + 1;
+        // Each shader invocation owns four host stencil bytes. Leave partial
+        // pixels, unaligned words and writes crossing the pitch to the CPU.
+        if (offset % target.bytes || dirty.rowBytes % 4 || x + width > target.width ||
+            (x * this.ratio) % 4 || (width * this.ratio) % 4 || rows * dirty.rowBytes > this.uploadPixels.byteLength) return false;
+        const data = new Uint8Array(this.uploadPixels.buffer, 0, rows * dirty.rowBytes);
+        for (let row = 0; row < rows; row++) {
+            data.set(this.memory.readBytes(dirty.start + row * pitch, dirty.rowBytes), row * dirty.rowBytes);
+        }
+        this.device.queue.writeBuffer(this.prepareColorRestore(), 0, data);
+        this.stats.webgpuUploadBytes += data.byteLength;
+        // WebGPU requires a full stencil aspect copy. Preserve the live
+        // samples around the patch, including any earlier draws.
+        encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
+            {buffer: stencil, bytesPerRow: this.width}, [this.width, this.height]);
+        this.dispatchColorRestore(target, encoder, x, y, width, rows);
+        return true;
     }
 
     private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows) {
@@ -1121,20 +1150,7 @@ export class Framebuffer {
             rows.push({start, end: start + rowBytes, offset: (row - firstRow) * rowBytes});
         }
         if (!sources.some(source => rows.some(row => row.start < source.end && source.start < row.end))) return false;
-        if (!this.restorePixels) {
-            this.restorePixels = this.device.createBuffer({size: drawWidth * this.capacity * 4,
-                usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE});
-            this.restoreRows = this.device.createBuffer({size: this.restoreRowData.byteLength,
-                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
-            this.unusedStencil = this.device.createBuffer({size: 4, usage: GPUBufferUsage.STORAGE});
-            this.stats.webgpuBufferCount += 3;
-        }
-        const pixels = this.restorePixels;
-        const stencil = this.surface.stencil;
-        this.surface.restoreGroup ??= this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
-            {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: this.surface.attachment.view},
-            {binding: 7, resource: {buffer: stencil ?? this.unusedStencil!}}, {binding: 8, resource: {buffer: this.restoreRows!}},
-        ]});
+        const pixels = this.prepareColorRestore();
         const uploadGap = (first: number, last: number, offset: number) => {
             if (first === last) return;
             const bytes = this.memory.readBytes(first, last - first);
@@ -1163,20 +1179,41 @@ export class Framebuffer {
         } finally {
             for (const {snapshot} of sources) snapshot.release();
         }
-        const height = (endRow - firstRow) * this.ratio;
-        this.restoreRowData.set([firstRow * this.ratio, height, target.format, target.width]);
+        this.dispatchColorRestore(target, encoder, 0, firstRow, target.width, endRow - firstRow);
+        return true;
+    }
+
+    private prepareColorRestore() {
+        if (!this.restorePixels) {
+            this.restorePixels = this.device.createBuffer({size: drawWidth * this.capacity * 4,
+                usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE});
+            this.restoreRows = this.device.createBuffer({size: this.restoreRowData.byteLength,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+            this.unusedStencil = this.device.createBuffer({size: 4, usage: GPUBufferUsage.STORAGE});
+            this.stats.webgpuBufferCount += 3;
+        }
+        return this.restorePixels;
+    }
+
+    private dispatchColorRestore(target: ColorTarget, encoder: GPUCommandEncoder, x: number, y: number, width: number, rows: number) {
+        const pixels = this.restorePixels!, pipeline = this.restoreRGBA!, stencil = this.surface.stencil;
+        this.surface.restoreGroup ??= this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+            {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: this.surface.attachment.view},
+            {binding: 7, resource: {buffer: stencil ?? this.unusedStencil!}}, {binding: 8, resource: {buffer: this.restoreRows!}},
+        ]});
+        const height = rows * this.ratio;
+        this.restoreRowData.set([x * this.ratio, y * this.ratio, width, height, target.format]);
         this.device.queue.writeBuffer(this.restoreRows!, 0, this.restoreRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.surface.restoreGroup);
-        pass.dispatchWorkgroups(Math.ceil(target.width * this.ratio / 32), Math.ceil(height / 8));
+        pass.dispatchWorkgroups(Math.ceil(width * this.ratio / 32), Math.ceil(height / 8));
         pass.end();
-        if (target.bytes === 4 && this.ratio === 1 && target.width === drawWidth) {
-            encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: this.color}, [this.width,height]);
+        if (target.bytes === 4 && this.ratio === 1 && width === drawWidth) {
+            encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: this.color, origin: [0, y]}, [this.width,height]);
         }
         if (stencil) encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
             {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
-        return true;
     }
 
     ensureColorRows(y: number, height: number, encoder?: GPUCommandEncoder) {

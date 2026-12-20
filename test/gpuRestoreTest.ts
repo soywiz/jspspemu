@@ -10,6 +10,57 @@ import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/fra
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('keeps scaled color and stencil outside a pitched VRAM patch on the active target', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false, {} as LazyFramebufferReadback);
+        const plane = frame.width * frame.height;
+        const read = device.createBuffer({size: plane * 5, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const state = new GpuState();
+            state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+            const initial = device.createCommandEncoder();
+            frame.select(state, false, initial);
+            device.queue.submit([initial.finish()]);
+            // The two host samples of one guest pixel have different colors.
+            device.queue.writeTexture({texture: frame.color, origin: [6, 10]}, new Uint32Array([0xffff0000, 0xff00ff00]), {}, [2, 1]);
+            device.queue.writeTexture({texture: frame.depth, aspect: 'stencil-only'}, new Uint8Array(plane).fill(255),
+                {bytesPerRow: frame.width}, [frame.width, frame.height]);
+            const before = stats.webgpuUploadBytes;
+            for (const y of [5, 6]) memory.sw(Memory.DEFAULT_FRAME_ADDRESS + (512 * y + 4) * 2, 0x801f001f);
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            encoder.copyTextureToBuffer({texture: frame.color}, {buffer: read, bytesPerRow: frame.width * 4}, [frame.width, frame.height]);
+            encoder.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                {buffer: read, offset: plane * 4, bytesPerRow: frame.width}, [frame.width, frame.height]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const data = read.getMappedRange();
+            const color = new Uint32Array(data, 0, plane), stencil = new Uint8Array(data, plane * 4);
+            const start = 10 * frame.width + 8;
+            assert.equal(color[start - 2], 0xffff0000);
+            assert.equal(color[start - 1], 0xff00ff00);
+            assert.equal(stencil[start - 1], 255);
+            assert.equal(stencil[start + 4], 255);
+            assert.equal(stencil[start + 4 * frame.width], 255);
+            for (let row = start; row < start + 4 * frame.width; row += frame.width) {
+                assert.equal(color[row], 0x000000ff);
+                assert.equal(color[row + 3], 0xff0000ff);
+                assert.equal(stencil[row + 1], 0);
+                assert.equal(stencil[row + 2], 255);
+            }
+            assert.equal(stats.webgpuUploadBytes - before, 8);
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('matches the CPU decoder for every 16-bit pixel and RGBA aliases', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

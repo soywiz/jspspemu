@@ -296,22 +296,31 @@ export abstract class Memory {
 
     get vramTranslation() { return this.edramTranslation; }
 
-    takeCpuVramWrites(start: number, size: number) {
+    takeCpuVramWrites(start: number, size: number, pitch = size) {
         const end = start + size;
         const ranges = this.cpuVramWrites;
         if (!this.hasCpuVramWrites(start, size)) return undefined;
         let dirtyStart = end;
         let dirtyEnd = start;
+        let rowBytes = 0;
         this.cpuVramWrites = [];
         for (const range of ranges) {
             if (range.start < start) this.cpuVramWrites.push({start: range.start, end: Math.min(range.end, start)});
             if (range.end > end) this.cpuVramWrites.push({start: Math.max(range.start, end), end: range.end});
             if (range.start < end && range.end > start) {
-                dirtyStart = Math.min(dirtyStart, Math.max(start, range.start));
-                dirtyEnd = Math.max(dirtyEnd, Math.min(end, range.end));
+                const first = Math.max(start, range.start), last = Math.min(end, range.end);
+                // Only report a rectangle for equal, consecutive runs. A
+                // bounding box would include pixels the guest never wrote.
+                if (dirtyStart === end) {
+                    dirtyStart = first;
+                    rowBytes = last - first;
+                } else if (last !== dirtyEnd + pitch || last - first !== rowBytes) {
+                    rowBytes = 0;
+                }
+                dirtyEnd = last;
             }
         }
-        return {start: dirtyStart, end: dirtyEnd};
+        return {start: dirtyStart, end: dirtyEnd, rowBytes};
     }
 
     deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start,
