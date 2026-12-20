@@ -349,6 +349,34 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('links VFAD reductions to scaled upward and downward rounding without a block exit', async () => {
+        const words = [
+            0xd046a084, // vfad.q S100, R000
+            0xd2610405, // vf2id.s S110, S100, 1
+            0xd2410406, // vf2iu.s S120, S100, 1
+            0x03e00008, // jr ra
+            0x00000000,
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(0);
+            state.vfpr.set([1, 2, -4, -0.25]);
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        assert.equal(state.vfpr[4], -1.25);
+        assert.equal(state.vfpr_i[5], -3);
+        assert.equal(state.vfpr_i[6], -2);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+    });
+
     it('links prefixed vertex conversion, constants and an overlapping quaternion product', async () => {
         const words = [
             0xdc00001b, // vpfxs [w, z, y, x]
