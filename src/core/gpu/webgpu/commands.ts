@@ -58,12 +58,16 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     // fragment is dithered, leaving the previous destination unchanged.
     const max4444 = state.drawPixelFormat === PixelFormat.RGBA_4444 && equation === GuBlendingEquation.Max &&
         fastBlend16Bit && !precise;
+    // On 8888, fast source-over applies the dither to the source before
+    // hardware blending. Precise mode adds it after blending, even on 8888.
+    const fastSourceOver8888 = !precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
+        equation === GuBlendingEquation.Add && functionSource === GuBlendingFactor.GU_SRC_ALPHA && sourceOver;
     const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || max4444 ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 &&
             (alphaEffect || (equation === GuBlendingEquation.Add && (sourceOver || fixedAdd)))));
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
-        (state.dithering.enabled && !fastDither) ||
+        (state.dithering.enabled && !fastDither && !fastSourceOver8888) ||
         (state.drawPixelFormat === PixelFormat.RGBA_4444 && !max4444) ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||

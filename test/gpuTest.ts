@@ -4542,7 +4542,9 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false)?.component.dstFactor, 'one-minus-src-alpha');
         checkFeedback(GpuOpCodes.ALPHA, 0x42); // Destination alpha comes from PSP stencil.
         checkFeedback(GpuOpCodes.ALPHA, 0x532); // Absolute difference.
-        checkFeedback(GpuOpCodes.DITHERENABLE, 1);
+        state.data[GpuOpCodes.DITHERENABLE] = 1;
+        assert.equal(nativeColorBlend(state, true), undefined);
+        state.data[GpuOpCodes.DITHERENABLE] = 0;
         checkFeedback(GpuOpCodes.PMSKC, 0x80);
     });
 
@@ -4563,6 +4565,25 @@ describe('gpu', () => {
         state.data[GpuOpCodes.ALPHA] = 0x132;
         assert.equal(nativeColorBlend(state, false), undefined);
         state.data[GpuOpCodes.ALPHA] = 0x42;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
+    it('avoids per-primitive copies for dithered RGBA8888 source-over in fast mode', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.DITHERENABLE] = 1;
+        data[GpuOpCodes.DTH0] = 0x1d0c;
+        data[GpuOpCodes.ALPHA] = 0x32;
+        const fast = nativeColorBlend(state, false, false);
+        assert.equal(fast?.component.operation, 'add');
+        assert.equal(fast?.component.srcFactor, 'src-alpha');
+        assert.equal(fast?.component.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        data[GpuOpCodes.PMSKC] = 0x80;
+        assert.equal(nativeColorBlend(state, false), undefined);
+        data[GpuOpCodes.PMSKC] = 0;
+        data[GpuOpCodes.ALPHA] = 0x132;
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
