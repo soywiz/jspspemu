@@ -1,6 +1,8 @@
 import {Emulator} from "../../src/emu/emulator";
 import {LoggerLevel, loggerPolicies} from "../../src/global/utils";
 import {sceRtc} from "../../src/hle/module/sceRtc";
+import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
+import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_callbacks";
 import {assert, describe, it} from "../@microtest";
 
@@ -53,6 +55,58 @@ describe('thread logging', () => {
             loggerPolicies.minLogLevel = originalLevel;
             console.info = originalInfo;
             console.debug = originalDebug;
+            emulator.stop();
+        }
+    });
+});
+
+describe('thread polling', () => {
+    it('advances guest time for status polling and rotation without a ready peer', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('poller', 0, 0x20);
+            thread.id = manager.threadUids.allocate(thread);
+            thread.start();
+            manager.current = thread;
+            thread.state.IC = 0;
+            const module = new ThreadModule(emulator.context);
+            const address = thread.stackPartition.low;
+            const status = emulator.memory.getPointerStream(address, 108)!;
+            emulator.memory.sw(address, 104);
+            const before = manager.clock.microseconds;
+            for (let poll = 0; poll < 64; poll++) {
+                const id = module.sceKernelGetThreadId(thread);
+                assert.equal(id, thread.id);
+                assert.equal(module.sceKernelReferThreadStatus(id, status.slice()), 0);
+                assert.equal(module.sceKernelRotateThreadReadyQueue(thread, 0), 0);
+            }
+            assert.equal(Math.round((manager.clock.microseconds - before) * 222), 64 * (180 + 1400 + 250));
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('charges status queries even for zero length, invalid threads and oversized requests', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.context.compiledSdkVersion = 0x03000000;
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('poller', 0, 0x20);
+            thread.id = manager.threadUids.allocate(thread);
+            const module = new ThreadModule(emulator.context);
+            const address = thread.stackPartition.low;
+            const status = emulator.memory.getPointerStream(address, 108)!;
+            emulator.memory.sw(address, 0);
+            const before = manager.clock.microseconds;
+            assert.equal(module.sceKernelReferThreadStatus(thread.id, status), 0);
+            assert.equal(module.sceKernelReferThreadStatus(-1, status), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD);
+            emulator.memory.sw(address, 109);
+            assert.equal(module.sceKernelReferThreadStatus(thread.id, status), SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE);
+            assert.equal(Math.round((manager.clock.microseconds - before) * 222), 1400 + 700 + 1200);
+        } finally {
             emulator.stop();
         }
     });

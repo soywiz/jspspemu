@@ -263,6 +263,8 @@ export class ThreadManForUser {
     @I32 sceKernelRotateThreadReadyQueue(@THREAD current: Thread, @I32 priority: number) {
         if (priority === 0) priority = current.priority;
         if (priority < 0x08 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+        // A polling loop pays the syscall cost even when there is no peer to switch to.
+        current.manager.clock.advance(250);
         current.manager.rotateReadyQueue(current, priority);
         return current.rescheduleAfterWake(true);
     }
@@ -416,6 +418,7 @@ export class ThreadManForUser {
 
     @I32 @nativeFunction(0x293B45B8, 150)
 	sceKernelGetThreadId(@THREAD currentThread: Thread) {
+		currentThread.manager.clock.advance(180);
 		return currentThread.state.insideInterrupt ? -1 : currentThread.id;
 	}
 
@@ -459,17 +462,25 @@ export class ThreadManForUser {
 
 	@nativeFunction(0x17C1684E, 150)
     @I32 sceKernelReferThreadStatus(@I32 threadId: number, @PTR output: Stream | null) {
+        const clock = this.context.threadManager.clock;
         const thread = this.getThreadById(threadId);
-        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread) {
+            clock.advance(700);
+            return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        }
         if (!output || output.available < 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 
         const wantedSize = output.slice().readUInt32();
         const extended = this.context.compiledSdkVersion > 0x02060010;
         const infoSize = extended ? SceKernelThreadInfo.struct.length : 104;
-        if (extended && wantedSize > infoSize) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+        if (extended && wantedSize > infoSize) {
+            clock.advance(1200);
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+        }
         const copySize = Math.min(wantedSize, infoSize);
-        if (copySize === 0) return 0;
         if (copySize > output.available) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        clock.advance(1400);
+        if (copySize === 0) return 0;
 
         const info = new SceKernelThreadInfo();
         info.size = infoSize;
