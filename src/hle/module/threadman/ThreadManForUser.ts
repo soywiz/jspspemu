@@ -4,16 +4,10 @@
 	sprintf
 } from "../../../global/utils";
 import {Stream} from "../../../global/stream";
-import {
-    Struct,
-    StructInt32,
-    StructStructStringz,
-    StructUInt32
-} from "../../../global/struct";
 import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
-import {PspThreadAttributes, Thread, ThreadStatus, ThreadWaitType} from "../../manager/thread";
+import {PspThreadAttributes, Thread, ThreadWaitType} from "../../manager/thread";
 import {KernelObjectType} from "../../manager/kernelobjects";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {OutOfMemoryError} from "../../manager/memory";
@@ -471,9 +465,10 @@ export class ThreadManForUser {
         }
         if (!output || output.available < 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 
-        const wantedSize = output.slice().readUInt32();
+        const wantedSize = output.readUInt32();
+        output.position -= 4;
         const extended = this.context.compiledSdkVersion > 0x02060010;
-        const infoSize = extended ? SceKernelThreadInfo.struct.length : 104;
+        const infoSize = extended ? 108 : 104;
         if (extended && wantedSize > infoSize) {
             clock.advance(1200);
             return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
@@ -483,29 +478,18 @@ export class ThreadManForUser {
         clock.advance(1400);
         if (copySize === 0) return 0;
 
-        const info = new SceKernelThreadInfo();
-        info.size = infoSize;
-
-		info.name = thread.name;
-		info.attributes = thread.attributes;
-		info.status = thread.status;
-		info.entryPoint = thread.entryPoint;
-		info.stackPointer = thread.stackPartition.low;
-		info.stackSize = thread.stackPartition.size;
-		info.GP = thread.state.GP;
-
-		info.priorityInit = thread.initialPriority;
-		info.priority = thread.priority;
-		info.waitType = thread.waitType;
-		info.waitId = thread.waitId;
-		info.wakeupCount = thread.pendingWakeups;
-		info.exitStatus = thread.exitStatus;
-
-		const serialized = Stream.fromSize(SceKernelThreadInfo.struct.length);
-		SceKernelThreadInfo.struct.write(serialized, info);
-		output.writeBytes(serialized.sliceWithLength(0, copySize).readBytes(copySize));
-
-		return 0;
+        // Pollers normally request the full structure. Only a short prefix
+        // ending inside the populated fields needs a temporary buffer.
+        const target = copySize >= THREAD_STATUS_FIELDS_SIZE ? output : Stream.fromSize(THREAD_STATUS_FIELDS_SIZE);
+        writeThreadStatusFields(target, thread, infoSize);
+        if (target === output) {
+            // Untracked run clocks, preemption/release counters and the SDK extension.
+            output.writeByteRepeated(0, copySize - THREAD_STATUS_FIELDS_SIZE);
+        } else {
+            target.position = 0;
+            output.writeBytes(target.readBytes(copySize));
+        }
+        return 0;
 	}
 
 	@nativeFunction(0x57CF62DD, 150)
@@ -557,26 +541,24 @@ export class ThreadManForUser {
 	}
 }
 
-class SceKernelThreadInfo extends Struct {
-    @StructInt32 size: number = 0
-    @StructStructStringz(32) name: string = ''
-    @StructUInt32 attributes: number = 0
-    @StructUInt32 status: ThreadStatus = ThreadStatus.RUNNING
-    @StructUInt32 entryPoint: number = 0
-    @StructUInt32 stackPointer: number = 0
-    @StructInt32 stackSize: number = 0
-    @StructUInt32 GP: number = 0
-    @StructInt32 priorityInit: number = 0
-    @StructInt32 priority: number = 0
-    @StructUInt32 waitType: number = 0
-    @StructInt32 waitId: number = 0
-    @StructInt32 wakeupCount: number = 0
-    @StructInt32 exitStatus: number = 0
-    @StructInt32 runClocksLow: number = 0
-    @StructInt32 runClocksHigh: number = 0
-    @StructInt32 interruptPreemptionCount: number = 0
-    @StructInt32 threadPreemptionCount: number = 0
-    @StructInt32 releaseCount: number = 0
-    @StructInt32 reserved: number = 0
+const THREAD_STATUS_FIELDS_SIZE = 84; // SceKernelThreadInfo through exitStatus
+
+function writeThreadStatusFields(output: Stream, thread: Thread, infoSize: number) {
+    output.writeUInt32(infoSize);
+    const nameLength = Math.min(thread.name.length, 31);
+    for (let i = 0; i < nameLength; i++) output.writeUInt8(thread.name.charCodeAt(i));
+    output.writeByteRepeated(0, 32 - nameLength);
+    output.writeUInt32(thread.attributes);
+    output.writeUInt32(thread.status);
+    output.writeUInt32(thread.entryPoint);
+    output.writeUInt32(thread.stackPartition.low);
+    output.writeInt32(thread.stackPartition.size);
+    output.writeUInt32(thread.state.GP);
+    output.writeInt32(thread.initialPriority);
+    output.writeInt32(thread.priority);
+    output.writeUInt32(thread.waitType);
+    output.writeInt32(thread.waitId);
+    output.writeInt32(thread.pendingWakeups);
+    output.writeInt32(thread.exitStatus);
 }
 

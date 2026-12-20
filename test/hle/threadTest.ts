@@ -1,11 +1,12 @@
 import {Emulator} from "../../src/emu/emulator";
+import {Stream} from "../../src/global/stream";
 import {CpuBreakException, LoggerLevel, loggerPolicies} from "../../src/global/utils";
 import {InterruptHandler, PspInterrupts} from "../../src/core/interrupt";
 import {sceRtc} from "../../src/hle/module/sceRtc";
 import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_callbacks";
-import {assert, describe, it} from "../@microtest";
+import {assert, describe, it, Object_definePropertyTemporarilly} from "../@microtest";
 
 describe('PSP RTC', () => {
     it('returns an advancing 64-bit accumulative tick in the current RTC epoch', () => {
@@ -122,6 +123,50 @@ describe('thread polling', () => {
             assert.ok(manager.clock.runDue());
             emulator.context.callbackManager.executeLater(0, []);
             checkYield();
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('writes thread status directly for both SDK layouts and respects short buffers', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('poller', 0x08801234, 0x20);
+            thread.id = manager.threadUids.allocate(thread);
+            thread.priority = 0x22;
+            const module = new ThreadModule(emulator.context);
+            for (const size of [104, 108]) {
+                emulator.context.compiledSdkVersion = size === 108 ? 0x03000000 : 0x02060010;
+                const output = Stream.fromSize(116);
+                output.writeByteRepeated(0xcc);
+                output.position = 4;
+                output.slice().writeUInt32(size);
+                Object_definePropertyTemporarilly(Stream, 'fromSize', {
+                    configurable: true, value: () => { throw new Error('Unnecessary status buffer'); },
+                }, () => assert.equal(module.sceKernelReferThreadStatus(thread.id, output), 0));
+                assert.equal(output.position, 4 + size);
+                assert.equal(output.get(3), 0xcc);
+                assert.equal(output.get(4 + size), 0xcc);
+                const info = output.sliceWithLength(4, size);
+                assert.equal(info.readUInt32(), size);
+                assert.equal(info.readString(6), 'poller');
+                for (let i = 10; i < 36; i++) assert.equal(info.get(i), 0);
+                assert.equal(info.sliceFrom(44).readUInt32(), 0x08801234);
+                assert.equal(info.sliceFrom(64).readUInt32(), 0x22);
+                for (let i = 84; i < size; i++) assert.equal(info.get(i), 0);
+                for (const length of [1, 39, 67, 103, 104]) {
+                    const partial = Stream.fromSize(length + 4);
+                    partial.writeByteRepeated(0xcc);
+                    partial.sliceFrom(0).writeUInt32(length);
+                    partial.position = 0;
+                    assert.equal(module.sceKernelReferThreadStatus(thread.id, partial), 0);
+                    assert.equal(partial.position, length);
+                    for (let i = 0; i < length; i++) assert.equal(partial.get(i), info.get(i));
+                    if (length >= 4) assert.equal(partial.get(length), 0xcc);
+                }
+            }
         } finally {
             emulator.stop();
         }
