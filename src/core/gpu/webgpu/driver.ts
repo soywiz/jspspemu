@@ -68,6 +68,17 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
     return start === result.length ? result : result.subarray(0, start);
 }
 
+// joinTriangleStrip joins independent runs with the last and next vertex.
+// Only this layout lets the vertex shader address each quartet by vertex ID.
+function joinedQuadStrips(indices: Uint32Array) {
+    if (indices.length < 10 || (indices.length + 2) % 6 !== 0) return false;
+    for (let i = 0, v = 0; i < indices.length; i += 6, v += 4) {
+        if (indices[i] !== v || indices[i + 1] !== v + 1 || indices[i + 2] !== v + 2 || indices[i + 3] !== v + 3) return false;
+        if (i && (indices[i - 2] !== v - 1 || indices[i - 1] !== v)) return false;
+    }
+    return true;
+}
+
 function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
     if (indices.length !== 4 || texture.mipmapMaxLevel || format.texture === NumericEnum.Byte) return;
     const {textureWidth: width, bufferWidth, address, sampledWidth, sampledHeight} = texture.mipmap;
@@ -861,6 +872,12 @@ export class WebGpuPspDrawDriver {
         if (batch.immediate) effects |= Effect.Immediate;
         if (plane) effects |= Effect.ColorPlane;
         if (texturePlanes) effects |= Effect.TexturePlane;
+        if (vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip && directTexture &&
+            this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear && texture.hasClut &&
+            !texture.mipmapMaxLevel && !batch.immediate && !vs.hasIndex && !morph &&
+            vs.texture !== NumericEnum.Byte && vs.position !== NumericEnum.Byte && joinedQuadStrips(drawIndices)) {
+            effects |= Effect.AtlasQuads;
+        }
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
         if (spriteTexturePlane && this.frame.ratio > 1 && !texture.mipmapMaxLevel && vs.texture !== NumericEnum.Byte) {
             if (feedback && !blending) effects |= Effect.MaskedSprite;

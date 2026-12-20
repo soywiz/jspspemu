@@ -6,7 +6,7 @@ export enum Effect {
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
-    StripUV = 33554432,
+    StripUV = 33554432, AtlasQuads = 67108864,
 }
 
 export const geShader = /* wgsl */ `
@@ -247,6 +247,24 @@ fn spriteCorner(base: u32) -> vec4f {
     let t = p.formats.y;
     return vec4f(pos,component(addr,t,true),component(addr + (1u << (t - 1u)),t,true));
 }
+// A joined strip can contain both orientations, mirrored tiles and arbitrary
+// triangles. Require both screen and texture coordinates to form a rectangle.
+fn atlasBounds(id: u32) -> vec4f {
+    let first = vertexAddress(id & ~3u);
+    let a = spriteCorner(first);
+    let b = spriteCorner(first + p.geometry.y);
+    let c = spriteCorner(first + 2u * p.geometry.y);
+    let d = spriteCorner(first + 3u * p.geometry.y);
+    let vertical = all(a.xz == b.xz) && all(c.xz == d.xz) && all(a.yw == c.yw) && all(b.yw == d.yw);
+    let horizontal = all(a.yw == b.yw) && all(c.yw == d.yw) && all(a.xz == c.xz) && all(b.xz == d.xz);
+    let lo = min(a.zw,d.zw);
+    let hi = max(a.zw,d.zw);
+    if ((vertical || horizontal) && all(lo < hi) && all(lo >= vec2f(0)) && all(hi <= p.mipScales[0].xy) &&
+        all(fract(lo) == vec2f(0)) && all(fract(hi) == vec2f(0))) {
+        return vec4f(lo + 0.5,hi - 0.5);
+    }
+    return vec4f(0);
+}
 fn projectedCorner(base: u32) -> vec4f {
     let pos = xyz(base,3u).xy * p.screen.xy + p.screen.zw;
     // Invert the viewport using the attachment height in PSP pixels. A taller
@@ -316,6 +334,7 @@ fn stripVertex(raw: u32) -> u32 {
         out.secondary = v.rgb;
         out.depthFog.y = v.a;
     }
+    if (has(AtlasQuads)) { out.spriteUV = atlasBounds(id); }
     if (has(SpritePlane)) {
         let start = p.geometry.z + id * 7u;
         out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
@@ -784,6 +803,10 @@ struct Fragment {
                 let slope = vec2f(abs(v.spritePlane.zw)) * v.spriteBasis.xy * p.mipScales[0].xy / 1024.0;
                 gradient = max(slope.x,slope.y);
             }
+        }
+        if (has(AtlasQuads) && v.spriteUV.z > 0.0) {
+            let size = p.mipScales[0].xy;
+            uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
         }
         rgba = combine(rgba,sampleTexture(uv,lodQ,gradient,bounds));
     }

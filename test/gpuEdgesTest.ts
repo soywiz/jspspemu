@@ -448,6 +448,51 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('bounds each joined through strip to its own palette tile while preserving repeat UVs', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.TPSM] = PixelFormat.PALETTE_T8;
+        data[Op.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
+        palette.set([0xff0000ff, 0xff00ff00]);
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sb(address + y * 16 + x, x >= 2 && x < 10 && y >= 2 && y < 10 ? 1 : 0);
+        }
+        const strip = (left: number, u: number, end: number) => {
+            buffer.joinTriangleStrip();
+            const vertices = Float32Array.of(
+                u, 10, left, 10, 0, u, 2, left, 2, 0,
+                end, 10, left + 12, 10, 0, end, 2, left + 12, 2, 0);
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+        };
+        strip(0, 2, 10);
+        strip(12, 10, 2);
+        strip(24, 2, 10);
+        strip(36, 18, 26);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.TriangleStrip)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.setFramebufferSize(960, 544);
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            assert.ok(((await pixels(driver))(8, 19) & 255) > 0);
+            driver.preciseBlending = false;
+            for (const scale of [2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let y = 2 * scale; y < 10 * scale; y++) for (let x = 0; x < 36 * scale; x++) {
+                    assert.equal(color(x, y), 0x00ff00);
+                }
+                assert.equal(color(41 * scale, 6 * scale), 0x00ff00);
+                assert.ok((color(41 * scale, 2 * scale) & 255) > 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('reconstructs adjacent and mirrored palette tiles without sampling their atlas neighbours', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
