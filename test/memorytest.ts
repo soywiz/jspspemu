@@ -8,6 +8,24 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('keeps scanout padding lazy until a CPU read and resolves a write that crosses the next row', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 4;
+        const downloads: number[] = [];
+        for (const [offset, bytes] of [[8, 8], [28, 8]]) {
+            memory.deferVramWrite(base + offset, bytes, bytes, destination => {
+                if (!destination) return;
+                downloads.push(offset);
+                destination.fill(offset);
+            });
+        }
+        const display = memory.readDisplay(base, 40, 16, 8);
+        assert.equal(downloads.join(), '28');
+        assert.equal(display[32], 28);
+        assert.equal(memory.lbu(base + 15), 8);
+        assert.equal(downloads.join(), '28,8');
+    });
+
     it('recognizes pitched VRAM writes only for equal runs on consecutive rows', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = 1024;

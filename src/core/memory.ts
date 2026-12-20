@@ -53,6 +53,14 @@ interface VramRange {
     end: number;
 }
 
+export interface DisplayRows {
+    start: number;
+    pitch: number;
+    visible: number;
+}
+
+type VramAccess = (start: number, size: number, writing: boolean, rows?: DisplayRows) => void;
+
 function mergeVramRange(ranges: VramRange[], start: number, end: number) {
     let first = ranges.length;
     while (first > 0 && ranges[first - 1].end >= start) first--;
@@ -68,23 +76,27 @@ function mergeVramRange(ranges: VramRange[], start: number, end: number) {
     }
 }
 
-function overlapsVramWrite(start: number, end: number, address: number, write: PendingVramWrite) {
+function overlapsVramWrite(start: number, end: number, address: number, write: PendingVramWrite, rows?: DisplayRows) {
     if (start >= end) return false;
+    if (rows) {
+        const x = (start - rows.start) % rows.pitch;
+        if (x >= rows.visible && end - start <= rows.pitch - x) return false;
+    }
     if (write.writtenRowBytes === undefined || write.writtenRowBytes >= write.rowBytes) return true;
     const column = (start - address) % write.rowBytes;
     return column < write.writtenRowBytes || start + write.rowBytes - column < end;
 }
 
-function hasPendingVramBytes(start: number, end: number, write: PendingVramWrite) {
+function hasPendingVramBytes(start: number, end: number, write: PendingVramWrite, rows?: DisplayRows) {
     if (start >= end) return false;
     if (write.overwritten) {
         for (const range of write.overwritten) {
-            if (overlapsVramWrite(start, Math.min(end, range.start), write.start, write)) return true;
+            if (overlapsVramWrite(start, Math.min(end, range.start), write.start, write, rows)) return true;
             start = Math.max(start, range.end);
             if (start >= end) return false;
         }
     }
-    return overlapsVramWrite(start, end, write.start, write);
+    return overlapsVramWrite(start, end, write.start, write, rows);
 }
 
 export interface WordMmio {
@@ -93,7 +105,7 @@ export interface WordMmio {
 }
 
 export abstract class Memory {
-    private static readonly beforeVramAccess = new WeakMap<Memory, (start: number, size: number, writing: boolean) => void>();
+    private static readonly beforeVramAccess = new WeakMap<Memory, VramAccess>();
     private static readonly cleanGePage = new WeakMap<Memory, number>();
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
@@ -276,7 +288,7 @@ export abstract class Memory {
         }
     }
 
-    setVramAccessHandler(handler?: (start: number, size: number, writing: boolean) => void) {
+    setVramAccessHandler(handler?: VramAccess) {
         if (handler) Memory.beforeVramAccess.set(this, handler);
         else Memory.beforeVramAccess.delete(this);
     }
@@ -406,19 +418,19 @@ export abstract class Memory {
         this.resolveVramWrites(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
     }
 
-    readVramRange(start: number, size: number) {
-        this.resolveVramWrites(start, size);
+    readVramRange(start: number, size: number, rows?: DisplayRows) {
+        this.resolveVramWrites(start, size, false, false, rows);
     }
 
-    protected resolveVramWrites(start: number, size: number, includeOverwritten = false, writing = false) {
+    protected resolveVramWrites(start: number, size: number, includeOverwritten = false, writing = false, rows?: DisplayRows) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             start + size <= Memory.DEFAULT_FRAME_ADDRESS) return;
-        Memory.beforeVramAccess.get(this)?.(start, size, writing);
+        Memory.beforeVramAccess.get(this)?.(start, size, writing, rows);
         if (!this.pendingVramWrites.size) return;
         for (const write of this.pendingVramWrites.keys()) {
             const address = write.start;
             const first = Math.max(start, address), end = Math.min(start + size, write.end);
-            if (includeOverwritten ? !overlapsVramWrite(first, end, address, write) : !hasPendingVramBytes(first, end, write)) continue;
+            if (includeOverwritten ? !overlapsVramWrite(first, end, address, write) : !hasPendingVramBytes(first, end, write, rows)) continue;
             this.pendingVramWrites.delete(write);
             const destination = new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address);
             const overwritten = write.overwritten;
@@ -601,6 +613,17 @@ export abstract class Memory {
 		}
 	}
 	*/
+
+    // Only the visible bytes of each row are current in this view. A movie
+    // can replace every LCD pixel while leaving the row padding on the GE.
+    readDisplay(address: number, length: number, pitch: number, visible: number) {
+        if (pitch <= visible || !Memory.isVramAddress(address) || this.vramContiguousBytes(address, length) !== length) {
+            return this.readBytes(address, length);
+        }
+        const start = this.mapVramAddress(address);
+        this.readVramRange(start, length, {start, pitch, visible});
+        return new Uint8Array(this.getBuffer(start), this.getOffsetInBuffer(start), length);
+    }
 
     readBytes(address: number, length: number) {
         // A typed view can only span contiguous backing storage. Gather runs for logical VRAM reads.

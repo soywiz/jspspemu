@@ -2,7 +2,7 @@ import type {DisplayFrameBuffer} from '../core/display';
 import type {IdleGeState} from '../core/gpu/gpu_core';
 import {GpuState, type SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
-import {Memory} from '../core/memory';
+import {type DisplayRows, Memory} from '../core/memory';
 
 export interface GeCallback {
     id: number;
@@ -35,7 +35,7 @@ export type GeCommand =
     {kind: 'saveContext' | 'restoreContext'; bytes: number} |
     {kind: 'stack'; bytes: number; index: number} |
     {kind: 'registers'} |
-    {kind: 'accessVram'; start: number; size: number; writing: boolean} |
+    {kind: 'accessVram'; start: number; size: number; writing: boolean; rows?: DisplayRows} |
     {kind: 'flushVram'};
 
 export type GeListWait =

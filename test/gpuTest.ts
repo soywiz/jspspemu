@@ -21,7 +21,7 @@ import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throu
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
-import {DummyPspDisplay} from "../src/core/display";
+import {DummyPspDisplay, PspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {Microtask} from "../src/global/utils";
@@ -965,6 +965,53 @@ describe('gpu', () => {
             assert.equal(memory.lwu(base), 0x12345678);
             assert.equal(downloads, 0);
         } finally {
+            processor.close();
+        }
+    });
+
+    it('reads the visible movie rows once across workers and keeps GE padding resident', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+        }, async () => {}, () => {});
+        let commands = 0, downloads = 0;
+        const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
+            commands++;
+            processor.handle(request);
+        }, close() {}};
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const start = Memory.DEFAULT_FRAME_ADDRESS;
+        const image = {width: 2, height: 3, data: new Uint8ClampedArray(24)};
+        const canvas = {width: 2, height: 3, getContext: () => ({
+            createImageData: () => image, putImageData() {},
+        })} as unknown as OffscreenCanvas;
+        const display = new PspDisplay(cpu, new InterruptManager(), canvas, null!);
+        display.bufferWidth = 4;
+        const red = () => image.data.filter((_, i) => i % 4 === 0).join();
+        try {
+            ge.deferVramWrite(start, 48, 16, bytes => {
+                if (bytes) { bytes.fill(0x7b); downloads++; }
+            });
+            mailbox.pendingVram[0] = 1;
+            for (let y = 0; y < 3; y++) {
+                cpu.sw(start + y * 16, 11 + y);
+                cpu.sw(start + y * 16 + 4, 21 + y);
+            }
+            const before = commands;
+            display.update();
+            assert.equal(commands - before, 1);
+            assert.equal(downloads, 0);
+            assert.equal(red(), '11,21,12,22,13,23');
+            // Shift into the first formerly hidden pixel of each row.
+            display.address += 4;
+            display.update();
+            assert.equal(downloads, 1);
+            assert.equal(red(), '21,123,22,123,23,123');
+        } finally {
+            client.close();
             processor.close();
         }
     });

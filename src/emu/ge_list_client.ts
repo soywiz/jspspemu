@@ -2,7 +2,7 @@ import type {DisplayFrameBuffer} from '../core/display';
 import type {IdleGeState, PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
 import {DisplayListStatus, SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
-import {Memory} from '../core/memory';
+import {type DisplayRows, Memory} from '../core/memory';
 import type {Stream} from '../global/stream';
 import {PromiseFast} from '../global/utils';
 import {SceKernelErrors} from '../hle/SceKernelErrors';
@@ -30,7 +30,7 @@ export class GeListClient implements GeInterface {
                 private onError: (error: Error) => void) {
         port.onmessage = ({data}: MessageEvent<GeRendererReply>) => this.receive(data);
         port.onmessageerror = () => this.fail(new Error('Could not read the GE worker reply.'));
-        memory.setVramAccessHandler((start, size, writing) => this.resolveVram(start, size, writing));
+        memory.setVramAccessHandler((start, size, writing, rows) => this.resolveVram(start, size, writing, rows));
         gpu.interrupts.setExternalSource(() => this.takeInterrupt());
     }
 
@@ -127,7 +127,7 @@ export class GeListClient implements GeInterface {
         return this.mailbox.wait(sequence);
     }
 
-    private resolveVram(start: number, size: number, writing: boolean) {
+    private resolveVram(start: number, size: number, writing: boolean, rows?: DisplayRows) {
         // After drawing finishes, the CPU owns the bytes it replaces until
         // the next GE request publishes the merged ranges.
         if (writing && this.canOverwriteVram) return;
@@ -138,7 +138,7 @@ export class GeListClient implements GeInterface {
         for (let page = first; page < last; page++) {
             if (!Atomics.load(pages, page)) continue;
             if (this.canOverwriteVram && this.memory.cpuVramWritesCover(start, size)) return;
-            this.canOverwriteVram = this.command({kind: 'accessVram', start, size, writing}) === 1;
+            this.canOverwriteVram = this.command({kind: 'accessVram', start, size, writing, rows}) === 1;
             return;
         }
     }

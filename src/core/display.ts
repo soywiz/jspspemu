@@ -197,7 +197,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         const pitch = this.bufferWidth * bytesPerPixel;
         const available = Math.floor(this.memory.availableAfterAddress(baseAddress) / bytesPerPixel) * bytesPerPixel;
         const size = Math.min(available, (height - 1) * pitch + rowBytes);
-        const source = this.memory.readBytes(baseAddress, size);
+        const source = this.memory.readDisplay(baseAddress, size, pitch, rowBytes);
         const rgba = new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength);
         const pixels = ArrayBufferUtils.uint8ToUint32(rgba);
         if (pitch === rowBytes) {

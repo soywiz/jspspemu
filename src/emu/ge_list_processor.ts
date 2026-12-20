@@ -274,7 +274,7 @@ export class GeListProcessor {
                 // Do not race an active list reading shared VRAM. Partial
                 // overwrites are reconciled before the next read or enqueue.
                 if (command.writing && gpu.canDeferVramStores) return 1;
-                this.memory.readVramRange(command.start, command.size);
+                this.memory.readVramRange(command.start, command.size, command.rows);
                 this.publishPendingVram();
                 return 0;
             case 'flushVram':
