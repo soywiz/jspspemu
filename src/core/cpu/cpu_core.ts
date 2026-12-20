@@ -2021,10 +2021,16 @@ export class CpuState extends Instruction {
 
     private directTargetSwizzle(size: VectorSize) {
         if (!this.vpfxt.enabled) return 0xe4;
-        // All four selectors are valid for a quad. Shorter vectors and
-        // modifiers such as abs, constants and negation need the full prefix.
         const mask = this.vpfxt.getInfo();
-        return size === VectorSize.Quad && (mask & ~0xff) === 0 && this.config.vfpuPrecision === 'fast' ? mask : -1;
+        if ((mask & ~0xff) !== 0 || this.config.vfpuPrecision !== 'fast') return -1;
+        // A short vector can still broadcast a lane directly. Only selectors
+        // used by this instruction need to reference a valid source lane.
+        if (size !== VectorSize.Quad) {
+            for (let lane = 0; lane < size; lane++) {
+                if (((mask >>> (2 * lane)) & 3) >= size) return -1;
+            }
+        }
+        return mask;
     }
 
     vfpuMultiply(destination: number, source: number, target: number, size: VectorSize, scalar: boolean) {

@@ -133,27 +133,36 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr_i[s[1]], 0x7f800001);
     });
 
-    it('reads quad T swizzles directly in fast arithmetic before writing overlapping lanes', () => {
+    it('reads valid T swizzles directly in fast arithmetic before writing overlapping lanes', () => {
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
-        const quad = VectorSize.Quad;
-        const run = (fast: boolean, mask: number, op: string) => {
+        const run = (fast: boolean, mask: number, op: string, size: VectorSize) => {
             state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
             state.vfpr.set([1.5, -2, Infinity, -0, -3, 0.125, -Infinity, 2 ** -128]);
             state.setVpfxt(mask);
             // T is also the destination, so the last lane can still need the old first lane.
-            if (op === 'mul') state.vfpuMultiply(0x24, 0x20, 0x24, quad, false);
-            else state.vfpuAddSubtract(0x24, 0x20, 0x24, quad, op === 'sub');
+            if (op === 'mul') state.vfpuMultiply(0x24, 0x20, 0x24, size, false);
+            else state.vfpuAddSubtract(0x24, 0x20, 0x24, size, op === 'sub');
             assert.equal(state.readVfpuControl(VFPU_CTRL.TPREFIX), 0xe4);
             return state.vfpr_i.slice(4, 8).join();
         };
-        for (const op of ['add', 'sub', 'mul']) {
-            const expected = Array.from({length: 256}, (_, mask) => run(false, mask, op));
-            Object_definePropertyTemporarilly(state['vpfxt'], 'transformValues', {
-                configurable: true, value: () => { throw new Error('Quad swizzles should read T directly'); },
-            }, () => {
-                expected.forEach((value, mask) => assert.equal(run(true, mask, op), value));
-            });
-            for (const mask of [0x1e4, 0xf055, 0xf00e4]) assert.equal(run(true, mask, op), run(false, mask, op));
+        for (const size of [VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+            for (const op of ['add', 'sub', 'mul']) {
+                const expected = Array.from({length: 256}, (_, mask) => run(false, mask, op, size));
+                // Unused selectors can address any lane, including W on a triple.
+                const lanes = Array.from({length: size}, (_, i) => i);
+                const valid = (mask: number) => lanes.every(i => ((mask >>> (2 * i)) & 3) < size);
+                Object_definePropertyTemporarilly(state['vpfxt'], 'transformValues', {
+                    configurable: true, value: () => { throw new Error('Valid swizzles should read T directly'); },
+                }, () => {
+                    expected.forEach((value, mask) => {
+                        if (valid(mask)) assert.equal(run(true, mask, op, size), value);
+                    });
+                });
+                expected.forEach((value, mask) => {
+                    if (!valid(mask)) assert.equal(run(true, mask, op, size), value);
+                });
+                for (const mask of [0x1e4, 0xf055, 0xf00e4]) assert.equal(run(true, mask, op, size), run(false, mask, op, size));
+            }
         }
     });
 
