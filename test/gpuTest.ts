@@ -267,6 +267,11 @@ describe('gpu', () => {
             return rows;
         };
         assert.equal(copy(272, 4.25), 7);
+        // The last 2x sample is a full texel inside the 272-row source.
+        // At higher scales the last center approaches the filter boundary.
+        assert.equal(copy(68, 272, 2, 120), 272);
+        assert.equal(copy(68, 272, 3, 120), 272);
+        assert.ok(copy(68, 272, 8, 120)! > 272);
         // The aligned end moves out to five pixels, so a fourfold reduction
         // needs additional source rows beyond the original V endpoint.
         const rows = copy(4.75, 19);

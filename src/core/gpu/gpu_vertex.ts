@@ -771,7 +771,8 @@ export class OptimizedBatch {
     private sampledProjectedSpriteRows(state: GpuState, format: VertexInfo) {
         const {texture, viewport, projectionMatrix: p} = state;
         const mip = texture.mipmap, stride = format.size;
-        if (!batchRenderers.get(this.drawBuffer)?.fastTextureScale || this.dataHigh - this.dataLow !== 2 * stride ||
+        const scale = batchRenderers.get(this.drawBuffer)?.fastTextureScale;
+        if (!scale || this.dataHigh - this.dataLow !== 2 * stride ||
             format.position !== NumericEnum.Float || format.texture !== NumericEnum.Float ||
             format.hasWeight || format.realMorphingVertexCount !== 1 || mip.textureHeight !== mip.sampledHeight ||
             texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || texture.scaleV !== 1 || texture.offsetV !== 0 ||
@@ -783,17 +784,24 @@ export class OptimizedBatch {
         // downsample pass outwards can extend V by several source texels.
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-        const x = format.positionOffset, y = x + 4, v = format.textureOffset + 4;
+        const x = format.positionOffset, y = x + 4, vOffset = format.textureOffset + 4;
         const project = (offset: number, scale: number, bias: number) =>
             Math.fround(view.getFloat32(offset, true) * scale + bias);
         const top = project(y, p[5], p[13]), bottom = project(y + stride, p[5], p[13]);
         const dx = (project(x + stride, p[0], p[12]) - project(x, p[0], p[12])) * viewport.width;
-        const last = view.getFloat32(v + stride, true);
+        const last = view.getFloat32(vOffset + stride, true);
         if (!(dx > 0 && (bottom - top) * viewport.height > 0 && last > 0 && last <= 1) ||
-            view.getFloat32(v, true) !== 0) return;
+            view.getFloat32(vOffset, true) !== 0) return;
         const span = new Float32Array(4);
         alignSpriteSpan(span, top, bottom, viewport.height, viewport.y, state.offset.y, 7);
-        const end = last * mip.textureHeight * span[3];
+        const v = last * mip.textureHeight, end = v * span[3];
+        // projectedCorner rounds both edges to guest pixels. When the aligned
+        // span stays inside the source and advances at least 1.25 texels per
+        // host pixel, the final center is at least 0.625 texels inside. The
+        // linear filter therefore cannot touch the adjacent framebuffer.
+        const center = viewport.y - state.offset.y;
+        const height = Math.round(span[1] * viewport.height + center) - Math.round(span[0] * viewport.height + center);
+        if (height > 0 && end > 0 && end <= v && end - v * span[2] >= 1.25 * height * scale) return Math.ceil(v);
         if (end > 0 && end + 2 < mip.sampledHeight) return Math.ceil(end) + 2;
     }
 
