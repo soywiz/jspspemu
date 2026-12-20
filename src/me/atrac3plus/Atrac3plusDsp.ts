@@ -126,12 +126,13 @@ export class Atrac3plusDsp {
 			const amp = (Atrac3plusDsp.amp_sf_tab[waveParam1.ampSf] * ((synthParams.amplitudeMode == 0) ? ((waveParam1.ampIndex + 1) / 15.13) : 1.0))
 
 			const inc = waveParam1.freqIndex
-            let pos = Atrac3plusDsp.DEQUANT_PHASE(waveParam1.phaseIndex) - (regOffset ^ 128) * (inc & 2047);
+            // Both the overlap offset and each phase step wrap in the 2048-entry sine table.
+            let pos = (Atrac3plusDsp.DEQUANT_PHASE(waveParam1.phaseIndex) - (regOffset ^ 128) * inc) & 2047;
 
             // waveform generation
 			for (let i = 0; i < 128; i++) {
 				out[i] += (Atrac3plusDsp.sine_table[pos] * amp)
-				pos = pos + (inc & 2047)
+				pos = (pos + inc) & 2047
 			}
 			wn++
 			waveParam++
@@ -160,7 +161,7 @@ export class Atrac3plusDsp {
 
 		// fade out with steep Hann window if requested
 		if (envelope.hasStopPoint) {
-            const pos = (envelope.stopPos + (1 << 2)) - regOffset
+            const pos = ((envelope.stopPos + 1) << 2) - regOffset
 			if (pos > 0 && pos <= 128) {
 				out[pos - 4] *= Atrac3plusDsp.hann_window[96]
 				out[pos - 3] *= Atrac3plusDsp.hann_window[64]

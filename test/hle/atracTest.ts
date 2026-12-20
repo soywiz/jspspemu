@@ -8,9 +8,42 @@ import {sceAtrac3plus} from "../../src/hle/module/sceAtrac3plus";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {Atrac3plusConstants} from "../../src/me/atrac3plus/Atrac3plusConstants";
 import {Atrac3plusDecoder} from "../../src/me/atrac3plus/Atrac3plusDecoder";
+import {Atrac3plusDsp} from "../../src/me/atrac3plus/Atrac3plusDsp";
+import {ChannelUnitContext} from "../../src/me/atrac3plus/Atrac3PlusDtos";
 import {assert, describe, it} from "../@microtest";
 
 describe('ATRAC3plus decoding', () => {
+    it('wraps the initial phase and every step of a tonal wave across the sine table', () => {
+        Atrac3plusDsp.initTables();
+        const ctx = new ChannelUnitContext();
+        ctx.channels[0].tonesInfo[0].numWavs = 1;
+        ctx.wavesInfo.amplitudeMode = 1;
+        Object.assign(ctx.wavesInfo.waves[0], {ampSf: 3, freqIndex: 511, phaseIndex: 8});
+        const samples = new Float32Array(128);
+        new Atrac3plusDsp().generateTones(ctx, 0, 0, samples, 0);
+        for (let i = 0; i < samples.length; i++) {
+            const tone = Math.sin(2 * Math.PI * (512 + (i - 128) * 511) / 2048);
+            const window = (1 - Math.cos(2 * Math.PI * i / 256)) / 2;
+            assert.ok(Math.abs(samples[i] - tone * window) < 1e-6);
+        }
+    });
+
+    it('fades a tone at the end of the last four-sample group in the overlap', () => {
+        Atrac3plusDsp.initTables();
+        const ctx = new ChannelUnitContext();
+        const previous = ctx.channels[0].tonesInfoPrev[0];
+        previous.numWavs = 1;
+        previous.currEnv.hasStopPoint = true;
+        previous.currEnv.stopPos = 35;
+        ctx.wavesInfoPrev.amplitudeMode = 1;
+        Object.assign(ctx.wavesInfoPrev.waves[0], {ampSf: 3, phaseIndex: 8});
+        const samples = new Float32Array(128);
+        new Atrac3plusDsp().generateTones(ctx, 0, 0, samples, 0);
+        assert.equal(samples[11], 1);
+        assert.equal(samples[13], 0.5);
+        assert.ok(samples.subarray(15).every(value => value === 0));
+    });
+
     it('decodes MOut to one PCM channel through both trimmed and full frames', async () => {
         const context = new EmulatorContext();
         context.memory = new TestMemory(0x20000);
