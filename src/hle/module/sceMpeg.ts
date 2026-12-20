@@ -752,12 +752,22 @@ class Mpeg {
 	private openTrack(type: StreamType, num: number) {
 		const offset = Math.max(0, this.bytesWritten - this.bufferedPackets * sceMpeg.RING_BUFFER_PACKET_SIZE);
 		const track = new MpegTrack(type, num, offset, this.startPts);
+		this.openReader(track);
+		return track;
+	}
+
+	private programEnd(offset: number) {
+		if (!this.streamSize || offset < this.streamSize) return this.streamSize;
+		return offset - offset % this.streamSize + this.streamSize;
+	}
+
+	private openReader(track: MpegTrack) {
+		const {type, num, startOffset: offset} = track;
 		const streamId = 0xe0 | num;
-		const program = new PsmfProgramReader(Math.max(0, this.streamSize - offset), Mpeg.readProgram({mpeg: this, track, offset}),
+		const program = new PsmfProgramReader(this.programEnd(offset) - offset, Mpeg.readProgram({mpeg: this, track, offset}),
 			Mpeg.notePacket({mpeg: this, track, streamId, audioId: num, foundTrack: false}));
 		if (track.video) track.reader = new PsmfVideoReader(program, streamId);
 		else if (type === StreamType.Atrac || type === StreamType.Audio) track.reader = new PsmfAtracReader(program, num);
-		return track;
 	}
 
 	private retainsPackets(track: MpegTrack) {
@@ -868,9 +878,22 @@ class Mpeg {
 	}
 
 	private prefetch(track: MpegTrack) {
+		// The PSMF length describes one pass. A guest can keep the stream
+		// registered and feed the opening pack again through the same ring.
+		// Each track crosses the boundary independently, without rewinding
+		// the producer or replaying sectors that have not been refilled.
+		if (track.active && track.ended) {
+			const end = this.programEnd(track.startOffset);
+			const ring = this.ring, sector = sceMpeg.RING_BUFFER_PACKET_SIZE;
+			if (!ring || !end || end % sector || track.readOffset !== end || end >= this.bytesWritten) return;
+			const address = ring.data + end % (ring.packets * sector);
+			if (this.memory.readUInt32(address) !== 0xba010000) return; // MPEG pack start, 00 00 01 BA
+			track.restart(end, this.startPts);
+			this.openReader(track);
+		}
 		track.prefetch(() => {
 			// End-of-stream padding can occupy the last transport sector after the final access unit.
-			this.consumeThrough(track, Math.min(this.bytesWritten, this.streamSize) - track.startOffset);
+			this.consumeThrough(track, Math.min(this.bytesWritten, this.programEnd(track.startOffset)) - track.startOffset);
 		});
 	}
 
@@ -903,7 +926,8 @@ class Mpeg {
 
 	private read(track: MpegTrack, offset: number, size: number) {
 		const ring = this.ring;
-		if (!ring || !track.active || offset >= this.streamSize) return new ArrayBuffer(0);
+		const end = this.programEnd(track.startOffset);
+		if (!ring || !track.active || offset >= end) return new ArrayBuffer(0);
 		if (offset >= this.bytesWritten) {
 			// The demuxer owns copies of all preceding bytes, including incomplete units.
 			// Let the producer refill the ring even if the next boundary needs more data.
@@ -912,7 +936,7 @@ class Mpeg {
 		}
 		const capacity = ring.packets * sceMpeg.RING_BUFFER_PACKET_SIZE;
 		const position = offset % capacity;
-		const count = Math.min(size, this.bytesWritten - offset, this.streamSize - offset, capacity - position);
+		const count = Math.min(size, this.bytesWritten - offset, end - offset, capacity - position);
 		return this.memory.readArrayBuffer(ring.data + position, count);
 	}
 }
@@ -925,12 +949,18 @@ class MpegTrack {
 	reader?: PsmfVideoReader | PsmfAtracReader;
 	audio?: Atrac3plusDecoder;
 	next?: PsmfAccessUnit;
-	private ended = false;
+	ended = false;
 
 	readOffset: number;
 
-	constructor(readonly type: StreamType, readonly num: number, readonly startOffset: number, private nextPts: number) {
+	constructor(readonly type: StreamType, readonly num: number, public startOffset: number, private nextPts: number) {
 		this.readOffset = startOffset;
+	}
+
+	restart(offset: number, pts: number) {
+		this.startOffset = offset;
+		this.nextPts = pts;
+		this.ended = false;
 	}
 
 	prefetch(onEnd: () => void) {

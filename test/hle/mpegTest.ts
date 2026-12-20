@@ -288,6 +288,53 @@ describe('MPEG ring buffer', () => {
         }
     });
 
+    it('reads successive guest-supplied programs beyond the PSMF size without replaying stale sectors', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000, ringAddress = 0x08811000, data = 0x08812000, au = 0x0881b000;
+            const ring = memory.getPointerStream(ringAddress, 48)!;
+            const thread = threadManager.create('MPEG background', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const mpeg = new sceMpeg(emulator.context);
+            assert.equal(mpeg.sceMpegRingbufferConstruct(ring, 2, data, mpeg.sceMpegRingbufferQueryMemSize(2), 0, 0, thread.state), 0);
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, ringAddress, 512, 0, 0, thread), 0);
+            const session = mpeg['getMpeg'](handle)!;
+            session.streamSize = 2048;
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            const put = (sector: number, tag: number) => {
+                const bytes = memory.getPointerU8Array(data + sector * 2048, 2048)!;
+                bytes.fill(0xff);
+                bytes.set([0, 0, 1, 0xba, 0x44, 0, 5, 0, 4, 1, 1, 0x86, 0xa3, 0xf8,
+                    0, 0, 1, 0xe0, 0, 9, 0x80, 0, 0, 0, 0, 1, 0x65, 0x80, tag, 0, 0, 1, 0xb9]);
+                session.addPackets(1);
+            };
+            const get = () => mpeg.sceMpegGetAvcAu(handle, video, au, null, thread);
+            const take = (tag: number) => {
+                // With dispatch disabled, the first poll can prime the synchronous demuxer.
+                const result = get();
+                assert.equal(result === SceKernelErrors.ERROR_MPEG_NO_DATA ? get() : result, 0);
+                assert.equal(session.units.get(au)!.unit.bytes[5], tag);
+                session.units.delete(au);
+                Microtask.execute();
+            };
+            put(0, 1);
+            put(1, 2);
+            take(1);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 1);
+            take(2);
+            assert.equal(get(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 2);
+            put(0, 3);
+            take(3);
+            assert.equal(get(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 2);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reuses a sector while an AVC delimiter straddles a ring wrap', async () => {
         const emulator = new Emulator();
         emulator.start();
