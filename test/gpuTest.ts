@@ -4233,6 +4233,30 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
+    it('uses native additive and reverse-subtractive alpha on dithered RGB565 only for a white destination factor', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.DITHERENABLE] = 1;
+        for (const mode of [0xa2, 0x2a2]) {
+            data[GpuOpCodes.ALPHA] = mode;
+            data[GpuOpCodes.DFIX] = 0xffffff;
+            const blend = nativeColorBlend(state, false)?.component;
+            assert.equal(blend?.operation, mode === 0xa2 ? 'add' : 'reverse-subtract');
+            assert.equal(blend?.srcFactor, 'src-alpha');
+            assert.equal(blend?.dstFactor, 'one');
+            assert.equal(nativeColorBlend(state, true), undefined);
+            assert.equal(nativeColorBlend(state, false, false), undefined);
+            data[GpuOpCodes.PMSKC] = 0x80;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[GpuOpCodes.PMSKC] = 0;
+            data[GpuOpCodes.DFIX] = 0xfffffe;
+            assert.equal(nativeColorBlend(state, false), undefined);
+        }
+        data[GpuOpCodes.DFIX] = 0xffffff;
+        data[GpuOpCodes.ALPHA] = 0x1a2;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
     it('uses the fixed source color for fast additive blending on dithered RGB565', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;

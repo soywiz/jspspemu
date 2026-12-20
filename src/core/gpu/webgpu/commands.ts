@@ -45,19 +45,22 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     {component: GPUBlendComponent; constant?: number; doubleAlphaAdd?: boolean; fixedSource?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
-    // Fast mode dithers the source before blending. Limit this approximation
-    // on RGB565 to straight or premultiplied source-over and fixed addition.
+    // Fast mode dithers the source before blending. On RGB565 restrict this
+    // approximation to source-over and selected effects with a unit destination.
     const sourceOver = functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA &&
         (functionSource === GuBlendingFactor.GU_SRC_ALPHA ||
          (functionSource === GuBlendingFactor.GU_FIX && (data[Op.SFIX] & 0xffffff) === 0xffffff));
-    const fixedAdd = functionSource === GuBlendingFactor.GU_FIX && functionDestination === GuBlendingFactor.GU_FIX &&
-        (data[Op.DFIX] & 0xffffff) === 0xffffff;
+    const unitDestination = functionDestination === GuBlendingFactor.GU_FIX && (data[Op.DFIX] & 0xffffff) === 0xffffff;
+    const fixedAdd = functionSource === GuBlendingFactor.GU_FIX && unitDestination;
+    const alphaEffect = functionSource === GuBlendingFactor.GU_SRC_ALPHA && unitDestination &&
+        (equation === GuBlendingEquation.Add || equation === GuBlendingEquation.ReverseSubstract);
     // MAX can compare pre-quantized channels. In fast mode only the incoming
     // fragment is dithered, leaving the previous destination unchanged.
     const max4444 = state.drawPixelFormat === PixelFormat.RGBA_4444 && equation === GuBlendingEquation.Max &&
         fastBlend16Bit && !precise;
     const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || max4444 ||
-        (state.drawPixelFormat === PixelFormat.RGBA_5650 && equation === GuBlendingEquation.Add && (sourceOver || fixedAdd)));
+        (state.drawPixelFormat === PixelFormat.RGBA_5650 &&
+            (alphaEffect || (equation === GuBlendingEquation.Add && (sourceOver || fixedAdd)))));
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
         (state.dithering.enabled && !fastDither) ||
@@ -72,8 +75,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     const additiveSource = state.drawPixelFormat === PixelFormat.RGBA_8888 ||
         (fastBlend16Bit && state.drawPixelFormat === PixelFormat.RGBA_5551);
     if (!precise && additiveSource && equation === GuBlendingEquation.Add &&
-        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && functionDestination === GuBlendingFactor.GU_FIX &&
-        (data[Op.DFIX] & 0xffffff) === 0xffffff) {
+        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && unitDestination) {
         return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, doubleAlphaAdd: true};
     }
     // Mirror PSP stencil in attachment alpha for additive draws. A passing
