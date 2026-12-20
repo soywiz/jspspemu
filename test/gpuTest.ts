@@ -4168,6 +4168,58 @@ describe('gpu', () => {
         assert.equal(run(2), '0,1,2;5,6;8,9');
     });
 
+    it('packs sparse indexed strips without changing repeated indices or the next guest primitive', () => {
+        const memory = new TestMemory(0x14000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        gpu.drawBuffer.data = new Uint8Array(16);
+        gpu.drawBuffer.indices = new Uint32Array(2);
+        const op = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const vertices = 0x11000, elements = 0x10200;
+        const commands = [
+            op(GpuOpCodes.VERTEXTYPE, (NumericEnum.Float << 7) | (2 << 11)),
+            op(GpuOpCodes.VADDR, vertices), op(GpuOpCodes.IADDR, elements),
+            op(GpuOpCodes.PRIM, PrimitiveType.TriangleStrip << 16 | 5),
+            op(GpuOpCodes.PRIM, PrimitiveType.KeepPrevious << 16 | 1),
+            op(GpuOpCodes.PRIM, PrimitiveType.Triangles << 16 | 3), op(GpuOpCodes.END),
+        ];
+        commands.forEach((value, i) => memory.sw(0x10000 + i * 4, value));
+        [500, 7, 502, 7, 505, 506, 1, 0, 2].forEach((value, i) => {
+            memory.sh(elements + i * 2, value);
+            memory.sw(vertices + value * 12 + 8, value + 1);
+        });
+        const draws: string[] = [];
+        gpu.onDrawBatches.add((buffer, batches) => {
+            const view = new DataView(buffer.getData().buffer);
+            for (const batch of batches) {
+                const indices = buffer.getIndices().subarray(batch.indexLow, batch.indexHigh);
+                const values = Array.from(indices, i => view.getUint32(batch.dataLow + i * 12 + 8, true));
+                draws.push([batch.dataHigh - batch.dataLow, indices.join(), values.join()].join('/'));
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(draws[0], '48/0,1,2,1,3/501,8,503,8,506');
+            assert.equal(draws[1], '36/0,0,1,2/8,8,506,507');
+            assert.equal(draws[2], '36/1,0,2/2,1,3');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('rebases sparse indices after a dense mesh and restarts the strip winding', () => {
+        const buffer = new OptimizedDrawBuffer();
+        const vertices = Uint8Array.from({length: 256}, (_, i) => i);
+        buffer.addIndexedMesh(vertices.subarray(0, 3), 1, Uint8Array.of(1, 0, 2), PrimitiveType.Triangles);
+        buffer.addIndexedMesh(vertices, 1, Uint8Array.of(127, 99, 255, 127), PrimitiveType.TriangleStrip);
+        buffer.addIndexedMesh(vertices, 1, Uint16Array.of(199, 255, 208), PrimitiveType.Triangles);
+        assert.equal(buffer.getData().join(), '0,1,2,127,99,255,199,255,208');
+        assert.equal(buffer.getIndices().join(), '1,0,2,3,4,5,5,4,3,6,7,8');
+    });
+
     it('batches indexed skinned meshes across address changes and preserves winding and continuation', () => {
         const run = (fastMeshBatching: boolean, indexSize: number, through = false) => {
             const memory = new TestMemory(0x11000);

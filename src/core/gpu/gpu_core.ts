@@ -742,8 +742,7 @@ export class PspGpuList {
                     this.chargeSpriteClear(vertexInput, vertexInfo, vertexSize, vertexCount & ~1, indices);
                     this.gpu.drawBuffer.addIndexedSprites(vertexInput, indices, vertexInfo);
                 } else {
-                    const totalVertices = this.gpu.drawBuffer.addVerticesIndicesList(indices);
-                    this.gpu.drawBuffer.addVerticesData(vertexInput, totalVertices * vertexSize);
+                    this.gpu.drawBuffer.addIndexedVertices(vertexInput, vertexSize, indices);
                 }
                 return PrimAction.FLUSH_PRIM;
             }

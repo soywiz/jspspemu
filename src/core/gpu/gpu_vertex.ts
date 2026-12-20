@@ -518,6 +518,7 @@ export class OptimizedDrawBufferTransfer {
 export class OptimizedDrawBuffer {
 	data = new Uint8Array(2 * 1024 * 1024);
 	private indexedSpriteEndpoints = new Uint8Array(0);
+    private readonly sparseIndices = new Uint16Array(16);
 	private dataOffset = 0;
 	// Keep the full 16-bit guest index range when expanding strips and sprites.
 	// Use 32-bit elements so vertex 65535 of a full sprite batch remains drawable.
@@ -623,15 +624,19 @@ export class OptimizedDrawBuffer {
 		this.addVerticesIndices(vertexCount);
 	}
 
-	addVerticesData(vertices:Uint8Array, verticesSize:number) {
+	private reserveVertices(verticesSize: number) {
 		const end = this.dataOffset + verticesSize;
 		if (end > this.data.length) {
 			const data = new Uint8Array(Math.max(end, this.data.length * 2));
 			data.set(this.getData());
 			this.data = data;
 		}
+	}
+
+	addVerticesData(vertices:Uint8Array, verticesSize:number) {
+		this.reserveVertices(verticesSize);
 		ArrayBufferUtils.copy(vertices, 0, this.data, this.dataOffset, verticesSize);
-		this.dataOffset = end;
+		this.dataOffset += verticesSize;
 	}
 
 	private reserveIndices(count: number) {
@@ -721,6 +726,39 @@ export class OptimizedDrawBuffer {
 		return max;
 	}
 	
+    // A short strip can reference distant vertices in a shared model. Keep
+    // the bulk copy for dense or long draws and bound the duplicate search.
+    private packSparseVertices(vertices: Uint8Array, stride: number, indices: Uint8Array | Uint16Array) {
+        const packed = this.sparseIndices;
+        if (indices.length > packed.length || vertices.length <= 2 * indices.length * stride) return 0;
+        this.reserveVertices(indices.length * stride);
+        let count = 0;
+        for (let i = 0; i < indices.length; i++) {
+            const index = indices[i];
+            let previous = 0;
+            while (previous < i && indices[previous] !== index) previous++;
+            if (previous < i) {
+                packed[i] = packed[previous];
+                continue;
+            }
+            const start = index * stride;
+            for (let byte = 0; byte < stride; byte++) this.data[this.dataOffset++] = vertices[start + byte];
+            packed[i] = count++;
+        }
+        return count;
+    }
+
+    addIndexedVertices(vertices: Uint8Array, stride: number, indices: Uint8Array | Uint16Array) {
+        const count = this.packSparseVertices(vertices, stride, indices);
+        if (!count) {
+            this.addVerticesData(vertices, this.addVerticesIndicesList(indices) * stride);
+            return;
+        }
+        this.reserveIndices(indices.length);
+        for (let i = 0; i < indices.length; i++) this.indices[this.indexOffset++] = this.sparseIndices[i];
+        this.vertexIndex = count;
+    }
+
     canBatchIndexedMesh(state: GpuState, format: VertexInfo, type: PrimitiveType, count: number) {
         if (count < 3 || count > 64 || this.vertexIndex >= 65536 || !format.hasPosition || format.transform2D ||
             format.realMorphingVertexCount !== 1 || state.clearing ||
@@ -741,14 +779,20 @@ export class OptimizedDrawBuffer {
     addIndexedMesh(vertices: Uint8Array, stride: number, indices: Uint8Array | Uint16Array, type: PrimitiveType) {
         // VADDR and IADDR may change between PRIMs. Snapshot just the referenced
         // window and translate each strip independently to restart its winding.
-        let low = indices[0], high = low;
-        for (let i = 1; i < indices.length; i++) {
-            low = Math.min(low, indices[i]);
-            high = Math.max(high, indices[i]);
-        }
-        const count = high - low + 1;
-        this.addVerticesData(vertices.subarray(low * stride), count * stride);
         const triangles = type === PrimitiveType.Triangles ? indices.length / 3 : indices.length - 2;
+        let count = this.packSparseVertices(vertices, stride, indices);
+        let low = 0;
+        if (count) {
+            indices = this.sparseIndices;
+        } else {
+            let high = low = indices[0];
+            for (let i = 1; i < indices.length; i++) {
+                low = Math.min(low, indices[i]);
+                high = Math.max(high, indices[i]);
+            }
+            count = high - low + 1;
+            this.addVerticesData(vertices.subarray(low * stride), count * stride);
+        }
         this.reserveIndices(triangles * 3);
         for (let i = 0; i < triangles; i++) {
             writeTriangleIndices(this.indices, this.indexOffset, indices, type, 0, i, this.vertexIndex - low);
