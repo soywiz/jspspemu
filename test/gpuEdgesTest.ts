@@ -248,6 +248,50 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('shares feedback until a through strip folds over earlier triangles', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = 0x80011c; // Through, RGBA8888, signed short positions.
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.DITHERENABLE] = 1;
+        data[Op.DTH0] = 0xf321;
+        data[Op.ALPHA] = 0x6a; // Multiply the destination by twice the source alpha.
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            const draw = async (precise: boolean, fold: boolean) => {
+                driver.preciseBlending = precise;
+                copies = 0;
+                buffer.reset();
+                const strip = (blend: boolean) => {
+                    data[Op.ALPHABLENDENABLE] = Number(blend);
+                    const xy = [[2,2], [2,22], [22,2], [22,22], [42,2], [42,22]];
+                    if (blend && fold) xy.push([2,2]);
+                    const vertices = new Int16Array(xy.flatMap(([x,y]) => [0xffff,0x40ff,x,y,0,0]));
+                    buffer.addVertices(new Uint8Array(vertices.buffer), xy.length, vertices.byteLength);
+                    return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+                };
+                const batches = [strip(false), strip(true)];
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+                assert.equal(copies, (precise ? 4 : 1) + Number(fold));
+                return pixels(driver);
+            };
+            for (const fold of [false, true]) {
+                const reference = await draw(true, fold);
+                const fast = await draw(false, fold);
+                assert.ok(reference(10, 10) > 0 && reference(10, 10) < 0xffffff);
+                if (fold) assert.ok(reference(30, 8) < reference(6, 17));
+                for (let y = 0; y < 48; y++) for (let x = 0; x < 88; x++) assert.equal(fast(x, y), reference(x, y));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('skips framebuffer copies for a fixed overwrite while preserving RGB565 dithering', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

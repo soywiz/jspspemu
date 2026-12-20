@@ -68,6 +68,45 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
     return start === result.length ? result : result.subarray(0, start);
 }
 
+// Through vertices with integer XY reach the rasterizer without projection.
+// Split a short strip only when a triangle may read a pixel written earlier
+// in this group. Limit the quadratic separating-axis test to 64 triangles.
+function drawThroughStrip(input: Uint8Array, format: VertexInfo, elements: Uint32Array,
+                          draw: (start: number, count: number) => void) {
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    const xy = new Int16Array(elements.length * 2);
+    for (let i = 0; i < elements.length; i++) {
+        const pos = elements[i] * format.size + format.positionOffset;
+        if (pos + 4 > view.byteLength) return false;
+        xy[i * 2] = view.getInt16(pos, true);
+        xy[i * 2 + 1] = view.getInt16(pos + 2, true);
+    }
+    // The top-left rule lets neighbours share an edge. A separating edge
+    // must put the opposite vertex strictly on the inside of its triangle.
+    const separates = (a: number, b: number, c: number, other: number) => {
+        const x = xy[a], y = xy[a + 1], dx = xy[b] - x, dy = xy[b + 1] - y;
+        const sign = Math.sign(dx * (xy[c + 1] - y) - dy * (xy[c] - x));
+        if (!sign) return false;
+        for (let i = other; i < other + 6; i += 2) {
+            if (sign * (dx * (xy[i + 1] - y) - dy * (xy[i] - x)) > 0) return false;
+        }
+        return true;
+    };
+    const outside = (a: number, b: number) => separates(a, a + 2, a + 4, b) ||
+        separates(a + 2, a + 4, a, b) || separates(a + 4, a, a + 2, b);
+    let start = 0;
+    for (let i = 6; i < xy.length; i += 6) {
+        for (let j = start; j < i; j += 6) {
+            if (outside(i, j) || outside(j, i)) continue;
+            draw(start / 2, (i - start) / 2);
+            start = i;
+            break;
+        }
+    }
+    draw(start / 2, (xy.length - start) / 2);
+    return true;
+}
+
 // joinTriangleStrip joins independent runs with the last and next vertex.
 // Only this layout lets the vertex shader address each quartet by vertex ID.
 function joinedQuadStrips(indices: Uint32Array) {
@@ -1089,6 +1128,10 @@ export class WebGpuPspDrawDriver {
         // Share one copy while keeping the GE blend equation and dither order.
         const sharedFeedback = feedback && mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
             !texturePlanes && !nibble && isDisjointScreenGrid(state, vs, input, drawIndices);
+        if (feedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
+            !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
+            vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&
+            drawThroughStrip(input, vs, elements, draw)) return;
         if ((feedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
             if (rasterized?.lineEnds) {
                 let start = 0;
