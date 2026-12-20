@@ -512,7 +512,15 @@ export class TextureState {
 	get slopeLevel() { return float1(this.data[Op.TSLOPE]); }
 	
 	get swizzled() { return param8(this.data[Op.TMODE], 0) != 0; }
-	get mipmapSeparateClut() { return bool1((this.data[Op.TMODE] >>> 8) & 1); }
+	get mipmapSeparateClut() {
+		if (!(this.data[Op.TMODE] & 0x100)) return false;
+		// In the GE's 1 KiB palette, T4 can bank 16 entries per level and
+		// T8 can alternate 256-entry banks only with 16-bit colors.
+		if (this.pixelFormat === PixelFormat.PALETTE_T4) return true;
+		if (this.pixelFormat === PixelFormat.PALETTE_T8 && this.clut.pixelFormat !== PixelFormat.RGBA_8888) return true;
+		// Retain the extended 2 KiB load supported for compatibility.
+		return this.clut.loadSize(this.data[Op.CLOAD]) === this.clut.snapshot.byteLength;
+	}
 	// TMODE sets the available levels. TFLT enables their use.
 	get mipmapMaxLevel() { return (this.filterMinification & 4) ? param3(this.data[Op.TMODE], 16) : 0; }
 	

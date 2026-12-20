@@ -3875,6 +3875,55 @@ describe('gpu', () => {
         assert.equal(uploadBuffers.size, 1);
     });
 
+    it('shares a normal T8 palette across mip levels and distinguishes extended loads in the texture cache', () => {
+        const uploads: number[] = [];
+        const device = {
+            createTexture: () => ({width: 4, height: 6, createView: () => ({})}),
+            queue: {writeTexture(_destination: unknown, pixels: Uint8Array) {
+                uploads.push(new DataView(pixels.buffer, pixels.byteOffset).getUint32(0, true));
+            }},
+        } as unknown as GPUDevice;
+        const textures = new TextureHandler(device, new GpuStats());
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        data[GpuOpCodes.TEXBUFWIDTH1] = 2;
+        data[GpuOpCodes.TSIZE0] = 0x0202;
+        data[GpuOpCodes.TSIZE1] = 0x0101;
+        data[GpuOpCodes.TMODE] = 0x10100;
+        data[GpuOpCodes.TFLT] = 0x107;
+        data[GpuOpCodes.TFUNC] = 0x100;
+        data[GpuOpCodes.CMODE] = 0xff00 | PixelFormat.RGBA_8888;
+        const buffer = new ArrayBuffer(20 + 2048);
+        const palette = new Uint32Array(buffer, 20);
+        palette[0] = 0xffffffff;
+        palette[16] = 0xff00ff00;
+        palette[256] = 0x10000000;
+        const bind = (format: PixelFormat, blocks: number) => {
+            data[GpuOpCodes.TPSM] = format;
+            data[GpuOpCodes.CLOAD] = blocks;
+            textures.startFrame();
+            textures.bindTexture(new DrawParameters(), state, true, buffer, {
+                textureLow: 0, textureHigh: state.texture.mipmap.sizeInBytes,
+                mipmapRanges: [{offset: 16, length: state.texture.mipmaps[1].sizeInBytes}],
+                clutLow: 20, clutHigh: buffer.byteLength,
+            } as OptimizedBatchTransfer);
+            textures.endFrame();
+        };
+        // A shorter reload preserves bytes beyond its end. These must not leak into level 1.
+        bind(PixelFormat.PALETTE_T8, 0x20);
+        assert.equal(uploads.join(), [palette[0], palette[0]].join());
+        bind(PixelFormat.PALETTE_T8, 0x40);
+        assert.equal(uploads.slice(2).join(), [palette[0], palette[256]].join());
+        bind(PixelFormat.PALETTE_T4, 4);
+        assert.equal(uploads.slice(4).join(), [palette[0], palette[16]].join());
+        // A 16-bit palette already fits two T8 banks in a standard 1 KiB load.
+        data[GpuOpCodes.CMODE] = 0xff00 | PixelFormat.RGBA_4444;
+        palette[128] = 0xf0f0;
+        bind(PixelFormat.PALETTE_T8, 0x20);
+        assert.equal(uploads.slice(6).join(), [0xffffffff, 0xff00ff00].join());
+    });
+
     it('reuses the scaled GPU image until a palette change or resize and retires it after submission', () => {
         let dispatches = 0, destroyed = 0;
         const device = {
