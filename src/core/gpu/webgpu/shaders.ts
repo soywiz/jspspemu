@@ -249,7 +249,10 @@ fn spriteCorner(base: u32) -> vec4f {
 }
 fn projectedCorner(base: u32) -> vec4f {
     let pos = xyz(base,3u).xy * p.screen.xy + p.screen.zw;
-    let pixel = round(pos * vec2f(256,-136) + vec2f(256,136));
+    // Invert the viewport using the attachment height in PSP pixels. A taller
+    // target can remain allocated even when drawing back to the LCD.
+    let halfSize = vec2f(256, 0.5 * p.pixel.y / p.pixel.x);
+    let pixel = round((vec2f(pos.x, -pos.y) + 1.0) * halfSize);
     let uv = xyz(base + p.offsets.y,3u).xy / scale(p.formats.y);
     return vec4f(pixel,(p.texMatrix * vec4f(uv,0,1)).xy);
 }

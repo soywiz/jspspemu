@@ -36,9 +36,9 @@ function atlas() {
 }
 
 // Inspect the host texture before the native-size VRAM resolve discards the edge samples.
-async function pixels(driver: WebGpuPspDrawDriver) {
+async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
     const device = driver['device'];
-    const width = 192, height = 96;
+    const width = 192;
     const read = device.createBuffer({size: width * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
     try {
         const encoder = device.createCommandEncoder();
@@ -54,6 +54,39 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps projected glyph rows aligned after growing the render target beyond the LCD', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTY1] = float24(8);
+        data[Op.VIEWPORTX2] = float24(30);
+        data[Op.VIEWPORTY2] = float24(209);
+        data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+        data[Op.TFLT] = 0;
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        const vertices = Float32Array.of(2/16, 2/16, 0, 0, 0, 10/16, 10/16, 1, 1, 0);
+        const sprite = (rows: number) => {
+            data[Op.REGION2] = 479 | ((rows - 1) << 10);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [sprite(274), sprite(272)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const scale of [1, 2]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver, 217 * scale);
+                for (let y = 209 * scale; y < 217 * scale; y++) assert.equal(color(33 * scale, y), 0x00ff00);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('draws adjacent 3D strips with their own UV scales and offsets in one fast draw', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
