@@ -4668,7 +4668,28 @@ describe('gpu', () => {
         assert.equal(blend(), undefined);
     });
 
-    it('only uses native destination alpha when every passing fragment replaces the whole stencil', () => {
+    it('preserves the mirrored stencil across overlapping triangles blended by destination alpha', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0x54;
+        const blend = nativeColorBlend(state, false)?.component;
+        assert.equal(blend?.srcFactor, 'dst-alpha');
+        assert.equal(blend?.dstFactor, 'one-minus-dst-alpha');
+        const pipeline = pipelineState(state, PrimitiveType.TriangleStrip, blend);
+        assert.equal(pipeline.writeMask, 7);
+        assert.equal(pipeline.stencilWriteMask, 0);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        for (const [op, value] of [[GpuOpCodes.STENCILTESTENABLE, 1], [GpuOpCodes.ALPHA, 0x154],
+            [GpuOpCodes.PMSKC, 1], [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5551]]) {
+            const old = data[op];
+            data[op] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[op] = old;
+        }
+    });
+
+    it('only uses additive native destination alpha when every passing fragment replaces the whole stencil', () => {
         const state = new GpuState();
         const data = state.data;
         data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;

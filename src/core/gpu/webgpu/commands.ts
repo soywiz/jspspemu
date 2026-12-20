@@ -86,9 +86,16 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         return {component: {operation: 'add', srcFactor: 'one', dstFactor: inverseDouble ? 'one-minus-src-alpha' : 'one'},
             doubleAlphaAdd: true};
     }
-    // Mirror PSP stencil in attachment alpha for additive draws. A passing
-    // fragment must replace both values, and a failed one must leave both alone.
+    // Seed attachment alpha once from PSP stencil. When stencil is disabled,
+    // overlapping fragments must keep that alpha while blending into live RGB.
     const stencil = state.stencil;
+    if (!precise && !stencil.enabled && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
+        equation === GuBlendingEquation.Add && functionSource === GuBlendingFactor.GU_DST_ALPHA &&
+        functionDestination === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA) {
+        return {component: {operation: 'add', srcFactor: 'dst-alpha', dstFactor: 'one-minus-dst-alpha'}};
+    }
+    // For additive draws with stencil replacement, a passing fragment must
+    // replace both values, and a failed one must leave both alone.
     if (!precise && !mask && state.drawPixelFormat === PixelFormat.RGBA_8888 && equation === GuBlendingEquation.Add &&
         functionSource === GuBlendingFactor.GU_DST_ALPHA && functionDestination === GuBlendingFactor.GU_FIX &&
         (data[Op.DFIX] & 0xffffff) === 0xffffff && stencil.enabled && !(data[Op.PMSKA] & 255) &&
@@ -142,7 +149,7 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
-            blend?.srcFactor === 'dst-alpha' ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
+            useStencil && blend?.srcFactor === 'dst-alpha' ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
         stencil: clearStencil ? {passOp: 'replace'} : useStencil ? {
