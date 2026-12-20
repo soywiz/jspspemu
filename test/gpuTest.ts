@@ -3563,6 +3563,36 @@ describe('gpu', () => {
         assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, indices, true).join(), '2,0,1,5,3,4,6,5,4');
     });
 
+    it('scales generated coordinates by the declared texture size while keeping narrow rows bounded', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 196;
+        state.data[GpuOpCodes.TSIZE0] = 0x0808;
+        state.data[GpuOpCodes.TEXBUFWIDTH1] = 100;
+        state.data[GpuOpCodes.TSIZE1] = 0x0707;
+        state.data[GpuOpCodes.TMODE] = 1 << 16;
+        state.data[GpuOpCodes.TFLT] = 5;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.COMPRESSED_DXT5;
+        const params = new DrawParameters();
+        const textures = new TextureHandler({} as GPUDevice, new GpuStats());
+        const widths: number[] = [];
+        let sampled = 0;
+        params.float = (field, x) => { if (field === 'mipScales') widths.push(x); };
+        params.int = (field, x, y, z) => { if (field === 'mipRects') sampled = z!; };
+        const bind = (mode: TextureMapMode, through = false) => {
+            state.data[GpuOpCodes.TMAP] = mode;
+            state.data[GpuOpCodes.VERTEXTYPE] = Number(through) << 23;
+            widths.length = 0;
+            textures.bindTexture(params, state, true, new ArrayBuffer(0),
+                {primType: PrimitiveType.TriangleStrip} as OptimizedBatchTransfer, {} as GPUTextureView);
+            assert.equal(sampled, 196);
+            return widths.join();
+        };
+        assert.equal(bind(TextureMapMode.GU_TEXTURE_MATRIX), '256,128');
+        assert.equal(bind(TextureMapMode.GU_ENVIRONMENT_MAP), '256,128');
+        assert.equal(bind(TextureMapMode.GU_TEXTURE_COORDS), '196,100');
+        assert.equal(bind(TextureMapMode.GU_TEXTURE_MATRIX, true), '196,100');
+    });
+
     it('validates unchanged textures only once per submission', () => {
         let uploads = 0;
         const uploadBuffers = new Set<ArrayBufferLike>();

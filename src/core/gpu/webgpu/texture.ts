@@ -1,7 +1,7 @@
 import {GPUTextureUsage} from './flags';
 import {GpuStats} from '../gpu_stats';
 import {ArrayBufferUtils} from "../../../global/utils";
-import {GpuState, TextureState} from "../gpu_state";
+import {GpuState, PrimitiveType, TextureMapMode, TextureState} from "../gpu_state";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
@@ -191,10 +191,16 @@ export class TextureHandler {
             (textureState.filterMinification >>> 1) & 1);
         if (texture) params.setMipRects(texture.mipRects);
         else params.int('mipRects', 0, 0, mipmap.sampledWidth, mipmap.sampledHeight);
+        // Generated UVs are normalized to TSIZE. Direct and through UVs already
+        // account for narrow rows in the vertex transform. Keep the atlas bounds
+        // tied to the stored pixels in both cases.
+        const mode = textureState.textureMapMode;
+        const generated = !state.vertex.transform2D && (mode === TextureMapMode.GU_TEXTURE_MATRIX ||
+            (mode === TextureMapMode.GU_ENVIRONMENT_MAP && batch.primType !== PrimitiveType.Sprites));
         for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
             const mip = textureState.mipmaps[level];
-            params.float('mipScales', Math.min(mip.textureWidth, mip.rowStride), mip.textureHeight,
-                textureState.slopeLevel, 0, level);
+            const width = generated ? mip.textureWidth : Math.min(mip.textureWidth, mip.rowStride);
+            params.float('mipScales', width, mip.textureHeight, textureState.slopeLevel, 0, level);
         }
         return resident ?? texture!.view;
     }
