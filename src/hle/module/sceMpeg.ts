@@ -98,7 +98,12 @@ export class sceMpeg {
 	static RING_BUFFER_PACKET_SIZE = 0x800;
 	private static readonly RING_BUFFER_BYTES_PER_PACKET = sceMpeg.RING_BUFFER_PACKET_SIZE + 0x68;
 	static MPEG_MEMSIZE = 64 * 1024;
+	private static readonly MPEG_MEMSIZE_0104 = 0xb3db;
 	private avcResource?: MemoryPartition;
+
+	private get legacyLayout() {
+		return (this.context.moduleManager.getGuestModuleVersion('sceMpeg_library') ?? 0x0105) < 0x0105;
+	}
 
 	@nativeFunction(0xFCBDB5AD, 150)
 	@U32 sceMpegAvcResourceInit(@I32 mode: number) {
@@ -232,7 +237,7 @@ export class sceMpeg {
 	
 	@nativeFunction(0xC132E22F, 150)
     @U32 sceMpegQueryMemSize(@I32 mode: number) {
-		return sceMpeg.MPEG_MEMSIZE;
+		return this.legacyLayout ? sceMpeg.MPEG_MEMSIZE_0104 : sceMpeg.MPEG_MEMSIZE;
 	}
 
 	private getMpeg(mpegAddr: number) {
@@ -252,10 +257,11 @@ export class sceMpeg {
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_MPEG_IN_INTERRUPT;
 		const memory = this.context.memory;
 		if (!memory.isValidAddress(mpegAddr) || memory.availableAfterAddress(mpegAddr) < 4) return -1;
-		if (size < sceMpeg.MPEG_MEMSIZE) return SceKernelErrors.ERROR_MPEG_NO_MEMORY;
+		const legacy = this.legacyLayout;
+		if (size < (legacy ? sceMpeg.MPEG_MEMSIZE_0104 : sceMpeg.MPEG_MEMSIZE)) return SceKernelErrors.ERROR_MPEG_NO_MEMORY;
 		if (!memory.isValidAddress(dataPtr) || memory.availableAfterAddress(dataPtr) < size) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 		const data = ringbufferAddr ? memory.getPointerStream(ringbufferAddr) : null;
-		if (ringbufferAddr && (!data || data.available < RingBuffer.struct.length - 4)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		if (ringbufferAddr && (!data || data.available < ringGpOffset)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 		const handleAddress = MathUtils.nextAligned(dataPtr, 64);
 		const handle = memory.getPointerStream(handleAddress, 24)!;
 		handle.writeString('LIBMPEG\0' + '001\0');
@@ -269,7 +275,8 @@ export class sceMpeg {
 		memory.writeInt32(mpegAddr, handleAddress);
 		this.closeMpeg(handleAddress);
 		let videoCodec: MediaAvcContext | undefined;
-		if (ringBuffer && mode === 0) {
+		// The modern AVC descriptor extends past the end of the 1.04 work area.
+		if (ringBuffer && mode === 0 && !legacy) {
 			videoCodec = new MediaAvcContext(memory, (dataPtr & 0x3fffffff) + 0xb330);
 			this.context.avcContexts.set(videoCodec.address, videoCodec);
 			memory.writeInt32(handleAddress + 0x6c0, videoCodec.address);
@@ -296,7 +303,7 @@ export class sceMpeg {
 
 	@nativeFunction(0xB5F6DC87, 150)
     @U32 sceMpegRingbufferAvailableSize(@PTR buffer: Stream | null) {
-        if (!buffer || buffer === Stream.INVALID || buffer.available < RingBuffer.struct.length - 4) {
+        if (!buffer || buffer === Stream.INVALID || buffer.available < ringGpOffset) {
             return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         }
         // Avoid building a full struct proxy on every poll. The guest can
@@ -327,7 +334,8 @@ export class sceMpeg {
     @U32 sceMpegRingbufferConstruct(@PTR buffer: Stream | null, @I32 numPackets: number, @U32 data: number,
                                     @I32 size: number, @U32 callbackAddr: number, @U32 callbackArg: number,
                                     @CPUSTATE state: CpuState) {
-        if (!buffer || buffer === Stream.INVALID || buffer.available < RingBuffer.struct.length) {
+        const legacy = this.legacyLayout;
+        if (!buffer || buffer === Stream.INVALID || buffer.available < (legacy ? ringGpOffset : RingBuffer.struct.length)) {
             return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         }
         // Firmware allows packet counts above this limit even when their reported size exceeds the allocation.
@@ -345,7 +353,7 @@ export class sceMpeg {
 		buf.callback_args = callbackArg;
 		buf.dataUpperBound = data + Math.imul(numPackets, sceMpeg.RING_BUFFER_PACKET_SIZE);
 		buf.mpeg = 0;
-		buf.gp = state.GP;
+		if (!legacy) buf.gp = state.GP;
 		return 0;
 	}
 	
@@ -357,14 +365,14 @@ export class sceMpeg {
 	@nativeFunction(0xB240A59E, 150)
     @U32 sceMpegRingbufferPut(@PTR buffer: Stream | null, @I32 numPackets: number, @I32 available: number, @THREAD thread: Thread) {
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_MPEG_IN_INTERRUPT;
-		if (!buffer || buffer.available < RingBuffer.struct.length - 4) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		if (!buffer || buffer.available < ringGpOffset) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 		const ring = RingBuffer.struct.createProxy(buffer);
 		if (ring.packets <= 0 || !ring.callback_addr) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const mpeg = this.getMpeg(ring.mpeg);
 		if (!mpeg?.ring) return SceKernelErrors.ERROR_MPEG_NOT_YET_INIT;
 		const requested = Math.min(numPackets, available, mpeg.availablePackets(ring));
 		if (requested <= 0 || mpeg.putting) return 0;
-		const gp = buffer.available >= RingBuffer.struct.length ? ring.gp : thread.state.GP;
+		const gp = !this.legacyLayout && buffer.available >= RingBuffer.struct.length ? ring.gp : thread.state.GP;
 		mpeg.putting = true;
 		const put = {module: this, mpeg, thread, buffer, requested, total: 0, generation: mpeg.generation, gp};
 		// The callback runs on the calling thread and can block in a file read.
@@ -1021,6 +1029,7 @@ class RingBuffer extends Struct {
 }
 
 const ringMpegOffset = RingBuffer.struct.offsetOfField('mpeg');
+const ringGpOffset = RingBuffer.struct.offsetOfField('gp');
 const ringPacketsAvailOffset = RingBuffer.struct.offsetOfField('packetsAvail');
 
 registerStateTypes('hle.mpeg', {Mpeg, MpegTrack, RawAvcVideo, RingBuffer});

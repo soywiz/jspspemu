@@ -130,6 +130,12 @@ export class ModuleManager {
         }
     }
 
+    getGuestModuleVersion(name: string) {
+        for (const [, module] of this.guestModules.entries()) {
+            if (module.moduleInfo.name === name) return module.moduleInfo.moduleVersion;
+        }
+    }
+
     findGuestFunction(library: string, nid: number) {
         for (const [, module] of this.guestModules.entries()) {
             const target = module.getGuestFunction(library, nid);

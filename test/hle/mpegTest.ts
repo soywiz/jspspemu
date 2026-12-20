@@ -9,6 +9,7 @@ import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_
 import {waitAsync} from "../../src/global/async";
 import {Microtask, PromiseFast} from "../../src/global/utils";
 import type {OpenH264Decoder} from "../../src/core/openh264";
+import {ElfPspModuleInfo, PspElfLoader} from "../../src/hle/elf_psp";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {writeAvcYCbCr} from "../../src/hle/module/mpeg_ycbcr";
 import {sceMpeg} from "../../src/hle/module/sceMpeg";
@@ -16,6 +17,47 @@ import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('keeps the handle immediately following a 1.04 MPEG work area and ring intact', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
+            const work = 0x08820000, address = work + 0xb3e8, handle = address + 44;
+            const thread = threadManager.create('Legacy MPEG', 0x08810000, 0x20);
+            threadManager.dispatchEnabled = false;
+            const mpeg = new sceMpeg(emulator.context);
+            const library = new PspElfLoader(memory, memoryManager, moduleManager, thread.state.syscallManager);
+            library.moduleInfo = Object.assign(new ElfPspModuleInfo(), {name: 'sceMpeg_library', moduleVersion: 0x0104});
+            const id = moduleManager.registerGuestModule(library);
+            assert.equal(mpeg.sceMpegQueryMemSize(0), 0xb3db);
+            thread.state.GP = 0x08812340;
+            memory.memset(work + 0xb3db, 0x5a, 0x200);
+            const construct = (length: number) => mpeg.sceMpegRingbufferConstruct(memory.getPointerStream(address, length),
+                4, 0x08812000, mpeg.sceMpegRingbufferQueryMemSize(4), 0, 0, thread.state);
+            assert.equal(construct(44), 0);
+            assert.equal(construct(48), 0);
+            assert.equal(memory.readUInt32(handle), 0x5a5a5a5a);
+            assert.equal(mpeg.sceMpegCreate(handle, work, 0xb3da, address, 512, 0, 0, thread), SceKernelErrors.ERROR_MPEG_NO_MEMORY);
+            assert.equal(mpeg.sceMpegCreate(handle, work, 0xb3db, address, 512, 0, 0, thread), 0);
+            assert.equal(memory.readUInt32(work + 0xb3dc), 0x5a5a5a5a);
+            assert.equal(memory.readUInt32(handle), work);
+            assert.equal(memory.readUInt32(handle + 4), 0x5a5a5a5a);
+            assert.ok(mpeg.sceMpegRegistStream(handle, 0, 0) > 0);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(memory.getPointerStream(address, 44)), 4);
+            assert.equal(mpeg.sceMpegDelete(handle, thread), 0);
+            moduleManager.unregisterGuestModule(id);
+            assert.equal(mpeg.sceMpegQueryMemSize(0), 0x10000);
+            library.moduleInfo.moduleVersion = 0x0105;
+            moduleManager.registerGuestModule(library);
+            assert.equal(mpeg.sceMpegQueryMemSize(0), 0x10000);
+            assert.equal(construct(44), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+            assert.equal(construct(48), 0);
+            assert.equal(memory.readUInt32(handle), thread.state.GP);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('submits a queued GE clear before decoding into its VRAM target, but leaves RAM decodes alone', () => {
         const emulator = new Emulator();
         emulator.start();
