@@ -2116,6 +2116,43 @@ describe('gpu', () => {
         source.release();
     });
 
+    it('keeps nearest CLUT32 sprite copies on the GPU when only the sampled rows are resident', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x44000;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [{}],
+        });
+        const pixels = Uint32Array.from({length: drawWidth * 272}, (_, i) => Math.imul(i, 0x13579bdf));
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: drawWidth, width: drawWidth, rows: 272, format: PixelFormat.RGBA_8888, bytes: 4},
+            snapshot, 0, 272);
+        snapshot.release();
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x44000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        draw.setRenderer({fastTextureScale: 2, captureTexture: frame.captureTexture.bind(frame)});
+        const sprites = Uint16Array.of(352,0,480,0,0, 384,272,512,272,0);
+        draw.addSpriteVertices(new Uint8Array(sprites.buffer), 2, new VertexInfo().setState(state));
+        const batch = draw.createBatch(state, PrimitiveType.Sprites);
+        const source = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(source);
+        assert.equal(downloads, 0);
+        assert.equal(frame.captureTexture(state.texture, 273), undefined);
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        data[GpuOpCodes.TFLT] = 0x101;
+        assert.equal(frame.captureTexture(state.texture, 272), undefined);
+        const saved = new Uint32Array(source.read().buffer);
+        assert.equal(saved.length, drawWidth * 512);
+        assert.equal(saved[pixels.length - 1], pixels[pixels.length - 1]);
+        releaseResidentTexture(batch);
+    });
+
     it('retains the original CLUT32 words when a 16-bit pass covers the start of every row', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

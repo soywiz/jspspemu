@@ -782,9 +782,10 @@ export class OptimizedBatch {
         if (!scale || scale > 4 || mip.sampledHeight !== mip.textureHeight ||
             !view.byteLength || view.byteLength % (4 * stride)) return;
         const repeat = texture.wrapV === WrapMode.Repeat;
-        if (repeat && (texture.pixelFormat !== PixelFormat.RGBA_8888 ||
-            (mip.address & (Memory.EDRAM_SIZE - 1)) + mip.sizeInBytes > Memory.EDRAM_SIZE)) return;
         const nearest = !((texture.filterMinification | texture.filterMagnification) & 1);
+        const indexedCopy = texture.pixelFormat === PixelFormat.PALETTE_T32 && nearest;
+        if (repeat && ((!indexedCopy && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
+            (mip.address & (Memory.EDRAM_SIZE - 1)) + mip.sizeInBytes > Memory.EDRAM_SIZE)) return;
         // The first two vertices of each expanded sprite are the GE
         // endpoints. Positive power-of-two spans give an exact reciprocal.
         // At least one texel per host pixel keeps the last sample half a

@@ -810,18 +810,22 @@ export class Framebuffer {
         }
     }
 
-    private captureColorClut(texture: TextureState) {
+    private captureColorClut(texture: TextureState, endRow?: number) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         if (!this.restoreRGBA || !sampledWidth || sampledWidth !== rowStride || (address & Memory.EDRAM_SIZE)) return;
+        // A nearest copy can read just the visible rows of a power-of-two
+        // CLUT32 texture. A wrapped linear filter can also tap the last row.
+        const wrapFilter = texture.wrapV === WrapMode.Repeat && ((texture.filterMinification | texture.filterMagnification) & 1);
+        const rows = wrapFilter ? sampledHeight : endRow ?? sampledHeight;
         const physical = this.memory.mapVramAddress(address);
-        for (const {target, snapshot, start, pending, firstRow, endRow} of this.colorWrites.values()) {
+        for (const {target, snapshot, start, pending, firstRow, endRow: limit} of this.colorWrites.values()) {
             if (target.format !== PixelFormat.RGBA_8888 || target.stride !== rowStride || target.width < sampledWidth) continue;
             const y = (physical - target.address) / (rowStride * 4);
             // The complete view must still belong to one color snapshot.
-            if (!Number.isInteger(y) || y < firstRow || y + sampledHeight > endRow ||
+            if (!Number.isInteger(y) || y < firstRow || y + rows > limit ||
                 !this.memory.hasPendingVramWrite(start, pending)) continue;
             return this.captureClut(texture, [{snapshot, offset: y * drawWidth,
-                first: 0, end: sampledHeight, x: 0, width: sampledWidth}], sampledHeight);
+                first: 0, end: rows, x: 0, width: sampledWidth}], rows);
         }
 
         // A 16-bit pass can replace just the first columns of an 8888
@@ -895,7 +899,7 @@ export class Framebuffer {
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
         if (format === PixelFormat.PALETTE_T8) return this.captureByteClut(texture);
         if (format === PixelFormat.PALETTE_T16) return this.captureDepthClut(texture, endRow);
-        if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture);
+        if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture, endRow);
         if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
