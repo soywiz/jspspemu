@@ -1338,7 +1338,9 @@ export class Framebuffer {
         this.stagedNoWrites = !!this.target && !color && !depthRows;
         if (this.stagedNoWrites) return;
         const stencil = this.target?.format !== PixelFormat.RGBA_5650;
-        const rows = {firstColorRow: color?.first ?? 0, colorRows: color ? color.end - color.first : 0, depthRows, stencil};
+        const depthWidth = depthRows ? Math.min(drawWidth, this.depthStride) : 0;
+        const columns = Math.max(color?.target.width ?? 0, depthWidth);
+        const rows = {firstColorRow: color?.first ?? 0, colorRows: color ? color.end - color.first : 0, depthRows, stencil, columns};
         const deferred = this.target && this.allowLazyReadback ? this.lazyReadback?.capture(this.packed.size, rows) : undefined;
         this.stagedSnapshot = deferred?.snapshot;
         // The mapped path also supplies the headless screenshot. Keep the full
@@ -1350,7 +1352,7 @@ export class Framebuffer {
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pack);
         pass.setBindGroup(0, this.packTo(deferred?.buffer ?? this.packed));
-        pass.dispatchWorkgroups(drawWidth / 8, Math.ceil(Math.max(colorRows, packedDepthRows) / 8));
+        pass.dispatchWorkgroups(deferred ? Math.ceil(columns / 8) : drawWidth / 8, Math.ceil(Math.max(colorRows, packedDepthRows) / 8));
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.mapped.size);
         const stencilBuffer = this.surface.stencil;
@@ -1467,13 +1469,14 @@ export class Framebuffer {
         const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
         this.invalidateScanout(range.start, range.start + range.size);
         const copyDepth = snapshot.retain((destination, data) => {
+            const depthStart = data.length / 2;
             for (let y = 0; y < rows; y++) {
                 for (let x = 0; x < width;) {
                     const virtual = address + y * rowBytes + x * 2;
                     const run = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
                     let physical = memory.mapVramAddress(virtual) - range.start;
                     for (let n = 0; n < run; n++, physical += 2) {
-                        const z = data[drawWidth * this.capacity + y * drawWidth + x + n];
+                        const z = data[depthStart + y * drawWidth + x + n];
                         destination[physical] = z;
                         destination[physical + 1] = z >>> 8;
                     }

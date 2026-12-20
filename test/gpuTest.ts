@@ -14,7 +14,7 @@ import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
-import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
+import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughSpriteBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
@@ -1419,10 +1419,11 @@ describe('gpu', () => {
         let lastCopy: number[] = [];
         const snapshots: FramebufferReadbackRows[] = [];
         const packRows: number[] = [];
+        const packColumns: number[] = [];
         const encoder = {
             beginRenderPass: () => ({end() {}}),
             beginComputePass: () => ({setPipeline() {}, setBindGroup() {},
-                dispatchWorkgroups(_x: number, y: number) { packRows.push(y); }, end() {}}),
+                dispatchWorkgroups(x: number, y: number) { packColumns.push(x); packRows.push(y); }, end() {}}),
             copyBufferToBuffer(_source: GPUBuffer, sourceOffset: number, _destination: GPUBuffer, destinationOffset: number, size: number) {
                 stagingCopies++;
                 lastCopy = [sourceOffset, destinationOffset, size];
@@ -1507,7 +1508,7 @@ describe('gpu', () => {
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
         assert.equal(JSON.stringify(snapshots[snapshots.length - 1]),
-            JSON.stringify({firstColorRow: 2, colorRows: 4, depthRows: 0, stencil: true}));
+            JSON.stringify({firstColorRow: 2, colorRows: 4, depthRows: 0, stencil: true, columns: 512}));
         assert.equal(packRows[packRows.length - 1], 1);
         const before = downloads;
         // The coverage is in host pixels at 2× and only rows 2 through 5 are modified.
@@ -1541,7 +1542,7 @@ describe('gpu', () => {
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
         assert.equal(JSON.stringify(snapshots[snapshots.length - 1]),
-            JSON.stringify({firstColorRow: 1, colorRows: 6, depthRows: 0, stencil: false}));
+            JSON.stringify({firstColorRow: 1, colorRows: 6, depthRows: 0, stencil: false, columns: 512}));
         assert.equal(uploads, before565 + 4);
         assert.equal(downloads, beforeRebind);
         assert.equal(memory.lhu(base + 0x140000 + 2 * 512 * 2), 0xffff);
@@ -1667,6 +1668,7 @@ describe('gpu', () => {
         tall.stage(encoder);
         assert.equal(tall.readback(), true);
         assert.equal(snapshots[snapshots.length - 1].depthRows, 128);
+        assert.equal(packColumns[packColumns.length - 1], 16);
         const beforeList = downloads;
         memory.lwu(base + 0x164000);
         assert.equal(memory.readGeWord(skyList >>> 2) >>> 0, maxZ >>> 0);
@@ -1693,6 +1695,8 @@ describe('gpu', () => {
         tall.markColorRows(0, 64 * tall.ratio);
         tall.stage(encoder);
         assert.equal(tall.readback(), true);
+        assert.equal(snapshots[snapshots.length - 1].columns, 64);
+        assert.equal(packColumns[packColumns.length - 1], 8);
         state.data[GpuOpCodes.FRAMEBUFPTR] = 0;
         tall.select(state, false, encoder);
         const beforeReturn = downloads;
@@ -2529,6 +2533,47 @@ describe('gpu', () => {
         mixed.release();
     });
 
+    it('reads narrow effects at their real width and restores color, stencil and mirrored depth at the GE pitch', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const width = 64, height = 272, offset = 0x158000;
+        const buffer = {size: drawWidth * height * snapshotBytesPerPixel} as GPUBuffer;
+        let viewport = '', read = '';
+        const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+            available: [buffer], buffers: new Map(), rowData: new Uint32Array(4),
+            canvas: {width: drawWidth, height: height * 2}, context: {getCurrentTexture: () => ({createView() {}})},
+            device: {
+                queue: {writeBuffer() {}, submit() {}},
+                createCommandEncoder: () => ({finish() {}, beginRenderPass: () => ({
+                    setPipeline() {}, setBindGroup() {}, draw() {}, end() {},
+                    setViewport(_x: number, _y: number, w: number, h: number) { viewport = [w,h].join(); },
+                })}),
+            },
+            output: {drawImage() {}, getImageData(_x: number, _y: number, w: number, h: number) {
+                read = [w,h].join();
+                const words = new Uint32Array(w * h);
+                words[2 * w - 1] = 0xff123456;
+                words[4 * w - 1] = 0xffabcd55;
+                words[5 * w - 1] = 0xffcdef00;
+                return {data: new Uint8ClampedArray(words.buffer)};
+            }},
+        });
+        const {snapshot} = pool.capture(buffer.size, {firstColorRow: 2, colorRows: 2, depthRows: 3, stencil: true, columns: width})!;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, capacity: height, depthStride: width, depthOffset: offset, endDepthRow: 3, surfaces: new Map(),
+        });
+        frame.storeDepth(offset, width, snapshot);
+        assert.equal(read, '');
+        assert.equal(memory.lhu(0x04600000 + offset + (3 * width - 1) * 2), 0xcdef);
+        assert.equal(viewport, '64,5');
+        assert.equal(read, viewport);
+        const pixels = snapshot.readPixels();
+        assert.equal(pixels[3 * drawWidth + width - 1], 0x55123456);
+        assert.equal(pixels[3 * drawWidth + width], 0);
+        assert.equal(pixels[pixels.length / 2 + drawWidth + width - 1], 0xabcd);
+        assert.equal(pixels.length, 2 * drawWidth * 4);
+        snapshot.release();
+    });
+
     it('can retain a full set of overlapping effects and recycles the bounded snapshot pool', () => {
         const buffers = new Map<GPUBuffer, GPUBindGroup>();
         let destroyed = 0;
@@ -2539,7 +2584,7 @@ describe('gpu', () => {
                 return buffer;
             },
         });
-        const rows = {firstColorRow: 2, colorRows: 59, depthRows: 0, stencil: false};
+        const rows = {firstColorRow: 2, colorRows: 59, depthRows: 0, stencil: false, columns: drawWidth};
         const effects = Array.from({length: 16}, () => pool.capture(1024, rows));
         assert.ok(effects.every(Boolean));
         assert.equal(pool.capture(1024, rows), undefined);

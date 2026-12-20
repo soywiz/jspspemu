@@ -11,6 +11,7 @@ export interface FramebufferReadbackRows {
     colorRows: number;
     depthRows: number;
     stencil: boolean;
+    columns: number;
 }
 
 export class FramebufferSnapshot {
@@ -114,8 +115,8 @@ export class LazyFramebufferReadback {
         try {
             this.device.queue.writeBuffer(buffer, width * 4, colors);
             this.device.queue.writeBuffer(buffer, count * 4, depths);
-            const data = this.download(buffer, {firstColorRow: 1, colorRows: 1, depthRows: 1, stencil: true});
-            return colors.every((color, i) => color === data[width + i] && depths[i] === data[count + i]);
+            const data = this.download(buffer, {firstColorRow: 1, colorRows: 1, depthRows: 1, stencil: true, columns: colors.length});
+            return colors.every((color, i) => color === data[width + i] && depths[i] === data[data.length / 2 + i]);
         } catch {
             return false;
         }
@@ -139,7 +140,7 @@ export class LazyFramebufferReadback {
         return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer)};
     }
 
-    private download(buffer: GPUBuffer, {firstColorRow, colorRows, depthRows, stencil}: FramebufferReadbackRows) {
+    private download(buffer: GPUBuffer, {firstColorRow, colorRows, depthRows, stencil, columns}: FramebufferReadbackRows) {
         const {width, height} = this.canvas;
         const readRows = colorRows + Math.max(stencil ? colorRows : 0, depthRows);
         const count = buffer.size / snapshotBytesPerPixel;
@@ -154,24 +155,34 @@ export class LazyFramebufferReadback {
         ]});
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.buffers.get(buffer)!);
-        pass.setViewport(0, 0, width, readRows, 0, 1);
+        pass.setViewport(0, 0, columns, readRows, 0, 1);
         pass.draw(3);
         pass.end();
         this.device.queue.submit([encoder.finish()]);
 
         // Reading the WebGPU canvas waits for its drawing buffer. Encode the
         // stencil and depth as opaque RGB so canvas alpha cannot change a byte.
-        this.output.drawImage(this.canvas, 0, 0, width, readRows, 0, 0, width, readRows);
-        const {data} = this.output.getImageData(0, 0, width, readRows);
+        this.output.drawImage(this.canvas, 0, 0, columns, readRows, 0, 0, columns, readRows);
+        const {data} = this.output.getImageData(0, 0, columns, readRows);
         const words = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
-        const colorCount = colorRows * width;
-        const colorStart = firstColorRow * width;
-        const pixels = new Uint32Array(count * 2);
-        for (let i = 0; i < colorCount; i++) {
-            const alpha = stencil ? words[colorCount + i] << 24 : 0xff000000;
-            pixels[colorStart + i] = (words[i] & 0xffffff) | alpha;
+        // Keep the GE pitch and two equal planes for texture and VRAM readers.
+        // The CPU copy only needs to reach the last row captured in either plane.
+        const plane = Math.max(firstColorRow + colorRows, depthRows) * width;
+        const pixels = new Uint32Array(plane * 2);
+        const colorCount = colorRows * columns;
+        for (let y = 0; y < colorRows; y++) {
+            const base = (firstColorRow + y) * width;
+            for (let x = 0, i = y * columns; x < columns; x++, i++) {
+                const alpha = stencil ? words[colorCount + i] << 24 : 0xff000000;
+                pixels[base + x] = (words[i] & 0xffffff) | alpha;
+            }
         }
-        for (let i = 0; i < depthRows * width; i++) pixels[count + i] = (words[colorCount + i] >>> 8) & 0xffff;
+        for (let y = 0; y < depthRows; y++) {
+            const base = plane + y * width;
+            for (let x = 0, i = colorCount + y * columns; x < columns; x++, i++) {
+                pixels[base + x] = (words[i] >>> 8) & 0xffff;
+            }
+        }
         return pixels;
     }
 
