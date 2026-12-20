@@ -1818,7 +1818,8 @@ describe('gpu', () => {
             }, undefined, buffer)};
         }};
         const canvas = {getCurrentTexture: () => ({})} as GPUCanvasContext;
-        const frame = new Framebuffer(device, canvas, memory, new GpuStats(), 2, false,
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, canvas, memory, stats, 2, false,
             lazyReadback as unknown as LazyFramebufferReadback);
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
@@ -1857,14 +1858,18 @@ describe('gpu', () => {
         assert.equal(stagingCopies, 1);
         select(0);
         assert.equal(frame.color, front);
-        assert.equal(uploads, 4);
-        assert.equal(stencilRestores, 1);
+        // Two native RGBA uploads seeded the front and back surfaces. The
+        // third stencil copy rebinds the resident front without another upload.
+        assert.equal(stats.webgpuUploadBytes, 2 * 512 * 272 * 4);
+        assert.equal(uploads, 0);
+        assert.equal(stencilRestores, 3);
 
         memory.sw(Memory.DEFAULT_FRAME_ADDRESS + 0x88000, 0xfedcba98);
         assert.equal(frame.presentDisplay(backDisplay), false);
         select(0x88000);
-        assert.equal(uploads, 6);
-        assert.equal(stencilRestores, 1);
+        // Lazy readback is off, so this reload uses both scaled textures.
+        assert.equal(uploads, 2);
+        assert.equal(stencilRestores, 3);
 
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         assert.equal(memory.lwu(base), 0xffffffff);

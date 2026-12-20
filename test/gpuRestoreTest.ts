@@ -58,7 +58,7 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('keeps scaled color and stencil outside a pitched VRAM patch on the active target', async () => {
+    it('expands native VRAM color and stencil on the GPU before applying a pitched patch', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -71,9 +71,11 @@ describe('WebGPU framebuffer restore', () => {
             const state = new GpuState();
             state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
             state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+            memory.sw(Memory.DEFAULT_FRAME_ADDRESS + 512 * 2, 0x801f03e0);
             const initial = device.createCommandEncoder();
             frame.select(state, false, initial);
             device.queue.submit([initial.finish()]);
+            assert.equal(stats.webgpuUploadBytes, 512 * 272 * 2);
             // The two host samples of one guest pixel have different colors.
             device.queue.writeTexture({texture: frame.color, origin: [6, 10]}, new Uint32Array([0xffff0000, 0xff00ff00]), {}, [2, 1]);
             device.queue.writeTexture({texture: frame.depth, aspect: 'stencil-only'}, new Uint8Array(plane).fill(255),
@@ -89,6 +91,8 @@ describe('WebGPU framebuffer restore', () => {
             await read.mapAsync(GPUMapMode.READ);
             const data = read.getMappedRange();
             const color = new Uint32Array(data, 0, plane), stencil = new Uint8Array(data, plane * 4);
+            assert.equal(color[2 * frame.width], 0x0000ff00);
+            assert.equal(color[3 * frame.width + 3], 0xff0000ff);
             const start = 10 * frame.width + 8;
             assert.equal(color[start - 2], 0xffff0000);
             assert.equal(color[start - 1], 0xff00ff00);
@@ -102,6 +106,23 @@ describe('WebGPU framebuffer restore', () => {
                 assert.equal(stencil[row + 2], 255);
             }
             assert.equal(stats.webgpuUploadBytes - before, 8);
+            read.unmap();
+
+            state.data[GpuOpCodes.FRAMEBUFWIDTH] = 256;
+            state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            memory.sw(Memory.DEFAULT_FRAME_ADDRESS + (256 * 271 + 255) * 4, 0x7be6d503);
+            const narrow = device.createCommandEncoder();
+            const previous = stats.webgpuUploadBytes;
+            frame.select(state, false, narrow);
+            narrow.copyTextureToBuffer({texture: frame.color}, {buffer: read, bytesPerRow: frame.width * 4}, [frame.width, frame.height]);
+            narrow.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                {buffer: read, offset: plane * 4, bytesPerRow: frame.width}, [frame.width, frame.height]);
+            device.queue.submit([narrow.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const restored = read.getMappedRange(), last = (frame.height - 1) * frame.width + 511;
+            assert.equal(stats.webgpuUploadBytes - previous, 256 * 272 * 4);
+            assert.equal(new Uint32Array(restored)[last], 0x7be6d503);
+            assert.equal(new Uint8Array(restored, plane * 4)[last], 0x7b);
         } finally {
             read.destroy();
             frame.dispose();

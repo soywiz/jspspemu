@@ -1230,6 +1230,18 @@ export class Framebuffer {
         }
         if (changed && this.restoreColorFromSnapshots(target, encoder)) return;
         if (!restore && dirty?.rowBytes && this.uploadColorPatch(target, encoder, dirty)) return;
+        // A full, tightly packed target already has the input layout of the
+        // snapshot restore shader. Upload guest pixels once, then expand both
+        // color and stencil at render scale on the GPU.
+        if (this.restoreRGBA && this.allowLazyReadback && this.ratio > 1 && stencil &&
+            target.width === target.stride && target.size <= this.uploadPixels.byteLength) {
+            const data = new Uint8Array(this.uploadPixels.buffer, 0, target.size);
+            data.set(this.memory.readBytes(target.address, target.size));
+            this.device.queue.writeBuffer(this.prepareColorRestore(), 0, data);
+            this.stats.webgpuUploadBytes += data.byteLength;
+            this.dispatchColorRestore(target, encoder, 0, 0, target.width, target.rows);
+            return;
+        }
         this.uploadColorRows(target, 0, target.rows);
     }
 
