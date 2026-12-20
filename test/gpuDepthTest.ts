@@ -1,19 +1,24 @@
 import {assert, describe, it} from './@microtest';
 import {Memory, TestMemory} from '../src/core/memory';
+import {PixelConverter, PixelFormat} from '../src/core/pixelformat';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {drawWidth, transferShader} from '../src/core/gpu/webgpu/framebuffer';
 import {snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU depth textures', () => {
-    for (const stride of [512, 128]) it(`matches mirror 3 when sampling ${stride}-wide depth as physical RGBA bytes`, async () => {
+    for (const [stride, decodeFormat] of [
+        [512, PixelFormat.RGBA_8888], [128, PixelFormat.RGBA_8888], [512, PixelFormat.RGBA_5551],
+        [512, PixelFormat.RGBA_4444], [128, PixelFormat.RGBA_5650],
+    ]) it(`matches mirror 3 when sampling ${stride}-wide depth as ${PixelFormat[decodeFormat]}`, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
         try {
             const module = device.createShaderModule({code: transferShader});
-            const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decodeDepth'}});
+            const pipeline = device.createComputePipeline({layout: 'auto',
+                compute: {module, entryPoint: 'decodeDepth', constants: {decodeFormat}}});
             const rows = 320, count = drawWidth * rows;
-            const size = stride * rows * 2;
+            const size = stride * rows * (decodeFormat === PixelFormat.RGBA_8888 ? 2 : 4);
             const input = device.createBuffer({size: count * snapshotBytesPerPixel, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
             const words = new Uint32Array(input.getMappedRange(), count * 4, count);
             const memory = new TestMemory(0x10000);
@@ -38,8 +43,9 @@ describe('WebGPU depth textures', () => {
             encoder.copyBufferToBuffer(output, 0, read, 0, size);
             device.queue.submit([encoder.finish()]);
             await read.mapAsync(GPUMapMode.READ);
-            const actual = new Uint16Array(read.getMappedRange());
-            assert.equal(actual.findIndex((value, i) => value !== expected[i]), -1);
+            const actual = new Uint32Array(read.getMappedRange());
+            const rgba = PixelConverter.decode(decodeFormat, new Uint8Array(expected.buffer), new Uint32Array(size / 4));
+            assert.equal(actual.findIndex((value, i) => value !== rgba[i]), -1);
             read.unmap();
         } finally {
             device.destroy();

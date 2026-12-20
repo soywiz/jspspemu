@@ -239,13 +239,13 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     }
                 } else if (depth) {
                     // Undo the default eDRAM bank permutation to look up each
-                    // physical RGBA word in the snapshot's linear depth plane.
+                    // physical texel in the snapshot's linear depth plane.
                     for (let i = 0; i < width; i++) {
-                        const byte = ((start + i) * 4) ^ 0x2040;
+                        const byte = ((start + i) * this.bytes) ^ 0x2040;
                         const linear = (byte & ~0x3e0) | ((byte & 0x3c0) >>> 1) | ((byte & 0x20) << 4);
                         const sample = linear / 2;
                         const z = source.length / 2 + Math.floor(sample / depth.stride) * drawWidth + sample % depth.stride;
-                        pixels[destination + i] = source[z] | (source[z + 1] << 16);
+                        pixels[destination + i] = this.bytes === 2 ? source[z] : source[z] | (source[z + 1] << 16);
                     }
                 } else if (words) {
                     pixels.set(words.subarray(start, start + width), destination);
@@ -353,8 +353,8 @@ fn decode16(@builtin(global_invocation_id) id: vec3u) {
     pixels[2u * index + 1u] = expand16(word >> 16u, decodeFormat);
 }
 
-// A 32-bit texture sees pairs of 16-bit depth samples in physical
-// eDRAM order. This path requires whole, aligned 16 KiB banks and the
+// A physical texture sees one or two depth samples per texel in eDRAM
+// order. This path requires whole, aligned 16 KiB banks and the
 // default 0x400 translation. Match Memory.mapVramAddress for mirror 3.
 @compute @workgroup_size(8, 8)
 fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
@@ -366,7 +366,12 @@ fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups
     let bank = address & 0x3e0u;
     let rotated = ((bank << 1u) | (bank >> 4u)) & 0x3e0u;
     let physical = ((address & ~0x3e0u) | rotated) ^ 0x2040u;
-    pixels[physical / 4u] = restorePixels[z] | (restorePixels[z + 1u] << 16u);
+    if decodeFormat == ${PixelFormat.RGBA_8888}u {
+        pixels[physical / 4u] = restorePixels[z] | (restorePixels[z + 1u] << 16u);
+    } else {
+        pixels[physical / 2u] = expand16(restorePixels[z], decodeFormat);
+        pixels[physical / 2u + 1u] = expand16(restorePixels[z + 1u], decodeFormat);
+    }
 }
 
 @compute @workgroup_size(8, 8)
@@ -424,7 +429,7 @@ export class Framebuffer {
     private readonly restoreRGBA?: GPUComputePipeline;
     private readonly decode565?: GPUComputePipeline;
     private readonly decode16: GPUComputePipeline[] = [];
-    private readonly decodeDepth?: GPUComputePipeline;
+    private readonly decodeDepth?: GPUComputePipeline[];
     private readonly depthWrites = new Map<VramWrite, FramebufferSnapshot>();
     private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
@@ -479,13 +484,15 @@ export class Framebuffer {
         const module = device.createShaderModule({code: transferShader});
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
         if (lazyReadback && Number.isInteger(ratio)) {
-            this.decodeDepth = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'decodeDepth'}});
             const decode = (decodeFormat: PixelFormat, rgbaSource = 0) => device.createComputePipeline({
                 layout: 'auto', compute: {module, entryPoint: 'decode16', constants: {decodeFormat, rgbaSource}},
             });
             this.decode565 = decode(PixelFormat.RGBA_5650, 1);
-            for (const format of [PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444]) {
-                this.decode16[format] = decode(format);
+            this.decodeDepth = [];
+            for (const format of [PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444, PixelFormat.RGBA_8888]) {
+                if (format !== PixelFormat.RGBA_8888) this.decode16[format] = decode(format);
+                this.decodeDepth[format] = device.createComputePipeline({layout: 'auto',
+                    compute: {module, entryPoint: 'decodeDepth', constants: {decodeFormat: format}}});
             }
             this.restoreRGBA = device.createComputePipeline({layout: 'auto',
                 compute: {module, entryPoint: 'restoreRGBA', constants: {restoreScale: ratio}}});
@@ -741,10 +748,10 @@ export class Framebuffer {
         // next framebuffer. Only fetch the rows that have no matching GPU source.
         if (stride === width) this.captureNarrowRows(ranges, address, format, bytes, width, capturedRows);
         ranges.sort((a, b) => a.first - b.first);
-        if (this.decodeDepth && format === PixelFormat.RGBA_8888 && width <= stride && stride % 64 === 0) {
+        if (this.decodeDepth && width <= stride && stride % 64 === 0) {
             // Complete the texture even when filtering or wrapping can reach
             // beyond the color plane. Leave partial writes to the RAM path.
-            const pitch = stride * 4;
+            const pitch = stride * bytes;
             for (const [pending, snapshot] of this.depthWrites) {
                 if (!this.memory.hasPendingVramWrite(pending.start, pending)) continue;
                 const y = (pending.start - address) / pitch;
@@ -753,7 +760,7 @@ export class Framebuffer {
                 const first = Math.max(0, y), end = Math.min(capturedRows, y + rows);
                 if (first >= end || !Number.isInteger(rows)) continue;
                 ranges.push({snapshot, offset: (first - y) * stride, first, end, x: 0, width,
-                    depth: {stride: pending.rowBytes / 2, decode: encoder => this.decodeDepthRows(encoder, snapshot, pending)}});
+                    depth: {stride: pending.rowBytes / 2, decode: encoder => this.decodeDepthRows(encoder, snapshot, pending, format)}});
             }
             if (this.depthWrites.size) ranges.sort((a, b) => a.first - b.first);
         }
@@ -841,9 +848,10 @@ export class Framebuffer {
         }
     }
 
-    private decodeDepthRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, pending: VramWrite) {
+    private decodeDepthRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, pending: VramWrite,
+                            format = PixelFormat.RGBA_8888) {
         const rows = (pending.end - pending.start) / pending.rowBytes;
-        return this.decodePackedRows(encoder, snapshot, rows, this.decodeDepth!, pending.rowBytes / 4);
+        return this.decodePackedRows(encoder, snapshot, rows, this.decodeDepth![format], pending.rowBytes / 4);
     }
 
     private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number,

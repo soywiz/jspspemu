@@ -1585,10 +1585,14 @@ describe('gpu', () => {
         changed.release();
     });
 
-    for (const width of [512, 256]) it(`keeps depth inside a ${width}-wide RGBA texture resident until a guest read`, () => {
-        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
+    for (const [width, format] of [
+        [512, PixelFormat.RGBA_8888], [256, PixelFormat.RGBA_8888], [512, PixelFormat.RGBA_5551],
+    ]) it(`keeps depth inside a ${width}-wide ${PixelFormat[format]} texture resident until a guest read`, () => {
+        const bytes = PixelConverter.getSizeInBytes(format, 1);
+        const height = bytes === 2 ? 272 : 320;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 512 * 272 * bytes;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
-        const height = 320, depth = address + width * height * 4;
+        const depth = address + width * height * bytes;
         const depthStride = width === 512 ? 512 : 128;
         const pixels = new Uint32Array(512 * height * 2);
         pixels[0] = 0xff123456;
@@ -1596,11 +1600,11 @@ describe('gpu', () => {
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, capacity: height, depthStride, depthOffset: depth - Memory.DEFAULT_FRAME_ADDRESS, endDepthRow: height,
             target: {rows: height}, surfaces: new Map(), colorWrites: new Map(), depthWrites: new Map(),
-            decodeDepth: {}, residentTextures: new WeakMap(),
+            decodeDepth: [{}, {}, {}, {}], residentTextures: new WeakMap(),
         });
         let downloads = 0;
         const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
-        const target = {address, stride: width, width, rows: height, format: PixelFormat.RGBA_8888, bytes: 4};
+        const target = {address, stride: width, width, rows: height, format, bytes};
         frame.storeColor(target, snapshot, 0, height);
         frame.storeDepth(frame.depthOffset, depthStride, snapshot);
         snapshot.release();
@@ -1608,20 +1612,23 @@ describe('gpu', () => {
         state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
         state.data[GpuOpCodes.TSIZE0] = width === 512 ? 0x0909 : 0x0908;
-        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.TPSM] = format;
         const depthBytes = depthStride * height * 2;
         memory.sw(depth + depthBytes, 0x1234);
         const texture = frame.captureTexture(state.texture)!;
         assert.equal(downloads, 0);
-        const saved = new Uint32Array(texture.read().buffer);
-        assert.equal(saved[0], pixels[0]);
-        assert.equal(saved[width * height + depthBytes / 4], 0x1234);
-        const physical = new Uint32Array(memory.readBytes(depth, depthBytes).slice().buffer);
-        assert.ok(physical.every((value, i) => value === saved[width * height + i]));
+        const saved = texture.read();
+        const start = width * height * bytes;
+        const view = new DataView(saved.buffer);
+        if (bytes === 4) assert.equal(view.getUint32(0, true), pixels[0]);
+        else assert.equal(view.getUint16(0, true), PixelConverter.packFramebufferColor(format, pixels[0], 0, 0xff));
+        if (start + depthBytes < saved.length) assert.equal(view.getUint32(start + depthBytes, true), 0x1234);
+        const physical = memory.readBytes(depth, Math.min(depthBytes, saved.length - start)).slice();
+        assert.ok(physical.every((value, i) => value === saved[start + i]));
         assert.equal(downloads, 1);
         memory.sw(depth, 0x11223344);
         const changed = frame.captureTexture(state.texture)!;
-        assert.equal(new Uint32Array(changed.read().buffer)[width * height], 0x11223344);
+        assert.equal(new DataView(changed.read().buffer).getUint32(start, true), 0x11223344);
         texture.release();
         changed.release();
     });
