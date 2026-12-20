@@ -848,6 +848,33 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('preserves nearest sprite cutouts under alpha testing when reconstructing diagonal edges', async () => {
+        const {state, memory, buffer} = atlas();
+        const address = Memory.MAIN_OFFSET + 0x100;
+        state.data[Op.TFLT] = 0;
+        state.data[Op.ALPHATESTENABLE] = 1;
+        state.data[Op.ATST] = 0xff0000 | TestFunctionEnum.Greater;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sw(address + (y * 16 + x) * 4, x + y <= 14 ? 0x00000000 : 0xffffffff);
+        }
+        const vertices = Float32Array.of(0, 0, 0, 0, 0, 16, 16, 16, 16, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        for (const mode of ['xbrz', 'bicubic'] as const) {
+            memory.reset();
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
+            try {
+                driver.textureScaling = mode;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                assert.equal(color(15, 15), 0);
+                assert.equal(color(16, 15), 0xffffff);
+            } finally {
+                driver.dispose();
+            }
+        }
+    });
+
     it('does not tint magnified sprites with the RGB of transparent texels', async () => {
         const {state, memory, buffer} = atlas();
         const address = Memory.MAIN_OFFSET + 0x100;

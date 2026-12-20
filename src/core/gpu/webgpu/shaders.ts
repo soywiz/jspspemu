@@ -808,7 +808,15 @@ struct Fragment {
             let size = p.mipScales[0].xy;
             uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
         }
-        rgba = combine(rgba,sampleTexture(uv,lodQ,gradient,bounds));
+        var sample = sampleTexture(uv,lodQ,gradient,bounds);
+        if (has(Magnify) && has(ScaledSprite) && p.filterMode.y == 0 && p.textureMode.y != 0 && p.alphaTest.x > 1) {
+            // A nearest-filtered glyph can use alpha as a discrete mask. Even
+            // a tiny reconstructed alpha would pass a greater-than-zero test.
+            // The original atlas is packed below the xBRZ image in mip 0.
+            let original = sampleLevel(uv, 0, false);
+            if (sample.a != original.a) { sample = original; }
+        }
+        rgba = combine(rgba,sample);
     }
     if (has(Depth) && !(depth >= p.depth.z && depth <= p.depth.w)) { discard; }
     if (has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 && !inside(subpixel)) { discard; }
