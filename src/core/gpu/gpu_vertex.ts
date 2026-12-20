@@ -9,12 +9,13 @@ import type {ImmediateColorPlane} from "./gpu_immediate";
 
 export const maxTexturePlaneTriangles = 16;
 
-export function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint32Array, type: PrimitiveType, start: number, triangle: number) {
+export function writeTriangleIndices(output: Uint32Array, offset: number, indices: Uint8Array | Uint16Array | Uint32Array,
+                                     type: PrimitiveType, start: number, triangle: number, base = 0) {
     const first = start + (type === PrimitiveType.Triangles ? triangle * 3 : triangle);
     const swap = type === PrimitiveType.TriangleStrip && (triangle & 1) !== 0;
-    output[offset] = indices[type === PrimitiveType.TriangleFan ? start : first + Number(swap)];
-    output[offset + 1] = indices[first + Number(!swap)];
-    output[offset + 2] = indices[first + 2];
+    output[offset] = base + indices[type === PrimitiveType.TriangleFan ? start : first + Number(swap)];
+    output[offset + 1] = base + indices[first + Number(!swap)];
+    output[offset + 2] = base + indices[first + 2];
 }
 
 const enum SpriteVID {
@@ -219,6 +220,7 @@ export interface ResidentTextureSource {
 interface BatchRenderer {
     captureTexture(texture: TextureState, endRow?: number): ResidentTextureSource | undefined;
     readonly fastMeshBatching?: boolean;
+    readonly enableBilinear?: boolean;
     readonly fastTextureScale?: number;
 }
 
@@ -604,6 +606,42 @@ export class OptimizedDrawBuffer {
 		return max;
 	}
 	
+    canBatchIndexedMesh(state: GpuState, format: VertexInfo, type: PrimitiveType, count: number) {
+        if (count < 3 || count > 64 || this.vertexIndex >= 65536 || !format.hasPosition || format.transform2D ||
+            format.realMorphingVertexCount !== 1 || state.clearing ||
+            (type !== PrimitiveType.TriangleStrip && (type !== PrimitiveType.Triangles || count % 3 !== 0))) return false;
+        const renderer = batchRenderers.get(this);
+        if (!renderer?.fastMeshBatching) return false;
+        // Weighted meshes already use hardware interpolation at every size.
+        // For rigid geometry, only let filtered 3D strips use the large-mesh
+        // interpolation path. Preserve GE texture planes for pixel-aligned blits.
+        if (format.hasWeight) return true;
+        const texture = state.texture;
+        return type === PrimitiveType.TriangleStrip && format.hasTexture && format.hasNormal &&
+            state.clipPlane.enabled && state.depthTest.enabled && state.isTextured && renderer.enableBilinear === true &&
+            texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS && !texture.mipmapMaxLevel &&
+            (texture.filterMinification & texture.filterMagnification & 1) !== 0;
+    }
+
+    addIndexedMesh(vertices: Uint8Array, stride: number, indices: Uint8Array | Uint16Array, type: PrimitiveType) {
+        // VADDR and IADDR may change between PRIMs. Snapshot just the referenced
+        // window and translate each strip independently to restart its winding.
+        let low = indices[0], high = low;
+        for (let i = 1; i < indices.length; i++) {
+            low = Math.min(low, indices[i]);
+            high = Math.max(high, indices[i]);
+        }
+        const count = high - low + 1;
+        this.addVerticesData(vertices.subarray(low * stride), count * stride);
+        const triangles = type === PrimitiveType.Triangles ? indices.length / 3 : indices.length - 2;
+        this.reserveIndices(triangles * 3);
+        for (let i = 0; i < triangles; i++) {
+            writeTriangleIndices(this.indices, this.indexOffset, indices, type, 0, i, this.vertexIndex - low);
+            this.indexOffset += 3;
+        }
+        this.vertexIndex += count;
+    }
+
     canJoinTriangleList(state: GpuState, format: VertexInfo, count: number) {
         // Keep small strips on the per-triangle texture plane path. Connectors
         // cost up to three indices per triangle, so only fold in short lists.

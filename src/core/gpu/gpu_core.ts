@@ -646,7 +646,9 @@ export class PspGpuList {
         const joinStrip = primitiveType === PrimitiveType.Triangles &&
             this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
             this.gpu.drawBuffer.canJoinTriangleList(state, vertexInfo, vertexCount);
-        if (this.primBatchPrimitiveType !== primitiveType && !joinStrip) this.finishPrimBatch();
+        const batchIndexed = vertexInfo.hasIndex && this.gpu.drawBuffer.canBatchIndexedMesh(state, vertexInfo, primitiveType, vertexCount);
+        const batchType = batchIndexed ? PrimitiveType.Triangles : primitiveType;
+        if ((!joinStrip && this.primBatchPrimitiveType !== batchType) || (vertexInfo.hasIndex && !batchIndexed)) this.finishPrimBatch();
         if (primitiveType !== PrimitiveType.KeepPrevious) this.continuation.reset(primitiveType);
         if (vertexCount <= 0) return PrimAction.NOTHING;
 
@@ -662,7 +664,7 @@ export class PspGpuList {
 			stats.nonIndexCount++;
 		}
 
-		if (!joinStrip) this.primBatchPrimitiveType = primitiveType;
+		if (!joinStrip) this.primBatchPrimitiveType = batchType;
 		
 		//if (vertexState.realWeightCount > 0) debugger;
 		
@@ -695,6 +697,13 @@ export class PspGpuList {
                 const indices = this.readPrimitiveIndices(vertexInfo.index, vertexCount);
                 const vertexInput = this.readPrimitiveVertices(vertexAddress, vertexSize, vertexCount, indices);
                 this.continuation.remember(vertexInfo, vertexInput, vertexSize, vertexCount, indices);
+                if (batchIndexed) {
+                    // Track the pending draw before the next PRIM checks for a
+                    // read of this framebuffer, even if the state stays the same.
+                    if (!this.gpu.drawBuffer.hasElements) this.gpu.trackRenderTargets(state.data, batchType);
+                    this.gpu.drawBuffer.addIndexedMesh(vertexInput, vertexSize, indices, primitiveType);
+                    return PrimAction.NOTHING;
+                }
                 if (primitiveType === PrimitiveType.Sprites) {
                     this.chargeSpriteClear(vertexInput, vertexInfo, vertexSize, vertexCount & ~1, indices);
                     this.gpu.drawBuffer.addIndexedSprites(vertexInput, indices, vertexInfo);
@@ -1435,7 +1444,10 @@ export class PspGpu implements Component {
 
 	queueBatch(batch:OptimizedBatch) {
 		this.batches.push(batch);
-		const data = batch.stateData;
+		this.trackRenderTargets(batch.stateData, batch.primType);
+	}
+
+	trackRenderTargets(data: Uint32Array, primitive: PrimitiveType) {
 		const base = Memory.DEFAULT_FRAME_ADDRESS, limit = base + Memory.EDRAM_SIZE;
 		const stride = data[Op.FRAMEBUFWIDTH] & 0x7fc;
 		const format = data[Op.PSM] & 0xf;
@@ -1443,7 +1455,7 @@ export class PspGpu implements Component {
 			const address = base + (data[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16));
 			// Narrow sprites can wrap past the framebuffer pitch and touch later rows.
 			const scissored = (data[Op.SCISSOR1] || data[Op.SCISSOR2] || (data[Op.CLIPENABLE] & 1)) &&
-				(batch.primType !== PrimitiveType.Sprites || stride >= 512);
+				(primitive !== PrimitiveType.Sprites || stride >= 512);
 			const top = scissored ? (data[Op.SCISSOR1] >>> 10) & 1023 : 0;
 			const bottom = scissored ? Math.min(272, ((data[Op.SCISSOR2] >>> 10) & 1023) + 1) : 272;
 			const bytes = PixelConverter.getSizeInBytes(format, stride);
