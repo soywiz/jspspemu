@@ -1567,7 +1567,7 @@ export class CpuState extends Instruction {
     }
 
     private tryFastMatrixProduct(destination: readonly number[], source: readonly number[], target: readonly number[],
-                                 size: VectorSize, inputSize: VectorSize, columns: number) {
+                                 size: VectorSize, inputSize: VectorSize, columns: number, scalarDots = false) {
         const values = this.vfpr;
         const result = CpuState.vfpuMatrixResult;
         const read = (register: number) => dotOperand(values[register]);
@@ -1583,7 +1583,7 @@ export class CpuState extends Instruction {
                 if (size >= VectorSize.Triple) dot += read(source[start + 2]) * z;
                 if (size === VectorSize.Quad) dot += read(source[start + 3]) * w;
                 // Exceptional results use the PSP's normal dot-product handling.
-                if (!Number.isFinite(dot) || (dot !== 0 && Math.abs(dot) < minNormalFloat)) return false;
+                if (!Number.isFinite(dot) || ((scalarDots || dot !== 0) && Math.abs(dot) < minNormalFloat)) return false;
                 result[out++] = dot === 0 ? 0 : dot;
             }
         }
@@ -2185,6 +2185,15 @@ export class CpuState extends Instruction {
     }
 
     int_vcst() { this.vfpuConstant(this.VD, this.ONE_TWO, this.IMM5); this.advance_pc(); }
+
+    vfpuHomogeneousDots(destination: number, source: number, target: number) {
+        const size = VectorSize.Quad;
+        if (this.fastVfpuWithoutPrefixes && this.tryFastMatrixProduct(getVectorRegs(destination, size),
+            getMatrixRegs(target, size), getVectorRegs(source, size), size, VectorSize.Triple, 1, true)) return;
+        // A prefix applies to the first scalar only. Replaying all four dots
+        // also preserves scalar rounding on cancellation and exceptional inputs.
+        for (let row = 0; row < 4; row++) this.vfpuDot(destination + 32 * row, source, target + row, size, true);
+    }
 
     vfpuDot(destination: number, source: number, target: number, size: VectorSize, homogeneous: boolean) {
         if (this.fastVfpuWithoutPrefixes) {

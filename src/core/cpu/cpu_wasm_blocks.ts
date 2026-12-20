@@ -23,7 +23,22 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots }
+
+// Four scalar destinations in one column, with a common input vector and
+// consecutive columns of a matrix. Reject even partial input/output aliasing.
+function isHomogeneousTransform(instructions: DecodedInstruction[], start: number) {
+    if (start + 3 >= instructions.length) return false;
+    const {VD, VS, VT, ONE_TWO} = instructions[start].instruction;
+    if (ONE_TWO !== VectorSize.Quad || VD >= 32 || VT >= 32 || (VT & 3)) return false;
+    if ((VD & 0x1c) === (VS & 0x1c) || (VD & 0x1c) === VT) return false;
+    for (let row = 1; row < 4; row++) {
+        const {instruction: i, type} = instructions[start + row];
+        if (type.name !== 'vhdp' || i.ONE_TWO !== VectorSize.Quad ||
+            i.VD !== VD + 32 * row || i.VS !== VS || i.VT !== VT + row) return false;
+    }
+    return true;
+}
 
 // Keep the VFPU register file in CpuState and share the dynarec's prefix and
 // overlap handling. Each operation can return directly to the running block.
@@ -281,6 +296,12 @@ class BlockEmitter {
                 }
                 break;
             }
+            if (di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
+                body.push(...transfer(Transfer.HomogeneousDots, di.instruction.VD, constant(di.instruction.IDATA)));
+                count += 4;
+                j += 3;
+                continue;
+            }
             const bytes = this.instruction(di, instructions[j + 1]);
             if (!bytes) break;
             body.push(...bytes);
@@ -410,6 +431,10 @@ export class WasmBlockCache {
                     case Transfer.ReadControl:
                         vector.IDATA = value;
                         this.gpr[vector.rt] = state.readVfpuControl(vector.IMM7, reg);
+                        break;
+                    case Transfer.HomogeneousDots:
+                        vector.IDATA = value;
+                        state.vfpuHomogeneousDots(reg, vector.VS, vector.VT);
                         break;
                     case Transfer.Vector:
                         vector.IDATA = value;

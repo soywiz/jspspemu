@@ -2,7 +2,7 @@ import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu
 import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
-import {assert, describe, it} from '../@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 
 describe('shared worker CPU blocks', () => {
     const entry = Memory.MAIN_OFFSET + 0x4000;
@@ -289,6 +289,49 @@ describe('shared worker CPU blocks', () => {
         reset();
         assert.equal(blocks.execute(state, words.length), true);
         assert.equal(snapshot(), expected);
+    });
+
+    it('groups independent VHDP.Q rows while preserving scalar order, prefixes and budget', async () => {
+        const rows = (vd: number, vs: number) => [0, 1, 2, 3].map(row =>
+            0x66008080 | ((4 + row) << 16) | (vs << 8) | (vd + 32 * row));
+        const words = [
+            ...rows(8, 32), // C200 = M100 * [R000.xyz, 1]
+            0xde000100,     // mask only the first scalar result of the next group
+            ...rows(12, 32),
+            ...rows(16, 16), // each write changes the next input
+            ...rows(20, 24), // cancellation in the last row
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr.set([1, 2, 3, NaN]);
+            for (let row = 0; row < 4; row++) state.vfpr[4 + row] = row + 1;
+            state.vfpr[24] = -0.75;
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = snapshot();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.equal(blocks.execute(state, words.length - 1), false);
+        assert.equal(state.PC, entry);
+        const scalar = state.vfpuDot.bind(state);
+        const destinations: number[] = [];
+        Object_definePropertyTemporarilly(state, 'vfpuDot', {
+            configurable: true, value: (...args: Parameters<typeof scalar>) => {
+                destinations.push(args[0]);
+                scalar(...args);
+            },
+        }, () => assert.ok(blocks.execute(state, words.length)));
+        assert.equal(snapshot(), expected);
+        assert.equal(state.vfpr[12], 1);
+        assert.equal(state.vfpr[44], 8);
+        assert.equal(state.vfpr[116], 0);
+        assert.equal(destinations.join(), '12,44,76,108,16,48,80,112,20,52,84,116');
     });
 
     it('links vertex color conversions and conditional moves through a packed delay slot', async () => {
