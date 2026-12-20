@@ -7,6 +7,7 @@ export enum Effect {
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
     StripUV = 33554432, AtlasQuads = 67108864, StripBias = 134217728, AlphaAdd = 268435456,
+    CenteredLine = 536870912,
 }
 
 export const geShader = /* wgsl */ `
@@ -314,10 +315,33 @@ fn stripVertex(raw: u32) -> u32 {
     return select(a, b, corner != (triangle & 1u));
 }
 
+// Expand a pair to A+, B+, B-, A+, B-, A-. Both triangles keep the
+// provoking vertex first.
+fn lineEndpoint(vertex: u32) -> u32 {
+    return array(0u,1u,1u,0u,1u,0u)[vertex % 6u];
+}
+
+fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
+    let corner = vertex % 6u;
+    let atB = lineEndpoint(vertex) == 1u;
+    let index = p.geometry.z + (vertex / 6u) * 2u + select(1u,0u,atB);
+    let addr = vertexAddress(vertices[index]) + p.offsets.x;
+    let other = p.mvp * vec4f(xyz(addr,p.formats.x) / scale(p.formats.x), 1);
+    // Measure the perpendicular in native screen pixels. The homogeneous
+    // difference avoids dividing by w at the near plane.
+    let delta = (other.xy * clip.w - clip.xy * other.w) * p.viewport.xy;
+    let len = length(delta);
+    if (!(len > 0.0)) { return vec2f(0); }
+    let positive = corner == 0u || corner == 1u || corner == 3u;
+    return vec2f(-delta.y,delta.x) * (select(-0.5,0.5,positive != atB) / len);
+}
+
 @vertex fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Varyings {
     var out: Varyings;
     var id = vertex;
-    if (has(CullStrip)) {
+    if (has(CenteredLine)) {
+        id = vertices[p.geometry.z + (vertex / 6u) * 2u + lineEndpoint(vertex)];
+    } else if (has(CullStrip)) {
         id = stripVertex(vertex);
         if (id == 0xffffffffu) {
             out.position = vec4f(0,0,-1,1);
@@ -384,6 +408,7 @@ fn stripVertex(raw: u32) -> u32 {
         }
     }
 
+    var shift = -p.pixel.zw;
     var clip: vec4f;
     if (has(Projected)) {
         clip = vec4f(pos.xy * p.screen.xy + p.screen.zw, pos.z, 1);
@@ -404,6 +429,7 @@ fn stripVertex(raw: u32) -> u32 {
             if (p.weights.x > 0u) { normal = skin(base, vec4f(normal,0)).xyz; }
         }
         clip = p.mvp * pos;
+        if (has(CenteredLine)) { shift += lineOffset(vertex,clip); }
         var xy = clip.xy;
         if (!has(Through)) {
             if (has(ClampDepth) && clip.w < 0.0 && clip.z == -clip.w) { clip *= -1.0; }
@@ -441,7 +467,6 @@ fn stripVertex(raw: u32) -> u32 {
     if (!has(Through) && p.weights.w == 0u) {
         z = select(clip.w * 0.5, z / 256.0, has(ClampDepth));
     }
-    var shift = -p.pixel.zw;
     if (has(Point)) {
         // WebGPU points cover one host pixel. Instances fill the scaled PSP pixel.
         let ratio = u32(p.pixel.x);

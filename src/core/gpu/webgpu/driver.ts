@@ -938,9 +938,13 @@ export class WebGpuPspDrawDriver {
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
         const elements = pullStrip ? merged?.joined ?? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
+        // A hardware line is just one host sample wide at any resolution.
+        // Keep the GE rasterizer for through lines and exact pixel coverage.
+        const expandLines = line && mesh && this.frame.ratio > 1 && !this.preciseBlending && !state.clearing;
         const point = drawPrimitive === PrimitiveType.Points;
         const environment = textured && !vs.transform2D && !projectedSprite && texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP;
         let effects = pullStrip ? Effect.CullStrip : 0;
+        if (expandLines) effects |= Effect.CenteredLine;
         if (merged) effects |= Effect.StripUV;
         if (vs.transform2D) effects |= Effect.Through;
         if (projectedSprite) effects |= Effect.Projected;
@@ -999,7 +1003,7 @@ export class WebGpuPspDrawDriver {
         if (depth) effects |= Effect.Depth;
         if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;
 
-        const extra = pullStrip ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
+        const extra = pullStrip || expandLines ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
         params.int('geometry', geometry.start, merged ? geometry.plane : stride, extra, effects);
         params.int('offsets', positionOffset, textureOffset, colorOffset, vs.normalOffset);
         params.int('formats', vs.position, vs.texture, vs.color, vs.normal);
@@ -1023,7 +1027,7 @@ export class WebGpuPspDrawDriver {
         // size, vertex format or whether the draw has a GE texture plane.
         const unbiased = (triangle && !this.preciseBlending) || (texturePlanes && !textureProjection) ||
             (!vs.transform2D && !line && vs.position === NumericEnum.Float) || projectedSprite || point;
-        const step = unbiased ? 0 : 1 / 16;
+        const step = unbiased || expandLines ? 0 : 1 / 16;
         const x = throughSprite ? 0 : line ? step : -step;
         // WebGPU covers the top/left edges of a primitive. Keep sprite edges on
         // their exact subpixels and put integer lines inside the addressed row.
@@ -1078,6 +1082,11 @@ export class WebGpuPspDrawDriver {
         }
         this.vertexEffects(vs, effects);
         const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component);
+        if (expandLines) {
+            pipeline.expandLines = true;
+            pipeline.topology = 'triangle-list';
+            pipeline.cullMode = 'none';
+        }
         const stencilBits = state.clearing && (state.clearFlags & Clear.Stencil) ? framebufferStencilBits : 0;
         const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
         let reference = stencilBits ? this.clearStencilAlpha(input, vs, stride, stencilBits) : stencilReference(state);

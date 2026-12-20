@@ -127,6 +127,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
 
 export interface PipelineState {
     topology: GPUPrimitiveTopology;
+    expandLines?: boolean;
     cullMode: GPUCullMode;
     blend?: GPUBlendComponent;
     writeMask: number;
@@ -394,7 +395,8 @@ export class Commands {
             this.boundImage = this.image;
         }
         const instances = state.topology === 'point-list' ? this.frame.ratio ** 2 : 1;
-        if (pullStrip) pass.draw((count - 2) * 3);
+        if (state.expandLines) pass.draw(Math.floor(count / 2) * 6, 1, first * 3);
+        else if (pullStrip) pass.draw((count - 2) * 3);
         else pass.drawIndexed(count, instances, this.indexStart + first);
         this.uniformOffset = (this.uniformOffset + this.params.words.byteLength + 255) & ~255;
     }

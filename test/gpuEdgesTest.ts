@@ -195,6 +195,41 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('centers scaled 3D lines on both axes with face culling enabled', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = NumericEnum.Float << 7;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.MATERIALAMBIENT] = 0x0080ff;
+        data[Op.MATERIALALPHA] = 255;
+        data[Op.CULLFACEENABLE] = 1;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(32);
+        data[Op.VIEWPORTY1] = float24(-16);
+        data[Op.VIEWPORTY2] = float24(16);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        // (16,8) to (32,8) to (32,16), then a repeated endpoint.
+        const vertices = Float32Array.of(-0.5,0.5,0, 0,0.5,0, 0,0,0, 0,0,0);
+        buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+        const batch = buffer.createBatch(state, PrimitiveType.LineStrip);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            for (let i = -3; i <= 2; i++) {
+                const expected = i >= -2 && i < 2 ? 0x0080ff : 0;
+                assert.equal(color(24 * 4, 8 * 4 + i), expected);
+                assert.equal(color(32 * 4 + i, 12 * 4), expected);
+            }
+            assert.equal(color(30 * 4, 12 * 4), 0);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('compares masked source RGB before writing color or stencil', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
