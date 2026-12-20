@@ -1219,6 +1219,32 @@ describe('gpu', () => {
         assert.equal(pixels.join(','), [0xFF112219, 0xFF11221b, 0xFF11221a].join(','));
     });
 
+    it('keeps canvas and render target dimensions together until a pending draw finishes', async () => {
+        const canvas = {width: 2048, height: 1088};
+        const events: string[] = [];
+        let finish!: () => void;
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            canvas, visibleWidth: 1920, lastTransferNormal: new Float32Array(3), lastTransferTexcoord: new Float32Array(2),
+            carriedNormal: new Float32Array(3), carriedTexcoord: new Float32Array(2),
+            render: () => new Promise<void>(resolve => { finish = resolve; }),
+            resize() { events.push('resize ' + canvas.width); },
+            redrawLastTransfer() { events.push('redraw ' + canvas.width); },
+        });
+        const drawing = driver.drawBatchesTransfer({batches: []});
+        driver.setFramebufferSize(480, 272);
+        driver.setFramebufferSize(960, 544);
+        driver.redrawRequested = true;
+        assert.equal(driver.getFramebufferSize().width, 960);
+        assert.equal(driver.getFramebufferSize().height, 544);
+        assert.equal(canvas.width, 2048);
+        assert.equal(canvas.height, 1088);
+        assert.equal(events.length, 0);
+        finish();
+        await drawing;
+        assert.equal(canvas.height, 544);
+        assert.equal(events.join(), 'resize 1024,redraw 1024');
+    });
+
     it('fences groups of deferred draws and waits before letting more groups accumulate', async () => {
         const fences: (() => void)[] = [];
         let deferred = true;

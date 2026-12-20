@@ -348,20 +348,24 @@ export class WebGpuPspDrawDriver {
     }
 
     setFramebufferSize(width: number, height: number) {
+        // A draw waiting on a fence can still present its old attachments.
+        // Keep the swap chain at the same size until that draw is done.
+        if (this.pending) {
+            this.requestedSize = {width, height};
+            return;
+        }
         this.visibleWidth = width;
         this.canvas.width = Math.round(width * drawWidth / 480);
         this.canvas.height = height;
-        if (this.pending) this.resizeRequested = true;
-        else this.resize();
+        this.resize();
     }
 
-    getFramebufferSize() { return {width: this.visibleWidth, height: this.canvas.height}; }
+    getFramebufferSize() { return this.requestedSize ?? {width: this.visibleWidth, height: this.canvas.height}; }
     get supportsLazyReadback() { return !!this.lazyReadback; }
     get fastMeshBatching() { return !this.preciseBlending && this.enableTextures && this.frame.ratio > 1; }
     get fastTextureScale() { return this.preciseBlending || !this.enableTextures ? 0 : this.frame.ratio; }
     private getScaleRatio() { return this.canvas.width / drawWidth * (this.antialiasing ? 2 : 1); }
     private resize(capacity = this.frame?.capacity ?? drawHeight) {
-        this.resizeRequested = false;
         this.frame?.dispose();
         this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing, this.lazyReadback, capacity);
         mat4.ortho(this.transformMatrix2d, 0, drawWidth, capacity, 0, 0, -0xFFFF);
@@ -639,7 +643,7 @@ export class WebGpuPspDrawDriver {
 
     private pending?: Promise<void>;
     private redrawRequested = false;
-    private resizeRequested = false;
+    private requestedSize?: {width: number; height: number};
 
     async drawBatchesTransfer(transfer: BatchesTransfer) {
         try {
@@ -657,6 +661,11 @@ export class WebGpuPspDrawDriver {
             if (this.failure) throw this.failure;
         } finally {
             this.pending = undefined;
+            if (this.requestedSize && !this.disposed) {
+                const {width, height} = this.requestedSize;
+                this.requestedSize = undefined;
+                this.setFramebufferSize(width, height);
+            }
             if (this.redrawRequested && !this.disposed) {
                 this.redrawRequested = false;
                 this.redrawLastTransfer();
@@ -665,7 +674,7 @@ export class WebGpuPspDrawDriver {
     }
 
     private async render(transfer: BatchesTransfer, sync: boolean) {
-        if (this.resizeRequested || this.frame.ratio !== this.getScaleRatio()) this.resize();
+        if (this.frame.ratio !== this.getScaleRatio()) this.resize();
         this.frame.allowLazyReadback = this.enableLazyReadback;
         const {buffer, data} = transfer;
         const batches = sync && !this.preciseBlending && this.drawRatio === 1 && !this.presentOnSubmit
