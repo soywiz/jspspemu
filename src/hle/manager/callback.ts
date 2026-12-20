@@ -121,6 +121,8 @@ export class CallbackManager {
         this.normalCallbacks.push({callback, args, release});
     }
 
+    get hasDeferredCallbacks() { return this.normalCallbacks.length !== 0; }
+
     executeLaterPendingWithinThread(thread: Thread) {
         while (this.normalCallbacks.length > 0) {
             const {callback, args, release} = this.normalCallbacks.shift()!;

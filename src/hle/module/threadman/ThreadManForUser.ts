@@ -265,6 +265,7 @@ export class ThreadManForUser {
         if (priority < 0x08 || priority > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
         // A polling loop pays the syscall cost even when there is no peer to switch to.
         current.manager.clock.advance(250);
+        if (priority === current.priority && !current.manager.needsRotation(current)) return 0;
         current.manager.rotateReadyQueue(current, priority);
         return current.rescheduleAfterWake(true);
     }

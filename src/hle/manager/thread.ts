@@ -654,10 +654,18 @@ export class ThreadManager implements Component {
 
     handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
 
-    hasPreemptingWork(current: Thread) {
+    hasPreemptingWork(current: Thread, includePeers = false) {
         return this.clock.cyclesUntilDeadline <= 0 || this.threads.elements.some(thread =>
-            thread !== current && !thread.suspended && thread.priority < current.priority &&
+            thread !== current && !thread.suspended &&
+            (thread.priority < current.priority || (includePeers && thread.priority === current.priority)) &&
             (thread.running || (thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread))));
+    }
+
+    // Keep the CPU slice if rotating our own queue would just pick us again.
+    // Check deferred work and the GE mailbox normally polled by the scheduler.
+    needsRotation(current: Thread) {
+        return this.hasPreemptingWork(current, true) || !!this.startHandoff || current.pendingWaitCallback ||
+            this.callbackManager.hasDeferredCallbacks || this.interruptManager.pollPending();
     }
 
     rotateReadyQueue(current: Thread, priority: number) {

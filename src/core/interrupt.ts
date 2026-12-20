@@ -113,10 +113,15 @@ export class InterruptManager {
         this.queue.push(handler);
     }
 
-	execute(_state: CpuState | null) {
-		if (!this.enabled || this.activeHandler) return;
+    pollPending() {
+        if (!this.enabled || this.activeHandler) return false;
         const external = InterruptManager.sources.get(this)?.();
         if (external) this.queueHandler(external);
+        return this.interruptPending || this.queue.length > 0;
+    }
+
+	execute(_state: CpuState | null) {
+        if (!this.pollPending()) return;
         if (this.interruptPending) {
             // The kernel takes the exception even when no guest subinterrupt handler is registered.
             this.interruptPending = false;

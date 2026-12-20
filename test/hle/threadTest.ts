@@ -1,5 +1,6 @@
 import {Emulator} from "../../src/emu/emulator";
-import {LoggerLevel, loggerPolicies} from "../../src/global/utils";
+import {CpuBreakException, LoggerLevel, loggerPolicies} from "../../src/global/utils";
+import {InterruptHandler, PspInterrupts} from "../../src/core/interrupt";
 import {sceRtc} from "../../src/hle/module/sceRtc";
 import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
@@ -70,7 +71,6 @@ describe('thread polling', () => {
             thread.id = manager.threadUids.allocate(thread);
             thread.start();
             manager.current = thread;
-            thread.state.IC = 0;
             const module = new ThreadModule(emulator.context);
             const address = thread.stackPartition.low;
             const status = emulator.memory.getPointerStream(address, 108)!;
@@ -83,6 +83,45 @@ describe('thread polling', () => {
                 assert.equal(module.sceKernelRotateThreadReadyQueue(thread, 0), 0);
             }
             assert.equal(Math.round((manager.clock.microseconds - before) * 222), 64 * (180 + 1400 + 250));
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('still yields on rotation for ready peers, preemption, interrupts, callbacks and timers', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const current = manager.create('current', 0, 0x20);
+            current.start();
+            manager.current = current;
+            const module = new ThreadModule(emulator.context);
+            const checkYield = () => {
+                let caught: unknown;
+                try { module.sceKernelRotateThreadReadyQueue(current, 0); } catch (e) { caught = e; }
+                assert.ok(CpuBreakException.is(caught));
+                assert.equal(current.state.V0, 0);
+            };
+            const peer = manager.create('peer', 0, 0x20);
+            peer.start();
+            checkYield();
+            assert.ok(peer.readyOrder < current.readyOrder);
+            peer.priority = 0x10;
+            checkYield();
+            peer.priority = 0x30;
+            assert.equal(module.sceKernelRotateThreadReadyQueue(current, 0), 0);
+            const interrupts = emulator.context.interruptManager;
+            const handler = new InterruptHandler(0, PspInterrupts.PSP_GE_INT);
+            interrupts.setExternalSource(() => handler);
+            checkYield();
+            interrupts.setExternalSource();
+            interrupts.execute(null);
+            manager.clock.schedule(1, () => {});
+            checkYield();
+            assert.ok(manager.clock.runDue());
+            emulator.context.callbackManager.executeLater(0, []);
+            checkYield();
         } finally {
             emulator.stop();
         }
