@@ -168,6 +168,7 @@ export class Commands {
     private geometry!: GPUBuffer;
     private bytes!: Uint8Array;
     private byteOffset = 0;
+    private uploadedBytes = 0;
     private collectColorWrites = false;
     private group!: GPUBindGroup;
     private readonly placeholder: GPUTexture;
@@ -251,7 +252,7 @@ export class Commands {
         this.frame = frame;
         this.collectColorWrites = collectColorWrites;
         this.encoder = this.device.createCommandEncoder();
-        this.byteOffset = this.uniformOffset = 0;
+        this.byteOffset = this.uploadedBytes = this.uniformOffset = 0;
     }
 
     selectTarget(state: GpuState, writesDepth: boolean, pageX?: number) {
@@ -375,9 +376,15 @@ export class Commands {
         if (readback) this.frame.stage(this.encoder);
         if (present) this.frame.present(this.encoder);
         const queue = this.device.queue;
-        if (this.byteOffset) queue.writeBuffer(this.geometry, 0, this.bytes, 0, this.byteOffset);
+        // A uniform wrap starts another encoder but keeps the same append-only
+        // geometry buffer. Earlier ranges are already available on this queue.
+        const added = this.byteOffset - this.uploadedBytes;
+        if (added) {
+            queue.writeBuffer(this.geometry, this.uploadedBytes, this.bytes, this.uploadedBytes, added);
+            this.uploadedBytes = this.byteOffset;
+        }
         if (this.uniformOffset) queue.writeBuffer(this.uniforms, 0, this.uniformData, 0, this.uniformOffset / 4);
-        this.stats.webgpuUploadBytes += this.byteOffset + this.uniformOffset;
+        this.stats.webgpuUploadBytes += added + this.uniformOffset;
         // Uploads are already queued. Run all new texture filters before the draws
         // that sample them, including when a geometry buffer fills mid-list.
         const scaling = this.scaler.finish();

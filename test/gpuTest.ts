@@ -1129,6 +1129,45 @@ describe('gpu', () => {
         }
     });
 
+    it('uploads each geometry range once across uniform wraps and starts over on a new list', () => {
+        const writes: string[] = [];
+        const geometry = {}, stats = new GpuStats(), params = new DrawParameters();
+        const stride = (params.words.byteLength + 255) & ~255;
+        const pass = {
+            end() {}, setIndexBuffer() {}, setPipeline() {}, setScissorRect() {},
+            setStencilReference() {}, setBindGroup() {}, drawIndexed() {},
+        };
+        const device = {
+            queue: {
+                submit() {},
+                writeBuffer(target: object, dest: number, data: Uint8Array, src: number, length: number) {
+                    if (target === geometry) writes.push([dest, src, length, data[src]].join());
+                },
+            },
+            createCommandEncoder: () => ({beginRenderPass: () => pass, finish() {}}),
+        };
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            device, geometry, params, stats, bytes: new Uint8Array(64), scaler: {finish() {}},
+            uniforms: {size: stride}, uniformData: new Uint32Array(stride / 4), pipeline: () => ({}),
+        });
+        const frame = {} as Framebuffer;
+        const draw = () => commands.draw({topology: 'triangle-list'} as PipelineState,
+            {x: 0, y: 0, width: 480, height: 272}, 0, 3, 0);
+        commands.begin(frame);
+        commands['append'](new Uint8Array([10, 11, 12]));
+        draw();
+        draw(); // Splits the encoder, keeping the geometry and its offsets.
+        commands['append'](new Uint8Array([20, 21, 22, 23, 24]));
+        draw();
+        commands.submit();
+        commands.begin(frame);
+        commands['append'](new Uint8Array([30]));
+        draw();
+        commands.submit();
+        assert.equal(writes.join(';'), '0,0,4,10;4,4,8,20;0,0,4,30');
+        assert.equal(stats.webgpuUploadBytes, 16 + 4 * stride);
+    });
+
     it('reuses unchanged WebGPU bindings within a pass and rebinds them on the next pass', () => {
         const calls: string[] = [];
         const pass = {
