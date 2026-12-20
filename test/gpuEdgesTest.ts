@@ -751,6 +751,30 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('retains the RGB of zero-alpha texels selected by the PSP alpha test', async () => {
+        const {state, memory, buffer} = atlas();
+        const address = Memory.MAIN_OFFSET + 0x100;
+        // A 5551-style font can use the alpha bit as a selector, not opacity.
+        for (let i = 0; i < 256; i++) memory.sw(address + i * 4, 0x0080ff40);
+        state.data[Op.ALPHATESTENABLE] = 1;
+        state.data[Op.ATST] = 0xff0000 | TestFunctionEnum.Equal;
+        const vertices = Float32Array.of(2, 2, 2, 2, 0, 10, 10, 10, 10, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
+        try {
+            for (const mode of ['xbrz', 'bicubic'] as const) {
+                driver.textureScaling = mode;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                assert.equal(color(12, 12), 0x80ff40);
+                assert.equal(color(4, 4), 0x80ff40);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('does not tint magnified sprites with the RGB of transparent texels', async () => {
         const {state, memory, buffer} = atlas();
         const address = Memory.MAIN_OFFSET + 0x100;

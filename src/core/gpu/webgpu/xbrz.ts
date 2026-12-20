@@ -41,8 +41,11 @@ fn classify(at: vec2i, x: vec2i, y: vec2i, e: vec4f) -> i32 {
 }
 
 fn premultiply(c: vec4f) -> vec4f { return vec4f(c.rgb * c.a, c.a); }
-fn store(at: vec2i, c: vec4f) {
-    textureStore(result, at, vec4f(c.rgb / max(c.a, 0.000001), c.a));
+fn store(at: vec2i, c: vec4f, center: vec4f) {
+    // The GE can draw RGB with alpha == 0. Keep the source color where
+    // there is no coverage to unpremultiply, without mixing it into edges.
+    let rgb = select(center.rgb, c.rgb / max(c.a, 0.000001), c.a > 0.0);
+    textureStore(result, at, vec4f(rgb, c.a));
 }
 
 @compute @workgroup_size(8, 8)
@@ -101,10 +104,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (factor == 2) {
         for (var n = 0; n < 4; n++) {
             let j = 2*(n&1) + 8*(n>>1);
-            store(at*2 + vec2i(n&1,n>>1), (block[j]+block[j+1]+block[j+4]+block[j+5])*0.25);
+            store(at*2 + vec2i(n&1,n>>1), (block[j]+block[j+1]+block[j+4]+block[j+5])*0.25, center);
         }
     } else {
-        for (var j = 0; j < 16; j++) { store(at*4 + vec2i(j&3,j>>2), block[j]); }
+        for (var j = 0; j < 16; j++) { store(at*4 + vec2i(j&3,j>>2), block[j], center); }
     }
 }
 `;

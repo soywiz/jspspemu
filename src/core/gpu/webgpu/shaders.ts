@@ -543,7 +543,12 @@ fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
         }
         sum += row * wy[y];
     }
-    if (sum.a <= 0.0) { return vec4i(0); }
+    if (sum.a <= 0.0) {
+        // Zero alpha may select a visible color in the PSP's alpha test.
+        var xy = vec2i(floor(coord));
+        if (has(Through)) { xy = clamp(xy, bounds.xy, bounds.zw - 1); }
+        return vec4i(texel(xy, rect).rgb, 0);
+    }
     return vec4i(round(saturate(vec4f(sum.rgb / sum.a, sum.a)) * 255.0));
 }
 fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i) -> vec4i {
