@@ -1738,6 +1738,44 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('keeps mirrored CLUT16 depth linear for saved batches and rejects stale or swizzled views', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const height = 272, offset = 0x110000, address = 0x04600000 + offset;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, capacity: height, depthStride: 512, depthOffset: offset, endDepthRow: height,
+            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), decodeDepth: [], depthClutPipeline: {},
+        });
+        const pixels = new Uint32Array(512 * height * 2);
+        for (let i = 0; i < 512 * height; i++) pixels[512 * height + i] = (i * 13 + 19) & 0xffff;
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeDepth(offset, 512, snapshot);
+        snapshot.release();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        state.data[GpuOpCodes.TSIZE0] = 0x0909;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
+        state.data[GpuOpCodes.TWRAP] = 0x101;
+        state.data[GpuOpCodes.TMODE] = 1;
+        assert.equal(frame.captureTexture(state.texture, 274), undefined);
+        state.data[GpuOpCodes.TMODE] = 0;
+        state.data[GpuOpCodes.TEXADDR0] = offset;
+        assert.equal(frame.captureTexture(state.texture, 274), undefined);
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        memory.sw(address + height * 1024, 0x12345678);
+        const source = frame.captureTexture(state.texture, 274);
+        assert.ok(source);
+        assert.equal(downloads, 0);
+        const saved = new Uint16Array(source.read().buffer);
+        assert.equal(downloads, 1);
+        assert.equal(saved.subarray(0, 512 * height).findIndex((z, i) => z !== pixels[512 * height + i]), -1);
+        assert.equal(saved[512 * height], 0x5678);
+        memory.sw(address, 0x01020304);
+        assert.equal(frame.captureTexture(state.texture, 274), undefined);
+        source.release();
+    });
+
     it('downloads shared color and depth on the first guest read and skips superseded snapshots', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

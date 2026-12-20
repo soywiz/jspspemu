@@ -204,6 +204,71 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('maps every mirrored depth value through the draw palette and preserves the RAM filter margin', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false, {} as LazyFramebufferReadback);
+        try {
+            const count = 65536, offset = 0x110000, rows = count / drawWidth;
+            const plane = drawWidth * frame.capacity;
+            const buffer = device.createBuffer({size: plane * snapshotBytesPerPixel, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            const depths = new Uint32Array(buffer.getMappedRange(), plane * 4, count);
+            for (let i = 0; i < count; i++) depths[i] = i;
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            frame['depthStride'] = drawWidth;
+            frame['depthOffset'] = offset;
+            frame['endDepthRow'] = rows;
+            frame['storeDepth'](offset, drawWidth, snapshot);
+            snapshot.release();
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXADDR0] = 0x600000 + offset;
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+            state.data[GpuOpCodes.TSIZE0] = 0x0909;
+            state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
+            state.data[GpuOpCodes.TWRAP] = 0x101;
+            const indices = new Uint16Array(count + 2 * drawWidth);
+            for (let i = 0; i < count; i++) indices[i] = i;
+            memory.sw(0x04600000 + offset + count * 2, 0x1234abcd);
+            indices[count] = 0xabcd;
+            indices[count + 1] = 0x1234;
+            const encoder = device.createCommandEncoder();
+            const cases = [[PixelFormat.RGBA_8888, 8, 255, 0, 1], [PixelFormat.RGBA_4444, 3, 0x5f, 16, 0]];
+            const queued = cases.map(([format, shift, mask, start, alpha]) => {
+                state.data[GpuOpCodes.CMODE] = format | (shift << 2) | (mask << 8) | (start << 16);
+                state.data[GpuOpCodes.TFUNC] = alpha << 8;
+                const clut = state.texture.clut;
+                const bytes = clut.snapshot;
+                for (let i = 0; i < bytes.length; i++) bytes[i] = i * 31 + (i >> 7);
+                const palette = PixelConverter.decode(format, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(format, 1)));
+                const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, new Uint8Array(indices.buffer),
+                    new Uint32Array(indices.length), !!alpha, palette, clut.indexOffset, shift, mask);
+                const source = frame.captureTexture(state.texture, rows + 2)!;
+                bytes.fill(0);
+                source.upload(device, encoder, stats);
+                const read = device.createBuffer({size: expected.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+                encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: drawWidth * 4}, [drawWidth, rows + 2]);
+                return {source, expected, read};
+            });
+            device.queue.submit([encoder.finish()]);
+            for (const {source, expected, read} of queued) {
+                await read.mapAsync(GPUMapMode.READ);
+                const actual = new Uint32Array(read.getMappedRange());
+                assert.equal(actual.findIndex((value, i) => value !== expected[i]), -1);
+                read.unmap();
+                read.destroy();
+                source.release();
+            }
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('rebinds a translated depth bank as narrow RGBA rows without a download at 1x and 2x', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
