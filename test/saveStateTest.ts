@@ -220,6 +220,12 @@ describe('save states', () => {
             emulator.memory.sw((entry + 4) | 0x40000000, 0x24420001); // addiu v0, v0, 1
             const thread = emulator.context.threadManager.create('busy loop', entry, 10);
             thread.start();
+            // A GE completion can post a host callback after the snapshot
+            // barrier drains the previous slice. Only the guest is restored.
+            emulator.prepareDisplaySave = async () => {
+                emulator.context.threadManager.eventOcurred();
+                return true;
+            };
             await emulator.saveState();
             const count = thread.preemptionCount;
             assert.ok(count > 0);

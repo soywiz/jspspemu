@@ -630,8 +630,9 @@ export class ThreadManager implements Component {
     exitWhenThreadsFinish = false;
     threads: DSet<Thread> = new DSet<Thread>();
 	dispatchEnabled = true;
-	enqueued: boolean = false;
-	enqueuedTime = 0;
+    // The host microtask queue survives a guest rewind. Keep its membership
+    // outside snapshots, including old ones that still contain "enqueued".
+    private static readonly scheduled = new WeakSet<ThreadManager>();
 	running: boolean = false;
 	exitPromise: PromiseFast<number>;
     // @ts-ignore
@@ -726,11 +727,9 @@ export class ThreadManager implements Component {
     }
 
 	eventOcurred() {
-		if (!this.running) return
-        if (this.enqueued) return
-		this.enqueued = true
-		this.enqueuedTime = performance.now()
-		Microtask.queue(() => this.eventOcurredCallback())
+        if (!this.running || ThreadManager.scheduled.has(this)) return;
+        ThreadManager.scheduled.add(this);
+        Microtask.queue(() => this.eventOcurredCallback());
     }
 
     frame() {
@@ -782,10 +781,8 @@ export class ThreadManager implements Component {
     }
 
 	eventOcurredCallback() {
-		if (!this.running) return;
-
-        this.enqueued = false;
-        if (ThreadManager.snapshotPauses.has(this)) return;
+        ThreadManager.scheduled.delete(this);
+        if (!this.running || ThreadManager.snapshotPauses.has(this)) return;
         this.clock.leaveIdle();
         const start = window.performance.now();
         if (this.clock.waitForPlayback(start)) return;
