@@ -2,6 +2,7 @@
 import {AcceptCallbacks} from "../../global/utils";
 import {registerStateCallback} from "../../global/state_callback";
 import {EmulatorContext} from "../../emu/context";
+import {UmdDiscType} from "../../format/iso";
 import {Thread} from "../manager/thread";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {I32, nativeFunction, THREAD, U32} from "../utils";
@@ -133,10 +134,6 @@ export class sceUmdUser {
 const enum UmdPowerMode {
     On = 1,
     Current = 2,
-}
-
-enum UmdDiscType {
-	Game = 0x10,
 }
 
 enum UmdCheckMedium {

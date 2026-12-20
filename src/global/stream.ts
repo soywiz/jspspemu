@@ -288,6 +288,10 @@ export class Stream {
 		return this.offset;
 	}
 
+	get byteOffset() {
+		return this.data.byteOffset + this.offset;
+	}
+
     skipThis(count: number) {
         this.offset += count;
         return this

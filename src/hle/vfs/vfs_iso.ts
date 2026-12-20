@@ -1,7 +1,7 @@
 import {registerStatePrototype} from "../../global/state_callback";
 import {PromiseFast} from "../../global/utils";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsEntryStream, VfsStat} from "./vfs";
-import {IIsoNode, Iso, SECTOR_SIZE} from "../../format/iso";
+import {IIsoNode, Iso, SECTOR_SIZE, UmdDiscType} from "../../format/iso";
 import {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
@@ -12,6 +12,14 @@ export class IsoVfs extends Vfs {
 	}
 
     devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string) {
+        if (command === 0x01F20001) {
+            // Get UMD disc type. Only the second word belongs to the drive.
+            if (!output || output.available < 8 || (output.byteOffset & 3)) {
+                return SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
+            }
+            output.skipThis(4).writeUInt32(UmdDiscType.Game);
+            return 0;
+        }
         if (command === 0x01F100A4) {
             // This advisory command queues UMD read-ahead. Subsequent reads work independently of the hint.
             return input && input.available >= 4 ? 0 : SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;

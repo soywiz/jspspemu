@@ -139,6 +139,32 @@ describe('iso', () => {
         }
     });
 
+    it('reports the mounted UMD type in the second word without requiring a size prefix', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD type', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const address = thread.stackPartition.low;
+            const query = (device: string, pointer: number, size: number) =>
+                io.sceIoDevctl(device, 0x01F20001, 0, 0, pointer, size);
+            emulator.memory.getPointerStream(address, 12)!.writeUInt32(123).writeUInt32(456).writeUInt32(789);
+            assert.equal(query('umd0:', 0, 8), SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS);
+            assert.equal(query('umd0:', address, 7), SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS);
+            assert.equal(query('umd0:', address + 1, 8), SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS);
+            assert.equal(emulator.memory.readUInt32(address + 4), 456);
+            assert.equal(query('umd0:', address, 8), 0);
+            assert.equal(emulator.memory.readUInt32(address + 4), 0x10);
+            assert.equal(query('umd1:', address, 12), 0);
+            assert.equal(emulator.memory.readUInt32(address), 123);
+            assert.equal(emulator.memory.readUInt32(address + 8), 789);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('accepts a UMD read-ahead request without moving open file offsets', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();

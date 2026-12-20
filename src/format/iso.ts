@@ -25,6 +25,10 @@ import {MathUtils} from "../global/math";
 
 export const SECTOR_SIZE = 0x800;
 
+export const enum UmdDiscType {
+    Game = 0x10,
+}
+
 class DirectoryRecordDate extends Struct {
 	@StructUInt8 year = 2004;
     @StructUInt8 month = 1;
