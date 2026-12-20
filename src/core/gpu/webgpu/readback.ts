@@ -18,9 +18,11 @@ export class FramebufferSnapshot {
     private pixels?: Uint32Array;
     private references = 1;
 
-    constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer) {}
+    constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer,
+                private probeDepth?: (x: number, y: number) => number | undefined) {}
 
     readPixels() { return this.pixels ??= this.read(); }
+    readDepth(x: number, y: number) { return this.pixels ? undefined : this.probeDepth?.(x, y); }
     keep() { this.references++; }
 
     retain(write: WritePixels) {
@@ -137,7 +139,34 @@ export class LazyFramebufferReadback {
             if (this.buffers.size === 16) return undefined;
             buffer = this.allocate(size);
         }
-        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer)};
+        const probe = rows.depthRows ? (x: number, y: number) => {
+            if (x >= rows.columns || y >= rows.depthRows || y >= this.canvas.height) return;
+            // With no color rows the depth plane starts at Y=0. The shader
+            // indexes by fragment position, so only rasterize the requested pixel.
+            this.rowData.set([0, 0, rows.depthRows, 0]);
+            const data = this.readRegion(buffer, x, y, 1, 1);
+            return data[1] | (data[2] << 8);
+        } : undefined;
+        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer, probe)};
+    }
+
+    private readRegion(buffer: GPUBuffer, x: number, y: number, columns: number, readRows: number) {
+        this.device.queue.writeBuffer(this.rows, 0, this.rowData);
+        const encoder = this.device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({colorAttachments: [
+            {view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'},
+        ]});
+        pass.setPipeline(this.pipeline);
+        pass.setBindGroup(0, this.buffers.get(buffer)!);
+        pass.setViewport(x, y, columns, readRows, 0, 1);
+        pass.draw(3);
+        pass.end();
+        this.device.queue.submit([encoder.finish()]);
+
+        // Reading the WebGPU canvas waits for its drawing buffer. Encode the
+        // stencil and depth as opaque RGB so canvas alpha cannot change a byte.
+        this.output.drawImage(this.canvas, x, y, columns, readRows, 0, 0, columns, readRows);
+        return this.output.getImageData(0, 0, columns, readRows).data;
     }
 
     private download(buffer: GPUBuffer, {firstColorRow, colorRows, depthRows, stencil, columns}: FramebufferReadbackRows) {
@@ -148,22 +177,7 @@ export class LazyFramebufferReadback {
             this.canvas.height = this.output.canvas.height = count * 2 / width;
         }
         this.rowData.set([firstColorRow, colorRows, depthRows, Number(stencil)]);
-        this.device.queue.writeBuffer(this.rows, 0, this.rowData);
-        const encoder = this.device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({colorAttachments: [
-            {view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'},
-        ]});
-        pass.setPipeline(this.pipeline);
-        pass.setBindGroup(0, this.buffers.get(buffer)!);
-        pass.setViewport(0, 0, columns, readRows, 0, 1);
-        pass.draw(3);
-        pass.end();
-        this.device.queue.submit([encoder.finish()]);
-
-        // Reading the WebGPU canvas waits for its drawing buffer. Encode the
-        // stencil and depth as opaque RGB so canvas alpha cannot change a byte.
-        this.output.drawImage(this.canvas, 0, 0, columns, readRows, 0, 0, columns, readRows);
-        const {data} = this.output.getImageData(0, 0, columns, readRows);
+        const data = this.readRegion(buffer, 0, 0, columns, readRows);
         const words = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
         // Keep the GE pitch and two equal planes for texture and VRAM readers.
         // The CPU copy only needs to reach the last row captured in either plane.

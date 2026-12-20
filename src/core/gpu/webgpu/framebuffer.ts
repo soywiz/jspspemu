@@ -124,6 +124,13 @@ interface DepthWrite {
     rows: number;
 }
 
+// Undo the mirror-3 bank permutation at the translation used by the draw.
+function depthSampleIndex(offset: number, translation: number) {
+    const mask = translation - 32, shift = Math.log2(translation) - 6;
+    const byte = offset ^ ((translation << 3) | 0x40);
+    return ((byte & ~mask) | (((byte & mask) >>> 1) & mask) | ((byte & 0x20) << shift)) / 2;
+}
+
 interface ColorWrite {
     target: ColorTarget;
     start: number;
@@ -295,12 +302,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     pixels.set(source.subarray(start, start + width), destination);
                 } else if (depth) {
                     // A queued texture retains the translation active when drawn.
-                    const mask = depth.translation - 32;
-                    const shift = Math.log2(depth.translation) - 6;
                     for (let i = 0; i < width; i++) {
-                        const byte = ((start + i) * this.bytes) ^ ((depth.translation << 3) | 0x40);
-                        const linear = (byte & ~mask) | (((byte & mask) >>> 1) & mask) | ((byte & 0x20) << shift);
-                        const sample = linear / 2;
+                        const sample = depthSampleIndex((start + i) * this.bytes, depth.translation);
                         const z = source.length / 2 + Math.floor(sample / depth.stride) * drawWidth + sample % depth.stride;
                         pixels[destination + i] = this.bytes === 2 ? source[z] : source[z] | (source[z + 1] << 16);
                     }
@@ -1698,7 +1701,13 @@ export class Framebuffer {
             if (depth) this.depthWrites.delete(pending);
             copyDepth(destination);
         }, address + first * rowBytes, replace ? {writtenRowBytes: rowBytes, replaceOverlaps: true} : undefined);
-        if (depth) this.depthWrites.set(pending, depth);
+        if (depth) {
+            this.depthWrites.set(pending, depth);
+            pending.readHalfword = physical => {
+                const sample = depthSampleIndex(physical - depth.base, depth.translation);
+                return snapshot.readDepth(sample % stride, Math.floor(sample / stride));
+            };
+        }
     }
 
     readFramebuffer() {

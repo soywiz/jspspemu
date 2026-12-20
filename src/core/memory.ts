@@ -48,6 +48,7 @@ interface PendingVramWrite {
     dirtyRowBytes?: number;
     sourceAddress: number;
     finish: (destination?: Uint8Array) => void;
+    readHalfword?: (address: number) => number | undefined;
     overwritten?: VramRange[];
 }
 
@@ -476,6 +477,18 @@ export abstract class Memory {
             if (access === 'read' && write.dirtyRowBytes) {
                 const column = (first - address) % write.rowBytes;
                 if (column >= write.dirtyRowBytes && end - first <= write.rowBytes - column) continue;
+            }
+            // Resolve one isolated depth probe without copying the entire plane.
+            // The CPU now owns these bytes. A different read falls through to
+            // bulk resolution, preserving the probe even if the CPU changed it.
+            if (write.readHalfword && !write.overwritten && !includeOverwritten && access !== 'write' &&
+                size === 2 && !(start & 1) && end - first === 2) {
+                const value = write.readHalfword(start);
+                if (value !== undefined) {
+                    new Uint16Array(this.getBuffer(start), this.getOffsetInBuffer(start), 1)[0] = value;
+                    write.overwritten = [{start, end}];
+                    continue;
+                }
             }
             this.pendingVramWrites.delete(write);
             const destination = new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address);

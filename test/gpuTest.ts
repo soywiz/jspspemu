@@ -3045,6 +3045,52 @@ describe('gpu', () => {
         mixed.release();
     });
 
+    it('downloads one depth probe, keeps the remaining samples pending and preserves later CPU writes', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0xcc000, rows = 272;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: drawWidth, depthOffset: offset, endDepthRow: rows,
+            depthWrites: new Map(), decodeDepth: [], capacity: rows,
+        });
+        const width = drawWidth, pixels = new Uint32Array(width * rows * 2);
+        const buffer = {size: width * rows * snapshotBytesPerPixel} as GPUBuffer;
+        const reads: string[] = [];
+        const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+            available: [buffer], buffers: new Map(), rowData: new Uint32Array(4),
+            canvas: {width, height: rows * 2}, context: {getCurrentTexture: () => ({createView() {}})},
+            device: {
+                queue: {writeBuffer() {}, submit() {}},
+                createCommandEncoder: () => ({finish() {}, beginRenderPass: () => ({
+                    setPipeline() {}, setBindGroup() {}, draw() {}, end() {},
+                    setViewport(...args: number[]) { reads.push(args.slice(0, 4).join()); },
+                })}),
+            },
+            output: {drawImage() {}, getImageData(_x: number, _y: number, w: number, h: number) {
+                if (w === 1 && h === 1) return {data: Uint8ClampedArray.of(0, 0x34, 0x12, 255)};
+                pixels.fill(0xffabcd00);
+                return {data: new Uint8ClampedArray(pixels.buffer)};
+            }},
+        });
+        const mirror = base + Memory.EDRAM_SIZE * 3 + offset;
+        for (const [translation, x, y] of [[1024, 0, 0], [512, 157, 35], [1024, 511, 271]]) {
+            memory.setEdramTranslation(translation);
+            const {snapshot} = pool.capture(buffer.size, {firstColorRow: 0, colorRows: rows, depthRows: rows,
+                stencil: true, columns: width})!;
+            frame.storeDepth(offset, width, snapshot);
+            snapshot.release();
+            const address = memory.mapVramAddress(mirror + 2 * (y * width + x));
+            memory.readVramRange(address, 2);
+            assert.equal(memory.lhu(address), 0x1234);
+            assert.equal(reads.join(), [x,y,1,1].join());
+            memory.sh(address, 0xbeef);
+            assert.equal(memory.lhu(address ^ 2), 0xabcd);
+            assert.equal(memory.lhu(address), 0xbeef);
+            assert.equal(reads.pop(), [0,0,width,rows * 2].join());
+            assert.equal(reads.length, 1);
+            reads.length = 0;
+        }
+    });
+
     it('reads narrow effects at their real width and restores color, stencil and mirrored depth at the GE pitch', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const width = 64, height = 272, offset = 0x158000;
