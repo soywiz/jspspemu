@@ -1925,6 +1925,41 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('keeps intact depth rows behind a color effect and merges a split row through RAM', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, rows = 272, width = 256, pitch = width * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: 512, depthOffset: 0, endDepthRow: rows,
+            depthWrites: new Map(), colorWrites: new Map(), decodeDepth: [], capacity: rows, restoreRGBA: {},
+        });
+        const pixels = Uint32Array.from({length: 512 * rows * 2}, (_, i) => (i * 13 + 19) & 0xffff);
+        let reads = 0;
+        const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeDepth(0, 512, snapshot);
+        const format = PixelFormat.RGBA_8888;
+        frame.storeColor({address, stride: width, width, rows, format, bytes: 4}, snapshot, 0, 137);
+        snapshot.release();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        state.data[GpuOpCodes.TSIZE0] = 0x0808;
+        state.data[GpuOpCodes.TPSM] = format;
+        const original = frame.captureTexture(state.texture)!;
+        assert.equal(reads, 0);
+        const split = 174 * pitch + 20;
+        memory.deferVramWrite(address + split, 4, 4, dst => dst?.fill(0xce), address + split,
+            {replaceOverlaps: true, writtenRowBytes: 4});
+        const changed = frame.captureTexture(state.texture)!;
+        assert.equal(reads, 1);
+        const first: Uint8Array = original.read(), second: Uint8Array = changed.read();
+        const actual = memory.readBytes(address, width * pitch);
+        assert.equal(second.findIndex((value, i) => value !== actual[i]), -1);
+        assert.equal(new DataView(second.buffer).getUint32(split, true), 0xcececece);
+        assert.notEqual(new DataView(first.buffer).getUint32(split, true), 0xcececece);
+        assert.ok(first.every((v, i) => (i >= split && i < split + 4) || v === second[i]));
+        original.release();
+        changed.release();
+    });
+
     it('replaces translated depth without reading older surfaces or discarding gaps between banks', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);

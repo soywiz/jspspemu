@@ -939,19 +939,19 @@ export class Framebuffer {
         if (stride === width) this.captureNarrowRows(ranges, address, format, bytes, width, capturedRows);
         ranges.sort((a, b) => a.first - b.first);
         if (this.decodeDepth && width <= stride && stride % 64 === 0) {
-            // Complete the texture even when filtering or wrapping can reach
-            // beyond the color plane. Leave partial writes to the RAM path.
+            // A color pass can replace the head of a depth plane. Keep the
+            // intact rows resident, leaving split rows for captureGap.
             const pitch = stride * bytes;
             for (const [pending, depth] of this.depthWrites) {
-                if (!this.memory.hasPendingVramWrite(pending.start, pending)) continue;
-                const y = (pending.start - address) / pitch;
-                if (!Number.isInteger(y)) continue;
-                const rows = (pending.end - pending.start) / pitch;
-                const first = Math.max(0, y), end = Math.min(capturedRows, y + rows);
-                if (first >= end || !Number.isInteger(rows)) continue;
-                ranges.push({snapshot: depth.snapshot, offset: (pending.start - depth.base) / bytes + (first - y) * stride,
-                    first, end, x: 0, width, depth: {stride: depth.stride, translation: depth.translation,
-                        decode: encoder => this.decodeDepthRows(encoder, depth, format)}});
+                if ((pending.start - address) % pitch || (pending.end - pending.start) % pitch) continue;
+                for (const range of this.memory.pendingVramRanges(pending, address, address + capturedRows * pitch)) {
+                    const first = Math.ceil((range.start - address) / pitch);
+                    const end = Math.floor((range.end - address) / pitch);
+                    if (first >= end) continue;
+                    ranges.push({snapshot: depth.snapshot, offset: (address - depth.base) / bytes + first * stride,
+                        first, end, x: 0, width, depth: {stride: depth.stride, translation: depth.translation,
+                            decode: encoder => this.decodeDepthRows(encoder, depth, format)}});
+                }
             }
             if (this.depthWrites.size) ranges.sort((a, b) => a.first - b.first);
         }
