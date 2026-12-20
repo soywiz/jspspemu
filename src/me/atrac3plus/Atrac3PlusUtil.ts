@@ -67,6 +67,7 @@ export class Atrac3PlusUtil {
 		bufferSize -= 12
 
         let foundData = false;
+        let loopOffset = 0;
         while (bufferSize >= 8 && !foundData) {
 			const chunkMagic = this.readUnaligned32(mem, currentAddr)
 			const chunkSize = this.readUnaligned32(mem, currentAddr + 4) >>> 0
@@ -128,12 +129,10 @@ export class Atrac3PlusUtil {
 						if (info.atracEndSample > 0) {
 							info.atracEndSample -= 1
 						}
-						if (chunkSize >= 12) {
-							// Is the value at offset 4 ignored?
-							info.atracSampleOffset = this.readUnaligned32(mem, currentAddr + 8) // The loop samples are offset by this value
-						} else {
-							info.atracSampleOffset = this.readUnaligned32(mem, currentAddr + 4) // The loop samples are offset by this value
-						}
+						// Extended FACT carries a separate origin for SMPL loop points.
+						// Only the playback offset counts against the encoded frame capacity.
+						info.atracSampleOffset = this.readUnaligned32(mem, currentAddr + 4)
+						loopOffset = chunkSize >= 12 ? this.readUnaligned32(mem, currentAddr + 8) : info.atracSampleOffset
 						if (log.isTraceEnabled) {
                             log.trace("FACT Chunk: chunkSize=%d, endSample=0x%X, sampleOffset=0x%X".format(chunkSize, info.atracEndSample, info.atracSampleOffset))
                         }
@@ -152,8 +151,8 @@ export class Atrac3PlusUtil {
 								info.loops[i] = loop
 								loop.cuePointID = this.readUnaligned32(mem, loopInfoAddr)
 								loop.type = this.readUnaligned32(mem, loopInfoAddr + 4)
-								loop.startSample = this.readUnaligned32(mem, loopInfoAddr + 8) - info.atracSampleOffset
-								loop.endSample = this.readUnaligned32(mem, loopInfoAddr + 12) - info.atracSampleOffset
+								loop.startSample = this.readUnaligned32(mem, loopInfoAddr + 8)
+								loop.endSample = this.readUnaligned32(mem, loopInfoAddr + 12)
 								loop.fraction = this.readUnaligned32(mem, loopInfoAddr + 16)
 								loop.playCount = this.readUnaligned32(mem, loopInfoAddr + 20)
 
@@ -178,8 +177,10 @@ export class Atrac3PlusUtil {
 			bufferSize -= chunkSize
 		}
 
-		// If a loop end is past the atrac end, assume the atrac end
+		// SMPL can precede FACT, so normalize once both chunks have been read.
 		for (const loop of info.loops) {
+			loop.startSample -= loopOffset
+			loop.endSample -= loopOffset
 			if (loop.endSample > info.atracEndSample) {
 				loop.endSample = info.atracEndSample
 			}
