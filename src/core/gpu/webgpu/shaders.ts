@@ -842,6 +842,8 @@ struct Fragment {
         rgb = blendColor(vec4i(rgb,rgba.a),dest,alpha);
     } else if (has(DoubleAlphaAdd)) {
         rgb = term(rgb, vec3i(2 * rgba.a));
+        // Only the blend unit consumes this alpha. Stencil writes are separate.
+        rgba.a = min(255, 2 * rgba.a);
     } else if (has(FixedSource)) {
         rgb = term(rgb, p.fixSource.rgb);
     }

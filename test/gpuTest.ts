@@ -4438,7 +4438,31 @@ describe('gpu', () => {
         assert.equal(blend()?.constant, 0x80ff00);
     });
 
-    it('precomputes twice-source-alpha addition only when WebGPU can add the destination unchanged', () => {
+    it('uses the inverse doubled source alpha as a native destination factor in fast RGBA5551', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.DITHERENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0x76;
+        const blend = nativeColorBlend(state, false);
+        assert.ok(blend?.doubleAlphaAdd);
+        assert.equal(blend?.component.srcFactor, 'one');
+        assert.equal(blend?.component.dstFactor, 'one-minus-src-alpha');
+        assert.equal(pipelineState(state, PrimitiveType.TriangleStrip, blend?.component).writeMask, 7);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        for (const [opcode, value] of [
+            [GpuOpCodes.ALPHA, 0x176], [GpuOpCodes.ALPHA, 0x66], [GpuOpCodes.PMSKC, 0x80],
+            [GpuOpCodes.LOGICOPENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5650],
+        ]) {
+            const previous = data[opcode];
+            data[opcode] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[opcode] = previous;
+        }
+    });
+
+    it('precomputes twice-source-alpha addition with a fixed white destination', () => {
         const state = new GpuState();
         const data = state.data;
         data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;

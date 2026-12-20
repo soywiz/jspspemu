@@ -73,14 +73,15 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
     if (max4444) return {component: {operation: 'max', srcFactor: 'one', dstFactor: 'one'}};
-    // A white fixed factor leaves the destination unchanged. Compute the GE
-    // source term in the shader since doubling normalized alpha would clamp it.
-    // Fast RGBA5551, like other native blends, quantizes on resolve instead of after every layer.
+    // Compute the source term before normalized attachment alpha clamps. The
+    // destination can use either a unit factor or the saturated inverse of 2a.
     const additiveSource = state.drawPixelFormat === PixelFormat.RGBA_8888 ||
         (fastBlend16Bit && state.drawPixelFormat === PixelFormat.RGBA_5551);
+    const inverseDouble = functionDestination === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_SRC_ALPHA;
     if (!precise && additiveSource && equation === GuBlendingEquation.Add &&
-        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && unitDestination) {
-        return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, doubleAlphaAdd: true};
+        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && (unitDestination || inverseDouble)) {
+        return {component: {operation: 'add', srcFactor: 'one', dstFactor: inverseDouble ? 'one-minus-src-alpha' : 'one'},
+            doubleAlphaAdd: true};
     }
     // Mirror PSP stencil in attachment alpha for additive draws. A passing
     // fragment must replace both values, and a failed one must leave both alone.

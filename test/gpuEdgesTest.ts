@@ -630,6 +630,33 @@ describe('WebGPU scaled edges', () => {
                     assert.equal(color(alpha % 16, alpha >> 4), expected);
                 }
             }
+            buffer.reset();
+            data[Op.ALPHA] = 0x76;
+            data[Op.DITHERENABLE] = 0;
+            const background = layer(false);
+            data[Op.DITHERENABLE] = 1;
+            const overlay = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, layer(true)]);
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                copies = 0;
+                await driver.drawBatchesTransfer(overlay);
+                assert.equal(copies, precise ? 1 : 0);
+                const color = await pixels(driver);
+                for (let alpha = 0; alpha < 256; alpha++) {
+                    const pixel = color(alpha % 16, alpha >> 4);
+                    for (const shift of [0, 8, 16]) {
+                        const rgb5 = (v: number) => (v & 0xf8) | (v >> 5);
+                        const src = (0x914721 >> shift) & 255, dst = rgb5(src);
+                        const term = ((2 * src + 1) * (4 * alpha + 1)) >> 10;
+                        const inverse = 255 - 2 * alpha;
+                        const dither = (alpha & 0x30) === 0 ? 1 : 0;
+                        const rhs = precise ? Math.sign(inverse) * (((2 * dst + 1) * (2 * Math.abs(inverse) + 1)) >> 10) :
+                            dst * Math.max(0, inverse) / 255;
+                        const sum = Math.min(255, term + rhs + dither);
+                        assert.ok(Math.abs(((pixel >> shift) & 255) - (precise ? rgb5(sum) : sum)) <= (precise ? 0 : 1));
+                    }
+                }
+            }
         } finally {
             driver.dispose();
         }
