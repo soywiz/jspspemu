@@ -1,4 +1,5 @@
 import {AcceptCallbacks, Cancelable, mac2string} from "../../global/utils";
+import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {decodePtp, encodePtp, ptpPacketType, PtpMessage, RemotePtpConnection} from "../manager/adhoc_ptp";
@@ -81,6 +82,17 @@ const enum SocketAlert {
 }
 
 export class sceNetAdhoc {
+    private static readonly receivePtp = registerStateCallback('adhoc.receivePtp',
+        (module: sceNetAdhoc, packet: NetPacket) => module.receivePtpPacket(packet));
+    private static readonly updatePeers = registerStateCallback('adhoc.updatePeers',
+        (module: sceNetAdhoc, peers: AdhocPeer[]) => module.updatePtpPeers(peers));
+    private static readonly receivePdp = registerStateCallback('adhoc.receivePdp',
+        ({module, id}: {module: sceNetAdhoc, id: number}, packet: NetPacket) => {
+            if (packet.type !== PDP_PACKET_TYPE || module.context.netManager.adhocGroup === undefined) return;
+            const socket = module.pdps.get(id);
+            if (socket) module.queuePdp(socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
+        });
+
     private partition?: MemoryPartition;
     private readonly pdps = new Map<number, PdpSocket>();
     private readonly ptps = new Map<number, PtpSocket>();
@@ -100,8 +112,8 @@ export class sceNetAdhoc {
         if (this.partition) return Errors.ERROR_NET_ADHOC_ALREADY_INITIALIZED;
         this.partition = this.context.memoryManager.kernelPartition.allocateLow(0x4000);
         const network = this.context.netManager;
-        this.remotePackets = network.onPacket.add(packet => this.receivePtpPacket(packet));
-        this.remotePeers = network.onAdhocPeersChanged.add(peers => this.updatePtpPeers(peers));
+        this.remotePackets = network.onPacket.add(sceNetAdhoc.receivePtp(this));
+        this.remotePeers = network.onAdhocPeersChanged.add(sceNetAdhoc.updatePeers(this));
         this.context.threadManager.clock.advanceMicroseconds(31);
         return 0;
     }
@@ -218,11 +230,7 @@ export class sceNetAdhoc {
 
         const socket: PdpSocket = {
             mac: localMac, port, capacity: Math.max(0, bufferSize), queuedBytes: 0, alerts: 0, datagrams: [],
-            listener: network.onmessage(port).add(packet => {
-                if (packet.type === PDP_PACKET_TYPE && network.adhocGroup !== undefined) {
-                    this.queuePdp(socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
-                }
-            }),
+            listener: network.onmessage(port).add(sceNetAdhoc.receivePdp({module: this, id})),
         };
         this.pdps.set(id, socket);
         this.context.threadManager.clock.advanceMicroseconds(23);

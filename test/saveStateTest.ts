@@ -9,6 +9,7 @@ import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
+import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
@@ -72,6 +73,48 @@ describe('save states', () => {
             restored.context.threadManager.clock.leaveIdle();
             decodeState(bytes, restored.bindings, 'hle').restore();
             for (const [index, name] of modules.entries()) assert.ok(restored.manager.getByName(name) === wrappers[index]);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('restores offline ad hoc listeners, pending datagrams and cancellation in a fresh launch', () => {
+        const original = freshHleRuntime();
+        const restored = freshHleRuntime();
+        try {
+            const adhoc = original.manager.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)!;
+            const net = original.context.netManager;
+            assert.equal(adhoc.sceNetAdhocInit(), 0);
+            net.adhocGroup = 'LOCAL';
+            const id = adhoc.sceNetAdhocPdpCreate(Stream.fromUint8Array(net.mac), 1234, 64, 0);
+            assert.ok(id > 0);
+            const packet = {type: 'sceNetAdhocPdpSend', port: 1234, mac: net.mac, payload: new Uint8Array([42])};
+            net.onmessage(1234).dispatch(packet);
+            original.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, original.bindings, 'adhoc', 0, false);
+            const module = restored.manager.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)!;
+            restored.context.threadManager.clock.leaveIdle();
+            decodeState(bytes, restored.bindings, 'adhoc').restore();
+
+            const network = restored.context.netManager;
+            assert.equal(network.onPacket.length, 1);
+            assert.equal(network.onAdhocPeersChanged.length, 1);
+            network.onAdhocPeersChanged.dispatch([]);
+            network.onmessage(1234).dispatch({...packet, payload: new Uint8Array([77])});
+            const thread = restored.context.threadManager.create('receive', 0x08810000, 0x20);
+            for (const expected of [42, 77]) {
+                const data = Stream.fromSize(1);
+                const size = Stream.fromSize(4);
+                size.slice().writeInt32(data.available);
+                assert.equal(module.sceNetAdhocPdpRecv(id, null, null, data.slice(), size, 0, 1, thread), 0);
+                assert.equal(data.readUInt8(), expected);
+            }
+            assert.equal(module.sceNetAdhocTerm(), 0);
+            assert.equal(network.onmessage(1234).length, 0);
+            assert.equal(network.onPacket.length, 0);
+            assert.equal(network.onAdhocPeersChanged.length, 0);
+            assert.equal(net.onPacket.length, 1);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();
