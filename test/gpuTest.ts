@@ -4329,6 +4329,11 @@ describe('gpu', () => {
         assert.equal(run(0x100000, 0x1133), '12');
         assert.equal(run(0x100000, 0x1133, false), '4,4');
         assert.equal(run(0x100000, 0x1133, true, false), '4,4');
+        assert.equal(run(0x100000, 0x111a), '12');
+        assert.equal(run(0, 0x111a), '6;6');
+        assert.equal(run(0x100000, 0x111a, false), '4,4');
+        assert.equal(run(0x100000, 0x111a, true, false), '4,4');
+        assert.equal(run(0x100000, 0x1102), '4,4');
     });
 
     it('batches cull changes on mipmapped strips while preserving front faces and the last GE direction', () => {

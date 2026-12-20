@@ -770,7 +770,10 @@ export class OptimizedDrawBuffer {
         // interpolation path. Preserve GE texture planes for pixel-aligned blits.
         if (format.hasWeight) return true;
         const texture = state.texture;
-        return type === PrimitiveType.TriangleStrip && format.hasTexture && format.hasNormal &&
+        // Short strips with baked vertex colors can omit normals entirely.
+        const coloredStrip = count <= 16 && format.hasColor && format.position === NumericEnum.Short &&
+            format.texture === NumericEnum.Short;
+        return type === PrimitiveType.TriangleStrip && format.hasTexture && (format.hasNormal || coloredStrip) &&
             state.clipPlane.enabled && state.depthTest.enabled && state.isTextured && renderer.enableBilinear === true &&
             texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS && !texture.mipmapMaxLevel &&
             (texture.filterMinification & texture.filterMagnification & 1) !== 0;
