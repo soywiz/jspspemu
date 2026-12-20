@@ -75,6 +75,10 @@ export interface PgfGlyph {
 }
 
 export class PgfFont {
+    get name() {
+        return String.fromCharCode(...this.data.subarray(53, 117)).split('\0', 1)[0];
+    }
+
     readonly firstCharacter: number;
     readonly horizontalSize: number;
     readonly verticalSize: number;

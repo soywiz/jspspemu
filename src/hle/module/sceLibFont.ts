@@ -64,6 +64,11 @@ interface FontLibrary {
 	bitmap: {address: number, size: number} | null;
 }
 
+interface FontGlyph extends PgfGlyph {
+	sourceWidth?: number;
+	pixels?: Uint8Array;
+}
+
 interface LoadedFont {
 	library: FontLibrary;
 	font: PgfFont;
@@ -696,23 +701,66 @@ export class sceLibFont {
 		destination.writeUInt16(glyph.shadowFlags).writeUInt16(glyph.shadowId);
 	}
 
-	private findGlyph(font: LoadedFont, character: number, shadow = false) {
+	private findGlyph(font: LoadedFont, character: number, shadow = false): FontGlyph | null {
 		character &= 0xFFFF;
 		if (character < font.font.firstCharacter) return null;
 		const alternate = this.context.memory.lhu(font.library.handle + 0x48);
 		if (shadow) return font.font.readShadow(character) ?? font.font.readShadow(alternate);
 		const glyph = font.font.readGlyph(character);
-		// The bundled Sazanami font has metrics for these symbols but a
-		// solid 5x5 placeholder bitmap. Keep custom fonts and real glyphs.
-		if (font.key === 'jpn0.pgf' && glyph?.width === 5 && glyph.height === 5 && glyph.left === 7 && glyph.top === 10) {
-			return this.systemSymbol(font.font, character, glyph);
+		if (font.key === 'jpn0.pgf' && glyph && font.font.name === 'Sazanami Gothic') {
+			if (glyph.width === 5 && glyph.height === 5 && glyph.left === 7 && glyph.top === 10) {
+				return this.systemSymbol(font.font, character, glyph);
+			}
+			// The bundled font pairs fixed-cell Latin bitmaps with proportional
+			// metrics. Fit the ink to that box without changing the pen advance.
+			if (character > 0x20 && character <= 0xff && glyph.width) {
+				const inkWidth = glyph.metrics[0][0] / 64;
+				if (inkWidth >= 0.5 && inkWidth <= 127) {
+					// Keep native stroke weights when there is room for the original.
+					const width = Math.min(glyph.width, Math.round(inkWidth));
+					const left = Math.round(glyph.metrics[1][0] / 64 + (inkWidth - width) / 2);
+					return {...glyph, sourceWidth: glyph.width, width, left};
+				}
+			}
 		}
 		return glyph ?? font.font.readGlyph(alternate);
 	}
 
-	private systemSymbol(font: PgfFont, character: number, glyph: PgfGlyph): PgfGlyph {
+	private decodeGlyph(font: PgfFont, glyph: FontGlyph) {
+		if (glyph.pixels) return glyph.pixels;
+		const {width, height, sourceWidth} = glyph;
+		if (!sourceWidth || sourceWidth === width) return font.decodeBitmap(glyph);
+		// Decode the original RLE row boundaries before resizing the coverage.
+		const source = font.decodeBitmap({...glyph, width: sourceWidth});
+		if (!source) return null;
+		const pixels = new Uint8Array(width * height);
+		for (let x = 0; x < width; x++) {
+			const u = Math.max(0, Math.min(sourceWidth - 1, (x + 0.5) * sourceWidth / width - 0.5));
+			const left = Math.floor(u), right = Math.ceil(u), fraction = u - left;
+			for (let y = 0; y < height; y++) {
+				const start = y * sourceWidth;
+				pixels[y * width + x] = Math.round(source[start + left] * (1 - fraction) + source[start + right] * fraction);
+			}
+		}
+		return pixels;
+	}
+
+	private systemSymbol(font: PgfFont, character: number, glyph: PgfGlyph): FontGlyph {
 		let source: number;
 		switch (character) {
+			case 0x2122: { // ™
+				const pixels = Uint8Array.from([
+					'###### ##   ##',
+					'###### ### ###',
+					'  ##   ### ###',
+					'  ##   ## # ##',
+					'  ##   ## # ##',
+					'  ##   ##   ##',
+					'  ##   ##   ##',
+					'  ##   ##   ##',
+				].join(''), pixel => pixel === '#' ? 15 : 0);
+				return {...glyph, width: 14, height: 8, left: 0, top: 14, pixels};
+			}
 			case 0x2573: source = 0x00d7; break; // ╳ from ×
 			case 0x25c0: source = 0x25b2; break; // ◀ from ▲
 			case 0x25b6: source = 0x25bc; break; // ▶ from ▼
@@ -791,7 +839,7 @@ export class sceLibFont {
 				const bitmap = memory.getPointerU8Array(cache.addresses[1], length);
 				return this.renderLoadedGlyph(font, glyph, image, clipX, clipY, clipWidth, clipHeight, bitmap);
 			}
-			const bitmap = glyph && font.font.decodeBitmap(glyph);
+			const bitmap = glyph && this.decodeGlyph(font.font, glyph);
 			if (!glyph || !bitmap) return 0;
 			const generation = thread.state;
 			this.allocateGuestBlocks(thread, font.library, [glyph.record.length, bitmap.length], addresses => {
@@ -816,7 +864,7 @@ export class sceLibFont {
 		return this.loadUserGlyph(thread, font, character, shadow, (status, complete) => complete(status || draw())) ?? draw();
 	}
 
-	private renderLoadedGlyph(font: LoadedFont, glyph: PgfGlyph | null, image: Stream,
+	private renderLoadedGlyph(font: LoadedFont, glyph: FontGlyph | null, image: Stream,
 		clipX: number, clipY: number, clipWidth: number, clipHeight: number, cachedBitmap?: Uint8Array) {
 		if (!glyph) return 0;
 		const format = image.readUInt32();
@@ -840,7 +888,7 @@ export class sceLibFont {
 		const lastY = Math.min(y + glyph.height, bufferHeight,
 			clipHeight < 0 ? bufferHeight : Math.max(clipY, 0) + clipHeight);
 		if (firstX >= lastX || firstY >= lastY) return 0;
-		const bitmap = cachedBitmap ?? font.font.decodeBitmap(glyph);
+		const bitmap = cachedBitmap ?? this.decodeGlyph(font.font, glyph);
 		if (!bitmap) return 0;
 
 		const scale = isPacked ? 1 : 17;
