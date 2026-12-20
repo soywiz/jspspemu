@@ -384,9 +384,8 @@ export class sceMpeg {
 		const mpeg = this.getMpeg(mpegAddr);
 		const au = this.context.memory.getPointerStream(auAddr);
 		if (!mpeg || !au || au.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		const track = mpeg.streams.get(streamId);
-		if (!track || track.video !== video || !track.reader) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		if (!mpeg.hasTrack(track)) return SceKernelErrors.ERROR_MPEG_NO_DATA;
+		const track = mpeg.requestTrack(streamId, video);
+		if (!track) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const unit = mpeg.getAu(track, auAddr);
 		if (unit) return this.finishOperation(thread, 100, writeAu(au, attributes, unit, video));
 		if (!video) return SceKernelErrors.ERROR_MPEG_NO_DATA;
@@ -718,8 +717,22 @@ class Mpeg {
 		return track;
 	}
 
-	hasTrack(track: MpegTrack) {
-		return track.video || !this.audioStreams || this.audioStreams.includes(track.num);
+	private retainsPackets(track: MpegTrack) {
+		return track.video || track.requested || !this.audioStreams || this.audioStreams.includes(track.num);
+	}
+
+	requestTrack(id: number, video: boolean) {
+		let track = this.streams.get(id);
+		if (!track || track.video !== video || !track.reader) return;
+		// Some multilingual movies list only the first language in the PSMF header.
+		// Start an unlisted reader at the oldest retained sector on its first request.
+		if (!this.retainsPackets(track)) {
+			track.active = false;
+			track = this.openTrack(track.type, track.num);
+			this.streams.set(id, track);
+		}
+		track.requested = true;
+		return track;
 	}
 
 	availablePackets(ring: Pick<RingBuffer, 'packets' | 'packetsAvail'>) {
@@ -840,7 +853,7 @@ class Mpeg {
 		if (!ring) return;
 		let oldest = this.bytesWritten;
 		for (const track of this.streams.values()) {
-			if (track.reader && this.hasTrack(track)) oldest = Math.min(oldest, track.readOffset);
+			if (track.reader && this.retainsPackets(track)) oldest = Math.min(oldest, track.readOffset);
 		}
 		// The ring's public counters record input. The Media Engine owns the decoded packet cursor.
 		this.bufferedPackets = ring.packetsWritten - Math.floor(oldest / sceMpeg.RING_BUFFER_PACKET_SIZE);
@@ -864,6 +877,7 @@ class Mpeg {
 
 class MpegTrack {
 	active = true;
+	requested = false;
 	needsPackets = false;
 	get video() { return this.type === StreamType.Avc; }
 	reader?: PsmfVideoReader | PsmfAtracReader;

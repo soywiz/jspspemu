@@ -97,6 +97,56 @@ describe('MPEG ring buffer', () => {
         }
     });
 
+    it('reads the requested ATRAC substream when a PSMF header only lists the first language', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000, work = 0x08820000, ringAddress = 0x08811000;
+            const data = 0x08812000, au = 0x0881b000, header = 0x0881c000;
+            const ring = memory.getPointerStream(ringAddress, 48)!;
+            const thread = threadManager.create('MPEG languages', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const mpeg = new sceMpeg(emulator.context);
+            assert.equal(mpeg.sceMpegRingbufferConstruct(ring, 1, data, mpeg.sceMpegRingbufferQueryMemSize(1), 0, 0, thread.state), 0);
+            assert.equal(mpeg.sceMpegCreate(handle, work, sceMpeg.MPEG_MEMSIZE, ringAddress, 512, 0, 0, thread), 0);
+            const view = memory.getPointerDataView(header, 2048);
+            view.setUint32(0, 0x50534d46);
+            view.setUint32(8, 2048);
+            view.setUint32(12, 8192);
+            view.setUint16(0x80, 2);
+            view.setUint8(0x82, 0xe0);
+            view.setUint16(0x92, 0xbd00);
+            assert.equal(mpeg.sceMpegQueryStreamOffset(handle, header, memory.getPointerStream(au, 4)!), 0);
+            const session = mpeg['getMpeg'](handle)!;
+            assert.equal(session.audioStreams?.join(), '0');
+            const spanish = mpeg.sceMpegRegistStream(handle, 1, 2);
+            const missing = mpeg.sceMpegRegistStream(handle, 1, 3);
+            const sector = memory.getPointerU8Array(data, 2048)!;
+            const packet = (id: number) => [0, 0, 1, 0xbd, 0, 23, 0x80, 0, 0, id, 0, 0, 0,
+                0x0f, 0xd0, 0, 0, 0, 0, 0, 0, ...new Uint8Array(8).fill(id)];
+            // Unrequested languages must not pin the first sector. Reuse it for the next pair of packets.
+            sector.fill(0xff);
+            session.addPackets(1);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 1);
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            sector.set([...packet(0), ...packet(2)]);
+            session.addPackets(1);
+            assert.equal(mpeg.sceMpegGetAtracAu(handle, spanish, au, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            assert.equal(mpeg.sceMpegGetAtracAu(handle, missing, au + 32, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            await waitAsync(0);
+            mpeg.sceMpegUnRegistStream(handle, video);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 0);
+            assert.equal(mpeg.sceMpegGetAtracAu(handle, spanish, au, null, thread), 0);
+            assert.equal(session.units.get(au)!.unit.bytes.join(), '2,2,2,2,2,2,2,2');
+            assert.equal(mpeg.sceMpegGetAtracAu(handle, missing, au + 32, null, thread), SceKernelErrors.ERROR_MPEG_NO_DATA);
+            await waitAsync(0);
+            assert.equal(mpeg.sceMpegRingbufferAvailableSize(ring), 1);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reuses a sector while an AVC delimiter straddles a ring wrap', async () => {
         const emulator = new Emulator();
         emulator.start();
