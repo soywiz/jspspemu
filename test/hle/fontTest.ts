@@ -16,62 +16,69 @@ describe('sceLibFont', () => {
             allocations: [], reserved: new Set(), bitmap: null},
     }, character)!;
 
-    it('fits Latin ink to the proportional bearings and advances of the bundled Japanese font', () => {
-        const narrow = lookup(0x69), wide = lookup(0x57);
-        assert.equal(narrow.left, 1);
-        assert.equal(narrow.width, 2);
-        assert.equal(wide.width, 10);
-        assert.equal(wide.left, 4);
-        assert.equal(lib['decodeGlyph'](pgf, wide)!.join(), pgf.decodeBitmap(pgf.readGlyph(0x57)!)!.join());
-        assert.equal(lookup(0x2f).width, 8);
-        // Last sample in the second row interpolates 11 and 8 at 9 + 13/16.
-        assert.equal(lib['decodeGlyph'](pgf, lookup(0x2f))![15], 9);
-        for (const code of [0x69, 0x57, 0x2f, 0xe9]) {
-            const glyph = lookup(code), original = pgf.readGlyph(code)!;
-            assert.equal(glyph.metrics[3][0], original.metrics[3][0]);
+    it('uses the bundled Japanese glyphs at their native bearings and advances', () => {
+        assert.equal(pgf.name, 'FTT-NewRodin Pro DB');
+        for (const [character, width, left, advance] of [[0x69, 4, 0, 272], [0x57, 18, 0, 1136],
+            [0x2f, 8, 1, 624], [0xe9, 12, 0, 720], [0x3042, 16, 1, 1152]]) {
+            const glyph = lookup(character);
+            assert.equal(glyph.width, width);
+            assert.equal(glyph.left, left);
+            assert.equal(glyph.metrics[3][0], advance);
             const pixels = lib['decodeGlyph'](pgf, glyph)!;
-            assert.equal(pixels.length, glyph.width * original.height);
+            assert.equal(pixels.length, width * glyph.height);
+            assert.equal(pixels.join(), pgf.decodeBitmap(pgf.readGlyph(character)!)!.join());
             assert.ok(pixels.some(value => value > 0) && pixels.some(value => value === 0));
         }
-        assert.equal(lookup(0x69, 'file:custom.pgf').left, 4);
-        const other = readFileSync('data/flash0/font/jpn0.pgf');
-        other[53] = 0;
-        assert.equal(lookup(0x69, 'jpn0.pgf', new PgfFont(other)).left, 4);
-        assert.equal(lookup(0x3042).width, pgf.readGlyph(0x3042)!.width);
     });
 
-    it('replaces only the bundled trademark placeholder and retains its advance', () => {
-        const tm = lookup(0x2122);
-        assert.equal(tm.width, 14);
-        assert.equal(tm.top, 14);
-        assert.equal(tm.metrics[3][0], pgf.readGlyph(0x2122)!.metrics[3][0]);
-        const pixels = lib['decodeGlyph'](pgf, tm)!;
-        assert.equal(pixels.length, tm.width * tm.height);
-        assert.ok(pixels[0] && !pixels[6] && pixels[7]);
-        assert.equal(lookup(0x2122, 'file:custom.pgf').width, 5);
-    });
-
-    it('uses the cross bitmap and retains the original Japanese symbol advance', () => {
-        const cross = lookup(0x2573);
-        assert.equal(cross.width, 14);
-        assert.equal(cross.height, 14);
-        assert.equal(cross.metrics[3][0], pgf.readGlyph(0x2573)!.metrics[3][0]);
-        assert.equal(pgf.decodeBitmap(cross)!.join(), pgf.decodeBitmap(pgf.readGlyph(0xd7)!)!.join());
-        assert.equal(lookup(0x2573, 'file:custom.pgf').width, 5);
-        assert.equal(lookup(0x25cb).width, 17);
+    it('renders the supplied trademark, cross and circle without placeholder substitution', () => {
+        for (const [code, width, height] of [[0x2122, 9, 6], [0x2573, 9, 16], [0x25cb, 16, 16]]) {
+            const glyph = lookup(code);
+            assert.equal(glyph.width, width);
+            assert.equal(glyph.height, height);
+            const pixels = lib['decodeGlyph'](pgf, glyph)!;
+            assert.equal(pixels.join(), pgf.decodeBitmap(lookup(code, 'file:custom.pgf'))!.join());
+            assert.ok(pixels.some(value => value > 0));
+        }
     });
 
     it('points the filled and outline triangles in the requested direction', () => {
-        for (const [symbol, source] of [[0x25c0, 0x25b2], [0x25b6, 0x25bc], [0x25c1, 0x25b3], [0x25b7, 0x25bd]]) {
-            const arrow = lookup(symbol), vertical = pgf.readGlyph(source)!;
-            assert.equal(arrow.width, vertical.height);
-            assert.equal(arrow.height, vertical.width);
-            const actual = pgf.decodeBitmap(arrow)!, original = pgf.decodeBitmap(vertical)!;
-            for (let y = 0; y < arrow.height; y++) {
-                for (let x = 0; x < arrow.width; x++) {
-                    assert.equal(actual[y * arrow.width + x], original[x * vertical.width + y]);
-                }
+        for (const code of [0x25c0, 0x25b6, 0x25c1, 0x25b7]) {
+            const glyph = lookup(code), pixels = lib['decodeGlyph'](pgf, glyph)!;
+            // The broad side carries more ink than the point.
+            let moment = 0;
+            for (let i = 0; i < pixels.length; i++) {
+                moment += pixels[i] * (2 * (i % glyph.width) + 1 - glyph.width);
+            }
+            assert.ok(code === 0x25c0 || code === 0x25c1 ? moment > 0 : moment < 0);
+        }
+    });
+
+    it('reads accented Latin characters in all sixteen faces and Hangul from the Korean face', () => {
+        for (let index = 0; index < 16; index++) {
+            const face = new PgfFont(readFileSync(`data/flash0/font/ltn${index}.pgf`));
+            assert.equal(face.name, index % 2 ? 'FTT-Matisse Pro Latin' : 'FTT-NewRodin Pro Latin');
+            for (const character of 'ñéÁ') {
+                const glyph = face.readGlyph(character.charCodeAt(0))!;
+                assert.ok(glyph.metrics[3][0] > 0 && face.decodeBitmap(glyph)!.some(pixel => pixel > 0));
             }
         }
+        const korean = new PgfFont(readFileSync('data/flash0/font/kr0.pgf'));
+        assert.equal(korean.name, 'AsiaKNHH-SONY-uni');
+        assert.equal(korean.readGlyph(0xd55c)!.width, 16);
+        assert.ok(korean.decodeBitmap(korean.readGlyph(0xae00)!)!.some(pixel => pixel > 0));
+    });
+
+    it('still corrects the misplaced narrow i in a legacy save without changing user fonts', () => {
+        class LegacyJapaneseFace extends PgfFont {
+            get name() { return 'Sazanami Gothic'; }
+            readGlyph(code: number) {
+                const glyph = super.readGlyph(code)!;
+                return {...glyph, width: 2, left: 4, metrics: [[242, 0], [0, 0], [0, 0], [312, 0]] as [number, number][]};
+            }
+        }
+        const legacy = new LegacyJapaneseFace(readFileSync('data/flash0/font/jpn0.pgf'));
+        assert.equal(lookup(0x69, 'jpn0.pgf', legacy).left, 1);
+        assert.equal(lookup(0x69, 'file:custom.pgf', legacy).left, 4);
     });
 });

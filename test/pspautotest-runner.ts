@@ -432,20 +432,17 @@ function normalizeOutput(text: string, name: string) {
 }
 
 function bundledFontReference(hardware: string) {
-    // The bundled PGF contains a 9 by 14 H. Its 45-byte payload expands to 126 bytes.
-    // These rows were decoded from the bundled file's PGF tables and RLE data independently of the emulator.
-    const rows = [...Array<string>(6).fill('740000074'), '777777774', '760000074', ...Array<string>(6).fill('740000074')];
-    let freeIndex = 0;
+    // PPSSPP's jpn0.pgf has a 15 by 15 H. fonttest prints the low three
+    // bits of each coverage byte. Keep all allocator callback addresses.
+    const stem = '277400000000776';
+    const rows = ['056100000000562', ...Array<string>(5).fill(stem), '277666666666776',
+        '277555555555776', ...Array<string>(5).fill(stem), '277300000000776', '033000000000330'];
     return hardware
-        .replace('Font_Alloc(00000000, 71)\nFont_Alloc(00000000, 210)', 'Font_Alloc(00000000, 45)\nFont_Alloc(00000000, 126)')
+        .replace('Font.maxGlyphLeftXYF: 15.750000,', 'Font.maxGlyphLeftXYF: 3.750000,')
+        .replace('Font_Alloc(00000000, 71)\nFont_Alloc(00000000, 210)', 'Font_Alloc(00000000, 66)\nFont_Alloc(00000000, 225)')
         .replace(/^([\dA-F]{8}): [0-7]{32}$/gm, (_, address) => {
             const row = rows[Number.parseInt(address, 16) / 32] ?? '';
             return `${address}: ${row.padEnd(32, '0')}`;
-        })
-        .replace(/^(Font_Free\(00000000, )([\dA-F]{8})\)$/gm, (line, prefix, address) => {
-            // Including the allocator's header, the bundled payload consumes one fewer heap block.
-            if (freeIndex++ !== 10) return line;
-            return `${prefix}${(Number.parseInt(address, 16) - 16).toString(16).toUpperCase().padStart(8, '0')})`;
         });
 }
 

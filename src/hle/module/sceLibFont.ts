@@ -33,6 +33,12 @@ const internalFontSizes = [1581700, 69108, 65124, 72948, 67700, 72828, 68220, 77
 	41000, 40164, 42692, 41488, 43136, 41772, 45184, 43044, 394192];
 const internalFontCacheSizes = [145844, 16680, 16920, 16872, 17112, 16648, 16928, 16792, 17160,
 	16192, 16476, 16300, 16656, 16176, 16436, 16272, 16704, 51856];
+// Guest allocation callbacks describe firmware tables, independent of the
+// replacement PGF's byte layout. Preserve the individual blocks where known.
+const internalFontCacheBlocks = new Map([
+	['jpn0.pgf', [2040, 2040, 2040, 848, 1020, 0, 0, 114632, 23224]],
+	['ltn0.pgf', [2040, 1760, 648, 1144, 648, 0, 0, 9872, 568]],
+]);
 const internalFonts = [
 	{file: 'jpn0.pgf', name: 'FTT-NewRodin Pro DB', size: 10.125, family: 1, style: 103, language: 1, country: 1},
 	...Array.from({length: 16}, (_, index) => {
@@ -371,8 +377,7 @@ export class sceLibFont {
 		pgf: PgfFont, style: FontStyle | null, size: number, onDemand: boolean, error: Stream, done: (value: number) => void,
 		source?: UserFontFile) {
 		const {handle, library, key} = slot;
-		const cacheSizes = style && onDemand ? pgf.cacheAllocationSizes : [];
-		const sizes = cacheSizes.reduce((sum, bytes) => sum + bytes, 0) === size ? cacheSizes : [size];
+		const sizes = (style && onDemand ? internalFontCacheBlocks.get(style.file) : undefined) ?? [size];
 		this.allocateGuestBlocks(thread, library, sizes, blocks => {
 			library.reserved.delete(handle);
 			if (!blocks) {
@@ -707,6 +712,7 @@ export class sceLibFont {
 		const alternate = this.context.memory.lhu(font.library.handle + 0x48);
 		if (shadow) return font.font.readShadow(character) ?? font.font.readShadow(alternate);
 		const glyph = font.font.readGlyph(character);
+		// Older save states can still contain the former Sazanami face.
 		if (font.key === 'jpn0.pgf' && glyph && font.font.name === 'Sazanami Gothic') {
 			if (glyph.width === 5 && glyph.height === 5 && glyph.left === 7 && glyph.top === 10) {
 				return this.systemSymbol(font.font, character, glyph);

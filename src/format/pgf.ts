@@ -317,15 +317,6 @@ export class PgfFont {
 
     get bitsPerPixel() { return this.view.getUint8(34); }
     get metadataSize() { return this.glyphOffset / 8 - pgfHeaderSize; }
-    get cacheAllocationSizes() {
-        const tables = this.metricTables.map(table => table.length * 8);
-        const packed = ({width, count}: PackedTable) => packedTableSize(count, width);
-        const revision3 = this.view.getUint32(8, true) === 3;
-        return [...tables, packed(this.shadowMap),
-            revision3 ? 4 * this.view.getUint16(pgfHeaderSize + 4, true) : 0,
-            revision3 ? 4 * this.view.getUint16(pgfHeaderSize + 12, true) : 0,
-            packed(this.characterMap), packed(this.characterPointers)];
-    }
 }
 
 registerStateTypes('pgf', {PgfFont});
