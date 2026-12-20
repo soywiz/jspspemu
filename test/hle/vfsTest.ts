@@ -7,7 +7,8 @@ import {parseIntFormat} from "../../src/global/math";
 import {Iso} from "../../src/format/iso";
 import {Psf} from "../../src/format/psf";
 import {IsoVfs} from "../../src/hle/vfs/vfs_iso";
-import {FileOpenFlags} from "../../src/hle/vfs/vfs";
+import {FileOpenFlags, VfsEntry} from "../../src/hle/vfs/vfs";
+import {decodeState, encodeState, prepareStateResources, StateBindings} from "../../src/emu/persistent_state";
 import {StorageVfs} from "../../src/hle/vfs/vfs_storage";
 import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {MemoryVfs} from "../../src/hle/vfs/vfs_memory";
@@ -81,6 +82,41 @@ describe('vfs', async () => {
             assert.equal(-7, v[6])
         }
 	});
+
+    it('preserves earlier chunks when a PSP installer reopens with O_TRUNC and seeks before writing', async () => {
+        const storage = new StorageVfs('truncate-chunks');
+        const flags = FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate;
+        await storage.writeAllAsync('archive', Uint8Array.of(1, 2, 3, 4, 5).buffer);
+        const file = await storage.openAsync('archive', flags, 0);
+        assert.equal(file.size, 0);
+        assert.equal((await storage.getStatAsync('archive')).size, 0);
+        await file.writeChunkAsync(2, Uint8Array.of(6).buffer);
+        assert.equal(new Uint8Array(await file.readAllAsync()).join(), '1,2,6');
+        await file.writeChunkAsync(1, Uint8Array.of(7).buffer);
+        file.close();
+        const next = await storage.openAsync('ARCHIVE', flags, 0);
+        await next.writeChunkAsync(5, Uint8Array.of(8).buffer);
+        next.close();
+        assert.equal(new Uint8Array(await storage.readAllAsync('archive')).join(), '1,7,6,0,0,8');
+        (await storage.openAsync('archive', flags, 0)).close();
+        assert.equal((await storage.readAllAsync('archive')).byteLength, 0);
+    });
+
+    it('resumes a truncated Memory Stick handle before its first write', async () => {
+        const storage = new StorageVfs('truncate-resume');
+        await storage.writeAllAsync('archive', Uint8Array.of(1, 2, 3).buffer);
+        const root: {file?: VfsEntry} = {};
+        const bindings = new StateBindings(root, {});
+        root.file = await storage.openAsync('archive', FileOpenFlags.Write | FileOpenFlags.Truncate, 0);
+        const bytes = encodeState(root, bindings, 'vfs', 0, false);
+        root.file.close();
+        const next: typeof root = {};
+        const resources = await prepareStateResources(bytes, 'vfs', storage);
+        decodeState(bytes, new StateBindings(next, {}), 'vfs', resources.files).restore();
+        await next.file!.writeChunkAsync(2, Uint8Array.of(4).buffer);
+        next.file!.close();
+        assert.equal(new Uint8Array(await storage.readAllAsync('archive')).join(), '1,2,4');
+    });
 
     it('keeps FAT aliases when a sibling is deleted', async () => {
         const storage = new StorageVfs('short-names');

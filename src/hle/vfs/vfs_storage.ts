@@ -233,6 +233,11 @@ export class StorageVfs extends Vfs {
                 const truncated = withContent(record, new Uint8Array(0));
                 await db.replaceAsync([[key, truncated]], []);
                 file.record = truncated;
+                // PSP O_TRUNC reports an empty file immediately, but seeking
+                // before the first write recovers the bytes up to that offset.
+                const entry = this.openFile(file);
+                if (record.content.length) entry.truncatedContent = record.content;
+                return entry;
             }
             return this.openFile(file);
         }, false);
@@ -241,7 +246,7 @@ export class StorageVfs extends Vfs {
     private openFile(file: OpenFile) {
         file.handles++;
         this.files.set(file.key, file);
-        const entry = new StorageVfsEntry(file, (offset, data, truncate) => this.write(file, offset, data, truncate), () => {
+        const entry: StorageVfsEntry = new StorageVfsEntry(file, (offset, data, truncate) => this.write(file, entry, offset, data, truncate), () => {
             this.entries.delete(entry);
             this.release(file);
         });
@@ -251,17 +256,19 @@ export class StorageVfs extends Vfs {
 
     getOpenFileEntries() { return Array.from(this.entries); }
 
-    private write(file: OpenFile, position: number | undefined, data: ArrayBuffer, truncate: boolean) {
+    private write(file: OpenFile, entry: StorageVfsEntry, position: number | undefined, data: ArrayBuffer, truncate: boolean) {
         return this.enqueue(async () => {
             this.recent.delete(file.record.name.toLowerCase());
             const old = file.record.content;
             const offset = position ?? old.byteLength;
             const size = truncate ? offset + data.byteLength : Math.max(old.byteLength, offset + data.byteLength);
             const content = new Uint8Array(size);
-            content.set(old.subarray(0, size));
+            if (!old.length && entry.truncatedContent) content.set(entry.truncatedContent.subarray(0, offset));
+            else content.set(old.subarray(0, size));
             content.set(new Uint8Array(data), offset);
             const record = withContent(file.record, content);
             await (await this.database()).replaceAsync([[file.key, record]], []);
+            entry.truncatedContent = undefined;
             file.record = record;
             return offset + data.byteLength;
         }, false);
@@ -436,6 +443,7 @@ class StorageDirectory extends VfsEntry {
 
 export class StorageVfsEntry extends VfsEntry {
     private closed = false;
+    truncatedContent?: Uint8Array;
 
     constructor(private file: OpenFile, private write: (offset: number | undefined, data: ArrayBuffer, truncate: boolean) => Promise<number>,
         private release: () => void) { super(); }

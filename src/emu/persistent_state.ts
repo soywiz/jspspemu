@@ -31,7 +31,7 @@ type Node = (
     {kind: 'buffer', size: number, pages: Page[]} |
     {kind: 'view', type: string, buffer: Value, offset: number, length: number} |
     {kind: 'wasm', buffer: Value} |
-    {kind: 'cardFile', path: string} |
+    {kind: 'cardFile', path: string, truncatedContent?: Value} |
     {kind: 'reference'} |
     {kind: 'callback', name: string, parameters: Value}
 ) & {anchor?: string};
@@ -153,6 +153,7 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
         } else if (value instanceof StorageVfsEntry) {
             if (!value.openPath) throw unsupported(path, 'closed Memory Stick file');
             node = {kind: 'cardFile', path: value.openPath};
+            if (value.truncatedContent) node.truncatedContent = encode(value.truncatedContent, path + '/truncatedContent');
         } else if (typeof value === 'function') {
             const callback = getStateCallback(value);
             if (!callback) throw unsupported(path, 'callback');
@@ -447,6 +448,13 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
         assigned.add(target);
         if (nativeExports.has(index)) continue;
         switch (node.kind) {
+            case 'cardFile':
+                if (node.truncatedContent !== undefined) {
+                    const content = read(node.truncatedContent);
+                    check(target instanceof StorageVfsEntry && content instanceof Uint8Array);
+                    target.truncatedContent = content;
+                }
+                break;
             case 'array':
             case 'object': {
                 check(node.kind !== 'array' || (Number.isSafeInteger(node.length) && node.length >= 0 && node.length <= 0xffffffff));
