@@ -1162,7 +1162,7 @@ export class WebGpuPspDrawDriver {
         // A non-overlapping grid reads the same destination in every triangle.
         // Share one copy while keeping the GE blend equation and dither order.
         const sharedFeedback = feedback && mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
-            !texturePlanes && !nibble && isDisjointScreenGrid(state, vs, input, drawIndices);
+            !texturePlanes && !nibble && isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix);
         if (feedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
             !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
             vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&

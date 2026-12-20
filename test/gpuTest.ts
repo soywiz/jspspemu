@@ -191,6 +191,37 @@ describe('gpu', () => {
         assert.ok(!check());
     });
 
+    it('shares feedback across alternating orthographic rows only when the strip cannot fold over', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const matrix = Float32Array.of(-0.2,0,0,0, 0,0.25,0,0, 0,0,-0.002,0, 0,0,-0.96,1);
+        const points = Float32Array.of(
+            -5,4,-5, -5,0,-5, 0,4,-5, 0,0,-5, 5,4,-5, 5,0,-5,
+            5,0,-5,
+            5,0,-5, 5,-4,-5, 0,0,-5, 0,-4,-5, -5,0,-5, -5,-4,-5,
+        );
+        const strip = Uint32Array.from({length: 13}, (_, i) => i);
+        const check = () => isDisjointScreenGrid(state, format, new Uint8Array(points.buffer), strip, matrix);
+        assert.ok(check());
+        for (const [index, value] of [[6 * 3, 4], [8 * 3 + 1, 1], [10 * 3 + 2, -4], [12 * 3, 2]]) {
+            const old = points[index];
+            points[index] = value;
+            assert.ok(!check());
+            points[index] = old;
+        }
+        points[11 * 3] = points[12 * 3] = 2; // The row turns back onto its first cell.
+        assert.ok(!check());
+        points[11 * 3] = points[12 * 3] = -5;
+        for (const i of [1, 3, 4, 7]) {
+            matrix[i] = 0.1;
+            assert.ok(!check());
+            matrix[i] = 0;
+        }
+        strip[12] = 13;
+        assert.ok(!check());
+    });
+
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

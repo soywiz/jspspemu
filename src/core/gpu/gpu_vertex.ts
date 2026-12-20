@@ -243,14 +243,58 @@ function hasUnitProjection(state: GpuState) {
     return hasIdentityWorldView(state) && unitProjection.every((v, i) => state.projectionMatrix[i] === v);
 }
 
+// A constant-depth grid can run left to right on one row and back on the
+// next. Independent X and Y transforms preserve the order of its edges.
+function disjointOrthoRows(view: DataView, format: VertexInfo, indices: Uint32Array, mvp: ArrayLike<number>) {
+    if (mvp[1] !== 0 || mvp[2] !== 0 || mvp[3] !== 0 || mvp[4] !== 0 || mvp[6] !== 0 ||
+        mvp[7] !== 0 || mvp[11] !== 0 || mvp[15] !== 1) return false;
+    const position = (i: number) => indices[i] * format.size + format.positionOffset;
+    let top = 0, bottom = 0, z = 0, lastX = 0, direction = 0;
+    for (let i = 0; i < indices.length; i += 2) {
+        let a = position(i);
+        if (a + 12 > view.byteLength) return false;
+        const x = view.getFloat32(a, true), y = view.getFloat32(a + 4, true);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        if (!i) z = view.getFloat32(a + 8, true);
+        if (view.getFloat32(a + 8, true) !== z) return false;
+        const nextRow = i > 0 && y === bottom;
+        if (nextRow) {
+            // Three identical positions join the strips without covering a pixel.
+            if (!direction || x !== lastX || i + 2 >= indices.length) return false;
+            a = position(++i);
+            if (a + 12 > view.byteLength || view.getFloat32(a, true) !== x ||
+                view.getFloat32(a + 4, true) !== y || view.getFloat32(a + 8, true) !== z) return false;
+        }
+        if (i + 1 >= indices.length) return false;
+        const b = position(i + 1);
+        if (b + 12 > view.byteLength || view.getFloat32(b, true) !== x || view.getFloat32(b + 8, true) !== z) return false;
+        const y1 = view.getFloat32(b + 4, true);
+        if (!i || nextRow) {
+            if (!Number.isFinite(y1) || y1 >= y) return false;
+            top = y;
+            bottom = y1;
+            direction = 0;
+        } else {
+            if (top !== y || bottom !== y1 || x === lastX) return false;
+            const step = Math.sign(x - lastX);
+            if (direction && direction !== step) return false;
+            direction = step;
+        }
+        lastX = x;
+    }
+    return direction !== 0;
+}
+
 // Each pair spans the same column at a strictly decreasing Y. Degenerate
 // connectors may start a new column only to the right of the previous one.
 // Thus every sample is covered at most once, including shared raster edges.
-export function isDisjointScreenGrid(state: GpuState, format: VertexInfo, input: Uint8Array, indices: Uint32Array) {
-    if (indices.length < 4 || (indices.length & 1) || format.transform2D ||
-        format.position !== NumericEnum.Float || format.hasWeight || format.realMorphingVertexCount !== 1 ||
-        !hasUnitProjection(state)) return false;
+export function isDisjointScreenGrid(state: GpuState, format: VertexInfo, input: Uint8Array, indices: Uint32Array,
+                                     mvp?: ArrayLike<number>) {
+    if (indices.length < 4 || format.transform2D || format.position !== NumericEnum.Float ||
+        format.hasWeight || format.realMorphingVertexCount !== 1) return false;
     const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    if (!hasUnitProjection(state)) return !!mvp && disjointOrthoRows(view, format, indices, mvp);
+    if (indices.length & 1) return false;
     let left = -1, right = -1, previousY = 0;
     for (let i = 0; i < indices.length; i += 2) {
         const connector = i > 0 && indices[i] === indices[i - 1];
