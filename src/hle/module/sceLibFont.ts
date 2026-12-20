@@ -617,20 +617,37 @@ export class sceLibFont {
 		return caller.throwEndCycles();
 	}
 
-	@nativeFunction(0x3AEA8CB6, 150)
-	@I32 sceFontClose(@U32 handle: number, @THREAD thread: Thread) {
-		const font = this.fonts.get(handle);
-		if (!font || !font.references) return 0;
-		const addresses: number[] = [];
-		if (--font.references === 0) {
-			addresses.push(...font.allocations, ...(font.renderCache?.addresses ?? []));
-			font.allocations.length = 0;
+	// Clear references before calling guest code. The release callback can reenter libfont.
+	private takeGlyphBuffers(font: LoadedFont, addresses: number[], releaseRenderCache = true) {
+		if (releaseRenderCache && font.renderCache) {
+			addresses.push(...font.renderCache.addresses);
 			font.renderCache = undefined;
 		}
 		if (font.library.bitmap) {
 			addresses.push(font.library.bitmap.address);
 			font.library.bitmap = null;
 		}
+	}
+
+	@nativeFunction(0x02D7F94B, 150)
+	@I32 sceFontFlush(@U32 handle: number, @THREAD thread: Thread) {
+		const font = this.fonts.get(handle);
+		if (!font) return FontError.InvalidParameter;
+		const addresses: number[] = [];
+		this.takeGlyphBuffers(font, addresses);
+		return addresses.length ? this.freeAllocations(thread, font.library, addresses) : 0;
+	}
+
+	@nativeFunction(0x3AEA8CB6, 150)
+	@I32 sceFontClose(@U32 handle: number, @THREAD thread: Thread) {
+		const font = this.fonts.get(handle);
+		if (!font || !font.references) return 0;
+		const addresses: number[] = [];
+		if (--font.references === 0) {
+			addresses.push(...font.allocations);
+			font.allocations.length = 0;
+		}
+		this.takeGlyphBuffers(font, addresses, font.references === 0);
 		return addresses.length ? this.freeAllocations(thread, font.library, addresses) : 0;
 	}
 

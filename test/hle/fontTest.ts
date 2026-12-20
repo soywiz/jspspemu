@@ -3,6 +3,7 @@ import {TestMemory} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
 import {PgfFont} from '../../src/format/pgf';
 import {sceLibFont} from '../../src/hle/module/sceLibFont';
+import type {Thread} from '../../src/hle/manager/thread';
 import {assert, describe, it} from '../@microtest';
 
 describe('sceLibFont', () => {
@@ -15,6 +16,34 @@ describe('sceLibFont', () => {
         library: {handle: 0x100, userData: 0, alloc: 0, free: 0, slots: 1, slotAddress: 0,
             allocations: [], reserved: new Set(), bitmap: null},
     }, character)!;
+
+    it('flushes guest glyph buffers once without closing the font or freeing its tables', () => {
+        const fonts = new sceLibFont(context);
+        const library = {handle: 0x100, userData: 7, alloc: 0x200, free: 0x204, slots: 1, slotAddress: 0x300,
+            allocations: [], reserved: new Set<number>(), bitmap: {address: 0x400, size: 12}};
+        fonts['fonts'].set(0x300, {font: pgf, key: 'jpn0.pgf', allocations: [0x500], references: 1, onDemand: true,
+            style: null, library, renderCache: {character: 65, shadow: false, addresses: [0x600, 0x700], length: 10}});
+        const freed: number[] = [];
+        const thread = {
+            state: {V0: -1, throwEndCycles: () => 0},
+            beginCallback(address: number, args: number[], complete: () => void) {
+                assert.equal(address, library.free);
+                assert.equal(args[0], library.userData);
+                assert.equal(library.bitmap, null);
+                assert.equal(fonts['fonts'].get(0x300)!.renderCache, undefined);
+                freed.push(args[1]);
+                complete();
+            },
+        } as unknown as Thread;
+        assert.equal(fonts.sceFontFlush(0x301, thread), 0x80460003);
+        assert.equal(fonts.sceFontFlush(0x300, thread), 0);
+        assert.equal(thread.state.V0, 0);
+        assert.equal(fonts.sceFontFlush(0x300, thread), 0);
+        assert.equal(freed.join(), [0x600, 0x700, 0x400].join());
+        assert.equal(fonts['fonts'].get(0x300)!.references, 1);
+        fonts.sceFontClose(0x300, thread);
+        assert.equal(freed.join(), [0x600, 0x700, 0x400, 0x500].join());
+    });
 
     it('uses the bundled Japanese glyphs at their native bearings and advances', () => {
         assert.equal(pgf.name, 'FTT-NewRodin Pro DB');
