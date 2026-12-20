@@ -1641,6 +1641,12 @@ export class Framebuffer {
             replaceOverlaps: !!this.restoreRGBA && !!snapshot.buffer &&
                 (width === stride || format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
         const write = {target, start, pending, snapshot, firstRow, endRow};
+        if (snapshot.buffer && bytes === 4) {
+            pending.readByte = physical => {
+                const offset = physical - start;
+                return snapshot.readColorByte((offset % pitch) >>> 2, firstRow + Math.floor(offset / pitch), offset & 3);
+            };
+        }
         if (snapshot.buffer) writes.set(pending, write);
         return write;
     }

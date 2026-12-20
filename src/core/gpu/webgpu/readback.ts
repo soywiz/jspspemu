@@ -19,10 +19,14 @@ export class FramebufferSnapshot {
     private references = 1;
 
     constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer,
-                private probeDepth?: (x: number, y: number) => number | undefined) {}
+                private probeDepth?: (x: number, y: number) => number | undefined,
+                private probeColor?: (x: number, y: number, channel: number) => number | undefined) {}
 
     readPixels() { return this.pixels ??= this.read(); }
     readDepth(x: number, y: number) { return this.pixels ? undefined : this.probeDepth?.(x, y); }
+    readColorByte(x: number, y: number, channel: number) {
+        return this.pixels ? undefined : this.probeColor?.(x, y, channel);
+    }
     keep() { this.references++; }
 
     retain(write: WritePixels) {
@@ -147,7 +151,16 @@ export class LazyFramebufferReadback {
             const data = this.readRegion(buffer, x, y, 1, 1);
             return data[1] | (data[2] << 8);
         } : undefined;
-        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer, probe)};
+        const color = rows.colorRows ? (x: number, y: number, channel: number) => {
+            if (x >= rows.columns || y < rows.firstColorRow || y >= rows.firstColorRow + rows.colorRows) return;
+            // Encode one row at a time. Alpha is the red channel of the
+            // stencil plane directly below it, as in the bulk download.
+            const alpha = channel === 3;
+            if (alpha && !rows.stencil) return 255;
+            this.rowData.set([y, 1, 0, Number(alpha)]);
+            return this.readRegion(buffer, x, Number(alpha), 1, 1)[alpha ? 0 : channel];
+        } : undefined;
+        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer, probe, color)};
     }
 
     private readRegion(buffer: GPUBuffer, x: number, y: number, columns: number, readRows: number) {
