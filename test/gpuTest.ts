@@ -205,6 +205,41 @@ describe('gpu', () => {
         assert.equal(run(0, false), 1);
     });
 
+    it('keeps unsampled atlas padding from reading through the VRAM mirror and rechecks every sprite', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x1eb000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 384;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T4;
+        data[GpuOpCodes.TMODE] = 1;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        const glyphs = (v: number, scale = 2) => {
+            draw.setRenderer({fastTextureScale: scale, captureTexture: () => undefined});
+            draw.reset();
+            const vertices = new Uint16Array([204,40,226,227,0, 216,52,238,239,0, 120,v,165,227,0, 132,v+12,177,239,0]);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+            return draw.createBatch(state, PrimitiveType.Sprites).textureData!;
+        };
+        let downloads = 0;
+        memory.deferVramWrite(Memory.DEFAULT_FRAME_ADDRESS, 0x4000, 1024, target => {
+            if (target) { downloads++; target.fill(0x75); }
+        });
+        assert.equal(glyphs(256).length, 448 * 192);
+        assert.equal(downloads, 0);
+        const high = glyphs(450);
+        assert.equal(high.length, 512 * 192);
+        assert.equal(high[448 * 192], 0x75);
+        assert.equal(downloads, 1);
+        assert.equal(glyphs(256, 0).length, 512 * 192);
+        assert.equal(glyphs(436).length, 512 * 192);
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(glyphs(256).length, 512 * 192);
+    });
+
     it('bounds every sprite in a reduced framebuffer copy before capturing neighbouring VRAM', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.TEXTUREMAPENABLE] = 1;

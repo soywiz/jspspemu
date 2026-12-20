@@ -688,7 +688,7 @@ export class OptimizedBatch {
             const mipmap = state.texture.mipmaps[0];
             const resident = batchRenderers.get(drawBuffer)?.captureTexture(state.texture, footprint?.endRow ?? this.sampledTextureRows(state));
             if (resident) residentTextures.set(this, resident);
-            else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ?? mipmap.sizeInBytes);
+            else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ?? this.textureBytes(state));
 			if (state.texture.mipmapMaxLevel) {
 				this.mipmapData = state.texture.mipmaps.slice(1, state.texture.mipmapMaxLevel + 1).map(level => {
 					const size = level.sizeInBytes;
@@ -701,6 +701,40 @@ export class OptimizedBatch {
 			}
 		}
 	}
+
+    private textureBytes(state: GpuState) {
+        const texture = state.texture, mip = texture.mipmap;
+        const size = mip.sizeInBytes, available = Memory.EDRAM_SIZE - (mip.address & (Memory.EDRAM_SIZE - 1));
+        if (size <= available || !Memory.isVramAddress(mip.address) || (mip.address & Memory.EDRAM_SIZE) ||
+            this.primType !== PrimitiveType.Sprites || !batchRenderers.get(this.drawBuffer)?.fastTextureScale ||
+            texture.pixelFormat > PixelFormat.PALETTE_T32 || texture.wrapV !== WrapMode.Clamp ||
+            texture.mipmapMaxLevel || mip.textureHeight !== mip.sampledHeight) return size;
+
+        // A power-of-two atlas can extend into the next eDRAM mirror. Keep every
+        // complete tile before the boundary, even glyphs unused by this batch.
+        // Recheck the endpoints every draw so later glyphs can read the tail.
+        const pitch = size / mip.sampledHeight;
+        if (!pitch || pitch % 16) return size;
+        const rows = Math.floor(available / (pitch * 8)) * 8;
+        const format = new VertexInfo().setState(state);
+        if (!format.transform2D || format.texture !== NumericEnum.Short || format.position !== NumericEnum.Short ||
+            format.hasWeight || format.realMorphingVertexCount !== 1) return size;
+        const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
+        const stride = format.size;
+        if (!data.byteLength || data.byteLength % (4 * stride)) return size;
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        for (let base = 0; base < data.byteLength; base += 4 * stride) {
+            const pos = base + format.positionOffset, uv = base + format.textureOffset;
+            const dx = view.getInt16(pos + stride, true) - view.getInt16(pos, true);
+            const dy = view.getInt16(pos + stride + 2, true) - view.getInt16(pos + 2, true);
+            const v = view.getUint16(uv + stride + 2, true);
+            // Only upright, pixel-aligned 1:1 copies. Include filtering and the
+            // neighbouring texels used by the upscaler at the lower edge.
+            if (dx <= 0 || dy <= 0 || v + 4 > rows || v - view.getUint16(uv + 2, true) !== dy ||
+                view.getUint16(uv + stride, true) - view.getUint16(uv, true) !== dx) return size;
+        }
+        return rows * pitch;
+    }
 
     private sampledSpriteRows(texture: TextureState, format: VertexInfo, view: DataView) {
         const scale = batchRenderers.get(this.drawBuffer)?.fastTextureScale;
