@@ -17,7 +17,7 @@ import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebuf
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
-import {clipThroughSpriteRows, clipWrappedSprite, throughSpriteBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughSpriteBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
@@ -3586,6 +3586,28 @@ describe('gpu', () => {
         state.data[GpuOpCodes.PMSKC] = 0;
         state.data[GpuOpCodes.ALPHA] = 0x42;
         assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
+    it('limits the dirty rows of a projected rectangle even with a full-screen scissor', () => {
+        const scissor = {x: 0, y: 0, width: 960, height: 544};
+        const stride = ProjectedSpriteBuffer.litStride;
+        const vertices = new Float32Array(stride);
+        const clip = () => clipProjectedSpriteRows(scissor, vertices, stride, -136, 136, 2);
+        const span = (first: number, last: number) => {
+            vertices[1] = vertices[1 + stride / 2] = first;
+            vertices[1 + stride / 4] = vertices[1 + 3 * stride / 4] = last;
+        };
+        span(1, 0.5);
+        assert.equal(clip().y, 0);
+        assert.equal(clip().height, 137);
+        span(0, 0.5);
+        assert.equal(clip().y, 135);
+        assert.equal(clip().height, 138);
+        span(-2, -3);
+        assert.equal(clip().height, 0);
+        span(1, NaN);
+        assert.equal(clip(), scissor);
+        assert.equal(clipProjectedSpriteRows(scissor, vertices, stride / 2, -136, 136, 2), scissor);
     });
 
     it('limits a sprite with a full-screen scissor to the rows it can touch', () => {

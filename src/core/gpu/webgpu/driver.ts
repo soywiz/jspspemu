@@ -151,6 +151,21 @@ function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint
     return {left, right, top, bottom};
 }
 
+export function clipProjectedSpriteRows(rect: Rect, vertices: ArrayBufferView, stride: number,
+                                        scale: number, center: number, ratio: number): Rect {
+    if (vertices.byteLength !== stride * 4) return rect;
+    // ProjectedSpriteBuffer writes the snapped diagonal first. The other
+    // two corners repeat its Y coordinates, even when the UVs rotate.
+    const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+    const a = (view.getFloat32(4, true) * scale + center) * ratio;
+    const b = (view.getFloat32(stride + 4, true) * scale + center) * ratio;
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return rect;
+    // Keep a host pixel on both sides for shader rounding.
+    const y = Math.max(rect.y, Math.floor(Math.min(a, b)) - 1);
+    const end = Math.min(rect.y + rect.height, Math.ceil(Math.max(a, b)) + 1);
+    return {...rect, y, height: Math.max(0, end - y)};
+}
+
 export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
                                       indices: Uint32Array, ratio: number): Rect {
     const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
@@ -971,11 +986,17 @@ export class WebGpuPspDrawDriver {
             ? new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength) : undefined;
         const groupedBounds = wrappedVertices && !this.preciseBlending && !feedback && !nibble && !texturePlanes && regions[0]?.left === 0
             ? unwrappedSpriteBounds(wrappedVertices, vs, elements, ratio, this.frame.colorStride, regions[0].rect) : undefined;
+        let writtenRows: Rect | undefined;
         if (throughSprite && !wrap && !batch.immediate && !vs.hasWeight &&
             vs.position !== NumericEnum.Byte && elements.length === 6 && regions.length === 1) {
             const region = regions[0];
             region.rect = clipThroughSpriteRows(region.rect, vertices, vs, elements, ratio);
             if (!region.rect.height) return;
+        } else if (projectedSprite && !this.preciseBlending && elements.length === 6 && regions.length === 1) {
+            const region = regions[0];
+            writtenRows = clipProjectedSpriteRows(region.rect, vertices, stride, viewport.height,
+                viewport.y - offset.y + region.row, ratio);
+            if (!writtenRows.height) return;
         }
         let primitive = 0;
         const draw = (start: number, count: number) => {
@@ -1004,7 +1025,7 @@ export class WebGpuPspDrawDriver {
                 params.float('pixel', ratio, this.frame.height, left, -row);
                 if (feedback) this.commands.feedback(rect, blendReadsStencil);
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
-                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip);
+                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip, writtenRows);
                 if (reference === undefined) {
                     // Clear sprites with varying alpha supply stencil values per pixel.
                     for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {

@@ -312,12 +312,15 @@ export class Commands {
         if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
     }
 
-    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number, pullStrip = false) {
+    draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number,
+         pullStrip = false, writtenRows = rect) {
         const mirrorStencil = state.blend?.srcFactor === 'dst-alpha';
         if (mirrorStencil) this.endPass();
         if (this.collectColorWrites && count) {
+            // Restore the scissor once while GPU copies are still possible. A later
+            // overlapping draw may need more rows after the render pass has begun.
             this.frame.ensureColorRows(rect.y, rect.height, this.pass ? undefined : this.encoder);
-            if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(rect.y, rect.height);
+            if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(writtenRows.y, writtenRows.height);
         }
         if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {
             this.submit();
