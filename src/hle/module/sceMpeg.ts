@@ -3,7 +3,7 @@ import {CpuState} from '../../core/cpu/cpu_core';
 import { EmulatorContext } from '../../emu/context';
 import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import type {Memory} from '../../core/memory';
-import {OpenH264Decoder, writeVideoPixels} from '../../core/openh264';
+import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {AvcPictureTiming} from '../../format/avc';
 import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader, PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
@@ -609,8 +609,7 @@ export class sceMpeg {
 		if (stride < frame.width || !memory.isValidAddress(address)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 		const size = PixelConverter.getSizeInBytes(mpeg.pixelFormat, (frame.height - 1) * stride + frame.width);
 		if (size > memory.availableAfterAddress(address)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
-		writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, mpeg.pixelFormat);
-		memory.invalidateDataRange.dispatch(address, address + size);
+		writeVideoFrame(memory, address, size, frame, stride, mpeg.pixelFormat);
 		return 0;
 	}
 

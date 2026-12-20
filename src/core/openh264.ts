@@ -1,5 +1,6 @@
 import {downloadFileAsync} from '../global/async';
 import {registerStatePrototype} from '../global/state_callback';
+import {Memory} from './memory';
 import {PixelFormat} from './pixelformat';
 
 interface DecoderExports {
@@ -190,6 +191,24 @@ export class OpenH264Decoder {
 }
 
 registerStatePrototype('video.OpenH264Decoder', OpenH264Decoder.prototype, prepareOpenH264);
+
+export function writeVideoFrame(memory: Memory, address: number, size: number, frame: AvcFrame, stride: number, format: PixelFormat) {
+    if (!Memory.isVramAddress(address)) {
+        writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, format);
+    } else {
+        // The game can flip directly to a decoded frame without drawing a GE
+        // overlay. Publish only the visible pixels, leaving pitch padding alone.
+        const {width, height, rgba} = frame;
+        const bytes = format === PixelFormat.RGBA_8888 ? 4 : 2;
+        const packed = bytes === 2 ? new Uint8Array(width * bytes) : undefined;
+        for (let y = 0; y < height; y++) {
+            const row = rgba.subarray(y * width * 4, (y + 1) * width * 4);
+            if (packed) writeVideoPixels(packed, {width, height: 1, rgba: row}, width, format);
+            memory.writeUint8Array(address + y * stride * bytes, packed ?? row);
+        }
+    }
+    memory.invalidateDataRange.dispatch(address, address + size);
+}
 
 export function writeVideoPixels(output: Uint8Array, frame: AvcFrame, stride: number, format: PixelFormat) {
     const {rgba, width, height} = frame;

@@ -1,5 +1,5 @@
 import type {EmulatorContext} from '../../emu/context';
-import {OpenH264Decoder, writeVideoPixels} from '../../core/openh264';
+import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import {PSMF_AUDIO_DURATION, PSMF_FRAME_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader,
@@ -409,8 +409,7 @@ export class scePsmfPlayer {
             const size = PixelConverter.getSizeInBytes(this.pixelFormat, (frame.height - 1) * stride + frame.width);
             if (size > memory.availableAfterAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
             if (playback.needsFrameCopy(frame, address, stride, this.pixelFormat)) {
-                writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, this.pixelFormat);
-                memory.invalidateDataRange.dispatch(address, address + size);
+                writeVideoFrame(memory, address, size, frame, stride, this.pixelFormat);
             }
             output.writeUInt32(playback.pts);
             return 0;

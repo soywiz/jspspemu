@@ -1,6 +1,7 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {NativeFunction} from "../../src/core/cpu/cpu_core";
 import {create as createMemory} from "../../src/core/memory";
+import {PixelFormat} from "../../src/core/pixelformat";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {waitAsync} from "../../src/global/async";
@@ -13,6 +14,46 @@ import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('publishes each decoded picture to the GE even when there is no subtitle draw', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000;
+            const thread = threadManager.create('Movie display', handle, 0x20);
+            const mpeg = new sceMpeg(emulator.context);
+            threadManager.dispatchEnabled = false;
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, 512, 0, 0, thread), 0);
+            const session = mpeg['getMpeg'](handle)!;
+            const status = memory.getPointerStream(handle + 4, 4)!;
+            const frame = {width: 2, height: 2, rgba: new Uint8Array(16)};
+            for (const [index, address] of [0x04000000, 0x0408c000, 0x44000000].entries()) {
+                const base = address & 0x0fffffff;
+                memory.memset(base, 0x5a, 2 * 512 * 4);
+                memory.takeCpuVramWriteRanges();
+                frame.rgba.fill(index + 1);
+                assert.equal(mpeg['outputVideo'](session, frame, address, 512, status), 0);
+                assert.equal(memory.readUInt32(handle + 4), 1);
+                assert.equal(memory.readUInt8(base + 2048), index + 1);
+                assert.equal(memory.readUInt8(base + 8), 0x5a);
+                assert.ok(memory.cpuVramWritesCover(base, 8));
+                assert.ok(memory.cpuVramWritesCover(base + 2048, 8));
+                assert.equal(memory.hasCpuVramWrites(base + 8, 2040), false);
+            }
+            memory.takeCpuVramWriteRanges();
+            session.pixelFormat = PixelFormat.RGBA_5650;
+            assert.equal(mpeg['outputVideo'](session, undefined, 0x04000000, 512, status), 0);
+            assert.equal(memory.takeCpuVramWriteRanges().length, 0);
+            frame.rgba.fill(255);
+            assert.equal(mpeg['outputVideo'](session, frame, 0x04000000, 512, status), 0);
+            assert.equal(memory.readUInt32(0x04000400), 0xffffffff);
+            assert.ok(memory.cpuVramWritesCover(0x04000400, 4));
+            assert.equal(memory.hasCpuVramWrites(0x04000404, 4), false);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('completes a warm AVC decode at the guest deadline while another PSP thread stays busy', () => {
         const emulator = new Emulator();
         emulator.start();
