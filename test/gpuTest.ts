@@ -238,6 +238,44 @@ describe('gpu', () => {
         assert.equal(copy(2), undefined);
     });
 
+    it('keeps a through quad of two triangles inside its framebuffer despite a wrapping texture extent', () => {
+        const state = new GpuState(), data = state.data;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x14c000;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x80119e;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const draw = new OptimizedDrawBuffer(memory);
+        const copy = (scale: number, bottom = 272, lastV = 224) => {
+            let rows: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows = end; return undefined; }});
+            draw.reset();
+            const vertices = new DataView(new ArrayBuffer(4 * 20));
+            const corners = [[55, 0, 0, 0], [425, 0, 304, 0], [425, 272, 304, 224], [55, bottom, 0, lastV]];
+            corners.forEach(([x, y, u, v], i) => {
+                vertices.setUint16(i * 20, u, true);
+                vertices.setUint16(i * 20 + 2, v, true);
+                vertices.setFloat32(i * 20 + 8, x, true);
+                vertices.setFloat32(i * 20 + 12, y, true);
+            });
+            draw.addVerticesData(new Uint8Array(vertices.buffer), vertices.byteLength);
+            draw.addTriangleFanIndices(4);
+            draw.createBatch(state, PrimitiveType.Triangles);
+            return rows;
+        };
+        assert.equal(copy(2), 226); // Includes two rows for interpolation and filtering.
+        assert.equal(copy(0), undefined);
+        assert.equal(copy(2, 271), undefined);
+        assert.equal(copy(2, 272, 240), undefined);
+        assert.equal(copy(2, NaN), undefined);
+        data[GpuOpCodes.VERTEXTYPE] &= ~(1 << 23);
+        assert.equal(copy(2), undefined);
+    });
+
     it('reads texture and mipmap bytes from the GE instance memory', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

@@ -691,14 +691,17 @@ export class OptimizedBatch {
         const texture = state.texture;
         const mip = texture.mipmap;
         const sprites = this.primType === PrimitiveType.Sprites;
-        if ((!sprites && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
+        const pair = this.primType === PrimitiveType.Triangles && this.indexCount === 6;
+        if ((!sprites && !pair && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
             mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
-        const quad = !sprites && this.indexCount === 4;
+        if (pair && !batchRenderers.get(this.drawBuffer)?.fastTextureScale) return;
+        const quad = pair || (!sprites && this.indexCount === 4);
         // Larger strips use the driver's affine interpolation path.
         if (!quad && texture.wrapV !== WrapMode.Clamp) return;
         if (!quad && !sprites && this.indexCount - 2 <= maxTexturePlaneTriangles) return;
         const format = new VertexInfo().setState(state);
-        if (!format.transform2D || format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
+        const floatPosition = pair && format.position === NumericEnum.Float;
+        if (!format.transform2D || (!floatPosition && format.position !== NumericEnum.Short) || format.texture !== NumericEnum.Short ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -709,12 +712,26 @@ export class OptimizedBatch {
             // fixed-point interpolation and filtering. Repeat at V=0 also needs
             // the very last texture row, handled separately by captureTexture.
             if (mip.sampledHeight !== mip.textureHeight || mip.rowStride > 512) return;
-            const y = (i: number) => view.getInt16(indices[i] * format.size + format.positionOffset + 2, true);
-            const v = (i: number) => view.getUint16(indices[i] * format.size + format.textureOffset + 2, true);
-            if (indices.some(index => (index + 1) * format.size > data.byteLength) ||
-                y(0) || y(1) || v(0) || v(1) || y(2) !== y(3) || v(2) !== v(3) ||
-                y(2) > 272 || !v(2) || v(2) > y(2)) return;
-            return Math.min(mip.sampledHeight, v(2) + 2);
+            // Strips put the top edge first. A triangle list can repeat
+            // either corner along the diagonal, so check all six indices.
+            let bottom = 0, lastV = 0, hasTop = false;
+            for (let i = 0; i < indices.length; i++) {
+                const base = indices[i] * format.size;
+                if (base + format.size > data.byteLength) return;
+                const pos = base + format.positionOffset;
+                const y = floatPosition ? view.getFloat32(pos + 4, true) : view.getInt16(pos + 2, true);
+                const v = view.getUint16(base + format.textureOffset + 2, true);
+                const top = y === 0 && v === 0;
+                if (!pair && top !== (i < 2)) return;
+                if (top) {
+                    hasTop = true;
+                    continue;
+                }
+                if (!Number.isInteger(y) || y > 272 || !v || v > y || (bottom && (bottom !== y || lastV !== v))) return;
+                bottom = y;
+                lastV = v;
+            }
+            return hasTop && lastV ? Math.min(mip.sampledHeight, lastV + 2) : undefined;
         }
         let last = 0, margin = 0;
         let ax = 0, ay = 0, av = 0, bx = 0, by = 0, bv = 0, count = 0;
