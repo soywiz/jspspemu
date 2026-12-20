@@ -1,4 +1,4 @@
-import {CpuSpecialAddresses} from "../src/core/cpu/cpu_core";
+import {CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
@@ -9,6 +9,7 @@ import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
+import {ModuleWrapper} from "../src/hle/manager/module";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {assert, describe, it} from "./@microtest";
@@ -75,6 +76,53 @@ describe('save states', () => {
             original.emulator.stop();
             restored.emulator.stop();
         }
+    });
+
+    it('restores a shared HLE stub after its NID gains a dedicated handler', () => {
+        function runtime(split: boolean) {
+            const handler = (nid: number, name: string) => () => Object.assign(new NativeFunction(), {
+                name, nid, nativeCall: () => name, call: () => {},
+            });
+            const natives = [
+                handler(0xf3f76017, split ? 'oskStatus' : 'inactive'),
+                handler(0x6332aa39, 'inactive'),
+            ];
+            if (split) natives.push(handler(0x4b85c861, 'oskUpdate'));
+            const module = new ModuleWrapper('sceUtility', [{natives}]);
+            const root = {module, imported: module.getByNid(0xf3f76017)};
+            return {root, bindings: new StateBindings(root, {})};
+        }
+
+        const old = runtime(false);
+        const bytes = encodeState(old.root, old.bindings, 'hle', 0, false);
+        const next = runtime(true);
+        const {module} = next.root;
+        const status = module.getByName('oskStatus');
+        decodeState(bytes, next.bindings, 'hle').restore();
+        assert.ok(next.root.imported === status && module.getByNid(0xf3f76017) === status);
+        assert.equal(next.root.imported.nativeCall(), 'oskStatus');
+        assert.equal(status.name, 'oskStatus');
+        assert.ok(module.getByName('oskStatus') === status);
+        assert.equal(module.getByName('inactive').nid, 0x6332aa39);
+        assert.equal(module.getByNid(0x4b85c861).name, 'oskUpdate');
+    });
+
+    it('rejects a missing HLE export even when another NID has its old name', () => {
+        function runtime(nid: number) {
+            const natives = [() => Object.assign(new NativeFunction(), {
+                name: 'inactive', nid, nativeCall: () => nid, call: () => {},
+            })];
+            const module = new ModuleWrapper('sceUtility', [{natives}]);
+            return {module, bindings: new StateBindings(module, {})};
+        }
+        const old = runtime(0xf3f76017);
+        const bytes = encodeState(old.module, old.bindings, 'hle', 0, false);
+        const next = runtime(0x6332aa39);
+        let failed = false;
+        try { decodeState(bytes, next.bindings, 'hle'); }
+        catch { failed = true; }
+        assert.ok(failed);
+        assert.equal(next.module.getByName('inactive').nativeCall(), 0x6332aa39);
     });
 
     it('resumes library creation while a font allocation callback is active', async () => {

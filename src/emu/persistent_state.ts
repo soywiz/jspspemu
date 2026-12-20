@@ -9,7 +9,7 @@ import {BaseAsyncStream, BufferedAsyncStream, GrowableStream, MemoryAsyncStream,
 import {ArrayBufferUtils, PromiseFast, WaitingThreadInfo} from "../global/utils";
 import {HleDirectory, HleFile, Uri} from "../hle/manager/file";
 import {Callback} from "../hle/manager/callback";
-import type {ModuleWrapper} from "../hle/manager/module";
+import {ModuleWrapper} from "../hle/manager/module";
 import {PspAudioChannel, Sample} from "../core/audio";
 import {KernelWaitQueue} from "../hle/manager/waitqueue";
 import {MyStorage} from "../hle/vfs/indexeddb";
@@ -284,8 +284,42 @@ export async function prepareStateResources(data: ArrayBuffer, game: string, sto
     }
 }
 
+// A shared stub is reached by name for one export and by NID for the rest.
+// Splitting out a handler changes those paths, but the library and NID are stable.
+function bindNativeExports(nodes: Node[], bindings: StateBindings) {
+    const exports = new Map<number, object>();
+    const nidTable = '/"nids"', nameTable = '/"names"';
+    nodes.forEach((table, index) => {
+        if (table?.kind !== 'object' || !table.anchor) return;
+        const byNid = table.anchor.endsWith(nidTable);
+        if (!byNid && !table.anchor.endsWith(nameTable)) return;
+        const module = bindings.objects.get(table.anchor.slice(0, table.anchor.lastIndexOf('/')));
+        if (!(module instanceof ModuleWrapper)) return;
+        const current = bindings.objects.get(table.anchor);
+        check(current);
+        // Keep newly implemented exports available to modules loaded after restore.
+        exports.set(index, current);
+        if (!byNid) return;
+        for (const [key, ref] of table.properties) {
+            check(Array.isArray(ref) && typeof ref[0] === 'number');
+            const fn = module.getByNid(Number(key));
+            const saved = nodes[ref[0]];
+            check(fn && String(fn.nid) === key && saved?.kind === 'object' &&
+                saved.properties.some(([k, v]) => k === 'nid' && v === fn.nid));
+            exports.set(ref[0], fn);
+            for (const [property, value] of saved.properties) {
+                if (property !== 'call' && property !== 'nativeCall') continue;
+                check(Array.isArray(value) && typeof value[0] === 'number' && nodes[value[0]]?.kind === 'reference');
+                exports.set(value[0], fn[property]);
+            }
+        }
+    });
+    return exports;
+}
+
 export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>) {
     const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
+    const nativeExports = bindNativeExports(nodes, bindings);
     const objects: object[] = [];
     const actions: (() => void)[] = [];
     const assigned = new Set<object>();
@@ -329,7 +363,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
         const node = nodes[index];
         // Older quick saves reference the canvas by the previous renderer's name.
         const name = node.anchor === '<webglCanvas>' ? '<webgpuCanvas>' : node.anchor;
-        const anchor = name === undefined ? undefined : bindings.objects.get(name);
+        const anchor = nativeExports.get(index) ?? (name === undefined ? undefined : bindings.objects.get(name));
         check(node.anchor === undefined || anchor !== undefined);
         switch (node.kind) {
             case 'reference':
@@ -411,6 +445,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
         const target = create(index);
         check(!assigned.has(target) && (node.kind === 'reference' || !bindings.external.has(target)));
         assigned.add(target);
+        if (nativeExports.has(index)) continue;
         switch (node.kind) {
             case 'array':
             case 'object': {
