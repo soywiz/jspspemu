@@ -778,6 +778,10 @@ export class OptimizedBatch {
         const mip = texture.mipmap, stride = format.size;
         if (!scale || scale > 4 || mip.sampledHeight !== mip.textureHeight ||
             !view.byteLength || view.byteLength % (4 * stride)) return;
+        const repeat = texture.wrapV === WrapMode.Repeat;
+        if (repeat && (texture.pixelFormat !== PixelFormat.RGBA_8888 ||
+            (mip.address & (Memory.EDRAM_SIZE - 1)) + mip.sizeInBytes > Memory.EDRAM_SIZE)) return;
+        const nearest = !((texture.filterMinification | texture.filterMagnification) & 1);
         // The first two vertices of each expanded sprite are the GE
         // endpoints. Positive power-of-two spans give an exact reciprocal.
         // At least one texel per host pixel keeps the last sample half a
@@ -788,14 +792,18 @@ export class OptimizedBatch {
             const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
             const width = right - x, height = view.getInt16(pos + stride + 2, true);
             const v = view.getUint16(uv + stride + 2, true);
-            if (x < 0 || right > 512 || width <= 0 || height <= 0 || v >= mip.sampledHeight ||
+            if (x < 0 || right > (repeat ? 1024 : 512) || width <= 0 || height <= 0 || v >= mip.sampledHeight ||
                 view.getInt16(pos + 2, true) || view.getUint16(uv + 2, true)) return;
+            // Side-by-side display pages may start past X=480. For repeat
+            // only trim exact copies. The top filter tap is captured separately.
+            if (repeat && (v !== height || height > 272 ||
+                view.getUint16(uv + stride, true) - view.getUint16(uv, true) !== width)) return;
             if (v >= height * scale && MathUtils.isPowerOfTwo(width) && MathUtils.isPowerOfTwo(height)) {
                 last = Math.max(last, v);
             } else if (v === height && height <= 272) {
                 // A 1:1 vertical copy can sample just beyond the bottom
                 // edge at higher host scales. Include the quad filter margin.
-                last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
+                last = Math.max(last, repeat && nearest ? v : Math.min(mip.sampledHeight, v + 2));
             } else return;
         }
         return last;
@@ -848,10 +856,13 @@ export class OptimizedBatch {
         if (pair && !batchRenderers.get(this.drawBuffer)?.fastTextureScale) return;
         const quad = pair || (!sprites && this.indexCount === 4);
         // Larger strips use the driver's affine interpolation path.
-        if (!quad && texture.wrapV !== WrapMode.Clamp) return;
+        if (!quad && !sprites && texture.wrapV !== WrapMode.Clamp) return;
         if (!quad && !sprites && this.indexCount - 2 <= maxTexturePlaneTriangles) return;
         const format = new VertexInfo().setState(state);
-        if (sprites && !format.transform2D) return this.sampledProjectedSpriteRows(state, format);
+        if (sprites && !format.transform2D) {
+            if (texture.wrapV === WrapMode.Clamp) return this.sampledProjectedSpriteRows(state, format);
+            return;
+        }
         const floatPosition = pair && format.position === NumericEnum.Float;
         if (!format.transform2D || (!floatPosition && format.position !== NumericEnum.Short) || format.texture !== NumericEnum.Short ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;

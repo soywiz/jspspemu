@@ -187,7 +187,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     private texture?: GPUTexture;
     private paletteBuffers?: GPUBuffer[];
     view?: GPUTextureView;
-    private readonly memoryRows: {first: number; rows: number; data: Uint8Array}[] = [];
+    private readonly memoryRows: {first: number; rows: number; x: number; width: number; data: Uint8Array}[] = [];
     private readonly bytes: number;
 
     constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
@@ -196,16 +196,26 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         this.bytes = PixelConverter.getSizeInBytes(format, 1);
         for (const {snapshot} of snapshots) snapshot.keep();
         const pitch = stride * this.bytes;
-        const captureGap = (first: number, end: number) => {
+        const captureGap = (first: number, end: number, x = 0, right = width) => {
             const rows = end - first;
-            const size = (rows - 1) * pitch + width * this.bytes;
-            this.memoryRows.push({first, rows, data: memory.readBytes(address + first * pitch, size).slice()});
+            const size = (rows - 1) * pitch + (right - x) * this.bytes;
+            this.memoryRows.push({first, rows, x, width: right - x,
+                data: memory.readBytes(address + first * pitch + x * this.bytes, size).slice()});
         };
         try {
             forEachRowGap(snapshots, height, (first, end) => {
                 if (first < capturedRows) captureGap(first, Math.min(end, capturedRows));
-                if (wrapLast && end === height) captureGap(height - 1, height);
             });
+            if (wrapLast) {
+                // The wrapped filter row can span display pages and RAM padding.
+                let x = 0;
+                for (const strip of snapshots) {
+                    if (strip.end !== height) continue;
+                    if (x < strip.x) captureGap(height - 1, height, x, strip.x);
+                    x = strip.x + strip.width;
+                }
+                if (x < width) captureGap(height - 1, height, x);
+            }
         } catch (error) {
             this.release();
             throw error;
@@ -249,11 +259,11 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             encoder.copyBufferToTexture({buffer, offset: byteOffset, bytesPerRow},
                 {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
-        for (const {first, rows, data} of this.memoryRows) {
+        for (const {first, rows, data, x, width} of this.memoryRows) {
             const rgba = this.bytes === 4 ? data : PixelConverter.decode(this.format, data, new Uint32Array(data.byteLength / 2),
                 true, palette?.colors, 0, palette?.shift, 0xff);
-            device.queue.writeTexture({texture: this.texture, origin: [0, first]}, rgba,
-                {bytesPerRow: this.stride * 4}, [this.width, rows]);
+            device.queue.writeTexture({texture: this.texture, origin: [x, first]}, rgba,
+                {bytesPerRow: this.stride * 4}, [width, rows]);
             stats.webgpuUploadBytes += rgba.byteLength;
         }
         return this.view = view;
@@ -262,7 +272,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     read() {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
-        for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
+        for (const {first, x, data: rows} of this.memoryRows) data.set(rows, (first * this.stride + x) * this.bytes);
         for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, clut} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
@@ -980,9 +990,7 @@ export class Framebuffer {
         }
     }
 
-    // The filter tap above V=0 may land in a different framebuffer through
-    // an eDRAM mirror. Copy each contiguous run from its current owner, or
-    // leave the entire row to the normal memory fallback if any run is missing.
+    // The filter tap above V=0 may land in a different framebuffer.
     private captureWrappedRow(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
                               bytes: number, width: number, row: number) {
         const parts: SnapshotRows[] = [];
@@ -999,7 +1007,23 @@ export class Framebuffer {
                 x += count;
                 continue runs;
             }
-            return;
+            // A contiguous 32-bit filter row can straddle narrow 16-bit
+            // targets. Capture aligned native words and read just the holes.
+            if (x || count !== width || format !== PixelFormat.RGBA_8888) return;
+            for (const {target, snapshot, pending} of this.colorWrites.values()) {
+                if (target.bytes !== 2 || target.stride !== stride * 2) continue;
+                for (const range of this.memory.pendingVramRanges(pending, physical, physical + width * bytes)) {
+                    const left = (range.start - physical) / bytes, length = (range.end - range.start) / bytes;
+                    const delta = (range.start - target.address) / 2;
+                    if (!Number.isInteger(left) || !Number.isInteger(length) || delta % 2 ||
+                        delta % target.stride + length * 2 > target.width) continue;
+                    const offset = Math.floor(delta / target.stride) * drawWidth + delta % target.stride;
+                    parts.push({snapshot, offset, first: row, end: row + 1, x: left, width: length,
+                        packed16: {base: drawWidth * this.capacity * 8, format: target.format}});
+                }
+            }
+            parts.sort((a, b) => a.x - b.x);
+            break;
         }
         ranges.push(...parts);
     }

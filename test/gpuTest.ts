@@ -395,6 +395,14 @@ describe('gpu', () => {
         assert.equal(copy(2, 480, 272, 1), undefined);
         data[GpuOpCodes.TWRAP] = 0;
         assert.equal(copy(2), undefined);
+        data[GpuOpCodes.TEXADDR0] = 0x4c000;
+        assert.equal(copy(2), 274);
+        data[GpuOpCodes.TFLT] = 0;
+        assert.equal(copy(2), 272);
+        assert.equal(copy(4), 272);
+        assert.equal(copy(2, 480, 272, 1), undefined);
+        assert.equal(copy(2, 480, 271), undefined);
+        assert.equal(copy(0), undefined);
     });
 
     it('keeps a through quad of two triangles inside its framebuffer despite a wrapping texture extent', () => {
@@ -2391,6 +2399,65 @@ describe('gpu', () => {
         assert.ok(getResidentTexture(repeat));
         assert.equal(trailingReads, 1);
         releaseResidentTexture(repeat);
+    });
+
+    it('keeps wrapped sprite copies resident across a packed display page and RAM padding', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        for (const x of [0, 480]) {
+            const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+            const frame = Object.assign(Object.create(Framebuffer.prototype), {
+                memory, colorWrites: new Map(), residentTextures: new WeakMap(), capacity: 272, restoreRGBA: {},
+            });
+            let reads = 0;
+            const last = address + 511 * pitch;
+            memory.writeUint8Array(last, new Uint8Array(pitch).fill(0x5a));
+            const store = (start: number, width: number, bytes: number) => {
+                const pixels = Uint32Array.from({length: drawWidth * 272}, (_, i) => Math.imul(i, 0xab3579df));
+                const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+                frame.storeColor({address: start, width, stride: pitch / bytes, rows: 272, bytes,
+                    format: bytes === 4 ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_5650}, snapshot, 0, 272);
+                snapshot.release();
+            };
+            store(address, drawWidth, 4);
+            store(address + 272 * pitch + x * 2, 480, 2);
+            const state = new GpuState(), data = state.data;
+            data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+            data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+            data[GpuOpCodes.TSIZE0] = 0x0909;
+            data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+            data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+            const draw = new OptimizedDrawBuffer(memory);
+            draw.setRenderer({fastTextureScale: 2, captureTexture: frame.captureTexture.bind(frame)});
+            const sprites = new Uint16Array([0,0,x,0,0, 32,272,x+32,272,0, 32,0,x+32,0,0, 64,272,x+64,272,0]);
+            draw.addSpriteVertices(new Uint8Array(sprites.buffer), 4, new VertexInfo().setState(state));
+            const batch = draw.createBatch(state, PrimitiveType.Sprites);
+            const resident = getResidentTexture(batch) as ResidentFramebufferTexture;
+            assert.ok(resident);
+            const uploaded = new Uint8Array(drawWidth);
+            const device = {
+                createTexture: () => ({createView: () => ({}), destroy() {}}),
+                queue: {writeTexture({origin}: {origin: number[]}, bytes: Uint8Array) {
+                    assert.equal(origin[1], 511);
+                    assert.ok(bytes.every(value => value === 0x5a));
+                    uploaded.fill(1, origin[0], origin[0] + bytes.length / 4);
+                }},
+            } as unknown as GPUDevice;
+            const encoder = {copyBufferToTexture({offset}: {offset: number}, {origin}: {origin: number[]}, size: number[]) {
+                if (origin[1] !== 511) return;
+                assert.equal(origin[0], x / 2);
+                assert.equal(size.join(), '240,1');
+                assert.equal(offset, drawWidth * (272 * 8 + 239 * 2));
+                uploaded.fill(2, origin[0], origin[0] + size[0]);
+            }} as unknown as GPUCommandEncoder;
+            resident.upload(device, encoder, new GpuStats());
+            assert.ok(uploaded.every((v, i) => v === (i >= x / 2 && i < x / 2 + 240 ? 2 : 1)));
+            assert.equal(reads, 0);
+            const saved = resident.read();
+            const expected = memory.readBytes(last, pitch);
+            assert.equal(expected.findIndex((byte, i) => byte !== saved[511 * pitch + i]), -1);
+            assert.equal(reads, 2);
+            releaseResidentTexture(batch);
+        }
     });
 
     it('keeps wrapped through slices and their mirrored last filter row on the GPU', () => {
