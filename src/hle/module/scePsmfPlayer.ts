@@ -409,7 +409,7 @@ export class scePsmfPlayer {
             const size = PixelConverter.getSizeInBytes(this.pixelFormat, (frame.height - 1) * stride + frame.width);
             if (size > memory.availableAfterAddress(address)) return SceKernelErrors.ERROR_INVALID_POINTER;
             if (playback.needsFrameCopy(frame, address, stride, this.pixelFormat)) {
-                writeVideoFrame(memory, address, size, frame, stride, this.pixelFormat);
+                writeVideoFrame(memory, address, size, frame, stride, this.pixelFormat, this.context.ge);
             }
             output.writeUInt32(playback.pts);
             return 0;

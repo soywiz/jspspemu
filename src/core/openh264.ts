@@ -1,5 +1,6 @@
 import {downloadFileAsync} from '../global/async';
 import {registerStatePrototype} from '../global/state_callback';
+import type {PspGpu} from './gpu/gpu_core';
 import {Memory} from './memory';
 import {PixelFormat} from './pixelformat';
 
@@ -192,10 +193,14 @@ export class OpenH264Decoder {
 
 registerStatePrototype('video.OpenH264Decoder', OpenH264Decoder.prototype, prepareOpenH264);
 
-export function writeVideoFrame(memory: Memory, address: number, size: number, frame: AvcFrame, stride: number, format: PixelFormat) {
+export function writeVideoFrame(memory: Memory, address: number, size: number, frame: AvcFrame, stride: number,
+                                format: PixelFormat, ge: Pick<PspGpu, 'finishRenderTargetWrites'>) {
     if (!Memory.isVramAddress(address)) {
         writeVideoPixels(memory.getPointerU8Array(address, size), frame, stride, format);
     } else {
+        // A stalled list can already have cleared this buffer. Submit that
+        // batch before the new video rows reach the GE with the next stall.
+        ge.finishRenderTargetWrites();
         // The game can flip directly to a decoded frame without drawing a GE
         // overlay. Publish only the visible pixels, leaving pitch padding alone.
         const {width, height, rgba} = frame;

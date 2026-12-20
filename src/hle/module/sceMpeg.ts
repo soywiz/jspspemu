@@ -609,7 +609,7 @@ export class sceMpeg {
 		if (stride < frame.width || !memory.isValidAddress(address)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 		const size = PixelConverter.getSizeInBytes(mpeg.pixelFormat, (frame.height - 1) * stride + frame.width);
 		if (size > memory.availableAfterAddress(address)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
-		writeVideoFrame(memory, address, size, frame, stride, mpeg.pixelFormat);
+		writeVideoFrame(memory, address, size, frame, stride, mpeg.pixelFormat, this.context.ge);
 		return 0;
 	}
 

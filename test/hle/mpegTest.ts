@@ -1,5 +1,7 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {NativeFunction} from "../../src/core/cpu/cpu_core";
+import {GpuOpCodes} from "../../src/core/gpu/gpu_opcodes";
+import {PrimitiveType} from "../../src/core/gpu/gpu_state";
 import {create as createMemory} from "../../src/core/memory";
 import {PixelFormat} from "../../src/core/pixelformat";
 import {Emulator} from "../../src/emu/emulator";
@@ -14,6 +16,40 @@ import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('submits a queued GE clear before decoding into its VRAM target, but leaves RAM decodes alone', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, gpu, threadManager} = emulator.context;
+            const handle = 0x08810000, target = 0x04000000;
+            const thread = threadManager.create('Movie display', handle, 0x20);
+            const mpeg = new sceMpeg(emulator.context);
+            threadManager.dispatchEnabled = false;
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, 512, 0, 0, thread), 0);
+            const session = mpeg['getMpeg'](handle)!;
+            const status = memory.getPointerStream(handle + 4, 4)!;
+            const frame = {width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255)};
+            let clears = 0;
+            gpu.state.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            gpu.state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            gpu.state.data[GpuOpCodes.CLEAR] = 0x701;
+            gpu.queueBatch(gpu.drawBuffer.createBatch(gpu.state, PrimitiveType.Sprites));
+            gpu.onDrawBatches.add(() => {
+                clears++;
+                memory.sw(target, 0);
+                gpu.sync();
+            });
+            assert.equal(mpeg['outputVideo'](session, frame, handle + 16, 512, status), 0);
+            assert.equal(clears, 0);
+            assert.equal(mpeg['outputVideo'](session, frame, target, 512, status), 0);
+            gpu.finishRenderTargetWrites();
+            assert.equal(clears, 1);
+            assert.equal(memory.readUInt32(target), 0xff030201);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('publishes each decoded picture to the GE even when there is no subtitle draw', () => {
         const emulator = new Emulator();
         emulator.start();
