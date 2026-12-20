@@ -4744,6 +4744,30 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
+    it('adds alpha-weighted RGBA4444 layers directly only with a unit destination in fast mode', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_4444;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.DITHERENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xa2;
+        data[GpuOpCodes.DFIX] = 0xffffff;
+        const blend = nativeColorBlend(state, false);
+        assert.equal(blend?.component.operation, 'add');
+        assert.equal(blend?.component.srcFactor, 'one');
+        assert.equal(blend?.component.dstFactor, 'one');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        for (const [op, value] of [
+            [GpuOpCodes.ALPHA, 0x2a2], [GpuOpCodes.ALPHA, 0x32], [GpuOpCodes.DFIX, 0xfffeff],
+            [GpuOpCodes.PMSKC, 0xf], [GpuOpCodes.LOGICOPENABLE, 1],
+        ]) {
+            const previous = data[op];
+            data[op] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[op] = previous;
+        }
+    });
+
     it('uses native maximum for RGBA4444 effects only in fast 16-bit mode', () => {
         const state = new GpuState();
         const data = state.data;

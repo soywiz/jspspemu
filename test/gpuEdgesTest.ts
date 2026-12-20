@@ -568,11 +568,10 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    it('blends dithered source alpha into RGB565 in both directions without copying in fast mode', async () => {
+    it('adds dithered source alpha in 4444 and adds or subtracts it in 565 without copies in fast mode', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
         data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
-        data[Op.PSM] = PixelFormat.RGBA_5650;
         data[Op.TFLT] = 0;
         data[Op.DFIX] = 0xffffff;
         data[Op.DTH0] = 0x3030;
@@ -590,8 +589,11 @@ describe('WebGPU scaled edges', () => {
             const commands = driver['commands'], feedback = commands.feedback.bind(commands);
             let copies = 0;
             commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
-            for (const sign of [1, -1]) {
+            for (const [format, sign] of [[PixelFormat.RGBA_5650, 1], [PixelFormat.RGBA_5650, -1], [PixelFormat.RGBA_4444, 1]]) {
                 buffer.reset();
+                data[Op.PSM] = format;
+                const rgba4444 = format === PixelFormat.RGBA_4444;
+                const channels = rgba4444 ? [[0, 4], [8, 4], [16, 4]] : [[0, 5], [8, 6], [16, 5]];
                 data[Op.ALPHA] = sign > 0 ? 0xa2 : 0x2a2;
                 const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [layer(false), layer(true)]);
                 for (const precise of [true, false]) {
@@ -603,13 +605,14 @@ describe('WebGPU scaled edges', () => {
                     for (let alpha = 0; alpha < 256; alpha++) {
                         const pixel = color(alpha % 16, alpha >> 4);
                         const dither = (alpha & 0x31) === 1 ? 3 : 0;
-                        for (const [shift, bits] of [[0, 5], [8, 6], [16, 5]]) {
+                        for (const [shift, bits] of channels) {
                             const expand = (v: number) => (v & (255 << (8 - bits))) | (v >> bits);
                             const src = (0x716951 >> shift) & 255, dst = expand(src);
                             const term = ((2 * src + 1) * (2 * alpha + 1)) >> 10;
                             const expected = precise ? expand(Math.max(0, dst + sign * term + dither)) :
+                                rgba4444 ? dst + expand(term + dither) :
                                 dst + sign * (src + dither) * alpha / 255;
-                            assert.ok(Math.abs(((pixel >> shift) & 255) - expected) <= (precise ? 0 : 1));
+                            assert.ok(Math.abs(((pixel >> shift) & 255) - expected) <= (precise || rgba4444 ? 0 : 1));
                         }
                     }
                 }

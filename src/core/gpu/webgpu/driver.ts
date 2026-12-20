@@ -992,6 +992,7 @@ export class WebGpuPspDrawDriver {
             biases ? geometry.plane : texture.mipmapBias, (texture.filterMinification >>> 1) & 1);
         if (image) effects |= Effect.Textured;
         if (feedback) effects |= Effect.Feedback;
+        if (nativeBlend?.alphaAdd) effects |= Effect.AlphaAdd;
         if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;
         if (nativeBlend?.fixedSource !== undefined) effects |= Effect.FixedSource;
         if (state.dithering.enabled) effects |= Effect.Dither;

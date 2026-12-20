@@ -6,7 +6,7 @@ export enum Effect {
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
-    StripUV = 33554432, AtlasQuads = 67108864, StripBias = 134217728,
+    StripUV = 33554432, AtlasQuads = 67108864, StripBias = 134217728, AlphaAdd = 268435456,
 }
 
 export const geShader = /* wgsl */ `
@@ -843,6 +843,8 @@ struct Fragment {
         var alpha = 0;
         if (p.framebuffer.y != 0) { alpha = i32(textureLoad(previousStencil,xy,0).x); }
         rgb = blendColor(vec4i(rgb,rgba.a),dest,alpha);
+    } else if (has(AlphaAdd)) {
+        rgb = term(rgb, vec3i(rgba.a));
     } else if (has(DoubleAlphaAdd)) {
         rgb = term(rgb, vec3i(2 * rgba.a));
         // Only the blend unit consumes this alpha. Stencil writes are separate.

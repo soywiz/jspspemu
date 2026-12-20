@@ -42,7 +42,7 @@ export function rgbWriteMask(mask: number) {
 }
 
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
-    {component: GPUBlendComponent; constant?: number; doubleAlphaAdd?: boolean; fixedSource?: number} | undefined {
+    {component: GPUBlendComponent; constant?: number; alphaAdd?: boolean; doubleAlphaAdd?: boolean; fixedSource?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. On RGB565 restrict this
@@ -54,25 +54,28 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     const fixedAdd = functionSource === GuBlendingFactor.GU_FIX && unitDestination;
     const alphaEffect = functionSource === GuBlendingFactor.GU_SRC_ALPHA && unitDestination &&
         (equation === GuBlendingEquation.Add || equation === GuBlendingEquation.ReverseSubstract);
-    // MAX can compare pre-quantized channels. In fast mode only the incoming
-    // fragment is dithered, leaving the previous destination unchanged.
-    const max4444 = state.drawPixelFormat === PixelFormat.RGBA_4444 && equation === GuBlendingEquation.Max &&
-        fastBlend16Bit && !precise;
+    // Both operands stay on the four-bit grid. For addition, quantizing the
+    // weighted source before summing can differ from GE rounding by one step.
+    const fast4444 = state.drawPixelFormat === PixelFormat.RGBA_4444 && fastBlend16Bit && !precise &&
+        (equation === GuBlendingEquation.Max || (alphaEffect && equation === GuBlendingEquation.Add));
     // On 8888, fast source-over applies the dither to the source before
     // hardware blending. Precise mode adds it after blending, even on 8888.
     const fastSourceOver8888 = !precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
         equation === GuBlendingEquation.Add && functionSource === GuBlendingFactor.GU_SRC_ALPHA && sourceOver;
-    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || max4444 ||
+    const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || fast4444 ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 &&
             (alphaEffect || (equation === GuBlendingEquation.Add && (sourceOver || fixedAdd)))));
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
         (state.dithering.enabled && !fastDither && !fastSourceOver8888) ||
-        (state.drawPixelFormat === PixelFormat.RGBA_4444 && !max4444) ||
+        (state.drawPixelFormat === PixelFormat.RGBA_4444 && !fast4444) ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;
-    if (max4444) return {component: {operation: 'max', srcFactor: 'one', dstFactor: 'one'}};
+    if (fast4444) {
+        if (equation === GuBlendingEquation.Max) return {component: {operation: 'max', srcFactor: 'one', dstFactor: 'one'}};
+        return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, alphaAdd: true};
+    }
     // Compute the source term before normalized attachment alpha clamps. The
     // destination can use either a unit factor or the saturated inverse of 2a.
     const additiveSource = state.drawPixelFormat === PixelFormat.RGBA_8888 ||
