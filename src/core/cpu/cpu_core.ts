@@ -388,40 +388,47 @@ export class CpuState extends Instruction {
         this.eatPrefixes();
     }
 
-    private nextVfpuRandom() {
-        const registers = this.vfprc.subarray(VFPU_CTRL.RCX0, VFPU_CTRL.MAX);
-        const words = Array.from({length: 4}, (_, i) => ((registers[i] & 0xffff) | (registers[i + 4] << 16)) >>> 0);
-        let packedCarry = 0;
-        for (let i = 0; i < registers.length; i++) packedCarry |= ((registers[i] >>> 16) & 15) << (i * 4);
-        const carry = packedCarry >>> 0;
-
-        const linear = (Math.imul(words[0], 69069) + 1) >>> 0;
-        let xor = words[1];
-        xor ^= xor << 13;
-        xor ^= xor >>> 17;
-        xor ^= xor << 5;
-        const previous = words[2], current = words[3];
-        const next = (2 * current + previous + carry) >>> 0;
-        const nextCarry = Math.floor((previous + (current >>> 1) + carry) / 0x100000000);
-        const updated = [linear, xor, current, next];
-        for (let i = 0; i < registers.length; i++) {
-            const half = (updated[i & 3] >>> (i < 4 ? 0 : 16)) & 0xffff;
-            const nibble = (nextCarry >>> (i * 4)) & 15;
-            registers[i] = 0x3f800000 | (nibble << 16) | half;
-        }
-        return (linear + xor + next) | 0;
-    }
-
     generateVfpuRandom(destination: number, size: VectorSize, exponent: number) {
+        // Unpack RCX once per instruction. Guest writes can replace any halfword
+        // or carry nibble between instructions, so keep no state across calls.
+        const rc = this.vfprc, base = VFPU_CTRL.RCX0;
+        let linear = (rc[base] & 0xffff) | (rc[base + 4] << 16);
+        let xor = (rc[base + 1] & 0xffff) | (rc[base + 5] << 16);
+        let previous = ((rc[base + 2] & 0xffff) | (rc[base + 6] << 16)) >>> 0;
+        let current = ((rc[base + 3] & 0xffff) | (rc[base + 7] << 16)) >>> 0;
+        let carry = 0;
+        for (let i = 0; i < 8; i++) carry |= ((rc[base + i] >>> 16) & 15) << (i * 4);
+        carry >>>= 0;
+
         const registers = getVectorRegs(destination, size);
-        const values = new Array<number>(size);
+        let last = 0;
         for (let i = size - 1; i >= 0; i--) {
-            const random = this.nextVfpuRandom();
-            values[i] = exponent ? exponent | (random & 0x7fffff) : random;
+            linear = (Math.imul(linear, 69069) + 1) | 0;
+            xor ^= xor << 13;
+            xor ^= xor >>> 17;
+            xor ^= xor << 5;
+            const next = (2 * current + previous + carry) >>> 0;
+            carry = Math.floor((previous + (current >>> 1) + carry) / 0x100000000);
+            previous = current;
+            current = next;
+
+            const random = (linear + xor + next) | 0;
+            const value = exponent ? exponent | (random & 0x7fffff) : random;
+            // The first draw goes to the last lane. Only that lane uses D.x.
+            if (i === size - 1) last = value;
+            else this.vfpr_i[registers[i]] = value;
         }
-        this.vfpuStore_i(registers.slice(0, -1), values);
-        this.vpfxd.storeTransformedValues(this.vfpr_i, [registers[size - 1]], [values[size - 1]], true);
-        this.eatPrefixes();
+
+        // After a draw the carry is at most two, entirely in RCX0.
+        rc[base] = 0x3f800000 | (carry << 16) | (linear & 0xffff);
+        rc[base + 1] = 0x3f800000 | (xor & 0xffff);
+        rc[base + 2] = 0x3f800000 | (previous & 0xffff);
+        rc[base + 3] = 0x3f800000 | (current & 0xffff);
+        rc[base + 4] = 0x3f800000 | (linear >>> 16);
+        rc[base + 5] = 0x3f800000 | (xor >>> 16);
+        rc[base + 6] = 0x3f800000 | (previous >>> 16);
+        rc[base + 7] = 0x3f800000 | (current >>> 16);
+        this.vfpuWriteImmediate(registers[size - 1], last);
     }
 
     int_vrnds() { this.seedVfpuRandom(this.VS); this.advance_pc(); }

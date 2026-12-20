@@ -51,6 +51,27 @@ describe("cpu_interpreter", () => {
         assert.equal(state.PC, 8);
     });
 
+    it('draws a VFPU random vector without allocating RCX views and masks only the final lane', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
+        state.vfpr_i[0] = 1;
+        state.seedVfpuRandom(0);
+        const regs = getVectorRegs(0x20, VectorSize.Quad);
+        state.vfpr_i[regs[3]] = 42;
+        state.setVpfxd(1 << 8);
+        let views = 0;
+        const subarray = state.vfprc.subarray.bind(state.vfprc);
+        Object_definePropertyTemporarilly(state.vfprc, 'subarray', {
+            configurable: true, value: (start: number, end: number) => { views++; return subarray(start, end); },
+        }, () => state.generateVfpuRandom(0x20, VectorSize.Quad, 0));
+        // cpu/vfpu/vrnd, seed 1. Masked lanes still advance the generator.
+        assert.equal(regs.map(r => state.vfpr_i[r]).join(), [0x4068a3e1, 0x6125e0a7, 0x20618a01, 42].join());
+        assert.equal(state.vfprc.slice(VFPU_CTRL.RCX0).join(),
+            [0x3f800a5d, 0x3f80994f, 0x3f800016, 0x3f800035, 0x3f802e13, 0x3f801255, 0x3f800000, 0x3f800000].join());
+        state.generateVfpuRandom(0x20, VectorSize.Quad, 0x3f800000);
+        assert.equal(regs.map(r => state.vfpr_i[r]).join(), [0x3fd08434, 0x3fc5605c, 0x3fbbf1b8, 0x3f9c1dcb].join());
+        assert.equal(views, 0);
+    });
+
     it('applies and consumes color conversion prefixes before overwriting the input pair', () => {
         const memory = new TestMemory(1024);
         const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
