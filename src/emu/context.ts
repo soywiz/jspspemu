@@ -40,10 +40,11 @@ export interface SystemMessageOptions {
     defaultNo?: boolean;
     canCancel?: boolean;
     swapButtons?: boolean;
+    input?: {value: string, maxLength: number, type: number, password: boolean};
     signal?: AbortSignal;
 }
 
-export type SystemMessageResult = boolean | null | undefined;
+export type SystemMessageResult = boolean | string | null | undefined;
 
 export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEnqueue' | 'dequeueList' |
     'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' |

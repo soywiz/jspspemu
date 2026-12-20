@@ -320,6 +320,33 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 }
 .psp-system-dialog button:is(:hover, :focus) { background: #f4f6ff33; }
 .psp-system-dialog button:focus-visible { outline: 1px solid #f4f6ff; outline-offset: 0; }
+.psp-dialog-panel:has(.psp-keyboard:not([hidden])) {
+    font-size: 3cqw;
+    gap: .35em;
+    padding-block: .45em;
+    grid-template-rows: minmax(0, 1fr) auto auto;
+}
+.psp-keyboard input[type]:not([disabled]) {
+    font: inherit;
+    text-align: center;
+    background: #202636;
+    padding: .3em;
+    border: 1px solid #dfe4f1b3;
+}
+.psp-keys {
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: .22em;
+    margin-top: .55em;
+}
+.psp-keys button {
+    min-width: 0;
+    min-height: 1.65em;
+    padding: 0;
+    background: #20263688;
+    font: inherit;
+}
+.psp-keys button:focus { background: #f4f6ff; color: #202636; }
 .key-list { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 11px 6px; color: #dedde4; font-size: 13px; }
 .key-list dd { margin: 0; }
 kbd { display: inline-block; padding: 2px 5px; border: 1px solid #40414c; border-radius: 4px; background: #272831; font-size: 12px; }

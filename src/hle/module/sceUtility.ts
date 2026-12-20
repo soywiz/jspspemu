@@ -20,6 +20,7 @@ import {FileOpenFlags, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {ButtonPreference, PspLanguages, ScePspDateTime} from "../structs";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
+import {normalizeOskText} from "../osk";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
 const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
@@ -44,6 +45,18 @@ const moduleLoadErrors = {
 
 export class sceUtility {
     private static readonly pendingMessages = new WeakMap<MessageDialog, AbortController>();
+    // Keep host requests outside snapshots. A restored dialog opens again on its next update.
+    private static readonly pendingKeyboards = new WeakSet<OskDialog>();
+    private static readonly oskReady = registerStateCallback('utility.oskReady', (
+        {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
+    ) => {
+        if (utility.osk === dialog) dialog.status = DialogStepEnum.PROCESSING;
+    });
+    private static readonly oskEnded = registerStateCallback('utility.oskEnded', (
+        {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
+    ) => {
+        if (utility.osk === dialog) utility.osk = undefined;
+    });
 	private static readonly savedataReady = registerStateCallback('utility.savedataReady', (
 		{utility, dialog}: {utility: sceUtility, dialog: SavedataDialog},
 	) => {
@@ -104,6 +117,7 @@ export class sceUtility {
 	constructor(private context: EmulatorContext) { }
 
 	private dialogType?: DialogType;
+    private osk?: OskDialog;
 	private message?: MessageDialog;
 	private savedata?: SavedataDialog;
 	private readonly loadedModules = new Set<PspModule>();
@@ -146,7 +160,7 @@ export class sceUtility {
 	}
 
     private validateDialogRequest(pointer: Stream | null, validSizes: readonly number[], independent = false) {
-        if (!independent && (this.message || this.savedata)) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (!independent && (this.message || this.savedata || this.osk)) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (!validSizes.includes(size)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
@@ -166,7 +180,97 @@ export class sceUtility {
 
     @nativeFunction(0xF6269B82, 150)
     @U32 sceUtilityOskInitStart(@PTR pointer: Stream | null) {
-        return this.startUnavailableDialog(pointer, [0x40, 0x44]);
+        const error = this.validateDialogRequest(pointer, [0x40, 0x44]);
+        if (error || !pointer) return error;
+        const header = pointer.clone();
+        const base = PspUtilityDialogCommon.struct.read(header);
+        const count = header.readInt32();
+        const data = this.context.memory.getPointerStream(header.readUInt32());
+        if (count < 1) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
+        if (!data || data.available < count * OskField.struct.length) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const fields: OskField[] = [];
+        for (let i = 0; i < count; i++) {
+            const field = OskField.struct.read(data);
+            const output = this.context.memory.getPointerStream(field.output);
+            if (field.capacity && (!output || output.available < field.capacity * 2)) {
+                return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+            }
+            fields.push(field);
+        }
+        const dialog: OskDialog = {pointer, base, data, fields, index: 0, status: DialogStepEnum.INIT};
+        this.dialogType = DialogType.Osk;
+        this.osk = dialog;
+        this.context.threadManager.clock.schedule(300000, sceUtility.oskReady({utility: this, dialog}));
+        return 0;
+    }
+
+    @nativeFunction(0xF3F76017, 150)
+    @U32 sceUtilityOskGetStatus() {
+        if (this.dialogType !== DialogType.Osk) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.osk?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0x4B85C861, 150)
+    @U32 sceUtilityOskUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.Osk) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.osk;
+        if (dialog?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (!sceUtility.pendingKeyboards.has(dialog)) this.openKeyboard(dialog);
+        return this.delayUtilityCall(thread, 800, 0);
+    }
+
+    private readOskText(address: number, limit: number) {
+        const stream = this.context.memory.getPointerStream(address);
+        let text = '';
+        while (stream && stream.available >= 2 && text.length < limit) {
+            const unit = stream.readUInt16();
+            if (!unit) break;
+            text += String.fromCharCode(unit);
+        }
+        return text;
+    }
+
+    private openKeyboard(dialog: OskDialog) {
+        const {base, fields, index} = dialog;
+        const field = fields[index];
+        const maxLength = Math.max(0, Math.min(field.capacity - 1, field.limit || field.capacity));
+        const value = this.readOskText(field.initial, maxLength);
+        sceUtility.pendingKeyboards.add(dialog);
+        const complete = (answer: SystemMessageResult) => {
+            if (!sceUtility.pendingKeyboards.delete(dialog) || answer === undefined ||
+                this.osk !== dialog || this.context.threadManager.running === false) return;
+            const accepted = typeof answer === 'string';
+            const text = accepted ? normalizeOskText(answer, field.type, maxLength) : value;
+            if (field.capacity) {
+                const output = this.context.memory.getPointerStream(field.output)!;
+                for (let i = 0; i < text.length; i++) output.writeUInt16(text.charCodeAt(i));
+                output.writeUInt16(0);
+            }
+            const offset = index * OskField.struct.length + OskField.struct.offsetOfField('result');
+            dialog.data.sliceFrom(offset).writeInt32(accepted ? OskResult.Changed : OskResult.Cancelled);
+            if (++dialog.index === fields.length) {
+                dialog.pointer.sliceFrom(PspUtilityDialogCommon.struct.offsetOfField('result')).writeInt32(0);
+                dialog.status = DialogStepEnum.SUCCESS;
+            }
+            this.context.threadManager.eventOcurred?.();
+        };
+        const show = this.context.showSystemMessage;
+        const response = show ? show(this.readOskText(field.description, 1024), {
+            language: base.language, swapButtons: base.buttonSwap === ButtonPreference.JAP,
+            input: {value, maxLength, type: field.type, password: !!field.hide},
+        }) : null;
+        if (response instanceof Promise) void response.then(complete, () => complete(null));
+        else complete(response);
+    }
+
+    @nativeFunction(0x3DFAEBA9, 150)
+    @U32 sceUtilityOskShutdownStart() {
+        if (this.dialogType !== DialogType.Osk) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.osk;
+        if (dialog?.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        this.context.threadManager.clock.schedule(40000, sceUtility.oskEnded({utility: this, dialog}));
+        return 0;
     }
 
     @nativeFunction(0x16D02AF0, 150)
@@ -200,7 +304,6 @@ export class sceUtility {
     }
 
     @nativeFunction(0x6332AA39, 150) // sceUtilityNetconfGetStatus
-    @nativeFunction(0xF3F76017, 150) // sceUtilityOskGetStatus
     @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
     @nativeFunction(0xD81957B7, 150) // sceUtilityScreenshotGetStatus
     @nativeFunction(0xB57E95D9, 150) // sceUtilityGamedataInstallGetStatus
@@ -216,7 +319,7 @@ export class sceUtility {
 
     @nativeFunction(0x50C4CD57, 150)
     @U32 sceUtilitySavedataInitStart(@PTR pointer: Stream | null) {
-        if (this.savedata || this.message) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (this.savedata || this.message || this.osk) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (size !== 1480 && size !== 1500 && size !== 1536) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
@@ -913,7 +1016,7 @@ export class sceUtility {
 
     @nativeFunction(0x2AD8E239, 150)
     @U32 sceUtilityMsgDialogInitStart(@PTR pointer: Stream | null, @THREAD caller: Thread) {
-        if (this.message || this.savedata) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (this.message || this.savedata || this.osk) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (size !== 572 && size !== 580 && size !== 708) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
@@ -1123,7 +1226,34 @@ enum DialogStepEnum {
 	SHUTDOWN = 4,
 }
 
-enum DialogType { Savedata, Message }
+enum DialogType { Savedata, Message, Osk }
+
+enum OskResult { Unchanged, Cancelled, Changed }
+
+interface OskDialog {
+    pointer: Stream;
+    base: PspUtilityDialogCommon;
+    data: Stream;
+    fields: OskField[];
+    index: number;
+    status: DialogStepEnum;
+}
+
+class OskField extends Struct {
+    @StructInt32 mode = 0;
+    @StructInt32 attributes = 0;
+    @StructInt32 language = 0;
+    @StructInt32 hide = 0;
+    @StructUInt32 type = 0;
+    @StructInt32 lines = 0;
+    @StructInt32 reserved = 0;
+    @StructUInt32 description = 0;
+    @StructUInt32 initial = 0;
+    @StructUInt32 capacity = 0;
+    @StructUInt32 output = 0;
+    @StructInt32 result = 0;
+    @StructUInt32 limit = 0;
+}
 
 interface SavedataDialog {
     params: SceUtilitySavedataParam;
@@ -1365,5 +1495,5 @@ class PspUtilityMsgDialogParams extends Struct {
 }
 
 registerStateTypes('hle.utility', {
-    PspUtilityDialogCommon, PspUtilitySavedataFileData, PspUtilitySavedataSFOParam, SceUtilitySavedataParam, PspUtilityMsgDialogParams,
+    PspUtilityDialogCommon, PspUtilitySavedataFileData, PspUtilitySavedataSFOParam, SceUtilitySavedataParam, PspUtilityMsgDialogParams, OskField,
 });

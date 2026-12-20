@@ -1,5 +1,6 @@
 import {TestMemory} from "../../src/core/memory";
 import {EmulatorContext, SystemMessageOptions, SystemMessageResult} from "../../src/emu/context";
+import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {Stream} from "../../src/global/stream";
 import {Config} from "../../src/hle/config";
 import {FileManager} from "../../src/hle/manager/file";
@@ -74,6 +75,122 @@ describe('PSP message dialogs', () => {
         for (let frame = 0; frame < 7; frame++) dialog.update();
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
         assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 0);
+    });
+});
+
+describe('PSP on-screen keyboard', () => {
+    function keyboard(size = 0x40) {
+        const context = new EmulatorContext();
+        const memory = context.memory = new TestMemory(0x20000);
+        const clock = new KernelClock(() => {});
+        const manager = context.threadManager = {clock, dispatchEnabled: true} as Thread['manager'];
+        const thread = {state: {insideInterrupt: true, IC: false}, manager} as unknown as Thread;
+        const utility = new sceUtility(context);
+        const params = Stream.fromSize(size);
+        params.slice().writeInt32(size).writeInt32(3).writeInt32(ButtonPreference.NA);
+        params.sliceFrom(0x30).writeInt32(1).writeInt32(0x10000);
+        // Patapon 3 uses the same buffer for the initial and returned name.
+        const field = memory.getPointerStream(0x10000, 52)!;
+        field.sliceFrom(16).writeInt32(8).writeInt32(1).writeInt32(0).writeInt32(0x10100)
+            .writeInt32(0x10200).writeInt32(1024).writeInt32(0x10200).writeInt32(0).writeInt32(6);
+        memory.getPointerStream(0x10100)!.writeUInt16(0x540d).writeUInt16(0);
+        const output = memory.getPointerStream(0x10200, 16)!;
+        output.slice().writeUInt16(65).writeUInt16(0);
+        output.sliceFrom(14).writeUInt16(0x1234);
+        const advance = (us: number) => { clock.advanceMicroseconds(us); clock.runDue(); };
+        return {context, utility, params, field, output, advance,
+            init: () => utility.sceUtilityOskInitStart(params),
+            update: () => utility.sceUtilityOskUpdate(1, thread)};
+    }
+
+    it('opens once, accepts a bounded UTF-16 name, and completes shutdown', async () => {
+        const {context, utility, params, field, output, advance, init, update} = keyboard();
+        let opened = 0;
+        let reply!: (name: string) => void;
+        context.showSystemMessage = (message, options) => {
+            opened++;
+            assert.equal(message, '名');
+            assert.equal(options?.input?.value, 'A');
+            assert.equal(options?.input?.maxLength, 6);
+            assert.equal(options?.swapButtons, false);
+            return new Promise<string>(resolve => { reply = resolve; });
+        };
+        assert.equal(init(), 0);
+        assert.equal(utility.sceUtilityOskGetStatus(), 1);
+        assert.equal(update(), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
+        assert.equal(utility.sceUtilitySavedataInitStart(null), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
+        advance(300000);
+        assert.equal(update(), 0);
+        assert.equal(update(), 0);
+        assert.equal(opened, 1);
+        assert.equal(utility.sceUtilityOskGetStatus(), 2);
+        reply('patapon');
+        await Promise.resolve();
+        assert.equal(utility.sceUtilityOskGetStatus(), 3);
+        assert.equal(field.sliceFrom(44).readInt32(), 2);
+        assert.equal(params.sliceFrom(28).readInt32(), 0);
+        assert.equal(Array.from({length: 6}, () => String.fromCharCode(output.readUInt16())).join(''), 'PATAPO');
+        assert.equal(output.readUInt16(), 0);
+        assert.equal(output.readUInt16(), 0x1234);
+        assert.equal(utility.sceUtilityOskShutdownStart(), 0);
+        assert.equal(utility.sceUtilityOskGetStatus(), 4);
+        advance(40000);
+        assert.equal(utility.sceUtilityOskGetStatus(), 0);
+    });
+
+    it('limits text to capacity minus the terminator and handles cancellation', () => {
+        const {context, field, output, params, advance, init, update} = keyboard(0x44);
+        params.sliceFrom(0x30).writeInt32(2);
+        field.sliceFrom(16).writeInt32(0);
+        field.sliceFrom(36).writeInt32(3);
+        field.sliceFrom(48).writeInt32(0);
+        const other = context.memory.getPointerStream(0x10034)!;
+        other.sliceFrom(36).writeInt32(1).writeInt32(0x1020c);
+        context.showSystemMessage = () => 'あいう';
+        assert.equal(init(), 0);
+        advance(300000);
+        update();
+        assert.equal(output.readUInt16(), 0x3042);
+        assert.equal(output.readUInt16(), 0x3044);
+        assert.equal(output.readUInt16(), 0);
+        assert.equal(field.sliceFrom(44).readInt32(), 2);
+        context.showSystemMessage = () => null;
+        update();
+        assert.equal(other.sliceFrom(44).readInt32(), 1);
+        assert.equal(output.sliceFrom(14).readUInt16(), 0x1234);
+    });
+
+    it('rejects invalid field and output ranges before opening the dialog', () => {
+        const {utility, params, field, init, update} = keyboard();
+        assert.equal(update(), SceKernelErrors.ERROR_UTILITY_WRONG_TYPE);
+        field.sliceFrom(40).writeInt32(0x1fffe);
+        assert.equal(init(), SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR);
+        params.sliceFrom(0x34).writeInt32(0);
+        assert.equal(init(), SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR);
+        assert.equal(utility.sceUtilityOskGetStatus(), SceKernelErrors.ERROR_UTILITY_WRONG_TYPE);
+    });
+
+    it('reopens a pending keyboard on restore without persisting the host promise', () => {
+        function runtime() {
+            const test = keyboard();
+            const {context, utility, field, output} = test;
+            const root = {utility, field, output};
+            return {...test, root, bindings: new StateBindings(root, {context})};
+        }
+        const first = runtime();
+        first.context.showSystemMessage = () => new Promise<string>(() => {});
+        first.init();
+        first.advance(300000);
+        first.update();
+        const bytes = encodeState(first.root, first.bindings, 'osk', 0, false);
+        const next = runtime();
+        decodeState(bytes, next.bindings, 'osk').restore();
+        next.context.showSystemMessage = () => 'hero';
+        assert.equal(next.utility.sceUtilityOskGetStatus(), 2);
+        next.update();
+        assert.equal(next.utility.sceUtilityOskGetStatus(), 3);
+        assert.equal(next.field.sliceFrom(44).readInt32(), 2);
+        assert.equal(next.output.readUInt16(), 'H'.charCodeAt(0));
     });
 });
 

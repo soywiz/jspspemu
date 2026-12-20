@@ -2,6 +2,7 @@ import {PspCtrlButtons} from "../core/controller";
 import type {SystemMessageOptions, SystemMessageResult} from "../emu/context";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {PspLanguages} from "../hle/structs";
+import {normalizeOskText} from "../hle/osk";
 
 const dialogLabels = {
     [PspLanguages.JAPANESE]: ['はい', 'いいえ', 'OK', '決定', '戻る'],
@@ -39,6 +40,9 @@ export class SystemDialogs {
     private readonly decline = this.dialog.querySelector<HTMLButtonElement>('[data-answer="no"]')!;
     private readonly back = this.dialog.querySelector<HTMLButtonElement>('[data-answer="back"]')!;
     private readonly enterHint = this.dialog.querySelector<HTMLElement>('.psp-dialog-enter')!;
+    private readonly keyboard = this.dialog.querySelector<HTMLElement>('.psp-keyboard')!;
+    private readonly input = this.keyboard.querySelector('input')!;
+    private readonly keys = this.keyboard.querySelector<HTMLElement>('.psp-keys')!;
     private readonly gamepad = new Html5Gamepad();
     private readonly resize = new ResizeObserver(() => this.position());
     private requests: DialogRequest[] = [];
@@ -49,7 +53,11 @@ export class SystemDialogs {
     private previousDirection = 0;
 
     constructor(private dialog: HTMLDialogElement, private screen: HTMLElement, private captureInput: (active: boolean) => void) {
-        this.accept.addEventListener('click', () => this.active?.finish(true));
+        this.accept.addEventListener('click', () => this.active?.finish(this.active.options.input ? this.input.value : true));
+        this.input.addEventListener('input', event => {
+            if (!(event as InputEvent).isComposing) this.normalizeInput();
+        });
+        this.input.addEventListener('compositionend', () => this.normalizeInput());
         this.decline.addEventListener('click', () => this.active?.finish(false));
         this.back.addEventListener('click', () => this.cancel());
         dialog.addEventListener('cancel', event => {
@@ -106,6 +114,14 @@ export class SystemDialogs {
         const {yesNo, defaultNo, canCancel, swapButtons, language = PspLanguages.ENGLISH} = request.options;
         const [yesLabel, noLabel, okLabel, enterLabel, backLabel] = dialogLabels[language] ?? dialogLabels[PspLanguages.ENGLISH];
         this.text.textContent = request.message;
+        const {input} = request.options;
+        this.keyboard.hidden = !input;
+        if (input) {
+            this.input.type = input.password ? 'password' : 'text';
+            this.input.maxLength = input.maxLength;
+            this.input.value = input.value;
+            this.renderKeys(input.type);
+        }
         this.accept.textContent = yesNo ? yesLabel : okLabel;
         this.decline.textContent = noLabel;
         this.decline.hidden = !yesNo;
@@ -114,7 +130,10 @@ export class SystemDialogs {
         this.back.textContent = `${swapButtons ? '×' : '○'} ${backLabel}`;
         this.position();
         this.dialog.showModal();
-        (yesNo && defaultNo ? this.decline : this.accept).focus();
+        if (input) {
+            this.input.focus();
+            this.input.select();
+        } else (yesNo && defaultNo ? this.decline : this.accept).focus();
         this.captureInput(true);
         this.resize.observe(this.screen);
         this.gamepad.computeFrame();
@@ -126,6 +145,8 @@ export class SystemDialogs {
 
     private close() {
         cancelAnimationFrame(this.frame);
+        this.input.value = '';
+        this.keys.replaceChildren();
         this.resize.disconnect();
         this.dialog.close();
         this.captureInput(false);
@@ -137,18 +158,77 @@ export class SystemDialogs {
 
     private chooseFocused() {
         if (document.activeElement === this.back) this.cancel();
-        else this.active?.finish(document.activeElement !== this.decline);
+        else if (document.activeElement === this.decline) this.decline.click();
+        else if (document.activeElement instanceof HTMLButtonElement && this.keys.contains(document.activeElement)) {
+            document.activeElement.click();
+        } else this.accept.click();
+    }
+
+    private normalizeInput() {
+        const options = this.active?.options.input;
+        if (!options) return;
+        const input = this.input;
+        const normalized = normalizeOskText(input.value, options.type, options.maxLength);
+        if (input.value === normalized) return;
+        const caret = normalizeOskText(input.value.slice(0, input.selectionStart ?? 0), options.type, options.maxLength).length;
+        input.value = normalized;
+        input.setSelectionRange(caret, caret);
+    }
+
+    private renderKeys(type: number) {
+        const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        const pages = Array.from(new Set([letters, letters.toLowerCase(), '1234567890.,!?-+_@:/#%&*()']
+            .map(page => normalizeOskText(page, type, page.length)).filter(Boolean)));
+        const add = (label: string, press: () => void) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.addEventListener('click', press);
+            this.keys.append(button);
+            return button;
+        };
+        const insert = (char: string) => {
+            const input = this.input;
+            const start = input.selectionStart ?? input.value.length;
+            const end = input.selectionEnd ?? start;
+            if (input.value.length - (end - start) + char.length > input.maxLength) return;
+            const from = char === '' && start === end ? Math.max(0, start - 1) : start;
+            input.setRangeText(char, from, end, 'end');
+        };
+        const render = (page: number) => {
+            this.keys.replaceChildren();
+            for (const char of pages[page]) add(char, () => insert(char));
+            if (pages.length > 1) {
+                const next = (page + 1) % pages.length;
+                add(pages[next].slice(0, 3), () => {
+                    render(next);
+                    this.keys.querySelector('button')?.focus();
+                });
+            }
+            if (normalizeOskText(' ', type, 1)) add('␣', () => insert(' '));
+            add('⌫', () => insert(''));
+        };
+        render(0);
     }
 
     private select(direction: number) {
-        if (this.active?.options.yesNo) (direction < 0 ? this.accept : this.decline).focus();
+        if (this.active?.options.input) {
+            const keys = Array.from(this.keys.querySelectorAll('button'));
+            keys.push(this.accept);
+            const current = keys.findIndex(button => button === document.activeElement);
+            const next = current < 0 ? 0 : current + direction;
+            keys[Math.max(0, Math.min(next, keys.length - 1))].focus();
+        } else if (this.active?.options.yesNo) (direction < 0 ? this.accept : this.decline).focus();
     }
 
     private handleKey(event: KeyboardEvent) {
-        if (!this.active || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (!this.active || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
         const key = event.key.toLowerCase();
-        if (key === 'arrowleft' || key === 'arrowup') this.select(-1);
-        else if (key === 'arrowright' || key === 'arrowdown') this.select(1);
+        if (event.target === this.input && !['enter', 'escape', 'arrowdown'].includes(key)) return;
+        if (key === 'arrowleft') this.select(-1);
+        else if (key === 'arrowright') this.select(1);
+        else if (key === 'arrowup') this.select(-10);
+        else if (key === 'arrowdown') this.select(10);
         else if (key === 'enter' || key === ' ' || key === (this.active.options.swapButtons ? 'd' : 's')) {
             if (!event.repeat) this.chooseFocused();
         } else if (key === 'escape' || key === (this.active.options.swapButtons ? 's' : 'd')) {
@@ -160,8 +240,10 @@ export class SystemDialogs {
 
     private gamepadDirection() {
         const {buttons, x, y} = this.gamepad.data;
-        if ((buttons & (PspCtrlButtons.left | PspCtrlButtons.up)) || x < -0.5 || y < -0.5) return -1;
-        if ((buttons & (PspCtrlButtons.right | PspCtrlButtons.down)) || x > 0.5 || y > 0.5) return 1;
+        if ((buttons & PspCtrlButtons.left) || x < -0.5) return -1;
+        if ((buttons & PspCtrlButtons.right) || x > 0.5) return 1;
+        if ((buttons & PspCtrlButtons.up) || y < -0.5) return -10;
+        if ((buttons & PspCtrlButtons.down) || y > 0.5) return 10;
         return 0;
     }
 
@@ -179,7 +261,8 @@ export class SystemDialogs {
         const {swapButtons} = request.options;
         const confirm = swapButtons ? PspCtrlButtons.circle : PspCtrlButtons.cross;
         const cancel = swapButtons ? PspCtrlButtons.cross : PspCtrlButtons.circle;
-        if (released & (confirm | PspCtrlButtons.start)) this.chooseFocused();
+        if (request.options.input && (released & PspCtrlButtons.start)) this.accept.click();
+        else if (released & (confirm | PspCtrlButtons.start)) this.chooseFocused();
         else if (released & cancel) this.cancel();
         if (request === this.active) this.frame = requestAnimationFrame(this.pollGamepad);
     };
