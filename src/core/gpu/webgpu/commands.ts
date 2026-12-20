@@ -68,7 +68,10 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     if (max4444) return {component: {operation: 'max', srcFactor: 'one', dstFactor: 'one'}};
     // A white fixed factor leaves the destination unchanged. Compute the GE
     // source term in the shader since doubling normalized alpha would clamp it.
-    if (!precise && state.drawPixelFormat === PixelFormat.RGBA_8888 && equation === GuBlendingEquation.Add &&
+    // Fast RGBA5551, like other native blends, quantizes on resolve instead of after every layer.
+    const additiveSource = state.drawPixelFormat === PixelFormat.RGBA_8888 ||
+        (fastBlend16Bit && state.drawPixelFormat === PixelFormat.RGBA_5551);
+    if (!precise && additiveSource && equation === GuBlendingEquation.Add &&
         functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && functionDestination === GuBlendingFactor.GU_FIX &&
         (data[Op.DFIX] & 0xffffff) === 0xffffff) {
         return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, doubleAlphaAdd: true};

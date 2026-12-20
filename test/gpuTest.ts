@@ -3725,13 +3725,20 @@ describe('gpu', () => {
         for (const [opcode, value] of [
             [GpuOpCodes.ALPHA, 0x1a6], [GpuOpCodes.ALPHA, 0x2a6], [GpuOpCodes.ALPHA, 0xa7],
             [GpuOpCodes.ALPHA, 0x36], [GpuOpCodes.DFIX, 0xfffffe], [GpuOpCodes.PMSKC, 0x80],
-            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5551],
+            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5650],
         ]) {
             const previous = data[opcode];
             data[opcode] = value;
             assert.equal(blend(), undefined);
             data[opcode] = previous;
         }
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.DITHERENABLE] = 1;
+        assert.ok(blend()?.doubleAlphaAdd);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        data[GpuOpCodes.DFIX] = 0xfffeff;
+        assert.equal(blend(), undefined);
     });
 
     it('blends whole writable RGB channels without copying the destination in fast RGBA8888 mode', () => {

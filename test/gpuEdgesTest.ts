@@ -438,6 +438,33 @@ describe('WebGPU scaled edges', () => {
                     assert.equal(color(alpha % 16, alpha >> 4), expected);
                 }
             }
+            buffer.reset();
+            data[Op.PSM] = PixelFormat.RGBA_5551;
+            const base = layer(false);
+            data[Op.DITHERENABLE] = 1;
+            data[Op.DTH0] = 0x1111;
+            const reflection = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [base, layer(true)]);
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                copies = 0;
+                await driver.drawBatchesTransfer(reflection);
+                assert.equal(copies, precise ? 1 : 0);
+                const color = await pixels(driver);
+                const rgb5 = (v: number) => (v & 0xf8) | (v >> 5);
+                for (let alpha = 0; alpha < 256; alpha++) {
+                    const channel = (value: number) => {
+                        const term = ((2 * value + 1) * (4 * alpha + 1)) >> 10;
+                        const sum = Math.min(255, rgb5(value) + term + ((alpha & 0x30) === 0 ? 1 : 0));
+                        return precise ? rgb5(sum) : sum;
+                    };
+                    const expected = channel(0x21) | (channel(0x47) << 8) | (channel(0x91) << 16);
+                    assert.equal(color(alpha % 16, alpha >> 4), expected);
+                }
+            }
         } finally {
             driver.dispose();
         }
