@@ -62,6 +62,25 @@ describe('memory', function () {
         assert.equal(downloads.join(), '28,8');
     });
 
+    it('reads one page of a pitched display without downloading the adjacent page', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = 2048, width = 960;
+        for (const [offset, displayed] of [[0, width], [width, 0]]) {
+            const start = base + offset;
+            let reads = 0;
+            memory.deferVramWrite(start, 3 * pitch + width, pitch, pixels => {
+                if (!pixels) return;
+                reads++;
+                for (let i = 0; i < 4; i++) pixels.fill(0x71, i * pitch, i * pitch + width);
+            }, start, {writtenRowBytes: width});
+            memory.readDisplay(base + displayed, 3 * pitch + width, pitch, width);
+            assert.equal(reads, 0);
+            const overlap = memory.readDisplay(base + width - 1, 2 * pitch + 2, pitch, 2);
+            assert.equal(reads, 1);
+            assert.equal(overlap[offset ? 1 : 0], 0x71);
+        }
+    });
+
     it('recognizes pitched VRAM writes only for equal runs on consecutive rows', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = 1024;

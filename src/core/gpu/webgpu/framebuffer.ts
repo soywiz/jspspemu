@@ -1366,7 +1366,7 @@ export class Framebuffer {
     private uploadColorRows(target: ColorTarget, first: number, end: number, preview = false) {
         const {address, width, stride, format, bytes} = target;
         const size = ((end - first - 1) * stride + width) * bytes;
-        const source = this.memory.getPointerU8Array(address + first * stride * bytes, size);
+        const source = this.memory.readDisplay(address + first * stride * bytes, size, stride * bytes, width * bytes);
         const rgba = bytes === 4 ? new Uint32Array(source.buffer, source.byteOffset, size / 4) :
             PixelConverter.decode(format, source, this.uploadPixels.length >= size / 2
                 ? this.uploadPixels.subarray(0, size / 2) : new Uint32Array(size / 2));

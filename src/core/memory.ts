@@ -103,6 +103,12 @@ function overlapsVramWrite(start: number, end: number, address: number, write: P
     if (rows) {
         const x = (start - rows.start) % rows.pitch;
         if (x >= rows.visible && end - start <= rows.pitch - x) return false;
+        // A second display page can occupy the padding of every scanline.
+        // Compare the original column even when the requested interval clips it.
+        if (write.rowBytes === rows.pitch && write.writtenRowBytes) {
+            const column = ((address - rows.start) % rows.pitch + rows.pitch) % rows.pitch;
+            if (column >= rows.visible && column + write.writtenRowBytes <= rows.pitch) return false;
+        }
     }
     if (write.writtenRowBytes === undefined || write.writtenRowBytes >= write.rowBytes) return true;
     const column = (start - address) % write.rowBytes;
