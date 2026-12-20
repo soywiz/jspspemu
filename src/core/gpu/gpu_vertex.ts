@@ -849,6 +849,38 @@ export class OptimizedBatch {
         if (end > 0 && end + 2 < mip.sampledHeight) return Math.ceil(end) + 2;
     }
 
+    // Floating-point post-processing draws often reference a complete 512-row
+    // display page while sampling just a few rows. Through V is in texels
+    // even when TSIZE exceeds the GE's 512 addressable rows. Keep a filter
+    // margin and let the framebuffer supply the last row for repeat mode.
+    private sampledFloatRows(texture: TextureState, format: VertexInfo) {
+        const mip = texture.mipmap;
+        if (!this.drawBuffer.renderer?.fastTextureScale || texture.pixelFormat !== PixelFormat.RGBA_8888 ||
+            mip.rowStride > 512 || this.indexCount > 128 ||
+            format.hasWeight || format.realMorphingVertexCount !== 1) return;
+        const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const sprites = this.primType === PrimitiveType.Sprites;
+        let last = 0, bottom = 0, top = false;
+        for (const index of this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh)) {
+            const base = index * format.size;
+            if (base + format.size > data.byteLength) return;
+            const y = view.getFloat32(base + format.positionOffset + 4, true);
+            const v = view.getFloat32(base + format.textureOffset + 4, true);
+            if (!Number.isInteger(y) || y < 0 || y > 272 || !(v >= 0 && v <= 272)) return;
+            if (sprites) {
+                last = Math.max(last, v);
+            } else if (y === 0 && v === 0) {
+                top = true;
+            } else {
+                if (!v || !y || v > 8 * y || (bottom && (bottom !== y || last !== v))) return;
+                bottom = y;
+                last = v;
+            }
+        }
+        if (last && (sprites || top)) return Math.ceil(last) + 2;
+    }
+
     private sampledTextureRows(state: GpuState) {
         const texture = state.texture;
         const mip = texture.mipmap;
@@ -857,11 +889,14 @@ export class OptimizedBatch {
         if ((!sprites && !pair && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
             mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
         if (pair && !batchRenderers.get(this.drawBuffer)?.fastTextureScale) return;
+        const format = new VertexInfo().setState(state);
+        if (format.transform2D && !pair && format.position === NumericEnum.Float && format.texture === NumericEnum.Float) {
+            return this.sampledFloatRows(texture, format);
+        }
         const quad = pair || (!sprites && this.indexCount === 4);
         // Larger strips use the driver's affine interpolation path.
         if (!quad && !sprites && texture.wrapV !== WrapMode.Clamp) return;
         if (!quad && !sprites && this.indexCount - 2 <= maxTexturePlaneTriangles) return;
-        const format = new VertexInfo().setState(state);
         if (sprites && !format.transform2D) {
             if (texture.wrapV === WrapMode.Clamp) return this.sampledProjectedSpriteRows(state, format);
             return;

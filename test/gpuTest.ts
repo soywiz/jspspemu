@@ -2460,6 +2460,52 @@ describe('gpu', () => {
         assert.equal(recycled, 1);
     });
 
+    it('limits framebuffer reads for float through sprites and joined post-processing strips', () => {
+        const memory = createMemory(0x1000), state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float | (NumericEnum.Float << 7) | (1 << 23);
+        const format = new VertexInfo().setState(state), draw = new OptimizedDrawBuffer(memory);
+        let rows: number | undefined;
+        draw.setRenderer({fastTextureScale: 2, captureTexture: (_, end) => { rows = end; return undefined; }});
+        const sprite = (v: number) => {
+            draw.reset();
+            const pts = Float32Array.of(219.5, v, 480, 104, 0, 232.5, 56.5, 496, 120, 0);
+            draw.addSpriteVertices(new Uint8Array(pts.buffer), 2, format);
+            draw.createBatch(state, PrimitiveType.Sprites);
+            return rows;
+        };
+        assert.equal(sprite(43.5), 59);
+        assert.equal(sprite(-2), undefined);
+        assert.equal(sprite(NaN), undefined);
+        const strip = (bottom: number) => {
+            draw.reset();
+            for (let x = 0; x < 64; x += 32) {
+                const v = x === 0 ? 272 : bottom;
+                const pts = Float32Array.of(0, 0, x, 0, 0, 240, 0, x + 32, 0, 0,
+                    0, v, x, 64, 0, 240, v, x + 32, 64, 0);
+                draw.joinTriangleStrip();
+                draw.addVertices(new Uint8Array(pts.buffer), 4, pts.byteLength);
+            }
+            draw.createBatch(state, PrimitiveType.TriangleStrip);
+            return rows;
+        };
+        assert.equal(strip(272), 274);
+        assert.equal(strip(271), undefined);
+        assert.equal(strip(300), undefined);
+        // A 1024-row TSIZE still addresses 512 rows. Through V is in texels.
+        data[GpuOpCodes.TSIZE0] = 0x0a09;
+        assert.equal(strip(272), 274);
+        assert.equal(sprite(43.5), 59);
+        data[GpuOpCodes.TWRAP] = 0x100;
+        assert.equal(strip(272), 274);
+        draw.setRenderer({captureTexture: (_, end) => { rows = end; return undefined; }});
+        assert.equal(strip(272), undefined);
+        assert.equal(sprite(43.5), undefined);
+    });
+
     it('captures only the framebuffer rows a clamped through-mode strip can sample', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
