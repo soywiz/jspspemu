@@ -1,5 +1,82 @@
 import {Memory} from '../memory';
+import {PixelFormat} from '../pixelformat';
 import {GpuOpCodes as Op} from './gpu_opcodes';
+import {GpuState, NumericEnum, TextureEffect} from './gpu_state';
+
+// Some effects use the last 64 bytes of each 1024-byte VRAM row as a
+// temporary strip, switching between 16-bit and 32-bit views on every draw.
+// Copy the actual columns instead of resolving an entire page at each switch.
+export function copyVramStrip(memory: Memory, state: GpuState) {
+    const {data, texture, frameBuffer} = state;
+    const throughShort = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+    if ((data[Op.VERTEXTYPE] & 0xffffff) !== throughShort || !state.isTextured ||
+        texture.swizzled || texture.filterMinification || texture.filterMagnification ||
+        texture.effect !== TextureEffect.Replace || texture.fragment2X || state.blending.enabled ||
+        state.dithering.enabled || state.logicOp.enabled || state.stencil.enabled || state.depthTest.enabled ||
+        state.alphaTest.enabled || state.colorTest.enabled || (data[Op.PMSKC] & 0xffffff)) return;
+
+    const mip = texture.mipmap, format = state.drawPixelFormat;
+    const height = 272, stripBytes = 64;
+    if (!Memory.isVramAddress(mip.address) || mip.rowStride !== 512 || mip.sampledHeight < height) return;
+    const indexed = texture.pixelFormat === PixelFormat.PALETTE_T16;
+    const rgba = format === PixelFormat.RGBA_8888;
+    const bytes = rgba ? 4 : 2, pitch = frameBuffer.width * bytes;
+    const base = Memory.DEFAULT_FRAME_ADDRESS + (frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16));
+    const scratch = pitch === 1024 && (base & 1023) === 1024 - stripBytes;
+    if (indexed) {
+        if (!scratch || format !== PixelFormat.RGBA_5650 || texture.clut.pixelFormat !== format) return;
+    } else {
+        if (texture.pixelFormat !== format || (mip.address & Memory.EDRAM_SIZE)) return;
+        if (rgba) {
+            if (!scratch) return;
+        } else if (format !== PixelFormat.RGBA_5650 || pitch !== 2048 || (mip.address & 1023) !== 1024 - stripBytes) return;
+    }
+
+    const address = state.vertexAddress;
+    if (Memory.isVramAddress(address) || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < 20) return;
+    const vertices = memory.readGeBytes(address, 20).slice();
+    const [u,v,x,y,,u2,v2,x2,y2] = new Uint16Array(vertices.buffer);
+    const scissor = data[Op.SCISSOR2];
+    if (y || v || y2 !== height || v2 !== height || (scratch ? x : u) !== 0 ||
+        (x2 - x) * bytes !== stripBytes || u2 - u !== (indexed ? 16 : x2 - x) ||
+        x2 > frameBuffer.width || u2 > mip.sampledWidth || (data[Op.SCISSOR1] & 0xffffff) ||
+        (scissor & 1023) < x2 - 1 || ((scissor >>> 10) & 1023) < y2 - 1) return;
+
+    const source = mip.address + u * bytes, destination = base + x * bytes;
+    const srcPitch = mip.rowStride * bytes, srcSize = (height - 1) * srcPitch + (u2 - u) * bytes;
+    const dstSize = (height - 1) * pitch + stripBytes;
+    if ((source & 31) || (destination & 3) ||
+        (mip.address & (Memory.EDRAM_SIZE - 1)) + u * bytes + srcSize > Memory.EDRAM_SIZE ||
+        destination + dstSize > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+    const range = memory.vramMappedRange(source, srcSize);
+    if (destination < range.start + range.size && range.start < destination + dstSize) return;
+
+    const dst = memory.getPointerU32Array(destination, dstSize);
+    const src = indexed ? undefined : memory.getPointerU32Array(source, srcSize);
+    const {snapshot, shift, mask, indexOffset} = texture.clut;
+    const palette = new Uint16Array(snapshot.buffer, snapshot.byteOffset, snapshot.byteLength / 2);
+    for (let row = 0; row < height; row++) {
+        const out = row * pitch / 4;
+        if (src) {
+            const start = row * srcPitch / 4;
+            // In 8888, alpha belongs to stencil and survives an RGB draw.
+            if (rgba) {
+                for (let i = 0; i < 16; i++) dst[out + i] = (src[start + i] & 0xffffff) | (dst[out + i] & 0xff000000);
+            } else dst.set(src.subarray(start, start + 16), out);
+        } else {
+            // Each aligned 32-byte run is contiguous even in a banked mirror.
+            const indices = memory.getPointerU16Array(source + row * srcPitch, 32);
+            for (let i = 0; i < 16; i++) {
+                const color = palette[((indices[i] >>> shift) & mask) | indexOffset];
+                dst[out + i] = color | (color << 16);
+            }
+        }
+        const start = destination + row * pitch;
+        memory.markVramWrite(start, stripBytes);
+        memory.invalidateDataRange.dispatch(start, start + stripBytes);
+    }
+    return vertices;
+}
 
 function transferUsesVram(strideAndAddress: number) {
     const upperAddress = (strideAndAddress << 8) & 0x0F000000;

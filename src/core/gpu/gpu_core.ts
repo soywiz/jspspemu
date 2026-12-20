@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
-import { copyGeTransfer, geUploadRange } from './gpu_transfer';
+import { copyGeTransfer, copyVramStrip, geUploadRange } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -701,6 +701,15 @@ export class PspGpuList {
 
         const drawType = DRAW_TYPE_CONV[primitiveType];
 
+        if (primitiveType === PrimitiveType.Sprites && vertexCount === 2 && !tile && this.gpu.canCopyVramStrip) {
+            const vertices = copyVramStrip(this.memory, state);
+            if (vertices) {
+                this.continuation.remember(vertexInfo, vertices, vertexSize, vertexCount);
+                state.vertexAddress += vertices.length;
+                stats.vertexCount += vertexCount;
+                return PrimAction.NOTHING;
+            }
+        }
         if (tile) {
             // A neighbouring PRIM has its own bounds and must be checked separately.
             if (primitiveType === PrimitiveType.Sprites) this.gpu.drawBuffer.addSpriteVertices(tile, vertexCount, vertexInfo);
@@ -1268,6 +1277,11 @@ export class PspGpu implements Component {
         const list = this.listRunner.current;
         if (list && list.status !== DisplayListStatus.Completed) return false;
         return !this.renderPending && !this.batches.length && this.remainingBoundingWork <= 0;
+    }
+
+    get canCopyVramStrip() {
+        return !this.batches.length && !this.drawBuffer.hasElements && this.drawBuffer.renderer?.fastTextureScale &&
+            !this.renderPending;
     }
 
     get isIdle() {

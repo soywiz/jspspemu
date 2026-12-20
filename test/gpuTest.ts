@@ -3923,6 +3923,80 @@ describe('gpu', () => {
         }
     });
 
+    it('copies narrow VRAM sprite strips with indexed depth, protected alpha and changing pixel widths', () => {
+        const {memory} = createSharedMemory(undefined, 0x2000);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, ram = Memory.MAIN_OFFSET;
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const op = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const prim = op(GpuOpCodes.PRIM, (PrimitiveType.Sprites << 16) | 2);
+        const scratch = 0x883c0;
+        const commands = [
+            op(GpuOpCodes.BASE, 0x80000), op(GpuOpCodes.VERTEXTYPE, 0x800102), op(GpuOpCodes.VADDR, 0x400),
+            op(GpuOpCodes.TEXTUREMAPENABLE, 1), op(GpuOpCodes.TFUNC, TextureEffect.Replace | 256),
+            op(GpuOpCodes.SCISSOR2, 479 | (271 << 10)), op(GpuOpCodes.TSIZE0, 0x909),
+            op(GpuOpCodes.TEXBUFWIDTH0, 0x40200), op(GpuOpCodes.CLUTADDR, 0x800),
+            op(GpuOpCodes.CLUTADDRUPPER, 0x80000), op(GpuOpCodes.CMODE, 0xff04), op(GpuOpCodes.CLOAD, 16),
+            op(GpuOpCodes.FRAMEBUFPTR, scratch), op(GpuOpCodes.FRAMEBUFWIDTH, 512),
+            op(GpuOpCodes.TEXADDR0, 0x2cc000), op(GpuOpCodes.TPSM, PixelFormat.PALETTE_T16), prim,
+            op(GpuOpCodes.FRAMEBUFWIDTH, 256), op(GpuOpCodes.PSM, PixelFormat.RGBA_8888),
+            op(GpuOpCodes.TEXADDR0, 0), op(GpuOpCodes.TPSM, PixelFormat.RGBA_8888), prim,
+            op(GpuOpCodes.FRAMEBUFPTR, 0), op(GpuOpCodes.FRAMEBUFWIDTH, 1024), op(GpuOpCodes.PSM, PixelFormat.RGBA_5650),
+            op(GpuOpCodes.TEXADDR0, scratch), op(GpuOpCodes.TPSM, PixelFormat.RGBA_5650), prim,
+            op(GpuOpCodes.END),
+        ];
+        const uncached = ram | 0x40000000;
+        commands.forEach((v, i) => memory.sw(uncached + 0x100 + i * 4, v));
+        memory.getPointerU16Array(uncached + 0x400, 60).set([
+            32,0,0,0,0, 48,272,32,272,0,
+            16,0,0,0,0, 32,272,16,272,0,
+            0,0,32,0,0, 32,272,64,272,0,
+        ]);
+        memory.sh(uncached + 0x800 + 6, 0x7b42);
+        memory.sh(base + 0x2cc000 + 64, 7);
+        memory.sh(base + 0x2cc000 + 64 + 271 * 1024 + 30, 6);
+        memory.sw(base + 64, 0x12345678);
+        memory.sw(base + 124 + 271 * 2048, 0x01020304);
+        memory.sw(base + 128, 0x12341234);
+        memory.sw(base + scratch - 4, 0x12344321);
+        let draws = 0;
+        gpu.onDrawBatches.add((_, batches) => { draws += batches.length; gpu.sync(); });
+        gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
+        gpu.register();
+        try {
+            gpu.listEnqueue(ram + 0x100, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(draws, 0);
+            assert.equal(memory.lw(base + scratch), 0x7b345678);
+            assert.equal(memory.lw(base + 64), 0x7b345678);
+            assert.equal(memory.lw(base + 124 + 271 * 2048), 0x7b020304);
+            assert.equal(memory.lw(base + 128), 0x12341234);
+            assert.equal(memory.lw(base + scratch - 4), 0x12344321);
+            assert.equal(gpu.state.vertexAddress, ram + 0x400 + 60);
+            // Replay just the final sprite with an incompatible scissor, a
+            // partial write mask, linear filtering, or the precise renderer.
+            const last = commands.length - 2;
+            memory.sw(uncached + 0x100 + (last - 1) * 4, op(GpuOpCodes.VADDR, 0x428));
+            for (const [mode, value, scale] of [
+                [GpuOpCodes.SCISSOR2, 62 | (271 << 10), 4], [GpuOpCodes.PMSKC, 1, 4],
+                [GpuOpCodes.TFLT, 0x101, 4], [GpuOpCodes.TFLT, 0, 0],
+            ]) {
+                gpu.drawBuffer.setRenderer({fastTextureScale: scale, captureTexture: () => undefined});
+                const old = gpu.state.data[mode];
+                gpu.state.data[mode] = value;
+                draws = 0;
+                gpu.listEnqueue(ram + 0x100 + (last - 1) * 4, 0, 0, Stream.INVALID);
+                Microtask.execute();
+                display.vblank.dispatch(1);
+                assert.equal(draws, 1);
+                gpu.state.data[mode] = old;
+            }
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('omits framebuffer AA overlays in fast mode but consumes their vertices, indices and strip endpoint', () => {
         const run = (fastTextureScale: number, vram = true, blend = true) => {
             const memory = new TestMemory(0x11000);
