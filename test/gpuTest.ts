@@ -850,6 +850,31 @@ describe('gpu', () => {
         assert.equal(gpu.makeInterrupt(id, 0xdead, 0, false).address, 0x08800100);
     });
 
+    it('loads the old GE callback collection into a new launch and keeps its IDs on the next save', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const saved = new UidCollection<PspGpuCallback>(1);
+        const old = {gpu: {callbacks: saved}};
+        const bindings = new StateBindings(old, {});
+        const id = saved.allocate(new PspGpuCallback(null, 0x08800100, 0, 0, 0));
+        saved.remove(saved.allocate(new PspGpuCallback(null, 0x08800300, 0, 0, 0)));
+        const bytes = encodeState(old, bindings, 'callbacks', 0, false);
+        const root = {gpu: {callbacks: gpu.callbacks}};
+        const current = new StateBindings(root, {});
+        const state = decodeState(bytes, current, 'callbacks');
+        assert.ok(!gpu.callbacks.has(id));
+        state.restore();
+        assert.equal(root.gpu.callbacks, gpu.callbacks);
+        assert.equal(gpu.makeInterrupt(id, 0xdead, 0, false).address, 0x08800100);
+        assert.equal(gpu.setCallback(new PspGpuCallback(null, 0x08800200, 0, 0, 0)), 0);
+        const next = encodeState(root, current, 'callbacks', 0, false);
+        gpu.unsetCallback(id);
+        gpu.unsetCallback(0);
+        decodeState(next, current, 'callbacks').restore();
+        assert.equal(gpu.makeInterrupt(0, 0xdead, 0, false).address, 0x08800200);
+        assert.equal(gpu.makeInterrupt(id, 0xdead, 0, false).address, 0x08800100);
+    });
+
     it('releases the guest scheduler when a remote draw reaches a SIGNAL pause', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create();

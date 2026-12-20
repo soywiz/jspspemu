@@ -318,8 +318,35 @@ function bindNativeExports(nodes: Node[], bindings: StateBindings) {
     return exports;
 }
 
+// Older launches anchored a UidCollection and its two containers here. Convert
+// the saved references before binding the new launch's Map, preserving guest IDs.
+function migrateGeCallbacks(nodes: Node[]) {
+    const anchor = '/"gpu"/"callbacks"';
+    const index = nodes.findIndex(node => node.anchor === anchor);
+    const saved = nodes[index];
+    if (saved?.kind !== 'object' || launchTypeName(saved.prototype) !== 'UidCollection') return;
+    const container = (key: string) => {
+        const ref = saved.properties.find(([name]) => name === key)?.[1];
+        check(Array.isArray(ref) && typeof ref[0] === 'number');
+        const node = nodes[ref[0]];
+        check(node?.anchor === anchor + '/' + JSON.stringify(key));
+        delete node.anchor;
+        return node;
+    };
+    const items = container('items');
+    check(items.kind === 'object' && items.prototype === 'Object');
+    check(container('freeItems').kind === 'array');
+    const entries: Entries = items.properties.map(([key, value]) => {
+        const id = Number(key);
+        check(Number.isSafeInteger(id) && id >= 0 && String(id) === key);
+        return [id, value];
+    });
+    nodes[index] = {kind: 'map', anchor, entries};
+}
+
 export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>) {
     const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
+    migrateGeCallbacks(nodes);
     const nativeExports = bindNativeExports(nodes, bindings);
     const objects: object[] = [];
     const actions: (() => void)[] = [];
