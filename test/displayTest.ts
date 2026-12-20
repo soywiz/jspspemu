@@ -238,6 +238,39 @@ describe('PSP scheduler clock', () => {
         }
     });
 
+    it('bounds browser catch-up after a long CPU burst without shortening the next guest timer', () => {
+        let hostMs = 0, delay = 0;
+        let wake!: () => void;
+        const events: number[] = [];
+        const clock = new KernelClock(() => clock.runDue(), true);
+        const setTimer = (callback: () => void, milliseconds: number) => {
+            wake = callback;
+            delay = milliseconds;
+            return 0;
+        };
+        Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+            Object_definePropertyTemporarilly(globalThis, 'setTimeout', {configurable: true, value: setTimer}, () => {
+                clock.schedule(25_010_000, () => events.push(clock.microseconds));
+                clock.schedule(25_015_000, () => events.push(clock.microseconds));
+                clock.idle();
+                clock.leaveIdle();
+                // A loader polls for 25 seconds of PSP time in five wall seconds.
+                hostMs = 5000;
+                clock.advanceMicroseconds(25_000_000);
+                clock.idle();
+                assert.equal(delay, 110);
+                assert.equal(clock.eventMicroseconds, 25_000_000);
+                hostMs += delay;
+                wake();
+                clock.idle();
+                assert.equal(delay, 5);
+                hostMs += delay;
+                wake();
+                assert.equal(events.join(), '25010000,25015000');
+            });
+        });
+    });
+
     it('uses the allowed lead when rounding host wakeup delays', () => {
         const clock = new KernelClock(() => clock.runDue(), true);
         let hostMs = 0, delay = 0, guestUs = 0;

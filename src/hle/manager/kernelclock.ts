@@ -9,6 +9,7 @@ const CYCLES_PER_MICROSECOND = 222;
 const MAX_HOST_TIMEOUT = 0x7FFFFFFF;
 const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
+const MAX_IDLE_CATCH_UP_MS = 100;
 const MAX_HOST_CLOCK_LEAD_MS = 0.75;
 
 export class KernelClock {
@@ -98,8 +99,10 @@ export class KernelClock {
             const guestMs = this.cycles / CYCLES_PER_MILLISECOND;
             const observedOffset = this.idleStart - guestMs;
             const offset = this.hostClockOffset ?? observedOffset;
-            // Keep any guest time spent ahead of the host. Cap catch-up only when the host is late.
-            this.hostClockOffset = Math.max(observedOffset - MAX_IDLE_OVERRUN_MS, offset);
+            // A busy loading loop can run seconds ahead before the first idle.
+            // Bound the wall-clock correction, leaving guest deadlines intact.
+            this.hostClockOffset = Math.min(observedOffset + MAX_IDLE_CATCH_UP_MS,
+                Math.max(observedOffset - MAX_IDLE_OVERRUN_MS, offset));
             this.idleStart = this.hostClockOffset + guestMs;
         }
         const milliseconds = this.timeUntilDeadline / CYCLES_PER_MILLISECOND - (now - this.idleStart);
