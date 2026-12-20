@@ -130,6 +130,25 @@ export function clipWrappedSprite(rect: Rect, bounds: ReturnType<typeof throughS
     if (right > x && bottom > y) return {x, y, width: right - x, height: bottom - y};
 }
 
+// Sprites which all fit before the pitch can share one scissor and stay in
+// index order. A crossing sprite must be interleaved with the next row.
+function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint32Array, ratio: number, pitch: number, rect: Rect) {
+    if (indices.length <= 6 || indices.length % 6) return;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let i = 0; i < indices.length; i += 6) {
+        const bounds = throughSpriteBounds(view, format, indices, i, ratio);
+        if (!bounds || bounds.right > pitch * ratio) return;
+        // Offscreen sprites must not extend the dirty VRAM rows.
+        const visible = clipWrappedSprite(rect, bounds, 0, 0);
+        if (!visible) continue;
+        left = Math.min(left, visible.x);
+        right = Math.max(right, visible.x + visible.width);
+        top = Math.min(top, visible.y);
+        bottom = Math.max(bottom, visible.y + visible.height);
+    }
+    return {left, right, top, bottom};
+}
+
 export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
                                       indices: Uint32Array, ratio: number): Rect {
     const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
@@ -930,6 +949,8 @@ export class WebGpuPspDrawDriver {
         const regions = this.regions(wrap);
         const wrappedVertices = wrap && !batch.immediate && !vs.hasWeight
             ? new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength) : undefined;
+        const groupedBounds = wrappedVertices && !this.preciseBlending && !feedback && !nibble && !texturePlanes && regions[0]?.left === 0
+            ? unwrappedSpriteBounds(wrappedVertices, vs, elements, ratio, this.frame.colorStride, regions[0].rect) : undefined;
         if (throughSprite && !wrap && !batch.immediate && !vs.hasWeight &&
             vs.position !== NumericEnum.Byte && elements.length === 6 && regions.length === 1) {
             const region = regions[0];
@@ -955,7 +976,7 @@ export class WebGpuPspDrawDriver {
                     params.int('edgeY', a.y,b.y,c.y);
                 }
             }
-            const bounds = wrappedVertices && throughSpriteBounds(wrappedVertices, vs, elements, start, ratio);
+            const bounds = groupedBounds ?? (wrappedVertices && throughSpriteBounds(wrappedVertices, vs, elements, start, ratio));
             for (const region of regions) {
                 const {left, row} = region;
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;
@@ -981,7 +1002,7 @@ export class WebGpuPspDrawDriver {
         // Share one copy while keeping the GE blend equation and dither order.
         const sharedFeedback = feedback && mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
             !texturePlanes && !nibble && isDisjointScreenGrid(state, vs, input, drawIndices);
-        if ((feedback && !sharedFeedback) || nibble || texturePlanes || wrap) {
+        if ((feedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
             if (rasterized?.lineEnds) {
                 let start = 0;
                 for (const end of rasterized.lineEnds) {

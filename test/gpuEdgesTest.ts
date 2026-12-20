@@ -205,6 +205,51 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('groups sprites up to the color pitch and preserves row order when a sprite wraps', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.FRAMEBUFWIDTH] = 0x040040;
+        data[Op.TFLT] = 0;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const draw = commands.draw.bind(commands);
+            let draws = 0;
+            commands.draw = (...args) => { draws++; draw(...args); };
+            const render = async (right: number) => {
+                buffer.reset();
+                draws = 0;
+                const vertices = Int16Array.of(
+                    2, 2,  0, 0, 0, 10, 10,    8,  8, 0,
+                    0, 0, 60, 0, 0,  2,  2, right, 2, 0,
+                    2, 2,  2, 1, 0, 10, 10,   10,  9, 0);
+                buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 6, new VertexInfo().setState(state));
+                const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                return pixels(driver);
+            };
+            driver.setFramebufferSize(960, 544);
+            driver.preciseBlending = true;
+            const reference = await render(64);
+            assert.equal(draws, 3);
+            driver.preciseBlending = false;
+            const fast = await render(64);
+            assert.equal(draws, 1);
+            for (let y = 0; y < 18; y++) for (let x = 0; x < 128; x++) assert.equal(fast(x, y), reference(x, y));
+            const wrapped = await render(68);
+            assert.equal(draws, 4);
+            assert.equal(wrapped(0, 0), 0x00ff00);
+            assert.equal(wrapped(0, 2), 0x0000ff);
+            assert.equal(wrapped(4, 2), 0x00ff00);
+            data[Op.PMSKC] = 0x80;
+            await render(64);
+            assert.equal(draws, 3);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps wrapped 1:1 mask bits intact on narrow targets without disabling filtering for stretched sprites', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
