@@ -17,6 +17,25 @@ const labels = {
     [PspLanguages.SIMPLIFIED_CHINESE]: ['载入', '没有保存数据。', '载入完成。', '载入失败。', '数据已损坏'],
 };
 
+const saveLabels = {
+    [PspLanguages.JAPANESE]: ['セーブ', '新規作成', 'セーブが完了しました。', 'セーブに失敗しました。', '上書きしますか？'],
+    [PspLanguages.ENGLISH]: ['Save', 'New save data', 'Save completed.', 'Save failed.', 'Overwrite this saved data?'],
+    [PspLanguages.FRENCH]: ['Sauvegarder', 'Nouvelle sauvegarde', 'Sauvegarde terminée.', 'Échec de la sauvegarde.', 'Écraser cette sauvegarde ?'],
+    [PspLanguages.SPANISH]: ['Guardar', 'Ranura vacía', 'Guardado completado.', 'Error al guardar.', '¿Sobrescribir estos datos guardados?'],
+    [PspLanguages.GERMAN]: ['Speichern', 'Neue Speicherdaten', 'Speichern abgeschlossen.', 'Speichern fehlgeschlagen.', 'Diese Speicherdaten überschreiben?'],
+    [PspLanguages.ITALIAN]: ['Salva', 'Nuovo salvataggio', 'Salvataggio completato.', 'Salvataggio non riuscito.', 'Sovrascrivere questo salvataggio?'],
+    [PspLanguages.DUTCH]: ['Opslaan', 'Nieuwe opslag', 'Opslaan voltooid.', 'Opslaan mislukt.', 'Deze gegevens overschrijven?'],
+    [PspLanguages.PORTUGUESE]: ['Guardar', 'Novos dados', 'Dados guardados.', 'Erro ao guardar.', 'Substituir estes dados guardados?'],
+    [PspLanguages.RUSSIAN]: ['Сохранить', 'Новое сохранение', 'Сохранение завершено.', 'Ошибка сохранения.', 'Перезаписать эти данные?'],
+    [PspLanguages.KOREAN]: ['저장', '새 저장 데이터', '저장했습니다.', '저장에 실패했습니다.', '덮어쓰시겠습니까?'],
+    [PspLanguages.TRADITIONAL_CHINESE]: ['保存', '新增保存資料', '保存完畢。', '保存失敗。', '要覆蓋此保存資料嗎？'],
+    [PspLanguages.SIMPLIFIED_CHINESE]: ['保存', '新建保存数据', '保存完成。', '保存失败。', '要覆盖此保存数据吗？'],
+};
+
+export function overwriteQuestion(language: PspLanguages, title: string) {
+    return (saveLabels[language] ?? saveLabels[PspLanguages.ENGLISH])[4] + (title ? '\n' + title : '');
+}
+
 function timestamp(ms: number, {dateFormat, use12HourClock}: SavedataPicker) {
     if (!ms) return '';
     const pad = (value: number) => String(value).padStart(2, '0');
@@ -37,11 +56,13 @@ export class SavedataView {
 
     constructor(private view: HTMLElement, private data: SavedataPicker, language: PspLanguages,
                 private finish: (answer: string | null) => void) {
-        this.strings = labels[language] ?? labels[PspLanguages.ENGLISH];
+        const load = labels[language] ?? labels[PspLanguages.ENGLISH];
+        const save = saveLabels[language] ?? saveLabels[PspLanguages.ENGLISH];
+        this.strings = data.saving ? [...save.slice(0, 4), load[4]] : load;
         this.selected = data.selected;
         const {entries, phase} = data;
         this.setText('heading', this.strings[0]);
-        this.setText('notice', !entries.length ? this.strings[1] : phase === 'loaded' ? this.strings[2] :
+        this.setText('notice', !entries.length ? this.strings[1] : phase === 'loaded' || phase === 'saved' ? this.strings[2] :
             phase === 'failed' ? this.strings[3] : '');
         this.view.querySelector<HTMLElement>('.psp-save-info')!.hidden = !entries.length;
         this.view.hidden = false;
@@ -49,7 +70,9 @@ export class SavedataView {
         for (const [i, entry] of entries.entries()) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.setAttribute('aria-label', entry.saveTitle || entry.title || entry.name || String(i + 1));
+            button.setAttribute('aria-label', entry.empty ? this.strings[1] + ' ' + (i + 1) :
+                entry.saveTitle || entry.title || entry.name || String(i + 1));
+            if (entry.empty) button.textContent = '+';
             button.disabled = phase !== 'list';
             button.onclick = () => this.selected === i ? this.confirm() : this.select(i);
             if (entry.icon) {
@@ -84,8 +107,8 @@ export class SavedataView {
             button.style.top = (offset === 0 ? 97 : offset < 0 ? 84 + 45 * offset : 145 + 45 * offset) / 2.72 + '%';
         });
         this.setText('count', phase === 'list' ? (index + 1) + ' / ' + entries.length : '');
-        this.setText('title', current.broken ? this.strings[4] : current.title || current.name);
-        this.setText('stats', timestamp(current.modified, this.data) + '    ' + Math.floor(current.size / 1024) + ' KB');
+        this.setText('title', current.empty ? this.strings[1] : current.broken ? this.strings[4] : current.title || current.name);
+        this.setText('stats', current.empty ? '' : timestamp(current.modified, this.data) + '    ' + Math.floor(current.size / 1024) + ' KB');
         this.setText('name', current.saveTitle || current.name);
         this.setText('detail', current.detail);
         this.focus();
@@ -99,7 +122,7 @@ export class SavedataView {
     }
 
     confirm() {
-        if (this.data.phase === 'loaded') this.finish(null);
+        if (this.data.phase === 'loaded' || this.data.phase === 'saved') this.finish(null);
         else if (this.data.phase === 'list' && this.buttons.length) this.finish(this.data.entries[this.selected].name);
     }
 

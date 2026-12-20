@@ -35,6 +35,7 @@ export interface ISymbolLookup {
 }
 
 export interface SavedataPreview {
+    empty?: boolean;
     name: string;
     title: string;
     saveTitle: string;
@@ -46,7 +47,8 @@ export interface SavedataPreview {
 }
 
 export interface SavedataPicker {
-    phase: 'list' | 'loaded' | 'failed';
+    saving?: boolean;
+    phase: 'list' | 'loaded' | 'saved' | 'failed';
     entries: SavedataPreview[];
     selected: number;
     dateFormat: Config['dateFormat'];
@@ -61,6 +63,7 @@ export interface SystemMessageOptions {
     swapButtons?: boolean;
     input?: {value: string, maxLength: number, type: number, password: boolean};
     savedata?: SavedataPicker;
+    overwriteSavedata?: boolean;
     signal?: AbortSignal;
 }
 

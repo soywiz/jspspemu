@@ -333,7 +333,7 @@ describe('savedata writes', () => {
     });
 });
 
-describe('Memory Stick load dialog', () => {
+describe('Memory Stick save and load dialogs', () => {
     function picker(id: string) {
         const fixture = savedataFixture(id);
         const {context, request, thread, start, run} = fixture;
@@ -384,6 +384,72 @@ describe('Memory Stick load dialog', () => {
                 await waitForDialogOrResult(previous);
             }};
     }
+
+    it('saves to a numbered list slot and returns its name for subsequent loads', async () => {
+        const p = picker('picker-numbered');
+        p.params.sliceFrom(0x30).writeUInt32(5);
+        p.params.sliceFrom(0x4c).writeStringz('');
+        const names = p.context.memory.getPointerStream(0x10300, 80)!;
+        names.sliceFrom(0).writeStringz('0000');
+        names.sliceFrom(20).writeStringz('0001');
+        names.sliceFrom(40).writeStringz('0002');
+        await p.save('0000', 23);
+        p.params.sliceFrom(0x5c8).writeUInt32(7);
+        p.context.memory.getPointerStream(0x10000, 1)!.writeUInt8(49);
+        const utility = await p.open();
+        const pickerData = p.dialogs[0].savedata!;
+        assert.ok(pickerData.saving);
+        assert.equal(pickerData.entries.map(e => e.name).join(), '0000,0001,0002');
+        assert.equal(pickerData.entries[0].saveTitle, 'Chapter 0000');
+        assert.ok(pickerData.entries[1].empty);
+        assert.equal(pickerData.selected, 1);
+        await p.respond('0002');
+        assert.equal(p.dialogs[1].savedata!.phase, 'saved');
+        await p.respond(null);
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
+        assert.equal(p.result(), 0);
+        assert.equal(p.params.sliceFrom(0x4c).readStringz(20), '0002');
+        assert.equal(await p.run(p.request(0, '')), SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA);
+        for (const [slot, value] of [['0000', 23], ['0002', 49]] as const) {
+            assert.equal(await p.run(p.request(0, slot)), 0);
+            assert.equal(p.context.memory.getPointerStream(0x10000, 1)!.readUInt8(), value);
+        }
+    });
+
+    it('returns to the save list after declining an overwrite and leaves the original intact on cancel', async () => {
+        const p = picker('picker-decline');
+        p.params.sliceFrom(0x30).writeUInt32(5);
+        await p.save('A', 12);
+        p.context.memory.getPointerStream(0x10000, 1)!.writeUInt8(34);
+        await p.open();
+        await p.respond('A');
+        assert.ok(p.dialogs[1].yesNo && p.dialogs[1].defaultNo);
+        await p.respond(false);
+        assert.equal(p.dialogs[2].savedata!.selected, 2);
+        await p.respond(null);
+        assert.equal(p.result(), 1);
+        assert.equal(await p.run(p.request(0, 'A')), 0);
+        assert.equal(p.context.memory.getPointerStream(0x10000, 1)!.readUInt8(), 12);
+    });
+
+    it('saves headless to the first free candidate and cancels when every slot is occupied', async () => {
+        const p = savedataFixture('picker-headless');
+        const names = p.context.memory.getPointerStream(0x10300, 60)!;
+        names.sliceFrom(0).writeStringz('A');
+        names.sliceFrom(20).writeStringz('B');
+        const save = () => {
+            const params = p.request(5, '');
+            params.sliceFrom(0x60).writeUInt32(0x10300);
+            return params;
+        };
+        assert.equal(await p.run(p.request(1, 'A')), 0);
+        const next = save();
+        assert.equal(await p.run(next), 0);
+        assert.equal(next.sliceFrom(0x4c).readStringz(20), 'B');
+        assert.equal(await p.run(save()), 1);
+        names.sliceFrom(20).writeStringz('../invalid');
+        assert.equal(await p.run(save()), SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS);
+    });
 
     it('waits for Back before reporting no data, without creating an empty slot', async () => {
         const p = picker('picker-empty');

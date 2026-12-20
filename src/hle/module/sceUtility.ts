@@ -354,7 +354,8 @@ export class sceUtility {
         }
 
         if (dialog.pickerResult !== undefined) return this.completeSavedata(dialog, dialog.pickerResult);
-        if (dialog.params.mode === PspUtilitySavedataMode.ListLoad && this.context.showSystemMessage) {
+        const mode = dialog.params.mode;
+        if ((mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ListSave) && this.context.showSystemMessage) {
             const pending = sceUtility.pendingPickers;
             if (!pending.has(dialog)) {
                 pending.add(dialog);
@@ -396,7 +397,7 @@ export class sceUtility {
             const offset = SceUtilitySavedataParam.struct.offsetOfField('icon0FileData') + PspUtilitySavedataFileData.struct.offsetOfField('size');
             dialog.pointer.sliceFrom(offset).writeUInt32(icon0FileData.size);
         }
-        if (result === 0 && dialog.params.mode === PspUtilitySavedataMode.ListLoad) {
+        if (result === 0 && (mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ListSave)) {
             const nameOffset = SceUtilitySavedataParam.struct.offsetOfField('saveName');
             dialog.pointer.sliceFrom(nameOffset).writeStringz(dialog.params.saveName.slice(0, 19));
         }
@@ -413,56 +414,21 @@ export class sceUtility {
             const result = this.savedataWithoutMemoryStick(params.mode);
             if (result !== undefined) return result;
         }
-        const files = this.context.fileManager;
-        const memory = this.context.memory;
         const directory = savedataPath + params.gameName + (params.saveName === '<>' ? '' : params.saveName);
         const fileName = params.fileName;
-        const filePath = directory + '/' + fileName;
         switch (params.mode) {
             case PspUtilitySavedataMode.Autoload:
             case PspUtilitySavedataMode.Load:
             case PspUtilitySavedataMode.ReadSecure:
                 return this.loadSavedata(params, directory, fileName);
             case PspUtilitySavedataMode.ListLoad:
-                return this.loadListedSavedata(params, directory);
+            case PspUtilitySavedataMode.ListSave:
+                return this.listedSavedata(params, directory);
             case PspUtilitySavedataMode.Autosave:
             case PspUtilitySavedataMode.Save:
             case PspUtilitySavedataMode.MakeData:
             case PspUtilitySavedataMode.MakeDataSecure:
-            case PspUtilitySavedataMode.ListSave: {
-                const size = params.dataSize;
-                const icon = params.icon0FileData;
-                const secure = params.mode !== PspUtilitySavedataMode.MakeData;
-                const crypto = secure ? this.savedataCryptSettings(params) : undefined;
-                if ((secure && !crypto) || fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize ||
-                    (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
-                    memory.availableAfterAddress(params.dataBufPointer) < size))) {
-                    return SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS;
-                }
-                try {
-                    const preview = icon.used && icon.size > 0 && (!icon.bufferSize || icon.size <= icon.bufferSize) &&
-                        this.savedataGuestBuffer(icon.bufferPointer, icon.size) ? memory.readArrayBuffer(icon.bufferPointer, icon.size) : undefined;
-                    let data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
-                    const encrypted = crypto && fileName.length !== 0 ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
-                    const sfo = this.createSavedataSfo(params, encrypted?.hash);
-                    if (encrypted && crypto) {
-                        data = encrypted.data.buffer as ArrayBuffer;
-                        const psf = Psf.fromStream(Stream.fromArrayBuffer(sfo));
-                        signSavedataSfo(new Uint8Array(sfo), psf.entriesByName.SAVEDATA_PARAMS, crypto.mode);
-                    }
-                    try {
-                        await files.mkdirAsync(directory);
-                    } catch (error) {
-                        if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
-                    }
-                    if (fileName.length !== 0) await this.writeSaveFile(filePath, data);
-                    if (preview) await this.writeSaveFile(directory + '/ICON0.PNG', preview);
-                    await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
-                    return 0;
-                } catch {
-                    return SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR;
-                }
-            }
+                return this.writeSavedata(params, directory);
             case PspUtilitySavedataMode.Sizes:
                 return this.writeSavedataSizes(params);
             case PspUtilitySavedataMode.GetSize:
@@ -486,6 +452,44 @@ export class sceUtility {
                 return this.eraseSavedataFile(params, directory);
             default:
                 return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        }
+    }
+
+    private async writeSavedata(params: SceUtilitySavedataParam, directory: string) {
+        const {fileManager: files, memory} = this.context;
+        const fileName = params.fileName;
+        const filePath = directory + '/' + fileName;
+        const size = params.dataSize;
+        const icon = params.icon0FileData;
+        const secure = params.mode !== PspUtilitySavedataMode.MakeData;
+        const crypto = secure ? this.savedataCryptSettings(params) : undefined;
+        if ((secure && !crypto) || fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize ||
+            (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
+            memory.availableAfterAddress(params.dataBufPointer) < size))) {
+            return SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS;
+        }
+        try {
+            const preview = icon.used && icon.size > 0 && (!icon.bufferSize || icon.size <= icon.bufferSize) &&
+                this.savedataGuestBuffer(icon.bufferPointer, icon.size) ? memory.readArrayBuffer(icon.bufferPointer, icon.size) : undefined;
+            let data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
+            const encrypted = crypto && fileName.length !== 0 ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
+            const sfo = this.createSavedataSfo(params, encrypted?.hash);
+            if (encrypted && crypto) {
+                data = encrypted.data.buffer as ArrayBuffer;
+                const psf = Psf.fromStream(Stream.fromArrayBuffer(sfo));
+                signSavedataSfo(new Uint8Array(sfo), psf.entriesByName.SAVEDATA_PARAMS, crypto.mode);
+            }
+            try {
+                await files.mkdirAsync(directory);
+            } catch (error) {
+                if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
+            }
+            if (fileName.length !== 0) await this.writeSaveFile(filePath, data);
+            if (preview) await this.writeSaveFile(directory + '/ICON0.PNG', preview);
+            await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
+            return 0;
+        } catch {
+            return SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR;
         }
     }
 
@@ -603,29 +607,31 @@ export class sceUtility {
         return 0;
     }
 
-    private async loadListedSavedata(params: SceUtilitySavedataParam, directory: string) {
+    private async listedSavedata(params: SceUtilitySavedataParam, directory: string) {
         const {fileManager: files, memory, showSystemMessage} = this.context;
+        const saving = params.mode === PspUtilitySavedataMode.ListSave;
+        const badParams = saving ? SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS : SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
         const candidates: string[] = [];
         if (params.saveNameListPointer) {
-            if (!memory.isValidAddress(params.saveNameListPointer)) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+            if (!memory.isValidAddress(params.saveNameListPointer)) return badParams;
             const names = memory.getPointerStream(params.saveNameListPointer)!;
             while (true) {
-                if (names.available < 20) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                if (names.available < 20) return badParams;
                 const name = names.readString(20).split('\0', 1)[0];
                 if (!name) break;
-                if (/[\\/:]/.test(name) || name === '.' || name === '..') return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+                if (/[\\/:]/.test(name) || name === '.' || name === '..' || (saving && name.length >= 20)) return badParams;
                 candidates.push(name);
             }
         }
         if (!candidates.length) {
-            if (!showSystemMessage) return this.loadSavedata(params, directory, params.fileName);
+            if (!showSystemMessage && !saving) return this.loadSavedata(params, directory, params.fileName);
             candidates.push(params.saveName === '<>' ? '' : params.saveName);
         }
 
         const prefix = params.gameName.toUpperCase();
-        if (!prefix) return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
+        if (!prefix) return badParams;
         const root = await files.openDirectoryAsync(savedataPath).catch(error => error instanceof FileNotFoundError ? null : undefined);
-        if (root === undefined) return SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
+        if (root === undefined) return saving ? SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR : SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR;
         const saves = new Map<string, string>();
         for (const {name, isDirectory} of root?.childs ?? []) {
             if (isDirectory && name && name.toUpperCase().startsWith(prefix) && name.length < prefix.length + 20) {
@@ -636,10 +642,15 @@ export class sceUtility {
         for (const candidate of candidates) {
             // Each <> in the game's list picks one directory that has not already been used.
             const match = candidate === '<>' ? saves.values().next().value : saves.get(prefix + candidate.toUpperCase());
-            if (!match) continue;
+            if (!match) {
+                if (saving && candidate !== '<>' && !entries.some(entry => entry.name.toUpperCase() === candidate.toUpperCase())) {
+                    entries.push({name: candidate, empty: true, title: '', saveTitle: '', detail: '', modified: 0, size: 0, broken: false});
+                }
+                continue;
+            }
             saves.delete(match.toUpperCase());
             const name = match.slice(prefix.length);
-            if (showSystemMessage) {
+            if (showSystemMessage || saving) {
                 entries.push(await this.savedataPreview(savedataPath + match, name));
             } else {
                 const result = await this.loadSavedata(params, savedataPath + match, params.fileName);
@@ -647,15 +658,25 @@ export class sceUtility {
                 if (result !== SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA) return result;
             }
         }
-        if (!showSystemMessage) return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
-
-        const {dateFormat, use12HourClock} = this.context.config;
         let selected = this.savedataFocus(params, entries);
+        const write = (entry: SavedataPreview) => {
+            params.saveName = entry.name;
+            return this.writeSavedata(params, savedataPath + params.gameName + entry.name);
+        };
+        if (!showSystemMessage) {
+            if (!saving) return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
+            // Headless callers cannot confirm an overwrite.
+            const empty = entries[selected]?.empty ? entries[selected] : entries.find(entry => entry.empty);
+            return empty ? write(empty) : 1;
+        }
+        const {dateFormat, use12HourClock} = this.context.config;
+        const buttons = {language: params.base.language, swapButtons: params.base.buttonSwap === ButtonPreference.JAP};
         const show = (phase: SavedataPicker['phase']) => showSystemMessage('', {
-            language: params.base.language, swapButtons: params.base.buttonSwap === ButtonPreference.JAP,
-            savedata: {phase, entries: phase === 'list' ? entries : [entries[selected]], selected: phase === 'list' ? selected : 0,
+            ...buttons,
+            savedata: {phase, saving, entries: phase === 'list' ? entries : [entries[selected]], selected: phase === 'list' ? selected : 0,
                 dateFormat, use12HourClock},
         });
+        if (saving && !entries.length) return badParams;
         while (true) {
             const answer = await show('list');
             if (answer === undefined) return;
@@ -663,6 +684,18 @@ export class sceUtility {
             selected = entries.findIndex(entry => entry.name === answer);
             if (selected < 0) return 1; // SCE_UTILITY_DIALOG_RESULT_CANCEL
             const entry = entries[selected];
+            if (saving) {
+                if (!entry.empty) {
+                    const confirm = await showSystemMessage(entry.saveTitle || entry.title || entry.name,
+                        {...buttons, yesNo: true, defaultNo: true, overwriteSavedata: true});
+                    if (confirm === undefined) return;
+                    if (confirm !== true) continue;
+                }
+                const result = await write(entry);
+                if (result === 0) entries[selected] = await this.savedataPreview(savedataPath + params.gameName + entry.name, entry.name);
+                if (await show(result === 0 ? 'saved' : 'failed') === undefined) return;
+                return result;
+            }
             const result = await this.loadSavedata(params, savedataPath + params.gameName + entry.name, params.fileName);
             if (result === 0) {
                 params.saveName = entry.name;

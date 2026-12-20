@@ -3,7 +3,7 @@ import type {SystemMessageOptions, SystemMessageResult} from "../emu/context";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {PspLanguages} from "../hle/structs";
 import {normalizeOskText} from "../hle/osk";
-import {SavedataView} from "./savedata_picker";
+import {overwriteQuestion, SavedataView} from "./savedata_picker";
 
 const dialogLabels = {
     [PspLanguages.JAPANESE]: ['はい', 'いいえ', 'OK', '決定', '戻る'],
@@ -116,7 +116,7 @@ export class SystemDialogs {
         this.active = request;
         const {yesNo, defaultNo, canCancel, swapButtons, language = PspLanguages.ENGLISH} = request.options;
         const [yesLabel, noLabel, okLabel, enterLabel, backLabel] = dialogLabels[language] ?? dialogLabels[PspLanguages.ENGLISH];
-        this.text.textContent = request.message;
+        this.text.textContent = request.options.overwriteSavedata ? overwriteQuestion(language, request.message) : request.message;
         const {input, savedata} = request.options;
         if (savedata) this.picker = new SavedataView(this.saveView, savedata, language, request.finish);
         this.enterHint.hidden = !!savedata && (!savedata.entries.length || savedata.phase !== 'list');
