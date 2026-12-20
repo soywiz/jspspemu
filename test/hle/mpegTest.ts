@@ -12,6 +12,44 @@ import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('demuxes both streams from a populated ring before the next host task', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.display.pauseHostTimers();
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000, ringAddress = 0x08811000, data = 0x08812000, au = 0x0881b000;
+            const thread = threadManager.create('Movie startup', handle, 0x20);
+            const mpeg = new sceMpeg(emulator.context);
+            const ring = memory.getPointerStream(ringAddress, 48)!;
+            threadManager.dispatchEnabled = false;
+            assert.equal(mpeg.sceMpegRingbufferConstruct(ring, 1, data, mpeg.sceMpegRingbufferQueryMemSize(1), 0, 0, thread.state), 0);
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, ringAddress, 512, 0, 0, thread), 0);
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            const audio = mpeg.sceMpegRegistStream(handle, 1, 0);
+            const session = mpeg['getMpeg'](handle)!;
+            const slice = [0, 0, 1, 0x65, 0x80, 0x55];
+            memory.getPointerU8Array(data, 2048)!.set([
+                0, 0, 1, 0xbd, 0, 23, 0x80, 0, 0, 0, 0, 0, 0,
+                0x0f, 0xd0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8,
+                0, 0, 1, 0xe0, 0, 20, 0x80, 0, 0, ...slice, 0, 0, 1, 9, 0xf0, ...slice,
+            ]);
+            session.addPackets(1);
+            threadManager.dispatchEnabled = true;
+            const sound = mpeg.sceMpegGetAtracAu(handle, audio, au, null, thread);
+            const picture = mpeg.sceMpegGetAvcAu(handle, video, au + 32, null, thread);
+            // A busy PSP can reach both deadlines before native promises run.
+            threadManager.clock.advanceMicroseconds(500);
+            while (threadManager.clock.runDue()) {}
+            assert.equal(typeof sound === 'number' ? sound : await sound.promise, 0);
+            assert.equal(typeof picture === 'number' ? picture : await picture.promise, 0);
+            assert.equal(session.units.get(au)!.unit.bytes.join(), '1,2,3,4,5,6,7,8');
+            assert.equal(session.units.get(au + 32)!.unit.bytes.join(), slice.join());
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('advances to the next vblank while a movie polls the ring without consuming packets', () => {
         const emulator = new Emulator();
         emulator.start();

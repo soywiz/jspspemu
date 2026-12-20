@@ -13,7 +13,7 @@ import {Atrac3plusConstants} from '../../me/atrac3plus/Atrac3plusConstants';
 import { SceKernelErrors } from '../SceKernelErrors';
 import {MathUtils} from '../../global/math';
 import {Stream} from "../../global/stream";
-import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, Compensate, Microtask, PromiseFast, WaitingThreadInfo} from "../../global/utils";
 import {Thread} from '../manager/thread';
 import {OutOfMemoryError} from '../manager/memory';
 import type {MemoryPartition} from '../manager/memory';
@@ -388,9 +388,9 @@ export class sceMpeg {
 		if (!track) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const unit = mpeg.getAu(track, auAddr);
 		if (unit) return this.finishOperation(thread, 100, writeAu(au, attributes, unit, video));
-		if (!video) return SceKernelErrors.ERROR_MPEG_NO_DATA;
+		if (!video && !track.next) return SceKernelErrors.ERROR_MPEG_NO_DATA;
 		if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_MPEG_NO_DATA;
-		// Demultiplexing can finish during the syscall's wait when the ring already contains the next AU.
+		// A refill can also supply a missing video unit during the syscall delay.
 		const wait = thread.delay(100, AcceptCallbacks.NO);
 		const state = {mpeg, track, address: auAddr, au, attributes, cancelled: false, cancelWait: wait.cancel};
 		const result = PromiseFast.ensure(wait.promise).thenFast(sceMpeg.completeAu(state));
@@ -816,19 +816,21 @@ class Mpeg {
 			track.next = undefined;
 			this.units.set(address, {track, unit});
 			this.consumeThrough(track, unit.endOffset);
+			// A partial following unit must not release its sector during
+			// this call. Speculative reads can run on the next guest turn.
+			Microtask.queue(() => this.prefetch(track));
+		} else if (!track.needsPackets) {
+			// On demand, finish parsing resident packets before the PSP
+			// deadline even if the host has not run any promise callbacks.
+			this.prefetch(track);
 		}
-		this.prefetch(track);
 		return unit;
 	}
 
 	private prefetch(track: MpegTrack) {
-		const written = this.bytesWritten;
 		track.prefetch(() => {
 			// End-of-stream padding can occupy the last transport sector after the final access unit.
 			this.consumeThrough(track, Math.min(this.bytesWritten, this.streamSize) - track.startOffset);
-		}, () => {
-			// A put may have completed before the demuxer reported the missing sector.
-			if (this.bytesWritten !== written) this.prefetch(track);
 		});
 	}
 
@@ -883,7 +885,6 @@ class MpegTrack {
 	reader?: PsmfVideoReader | PsmfAtracReader;
 	audio?: Atrac3plusDecoder;
 	next?: PsmfAccessUnit;
-	private reading = false;
 	private ended = false;
 
 	readOffset: number;
@@ -892,28 +893,27 @@ class MpegTrack {
 		this.readOffset = startOffset;
 	}
 
-	prefetch(onEnd: () => void, onWait: () => void) {
-		if (!this.reader || !this.active || this.reading || this.ended || this.next) return;
-		this.reading = true;
-		this.needsPackets = false;
-		PromiseFast.fromPromise(this.reader.nextFrame().then(frame => {
-			if (!this.active) return;
-			if (frame === null) {
-				this.needsPackets = true;
-				return;
-			}
-			this.ended = !frame;
-			if (!frame) return onEnd();
-			if (!this.video) {
-				frame.pts ??= this.nextPts;
-				frame.dts = frame.pts;
-				this.nextPts = frame.pts + PSMF_AUDIO_DURATION;
-			}
-			this.next = frame;
-		}, () => { this.ended = true; }).finally(() => {
-			this.reading = false;
-			if (this.needsPackets) onWait();
-		}));
+	prefetch(onEnd: () => void) {
+		if (!this.reader || !this.active || this.ended || this.next) return;
+		let read;
+		try {
+			read = this.reader.readFrame().next();
+		} catch {
+			this.ended = true;
+			return;
+		}
+		if (!read.done) throw new Error('Unexpected asynchronous MPEG ring read');
+		const frame = read.value;
+		this.needsPackets = frame === null;
+		if (frame === null) return;
+		this.ended = !frame;
+		if (!frame) return onEnd();
+		if (!this.video) {
+			frame.pts ??= this.nextPts;
+			frame.dts = frame.pts;
+			this.nextPts = frame.pts + PSMF_AUDIO_DURATION;
+		}
+		this.next = frame;
 	}
 }
 

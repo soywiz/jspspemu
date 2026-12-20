@@ -43,6 +43,16 @@ export type PsmfHeader = NonNullable<ReturnType<typeof readPsmfHeader>>;
 
 const READ_SIZE = 64 * 1024;
 const MAX_AVC_UNIT_SIZE = 2 * 1024 * 1024;
+
+// Only file-backed readers need to yield. The MPEG ring is already in RAM
+// and its consumer must see the available packets in the current PSP turn.
+type PsmfRead<T> = Generator<PromiseLike<ArrayBuffer>, T, ArrayBuffer>;
+
+async function readAsync<T>(read: PsmfRead<T>): Promise<T> {
+    let step = read.next();
+    while (!step.done) step = read.next(await step.value);
+    return step.value;
+}
 const PRIVATE_STREAM = 0xbd;
 
 export interface PsmfPacket {
@@ -103,12 +113,14 @@ export class PsmfVideoReader {
         return (await this.nextFrame())?.bytes;
     }
 
-    async nextFrame(): Promise<PsmfAccessUnit | null | undefined> {
+    nextFrame() { return readAsync(this.readFrame()); }
+
+    *readFrame(): PsmfRead<PsmfAccessUnit | null | undefined> {
         while (!this.eof) {
             const boundary = this.nextBoundary();
             if (boundary > 0) return this.takeUnit(boundary);
             if (this.elementary.length > MAX_AVC_UNIT_SIZE) throw new Error('PSMF AVC access unit is too large');
-            const packet = await this.program.nextPacket();
+            const packet = yield* this.program.readPacket();
             if (packet === null) return null;
             if (!packet) this.eof = true;
             else if (packet.streamId === this.streamId) {
@@ -168,7 +180,9 @@ export class PsmfAtracReader {
 
     constructor(private program: PsmfProgramReader, private substreamId: number) { }
 
-    async nextFrame(): Promise<PsmfAccessUnit | null | undefined> {
+    nextFrame() { return readAsync(this.readFrame()); }
+
+    *readFrame(): PsmfRead<PsmfAccessUnit | null | undefined> {
         while (true) {
             let sync = 0;
             while (sync + 1 < this.bytes.length && (this.bytes[sync] !== 0x0f || this.bytes[sync + 1] !== 0xd0)) sync++;
@@ -183,7 +197,7 @@ export class PsmfAtracReader {
                     return frame;
                 }
             }
-            const packet = await this.program.nextPacket();
+            const packet = yield* this.program.readPacket();
             if (!packet) return packet;
             if (packet.substreamId !== this.substreamId || packet.payload.length <= 4) continue;
             this.payloads.add(this.offset + this.bytes.length, packet.payloadOffset + 4, packet.payload.length - 4);
@@ -211,11 +225,12 @@ export class PsmfProgramReader {
     constructor(private size: number, private read: (offset: number, size: number) => ArrayBuffer | null | PromiseLike<ArrayBuffer>,
         private onPacket?: (packet: PsmfPacket) => void) { }
 
-    private async fill(minimum: number) {
+    private *fill(minimum: number): PsmfRead<boolean | null> {
         while (this.program.length - this.position < minimum && this.offset < this.size) {
             const count = Math.min(READ_SIZE, this.size - this.offset);
-            const data = await this.read(this.offset, count);
-            if (data === null) return null;
+            const read = this.read(this.offset, count);
+            if (read === null) return null;
+            const data = 'then' in read ? yield read : read;
             const next = new Uint8Array(data);
             if (next.length === 0) break;
             this.offset += next.length;
@@ -225,9 +240,11 @@ export class PsmfProgramReader {
         return this.program.length - this.position >= minimum;
     }
 
-    async nextPacket(): Promise<PsmfPacket | null | undefined> {
+    nextPacket() { return readAsync(this.readPacket()); }
+
+    *readPacket(): PsmfRead<PsmfPacket | null | undefined> {
         while (!this.eof) {
-            const header = await this.fill(6);
+            const header = yield* this.fill(6);
             if (header === null) return null;
             if (!header) break;
             const start = this.findStartCode();
@@ -235,18 +252,18 @@ export class PsmfProgramReader {
             const code = this.program[start + 3];
             if (code === 0xb9) break;
             if (code === 0xba) {
-                const packHeader = await this.fill(14);
+                const packHeader = yield* this.fill(14);
                 if (packHeader === null) return null;
                 if (!packHeader) break;
                 const packSize = 14 + (this.program[this.position + 13] & 7);
-                const pack = await this.fill(packSize);
+                const pack = yield* this.fill(packSize);
                 if (pack === null) return null;
                 if (!pack) break;
                 this.position += packSize;
                 continue;
             }
             const packetSize = 6 + (this.program[start + 4] << 8) + this.program[start + 5];
-            const filled = await this.fill(packetSize);
+            const filled = yield* this.fill(packetSize);
             if (filled === null) return null;
             if (!filled) break;
             const head = this.position;
