@@ -787,6 +787,8 @@ struct Fragment {
         let bits = select(vec3u(5),vec3u(5,6,5),p.framebuffer.x == 0);
         rgb = ((rgb >> (8u - bits)) << (8u - bits)) | (rgb >> bits);
     }
-    return Fragment(vec4f(vec4i(rgb,rgba.a)) / 255.0, depth / 65535.0);
+    // Mirror a stencil replacement only after texture and alpha tests use the source alpha.
+    let alpha = select(rgba.a, p.framebuffer.z, p.framebuffer.z >= 0);
+    return Fragment(vec4f(vec4i(rgb,alpha)) / 255.0, depth / 65535.0);
 }
 `;

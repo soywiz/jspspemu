@@ -3074,6 +3074,31 @@ describe('gpu', () => {
         assert.equal(blend(), undefined);
     });
 
+    it('only uses native destination alpha when every passing fragment replaces the whole stencil', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xa4;
+        data[GpuOpCodes.DFIX] = 0xffffff;
+        data[GpuOpCodes.STST] = 0xff0401;
+        data[GpuOpCodes.SOP] = 0x020000;
+        const blend = nativeColorBlend(state, false)?.component;
+        assert.equal(blend?.srcFactor, 'dst-alpha');
+        assert.equal(blend?.dstFactor, 'one');
+        assert.equal(pipelineState(state, PrimitiveType.TriangleStrip, blend).writeMask, 15);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        for (const [op, value] of [[GpuOpCodes.STENCILTESTENABLE, 0], [GpuOpCodes.SOP, 0],
+            [GpuOpCodes.SOP, 0x020100], [GpuOpCodes.SOP, 0x020001], [GpuOpCodes.PMSKA, 1],
+            [GpuOpCodes.PMSKC, 0xff], [GpuOpCodes.DFIX, 0xfffffe], [GpuOpCodes.ALPHA, 0x1a4],
+            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5551]]) {
+            const old = data[op];
+            data[op] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[op] = old;
+        }
+    });
+
     it('keeps framebuffer feedback for blend operations that need GE color or stencil data', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;

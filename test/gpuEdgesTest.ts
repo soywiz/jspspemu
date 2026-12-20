@@ -100,6 +100,47 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('reads the stencil left by the preceding fragment in an additive destination-alpha batch', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.STENCILTESTENABLE] = 1;
+        data[Op.SOP] = 0x020000;
+        data[Op.ALPHA] = 0xa4;
+        data[Op.DFIX] = 0xffffff;
+        const layer = (reference: number, blend: boolean, vertices: Int16Array) => {
+            data[Op.STST] = 0xff0001 | (reference << 8);
+            data[Op.ALPHABLENDENABLE] = Number(blend);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), vertices.length / 5, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        // Red with stencil 64, then two green rectangles replacing stencil with 4.
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            layer(64, false, Int16Array.of(0, 0, 0, 0, 0, 2, 2, 12, 8, 0)),
+            layer(4, true, Int16Array.of(2, 2, 0, 0, 0, 10, 10, 8, 8, 0, 2, 2, 4, 0, 0, 10, 10, 12, 8, 0)),
+        ]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                copies = 0;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                assert.equal(color(1, 1), 0x0040ff);
+                assert.equal(color(5, 1), 0x0044ff);
+                assert.equal(color(9, 1), 0x0040ff);
+                assert.equal(copies, precise ? 2 : 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('blends independent fixed colors within one byte of the GE for every destination value', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

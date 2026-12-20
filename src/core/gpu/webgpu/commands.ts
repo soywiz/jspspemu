@@ -1,6 +1,6 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUShaderStage} from './flags';
 import {GpuStats} from '../gpu_stats';
-import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingEquation, GuBlendingFactor} from '../gpu_state';
+import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingEquation, GuBlendingFactor, StencilOperationEnum} from '../gpu_state';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
@@ -72,7 +72,16 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         (data[Op.DFIX] & 0xffffff) === 0xffffff) {
         return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, doubleAlphaAdd: true};
     }
-    // The GE stores destination alpha in the stencil attachment.
+    // Mirror PSP stencil in attachment alpha for additive draws. A passing
+    // fragment must replace both values, and a failed one must leave both alone.
+    const stencil = state.stencil;
+    if (!precise && !mask && state.drawPixelFormat === PixelFormat.RGBA_8888 && equation === GuBlendingEquation.Add &&
+        functionSource === GuBlendingFactor.GU_DST_ALPHA && functionDestination === GuBlendingFactor.GU_FIX &&
+        (data[Op.DFIX] & 0xffffff) === 0xffffff && stencil.enabled && !(data[Op.PMSKA] & 255) &&
+        stencil.fail === StencilOperationEnum.Keep && stencil.zfail === StencilOperationEnum.Keep &&
+        stencil.zpass === StencilOperationEnum.Replace) {
+        return {component: {operation: 'add', srcFactor: 'dst-alpha', dstFactor: 'one'}};
+    }
     const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
     const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);
     if (!srcFactor || !dstFactor) return undefined;
@@ -119,7 +128,7 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
-            rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
+            blend?.srcFactor === 'dst-alpha' ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
         stencil: clearStencil ? {passOp: 'replace'} : useStencil ? {
@@ -303,6 +312,8 @@ export class Commands {
     }
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number, pullStrip = false) {
+        const mirrorStencil = state.blend?.srcFactor === 'dst-alpha';
+        if (mirrorStencil) this.endPass();
         if (this.collectColorWrites && count) {
             this.frame.ensureColorRows(rect.y, rect.height, this.pass ? undefined : this.encoder);
             if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(rect.y, rect.height);
@@ -312,6 +323,7 @@ export class Commands {
             this.encoder = this.device.createCommandEncoder();
             this.uniformOffset = 0;
         }
+        if (mirrorStencil) this.frame.copyStencilToAlpha(this.encoder, rect);
         this.uniformData.set(this.params.words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
         const pipeline = this.pipeline(state);

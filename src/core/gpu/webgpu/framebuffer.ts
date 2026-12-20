@@ -5,6 +5,7 @@ import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import type {BatchesTransfer, ResidentTextureSource} from '../gpu_vertex';
 import type {DisplayFrameBuffer} from '../../display';
+import type {Rect} from './commands';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
 
 export const drawWidth = 512;
@@ -143,6 +144,7 @@ interface DepthSurface {
     view: GPUTextureView;
     depthView: GPUTextureView;
     stencilView: GPUTextureView;
+    alphaGroup?: GPUBindGroup;
 }
 
 interface SnapshotRows {
@@ -404,6 +406,9 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
 @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0, 1);
 }
+@fragment fn stencilAlpha(@builtin(position) coord: vec4f) -> @location(0) vec4f {
+    return vec4f(0, 0, 0, f32(textureLoad(stencil, vec2i(coord.xy), 0).x) / 255.0);
+}
 @fragment fn resolve(@builtin(position) coord: vec4f) -> @location(0) vec4f {
     let xy = vec2i(coord.xy) * 2;
     return (textureLoad(color,xy,0) + textureLoad(color,xy+vec2i(1,0),0) +
@@ -439,6 +444,8 @@ export class Framebuffer {
     private unusedStencil?: GPUBuffer;
     private readonly restoreRowData = new Uint32Array(4);
     private readonly resolve?: GPURenderPipeline;
+    private readonly transferModule: GPUShaderModule;
+    private stencilAlpha?: GPURenderPipeline;
     private readonly scratch: ColorSurface;
     private readonly surfaces = new Map<number, ColorSurface>();
     private readonly displayAddresses: number[] = [];
@@ -481,7 +488,7 @@ export class Framebuffer {
         this.mapped = device.createBuffer({size: drawWidth * this.capacity * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
         this.packRows = device.createBuffer({size: this.packRowData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
         stats.webgpuBufferCount += 3;
-        const module = device.createShaderModule({code: transferShader});
+        const module = this.transferModule = device.createShaderModule({code: transferShader});
         this.pack = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
         if (lazyReadback && Number.isInteger(ratio)) {
             const decode = (decodeFormat: PixelFormat, rgbaSource = 0) => device.createComputePipeline({
@@ -515,6 +522,25 @@ export class Framebuffer {
 
     get color() { return this.surface.color; }
     get depth() { return this.depthSurface.texture; }
+
+    // Seed native destination alpha once per draw. The GE still reads and
+    // writes the stencil attachment for tests and VRAM transfers.
+    copyStencilToAlpha(encoder: GPUCommandEncoder, rect: Rect) {
+        const module = this.transferModule;
+        const pipeline = this.stencilAlpha ??= this.device.createRenderPipeline({
+            layout: 'auto', vertex: {module, entryPoint: 'corner'},
+            fragment: {module, entryPoint: 'stencilAlpha', targets: [{format: 'rgba8unorm', writeMask: 8}]},
+        });
+        const group = this.depthSurface.alphaGroup ??= this.device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0), entries: [{binding: 2, resource: this.depthSurface.stencilView}],
+        });
+        const pass = encoder.beginRenderPass({colorAttachments: [this.surface.attachment]});
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, group);
+        pass.setScissorRect(rect.x, rect.y, rect.width, rect.height);
+        pass.draw(3);
+        pass.end();
+    }
 
     private createDepthSurface(): DepthSurface {
         const texture = this.device.createTexture({size: [this.width, this.height], format: depthFormat,

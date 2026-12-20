@@ -894,7 +894,7 @@ export class WebGpuPspDrawDriver {
         params.int('alphaTest', !state.clearing && alphaTest.enabled ? alphaTest.func : TestFunctionEnum.Always,
             alphaTest.value, alphaTest.mask);
         params.int('framebuffer', state.clearing || !blending || blendFramebuffer || format === PixelFormat.RGBA_4444 ? format :
-            PixelFormat.RGBA_8888, Number(blendReadsStencil));
+            PixelFormat.RGBA_8888, Number(blendReadsStencil), nativeBlend?.component.srcFactor === 'dst-alpha' ? state.stencil.funcRef : -1);
         const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>
             params.int(name, value & 255, (value >>> 8) & 255, (value >>> 16) & 255);
         if (feedback) {
