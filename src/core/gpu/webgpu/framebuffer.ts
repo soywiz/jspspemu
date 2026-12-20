@@ -1666,15 +1666,23 @@ export class Framebuffer {
     private storeDepth(offset: number, stride: number, snapshot: FramebufferSnapshot) {
         const memory = this.memory;
         const width = Math.min(drawWidth, stride);
-        const rows = this.depthRows;
+        let rows = this.depthRows;
         if (!width || !rows) return;
         // Depth words use the deswizzled eDRAM mirror.
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
         const rowBytes = stride * 2;
-        const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
         const translation = memory.vramTranslation;
-        const replace = !!snapshot.buffer && stride === width && translation > 0 &&
-            !(offset % translation) && !((rows * rowBytes) % translation);
+        const aligned = !!snapshot.buffer && stride === width && translation > 0 && !(offset % translation);
+        if (aligned && !(rowBytes % 32) && !(translation % rowBytes)) {
+            const tail = rows % (translation / rowBytes);
+            if (tail) {
+                rows -= tail;
+                this.storeDepthTail(snapshot, address, stride, rows, tail);
+                if (!rows) return;
+            }
+        }
+        const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
+        const replace = aligned && !((rows * rowBytes) % translation);
         const depth = replace && this.decodeDepth && range.start === Memory.DEFAULT_FRAME_ADDRESS + offset &&
             !(stride & 15) && !(rows & 7) && range.size <= drawWidth * this.capacity * 4
             ? {base: range.start, stride, rows, snapshot, translation} : undefined;
@@ -1698,6 +1706,36 @@ export class Framebuffer {
         }
         const full = replace && range.size === rows * rowBytes;
         this.storeDepthSpan(snapshot, address, stride, 0, rows, range.start, range.size, full, full ? depth : undefined);
+    }
+
+    // Mirror 3 scatters a partial translation block into 32-byte runs.
+    // Replace only those runs so the gaps can keep their previous GPU owner.
+    private storeDepthTail(snapshot: FramebufferSnapshot, address: number, stride: number, first: number, rows: number) {
+        const memory = this.memory;
+        const source = address + first * stride * 2;
+        const base = memory.mapVramAddress(source) & -memory.vramTranslation;
+        const samples: number[] = [];
+        for (let y = 0; y < rows; y++) {
+            for (let x = 0; x < stride; x += 16) {
+                const physical = memory.mapVramAddress(source + (y * stride + x) * 2);
+                samples[(physical - base) / 32] = (first + y) * drawWidth + x;
+            }
+        }
+        for (let i = 0; i < samples.length;) {
+            const low = i++;
+            if (samples[low] === undefined) continue;
+            while (samples[i] !== undefined) i++;
+            const start = base + low * 32, size = (i - low) * 32;
+            this.invalidateScanout(start, start + size);
+            const copy = snapshot.retain((destination, data) => {
+                const words = new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
+                for (let j = 0; j < words.length; j += 16) {
+                    const sample = data.length / 2 + samples[low + j / 16];
+                    for (let n = 0; n < 16; n++) words[j + n] = data[sample + n];
+                }
+            });
+            memory.deferVramWrite(start, size, size, copy, source, {writtenRowBytes: size, replaceOverlaps: true});
+        }
     }
 
     private storeDepthSpan(snapshot: FramebufferSnapshot, address: number, stride: number, first: number, end: number,
