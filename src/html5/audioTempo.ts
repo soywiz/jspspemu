@@ -12,10 +12,18 @@ export class AudioTempo {
             this.speed = 1;
         } else {
             if (elapsed < 100) return;
-            const ratio = (guestMs - this.guest) / elapsed;
-            // Ignore small timer variations and stop expanding as soon as
-            // normal playback resumes. Never loop a sample across a pause.
-            this.speed = ratio >= 0.94 ? 1 : Math.max(0.4, ratio);
+            const progress = guestMs - this.guest;
+            const ratio = progress / elapsed;
+            // A worker can deliver one video frame's worth of packets in a
+            // burst. Keep the same clock origin while a small deficit can
+            // still be covered by the initial audio reserve. A sustained
+            // slowdown accumulates lag even across short sample windows.
+            if (ratio >= 0.94) {
+                this.speed = 1;
+            } else {
+                if (this.speed === 1 && elapsed - progress < 1000 / 30 && elapsed < 300) return;
+                this.speed = Math.max(0.4, ratio);
+            }
         }
         this.guest = guestMs;
         this.host = now;

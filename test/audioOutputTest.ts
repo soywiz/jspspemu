@@ -20,6 +20,41 @@ function render(channel: Audio2Channel, hidden = false) {
 }
 
 describe('Browser audio output', () => {
+    it('does not stretch an on-time stream when worker deliveries alternate between short and long intervals', () => {
+        let hostMs = 0;
+        Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+            const tempo = new AudioTempo();
+            let guestMs = 0;
+            tempo.observe(guestMs);
+            // Ratatouille mixes 256-frame packets at 44.1 kHz. At full speed
+            // successive samples of the clock can span 14 and 21 packets.
+            const packetMs = 256000 / 44100;
+            for (let i = 0; i < 80; i++) {
+                hostMs += 17.5 * packetMs;
+                guestMs += (i % 2 ? 21 : 14) * packetMs;
+                tempo.observe(guestMs);
+                assert.equal(tempo.speed, 1);
+            }
+            // The same first interval can also start a real slowdown.
+            for (let i = 0; i < 2; i++) {
+                hostMs += 17.5 * packetMs;
+                guestMs += 14 * packetMs;
+                tempo.observe(guestMs);
+            }
+            assert.ok(Math.abs(tempo.speed - 0.8) < 0.001);
+            // Recover immediately, then bound the observation window even
+            // if a mild sustained slowdown has lost less than one frame.
+            hostMs += 110;
+            tempo.observe(guestMs += 110);
+            assert.equal(tempo.speed, 1);
+            for (let i = 0; i < 3; i++) {
+                hostMs += 110;
+                tempo.observe(guestMs += 99);
+            }
+            assert.ok(Math.abs(tempo.speed - 0.9) < 0.001);
+        });
+    });
+
     it('sustains a slow PSP stream without changing pitch or the stereo phase', () => {
         let hostMs = 0;
         Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
