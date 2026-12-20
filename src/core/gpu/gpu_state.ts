@@ -882,6 +882,9 @@ export class GpuState {
 export class ColorTestState {
 	constructor(private data:Uint32Array) { }
 	get enabled() { return bool1(this.data[Op.COLORTESTENABLE]); }
+	get func() { return <TestFunctionEnum>param2(this.data[Op.CTST], 0); }
+	get value() { return param24(this.data[Op.CREF]); }
+	get mask() { return param24(this.data[Op.CMSK]); }
 }
 
 export class DitheringState {

@@ -886,7 +886,7 @@ export class WebGpuPspDrawDriver {
         params.int('weights', weights, vs.weightOffset, vs.weightSize, vs.weight);
         for (let i = 0; i < weights; i++) params.matrix('bones', state.skinning.boneMatrices[i], i);
         params.matrix('mvp', vs.transform2D ? this.transformMatrix2d : this.transformMatrix);
-        const {viewport, offset, depthTest, alphaTest} = state;
+        const {viewport, offset, depthTest, alphaTest, colorTest} = state;
         // Guest through-mode vertices use the full depth range. Use the original
         // vertex mode because software rasterization can also produce screen coordinates.
         const clipDepthRange = !state.vertex.transform2D && !state.clearing;
@@ -911,6 +911,8 @@ export class WebGpuPspDrawDriver {
             2 * y / ((vs.transform2D ? capacity : height || 1) * ratio), x, y);
         params.int('alphaTest', !state.clearing && alphaTest.enabled ? alphaTest.func : TestFunctionEnum.Always,
             alphaTest.value, alphaTest.mask);
+        params.int('colorTest', !state.clearing && colorTest.enabled ? colorTest.func : TestFunctionEnum.Always,
+            colorTest.value & colorTest.mask, colorTest.mask);
         params.int('framebuffer', state.clearing || !blending || blendFramebuffer || format === PixelFormat.RGBA_4444 ? format :
             PixelFormat.RGBA_8888, Number(blendReadsStencil), nativeBlend?.component.srcFactor === 'dst-alpha' ? state.stencil.funcRef : -1);
         const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>

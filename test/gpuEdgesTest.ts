@@ -2,7 +2,7 @@ import '../src/emu/global';
 import {assert, describe, it} from './@microtest';
 import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
-import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from '../src/core/gpu/gpu_state';
+import {GpuState, NumericEnum, PrimitiveType, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
@@ -54,6 +54,45 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('compares masked source RGB before writing color or stencil', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const sprite = (x: number, func: TestFunctionEnum) => {
+            data[Op.CTST] = func;
+            const vertices = Float32Array.of(0, 0, x, 0, 0, 16, 16, x + 16, 16, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        data[Op.COLORTESTENABLE] = 1;
+        data[Op.CMSK] = 0xff00;
+        data[Op.CREF] = 0xffff80;
+        const batches = [sprite(0, TestFunctionEnum.Equal), sprite(16, TestFunctionEnum.NotEqual),
+            sprite(32, TestFunctionEnum.Never), sprite(48, TestFunctionEnum.Always)];
+        // Mark only red texels in stencil, then draw where the stencil stayed zero.
+        data[Op.STENCILTESTENABLE] = 1;
+        data[Op.STST] = 0xffff01;
+        data[Op.SOP] = 0x020202;
+        data[Op.PMSKC] = 0xffffff;
+        batches.push(sprite(64, TestFunctionEnum.NotEqual));
+        data[Op.COLORTESTENABLE] = 0;
+        data[Op.STST] = 0xff0002;
+        data[Op.PMSKC] = 0;
+        batches.push(sprite(64, TestFunctionEnum.Never));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            const expected = [[0, 0xff00], [0xff, 0], [0, 0], [0xff, 0xff00], [0, 0xff00]];
+            expected.forEach(([border, center], i) => {
+                assert.equal(color(i * 16 + 1, 4), border);
+                assert.equal(color(i * 16 + 4, 4), center);
+            });
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps projected glyph rows aligned after growing the render target beyond the LCD', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

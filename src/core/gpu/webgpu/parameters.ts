@@ -18,7 +18,7 @@ const layout = {
     textureBounds: 'vec4i',
     mipRects: 'array<vec4i, 8>', mipScales: 'array<vec4f, 8>',
     blend: 'vec4i', fixSource: 'vec4i', fixDest: 'vec4i', writeMask: 'vec4i',
-    dither: 'vec4i', alphaTest: 'vec4i', framebuffer: 'vec4i',
+    dither: 'vec4i', alphaTest: 'vec4i', colorTest: 'vec4i', framebuffer: 'vec4i',
 } as const;
 
 type Field = keyof typeof layout;

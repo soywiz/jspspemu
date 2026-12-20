@@ -790,6 +790,13 @@ struct Fragment {
         let factor = i32(round(saturate(depthFog.y) * 255.0));
         rgb = (rgb * factor + vec3i(round(p.fogColor.rgb * 255.0)) * (255-factor) + 255) >> vec3u(8);
     }
+    // The GE tests the fogged source even on stencil-only passes. A failed
+    // color test discards the fragment before it can modify the stencil.
+    if (p.colorTest.x != 1) {
+        let packed = rgb.r | (rgb.g << 8u) | (rgb.b << 16u);
+        let equal = (packed & p.colorTest.z) == p.colorTest.y;
+        if (p.colorTest.x == 0 || equal != (p.colorTest.x == 2)) { discard; }
+    }
     var dest = vec3i(0);
     if (has(Feedback)) {
         let xy = vec2i(v.position.xy);
