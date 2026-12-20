@@ -357,6 +357,64 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('uses the native 5551 plane for CLUT8 rows and saves the original byte indices', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false, {} as LazyFramebufferReadback);
+        const read = device.createBuffer({size: 512, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const format = PixelFormat.RGBA_5551, stride = 128, base = drawWidth * frame.capacity * 8;
+            const pixels = Uint32Array.from({length: 3 * drawWidth}, (_, i) => Math.imul(i, 0x13579bdf));
+            const buffer = device.createBuffer({size: base + pixels.length * 2, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            const native = new Uint16Array(buffer.getMappedRange(), base);
+            for (let i = 0; i < pixels.length; i++) {
+                native[i] = PixelConverter.packFramebufferColor(format, pixels[i], 0, pixels[i] >>> 24);
+            }
+            buffer.unmap();
+            let downloads = 0;
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, () => buffer.destroy(), buffer);
+            frame['storeColor']({address: Memory.DEFAULT_FRAME_ADDRESS, width: stride, stride, rows: 3,
+                format, bytes: 2, size: stride * 6, truncated: false}, snapshot, 1, 3);
+            snapshot.release();
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXADDR0] = 256 + 16;
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040100;
+            state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+            state.data[GpuOpCodes.TSIZE0] = 0x0108;
+            assert.equal(frame.captureTexture(state.texture), undefined);
+            state.data[GpuOpCodes.TSIZE0] = 0x0106;
+            state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (0xff << 8);
+            state.data[GpuOpCodes.TFUNC] = 0x100;
+            const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
+            for (let i = 0; i < palette.length; i++) palette[i] = Math.imul(i, 0x1234567);
+            const source = frame.captureTexture(state.texture)!;
+            assert.ok(source);
+            const encoder = device.createCommandEncoder();
+            source.upload(device, encoder, stats);
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: 256}, [64, 2]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            assert.equal(downloads, 0);
+            const colors = new Uint32Array(read.getMappedRange());
+            const raw = memory.readBytes(Memory.DEFAULT_FRAME_ADDRESS + 272, 320);
+            const saved = source.read();
+            for (let i = 0; i < colors.length; i++) {
+                const index = i < 64 ? i : i + 192;
+                assert.equal(colors[i], palette[raw[index]]);
+                assert.equal(saved[index], raw[index]);
+            }
+            source.release();
+            memory.reset();
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     for (const mixed of [false, true]) it('looks up independent queued CLUT32 palettes from ' +
         (mixed ? 'overlapping 565 and 8888 targets' : 'a narrow 8888 target'), async () => {
         const adapter = await navigator.gpu.requestAdapter();

@@ -289,11 +289,13 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 const start = offset + (y - first) * pitch;
                 const destination = y * this.stride + x;
                 if (packed16) {
-                    for (let i = 0; i < width; i++) {
-                        const left = source[start + 2 * i], right = source[start + 2 * i + 1];
-                        const lo = PixelConverter.packFramebufferColor(packed16.format, left, 0, left >>> 24);
-                        const hi = PixelConverter.packFramebufferColor(packed16.format, right, 0, right >>> 24);
-                        pixels[destination + i] = lo | (hi << 16);
+                    // A native halfword supplies two T8 indices or half a T32 word.
+                    const dest = destination * this.bytes, size = width * this.bytes;
+                    for (let i = 0; i < size; i += 2) {
+                        const pixel = source[start + i / 2];
+                        const word = PixelConverter.packFramebufferColor(packed16.format, pixel, 0, pixel >>> 24);
+                        data[dest + i] = word;
+                        if (i + 1 < size) data[dest + i + 1] = word >>> 8;
                     }
                 } else if (clut && this.bytes === 1) {
                     data.set(new Uint8Array(source.buffer, source.byteOffset + start * 4, width), destination);
@@ -856,26 +858,27 @@ export class Framebuffer {
         if (covered === sampledWidth) return this.captureClut(texture, strips, sampledHeight);
     }
 
-    // Each RGBA8888 word supplies four byte indices. A single-row lookup
+    // Each native framebuffer word supplies four byte indices. A single-row lookup
     // can use a different byte pitch from the underlying framebuffer.
     private captureByteClut(texture: TextureState) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         if (!this.restoreRGBA || !sampledWidth || (address & (Memory.EDRAM_SIZE | 3))) return;
         const physical = this.memory.mapVramAddress(address);
         for (const {target, snapshot, start, pending, firstRow, endRow} of this.colorWrites.values()) {
-            const pitch = target.stride * 4;
-            if (target.format !== PixelFormat.RGBA_8888 || physical < start ||
-                (sampledHeight > 1 && rowStride !== pitch)) continue;
+            const pitch = target.stride * target.bytes;
+            if (physical < start || (sampledHeight > 1 && rowStride !== pitch)) continue;
             const delta = physical - target.address;
             const y = Math.floor(delta / pitch), column = delta % pitch;
-            if (y < firstRow || y + sampledHeight > endRow || column + sampledWidth > target.width * 4) continue;
+            if (column % 4 || y < firstRow || y + sampledHeight > endRow ||
+                column + sampledWidth > target.width * target.bytes) continue;
             if (!this.memory.hasPendingVramWrite(start, pending)) {
                 // A transfer can replace a different rectangle in the same snapshot.
                 const end = physical + sampledWidth;
                 if (sampledHeight !== 1 || !this.memory.pendingVramRanges(pending, physical, end)
                     .some(range => range.start === physical && range.end === end)) continue;
             }
-            return this.captureClut(texture, [{snapshot, offset: y * drawWidth + column / 4,
+            const packed16 = target.bytes === 2 ? {base: drawWidth * this.capacity * 8, format: target.format} : undefined;
+            return this.captureClut(texture, [{snapshot, packed16, offset: y * drawWidth + column / target.bytes,
                 first: 0, end: sampledHeight, x: 0, width: sampledWidth}], sampledHeight);
         }
     }
