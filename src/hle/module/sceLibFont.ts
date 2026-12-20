@@ -70,7 +70,7 @@ interface LoadedFont {
 	style: FontStyle | null;
 	key: string | null;
 	allocations: number[];
-	renderCache?: {character: number; shadow: boolean; addresses: number[]};
+	renderCache?: {character: number; shadow: boolean; addresses: number[]; length: number};
 	references: number;
 	onDemand: boolean;
 	source?: UserFontFile;
@@ -700,8 +700,37 @@ export class sceLibFont {
 		character &= 0xFFFF;
 		if (character < font.font.firstCharacter) return null;
 		const alternate = this.context.memory.lhu(font.library.handle + 0x48);
-		return shadow ? font.font.readShadow(character) ?? font.font.readShadow(alternate) :
-			font.font.readGlyph(character) ?? font.font.readGlyph(alternate);
+		if (shadow) return font.font.readShadow(character) ?? font.font.readShadow(alternate);
+		const glyph = font.font.readGlyph(character);
+		// The bundled Sazanami font has metrics for these symbols but a
+		// solid 5x5 placeholder bitmap. Keep custom fonts and real glyphs.
+		if (font.key === 'jpn0.pgf' && glyph?.width === 5 && glyph.height === 5 && glyph.left === 7 && glyph.top === 10) {
+			return this.systemSymbol(font.font, character, glyph);
+		}
+		return glyph ?? font.font.readGlyph(alternate);
+	}
+
+	private systemSymbol(font: PgfFont, character: number, glyph: PgfGlyph): PgfGlyph {
+		let source: number;
+		switch (character) {
+			case 0x2573: source = 0x00d7; break; // ╳ from ×
+			case 0x25c0: source = 0x25b2; break; // ◀ from ▲
+			case 0x25b6: source = 0x25bc; break; // ▶ from ▼
+			case 0x25c1: source = 0x25b3; break; // ◁ from △
+			case 0x25b7: source = 0x25bd; break; // ▷ from ▽
+			default: return glyph;
+		}
+		const shape = font.readGlyph(source);
+		if (!shape) return glyph;
+		const result = {...shape, metrics: glyph.metrics, shadowId: glyph.shadowId, shadowFlags: glyph.shadowFlags};
+		if (source === 0x00d7) return result;
+		// Swap PGF row and column order to transpose the triangle at decode.
+		result.flags ^= 3;
+		result.width = shape.height;
+		result.height = shape.width;
+		result.left = Math.round(glyph.metrics[1][0] / 64);
+		result.top = Math.round(glyph.metrics[2][0] / 64);
+		return result;
 	}
 
 	private loadUserGlyph(thread: Thread, font: LoadedFont, character: number, shadow: boolean,
@@ -758,7 +787,7 @@ export class sceLibFont {
 			const length = glyph ? glyph.width * glyph.height : 0;
 			const cache = font.renderCache;
 			const memory = this.context.memory;
-			if (glyph && length && cache?.character === character && cache.shadow === shadow) {
+			if (glyph && length && cache?.character === character && cache.shadow === shadow && cache.length === length) {
 				const bitmap = memory.getPointerU8Array(cache.addresses[1], length);
 				return this.renderLoadedGlyph(font, glyph, image, clipX, clipY, clipWidth, clipHeight, bitmap);
 			}
@@ -775,7 +804,7 @@ export class sceLibFont {
 					return;
 				}
 				const previous = font.renderCache;
-				font.renderCache = {character, shadow, addresses};
+				font.renderCache = {character, shadow, addresses, length};
 				if (glyph.record.length) memory.writeUint8Array(addresses[0], glyph.record);
 				memory.writeUint8Array(addresses[1], bitmap);
 				const result = this.renderLoadedGlyph(font, glyph, image, clipX, clipY, clipWidth, clipHeight, bitmap);

@@ -19,6 +19,7 @@ import './format/zipTest';
 import './format/vagTest';
 import './hle/atracTest';
 import './hle/defltTest';
+import './hle/fontTest';
 import './hle/memorymanagerTest';
 import './hle/mpegTest';
 import './hle/vfsTest';
