@@ -159,4 +159,27 @@ describe('Browser audio output', () => {
         assert.equal(output.slice(output.findIndex(v => v !== 0), output.lastIndexOf(11) + 1).join(','),
             '1,1,4,4,5,5,7,7,10,10,11,11');
     });
+
+    it('rebuilds the worker reserve when a channel starts the next movie after a short gap', () => {
+        const channel = audioChannel();
+        const send = (value: number) => void channel.playAsync(new Float32Array(2 * 2048).fill(value), true);
+        send(1);
+        for (let tick = 0; tick < 9; tick++) render(channel);
+        // The channel is reused after ~107 ms of silence. The second packet
+        // of the new clip arrives one callback late.
+        const played: number[] = [];
+        for (let tick = 0; tick < 8; tick++) {
+            if (tick === 0 || tick === 3 || tick === 4) send(tick + 2);
+            played.push(render(channel)[0][0]);
+        }
+        assert.equal(played.join(), '0,0,2,2,5,5,6,6');
+    });
+
+    it('does not re-prime short effects after the same gap between bursts', () => {
+        const channel = audioChannel();
+        void channel.playAsync(new Float32Array(2 * 256).fill(1), true);
+        for (let tick = 0; tick < 8; tick++) render(channel);
+        void channel.playAsync(new Float32Array(2 * 256).fill(2), true);
+        assert.equal(render(channel)[0][0], 2);
+    });
 });

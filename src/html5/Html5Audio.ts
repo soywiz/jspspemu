@@ -124,7 +124,11 @@ export class Audio2Channel {
         if (realtime) {
             // Clocked PSP channels cannot wait for the browser. Leave two
             // callbacks of slack for worker jitter, even with a single packet.
-            if (this.silentFrames >= this.context!.sampleRate / 4) this.priming = 2;
+            // Movie players reuse the same channel between clips. Once two
+            // callbacks have drained, a long packet needs its reserve back.
+            // Keep isolated short effects responsive between bursts.
+            const restartGap = frames >= callbackFrames ? 2 * callbackFrames : this.context!.sampleRate / 4;
+            if (this.silentFrames >= restartGap) this.priming = 2;
             // Limit queued time, not packet count. Eight 64-frame packets
             // would fill only half of one callback.
             const limit = this.context!.sampleRate / 8;
