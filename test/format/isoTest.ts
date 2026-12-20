@@ -240,6 +240,31 @@ describe('iso', () => {
         }
     });
 
+    it('loads the optional disc background independently of a missing icon', async () => {
+        const emulator = new Emulator();
+        const mount = emulator.mountDisc.bind(emulator);
+        const icons: number[] = [];
+        const backgrounds: number[] = [];
+        emulator.onPic0.add(data => icons.push(data.length));
+        emulator.onPic1.add(data => backgrounds.push(data.length));
+        let expectedSize = 0;
+        emulator.mountDisc = iso => {
+            // Reuse a known extent as opaque artwork bytes. The browser decodes PNGs.
+            const file = iso.get('PSP_GAME/PARAM.SFO');
+            expectedSize = file.size;
+            iso.childrenByPath['PSP_GAME/PIC1.PNG'] = file;
+            return mount(iso);
+        };
+        try {
+            await emulator.loadAndExecuteAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)), 'cube.iso');
+            assert.ok(expectedSize > 0);
+            assert.equal(icons.join(','), '0');
+            assert.equal(backgrounds.join(','), '0,' + expectedSize);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('boots from EBOOT.BIN when the disc has a zero-filled BOOT.BIN', async () => {
         const image = new Uint8Array(isoData);
         const stream = new MemoryAsyncStream(image.buffer);

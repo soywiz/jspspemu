@@ -576,11 +576,18 @@ export class Emulator {
                     const psf = Psf.fromStream(Stream.fromArrayBuffer(paramSfoData))
                     this.processParamsPsf(psf);
 
-                    try {
-                        this.loadIcon0(Stream.fromArrayBuffer(await isoFs.readAllAsync('PSP_GAME/ICON0.PNG')))
-                        this.loadPic1(Stream.fromArrayBuffer(await isoFs.readAllAsync('PSP_GAME/PIC1.PNG')))
-                    } catch (e) {
-                        console.error(e)
+                    for (const [path, signal] of [
+                        ['PSP_GAME/ICON0.PNG', this.onPic0],
+                        ['PSP_GAME/PIC1.PNG', this.onPic1],
+                    ] as const) {
+                        const file = iso.childrenByPath[path];
+                        if (!signal.length || !file || file.isDirectory || !file.size) continue;
+                        try {
+                            // Worker listeners can transfer the buffer, so keep the disc data independent.
+                            signal.dispatch(Stream.fromArrayBuffer(await file.readChunkAsync(0, file.size)).toUInt8Array());
+                        } catch (e) {
+                            console.warn('Could not load optional disc image', path, e);
+                        }
                     }
 
                     // Some discs store a zero-filled placeholder in BOOT.BIN.
