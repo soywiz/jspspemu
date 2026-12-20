@@ -6,6 +6,7 @@ export enum Effect {
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Bicubic = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
+    StripUV = 33554432,
 }
 
 export const geShader = /* wgsl */ `
@@ -255,8 +256,12 @@ fn projectedCorner(base: u32) -> vec4f {
 
 // Match clipPrimitives for unweighted, depth-clamped triangle strips. Vertices
 // behind the near plane are clipped before the GE checks screen coordinates.
+fn vertexAddress(id: u32) -> u32 {
+    return p.geometry.x + select(id * p.geometry.y, id & 0x00ffffffu, has(StripUV));
+}
+
 fn stripMask(index: u32) -> u32 {
-    let address = p.geometry.x + index * p.geometry.y + p.offsets.x;
+    let address = vertexAddress(index) + p.offsets.x;
     let pos = vec4f(float24(xyz(address,p.formats.x) / scale(p.formats.x)),1);
     let rows = transpose(p.mvp);
     let v = vec4f(matrixRow(pos,rows[0]), matrixRow(pos,rows[1]), matrixRow(pos,rows[2]), matrixRow(pos,rows[3]));
@@ -297,7 +302,7 @@ fn stripVertex(raw: u32) -> u32 {
             return out;
         }
     }
-    let base = p.geometry.x + id * p.geometry.y;
+    let base = vertexAddress(id);
     let kind = p.formats.x;
     var pos = vec4f(xyz(base + p.offsets.x, select(kind, 3u, has(Projected))), 1);
     var normal = p.carriedNormal.xyz;
@@ -450,7 +455,14 @@ fn stripVertex(raw: u32) -> u32 {
                 out.uv = (p.texMatrix * vec4f(source,1)).xyz;
             }
         } else {
-            out.uv = (p.texMatrix * vec4f(uv,1)).xyz;
+            if (has(StripUV)) {
+                // Byte offsets in the index stream free the stride word for the UV table.
+                let start = p.geometry.y + (id >> 24u) * 4u;
+                let t = bitcast<vec4f>(vec4u(vertices[start],vertices[start+1u],vertices[start+2u],vertices[start+3u]));
+                out.uv = vec3f(uv.xy * t.xy + t.zw, 0);
+            } else {
+                out.uv = (p.texMatrix * vec4f(uv,1)).xyz;
+            }
             if (has(Projected) && p.formats.y != 0u) {
                 let first = p.geometry.x + (id & ~3u) * p.geometry.y;
                 let a = projectedCorner(first);

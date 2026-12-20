@@ -8,6 +8,7 @@ import {maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransf
 import {WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {PixelFormat} from '../src/core/pixelformat';
+import {MathFloat} from '../src/global/math';
 
 function atlas() {
     const {memory} = createSharedMemory(undefined, 0x2000);
@@ -51,6 +52,57 @@ async function pixels(driver: WebGpuPspDrawDriver) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('draws adjacent 3D strips with their own UV scales and offsets in one fast draw', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.CLIPENABLE] = 1;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(32);
+        data[Op.VIEWPORTY1] = data[Op.VIEWPORTY2] = float24(16);
+        data[Op.TEXSCALEV] = float24(1);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        const strip = (left: number, count: number, u: number, scale: number, offset: number) => {
+            data[Op.TEXSCALEU] = float24(scale);
+            data[Op.TEXOFFSETU] = float24(offset);
+            const vertices = new Float32Array(count * 5);
+            for (let i = 0; i < count; i++) {
+                const corner = Math.min(i, 3);
+                vertices.set([u, 0.25, left + (corner & 1) * 0.5, (corner >> 1) - 0.75, 0], i * 5);
+            }
+            buffer.addVertices(new Uint8Array(vertices.buffer), count, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const n = maxTexturePlaneTriangles + 3;
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            strip(-1, n, 0.25, 1, 0), strip(-0.25, n + 1, 0.25, 3, 0), strip(0.5, n, 0.5, 1, -0.25),
+        ]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const draw = commands.draw.bind(commands);
+            let draws = 0;
+            commands.draw = (...args) => { draws++; draw(...args); };
+            const check = async (precise: boolean, expectedDraws: number) => {
+                draws = 0;
+                driver.preciseBlending = precise;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                assert.equal(color(6, 8), 0x00ff00);
+                assert.equal(color(30, 8), 0x0000ff);
+                assert.equal(color(54, 8), 0x00ff00);
+                assert.equal(driver['carriedTexcoord'].join(), '0.5,0.25');
+                assert.equal(draws, expectedDraws);
+            };
+            await check(false, 1);
+            await check(true, 3);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('skips framebuffer copies for a fixed overwrite while preserving RGB565 dithering', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

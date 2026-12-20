@@ -22,6 +22,7 @@ import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from './framebuffer';
 import {Effect} from './shaders';
+import {joinUvStrips} from './strips';
 import {LazyFramebufferReadback} from './readback';
 
 const rasterPixelLimit = drawWidth * drawHeight * 2;
@@ -610,7 +611,7 @@ export class WebGpuPspDrawDriver {
                 if (submit || grow) this.commands.begin(this.frame);
                 this.commands.selectTarget(state, writesDepth);
             }
-            this.drawOptimized(buffer, batch, vertices, indices, i);
+            i += this.drawOptimized(buffer, batches, vertices, indices, i) ?? 0;
         }
         this.commands.submit(!sync || this.presentOnSubmit, sync && count > 0);
         this.textures.endFrame();
@@ -650,7 +651,8 @@ export class WebGpuPspDrawDriver {
         return previous;
     }
 
-    private drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number) {
+    private drawOptimized(data: ArrayBuffer, batches: OptimizedBatchTransfer[], verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number) {
+        const batch = batches[slot];
         const state = this.state;
         this.setMatrices(state.projectionMatrix, state.viewMatrix, state.worldMatrix);
         let vs = this.vs.setState(state);
@@ -704,21 +706,6 @@ export class WebGpuPspDrawDriver {
             vs = this.morphVertices.format;
         }
         const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;
-        if (!batch.immediate && (vs.hasNormal || vs.hasTexture) && input.length >= vs.size) {
-            const last = isSprite ? input.length / vs.size - (projectedSprite || morph ? 1 : 3) : indices[batch.indexHigh - 1];
-            if (last * vs.size < input.length && last >= 0) {
-                const vertices = new DataView(input.buffer, input.byteOffset, input.byteLength);
-                if (vs.hasNormal) readVertexNormal(this.carriedNormal, vertices, last * vs.size, vs, bones);
-                if (vs.hasTexture) {
-                    const start = last * vs.size + vs.textureOffset;
-                    const scale = vs.texture === NumericEnum.Byte ? 128 : vs.texture === NumericEnum.Short && !vs.transform2D ? 32768 : 1;
-                    for (let axis = 0; axis < 2; axis++) {
-                        this.carriedTexcoord[axis] = readVertexComponent(vertices, start + axis * vs.textureSize, vs.texture, true) / scale;
-                    }
-                }
-            }
-        }
-        if (!vs.hasPosition) return;
         const drawIndices = indices.subarray(batch.indexLow, batch.indexHigh);
         const rasterizable = vs.position === NumericEnum.Float && vs.color === ColorEnum.Color8888 &&
             !batch.immediate && !vs.hasWeight && !textured && !state.clearing && !state.stencil.enabled && !lighting;
@@ -732,6 +719,28 @@ export class WebGpuPspDrawDriver {
         const pullStrip = mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
             state.clipPlane.enabled && !rasterizableTriangles && !feedback && framebufferStencilBits !== 4 &&
             drawIndices.length > maxTexturePlaneTriangles + 2;
+        const merged = pullStrip && this.drawRatio === 1 && textured && vs.hasPosition && vs.hasTexture && !vs.hasIndex &&
+            state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS &&
+            state.texture.mipmap.textureWidth <= state.texture.mipmap.bufferWidth
+            ? joinUvStrips(data, indices, batches, slot, vs.size) : undefined;
+        if (merged) input = verticesData.subarray(batch.dataLow, merged.last.dataHigh);
+        if (!batch.immediate && (vs.hasNormal || vs.hasTexture) && input.length >= vs.size) {
+            const tail = merged?.last ?? batch;
+            const last = isSprite ? input.length / vs.size - (projectedSprite || morph ? 1 : 3) : indices[tail.indexHigh - 1];
+            const offset = tail.dataLow - batch.dataLow + last * vs.size;
+            if (offset >= 0 && offset < input.length) {
+                const vertices = new DataView(input.buffer, input.byteOffset, input.byteLength);
+                if (vs.hasNormal) readVertexNormal(this.carriedNormal, vertices, offset, vs, bones);
+                if (vs.hasTexture) {
+                    const start = offset + vs.textureOffset;
+                    const scale = vs.texture === NumericEnum.Byte ? 128 : vs.texture === NumericEnum.Short && !vs.transform2D ? 32768 : 1;
+                    for (let axis = 0; axis < 2; axis++) {
+                        this.carriedTexcoord[axis] = readVertexComponent(vertices, start + axis * vs.textureSize, vs.texture, true) / scale;
+                    }
+                }
+            }
+        }
+        if (!vs.hasPosition) return;
         const cacheClip = mesh && !pullStrip && drawIndices.length > 16;
         if (!cacheClip) this.clipCache.forget(slot);
         const filtered = pullStrip ? undefined : cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :
@@ -820,11 +829,12 @@ export class WebGpuPspDrawDriver {
             resident && this.commands.residentTexture(resident)) : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
-        const elements = pullStrip ? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
-        const geometry = this.commands.load(vertices, elements, planes, image);
+        const elements = pullStrip ? merged?.joined ?? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
+        const geometry = this.commands.load(vertices, elements, merged?.uv ?? planes, image);
         const point = drawPrimitive === PrimitiveType.Points;
         const environment = textured && !vs.transform2D && !projectedSprite && texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP;
         let effects = pullStrip ? Effect.CullStrip : 0;
+        if (merged) effects |= Effect.StripUV;
         if (vs.transform2D) effects |= Effect.Through;
         if (projectedSprite) effects |= Effect.Projected;
         if (isSprite) effects |= Effect.Sprite;
@@ -861,7 +871,7 @@ export class WebGpuPspDrawDriver {
         if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;
 
         const extra = pullStrip ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
-        params.int('geometry', geometry.start, stride, extra, effects);
+        params.int('geometry', geometry.start, merged ? geometry.plane : stride, extra, effects);
         params.int('offsets', positionOffset, textureOffset, colorOffset, vs.normalOffset);
         params.int('formats', vs.position, vs.texture, vs.color, vs.normal);
         const weights = !projectedSprite && this.enableSkinning ? vs.realWeightCount : 0;
@@ -1014,6 +1024,7 @@ export class WebGpuPspDrawDriver {
                 for (let start = 0; start + count <= elements.length; start += count) draw(start, count);
             }
         } else draw(0, elements.length);
+        return merged?.skipped;
     }
 
     private readonly texMat = mat4.create();

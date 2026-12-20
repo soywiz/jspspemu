@@ -18,6 +18,7 @@ import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback} f
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {clipThroughSpriteRows, clipWrappedSprite, throughSpriteBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay} from "../src/core/display";
@@ -37,6 +38,41 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('restarts UV strips on even triangles and stops at state, texture or palette changes', () => {
+        const state = new GpuState(), draw = new OptimizedDrawBuffer();
+        const image = new Uint8Array(64), palette = new Uint8Array(32);
+        const strip = (count: number) => {
+            const data = new Uint8Array(count * 20);
+            draw.addVertices(data, count, data.length);
+            const batch = draw.createBatch(state, PrimitiveType.TriangleStrip);
+            batch.textureData = image;
+            batch.clutData = palette;
+            return batch;
+        };
+        const a = strip(19), b = strip(20), c = strip(21);
+        const join = () => {
+            const {buffer, batches, data} = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c]);
+            return joinUvStrips(buffer, new Uint32Array(buffer, data.indices, data.indicesCount), batches, 0, 20);
+        };
+        const result = join()!;
+        assert.equal(result.skipped, 2);
+        const second = (1 << 24) + b.dataLow, third = (2 << 24) + c.dataLow;
+        assert.equal(result.joined.slice(18, 24).join(), [360,360,second,second,second,second + 20].join());
+        assert.equal(result.joined.slice(41, 46).join(), [second + 380,second + 380,third,third,third + 20].join());
+        c.textureData = image.slice();
+        assert.equal(join()?.skipped, 1);
+        b.clutData = palette.slice();
+        assert.equal(join(), undefined);
+        b.clutData = palette;
+        for (const op of [GpuOpCodes.SCISSOR2, GpuOpCodes.CULLFACEENABLE, GpuOpCodes.MAT_WORLD, GpuOpCodes.ZTST]) {
+            b.stateData[op] ^= 1;
+            assert.equal(join(), undefined);
+            b.stateData[op] ^= 1;
+        }
+        b.mipmapData = [image];
+        assert.equal(join(), undefined);
+    });
+
     it('groups independent screen tiles in target order without changing the last draw or debugger order', () => {
         const state = new GpuState(), draw = new OptimizedDrawBuffer();
         const tile = (address: number) => {
@@ -1143,7 +1179,7 @@ describe('gpu', () => {
             setMatrices() {}, transformMatrix: identity, transformMatrix2d: identity,
             commands: {params, load: () => ({start: 0, plane: 0}), feedback: () => feedback++,
                 draw: (pipeline: PipelineState) => draws.push(pipeline)},
-        }) as {drawOptimized(data: ArrayBuffer, batch: OptimizedBatchTransfer, vertices: Uint8Array,
+        }) as {drawOptimized(data: ArrayBuffer, batches: OptimizedBatchTransfer[], vertices: Uint8Array,
             indices: Uint32Array, slot: number): void};
         const buffer = new OptimizedDrawBuffer();
         const vertex = new Uint8Array(12);
@@ -1154,7 +1190,7 @@ describe('gpu', () => {
             buffer.addVertices(vertex, 1, vertex.length);
             const batch = buffer.createBatch(state, PrimitiveType.Points);
             const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
-            driver.drawOptimized(transfer.buffer, transfer.batches[0], buffer.getData(), Uint32Array.of(0), 0);
+            driver.drawOptimized(transfer.buffer, transfer.batches, buffer.getData(), Uint32Array.of(0), 0);
         }
         assert.equal(JSON.stringify(ranges), '[[0,65535],[10000,50000]]');
         assert.equal(draws.length, 2);
