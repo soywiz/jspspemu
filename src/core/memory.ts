@@ -46,6 +46,8 @@ interface PendingVramWrite {
     // Only the dirty prefix needs resolving for a read-only access.
     writtenRowBytes?: number;
     dirtyRowBytes?: number;
+    // Exclusive physical address of the last row that may also have dirty padding.
+    paddingDirtyEnd?: number;
     sourceAddress: number;
     finish: (destination?: Uint8Array) => void;
     readByte?: (address: number) => number | undefined;
@@ -386,10 +388,11 @@ export abstract class Memory {
     }
 
     deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start,
-                   {supersedes, writtenRowBytes, dirtyRowBytes, replaceOverlaps}: {
+                   {supersedes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd, replaceOverlaps}: {
                        supersedes?: {start: number; pending: PendingVramWrite};
                        writtenRowBytes?: number;
                        dirtyRowBytes?: number;
+                       paddingDirtyEnd?: number;
                        replaceOverlaps?: boolean;
                    } = {}) {
         const end = start + size;
@@ -399,6 +402,9 @@ export abstract class Memory {
             const previous = supersedes.pending;
             if (dirtyRowBytes && (previous.rowBytes !== rowBytes || (previous.start - start) % rowBytes ||
                 !previous.dirtyRowBytes || previous.dirtyRowBytes > dirtyRowBytes)) dirtyRowBytes = undefined;
+            if (dirtyRowBytes && previous.paddingDirtyEnd) {
+                paddingDirtyEnd = Math.max(paddingDirtyEnd ?? 0, previous.paddingDirtyEnd);
+            }
             this.pendingVramWrites.delete(supersedes.pending);
             supersedes.pending.finish();
         }
@@ -418,7 +424,7 @@ export abstract class Memory {
         } else {
             this.resolveVramWrites(start, size, true);
         }
-        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, dirtyRowBytes, sourceAddress, finish};
+        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd, sourceAddress, finish};
         Memory.cleanGePage.delete(this);
         this.pendingVramWrites.set(write, true);
         return write;
@@ -491,7 +497,7 @@ export abstract class Memory {
             if (includeOverwritten ? !overlapsVramWrite(first, end, address, write) : !hasPendingVramBytes(first, end, write, rows)) continue;
             // A mutable view must resolve the snapshot before the caller can
             // change any bytes that a later full-width download would replace.
-            if (access === 'read' && write.dirtyRowBytes) {
+            if (access === 'read' && write.dirtyRowBytes && first >= (write.paddingDirtyEnd ?? 0)) {
                 const column = (first - address) % write.rowBytes;
                 if (column >= write.dirtyRowBytes && end - first <= write.rowBytes - column) continue;
             }

@@ -543,7 +543,7 @@ export class Framebuffer {
     private endDepthRow = 0;
     private firstColorRow: number;
     private endColorRow = 0;
-    private colorRight = 0;
+    private endPaddingRow = 0;
     private validColorRows?: {first: number; end: number};
     private lastPixels?: Uint32Array;
     private stagedSnapshot?: FramebufferSnapshot;
@@ -1520,9 +1520,10 @@ export class Framebuffer {
     }
 
     markColorRows(y: number, height: number, right = this.width) {
+        const end = Math.ceil((y + height) / this.ratio);
         this.firstColorRow = Math.min(this.firstColorRow, Math.floor(y / this.ratio));
-        this.endColorRow = Math.max(this.endColorRow, Math.ceil((y + height) / this.ratio));
-        this.colorRight = Math.max(this.colorRight, Math.ceil(right / this.ratio));
+        this.endColorRow = Math.max(this.endColorRow, end);
+        if (right > lcdWidth * this.ratio) this.endPaddingRow = Math.max(this.endPaddingRow, end);
     }
 
     stage(encoder: GPUCommandEncoder) {
@@ -1558,7 +1559,7 @@ export class Framebuffer {
             this.stagedNoWrites = false;
             this.firstColorRow = this.capacity;
             this.endColorRow = 0;
-            this.colorRight = 0;
+            this.endPaddingRow = 0;
             this.depthStride = 0;
             this.endDepthRow = 0;
             return true;
@@ -1611,7 +1612,7 @@ export class Framebuffer {
         }
         this.firstColorRow = this.capacity;
         this.endColorRow = 0;
-        this.colorRight = 0;
+        this.endPaddingRow = 0;
         if (this.depthStride) this.storeDepth(this.depthOffset, this.depthStride, snapshot);
         this.depthStride = 0;
         this.endDepthRow = 0;
@@ -1642,14 +1643,16 @@ export class Framebuffer {
         // The snapshot belongs to the pending VRAM write, even if the GE
         // rebinds this address with a different format or evicts the surface.
         const writes = this.colorWrites;
-        // Keep the entire display page available for texture sampling. A
-        // palette read in untouched padding can still use the original RAM.
-        const dirtyRowBytes = width === stride && width === drawWidth && this.colorRight > 0 &&
-            this.colorRight <= lcdWidth && this.displayAddresses.includes(address) ? lcdWidth * bytes : undefined;
+        // A game can DMA a full LCD page to RAM for display. Keep the full
+        // pitch for sampling, but let CLUT loads below the last wide HUD
+        // draw read untouched padding even if this page never scans out.
+        const dirtyRowBytes = width === stride && width === drawWidth && this.endPaddingRow < endRow &&
+            (target.rows === drawHeight || this.displayAddresses.includes(address)) ? lcdWidth * bytes : undefined;
+        const paddingDirtyEnd = dirtyRowBytes ? address + this.endPaddingRow * pitch : undefined;
         const pending = this.memory.deferVramWrite(start, size, pitch, destination => {
             writes.delete(pending);
             copyToVram(destination);
-        }, start, {supersedes, dirtyRowBytes, writtenRowBytes: width * bytes,
+        }, start, {supersedes, dirtyRowBytes, paddingDirtyEnd, writtenRowBytes: width * bytes,
             replaceOverlaps: !!this.restoreRGBA && !!snapshot.buffer &&
                 (width === stride || format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
         const write = {target, start, pending, snapshot, firstRow, endRow};

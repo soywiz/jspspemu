@@ -95,7 +95,6 @@ describe('WebGPU scaled edges', () => {
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
         try {
             driver.preciseBlending = false;
-            driver.presentDisplay({address, pixelFormat: PixelFormat.RGBA_5551, bufferWidth: 512});
             const draw = async (right: number) => {
                 buffer.reset();
                 data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
@@ -109,6 +108,11 @@ describe('WebGPU scaled edges', () => {
                 await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, overlay]));
                 return driver['frame']['surface'].write!;
             };
+            // A game can DMA the page to main RAM and scan out from there.
+            const offscreen = await draw(480);
+            assert.equal(memory.lhu(palette), 0x1234);
+            assert.ok(memory.hasPendingVramWrite(address, offscreen.pending));
+            driver.presentDisplay({address, pixelFormat: PixelFormat.RGBA_5551, bufferWidth: 512});
             const first = await draw(480);
             assert.equal(first.target.width, 512);
             assert.equal(memory.lhu(palette), 0x1234);
@@ -117,6 +121,10 @@ describe('WebGPU scaled edges', () => {
             await draw(481);
             // A narrower follow-up must retain the previous change outside the LCD.
             const last = await draw(480);
+            // The HUD reaches the padding at rows 100..119 only. A CLUT
+            // further down the same page still belongs to the CPU.
+            memory.readBytes(address + 231 * 1024 + 960, 64);
+            assert.ok(memory.hasPendingVramWrite(address, last.pending));
             assert.equal(memory.lhu(palette) & 0x7fff, 0x1f);
             assert.ok(!memory.hasPendingVramWrite(address, last.pending));
         } finally {
