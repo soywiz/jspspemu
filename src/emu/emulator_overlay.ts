@@ -10,7 +10,7 @@ type CounterKey = Exclude<keyof GpuStats, 'onStats' | 'updateAndReset'>;
 export type DebugRenderer = Pick<WebGpuPspDrawDriver | WorkerPspDrawDriver, 'stats' | 'onDraw' | 'drawRatio' |
     'getFramebufferSize' | 'setFramebufferSize' | 'redrawLastTransfer' | 'supportsLazyReadback' |
     'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' | 'enableBilinear' | 'preciseBlending' |
-    'bicubicTextureScaling' | 'fastBlend16Bit' | 'enableLazyReadback'>;
+    'textureScaling' | 'fastBlend16Bit' | 'enableLazyReadback'>;
 
 const counters: [CounterKey, string][] = [
     ['timePerFrame', 'Frame time'],
@@ -123,8 +123,20 @@ export class DebugOverlay {
         this.addRenderToggle('Textures', 'enableTextures');
         this.addRenderToggle('Skinning', 'enableSkinning');
         this.addRenderToggle('Bilinear filtering', 'enableBilinear');
-        this.addRenderToggle('Bicubic texture scaling', 'bicubicTextureScaling').title =
-            'Smooth enlarged textures at 2× and above. Requires bilinear filtering and disables itself in precise mode.';
+        const scaling = document.createElement('select');
+        scaling.add(new Option('Off', 'off'));
+        scaling.add(new Option('Bicubic', 'bicubic'));
+        scaling.add(new Option('xBRZ', 'xbrz'));
+        scaling.title = 'Magnify textures above 1× in Fast mode with bilinear filtering. xBRZ uses 2× or 4× on the GPU.';
+        const saved = localStorage.getItem('jspspemu.textureScaling');
+        driver.textureScaling = saved === 'off' || saved === 'bicubic' ? saved : 'xbrz';
+        scaling.value = driver.textureScaling;
+        scaling.addEventListener('change', () => {
+            driver.textureScaling = scaling.value as DebugRenderer['textureScaling'];
+            localStorage.setItem('jspspemu.textureScaling', scaling.value);
+            driver.redrawLastTransfer();
+        });
+        this.addField('Texture scaling', scaling);
         this.addRenderToggle('Precise blending', 'preciseBlending');
         this.addRenderToggle('Fast 16-bit blending', 'fastBlend16Bit').title =
             'Avoid framebuffer copies for compatible RGB565, RGBA5551 and RGBA4444 draws. Precise blending takes precedence.';
@@ -184,7 +196,7 @@ export class DebugOverlay {
     }
 
     private addRenderToggle(name: string, key: 'enableColors' | 'antialiasing' | 'enableTextures' | 'enableSkinning' |
-                            'enableBilinear' | 'bicubicTextureScaling' | 'preciseBlending' | 'fastBlend16Bit' | 'enableLazyReadback') {
+                            'enableBilinear' | 'preciseBlending' | 'fastBlend16Bit' | 'enableLazyReadback') {
         const button = this.addButton(name, () => {
             this.driver[key] = !this.driver[key];
             button.setAttribute('aria-pressed', String(this.driver[key]));

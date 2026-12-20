@@ -7,6 +7,7 @@ import {GpuStats} from '../gpu_stats';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
+import type {TextureScaling} from './xbrz';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
@@ -188,7 +189,7 @@ export class WebGpuPspDrawDriver {
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
-    bicubicTextureScaling = false;
+    textureScaling: TextureScaling = 'off';
     preciseBlending = false;
     fastBlend16Bit: boolean = defaultFastBlend16Bit;
     enableLazyReadback: boolean;
@@ -226,8 +227,8 @@ export class WebGpuPspDrawDriver {
         device.lost.then(info => {
             if (!this.disposed) this.failure ??= new Error('WebGPU device lost: ' + info.message);
         });
-        this.commands = new Commands(device, stats);
         this.textures = new TextureHandler(device, stats);
+        this.commands = new Commands(device, stats, this.textures.scaler);
         this.setFramebufferSize(canvas.width, canvas.height);
     }
 
@@ -825,12 +826,9 @@ export class WebGpuPspDrawDriver {
             this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear
             ? scaledStripSampling(input, vs, clipped?.indices ?? drawIndices, texture) : undefined;
         const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
-        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped, data, batch,
-            resident && this.commands.residentTexture(resident)) : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
         const elements = pullStrip ? merged?.joined ?? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
-        const geometry = this.commands.load(vertices, elements, merged?.uv ?? planes, image);
         const point = drawPrimitive === PrimitiveType.Points;
         const environment = textured && !vs.transform2D && !projectedSprite && texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP;
         let effects = pullStrip ? Effect.CullStrip : 0;
@@ -846,7 +844,6 @@ export class WebGpuPspDrawDriver {
         if (environment) effects |= Effect.Environment;
         if (textureProjection) effects |= Effect.Projection;
         if (batch.immediate) effects |= Effect.Immediate;
-        if (image) effects |= Effect.Textured;
         if (plane) effects |= Effect.ColorPlane;
         if (texturePlanes) effects |= Effect.TexturePlane;
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
@@ -860,15 +857,20 @@ export class WebGpuPspDrawDriver {
                 }
             }
         }
-        if (this.bicubicTextureScaling && image && this.enableBilinear && this.frame.ratio > 1 && !this.preciseBlending &&
+        if (this.textureScaling !== 'off' && textured && this.enableBilinear && this.visibleWidth > 480 && !this.preciseBlending &&
             !resident && !texture.mipmapMaxLevel && !Memory.isVramAddress(spriteMip.address)) {
             if (sampling?.pixelMapped) {
                 params.int('textureBounds', sampling.x, sampling.y, sampling.endX, sampling.endY);
-                effects |= Effect.Bicubic;
+                effects |= Effect.Magnify;
             } else if ((effects & Effect.ScaledSprite) || (!vs.transform2D && triangle)) {
-                effects |= Effect.Bicubic;
+                effects |= Effect.Magnify;
             }
         }
+        const factor = (effects & Effect.Magnify) && this.textureScaling === 'xbrz' ? (this.visibleWidth > 960 ? 4 : 2) : 0;
+        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped, data, batch,
+            resident && this.commands.residentTexture(resident), factor) : undefined;
+        const geometry = this.commands.load(vertices, elements, merged?.uv ?? planes, image);
+        if (image) effects |= Effect.Textured;
         if (feedback) effects |= Effect.Feedback;
         if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;
         if (nativeBlend?.fixedSource !== undefined) effects |= Effect.FixedSource;

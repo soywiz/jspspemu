@@ -420,7 +420,7 @@ describe('WebGPU scaled edges', () => {
                 const mixed = color(24 * scale, 5 * scale);
                 assert.ok((mixed & 0xff00) > 0 && (mixed & 0xff0000) > 0);
             }
-            driver.bicubicTextureScaling = true;
+            driver.textureScaling = 'bicubic';
             driver.setFramebufferSize(960, 544);
             await driver.drawBatchesTransfer(transfer);
             const smooth = await pixels(driver);
@@ -594,7 +594,7 @@ describe('WebGPU scaled edges', () => {
             assert.ok((precise(4, 4) & 255) > 0);
             driver.preciseBlending = false;
             for (const [scale, bicubic] of [[2, false], [3, false], [4, false], [2, true], [4, true]] as const) {
-                driver.bicubicTextureScaling = bicubic;
+                driver.textureScaling = bicubic ? 'bicubic' : 'off';
                 driver.setFramebufferSize(480 * scale, 272 * scale);
                 await driver.drawBatchesTransfer(transfer);
                 const color = await pixels(driver);
@@ -606,6 +606,72 @@ describe('WebGPU scaled edges', () => {
                         const inside = x >= 0 && y >= 0 && x < size * scale && y < size * scale;
                         assert.equal(color(left * scale + x, 2 * scale + y), inside ? 0x00ff00 : 0);
                     }
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('reconstructs diagonal subpixels with xBRZ and keeps native and precise sampling intact', async () => {
+        const {state, memory, buffer} = atlas();
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sw(address + (y * 16 + x) * 4, x + y <= 14 ? 0xffffffff : 0xff000000);
+        }
+        const vertices = Float32Array.of(0, 0, 0, 0, 0, 16, 16, 16, 16, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.textureScaling = 'xbrz';
+            const render = async (scale: number) => {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                return pixels(driver);
+            };
+            const native = await render(1);
+            assert.equal(native(7, 7), 0xffffff);
+            assert.equal(native(8, 7), 0);
+            driver.antialiasing = true;
+            assert.equal((await render(1))(15, 15), 0xffffff);
+            driver.antialiasing = false;
+            const twice = await render(2);
+            assert.equal(twice(14, 14), 0xffffff);
+            assert.equal(twice(15, 15), 0x808080);
+            const four = await render(4);
+            assert.equal(four(30, 30), 0xffffff);
+            assert.equal(four(30, 31), 0x808080);
+            assert.equal(four(31, 30), 0x808080);
+            assert.equal(four(31, 31), 0);
+            driver.enableBilinear = false;
+            assert.equal((await render(4))(31, 31), 0xffffff);
+            driver.enableBilinear = true;
+            driver.textureScaling = 'off';
+            assert.equal((await render(4))(31, 31), 0xffffff);
+            driver.preciseBlending = true;
+            const baseline = (await render(2))(15, 15);
+            driver.textureScaling = 'xbrz';
+            assert.equal((await render(2))(15, 15), baseline);
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('does not pull adjacent atlas colors into xBRZ corners at 2x, 3x or 4x', async () => {
+        const {state, memory, buffer} = atlas();
+        const vertices = Float32Array.of(2, 2, 2, 2, 0, 10, 10, 10, 10, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.textureScaling = 'xbrz';
+            for (const scale of [2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let y = 2*scale; y < 10*scale; y++) for (let x = 2*scale; x < 10*scale; x++) {
+                    assert.equal(color(x, y), 0x00ff00);
                 }
             }
         } finally {
@@ -626,7 +692,7 @@ describe('WebGPU scaled edges', () => {
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
         try {
             driver.preciseBlending = false;
-            driver.bicubicTextureScaling = true;
+            driver.textureScaling = 'bicubic';
             await driver.drawBatchesTransfer(transfer);
             const color = await pixels(driver);
             assert.equal(color(11, 8), 0x00ff00);

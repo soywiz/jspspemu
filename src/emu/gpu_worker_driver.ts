@@ -1,3 +1,4 @@
+import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
@@ -16,7 +17,7 @@ export class WorkerPspDrawDriver {
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
-    bicubicTextureScaling = false;
+    textureScaling: TextureScaling = 'off';
     preciseBlending = false;
     fastBlend16Bit: boolean = defaultFastBlend16Bit;
     antialiasing = false;

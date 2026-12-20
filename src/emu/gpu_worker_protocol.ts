@@ -1,3 +1,4 @@
+import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
 import {Memory} from '../core/memory';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
@@ -11,9 +12,9 @@ export const enum GeResult {
 }
 
 export const gpuWorkerSettings = ['enableColors', 'enableTextures', 'enableSkinning', 'enableBilinear', 'preciseBlending',
-    'bicubicTextureScaling', 'fastBlend16Bit', 'antialiasing', 'drawRatio'] as const;
-export type GpuWorkerSettings = Record<Exclude<typeof gpuWorkerSettings[number], 'drawRatio'>, boolean> &
-    {drawRatio: number; width: number; height: number; enableLazyReadback?: boolean};
+    'textureScaling', 'fastBlend16Bit', 'antialiasing', 'drawRatio'] as const;
+export type GpuWorkerSettings = Record<Exclude<typeof gpuWorkerSettings[number], 'drawRatio' | 'textureScaling'>, boolean> &
+    {textureScaling: TextureScaling; drawRatio: number; width: number; height: number; enableLazyReadback?: boolean};
 export type GpuWorkerStats = Omit<GpuStats, 'onStats' | 'updateAndReset'>;
 
 export type GpuWorkerControl =

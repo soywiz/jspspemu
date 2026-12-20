@@ -5,7 +5,7 @@ export enum Effect {
     Lighting = 64, Fog = 128, Environment = 256, Projection = 512, Immediate = 1024,
     Textured = 2048, ColorPlane = 4096, TexturePlane = 8192, SpritePlane = 16384,
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
-    Bicubic = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
+    Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
     StripUV = 33554432,
 }
 
@@ -340,7 +340,7 @@ fn stripVertex(raw: u32) -> u32 {
                     // endpoints and their UVs back half a pixel leaves it unchanged.
                     if (centered) { pos = vec4f(pos.xy - 0.5,pos.zw); }
                     out.spriteBasis.w = 1.0;
-                    if (has(Bicubic)) { out.spriteUV = vec4f(floor(lo) + 0.5,floor(hi) - 0.5); }
+                    if (has(Magnify)) { out.spriteUV = vec4f(floor(lo) + 0.5,floor(hi) - 0.5); }
                 } else if (aligned) {
                     out.spriteUV = vec4f(lo + 0.5,hi - 0.5);
                 }
@@ -495,10 +495,9 @@ fn texel(coord: vec2i, rect: vec4i) -> vec4i {
     let xy = vec2i(wrapTexel(coord.x,rect.z,p.filterMode.z),wrapTexel(coord.y,rect.w,p.filterMode.w));
     return vec4i(round(textureLoad(image, xy + rect.xy, 0) * 255.0));
 }
-fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
-    let rect = p.mipRects[level];
+fn sampleRect(coord: vec2f, rect: vec4i, bilinear: bool) -> vec4i {
     if (rect.z == 0) { return vec4i(0); }
-    let scaled = uv * p.mipScales[level].xy * 16.0;
+    let scaled = coord * 16.0;
     let fixed = vec2i(select(vec2f(0), scaled, abs(scaled) < vec2f(2147483648.0)));
     if (!bilinear) { return texel(fixed >> vec2u(4), rect); }
     // Both filtering passes truncate to bytes and use four fractional bits.
@@ -507,6 +506,9 @@ fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
     let top = (texel(whole,rect) * (16-f.x) + texel(whole + vec2i(1,0),rect) * f.x) >> vec4u(4);
     let bottom = (texel(whole + vec2i(0,1),rect) * (16-f.x) + texel(whole + vec2i(1,1),rect) * f.x) >> vec4u(4);
     return (top * (16-f.y) + bottom * f.y) >> vec4u(4);
+}
+fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
+    return sampleRect(uv * p.mipScales[level].xy, p.mipRects[level], bilinear);
 }
 fn lodLog(v: f32) -> i32 { return i32((bitcast<u32>(v) >> 19u) & 4095u) - 2032; }
 // Catmull-Rom interpolates the original texel centers. Bound all sixteen
@@ -547,8 +549,22 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i) -> vec4i {
     let dy = dpdy(coord);
     if (p.mip.x == 0) {
         let footprint = max(length(dx),length(dy));
-        if (has(Bicubic) && footprint < 1.0 && (!has(Through) || all(bounds.zw > bounds.xy))) {
-            return sampleBicubic(coord, bounds);
+        if (has(Magnify) && footprint < 1.0 && (!has(Through) || all(bounds.zw > bounds.xy))) {
+            let factor = p.mipScales[0].w;
+            if (factor == 0.0) { return sampleBicubic(coord, bounds); }
+            let size = p.mipRects[0].zw;
+            if (has(Through)) {
+                // A cached texture can contain unrelated sprites. xBRZ inspects
+                // two texels beyond its center, so use the bounded kernel at
+                // internal tile edges and preserve the original UV rectangle.
+                let lo = select(bounds.xy+2, bounds.xy, bounds.xy == vec2i(0));
+                let hi = select(bounds.zw-2, bounds.zw, bounds.zw == size);
+                let radius = 0.5 / factor;
+                if (any(coord < vec2f(lo)+radius) || any(coord > vec2f(hi)-radius)) {
+                    return sampleBicubic(coord, bounds);
+                }
+            }
+            return sampleRect(coord * factor, vec4i(0,0,size * i32(factor)), p.filterMode.y != 0);
         }
         return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
     }
@@ -750,8 +766,8 @@ struct Fragment {
                 uv = float24(vec3f(vec2f(sum >> vec2u(14)) * v.spriteBasis.xy,0)).xy;
                 if (has(ScaledSprite) || has(MaskedSprite)) {
                     let size = p.mipScales[0].xy;
-                    if (has(Bicubic)) { bounds = vec4i(v.spriteUV + vec4f(0,0,0.5,0.5)); }
-                    if (v.spriteBasis.w != 0.0 && !has(Bicubic)) {
+                    if (has(Magnify)) { bounds = vec4i(v.spriteUV + vec4f(0,0,0.5,0.5)); }
+                    if (v.spriteBasis.w != 0.0 && !has(Magnify)) {
                         uv = (floor(uv * size) + 0.5) / size;
                     } else if (v.spriteUV.z > 0.0) {
                         uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;

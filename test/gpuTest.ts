@@ -3633,6 +3633,54 @@ describe('gpu', () => {
         assert.equal(uploadBuffers.size, 1);
     });
 
+    it('reuses the scaled GPU image until a palette change or resize and retires it after submission', () => {
+        let dispatches = 0, destroyed = 0;
+        const device = {
+            createTexture: ({size}: GPUTextureDescriptor) => {
+                const [width, height] = size as number[];
+                return {width, height, createView: () => ({}), destroy() { destroyed++; }};
+            },
+            createShaderModule() {},
+            createComputePipeline: () => ({getBindGroupLayout() {}}),
+            createCommandEncoder: () => ({
+                beginComputePass: () => ({setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { dispatches++; }, end() {}}),
+                finish() { return {}; },
+            }),
+            createBindGroup() {},
+            queue: {writeTexture() {}},
+        } as unknown as GPUDevice;
+        const params = new DrawParameters();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+        state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        const pixels = new Uint8Array(16 + 1024);
+        const textures = new TextureHandler(device, new GpuStats());
+        const bind = (factor: number) => textures.bindTexture(params, state, true, pixels.buffer, {
+            textureLow: 0, textureHigh: 16, clutLow: 16, clutHigh: pixels.length,
+        } as OptimizedBatchTransfer, undefined, factor);
+        textures.startFrame();
+        const first = bind(2);
+        assert.ok(textures.scaler.finish());
+        textures.endFrame();
+        textures.startFrame();
+        assert.equal(bind(2), first);
+        assert.equal(textures.scaler.finish(), undefined);
+        pixels[16] = 255;
+        textures.startFrame();
+        const updated = bind(2);
+        assert.notEqual(updated, first);
+        assert.notEqual(bind(4), updated);
+        assert.equal(dispatches, 3);
+        assert.equal(destroyed, 0);
+        assert.ok(textures.scaler.finish());
+        textures.endFrame();
+        assert.equal(destroyed, 2);
+        textures.dispose();
+        assert.equal(destroyed, 4);
+    });
+
     it('reuses earlier versions of a texture address after an upload changes it', () => {
         const uploaded: number[] = [];
         const device = {

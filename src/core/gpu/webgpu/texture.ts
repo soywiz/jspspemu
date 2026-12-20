@@ -6,6 +6,7 @@ import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
 import {DrawParameters} from "./parameters";
+import {XbrzScaler} from './xbrz';
 
 const textureVersionBudget = 24 * 1024 * 1024;
 
@@ -140,6 +141,7 @@ export class TextureHandler {
     private readonly versions = new Map<string, {texture: Texture; bytes: number}>();
     private versionBytes = 0;
     private readonly retired: GPUTexture[] = [];
+    readonly scaler = new XbrzScaler(this.device, this.retired);
     private decodePixels = new Uint32Array(0);
     private frame = 0;
     constructor(private device: GPUDevice, public stats: GpuStats) {}
@@ -155,7 +157,10 @@ export class TextureHandler {
             texture.valid = false;
             if (this.frame - texture.lastUsed > 120) {
                 this.texturesByAddress.delete(key);
-                texture.resource?.destroy();
+                if (texture.resource) {
+                    this.scaler.invalidate(texture.resource);
+                    texture.resource.destroy();
+                }
             }
         }
     }
@@ -166,6 +171,7 @@ export class TextureHandler {
     }
 
     dispose() {
+        this.scaler.dispose();
         this.endFrame();
         for (const {current} of this.texturesByAddress.values()) current.resource?.destroy();
         this.texturesByAddress.clear();
@@ -176,7 +182,7 @@ export class TextureHandler {
     }
 
     bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer,
-                resident?: GPUTextureView) {
+                resident?: GPUTextureView, factor = 0) {
         const textureState = state.texture;
         const mipmap = textureState.mipmap;
 
@@ -189,7 +195,9 @@ export class TextureHandler {
             Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
         params.int('mip', textureState.mipmapMaxLevel, textureState.levelMode, textureState.mipmapBias,
             (textureState.filterMinification >>> 1) & 1);
-        if (texture) params.setMipRects(texture.mipRects);
+        const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame) : undefined;
+        if (scaled) params.int('mipRects', 0, mipmap.sampledHeight * factor, mipmap.sampledWidth, mipmap.sampledHeight);
+        else if (texture) params.setMipRects(texture.mipRects);
         else params.int('mipRects', 0, 0, mipmap.sampledWidth, mipmap.sampledHeight);
         // Generated UVs are normalized to TSIZE. Direct and through UVs already
         // account for narrow rows in the vertex transform. Keep the atlas bounds
@@ -200,9 +208,9 @@ export class TextureHandler {
         for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
             const mip = textureState.mipmaps[level];
             const width = generated ? mip.textureWidth : Math.min(mip.textureWidth, mip.rowStride);
-            params.float('mipScales', width, mip.textureHeight, textureState.slopeLevel, 0, level);
+            params.float('mipScales', width, mip.textureHeight, textureState.slopeLevel, scaled ? factor : 0, level);
         }
-        return resident ?? texture!.view;
+        return scaled ?? resident ?? texture!.view;
     }
 
     private cachedTexture(textureState: TextureState, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
@@ -249,6 +257,7 @@ export class TextureHandler {
                         this.keepVersion(addressKey, texture);
                         texture = entry.current = new Texture(this.device, this.stats, this.getDecodePixels);
                     }
+                    if (texture.resource) this.scaler.invalidate(texture.resource);
                     const replaced = texture.updateFromState(textureState, sources, clutData);
                     if (replaced) this.retired.push(replaced);
                     // Retain only the source bytes for this texture so old draw buffers can be collected.
@@ -279,6 +288,7 @@ export class TextureHandler {
         const bytes = resource.width * resource.height * 4 + texture.palette!.byteLength +
             texture.sources.reduce((total, source) => total + (source?.byteLength ?? 0), 0);
         if (bytes > textureVersionBudget) {
+            this.scaler.invalidate(resource);
             this.retired.push(resource);
             return;
         }
@@ -296,6 +306,9 @@ export class TextureHandler {
     private removeVersion(key: string, entry: {texture: Texture; bytes: number}) {
         this.versions.delete(key);
         this.versionBytes -= entry.bytes;
-        if (entry.texture.resource) this.retired.push(entry.texture.resource);
+        if (entry.texture.resource) {
+            this.scaler.invalidate(entry.texture.resource);
+            this.retired.push(entry.texture.resource);
+        }
     }
 }

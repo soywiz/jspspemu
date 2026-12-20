@@ -7,6 +7,7 @@ import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {depthFormat, Framebuffer, ResidentFramebufferTexture} from './framebuffer';
 import {DrawParameters} from './parameters';
 import {geShader} from './shaders';
+import type {XbrzScaler} from './xbrz';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
 export const defaultFastBlend16Bit = true;
@@ -181,7 +182,7 @@ export class Commands {
     private indexStart = 0;
     private image!: GPUBindGroup;
 
-    constructor(private device: GPUDevice, private stats: GpuStats) {
+    constructor(private device: GPUDevice, private stats: GpuStats, private scaler: XbrzScaler) {
         this.module = device.createShaderModule({label: 'PSP GE', code: geShader});
         const vertex = GPUShaderStage.VERTEX, fragment = GPUShaderStage.FRAGMENT;
         this.inputs = device.createBindGroupLayout({entries: [
@@ -367,7 +368,11 @@ export class Commands {
         if (this.byteOffset) queue.writeBuffer(this.geometry, 0, this.bytes, 0, this.byteOffset);
         if (this.uniformOffset) queue.writeBuffer(this.uniforms, 0, this.uniformData, 0, this.uniformOffset / 4);
         this.stats.webgpuUploadBytes += this.byteOffset + this.uniformOffset;
-        queue.submit([this.encoder.finish()]);
+        // Uploads are already queued. Run all new texture filters before the draws
+        // that sample them, including when a geometry buffer fills mid-list.
+        const scaling = this.scaler.finish();
+        const draws = this.encoder.finish();
+        queue.submit(scaling ? [scaling, draws] : [draws]);
     }
 
     dispose() {

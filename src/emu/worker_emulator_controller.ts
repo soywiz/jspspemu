@@ -1,3 +1,4 @@
+import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
 import {SceCtrlData} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
 import {GpuStats} from '../core/gpu/gpu_stats';
@@ -40,7 +41,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     enableTextures = true;
     enableSkinning = true;
     enableBilinear = true;
-    bicubicTextureScaling = false;
+    textureScaling: TextureScaling = 'off';
     preciseBlending = false;
     fastBlend16Bit: boolean = defaultFastBlend16Bit;
     antialiasing = false;
@@ -275,7 +276,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             width: this.width, height: this.height, drawRatio: this.drawRatio,
             enableColors: this.enableColors, antialiasing: this.antialiasing, enableTextures: this.enableTextures,
             enableSkinning: this.enableSkinning, enableBilinear: this.enableBilinear,
-            bicubicTextureScaling: this.bicubicTextureScaling,
+            textureScaling: this.textureScaling,
             preciseBlending: this.preciseBlending, fastBlend16Bit: this.fastBlend16Bit, enableLazyReadback: this.enableLazyReadback,
         }});
     }
