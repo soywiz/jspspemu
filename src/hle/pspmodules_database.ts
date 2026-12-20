@@ -623,6 +623,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x31668BAA": "sceAtracGetChannel",
         "0x36FAABFB": "sceAtracGetNextSample",
         "0x3F6E26B5": "sceAtracSetHalfwayBuffer",
+        "0x472E3825": "sceAtracSetMOutDataAndGetID",
         "0x5622B7C1": "sceAtracSetAA3DataAndGetID",
         "0x5CF9D852": "sceAtracSetMOutHalfwayBuffer",
         "0x5D268707": "sceAtracGetStreamDataInfo",
@@ -648,6 +649,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0xE23E3A35": "sceAtracGetNextDecodePosition",
         "0xE88F759B": "sceAtracGetInternalErrorInfo",
         "0xECA32A99": "sceAtracIsSecondBufferNeeded",
+        "0xF6837A1A": "sceAtracSetMOutData",
         "0xFAA4F89B": "sceAtracGetLoopStatus"
     },
     "sceAudiocodec2": {
