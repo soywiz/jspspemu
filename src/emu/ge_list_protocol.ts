@@ -78,6 +78,8 @@ const enum ReplyWord {
 export const gePageSize = 4096;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
 const dataOffset = ReplyWord.Count * 4;
+// Outside the range of both a normal address + 1 and a negative offer.
+const drawingStall = 0x20000000;
 
 // Only the CPU worker blocks. The GE can keep decoding immediately after it
 // has published a synchronous result, before the CPU receives its next task.
@@ -136,6 +138,30 @@ export class GeListMailbox {
 
     tryStall(sequence: number, address: number) {
         return Atomics.compareExchange(this.words, ReplyWord.Stall, -sequence, (address & Memory.MASK) + 1) === -sequence;
+    }
+
+    // A render barrier stops command fetch on a known, live list. While
+    // encoding the draw, the CPU can advance its stall register directly.
+    beginDrawingStall(sequence: number, address: number) {
+        const previous = Atomics.compareExchange(this.words, ReplyWord.Stall, -sequence, drawingStall | (address & Memory.MASK));
+        if (previous === -sequence) return true;
+        // The CPU won the race and is waiting for its reply. Preserve a
+        // request to release the stall (zero) for the normal command path.
+        if (previous <= 1 || previous > Memory.MASK + 1) return false;
+        Atomics.store(this.words, ReplyWord.Stall, drawingStall | (previous - 1));
+        this.publish(sequence, 0);
+        return true;
+    }
+
+    tryAdvanceStall(address: number) {
+        const current = Atomics.load(this.words, ReplyWord.Stall);
+        const next = drawingStall | (address & Memory.MASK);
+        return current >= drawingStall && next > current &&
+            Atomics.compareExchange(this.words, ReplyWord.Stall, current, next) === current;
+    }
+
+    endDrawingStall() {
+        return Atomics.exchange(this.words, ReplyWord.Stall, 0) & Memory.MASK;
     }
 
     takeStall(poll = false) {

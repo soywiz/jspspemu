@@ -148,7 +148,7 @@ class PrimitiveContinuation {
     }
 }
 
-class PspGpuList {
+export class PspGpuList {
     // The test uses these buffers synchronously; only its visibility result belongs to the list.
     private static readonly boundingBox = new GpuBoundingBox();
     private static readonly signalExit = registerStateCallback('gpu.signalExit', (
@@ -437,7 +437,7 @@ class PspGpuList {
 		loop: while (totalCommandsLocal < 30000 && (stall4 === 0 || current4 !== stall4)) {
 			if (this.gpu.readsRenderTarget(current4 << 2, 4)) {
 				this.finishPrimBatch();
-				if (this.gpu.finishRenderTargetWrites()) break;
+				if (this.gpu.renderBarrier(this)) break;
 			}
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
@@ -454,7 +454,7 @@ class PspGpuList {
                     const tile = this.gpu.drawBuffer.screenTile(state, param3(p, 16), param16(p, 0), this.vertexInfo);
                     if (this.gpu.textureReadsRenderTarget(state, false, tile?.footprint)) {
                         this.finishPrimBatch();
-                        if (this.gpu.finishRenderTargetWrites()) {
+                        if (this.gpu.renderBarrier(this)) {
                             // Retry this instruction once WebGPU has made the texture visible in VRAM.
                             current4 = instructionPC4;
                             break loop;
@@ -472,7 +472,7 @@ class PspGpuList {
 				case Op.VAP:
 					this.finishPrimBatch();
                     if (this.immediate.usesTexture(p) && this.gpu.textureReadsRenderTarget(state, true) &&
-                            this.gpu.finishRenderTargetWrites()) {
+                            this.gpu.renderBarrier(this)) {
                         current4 = instructionPC4;
                         break loop;
                     }
@@ -484,7 +484,7 @@ class PspGpuList {
 				case Op.BEZIER:
 				case Op.SPLINE:
 					this.finishPrimBatch();
-					if (this.gpu.textureReadsRenderTarget(state) && this.gpu.finishRenderTargetWrites()) {
+					if (this.gpu.textureReadsRenderTarget(state) && this.gpu.renderBarrier(this)) {
                         current4 = instructionPC4;
                         break loop;
                     }
@@ -527,7 +527,7 @@ class PspGpuList {
 				case Op.CLOAD:
 					this.finishPrimBatch();
 					if (this.gpu.readsRenderTarget(state.texture.clut.address, state.texture.clut.loadSize(p)) &&
-						this.gpu.finishRenderTargetWrites()) {
+						this.gpu.renderBarrier(this)) {
 						current4 = instructionPC4;
 						break loop;
 					}
@@ -535,7 +535,7 @@ class PspGpuList {
 					break;
 				case Op.TRXKICK: {
 					this.finishPrimBatch();
-					if (this.gpu.transferNeedsBarrier(state.data, p) && this.gpu.finishRenderTargetWrites()) {
+					if (this.gpu.transferNeedsBarrier(state.data, p) && this.gpu.renderBarrier(this)) {
 						// Run the copy once earlier draws are visible in VRAM.
 						current4 = instructionPC4;
 						break loop;
@@ -1399,6 +1399,9 @@ export class PspGpu implements Component {
 		return false;
 	}
 
+	// Only a mid-list read barrier can accept more stall updates. FINISH
+	// and explicit flushes must keep the normal completion checks.
+	renderBarrier(_list: PspGpuList) { return this.finishRenderTargetWrites(); }
 	finishRenderTargetWrites() { return this.presentBatches() && this.renderPending; }
 
 	transferNeedsBarrier(data: Uint32Array, command: number) {

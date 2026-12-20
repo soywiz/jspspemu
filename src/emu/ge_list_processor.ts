@@ -1,5 +1,5 @@
 import {DummyPspDisplay, type DisplayFrameBuffer} from '../core/display';
-import {PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
+import {PspGpu, PspGpuCallback, type PspGpuList} from '../core/gpu/gpu_core';
 import {GpuState, SyncType} from '../core/gpu/gpu_state';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {OptimizedBatch, OptimizedDrawBuffer} from '../core/gpu/gpu_vertex';
@@ -15,7 +15,7 @@ class GeWorkerInterrupts extends InterruptManager {
     private pending?: {sequence: number; handler: InterruptHandler};
     private sequence = 0;
 
-    constructor(private mailbox: GeListMailbox, private reply: (message: GeListReply) => void) { super(); }
+    constructor(readonly mailbox: GeListMailbox, private reply: (message: GeListReply) => void) { super(); }
 
     execute() {
         if (this.pending || !this.enabled) return;
@@ -46,12 +46,37 @@ class GeWorkerInterrupts extends InterruptManager {
 
 class WorkerGpu extends PspGpu {
     readonly workerCallbacks = new Map<number, PspGpuCallback>();
+    private stallList?: number;
+    private stallSequence = 0;
 
     constructor(memory: Memory, display: DummyPspDisplay, private workerInterrupts: GeWorkerInterrupts, stats: GpuStats) {
         super(memory, display, workerInterrupts, stats);
     }
 
     protected getCallback(id: number) { return this.workerCallbacks.get(id); }
+
+    advanceWithStallOffer(id: number, sequence: number) {
+        this.stallList = id;
+        this.stallSequence = sequence;
+        try {
+            this.advanceLists();
+        } finally {
+            this.stallList = undefined;
+        }
+    }
+
+    override renderBarrier(list: PspGpuList) {
+        const mailbox = this.workerInterrupts.mailbox;
+        if (this.stallList !== list.id || !mailbox.beginDrawingStall(this.stallSequence, list.stall4 << 2)) {
+            return this.finishRenderTargetWrites();
+        }
+        try {
+            return this.finishRenderTargetWrites();
+        } finally {
+            // Close before returning to the list runner, even on a draw error.
+            list.updateStall(mailbox.endDrawingStall());
+        }
+    }
 
     makeInterrupt(id: number, token: number, pc: number, finish: boolean, onEnter?: () => void) {
         const handler = super.makeInterrupt(id, token, pc, finish, onEnter);
@@ -170,7 +195,7 @@ export class GeListProcessor {
                 }
                 this.mailbox.offerStall(sequence + 1);
                 this.mailbox.publish(sequence, status);
-                this.gpu.advanceLists();
+                this.gpu.advanceWithStallOffer(id, sequence + 1);
                 address = this.mailbox.takeStall(!this.gpu.renderPending);
                 if (address < 0) return;
                 sequence++;
