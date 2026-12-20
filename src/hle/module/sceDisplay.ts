@@ -134,9 +134,14 @@ export class sceDisplay {
         this.context.ge.finishRenderTargetWrites(immediateFlip ? frame : undefined);
         display.setFrameBuffer(frame, sync === SebufMode.NEXTFRAME);
         display.sync = sync;
-        if (display instanceof PspDisplay && previous && address && previous !== address && thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
-            const wait = display.paceBufferSwap();
-            if (wait) return new WaitingThreadInfo('sceDisplaySetFrameBuf', display, wait, AcceptCallbacks.NO);
+        if (display instanceof PspDisplay && previous && address && previous !== address && display.mustWaitVBlank) {
+            // Interrupt handlers can flip without a guest wait. Pace the host
+            // scheduler at its next turn, leaving the interrupt synchronous.
+            thread.manager.clock.paceFrame();
+            if (thread.manager.dispatchEnabled && !thread.state.insideInterrupt) {
+                const wait = display.paceBufferSwap();
+                if (wait) return new WaitingThreadInfo('sceDisplaySetFrameBuf', display, wait, AcceptCallbacks.NO);
+            }
         }
         return 0;
 	}

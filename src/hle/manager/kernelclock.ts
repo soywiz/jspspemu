@@ -11,8 +11,8 @@ const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
 const MAX_IDLE_CATCH_UP_MS = 100;
 const MAX_HOST_CLOCK_LEAD_MS = 0.75;
-const VIDEO_PACING_MS = 100;
-const VIDEO_LEAD_MS = 8;
+const FRAME_PACING_MS = 100;
+const FRAME_LEAD_MS = 8;
 
 export class KernelClock {
     // Host-only wakeups do not belong in a saved PSP timer queue.
@@ -93,14 +93,15 @@ export class KernelClock {
         return true;
     }
 
-    // A movie player can keep a low-priority thread runnable between every
-    // decode. Such a loop never enters idle(), where we normally pace the PSP.
-    paceMovie() {
+    // Movie decoders and interrupt-driven flips can keep running even when
+    // the scheduler never gets a full idle interval. Keep one host baseline
+    // across consecutive frames and let it expire during long loading loops.
+    paceFrame() {
         if (!this.followHostTime) return;
         if (this.cycles >= this.playbackUntil) {
             this.hostClockOffset = performance.now() - this.cycles / CYCLES_PER_MILLISECOND;
         }
-        this.playbackUntil = this.cycles + VIDEO_PACING_MS * CYCLES_PER_MILLISECOND;
+        this.playbackUntil = this.cycles + FRAME_PACING_MS * CYCLES_PER_MILLISECOND;
     }
 
     waitForPlayback(now: number) {
@@ -108,7 +109,7 @@ export class KernelClock {
         if (KernelClock.playbackTimers.has(this)) return true;
         const ahead = this.hostClockOffset + this.cycles / CYCLES_PER_MILLISECOND - now;
         if (ahead < -MAX_IDLE_OVERRUN_MS) this.hostClockOffset -= ahead + MAX_IDLE_OVERRUN_MS;
-        if (ahead <= VIDEO_LEAD_MS) return false;
+        if (ahead <= FRAME_LEAD_MS) return false;
         // Hold the CPU, without advancing to a timer deadline as idle() does.
         KernelClock.playbackTimers.set(this, setTimeout(() => {
             KernelClock.playbackTimers.delete(this);

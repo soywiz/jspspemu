@@ -527,7 +527,7 @@ export class sceMpeg {
 		mpeg.units.delete(auAddr);
 		auSize.writeUInt32(0);
 		status.slice().writeUInt32(0);
-		thread.manager.clock.paceMovie();
+		thread.manager.clock.paceFrame();
 		const wait = thread.delay(3000, AcceptCallbacks.NO);
 		const state: AvcWait = {module: this, mpeg, generation, streamGeneration, bytes, readyAt, ycbcr, buffer, status,
 			address, stride: frameWidth || mpeg.frameWidth, cancelled: false, cancelWait: wait.cancel};
@@ -631,7 +631,7 @@ export class sceMpeg {
 			track.audio.init(bytes.length, 2, 2, 0);
 		}
 		const pcm = buffer.sliceWithLength(0, size);
-		thread.manager.clock.paceMovie();
+		thread.manager.clock.paceFrame();
 		const consumed = track.audio.decode({read8: offset => bytes[offset] ?? 0}, 0, bytes.length, pcm);
 		return this.finishOperation(thread, 2300, consumed < 0 || pcm.position !== size ? SceKernelErrors.ERROR_MPEG_NO_DATA : 0);
 	}

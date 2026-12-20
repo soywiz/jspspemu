@@ -8,6 +8,9 @@ import {selectPlayerExecution} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
+import type {Thread} from '../src/hle/manager/thread';
+import type {EmulatorContext} from '../src/emu/context';
+import {sceDisplay} from '../src/hle/module/sceDisplay';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
@@ -190,6 +193,32 @@ describe('PSP vblank', () => {
 });
 
 describe('PSP scheduler clock', () => {
+    it('paces immediate flips from a vblank handler without blocking the interrupt or extending the clock on every flip', () => {
+        let hostMs = 100;
+        const clock = new KernelClock(() => {}, true);
+        const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!, clock);
+        const context = {display, ge: {finishRenderTargetWrites() {}}} as unknown as EmulatorContext;
+        const module = new sceDisplay(context);
+        const thread = {manager: {clock, dispatchEnabled: true}, state: {insideInterrupt: true}} as Thread;
+        const flip = (address: number) => module.sceDisplaySetFrameBuf(address, 512, display.pixelFormat, 0, thread);
+        try {
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+                assert.equal(flip(0x04044000), 0);
+                assert.equal(clock.waitForPlayback(hostMs), false);
+                clock.advanceMicroseconds(16_683);
+                hostMs += 4;
+                assert.equal(flip(0x04000000), 0);
+                assert.equal(display.address, 0x04000000);
+                assert.equal(clock.waitForPlayback(hostMs), true);
+                assert.equal(clock.microseconds, 16_683);
+                clock.resetHostTiming();
+                assert.equal(clock.waitForPlayback(hostMs), false);
+            });
+        } finally {
+            clock.stop();
+        }
+    });
+
     it('dispatches short guest timers within a bounded lead over the host clock', () => {
         const events: number[] = [];
         const clock = new KernelClock(() => clock.runDue(), true);
@@ -250,7 +279,7 @@ describe('PSP scheduler clock', () => {
         Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
             Object_definePropertyTemporarilly(globalThis, 'setTimeout', {configurable: true, value: setTimer}, () => {
                 clock.advanceMicroseconds(5_000_000);
-                clock.paceMovie();
+                clock.paceFrame();
                 clock.advanceMicroseconds(17_000);
                 hostMs += 5;
                 assert.equal(clock.waitForPlayback(hostMs), true);
@@ -262,12 +291,12 @@ describe('PSP scheduler clock', () => {
                 assert.equal(clock.waitForPlayback(hostMs), false);
                 clock.advanceMicroseconds(200_000);
                 assert.equal(clock.waitForPlayback(hostMs), false);
-                clock.paceMovie();
+                clock.paceFrame();
                 clock.advanceMicroseconds(17_000);
                 clock.resetHostTiming();
                 assert.equal(clock.waitForPlayback(hostMs), false);
                 const headless = new KernelClock(() => {});
-                headless.paceMovie();
+                headless.paceFrame();
                 headless.advanceMicroseconds(17_000);
                 assert.equal(headless.waitForPlayback(hostMs), false);
             });
