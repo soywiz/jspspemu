@@ -188,7 +188,7 @@ export class GeListClient implements GeInterface {
 
     setCallback(callback: PspGpuCallback) {
         const id = this.gpu.setCallback(callback);
-        this.publishCallback(id, callback);
+        if (id !== SceKernelErrors.ERROR_OUT_OF_MEMORY) this.publishCallback(id, callback);
         return id;
     }
 
@@ -197,8 +197,9 @@ export class GeListClient implements GeInterface {
     }
 
     unsetCallback(id: number) {
-        this.gpu.unsetCallback(id);
-        this.send({kind: 'uncallback', id});
+        const result = this.gpu.unsetCallback(id);
+        if (result === 0) this.send({kind: 'uncallback', id});
+        return result;
     }
 
     listEnqueue(start: number, stall: number, callback: number, args: Stream | null, head = false, sdk = 0) {

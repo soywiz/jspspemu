@@ -24,13 +24,14 @@ import {copyGeTransfer} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay, PspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
-import {Microtask} from "../src/global/utils";
+import {Microtask, UidCollection} from "../src/global/utils";
 import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
 import {GeResult, GeWorkerMemory, vramPageSize} from "../src/emu/gpu_worker_protocol";
 import {GeListProcessor} from "../src/emu/ge_list_processor";
 import {GeListClient} from "../src/emu/ge_list_client";
 import {EmulatorContext} from "../src/emu/context";
 import {sceDisplay} from "../src/hle/module/sceDisplay";
+import {SceKernelErrors} from "../src/hle/SceKernelErrors";
 import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest} from "../src/emu/ge_list_protocol";
 import {readFileSync} from "fs";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
@@ -812,6 +813,43 @@ describe('gpu', () => {
         }
     });
 
+    it('uses the lowest available GE callback slot and publishes only valid IDs to the worker', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const published: number[] = [];
+        const port = {onmessage: null, onmessageerror: null, postMessage(request: GeListRequest) {
+            if (request.kind === 'callback') published.push(request.callback.id);
+            if (request.kind === 'uncallback') published.push(request.id);
+        }, close() {}};
+        const client = new GeListClient(port, GeListMailbox.create(), gpu, memory, error => { throw error; });
+        const register = () => client.setCallback(new PspGpuCallback(null, 0x08800100, 0, 0, 0));
+        try {
+            for (let id = 0; id < 16; id++) assert.equal(register(), id);
+            assert.equal(register(), SceKernelErrors.ERROR_OUT_OF_MEMORY);
+            assert.equal(client.unsetCallback(-1), SceKernelErrors.ERROR_INVALID_ID);
+            assert.equal(client.unsetCallback(16), SceKernelErrors.ERROR_INVALID_ID);
+            assert.equal(published.length, 16);
+            assert.equal(client.unsetCallback(0), 0);
+            assert.equal(client.unsetCallback(5), 0);
+            assert.equal(register(), 0);
+            assert.equal(register(), 5);
+            assert.equal(published.slice(16).join(), '0,5,0,5');
+        } finally {
+            client.close();
+        }
+    });
+
+    it('keeps restored GE callback IDs when filling slot zero in an older save state', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const saved = new UidCollection<PspGpuCallback>(1);
+        const id = saved.allocate(new PspGpuCallback(null, 0x08800100, 0, 0, 0));
+        gpu.callbacks = saved;
+        assert.equal(gpu.setCallback(new PspGpuCallback(null, 0x08800200, 0, 0, 0)), 0);
+        assert.equal(gpu.makeInterrupt(0, 0xdead, 0, false).address, 0x08800200);
+        assert.equal(gpu.makeInterrupt(id, 0xdead, 0, false).address, 0x08800100);
+    });
+
     it('releases the guest scheduler when a remote draw reaches a SIGNAL pause', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create();
@@ -915,8 +953,9 @@ describe('gpu', () => {
         cpu.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
         cpu.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
         try {
-            const callback = client.setCallback(new PspGpuCallback(null, 0, 0, start, 0));
-            assert.ok(client.listEnqueue(start, 0, callback, null) >= 0);
+            client.setCallback(new PspGpuCallback(null, 0, 0, start, 0));
+            // Some callers submit the first slot directly instead of saving the return value.
+            assert.ok(client.listEnqueue(start, 0, 0, null) >= 0);
             const completion = client.drawSync(SyncType.WaitForCompletion);
             assert.ok(client.isHostOnlyDraw(completion));
             assert.equal(await completion, 0);

@@ -42,8 +42,7 @@ export class sceGe_user {
 
 	@nativeFunction(0x05DB22CE, 150)
     @U32 sceGeUnsetCallback(@I32 callbackId: number) {
-		this.context.ge.unsetCallback(callbackId);
-		return 0;
+        return this.context.ge.unsetCallback(callbackId);
 	}
 
 	@nativeFunction(0xAB49E76A, 150)

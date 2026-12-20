@@ -1203,7 +1203,8 @@ export class PspGpu implements Component {
     }
     private boundingDeadline = 0;
 	private listRunner: PspGpuListRunner;
-	callbacks = new UidCollection<PspGpuCallback>(1);
+    private static readonly callbackCount = 16;
+    callbacks: Map<number, PspGpuCallback> | UidCollection<PspGpuCallback> = new Map();
 	private vblankSubscription?: Cancelable;
 
 	constructor(protected readonly memory: Memory, private display: IPspDisplay, readonly interrupts: InterruptManager, public stats: GpuStats,
@@ -1228,8 +1229,28 @@ export class PspGpu implements Component {
     }
 
     protected getCallback(id: number): PspGpuCallback | undefined { return this.callbacks.get(id); }
-    setCallback(callback: PspGpuCallback) { return this.callbacks.allocate(callback); }
-    unsetCallback(id: number) { this.callbacks.remove(id); }
+    private callbackSlots() {
+        // Keep IDs already held by the guest when loading an older save state.
+        if (this.callbacks instanceof UidCollection) this.callbacks = new Map(this.callbacks.entries());
+        return this.callbacks;
+    }
+
+    setCallback(callback: PspGpuCallback) {
+        const slots = this.callbackSlots();
+        // Lists can name slot zero directly, including SIGNAL PAUSE handlers.
+        for (let id = 0; id < PspGpu.callbackCount; id++) {
+            if (slots.has(id)) continue;
+            slots.set(id, callback);
+            return id;
+        }
+        return SceKernelErrors.ERROR_OUT_OF_MEMORY;
+    }
+
+    unsetCallback(id: number) {
+        if (id < 0 || id >= PspGpu.callbackCount) return SceKernelErrors.ERROR_INVALID_ID;
+        this.callbackSlots().delete(id);
+        return 0;
+    }
 
     get canDeferVramStores() {
         // A completed list cannot issue more reads. Queued lists wait for
