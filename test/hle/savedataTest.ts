@@ -374,6 +374,10 @@ describe('Memory Stick load dialog', () => {
             return utility;
         }
         return {...fixture, params, dialogs, open, save, result: () => params.sliceFrom(0x1c).readUInt32(),
+            async respondBetweenCalls(value: SystemMessageResult) {
+                answer(value);
+                await new Promise<void>(resolve => setTimeout(resolve, 0));
+            },
             async respond(value: SystemMessageResult) {
                 const previous = dialogs.length;
                 answer(value);
@@ -390,6 +394,33 @@ describe('Memory Stick load dialog', () => {
         await p.respond(null);
         assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
         assert.equal(p.result(), SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA);
+    });
+
+    it('accepts the update for a running picker when Back arrives between status and update', async () => {
+        const p = picker('picker-between-calls');
+        const utility = await p.open();
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 2);
+        await p.respondBetweenCalls(null);
+        assert.equal(utility.sceUtilitySavedataUpdate(1, p.thread), 0);
+        assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
+        assert.equal(p.result(), SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA);
+        assert.equal(utility.sceUtilitySavedataUpdate(1, p.thread), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
+        assert.equal(p.dialogs.length, 1);
+    });
+
+    it('restores a picker answer received before the next guest call without reopening the UI', async () => {
+        const p = picker('picker-answered');
+        const first = {utility: new sceUtility(p.context), params: p.params};
+        const bindings = new StateBindings(first, {context: p.context});
+        await p.open(first.utility);
+        await p.respondBetweenCalls(null);
+        assert.equal(p.result(), 0);
+        const bytes = encodeState(first, bindings, 'picker', 0, false);
+        const next = savedataFixture('picker-answered-restored');
+        const root = {utility: new sceUtility(next.context), params: next.request(4, 'A')};
+        decodeState(bytes, new StateBindings(root, {context: next.context}), 'picker').restore();
+        assert.equal(root.utility.sceUtilitySavedataGetStatus(), 3);
+        assert.equal(root.params.sliceFrom(0x1c).readUInt32(), SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA);
     });
 
     it('matches each wildcard once and selects the last available save when requested', async () => {

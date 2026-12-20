@@ -353,11 +353,12 @@ export class sceUtility {
             return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         }
 
+        if (dialog.pickerResult !== undefined) return this.completeSavedata(dialog, dialog.pickerResult);
         if (dialog.params.mode === PspUtilitySavedataMode.ListLoad && this.context.showSystemMessage) {
             const pending = sceUtility.pendingPickers;
             if (!pending.has(dialog)) {
                 pending.add(dialog);
-                void this.finishSavedataUpdate(dialog).finally(() => pending.delete(dialog));
+                void this.finishSavedataUpdate(dialog, true).finally(() => pending.delete(dialog));
             }
             return 0;
         }
@@ -367,12 +368,24 @@ export class sceUtility {
         return insideInterrupt ? 0 : update;
     }
 
-    private async finishSavedataUpdate(dialog: SavedataDialog) {
+    private async finishSavedataUpdate(dialog: SavedataDialog, deferPickerResult = false) {
         const result = await this.runSavedata(dialog.params).catch(error => {
             console.error('Savedata update failed', error);
             return SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR;
         });
         if (result === undefined || dialog !== this.savedata) return 0;
+        // The browser can answer between a PROCESSING poll and its matching
+        // Update. Publish completion at the next guest call so that Update
+        // can still succeed, even if the game waited for a vblank first.
+        if (deferPickerResult) {
+            dialog.pickerResult = result;
+            return 0;
+        }
+        return this.completeSavedata(dialog, result);
+    }
+
+    private completeSavedata(dialog: SavedataDialog, result: number) {
+        dialog.pickerResult = undefined;
         const resultOffset = PspUtilityDialogCommon.struct.offsetOfField('result');
         dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
@@ -1122,7 +1135,9 @@ export class sceUtility {
     @nativeFunction(0x8874DBE0, 150)
     @U32 sceUtilitySavedataGetStatus() {
         if (this.dialogType !== DialogType.Savedata) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
-        return this.savedata?.status ?? DialogStepEnum.NONE;
+        const dialog = this.savedata;
+        if (dialog?.pickerResult !== undefined) this.completeSavedata(dialog, dialog.pickerResult);
+        return dialog?.status ?? DialogStepEnum.NONE;
     }
 
     @nativeFunction(0x2AD8E239, 150)
@@ -1371,6 +1386,7 @@ interface SavedataDialog {
     pointer: Stream;
     status: DialogStepEnum;
     updating: boolean;
+    pickerResult?: number;
 }
 
 interface MessageDialog {
