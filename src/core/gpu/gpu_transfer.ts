@@ -6,10 +6,6 @@ function transferUsesVram(strideAndAddress: number) {
     return upperAddress === Memory.DEFAULT_FRAME_ADDRESS;
 }
 
-export function geTransferUsesVram(data: Uint32Array) {
-    return transferUsesVram(data[Op.TRXSBW]) || transferUsesVram(data[Op.TRXDBW]);
-}
-
 function transferRegion(address: number, strideAndAddress: number, position: number, pixelSize: number) {
     const base = (address & 0xFFFFF0) | ((strideAndAddress << 8) & 0x0F000000);
     const stride = strideAndAddress & 0x7F8;
@@ -26,13 +22,15 @@ function transferSize(data: Uint32Array, command: number) {
     return {pixelSize, widthBytes: ((size & 0x3FF) + 1) * pixelSize, height: ((size >> 10) & 0x3FF) + 1};
 }
 
-export function geVramUploadRange(data: Uint32Array, command: number) {
-    if (transferUsesVram(data[Op.TRXSBW]) || !transferUsesVram(data[Op.TRXDBW])) return;
+export function geUploadRange(memory: Memory, data: Uint32Array, command: number) {
+    if (transferUsesVram(data[Op.TRXSBW])) return;
     const {pixelSize, widthBytes, height} = transferSize(data, command);
-    const {start, rowBytes} = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
+    const {start, rowBytes, vram} = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
     const size = (height - 1) * rowBytes + widthBytes;
-    // Mirrored or wrapping uploads still use the full GE barrier.
-    if (start + size <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return {start, size};
+    // Mirrored, wrapping or partially mapped copies need the full GE barrier.
+    const base = vram ? Memory.DEFAULT_FRAME_ADDRESS : Memory.MAIN_OFFSET;
+    const capacity = vram ? Memory.EDRAM_SIZE : memory.mainRamSize;
+    if (start >= base && start + size <= base + capacity) return {start, size, base, capacity, vram};
 }
 
 function validRange(memory: Memory, start: number, bytes: number) {

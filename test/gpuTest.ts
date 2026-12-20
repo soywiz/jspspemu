@@ -3726,6 +3726,45 @@ describe('gpu', () => {
         });
     });
 
+    it('preserves each queued glyph when TRXKICK reuses a RAM texture between draws', () => {
+        const memory = createMemory(0x2000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const state = new GpuState(), data = state.data;
+        const src = Memory.MAIN_OFFSET + 0x100, dst = Memory.MAIN_OFFSET + 0x800;
+        data[GpuOpCodes.TRXSBP] = src;
+        data[GpuOpCodes.TRXSBW] = data[GpuOpCodes.TRXDBW] = 0x80010;
+        data[GpuOpCodes.TRXDBP] = dst;
+        data[GpuOpCodes.TRXDPOS] = (1 << 10) | 2;
+        data[GpuOpCodes.TRXSIZE] = (1 << 10) | 3;
+        const glyph = () => {
+            const batch = gpu.drawBuffer.createBatch(state, PrimitiveType.Sprites);
+            batch.textureData = memory.readBytes(dst, 1024);
+            gpu.queueBatch(batch);
+            return batch;
+        };
+        const upload = (value: number) => {
+            memory.memset(src, value, 64);
+            assert.equal(gpu.transferNeedsBarrier(data, 0), false);
+            copyGeTransfer(memory, data, 0);
+        };
+        upload(1);
+        const first = glyph(), repeated = glyph();
+        const unrelated = memory.readBytes(src, 16);
+        repeated.mipmapData = [unrelated, memory.readBytes(dst + 68, 8)];
+        upload(2);
+        const second = glyph();
+        upload(3);
+        const last = glyph();
+        assert.equal(first.textureData![36], 1);
+        assert.equal(first.textureData, repeated.textureData);
+        assert.equal(repeated.mipmapData[0], unrelated);
+        assert.equal(repeated.mipmapData[1]![0], 1);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(gpu.drawBuffer, [first, repeated, second, last]);
+        const bytes = new Uint8Array(transfer.buffer);
+        assert.equal(transfer.batches.map(batch => bytes[batch.textureLow + 68]).join(), '1,1,2,3');
+        assert.equal(memory.lbu(dst + 68), 3);
+    });
+
     it('runs a GE upload past disjoint draws while preserving their texture bytes', () => {
         const memory = createMemory(0x1000);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
