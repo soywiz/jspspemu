@@ -1250,7 +1250,7 @@ export class PspGpu implements Component {
     restoreIdleState(state: IdleGeState) {
         this.listRunner.restoreIdleLists(state);
         this.state.writeData(state.registers);
-        this.state.texture.clut.snapshot.set(state.palette);
+        this.state.texture.clut.restore(state.palette);
         this.state.baseOffset = state.baseOffset;
         this.state.vertexAddress = state.vertexAddress;
         this.state.indexAddress = state.indexAddress;

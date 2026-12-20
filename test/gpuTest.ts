@@ -4771,6 +4771,36 @@ describe('gpu', () => {
         assert.equal(capture().mipmapData, undefined);
     });
 
+    it('shares unchanged GE palettes across addresses only while the preserved tail matches', () => {
+        const address = 0x10000;
+        const memory = new TestMemory(address + 128);
+        const state = new GpuState(), clut = state.texture.clut;
+        const load = (offset: number, blocks: number) => {
+            state.data[GpuOpCodes.CLUTADDR] = address + offset;
+            clut.load(memory, blocks);
+            return clut.snapshot;
+        };
+        memory.sw(address, 1);
+        memory.sw(address + 64, 2);
+        memory.sw(address + 96, 3);
+        const first = load(0, 1);
+        const other = load(64, 1);
+        assert.equal(load(0, 1) === first, true);
+        assert.equal(load(64, 1) === other, true);
+        load(64, 2);
+        const changed = load(0, 1);
+        assert.equal(changed[0], 1);
+        assert.equal(changed[32], 3);
+        assert.equal(first[32], 0);
+        assert.equal(load(64, 0) === changed, true);
+        memory.sw(address, 4);
+        assert.equal(load(0, 1)[0], 4);
+        assert.equal(changed[0], 1);
+        clut.restore(first);
+        assert.equal(load(0, 1)[32], 0);
+        assert.equal(first[0], 1);
+    });
+
     it('uses the palette loaded for each draw in the same submission', () => {
         const address = 0x10000;
         const memory = new TestMemory(address + 64);
@@ -4815,7 +4845,8 @@ describe('gpu', () => {
         assert.equal(views[0], views[1]);
         assert.ok(views[1] !== views[2]);
         assert.equal(views[2], views[3]);
-        assert.equal(checks[1], state.texture.clut.snapshot.byteLength);
+        assert.equal(transfer.batches[0].clutLow, transfer.batches[1].clutLow);
+        assert.equal(checks[1], 0);
         assert.equal(checks[3], 0);
         assert.equal(uploaded.join(','), [0xFF112233, 0xFF445566].join(','));
         // The same offsets in another transfer can contain different indices.

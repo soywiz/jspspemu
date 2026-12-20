@@ -400,6 +400,15 @@ export class MipmapState {
 	}
 }
 
+// A run of equally sized CLOADs shares the same untouched suffix. Keep this
+// host cache outside save states and invalidate it when the palette changes
+// independently (including when an earlier state is restored).
+const paletteRuns = new WeakMap<ClutState, {
+    last: Uint8Array;
+    size: number;
+    byAddress: Map<number, Uint8Array<ArrayBuffer>>;
+}>();
+
 export class ClutState {
 	private palette = new Uint8Array(2048);
 	constructor(private data:Uint32Array) { }
@@ -416,6 +425,7 @@ export class ClutState {
 		return (param5(this.cmode, 16) << 4) & mask;
 	}
 	get snapshot() { return this.palette; }
+    restore(snapshot: Uint8Array) { this.palette = snapshot.slice(); }
 
     loadSize(command: number) {
         const blocks = (command & 0x7F) === 0x40 ? 64 : command & 0x3F;
@@ -426,15 +436,29 @@ export class ClutState {
         const size = this.loadSize(command);
         if (!size) return;
         const address = this.address;
-        // Keep earlier draws' palettes intact and preserve entries beyond the loaded prefix.
-        const palette = this.palette.slice();
-        palette.fill(0, 0, size);
+        let source: Uint8Array | undefined;
         if (memory.isValidAddress(address)) {
             let bytes = Math.min(size, memory.availableAfterAddress(address));
             while (bytes > 0 && !memory.isValidAddress(address + bytes - 1)) bytes = Math.max(0, bytes - 16);
-            if (bytes > 0) palette.set(memory.readBytes(address, bytes));
+            if (bytes > 0) source = memory.readBytes(address, bytes);
         }
-        this.palette = palette;
+        let run = paletteRuns.get(this);
+        if (!run || run.last !== this.palette || run.size !== size) {
+            run = {last: this.palette, size, byAddress: new Map()};
+            paletteRuns.set(this, run);
+        }
+        const previous = run.byAddress.get(address);
+        if (previous && source?.length === size && ArrayBufferUtils.equalBytes(source, previous.subarray(0, size))) {
+            this.palette = run.last = previous;
+            return;
+        }
+        // Never mutate snapshots already referenced by queued draws.
+        const palette = this.palette.slice();
+        if (source) palette.set(source);
+        if (!source || source.length < size) palette.fill(0, source?.length ?? 0, size);
+        if (run.byAddress.size >= 512) run.byAddress.clear();
+        run.byAddress.set(address, palette);
+        this.palette = run.last = palette;
     }
 }
 
