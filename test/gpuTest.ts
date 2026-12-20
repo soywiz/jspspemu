@@ -1738,12 +1738,43 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('keeps original CLUT32 indices for saved batches and rejects partial color views', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64, pitch = width * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipeline: {},
+        });
+        const pixels = Uint32Array.from({length: drawWidth * 66}, (_, i) => Math.imul(i, 0x13579bdf));
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: width, width, rows: 66, format: PixelFormat.RGBA_8888, bytes: 4}, snapshot, 2, 66);
+        snapshot.release();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        state.data[GpuOpCodes.TSIZE0] = 0x0606;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+        for (const offset of [0, pitch, 2 * pitch + 4, 3 * pitch]) {
+            state.data[GpuOpCodes.TEXADDR0] = offset;
+            assert.equal(frame.captureTexture(state.texture), undefined);
+        }
+        state.data[GpuOpCodes.TEXADDR0] = 2 * pitch;
+        const source = frame.captureTexture(state.texture);
+        assert.ok(source);
+        assert.equal(downloads, 0);
+        memory.sw(address + 2 * pitch, 123);
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        const saved = new Uint32Array(source.read().buffer);
+        assert.equal(saved.findIndex((v, i) => v !== pixels[(2 + Math.floor(i / width)) * drawWidth + i % width]), -1);
+        assert.equal(downloads, 1);
+        source.release();
+    });
+
     it('keeps mirrored CLUT16 depth linear for saved batches and rejects stale or swizzled views', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const height = 272, offset = 0x110000, address = 0x04600000 + offset;
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, capacity: height, depthStride: 512, depthOffset: offset, endDepthRow: height,
-            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), decodeDepth: [], depthClutPipeline: {},
+            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), decodeDepth: [], clutPipeline: {},
         });
         const pixels = new Uint32Array(512 * height * 2);
         for (let i = 0; i < 512 * height; i++) pixels[512 * height + i] = (i * 13 + 19) & 0xffff;

@@ -255,6 +255,60 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('looks up channels from a narrow 8888 target with independent queued CLUT32 palettes', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false, {} as LazyFramebufferReadback);
+        try {
+            const width = 64, firstRow = 3, endRow = firstRow + width;
+            const indices = Uint32Array.from({length: width * width}, (_, i) => Math.imul(i, 0x9e3779b9));
+            const buffer = device.createBuffer({size: endRow * drawWidth * 4, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            const plane = new Uint32Array(buffer.getMappedRange());
+            for (let i = 0; i < width; i++) plane.set(indices.subarray(i * width, (i + 1) * width), (firstRow + i) * drawWidth);
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            frame['storeColor']({address: Memory.DEFAULT_FRAME_ADDRESS, width, stride: width, rows: endRow,
+                format: PixelFormat.RGBA_8888, bytes: 4, size: width * endRow * 4, truncated: false}, snapshot, firstRow, endRow);
+            snapshot.release();
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXADDR0] = firstRow * width * 4;
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = 0x0606;
+            state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+            const encoder = device.createCommandEncoder();
+            const queued = [0, 8, 16, 24].map(shift => {
+                state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (shift << 2) | (0x7f << 8) | (8 << 16);
+                state.data[GpuOpCodes.TFUNC] = shift === 16 ? 0 : 0x100;
+                const clut = state.texture.clut;
+                const palette = new Uint32Array(clut.snapshot.buffer);
+                for (let i = 0; i < palette.length; i++) palette[i] = Math.imul(i + shift, 0x1234567);
+                const expected = PixelConverter.decode(PixelFormat.PALETTE_T32, new Uint8Array(indices.buffer),
+                    new Uint32Array(indices.length), state.texture.hasAlpha, palette, clut.indexOffset, shift, clut.mask);
+                const source = frame.captureTexture(state.texture)!;
+                palette.fill(0);
+                source.upload(device, encoder, stats);
+                const read = device.createBuffer({size: expected.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+                encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, width]);
+                return {source, expected, read};
+            });
+            device.queue.submit([encoder.finish()]);
+            for (const {source, expected, read} of queued) {
+                await read.mapAsync(GPUMapMode.READ);
+                assert.equal(new Uint32Array(read.getMappedRange()).findIndex((pixel, i) => pixel !== expected[i]), -1);
+                read.destroy();
+                source.release();
+            }
+            memory.reset();
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('maps every mirrored depth value through the draw palette and preserves the RAM filter margin', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

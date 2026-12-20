@@ -149,7 +149,7 @@ interface DepthSurface {
 
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
-    depthClut?: {pipeline: GPUComputePipeline; colors: Uint32Array; shift: number};
+    clut?: {pipeline: GPUComputePipeline; colors: Uint32Array; shift: number};
     rowStep?: number;
     packed16?: {base: number; format: PixelFormat};
     reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
@@ -205,20 +205,20 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.wrapLast ? this.height : this.capturedRows];
-        const palette = this.snapshots[0].depthClut;
+        const palette = this.snapshots[0].clut;
         const usage = GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING;
         this.texture = device.createTexture({size, format: 'rgba8unorm',
             usage: palette ? usage | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC : usage});
         const view = this.texture.createView();
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, depthClut} of this.snapshots) {
-            if (depthClut) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, clut} of this.snapshots) {
+            if (clut) {
                 // Keep each queued draw's palette immutable until the batch is released.
-                const {pipeline, colors, shift} = depthClut;
-                const buffer = this.paletteBuffer = device.createBuffer({size: colors.byteLength + 4,
+                const {pipeline, colors, shift} = clut;
+                const buffer = this.paletteBuffer = device.createBuffer({size: colors.byteLength + 12,
                     usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
                 const data = new Uint32Array(buffer.getMappedRange());
-                data[0] = shift;
-                data.set(colors, 1);
+                data.set([shift, offset, end]);
+                data.set(colors, 3);
                 buffer.unmap();
                 stats.webgpuUploadBytes += buffer.size;
                 const pass = encoder.beginComputePass();
@@ -227,7 +227,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     {binding: 5, resource: {buffer: snapshot.buffer!}}, {binding: 6, resource: view},
                     {binding: 9, resource: {buffer}},
                 ]}));
-                pass.dispatchWorkgroups(drawWidth / 8, Math.ceil(end / 8));
+                pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(end / 8));
                 pass.end();
                 continue;
             }
@@ -252,7 +252,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
         for (const {first, data: rows} of this.memoryRows) data.set(rows, first * this.stride * this.bytes);
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, depthClut} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, clut} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
             const pitch = depth ? this.stride : drawWidth * (rowStep ?? (words ? 2 : 1));
@@ -266,10 +266,9 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                         const hi = PixelConverter.packFramebufferColor(packed16.format, right, 0, right >>> 24);
                         pixels[destination + i] = lo | (hi << 16);
                     }
-                } else if (depthClut) {
+                } else if (clut) {
                     // A save state needs the original indices, before palette lookup.
-                    const z = source.length / 2 + start;
-                    pixels.set(source.subarray(z, z + width), destination);
+                    pixels.set(source.subarray(start, start + width), destination);
                 } else if (depth) {
                     // Undo the default eDRAM bank permutation to look up each
                     // physical texel in the snapshot's linear depth plane.
@@ -373,16 +372,15 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(7) var<storage, read_write> restoreStencil: array<u32>;
 struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32 }
 @group(0) @binding(8) var<uniform> rect: RestoreRect;
-struct DepthClut { shift: u32, colors: array<u32, 256> }
-@group(0) @binding(9) var<storage, read> depthClut: DepthClut;
+struct TextureClut { shift: u32, offset: u32, endRow: u32, colors: array<u32, 256> }
+@group(0) @binding(9) var<storage, read> clut: TextureClut;
 
 @compute @workgroup_size(8, 8)
-fn applyDepthClut(@builtin(global_invocation_id) id: vec3u) {
-    if id.y >= textureDimensions(restoreColor).y { return; }
-    let plane = arrayLength(&restorePixels) * 4u / ${snapshotBytesPerPixel}u;
-    let depthIndex = restorePixels[plane + id.y * 512u + id.x];
-    let colorIndex = (depthIndex >> depthClut.shift) & 255u;
-    textureStore(restoreColor, id.xy, unpack4x8unorm(depthClut.colors[colorIndex]));
+fn applyClut(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= textureDimensions(restoreColor).x || id.y >= clut.endRow { return; }
+    let index = restorePixels[clut.offset + id.y * 512u + id.x];
+    let colorIndex = (index >> clut.shift) & 255u;
+    textureStore(restoreColor, id.xy, unpack4x8unorm(clut.colors[colorIndex]));
 }
 
 override restoreScale: u32;
@@ -481,7 +479,7 @@ export class Framebuffer {
     private readonly decode565?: GPUComputePipeline;
     private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline[];
-    private depthClutPipeline?: GPUComputePipeline;
+    private clutPipeline?: GPUComputePipeline;
     private readonly depthWrites = new Map<VramWrite, FramebufferSnapshot>();
     private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
@@ -767,17 +765,38 @@ export class Framebuffer {
         for (const [pending, snapshot] of this.depthWrites) {
             if (pending.rowBytes !== rowStride * 2 || !this.memory.hasPendingVramWrite(physical, pending)) continue;
             const end = Math.min(capturedRows, (pending.end - pending.start) / pending.rowBytes);
-            const {pixelFormat, snapshot: bytes, shift, mask, indexOffset} = texture.clut;
-            const palette = PixelConverter.decode(pixelFormat, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(pixelFormat, 1)),
-                texture.hasAlpha);
-            const colors = new Uint32Array(256);
-            for (let i = 0; i < colors.length; i++) colors[i] = palette[(i & mask) | indexOffset];
-            const pipeline = this.depthClutPipeline ??= this.device.createComputePipeline({layout: 'auto',
-                compute: {module: this.transferModule, entryPoint: 'applyDepthClut'}});
-            const rows = {snapshot, offset: 0, first: 0, end, x: 0, width: sampledWidth, depthClut: {pipeline, colors, shift}};
-            return new ResidentFramebufferTexture([rows], sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
-                this.memory, address, undefined, capturedRows);
+            return this.captureClut(texture, snapshot, drawWidth * this.capacity, end, capturedRows);
         }
+    }
+
+    private captureColorClut(texture: TextureState) {
+        const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
+        if (!this.restoreRGBA || !sampledWidth || sampledWidth !== rowStride || (address & Memory.EDRAM_SIZE)) return;
+        const physical = this.memory.mapVramAddress(address);
+        for (const {target, snapshot, start, pending, firstRow, endRow} of this.colorWrites.values()) {
+            if (target.format !== PixelFormat.RGBA_8888 || target.stride !== rowStride) continue;
+            const y = (physical - target.address) / (rowStride * 4);
+            // The complete view must still belong to one color snapshot.
+            if (!Number.isInteger(y) || y < firstRow || y + sampledHeight > endRow ||
+                !this.memory.hasPendingVramWrite(start, pending)) continue;
+            return this.captureClut(texture, snapshot, y * drawWidth, sampledHeight, sampledHeight);
+        }
+    }
+
+    // Color and depth are both stored as one word per sample at a fixed
+    // 512-pixel pitch, even for narrow effects. Only the base offset differs.
+    private captureClut(texture: TextureState, snapshot: FramebufferSnapshot, offset: number, end: number, capturedRows: number) {
+        const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
+        const {pixelFormat, snapshot: bytes, shift, mask, indexOffset} = texture.clut;
+        const palette = PixelConverter.decode(pixelFormat, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(pixelFormat, 1)),
+            texture.hasAlpha);
+        const colors = new Uint32Array(256);
+        for (let i = 0; i < colors.length; i++) colors[i] = palette[(i & mask) | indexOffset];
+        const pipeline = this.clutPipeline ??= this.device.createComputePipeline({layout: 'auto',
+            compute: {module: this.transferModule, entryPoint: 'applyClut'}});
+        const rows = {snapshot, offset, first: 0, end, x: 0, width: sampledWidth, clut: {pipeline, colors, shift}};
+        return new ResidentFramebufferTexture([rows], sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
+            this.memory, address, undefined, capturedRows);
     }
 
     captureTexture(texture: TextureState, endRow?: number) {
@@ -785,6 +804,7 @@ export class Framebuffer {
         const mip = texture.mipmap;
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
         if (format === PixelFormat.PALETTE_T16) return this.captureDepthClut(texture, endRow);
+        if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture);
         if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
