@@ -367,6 +367,12 @@ export class sceUtility {
         dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
         dialog.pointer.sliceFrom(dataSizeOffset).writeUInt32(dialog.params.dataSize);
+        const {mode, icon0FileData} = dialog.params;
+        if (result === 0 && icon0FileData.bufferPointer && (mode === PspUtilitySavedataMode.Autoload ||
+            mode === PspUtilitySavedataMode.Load || mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ReadSecure)) {
+            const offset = SceUtilitySavedataParam.struct.offsetOfField('icon0FileData') + PspUtilitySavedataFileData.struct.offsetOfField('size');
+            dialog.pointer.sliceFrom(offset).writeUInt32(icon0FileData.size);
+        }
         if (result === 0 && dialog.params.mode === PspUtilitySavedataMode.ListLoad) {
             const nameOffset = SceUtilitySavedataParam.struct.offsetOfField('saveName');
             dialog.pointer.sliceFrom(nameOffset).writeStringz(dialog.params.saveName.slice(0, 19));
@@ -402,6 +408,7 @@ export class sceUtility {
             case PspUtilitySavedataMode.MakeDataSecure:
             case PspUtilitySavedataMode.ListSave: {
                 const size = params.dataSize;
+                const icon = params.icon0FileData;
                 const secure = params.mode !== PspUtilitySavedataMode.MakeData;
                 const crypto = secure ? this.savedataCryptSettings(params) : undefined;
                 if ((secure && !crypto) || fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize ||
@@ -410,6 +417,8 @@ export class sceUtility {
                     return SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS;
                 }
                 try {
+                    const preview = icon.used && icon.size > 0 && (!icon.bufferSize || icon.size <= icon.bufferSize) &&
+                        this.savedataGuestBuffer(icon.bufferPointer, icon.size) ? memory.readArrayBuffer(icon.bufferPointer, icon.size) : undefined;
                     let data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
                     const encrypted = crypto && fileName.length !== 0 ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
                     const sfo = this.createSavedataSfo(params, encrypted?.hash);
@@ -424,6 +433,7 @@ export class sceUtility {
                         if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
                     }
                     if (fileName.length !== 0) await this.writeSaveFile(filePath, data);
+                    if (preview) await this.writeSaveFile(directory + '/ICON0.PNG', preview);
                     await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
                     return 0;
                 } catch {
@@ -646,6 +656,15 @@ export class sceUtility {
                 memory.writeBytes(params.dataBufPointer, data.slice(0, size).buffer as ArrayBuffer);
             }
             params.dataSize = size;
+            const icon = params.icon0FileData;
+            if (icon.bufferSize > 0 && memory.isValidAddress(icon.bufferPointer)) {
+                const capacity = Math.min(icon.bufferSize, memory.availableAfterAddress(icon.bufferPointer));
+                const preview = await this.readSaveFile(directory + '/ICON0.PNG', capacity).catch(() => undefined);
+                if (preview) {
+                    memory.writeBytes(icon.bufferPointer, preview);
+                    icon.size = preview.byteLength;
+                }
+            }
             return 0;
         } catch (error) {
             if (!(error instanceof FileNotFoundError)) return accessError;
@@ -847,9 +866,9 @@ export class sceUtility {
         finally { file.close(); }
     }
 
-    private async readSaveFile(path: string) {
+    private async readSaveFile(path: string, limit = Infinity) {
         const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read, 0o777);
-        try { return await file.entry.readAllAsync(); }
+        try { return await file.entry.readChunkAsync(0, Math.min(file.entry.size, limit)); }
         finally { file.close(); }
     }
 

@@ -219,35 +219,73 @@ describe('savedata updates', () => {
     });
 });
 
-describe('savedata writes', () => {
-    it('updates signed files together with their metadata', async () => {
-        const context = new EmulatorContext();
-        context.config = new Config();
-        context.memory = new TestMemory(0x20000);
-        const storage = new StorageVfs('savedata-write', ['PSP', 'PSP/SAVEDATA']);
-        const memoryStick = new MemoryStickVfs([storage], context.callbackManager, context.memory);
-        context.fileManager = new FileManager().mount('ms0', memoryStick);
-        const clock = new KernelClock(() => {});
-        const manager = {clock, dispatchEnabled: true} as Thread['manager'];
-        context.threadManager = manager;
-        const thread = {state: {IC: true}, manager} as unknown as Thread;
+function savedataFixture(id: string) {
+    const context = new EmulatorContext();
+    context.config = new Config();
+    context.memory = new TestMemory(0x20000);
+    const storage = new StorageVfs(id, ['PSP', 'PSP/SAVEDATA']);
+    context.fileManager = new FileManager().mount('ms0', new MemoryStickVfs([storage], context.callbackManager, context.memory));
+    const clock = new KernelClock(() => {});
+    const manager = {clock, dispatchEnabled: true} as Thread['manager'];
+    context.threadManager = manager;
+    const thread = {state: {IC: true}, manager} as unknown as Thread;
+    function request(mode: number, name: string) {
+        const params = Stream.fromSize(1480);
+        params.slice().writeInt32(params.length);
+        params.sliceFrom(0x30).writeInt32(mode);
+        params.sliceFrom(0x3c).writeStringz('TEST99901');
+        params.sliceFrom(0x4c).writeStringz(name);
+        params.sliceFrom(0x64).writeStringz('DATA.BIN');
+        params.sliceFrom(0x74).writeUInt32(0x10000).writeUInt32(128).writeUInt32(1);
+        return params;
+    }
+    function start(params: Stream) {
+        const utility = new sceUtility(context);
+        assert.equal(utility.sceUtilitySavedataInitStart(params), 0);
+        clock.advanceMicroseconds(100000);
+        assert.ok(clock.runDue());
+        return utility;
+    }
+    async function run(params: Stream) {
+        const utility = start(params);
+        assert.equal(await utility.sceUtilitySavedataUpdate(1, thread), 0);
+        return params.sliceFrom(0x1c).readUInt32();
+    }
+    return {context, storage, request, thread, start, run};
+}
 
+describe('savedata writes', () => {
+    it('round-trips the supplied ICON0 and preserves it when updating only the payload', async () => {
+        const {context, storage, request, run} = savedataFixture('savedata-icon');
+        const save = request(1, 'ABC');
+        save.sliceFrom(0x584).writeUInt32(0x10100).writeUInt32(64).writeUInt32(4);
+        context.memory.getPointerStream(0x10100, 64)!.writeUInt32(0x474e5089);
+        assert.equal(await run(save), 0);
+        assert.equal(await run(request(1, 'ABC')), 0);
+        const icon = await storage.readAllAsync('PSP/SAVEDATA/TEST99901ABC/ICON0.PNG');
+        assert.equal(icon.byteLength, 4);
+        const short = request(0, 'ABC');
+        short.sliceFrom(0x584).writeUInt32(0x10200).writeUInt32(2);
+        context.memory.getPointerStream(0x10200, 4)!.writeUInt32(0xffffffff);
+        assert.equal(await run(short), 0);
+        assert.equal(short.sliceFrom(0x58c).readUInt32(), 2);
+        assert.equal(context.memory.getPointerStream(0x10200, 4)!.readUInt32(), 0xffff5089);
+        const load = request(0, 'ABC');
+        load.sliceFrom(0x584).writeUInt32(0x10200).writeUInt32(64);
+        assert.equal(await run(load), 0);
+        assert.equal(load.sliceFrom(0x58c).readUInt32(), 4);
+        assert.equal(context.memory.getPointerStream(0x10200, 64)!.readUInt32(), 0x474e5089);
+    });
+
+    it('updates signed files together with their metadata', async () => {
+        const {context, storage, request, run: update} = savedataFixture('savedata-write');
         const address = 0x10000;
         async function run(mode: number, name: string, value = '') {
-            const params = Stream.fromSize(1480);
-            params.writeInt32(params.length);
-            params.sliceFrom(0x30).writeInt32(mode);
-            params.sliceFrom(0x3c).writeStringz('TEST99901');
-            params.sliceFrom(0x4c).writeStringz('ABC');
+            const params = request(mode, 'ABC');
             params.sliceFrom(0x64).writeStringz(name);
-            params.sliceFrom(0x74).writeUInt32(address).writeUInt32(128).writeUInt32(value.length);
+            params.sliceFrom(0x7c).writeUInt32(value.length);
             context.memory.getPointerStream(address, 128)!.writeString(value);
-            const utility = new sceUtility(context);
-            assert.equal(utility.sceUtilitySavedataInitStart(params.sliceFrom(0)), 0);
-            clock.advanceMicroseconds(100000);
-            assert.ok(clock.runDue());
-            assert.equal(await utility.sceUtilitySavedataUpdate(1, thread), 0);
-            const result = params.sliceFrom(0x1c).readUInt32();
+            const result = await update(params);
             const length = params.sliceFrom(0x7c).readUInt32();
             return {result, text: context.memory.getPointerStream(address, length)!.readString(length)};
         }
