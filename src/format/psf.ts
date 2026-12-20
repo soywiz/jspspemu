@@ -31,6 +31,7 @@ class HeaderStruct extends Struct {
 export interface IEntryStruct {
 	key: string;
 	value: any;
+    textBytes?: Uint8Array;
     valueSizePad: number;
 }
 
@@ -44,11 +45,27 @@ class EntryStruct extends Struct implements IEntryStruct {
 
     key: string = ''
     value: any
+    textBytes?: Uint8Array;
 }
 
 interface PsfField {
     value: string | number | Uint8Array;
+    encodedText?: boolean;
     capacity?: number;
+}
+
+const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+
+function decodeText(bytes: Uint8Array) {
+    const zero = bytes.indexOf(0);
+    const text = zero < 0 ? bytes : bytes.subarray(0, zero);
+    try { return utf8.decode(text); }
+    catch {
+        // Some games use Shift JIS in individual savedata fields, even in
+        // European releases. Never re-encode this display fallback on disk.
+        try { return new TextDecoder('shift_jis', {fatal: true}).decode(text); }
+        catch { return Stream.fromUint8Array(text).readStringz(); }
+    }
 }
 
 export class Psf {
@@ -71,7 +88,7 @@ export class Psf {
         let keyOffset = 0;
         let valueOffset = 0;
         const entries = Object.keys(fields).sort().map(key => {
-            const {value, capacity} = fields[key];
+            const {value, capacity, encodedText} = fields[key];
             const name = encoder.encode(key + '\0');
             const entry = new EntryStruct();
             let bytes: Uint8Array;
@@ -83,6 +100,7 @@ export class Psf {
                 bytes = new Uint8Array(4);
                 new DataView(bytes.buffer).setInt32(0, value, true);
             } else {
+                if (encodedText) entry.dataType = DataType.Text;
                 bytes = value;
             }
             entry.keyOffset = keyOffset;
@@ -113,8 +131,8 @@ export class Psf {
     encodeWith(replacements: Record<string, PsfField>) {
         const fields: Record<string, PsfField> = Object.create(null);
         for (const entry of this.entries) {
-            fields[entry.key] = {value: entry.value instanceof Stream ? entry.value.toUInt8Array() : entry.value,
-                capacity: entry.valueSizePad};
+            fields[entry.key] = {value: entry.textBytes ?? (entry.value instanceof Stream ? entry.value.toUInt8Array() : entry.value),
+                encodedText: !!entry.textBytes, capacity: entry.valueSizePad};
         }
         return Psf.encode(Object.assign(fields, replacements));
     }
@@ -136,7 +154,10 @@ export class Psf {
 			switch (entry.dataType) {
 				case DataType.Binary: entry.value = valueStream.sliceWithLength(0); break;
 				case DataType.Int: entry.value = valueStream.readInt32(); break;
-				case DataType.Text: entry.value = valueStream.readUtf8Stringz(); break;
+                case DataType.Text:
+                    entry.textBytes = valueStream.readAllBytes();
+                    entry.value = decodeText(entry.textBytes);
+                    break;
 				default: throw `Unknown dataType: ${entry.dataType}`;
 			}
 

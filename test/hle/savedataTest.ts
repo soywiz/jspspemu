@@ -2,6 +2,7 @@ import {TestMemory} from "../../src/core/memory";
 import {EmulatorContext, SystemMessageOptions, SystemMessageResult} from "../../src/emu/context";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {Stream} from "../../src/global/stream";
+import {Psf} from "../../src/format/psf";
 import {Config} from "../../src/hle/config";
 import {FileManager} from "../../src/hle/manager/file";
 import {KernelClock} from "../../src/hle/manager/kernelclock";
@@ -254,6 +255,24 @@ function savedataFixture(id: string) {
 }
 
 describe('savedata writes', () => {
+    it('preserves legacy SFO text bytes alongside UTF-8 titles when saving and updating metadata', async () => {
+        const {storage, request, run} = savedataFixture('savedata-text');
+        const save = request(1, 'ABC');
+        save.sliceFrom(0x80).writeBytes(new TextEncoder().encode('Árbol'));
+        const detail = Uint8Array.of(0x83,0x51,0x81,0x5b,0x83,0x80,0); // ゲーム in Shift JIS
+        save.sliceFrom(0x180).writeBytes(detail);
+        assert.equal(await run(save), 0);
+        const data = await storage.readAllAsync('PSP/SAVEDATA/TEST99901ABC/PARAM.SFO');
+        const sfo = Psf.fromStream(Stream.fromArrayBuffer(data));
+        assert.equal(sfo.entriesByName.TITLE, 'Árbol');
+        assert.equal(sfo.entriesByName.SAVEDATA_DETAIL, 'ゲーム');
+        const updated = sfo.encodeWith({PARENTAL_LEVEL: {value: 3}});
+        for (const bytes of [data, updated]) {
+            const view = new Uint8Array(bytes);
+            assert.ok(view.some((_, offset) => detail.every((b, i) => view[offset + i] === b)));
+        }
+    });
+
     it('round-trips the supplied ICON0 and preserves it when updating only the payload', async () => {
         const {context, storage, request, run} = savedataFixture('savedata-icon');
         const save = request(1, 'ABC');

@@ -943,12 +943,12 @@ export class sceUtility {
         return Psf.encode({
             CATEGORY: {value: 'MS', capacity: 4},
             PARENTAL_LEVEL: {value: params.sfoParam.parentalLevel},
-            SAVEDATA_DETAIL: {value: params.sfoParam.detail, capacity: 1024},
+            SAVEDATA_DETAIL: {value: params.sfoParam.detail, encodedText: true, capacity: 1024},
             SAVEDATA_DIRECTORY: {value: params.gameName + params.saveName, capacity: 64},
             SAVEDATA_FILE_LIST: {value: fileList},
             SAVEDATA_PARAMS: {value: new Uint8Array(128)},
-            SAVEDATA_TITLE: {value: params.sfoParam.savedataTitle, capacity: 128},
-            TITLE: {value: params.sfoParam.title, capacity: 128},
+            SAVEDATA_TITLE: {value: params.sfoParam.savedataTitle, encodedText: true, capacity: 128},
+            TITLE: {value: params.sfoParam.title, encodedText: true, capacity: 128},
         });
     }
 
@@ -1513,10 +1513,28 @@ class PspUtilitySavedataFileData extends Struct {
 	}
 }
 
+// The PSP passes fixed byte arrays. Keep them opaque until a reader needs
+// display text. A Sizes request doesn't even consume the description.
+function savedataText(length: number) {
+    return StructMember({
+        length,
+        read(stream: Stream) {
+            const bytes = stream.readBytes(length);
+            const zero = bytes.indexOf(0);
+            return bytes.slice(0, zero < 0 ? length : zero + 1);
+        },
+        write(stream: Stream, value: Uint8Array) {
+            const bytes = stream.readBytes(length);
+            bytes.fill(0);
+            bytes.set(value.subarray(0, length));
+        },
+    });
+}
+
 class PspUtilitySavedataSFOParam extends Struct {
-	@StructStructUtf8Stringz(0x80) title = ''; // 0000 -
-	@StructStructUtf8Stringz(0x80) savedataTitle = ''; // 0080 -
-	@StructStructUtf8Stringz(0x400) detail = ''; // 0100 -
+    @savedataText(0x80) title = new Uint8Array(1);
+    @savedataText(0x80) savedataTitle = new Uint8Array(1);
+    @savedataText(0x400) detail = new Uint8Array(1);
 	@StructUInt8 parentalLevel = 0; // 0500 -
 	@StructStructArray(UInt8, 3) unknown = [0, 0, 0]; // 0501 -
 }
