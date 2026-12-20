@@ -25,6 +25,7 @@ export class GeListClient implements GeInterface {
     private readonly snapshots = new Map<number, {resolve: (state: IdleGeState | undefined) => void; reject: (error: Error) => void}>();
     private readonly frames = new Map<number, {resolve: (frame: DisplayFrameState | undefined) => void; reject: (error: Error) => void}>();
     private failure?: Error;
+    private snapshotSync?: () => void;
 
     constructor(private port: GeListPort, private mailbox: GeListMailbox, private gpu: PspGpu, private memory: Memory,
                 private onError: (error: Error) => void) {
@@ -42,6 +43,7 @@ export class GeListClient implements GeInterface {
     }
 
     private abort(error: Error) {
+        this.snapshotSync?.();
         for (const waiter of this.waiters.values()) waiter.reject(error);
         for (const snapshot of this.snapshots.values()) snapshot.reject(error);
         for (const frame of this.frames.values()) frame.reject(error);
@@ -72,6 +74,7 @@ export class GeListClient implements GeInterface {
             case 'waitDone': {
                 const waiter = this.waiters.get(data.sequence);
                 this.waiters.delete(data.sequence);
+                if (waiter && !this.waiters.size) this.snapshotSync?.();
                 waiter?.resolve(data.result);
                 break;
             }
@@ -285,6 +288,24 @@ export class GeListClient implements GeInterface {
     }
 
     flushVram() { this.command({kind: 'flushVram'}); }
+
+    // Let the save retry run in a native promise continuation before the
+    // guest scheduler dispatches the thread awakened by the GE reply.
+    waitForSnapshotSync() {
+        if (!this.waiters.size || this.snapshotSync) return;
+        return new Promise<void>(resolve => {
+            const wake = () => {
+                clearTimeout(timer);
+                this.snapshotSync = undefined;
+                resolve();
+            };
+            // A stalled list can need another guest thread. Keep the normal
+            // retry and operation timeout available even without a reply.
+            const timer = setTimeout(wake, 250);
+            this.snapshotSync = wake;
+        });
+    }
+
     captureIdleState() { return this.snapshotRequest({kind: 'snapshot', sequence: ++this.sequence}); }
     restoreIdleState(state: IdleGeState) { return this.snapshotRequest({kind: 'restore', sequence: ++this.sequence, state}); }
 

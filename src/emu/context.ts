@@ -76,6 +76,7 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
         finishRenderTargetWrites(immediate?: DisplayFrameBuffer): boolean;
         listSync(...args: Parameters<PspGpu['listSync']>): ReturnType<PspGpu['listSync']> | PromiseFast<number>;
         whenHostWaitNeedsGuest?(waiting: PromiseFast<number>): PromiseFast<void> | undefined;
+        waitForSnapshotSync?(): Promise<void> | undefined;
     };
 
 export class EmulatorContext {

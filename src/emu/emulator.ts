@@ -291,7 +291,10 @@ export class Emulator {
                     resume = undefined;
                 }
                 if (performance.now() >= timeout) throw new Error('The game is busy. Try again in a moment.');
-                await waitAsync(16);
+                // Polling can always hit the next frame when a game submits
+                // a new display list immediately after sceGeDrawSync.
+                const sync = prepare && !resume && context.ge.waitForSnapshotSync?.();
+                await (sync || waitAsync(16));
             }
             const vblankEnd = this.display.pauseHostTimers();
             this.controller.pauseHostSampling();

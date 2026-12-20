@@ -868,6 +868,32 @@ describe('gpu', () => {
         }
     });
 
+    it('signals a snapshot retry before a waiting guest can submit the next draw', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        let sequence = 0;
+        const port = {
+            onmessage: null as MessagePort['onmessage'], onmessageerror: null,
+            postMessage(request: GeListRequest) { if (request.kind === 'wait') sequence = request.sequence; },
+            close() {},
+        };
+        const client = new GeListClient(port, GeListMailbox.create(), gpu, memory, error => { throw error; });
+        try {
+            assert.equal(client.waitForSnapshotSync(), undefined);
+            const order: string[] = [];
+            const draw = client.drawSync(SyncType.WaitForCompletion);
+            const guest = Promise.resolve(draw).then(() => order.push('guest'));
+            const sync = client.waitForSnapshotSync()!.then(() => order.push('snapshot'));
+            port.onmessage!.call(port as unknown as MessagePort, new MessageEvent('message',
+                {data: {kind: 'waitDone', sequence, result: 0}}));
+            await Promise.all([sync, guest]);
+            assert.equal(order.join(), 'snapshot,guest');
+            assert.equal(client.waitForSnapshotSync(), undefined);
+        } finally {
+            client.close();
+        }
+    });
+
     it('handles a GE completion callback while the CPU is waiting for the host', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

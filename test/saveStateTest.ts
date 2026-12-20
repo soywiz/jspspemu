@@ -263,6 +263,38 @@ describe('save states', () => {
         }
     });
 
+    it('retries a busy snapshot on the worker sync boundary before the next list starts', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const entry = 0x08001000;
+            emulator.memory.sw(entry | 0x40000000, 0x1000ffff); // b .
+            const thread = emulator.context.threadManager.create('next draw', entry, 10);
+            let attempts = 0, syncs = 0;
+            emulator.context.setGeBackend(Object.assign(Object.create(emulator.gpu), {
+                async waitForSnapshotSync() {
+                    syncs++;
+                    await waitAsync(1);
+                    thread.start();
+                },
+            }));
+            emulator.prepareDisplaySave = async () => {
+                if (++attempts === 1) return false;
+                assert.equal(syncs, 1);
+                assert.equal(thread.preemptionCount, 0);
+                return true;
+            };
+            await emulator.saveState();
+            assert.equal(attempts, 2);
+            await waitAsync(16);
+            assert.ok(thread.preemptionCount > 0);
+        } finally {
+            emulator.context.setGeBackend();
+            emulator.stop();
+        }
+    });
+
     it('retries a busy worker display snapshot and restores display state after guest memory', async () => {
         const emulator = new Emulator(createMemory());
         emulator.start();
