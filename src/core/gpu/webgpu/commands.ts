@@ -323,7 +323,9 @@ export class Commands {
             // Restore the scissor once while GPU copies are still possible. A later
             // overlapping draw may need more rows after the render pass has begun.
             this.frame.ensureColorRows(rect.y, rect.height, this.pass ? undefined : this.encoder);
-            if (state.writeMask || (state.stencil && state.stencilWriteMask)) this.frame.markColorRows(writtenRows.y, writtenRows.height);
+            if (state.writeMask || (state.stencil && state.stencilWriteMask)) {
+                this.frame.markColorRows(writtenRows.y, writtenRows.height, writtenRows.x + writtenRows.width);
+            }
         }
         if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {
             this.submit();

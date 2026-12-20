@@ -62,6 +62,29 @@ describe('memory', function () {
         assert.equal(downloads.join(), '28,8');
     });
 
+    it('only skips read-only access entirely inside a coherent framebuffer suffix', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const defer = () => memory.deferVramWrite(base, 64, 16, dst => {
+            if (dst) for (let y = 0; y < 64; y += 16) dst.fill(0x71, y, y + 12);
+        }, base, {writtenRowBytes: 16, dirtyRowBytes: 12, replaceOverlaps: true});
+        memory.sw(base + 12, 0x12345678);
+        const first = defer();
+        assert.equal(memory.lwu(base + 12), 0x12345678);
+        assert.equal(memory.readBytes(base + 12, 4)[0], 0x78);
+        assert.ok(memory.hasPendingVramWrite(base, first));
+        assert.equal(memory.readBytes(base + 15, 2)[1], 0x71);
+        assert.ok(!memory.hasPendingVramWrite(base, first));
+        const next = defer();
+        memory.writeUint8Array(base + 28, Uint8Array.of(7, 8));
+        assert.ok(!memory.hasPendingVramWrite(base, next));
+        assert.equal(memory.lhu(base + 28), 0x0807);
+        memory.deferVramWrite(base + 12, 4, 4, () => {});
+        const overlap = defer();
+        memory.lbu(base + 12);
+        assert.ok(!memory.hasPendingVramWrite(base, overlap));
+    });
+
     it('reads one page of a pitched display without downloading the adjacent page', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = 2048, width = 960;

@@ -1083,6 +1083,18 @@ export class WebGpuPspDrawDriver {
                 viewport.y - offset.y + region.row, ratio);
             if (!writtenRows.height) return;
         }
+        // A HUD quad can have a scissor wider than the LCD. Through sprites
+        // have no horizontal bias. Exclude expanded or projected triangles.
+        if (vs.transform2D && !batch.immediate && !vs.hasWeight && !morph && !wrap && !rasterized &&
+            (throughSprite || (triangle && ratio > 1 && !this.preciseBlending)) &&
+            elements.length === 6 && regions.length === 1 && this.frame.colorStride === drawWidth) {
+            const rect = regions[0].rect;
+            if (rect.x < lcdWidth * ratio && rect.x + rect.width > lcdWidth * ratio) {
+                const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+                const bounds = throughSpriteBounds(view, vs, elements, 0, ratio);
+                if (bounds && bounds.right <= lcdWidth * ratio) writtenRows = {...rect, width: lcdWidth * ratio - rect.x};
+            }
+        }
         let primitive = 0;
         const draw = (start: number, count: number) => {
             if (texturePlanes) {

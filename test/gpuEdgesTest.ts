@@ -54,6 +54,47 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps palettes in LCD row padding independent until a draw reaches column 480', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;
+        const palette = address + 104 * 1024 + 960;
+        memory.sh(palette, 0x1234);
+        data[Op.PSM] = PixelFormat.RGBA_5551;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 511 | (271 << 10);
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.MATERIALAMBIENT] = 0xff;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
+        try {
+            driver.preciseBlending = false;
+            driver.presentDisplay({address, pixelFormat: PixelFormat.RGBA_5551, bufferWidth: 512});
+            const draw = async (right: number) => {
+                buffer.reset();
+                data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+                const sprite = Int16Array.of(0,0,0, 480,272,0);
+                buffer.addSpriteVertices(new Uint8Array(sprite.buffer), 2, new VertexInfo().setState(state));
+                const background = buffer.createBatch(state, PrimitiveType.Sprites);
+                data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7);
+                const strip = Float32Array.of(448,100,0, right,100,0, 448,120,0, right,120,0);
+                buffer.addVertices(new Uint8Array(strip.buffer), 4, strip.byteLength);
+                const overlay = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, overlay]));
+                return driver['frame']['surface'].write!;
+            };
+            const first = await draw(480);
+            assert.equal(first.target.width, 512);
+            assert.equal(memory.lhu(palette), 0x1234);
+            assert.ok(memory.hasPendingVramWrite(address, first.pending));
+            assert.equal(memory.lhu(palette - 2) & 0x7fff, 0x1f);
+            await draw(481);
+            // A narrower follow-up must retain the previous change outside the LCD.
+            const last = await draw(480);
+            assert.equal(memory.lhu(palette) & 0x7fff, 0x1f);
+            assert.ok(!memory.hasPendingVramWrite(address, last.pending));
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps both 480-pixel display pages in a single 1024-pixel RGB565 row', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

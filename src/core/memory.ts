@@ -42,7 +42,10 @@ interface PendingVramWrite {
     start: number;
     end: number;
     rowBytes: number;
+    // The full snapshot may also contain an unchanged suffix of each row.
+    // Only the dirty prefix needs resolving for a read-only access.
     writtenRowBytes?: number;
+    dirtyRowBytes?: number;
     sourceAddress: number;
     finish: (destination?: Uint8Array) => void;
     overwritten?: VramRange[];
@@ -365,19 +368,26 @@ export abstract class Memory {
     }
 
     deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start,
-                   {supersedes, writtenRowBytes, replaceOverlaps}: {
+                   {supersedes, writtenRowBytes, dirtyRowBytes, replaceOverlaps}: {
                        supersedes?: {start: number; pending: PendingVramWrite};
                        writtenRowBytes?: number;
+                       dirtyRowBytes?: number;
                        replaceOverlaps?: boolean;
                    } = {}) {
         const end = start + size;
         // The renderer can already have the earlier pixels in the replacement image.
         if (supersedes && start <= supersedes.start && end >= supersedes.pending.end &&
             this.hasPendingVramWrite(supersedes.start, supersedes.pending)) {
+            const previous = supersedes.pending;
+            if (dirtyRowBytes && (previous.rowBytes !== rowBytes || (previous.start - start) % rowBytes ||
+                !previous.dirtyRowBytes || previous.dirtyRowBytes > dirtyRowBytes)) dirtyRowBytes = undefined;
             this.pendingVramWrites.delete(supersedes.pending);
             supersedes.pending.finish();
         }
         for (const previous of this.pendingVramWrites.keys()) {
+            // An overlapping target may have changed the padding without
+            // publishing it to guest RAM. Only inherit a known clean suffix.
+            if (dirtyRowBytes && previous.start < end && previous.end > start) dirtyRowBytes = undefined;
             if (previous.start !== start || previous.end !== end || previous.rowBytes !== rowBytes ||
                 previous.sourceAddress !== sourceAddress || previous.writtenRowBytes !== writtenRowBytes) continue;
             // A newer snapshot of the same pixels supersedes the older one on the GPU.
@@ -390,7 +400,7 @@ export abstract class Memory {
         } else {
             this.resolveVramWrites(start, size, true);
         }
-        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, sourceAddress, finish};
+        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, dirtyRowBytes, sourceAddress, finish};
         Memory.cleanGePage.delete(this);
         this.pendingVramWrites.set(write, true);
         return write;
@@ -448,18 +458,25 @@ export abstract class Memory {
     }
 
     readVramRange(start: number, size: number, rows?: DisplayRows) {
-        this.resolveVramWrites(start, size, false, false, rows);
+        this.resolveVramWrites(start, size, false, 'view', rows);
     }
 
-    protected resolveVramWrites(start: number, size: number, includeOverwritten = false, writing = false, rows?: DisplayRows) {
+    protected resolveVramWrites(start: number, size: number, includeOverwritten = false,
+                                access: 'read' | 'write' | 'view' = 'view', rows?: DisplayRows) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             start + size <= Memory.DEFAULT_FRAME_ADDRESS) return;
-        Memory.beforeVramAccess.get(this)?.(start, size, writing, rows);
+        Memory.beforeVramAccess.get(this)?.(start, size, access === 'write', rows);
         if (!this.pendingVramWrites.size) return;
         for (const write of this.pendingVramWrites.keys()) {
             const address = write.start;
             const first = Math.max(start, address), end = Math.min(start + size, write.end);
             if (includeOverwritten ? !overlapsVramWrite(first, end, address, write) : !hasPendingVramBytes(first, end, write, rows)) continue;
+            // A mutable view must resolve the snapshot before the caller can
+            // change any bytes that a later full-width download would replace.
+            if (access === 'read' && write.dirtyRowBytes) {
+                const column = (first - address) % write.rowBytes;
+                if (column >= write.dirtyRowBytes && end - first <= write.rowBytes - column) continue;
+            }
             this.pendingVramWrites.delete(write);
             const destination = new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address);
             const overwritten = write.overwritten;
@@ -488,7 +505,7 @@ export abstract class Memory {
         let aligned = (address & MASK) & ~(size - 1);
         if (Memory.isVramAddress(aligned)) {
             aligned = this.mapVramAddress(aligned);
-            this.resolveVramWrites(aligned, size, false, writing);
+            this.resolveVramWrites(aligned, size, false, writing ? 'write' : 'read');
             if (writing) this.markVramWrite(aligned, size);
         }
         return aligned;
@@ -532,12 +549,16 @@ export abstract class Memory {
         return this.getPointerU8Array(low, high - low);
 	}
 
-	getPointerU8Array(address: number, size: number = this.availableAfterAddress(address)): Uint8Array {
-		address = this.backingAddress(address);
+    getPointerU8Array(address: number, size: number = this.availableAfterAddress(address)): Uint8Array {
+        return this.byteView(address, size, 'view');
+    }
+
+    private byteView(address: number, size: number, access: 'read' | 'view') {
+        address = this.backingAddress(address);
         const buffer = this.getBuffer(address), offset = this.getOffsetInBuffer(address);
-        this.resolveVramWrites(address & MASK, size);
+        this.resolveVramWrites(address & MASK, size, false, access);
         return new Uint8Array(buffer, offset, size);
-	}
+    }
 
 	getPointerU16Array(address: number, size: number = this.availableAfterAddress(address)) {
 		address = this.backingAddress(address);
@@ -656,11 +677,11 @@ export abstract class Memory {
 
     readBytes(address: number, length: number) {
         // A typed view can only span contiguous backing storage. Gather runs for logical VRAM reads.
-        if (this.vramContiguousBytes(address, length) === length) return this.getPointerU8Array(address, length);
+        if (this.vramContiguousBytes(address, length) === length) return this.byteView(address, length, 'read');
         const out = new Uint8Array(length);
         for (let offset = 0; offset < length;) {
             const size = this.vramContiguousBytes(address + offset, length - offset);
-            out.set(this.getPointerU8Array(address + offset, size), offset);
+            out.set(this.byteView(address + offset, size, 'read'), offset);
             offset += size;
         }
         return out;
