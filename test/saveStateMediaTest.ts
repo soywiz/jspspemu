@@ -1,6 +1,7 @@
 import {findMp3Sync, Mp3Decoder, prepareMp3, readMp3Frame} from "../src/core/mp3";
 import type {Mp3Frame} from "../src/core/mp3";
 import {OpenH264Decoder} from "../src/core/openh264";
+import {TestMemory} from "../src/core/memory";
 import {decodeState, encodeState, prepareStateResources, StateBindings} from "../src/emu/persistent_state";
 import {PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from "../src/format/psmf";
 import {downloadFileAsync} from "../src/global/async";
@@ -8,6 +9,7 @@ import {registerStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {ArrayBufferUtils} from "../src/global/utils";
 import {StorageVfs} from "../src/hle/vfs/vfs_storage";
+import {MediaAvcContext} from "../src/hle/module/sceVideocodec";
 import {SineWin} from "../src/me/MeUtils";
 import {Atrac3Decoder, Atrac3Mode} from "../src/me/atrac3/Atrac3Decoder";
 import {Atrac3plusDecoder} from "../src/me/atrac3plus/Atrac3plusDecoder";
@@ -130,6 +132,38 @@ describe('persistent media state', () => {
         for (let index = 0; index < 5; index++) render(decoder, index);
         const restored = resumeDecoder(decoder);
         for (let index = 5; index < 10; index++) assert.equal(render(restored, index), render(decoder, index));
+    });
+
+    it('delivers zero-delay PSMF pictures immediately across a decoder restore', async () => {
+        const data = await downloadFileAsync('data/pspautotests/tests/video/psmfplayer/test.pmf');
+        const header = readPsmfHeader(data, data.byteLength)!;
+        const reader = new PsmfVideoReader(new PsmfProgramReader(header.size,
+            async (offset, size) => data.slice(header.offset + offset, header.offset + offset + size)), header.video[0].id);
+        const codec = new MediaAvcContext(new TestMemory(0x20000), 0x10000);
+        let decoder = await OpenH264Decoder.create();
+        try {
+            for (let index = 0; index < 3; index++) {
+                const unit = (await reader.nextUnit())!.slice();
+                // This fixture uses two seven-bit HRD delays. Change only dpb_output_delay from 2 to 0.
+                const sei = unit.findIndex((byte, i) => byte === 6 && unit[i - 1] === 1 && unit[i + 1] === 1);
+                assert.ok(sei >= 0);
+                assert.equal(unit[sei + 4] & 0xfc, 8);
+                unit[sei + 4] &= 3;
+                const frame = codec.update(unit, decoder.decode(unit), () => decoder.flush());
+                assert.ok(frame);
+                const detail = Stream.fromSize(0x34);
+                assert.equal(codec.copyDetail(detail), 0);
+                assert.equal(detail.sliceFrom(4).readUInt32(), Number(index === 0));
+                if (index === 0) {
+                    const restored = resumeDecoder(decoder);
+                    decoder.close();
+                    decoder = restored;
+                }
+            }
+            assert.equal(decoder.flush(), undefined);
+        } finally {
+            decoder.close();
+        }
     });
 
     it('restores the reference pictures of an active AVC decoder', async () => {

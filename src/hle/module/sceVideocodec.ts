@@ -31,7 +31,8 @@ export class MediaAvcContext {
     private lastIndex = 1;
     private readonly descriptors: number;
     private readonly vui: number;
-    private previousIntra = false;
+    // Undefined when the decoder has no previous picture awaiting presentation.
+    private previousIntra?: boolean;
     private output?: {width: number; height: number; intra: boolean; records: number; recordsChanged: boolean};
 
     constructor(private readonly memory: Memory, readonly address: number) {
@@ -48,7 +49,7 @@ export class MediaAvcContext {
         this.memory.memset(this.vui, 0, 0x64);
     }
 
-    update(bytes: Uint8Array, frame: AvcFrame | undefined) {
+    update(bytes: Uint8Array, frame: AvcFrame | undefined, readPending: () => AvcFrame | undefined) {
         const previous = this.supplemental[this.lastIndex];
         this.lastIndex ^= 1;
         const current = this.supplemental[this.lastIndex];
@@ -61,26 +62,32 @@ export class MediaAvcContext {
         this.writeSupplementalInfo(current, accessUnit);
         if (accessUnit.sequence?.vui) this.writeVui(accessUnit.sequence.vui);
 
+        // OpenH264 can hold the first picture even when the SEI specifies immediate output.
+        // Keep reordered streams on their normal path, including the final DecodeStop.
+        const pending = this.previousIntra !== undefined;
+        if (!pending && !frame && accessUnit.picture?.output === 0) frame = readPending();
+        const intra = this.previousIntra ?? accessUnit.intra;
         const records = this.memory.readUInt32(this.address + 0x38);
         const recordBuffer = this.validBuffer(records, pictureSlots * recordSize * 2) ? records : 0;
         const recordsChanged = recordBuffer !== this.memory.readUInt32(this.descriptors + 0x24);
         for (let i = 0; i < pictureSlots; i++) {
             const descriptor = this.descriptors + i * descriptorSize;
             const record = recordBuffer ? recordBuffer + i * recordSize * 2 : 0;
-            this.memory.writeInt32(descriptor + 0x20, Number(i === 0 && !!frame && this.previousIntra));
+            this.memory.writeInt32(descriptor + 0x20, Number(i === 0 && !!frame && intra));
             this.memory.writeInt32(descriptor + 0x24, record);
             this.memory.writeInt32(descriptor + 0x28, record ? record + recordSize : 0);
         }
         if (frame) {
-            if (recordBuffer) this.memory.writeUint8Array(recordBuffer, previous);
-            this.output = {width: frame.width, height: frame.height, intra: this.previousIntra, records: recordBuffer, recordsChanged};
+            if (recordBuffer) this.memory.writeUint8Array(recordBuffer, pending ? previous : current);
+            this.output = {width: frame.width, height: frame.height, intra, records: recordBuffer, recordsChanged};
         }
-        this.previousIntra = accessUnit.intra;
+        this.previousIntra = pending || !frame ? accessUnit.intra : undefined;
+        return frame;
     }
 
     resetOutput() {
         this.output = undefined;
-        this.previousIntra = false;
+        this.previousIntra = undefined;
     }
 
     copyDetail(destination: Stream) {

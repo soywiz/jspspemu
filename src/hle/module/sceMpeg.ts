@@ -502,7 +502,7 @@ export class sceMpeg {
 			if (mpeg.rawVideo && readyAt !== undefined) {
 				return output(mpeg, mpeg.rawVideo.complete(readyAt, frame, mpeg.decoder, ycbcr));
 			}
-			mpeg.videoCodec?.update(bytes, frame);
+			if (mpeg.videoCodec) frame = mpeg.videoCodec.update(bytes, frame, () => mpeg.decoder?.flush(ycbcr));
 			return output(mpeg, frame ? [frame] : []);
 		}, () => SceKernelErrors.ERROR_MPEG_NO_DATA);
 		return new WaitingThreadInfo(ycbcr ? 'sceMpegAvcDecodeYCbCr' : 'sceMpegAvcDecode', mpeg, result, AcceptCallbacks.NO, Compensate.NO, () => {
