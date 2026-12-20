@@ -330,6 +330,7 @@ export class PspGpuList {
     }
 
 	primBatchPrimitiveType: number = -1;
+    private batchCull?: number;
 
 	finishPrimBatch(footprint?: TextureFootprint) {
 		if (this.gpu.drawBuffer.hasElements) {
@@ -338,6 +339,12 @@ export class PspGpuList {
             this.primBatchPrimitiveType = -1;
             if (this.gpu.drawBuffer.discardAntialiasLines(this.state, primitive)) return;
             const batch = this.gpu.drawBuffer.createBatch(this.state, primitive, footprint);
+            if (this.batchCull !== undefined) {
+                // Only the host draw uses the first direction. Keep the final
+                // CULL register for subsequent PRIMs and GE context saves.
+                batch.stateData[Op.CULL] = this.batchCull;
+                this.batchCull = undefined;
+            }
             this.gpu.queueBatch(batch);
 			if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
 			this.stats.batchCount++;
@@ -579,6 +586,13 @@ export class PspGpuList {
 				case Op.VADDR: state.vertexAddress = state.getAddressRelativeToBaseOffset(p); break;
 				case Op.OFFSETADDR: state.baseOffset = p << 8; break;
 				case Op.ORIGIN: state.baseOffset = instructionPC4 << 2; break;
+                case Op.CULL:
+                    if (state.data[op] === p || !this.gpu.drawBuffer.hasElements) break;
+                    if (p <= 1 && state.data[op] <= 1 && this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
+                        this.gpu.drawBuffer.canBatchStripCull(state, this.vertexInfo)) {
+                        this.batchCull ??= state.data[op];
+                    } else this.finishPrimBatch();
+                    break;
 
 				default: if (state.data[op] != p) this.finishPrimBatch(); break;
 			}
@@ -773,6 +787,8 @@ export class PspGpuList {
         if (batchFans) this.primBatchPrimitiveType = PrimitiveType.Triangles;
         let batchPrimCount = this.batchPrimCount | 0;
         const drawBuffer = this.gpu.drawBuffer;
+        const reverse = this.batchCull !== undefined && this.state.culling.enabled &&
+            this.batchCull !== this.state.culling.direction;
         let p2 = 0;
         let vertex2Count = 0;
         let totalVertexCount = 0;
@@ -799,11 +815,11 @@ export class PspGpuList {
 				drawBuffer.addTriangleFanIndices(vertex2Count);
 			} else if (joinStrip) {
 				for (let i = 0; i < vertex2Count; i += 3) {
-					drawBuffer.joinTriangleStrip();
+					drawBuffer.joinTriangleStrip(reverse);
 					drawBuffer.addVerticesIndices(3);
 				}
 			} else {
-				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.joinTriangleStrip();
+				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.joinTriangleStrip(reverse);
 				drawBuffer.addVerticesIndices(vertex2Count);
 			}
 			totalVertexCount += vertex2Count;

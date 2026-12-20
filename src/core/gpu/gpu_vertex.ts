@@ -736,14 +736,28 @@ export class OptimizedDrawBuffer {
             batchRenderers.get(this)?.fastMeshBatching === true;
     }
 
-    joinTriangleStrip() {
+    canBatchStripCull(state: GpuState, format: VertexInfo) {
+        // Mipmapped 3D meshes can use hardware interpolation across the
+        // entire draw. Keep small pixel-aligned blits on their own UV planes.
+        const renderer = this.renderer;
+        const texture = state.texture;
+        return renderer?.fastMeshBatching && renderer.enableBilinear && this.vertexIndex < 65536 &&
+            !format.hasIndex && !format.hasWeight && !format.transform2D && format.realMorphingVertexCount === 1 &&
+            format.hasPosition && format.hasTexture && state.clipPlane.enabled && state.depthTest.enabled &&
+            state.isTextured && texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS &&
+            texture.mipmapMaxLevel > 0 && (texture.filterMinification & texture.filterMagnification & 1) !== 0 &&
+            !Memory.isVramAddress(texture.mipmap.address);
+    }
+
+    joinTriangleStrip(reverse = false) {
         const count = this.indexOffset - this.batchIndexOffset;
         if (!count) return;
         this.reserveIndices(3);
         this.indices[this.indexOffset++] = this.vertexIndex - 1;
         this.indices[this.indexOffset++] = this.vertexIndex;
-        // Every independent GE strip starts with even winding.
-        if (count & 1) this.repeatNextIndex();
+        // An odd start flips winding without changing the last vertex of
+        // each triangle. Use it when the guest switched front faces.
+        if ((count & 1) !== Number(reverse)) this.repeatNextIndex();
     }
 }
 

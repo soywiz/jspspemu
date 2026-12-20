@@ -3801,6 +3801,66 @@ describe('gpu', () => {
         assert.equal(run(0x100000, 0x1133, true, false), '4,4');
     });
 
+    it('batches cull changes on mipmapped strips while preserving front faces and the last GE direction', () => {
+        const run = (fastMeshBatching: boolean, cull = 1, mipmaps = 1, first = 0) => {
+            const memory = new TestMemory(0x11000);
+            const display = new DummyPspDisplay();
+            const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+            gpu.drawBuffer.setRenderer({fastMeshBatching, enableBilinear: true, captureTexture: () => undefined});
+            const op = GpuOpCodes;
+            const cmd = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+            const strip = (count: number) => cmd(op.PRIM, (PrimitiveType.TriangleStrip << 16) | count);
+            const commands = [
+                cmd(op.VERTEXTYPE, (NumericEnum.Float << 7) | NumericEnum.Float),
+                cmd(op.CLIPENABLE, 1), cmd(op.ZTESTENABLE, 1), cmd(op.CULLFACEENABLE, cull),
+                cmd(op.TEXTUREMAPENABLE, 1), cmd(op.TEXADDR0, 0x10400), cmd(op.TEXBUFWIDTH0, 4),
+                cmd(op.TSIZE0, 0x0202), cmd(op.TPSM, PixelFormat.RGBA_8888), cmd(op.TFLT, 0x107),
+                cmd(op.TMODE, mipmaps << 16), cmd(op.TEXADDR1, 0x10500), cmd(op.TEXBUFWIDTH1, 2), cmd(op.TSIZE1, 0x0101),
+                cmd(op.VADDR, 0x10100), cmd(op.CULL, first), strip(3),
+                cmd(op.CULL, first ^ 1), strip(4), strip(3),
+                cmd(op.CULL, first), strip(4), cmd(op.CULL, first ^ 1), strip(3),
+                cmd(op.PRIM, (PrimitiveType.KeepPrevious << 16) | 1), cmd(op.END),
+            ];
+            commands.forEach((value, i) => memory.sw(0x10000 + i * 4, value));
+            const source = memory.getPointerDataView(0x10100, 18 * 20);
+            for (let i = 0; i < 18; i++) source.setFloat32(i * 20 + 8, i, true);
+            let draws = 0;
+            const faces: string[] = [];
+            gpu.onDrawBatches.add((buffer, batches) => {
+                const view = new DataView(buffer.getData().buffer);
+                for (const batch of batches) {
+                    draws++;
+                    const indices = primitiveIndices(batch.primType, buffer.getIndices().subarray(batch.indexLow, batch.indexHigh), false);
+                    for (let i = 0; i < indices.length; i += 3) {
+                        const [a, b, c] = Array.from(indices.subarray(i, i + 3),
+                            index => view.getFloat32(batch.dataLow + index * 20 + 8, true));
+                        if (a === b || b === c || a === c) continue;
+                        faces.push((cull && batch.stateData[op.CULL] ? [b, a, c] : [a, b, c]).join());
+                    }
+                }
+            });
+            gpu.register();
+            try {
+                gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+                Microtask.execute();
+                display.vblank.dispatch(1);
+                assert.equal(gpu.state.culling.direction, first ^ 1);
+                assert.equal(gpu.state.vertexAddress, 0x10100 + 18 * 20);
+                return {draws, faces: faces.join(';')};
+            } finally {
+                gpu.unregister();
+            }
+        };
+        for (const cull of [0, 1]) for (const first of [0, 1]) {
+            const separate = run(false, cull, 1, first);
+            const joined = run(true, cull, 1, first);
+            assert.equal(separate.draws, 5);
+            assert.equal(joined.faces, separate.faces);
+            assert.equal(joined.draws, 2);
+        }
+        assert.equal(run(true, 1, 0).draws, 5);
+    });
+
     it('joins complete mesh triangles to long strips without changing GE winding or continuation', () => {
         const run = (fastMeshBatching: boolean, stripCount = 19, triangleCount = 6, through = false) => {
             const memory = new TestMemory(0x11000);
