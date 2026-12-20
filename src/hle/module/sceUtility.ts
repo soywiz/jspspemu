@@ -392,8 +392,9 @@ export class sceUtility {
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
         dialog.pointer.sliceFrom(dataSizeOffset).writeUInt32(dialog.params.dataSize);
         const {mode, icon0FileData} = dialog.params;
-        if (result === 0 && icon0FileData.bufferPointer && (mode === PspUtilitySavedataMode.Autoload ||
-            mode === PspUtilitySavedataMode.Load || mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ReadSecure)) {
+        const loaded = mode === PspUtilitySavedataMode.Autoload || mode === PspUtilitySavedataMode.Load ||
+            mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ReadSecure;
+        if (result === 0 && icon0FileData.bufferPointer && loaded) {
             const offset = SceUtilitySavedataParam.struct.offsetOfField('icon0FileData') + PspUtilitySavedataFileData.struct.offsetOfField('size');
             dialog.pointer.sliceFrom(offset).writeUInt32(icon0FileData.size);
         }
@@ -401,9 +402,10 @@ export class sceUtility {
             const nameOffset = SceUtilitySavedataParam.struct.offsetOfField('saveName');
             dialog.pointer.sliceFrom(nameOffset).writeStringz(dialog.params.saveName.slice(0, 19));
         }
-        if (result === 0 && dialog.params.mode === PspUtilitySavedataMode.Files) {
+        // Games inspect bind separately from the result to identify local saves.
+        if (result === 0 && (loaded || mode === PspUtilitySavedataMode.Read || mode === PspUtilitySavedataMode.Files)) {
             const bindOffset = SceUtilitySavedataParam.struct.offsetOfField('bind');
-            dialog.pointer.sliceFrom(bindOffset).writeUInt32(1021);
+            dialog.pointer.sliceFrom(bindOffset).writeUInt32(0x3fd);
         }
         dialog.status = DialogStepEnum.SUCCESS;
         return 0;

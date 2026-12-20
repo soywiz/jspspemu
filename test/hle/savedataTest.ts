@@ -255,6 +255,26 @@ function savedataFixture(id: string) {
 }
 
 describe('savedata writes', () => {
+    it('reports the PSP bind status only after a successful load', async () => {
+        const {request, run} = savedataFixture('savedata-bind');
+        const save = request(1, 'ABC');
+        assert.equal(await run(save), 0);
+        assert.equal(save.sliceFrom(0x34).readUInt32(), 0);
+        for (const mode of [0, 2, 15]) { // AUTOLOAD, LOAD, READSECURE
+            const missing = request(mode, 'MISSING');
+            missing.sliceFrom(0x34).writeUInt32(123);
+            assert.ok(await run(missing));
+            assert.equal(missing.sliceFrom(0x34).readUInt32(), 123);
+            const load = request(mode, 'ABC');
+            assert.equal(await run(load), 0);
+            assert.equal(load.sliceFrom(0x34).readUInt32(), 0x3fd);
+        }
+        assert.equal(await run(request(14, 'NORMAL')), 0);
+        const read = request(16, 'NORMAL');
+        assert.equal(await run(read), 0);
+        assert.equal(read.sliceFrom(0x34).readUInt32(), 0x3fd);
+    });
+
     it('preserves legacy SFO text bytes alongside UTF-8 titles when saving and updating metadata', async () => {
         const {storage, request, run} = savedataFixture('savedata-text');
         const save = request(1, 'ABC');
@@ -543,6 +563,7 @@ describe('Memory Stick save and load dialogs', () => {
         assert.equal(utility.sceUtilitySavedataGetStatus(), 3);
         assert.equal(p.result(), 0);
         assert.equal(p.params.sliceFrom(0x4c).readStringz(20), 'B');
+        assert.equal(p.params.sliceFrom(0x34).readUInt32(), 0x3fd);
         assert.equal(p.context.memory.getPointerStream(0x10000, 1)!.readUInt8(), 2);
     });
 
