@@ -340,6 +340,22 @@ export abstract class Memory {
         }
     }
 
+    // A CPU-written scanline can share its page with GPU-owned padding.
+    // Bound a run of reads by the next possible GPU byte, without fetching it.
+    readableVramEnd(start: number) {
+        let end = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE;
+        for (const write of this.pendingVramWrites.keys()) {
+            if (write.end <= start || write.start >= end) continue;
+            let first = Math.max(start, write.start);
+            for (const range of write.overwritten ?? []) {
+                if (range.start > first) break;
+                first = Math.max(first, range.end);
+            }
+            if (first < write.end) end = Math.min(end, first);
+        }
+        return end;
+    }
+
     get vramTranslation() { return this.edramTranslation; }
 
     takeCpuVramWrites(start: number, size: number, pitch = size) {

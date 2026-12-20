@@ -15,6 +15,8 @@ type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessag
 export class GeListClient implements GeInterface {
     private sequence = 0;
     private canOverwriteVram = false;
+    private readableStart = 0;
+    private readableEnd = 0;
     private work = 0;
     private flushed = 0;
     private stallList?: number;
@@ -107,6 +109,7 @@ export class GeListClient implements GeInterface {
         if (this.failure) throw this.failure;
         this.stallList = undefined;
         this.canOverwriteVram = false;
+        this.readableEnd = 0;
         this.port.postMessage(request, transfer);
     }
 
@@ -133,7 +136,7 @@ export class GeListClient implements GeInterface {
     private resolveVram(start: number, size: number, writing: boolean, rows?: DisplayRows) {
         // After drawing finishes, the CPU owns the bytes it replaces until
         // the next GE request publishes the merged ranges.
-        if (writing && this.canOverwriteVram) return;
+        if (this.canOverwriteVram && (writing || (start >= this.readableStart && start + size <= this.readableEnd))) return;
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const pages = this.mailbox.pendingVram;
         const first = Math.max(0, Math.floor((start - base) / gePageSize));
@@ -141,7 +144,10 @@ export class GeListClient implements GeInterface {
         for (let page = first; page < last; page++) {
             if (!Atomics.load(pages, page)) continue;
             if (this.canOverwriteVram && this.memory.cpuVramWritesCover(start, size)) return;
-            this.canOverwriteVram = this.command({kind: 'accessVram', start, size, writing, rows}) === 1;
+            const result = this.command({kind: 'accessVram', start, size, writing, rows});
+            this.canOverwriteVram = result > 0;
+            this.readableStart = start;
+            this.readableEnd = result;
             return;
         }
     }

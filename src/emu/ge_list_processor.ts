@@ -276,7 +276,9 @@ export class GeListProcessor {
                 if (command.writing && gpu.canDeferVramStores) return 1;
                 this.memory.readVramRange(command.start, command.size, command.rows);
                 this.publishPendingVram();
-                return 0;
+                // While no list can run, the CPU may also convert these bytes
+                // in place. Its next message invalidates the run before GE work.
+                return gpu.canDeferVramStores ? this.memory.readableVramEnd(command.start) : 0;
             case 'flushVram':
                 this.memory.flushVramWrites();
                 this.publishPendingVram();

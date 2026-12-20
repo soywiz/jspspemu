@@ -1186,6 +1186,56 @@ describe('gpu', () => {
         }
     });
 
+    it('converts CPU-written rows in place with one GE check per row and keeps the padding on the GPU', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+        }, async () => {}, () => {});
+        let commands = 0, downloads = 0;
+        const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
+            commands++;
+            processor.handle(request);
+        }, close() {}};
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const produce = () => {
+            ge.deferVramWrite(base, 96, 32, bytes => {
+                if (bytes) { bytes.fill(0x7b); downloads++; }
+            });
+            mailbox.pendingVram[0] = 1;
+        };
+        try {
+            produce();
+            for (let y = 0; y < 3; y++) {
+                for (let x = 0; x < 6; x++) cpu.sw(base + 32 * y + x * 4, 10 * y + x);
+            }
+            client.drawSync(SyncType.Peek); // Publish the CPU writes before the conversion.
+            const before = commands;
+            for (let y = 0; y < 3; y++) {
+                for (let x = 0; x < 6; x++) {
+                    const pixel = cpu.lwu(base + 32 * y + x * 4);
+                    assert.equal(pixel, 10 * y + x);
+                    cpu.sh(base + 16 * y + x * 2, pixel + 100);
+                }
+            }
+            assert.equal(commands - before, 3);
+            assert.equal(downloads, 0);
+            assert.equal(cpu.lwu(base + 88), 0x7b7b7b7b);
+            assert.equal(downloads, 1);
+            assert.equal(cpu.lhu(base + 42), 125);
+            client.flushVram();
+            produce();
+            assert.equal(cpu.lwu(base + 64), 0x7b7b7b7b);
+            assert.equal(downloads, 2);
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
     it('replaces resident bytes without downloading old pixels once drawing has finished', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

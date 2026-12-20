@@ -35,6 +35,8 @@ export type GeCommand =
     {kind: 'saveContext' | 'restoreContext'; bytes: number} |
     {kind: 'stack'; bytes: number; index: number} |
     {kind: 'registers'} |
+    // Reply: 0 requires further checks, 1 permits stores, a VRAM address
+    // also permits reads from start up to that exclusive bound.
     {kind: 'accessVram'; start: number; size: number; writing: boolean; rows?: DisplayRows} |
     {kind: 'flushVram'};
 
