@@ -17,6 +17,22 @@ export class sceUmdUser {
     private callbackId = 0;
     private readonly waiters = new KernelWaitQueue<number>(this, 'sceUmdWaitDriveStat');
     private activated = true;
+    private allowReplace = false;
+
+    get replacementAllowed() { return this.allowReplace; }
+
+    @nativeFunction(0x87533940, 200)
+    @U32 sceUmdReplaceProhibit() {
+        if (!(this.sceUmdGetDriveStat() & PspUmdState.PSP_UMD_READABLE)) return SceKernelErrors.ERROR_UMD_NOT_READY;
+        this.allowReplace = false;
+        return 0;
+    }
+
+    @nativeFunction(0xCBE9F02A, 200)
+    @U32 sceUmdReplacePermit() {
+        this.allowReplace = true;
+        return 0;
+    }
 
 	@nativeFunction(0xAEE7404D, 150)
 	@U32 sceUmdRegisterUMDCallBack(@I32 callbackId: number) {
