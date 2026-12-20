@@ -4,7 +4,9 @@ import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
 import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
-import {maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer} from '../src/core/gpu/gpu_vertex';
+import {maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
+import {ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
+import {FramebufferSnapshot} from '../src/core/gpu/webgpu/readback';
 import {WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {PixelFormat} from '../src/core/pixelformat';
@@ -531,6 +533,44 @@ describe('WebGPU scaled edges', () => {
             } finally {
                 driver.dispose();
             }
+        }
+    });
+
+    it('keeps 1:1 texel centers when a wrapping sprite texture stays on the GPU', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x14c000;
+        data[Op.VERTEXTYPE] = 0x800102;
+        data[Op.TEXADDR0] = address & 0xffffff;
+        data[Op.TEXBUFWIDTH0] = 0x040200;
+        data[Op.TSIZE0] = 0x0909;
+        data[Op.TWRAP] = 0x101;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = false;
+            driver.setFramebufferSize(960, 544);
+            const packed = driver['device'].createBuffer({size: 512 * 274 * 4, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const words = new Uint32Array(packed.getMappedRange());
+            for (let i = 0; i < words.length; i++) words[i] = i & 1 ? 0xff00ff00 : 0xff0000ff;
+            packed.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => packed.destroy(), packed);
+            buffer.setRenderer({fastTextureScale: 2, captureTexture: (_, end) => {
+                assert.equal(end, 274);
+                return new ResidentFramebufferTexture([{snapshot, offset: 0, first: 0, end: end!, x: 0, width: 512}],
+                    512, 512, 512, PixelFormat.RGBA_8888, memory, address, undefined, end);
+            }});
+            const vertices = Int16Array.of(0, 0, 0, 0, 0, 480, 272, 480, 272, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
+            releaseResidentTexture(batch);
+            snapshot.release();
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            for (let x = 0; x < 128; x++) assert.equal(color(x, 2), x & 2 ? 0x00ff00 : 0x0000ff);
+        } finally {
+            driver.dispose();
         }
     });
 

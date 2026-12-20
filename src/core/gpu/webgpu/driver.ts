@@ -852,7 +852,13 @@ export class WebGpuPspDrawDriver {
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
         if (spriteTexturePlane && this.frame.ratio > 1 && !texture.mipmapMaxLevel && vs.texture !== NumericEnum.Byte) {
             if (feedback && !blending) effects |= Effect.MaskedSprite;
-            else if (!this.preciseBlending && !resident && this.frame.colorStride >= drawWidth) effects |= Effect.ScaledSprite;
+            else if (!this.preciseBlending && this.frame.colorStride >= drawWidth) {
+                // A wrapped texture normally goes through RAM. Keep the same
+                // texel centers when its visible rows fit in a GPU snapshot.
+                if (!resident || (spriteMip.address & (Memory.EDRAM_SIZE - 1)) + spriteMip.sizeInBytes > Memory.EDRAM_SIZE) {
+                    effects |= Effect.ScaledSprite;
+                }
+            }
         }
         if (this.bicubicTextureScaling && image && this.enableBilinear && this.frame.ratio > 1 && !this.preciseBlending &&
             !resident && !texture.mipmapMaxLevel && !Memory.isVramAddress(spriteMip.address)) {

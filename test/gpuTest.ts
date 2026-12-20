@@ -238,6 +238,37 @@ describe('gpu', () => {
         assert.equal(copy(2), undefined);
     });
 
+    it('includes the bilinear filter margin for full-height one-to-one sprite copies', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x14c000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const draw = new OptimizedDrawBuffer(memory);
+        const copy = (scale: number, x = 480, v = 272, start = 0) => {
+            let rows: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows = end; return undefined; }});
+            draw.reset();
+            const vertices = new Uint16Array([0,start,0,0,0, 480,v,x,272,0]);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            draw.createBatch(state, PrimitiveType.Sprites);
+            return rows;
+        };
+        assert.equal(copy(2), 274);
+        assert.equal(copy(4), 274);
+        assert.equal(copy(0), undefined);
+        assert.equal(copy(2, 0), undefined);
+        assert.equal(copy(2, 480, 273), undefined);
+        assert.equal(copy(2, 480, 272, 1), undefined);
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(copy(2), undefined);
+    });
+
     it('keeps a through quad of two triangles inside its framebuffer despite a wrapping texture extent', () => {
         const state = new GpuState(), data = state.data;
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x14c000;
