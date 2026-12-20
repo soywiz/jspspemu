@@ -2194,6 +2194,20 @@ export class CpuState extends Instruction {
     int_vqmul() { this.vfpuQuaternionMultiply(this.VD, this.VS, this.VT); this.advance_pc(); }
 
     vfpuMinMax(destination: number, source: number, target: number, size: VectorSize, maximum: boolean) {
+        if (this.fastVfpuWithoutPrefixes) {
+            const s = getVectorRegs(source, size), t = getVectorRegs(target, size);
+            const out = getVectorRegs(destination, size);
+            const bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
+            // Select the original bits (T wins ties) before writing overlapping registers.
+            for (let lane = 0; lane < size; lane++) {
+                const a = bits[s[lane]], b = bits[t[lane]];
+                const order = vfpuMinMaxKey(a) - vfpuMinMaxKey(b);
+                result[lane] = (maximum ? order > 0 : order < 0) ? a : b;
+            }
+            for (let lane = 0; lane < size; lane++) bits[out[lane]] = result[lane];
+            this.eatPrefixes();
+            return;
+        }
         const left = new Int32Array(size), right = new Int32Array(size);
         this.vpfxs.transformValues(getVectorRegs(source, size).map(register => this.vfpr_i[register]), left, true);
         this.vpfxt.transformValues(getVectorRegs(target, size).map(register => this.vfpr_i[register]), right, true);

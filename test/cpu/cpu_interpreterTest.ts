@@ -179,6 +179,36 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr[8], 26);
     });
 
+    it('compares unprefixed VMIN and VMAX lanes directly, preserving overlap, ties and NaN bits', () => {
+        const config = new CpuConfig();
+        config.vfpuPrecision = 'fast';
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const bits = state.vfpr_i;
+        const source = [0x80000000, 0x7f800123, 0xbf800000, 0x007fffff];
+        const target = [0x00000001, 0x7f800000, 0xc0000000, 0x80000000];
+        Object_definePropertyTemporarilly(state['vpfxs'], 'transformValues', {
+            configurable: true, value: () => { throw new Error('Unprefixed comparisons should read registers directly'); },
+        }, () => {
+            for (const size of [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+                for (const maximum of [false, true]) {
+                    // Writing lane zero of C010 would overwrite lane one of R000.
+                    getVectorRegs(0x20, size).forEach((r, i) => bits[r] = source[i]);
+                    getVectorRegs(4, size).forEach((r, i) => bits[r] = target[i]);
+                    state.vfpuMinMax(1, 0x20, 4, size, maximum);
+                    const expected = maximum ? [1, source[1], source[2], target[3]] : target;
+                    getVectorRegs(1, size).forEach((r, i) => assert.equal(bits[r] >>> 0, expected[i]));
+                }
+            }
+        });
+        state.vfpr.set([1, 2, 3, 4]);
+        state.setVpfxs(0x1b);
+        state.setVpfxd(1 << 8);
+        state.vfpuMinMax(0x20, 0x20, 0x20, VectorSize.Quad, true);
+        assert.equal(state.vfpr.slice(0, 4).join(), '1,3,3,4');
+        assert.equal(state.vfprc[VFPU_CTRL.SPREFIX], 0xe4);
+        assert.equal(state.vfprc[VFPU_CTRL.DPREFIX], 0);
+    });
+
     it('moves and packs fast vertex lanes directly without losing aliases or the source latch', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';
