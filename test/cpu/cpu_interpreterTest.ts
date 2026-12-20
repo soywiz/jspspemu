@@ -51,6 +51,26 @@ describe("cpu_interpreter", () => {
         assert.equal(state.PC, 8);
     });
 
+    it('applies and consumes color conversion prefixes before overwriting the input pair', () => {
+        const memory = new TestMemory(1024);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+        memory.sw(0, 0xd0598080); // vt4444.q C000, C000
+        state.vfpr_i[0] = 123;
+        state.vfpr_i[32] = 456;
+        state.vfpr_i[64] = 0x76543210;
+        state.vfpr_i[96] = 0xfedcba98;
+        state.setVpfxs(0x1b); // wzyx
+        state.setVpfxt(0);
+        state.setVpfxd(1 << 9);
+        interpretCpuInstruction(state);
+        assert.equal(state.vfpr_i[0], 0x7531fdb9);
+        assert.equal(state.vfpr_i[32], 456);
+        assert.equal(state.readVfpuControl(VFPU_CTRL.SPREFIX), 0xe4);
+        assert.equal(state.readVfpuControl(VFPU_CTRL.TPREFIX), 0xe4);
+        assert.equal(state.readVfpuControl(VFPU_CTRL.DPREFIX), 0);
+        assert.equal(state.PC, 4);
+    });
+
     it('evaluates the VFPU reciprocal, division, subtraction and constants used by Cube', () => {
         const memory = new TestMemory(1024);
         memory.sw(0, 0xd0100103); // vrcp.s S030, S010

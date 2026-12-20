@@ -27,6 +27,10 @@ const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Read, Write,
 
 // Keep the VFPU register file in CpuState and share the dynarec's prefix and
 // overlap handling. Each operation can return directly to the running block.
+function packColors(state: CpuState, i: Instruction) {
+    state.vfpuPackColors(i.VD, i.VS, i.ONE_TWO, (i.IDATA >>> 16) & 3);
+}
+
 const vectors = {
     vsin: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Sine),
     vcos: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Cosine),
@@ -35,6 +39,7 @@ const vectors = {
     vrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Reciprocal),
     vzero: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0),
     vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
+    vidt: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1)))),
     vcst: (s, i) => s.vfpuConstant(i.VD, i.ONE_TWO, i.IMM5),
     vneg: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, true),
     vadd: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, false),
@@ -42,6 +47,8 @@ const vectors = {
     vmul: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vscl: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, true),
     vmov: (s, i) => s.vfpuMove(i.VD, i.VS, i.ONE_TWO),
+    vcmovt: (s, i) => s.vcmovtf(i.VCMOV_CC, true, i.VD, i.VS, i.ONE_TWO),
+    vcmovf: (s, i) => s.vcmovtf(i.VCMOV_CC, false, i.VD, i.VS, i.ONE_TWO),
     vdot: (s, i) => s.vfpuDot(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vhdp: (s, i) => s.vfpuDot(i.VD, i.VS, i.VT, i.ONE_TWO, true),
     vavg: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, true),
@@ -51,7 +58,13 @@ const vectors = {
     vpfxt: (s, i) => s.setVpfxt(i.IDATA),
     vpfxd: (s, i) => s.setVpfxd(i.IDATA),
     vs2i: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.SignedShortToInt),
+    vi2c: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.IntToSignedByte),
+    vi2uc: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.IntToUnsignedByte),
+    'vt4444.q': packColors,
+    'vt5551.q': packColors,
+    'vt5650.q': packColors,
     vi2f: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, -1),
+    vf2in: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, 0),
     vf2iz: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, 1),
     vqmul: (s, i) => s.vfpuQuaternionMultiply(i.VD, i.VS, i.VT),
     'vcrsp.t': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, i.ONE_TWO),

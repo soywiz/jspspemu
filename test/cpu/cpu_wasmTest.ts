@@ -1,4 +1,4 @@
-import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
+import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
@@ -289,6 +289,51 @@ describe('shared worker CPU blocks', () => {
         reset();
         assert.equal(blocks.execute(state, words.length), true);
         assert.equal(snapshot(), expected);
+    });
+
+    it('links vertex color conversions and conditional moves through a packed delay slot', async () => {
+        const words = [
+            0xd2008088, // vf2in.q C200, C000, 0
+            0xd03d888c, // vi2c.q S300, C200
+            0xd03c88ac, // vi2uc.q S301, C200
+            0xd0038091, // vidt.q C410
+            0xd2a69194, // vcmovt.q C500, C410, 6
+            0xd2ae9198, // vcmovf.q C600, C410, 6
+            0xd05a8490, // vt5551.q C400, C100
+            0xd05b849c, // vt5650.q C700, C100
+            0xdc00001b, // vpfxs [w,z,y,x]
+            0xde000200, // vpfxd masks the second output
+            0x03e00008, // jr ra
+            0xd0598484, // vt4444.q C100, C100
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(3);
+            state.writeVfpuControl(VFPU_CTRL.CC, 5);
+            [2 ** 24, -(2 ** 25), 2 ** 30, NaN].forEach((value, i) => state.vfpr[32 * i] = value);
+            [0xffff00ff, 0x801100ff, 0x7f5500ff, 0x00aa00ff].forEach((value, i) => state.vfpr_i[4 + 32 * i] = value);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = snapshot();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, state.RA);
+        assert.equal(snapshot(), expected);
+        assert.equal(state.vfpr_i[12], 0x7f40fe01);
+        assert.equal(state.vfpr_i[44] >>> 0, 0xff800002);
+        assert.equal(state.vfpr[20], 0);
+        assert.equal(state.vfpr[52], 3);
+        assert.equal(state.vfpr[24], 3);
+        assert.equal(state.vfpr[56], 1);
+        assert.equal(state.vfpr_i[16] >>> 0, 0x881ffc1f);
+        assert.equal(state.vfpr_i[60] >>> 0, 0xa81f501f);
+        assert.equal(state.vfpr_i[4], 0x750f0a0f);
+        assert.equal(state.vfpr_i[36] >>> 0, 0x801100ff);
     });
 
     it('keeps in-place packed coordinates and geometry linked through a vector branch', async () => {

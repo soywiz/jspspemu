@@ -152,13 +152,6 @@ function setVector(leftList: number[], generator: (index: number) => ANodeExpr) 
 	]);
 }
 
-function setVector_i(leftList: readonly number[], generator: (index: number) => ANodeExpr) {
-	return call_stm(`state.${CpuStateFields.vfpuStore_i}`, [
-		ast.array(leftList.map(item => imm32(item))),
-		ast.array(ArrayUtils.range(0, leftList.length).map(index => generator(index)))
-	]);
-}
-
 /*
 private AstNodeExpr Address_RS_IMM14(int Offset = 0)
 {
@@ -699,18 +692,13 @@ export class InstructionAst {
 		return call_stm(`state.${CpuStateFields.vfpuMatrixMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
 	}
 
-	'vt4444.q'(i: Instruction) { return this._vtXXX_q(i, `${CpuStateFields._vt4444_step}`); }
-	'vt5551.q'(i: Instruction) { return this._vtXXX_q(i, `${CpuStateFields._vt5551_step}`); }
-	'vt5650.q'(i: Instruction) { return this._vtXXX_q(i, `${CpuStateFields._vt5650_step}`); }
+	'vt4444.q'(i: Instruction) { return this.vfpuPackColors(i); }
+	'vt5551.q'(i: Instruction) { return this.vfpuPackColors(i); }
+	'vt5650.q'(i: Instruction) { return this.vfpuPackColors(i); }
 
-	_vtXXX_q(i: Instruction, func: string) {
-        const size = i.ONE_TWO;
-        if (size != 4) throw (new Error("Not implemented _vtXXXX_q for VectorSize=" + size));
-        const dest = getVectorRegs(i.VD, 2);
-        const src = readVector_i(i.VS, 4);
-        const result = setVector_i(dest, (index) => ast.call(`state.${func}`, [src[index * 2 + 0], src[index * 2 + 1]]));
+	private vfpuPackColors(i: Instruction) {
         this.eatPrefixes();
-		return result;
+        return call_stm(`state.${CpuStateFields.vfpuPackColors}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), imm32((i.IDATA >>> 16) & 3)]);
 	}
 
 	// CPU

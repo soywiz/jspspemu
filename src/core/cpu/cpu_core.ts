@@ -2362,16 +2362,26 @@ export class CpuState extends Instruction {
         this.advance_pc();
     }
 
-    private packVfpuColors(pack: (first: number, second: number) => number) {
-        const source = getVectorRegs(this.VS, VectorSize.Quad).map(register => this.vfpr_i[register]);
-        const destination = getVectorRegs(this.VD, VectorSize.Pair);
-        this.vfpuStore_i(destination, [pack(source[0], source[1]), pack(source[2], source[3])]);
+    vfpuPackColors(destination: number, source: number, size: VectorSize, format: number) {
+        const pack = format === 1 ? this._vt4444_step : format === 2 ? this._vt5551_step : this._vt5650_step;
+        const output = getVectorRegs(destination, size === VectorSize.Single ? VectorSize.Single : VectorSize.Pair);
+        // All formats read four colors before writing either packed word.
+        const input = CpuState.vfpuScratchLeft, result = CpuState.vfpuScratchRight;
+        this.readVfpuScratch(input, source, VectorSize.Quad, this.vpfxs);
+        result[0] = pack(input[0], input[1]);
+        result[1] = pack(input[2], input[3]);
+        this.vpfxd.storeTransformedValues(this.vfpr_i, output, result, true);
+        this.eatPrefixes();
+    }
+
+    private interpretVfpuColors() {
+        this.vfpuPackColors(this.VD, this.VS, this.ONE_TWO, (this.IDATA >>> 16) & 3);
         this.advance_pc();
     }
 
-    "int_vt4444.q"() { this.packVfpuColors(this._vt4444_step) }
-    "int_vt5551.q"() { this.packVfpuColors(this._vt5551_step) }
-    "int_vt5650.q"() { this.packVfpuColors(this._vt5650_step) }
+    "int_vt4444.q"() { this.interpretVfpuColors(); }
+    "int_vt5551.q"() { this.interpretVfpuColors(); }
+    "int_vt5650.q"() { this.interpretVfpuColors(); }
 
     // BRANCHES
 
