@@ -5,7 +5,7 @@ import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
 import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager, VFPU_CTRL} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
 import {Int32} from "../../src/global/struct";
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
@@ -131,6 +131,38 @@ describe("cpu_interpreter", () => {
         state.vfpuAddSubtract(0, 0, 1, VectorSize.Pair, false);
         assert.equal(state.vfpr_i[s[0]] >>> 0, 0x80000000);
         assert.equal(state.vfpr_i[s[1]], 0x7f800001);
+    });
+
+    it('compares against zero and sums overlapping VFPU lanes without allocating operand arrays', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const run = (fast: boolean, size: VectorSize, op: VfpuCompareOperation, prefix: number) => {
+            state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
+            state.vfpr.fill(0);
+            state.vfpr.set([-1, -0, -Infinity, NaN, 2 ** -128, 5, 6, 7]);
+            state.setVpfxt(prefix);
+            // Write a column crossing the input row before summing that column in place.
+            state.vfpuSetCompare(1, 0x20, 0x24, size, op);
+            assert.equal(state.readVfpuControl(VFPU_CTRL.TPREFIX), 0xe4);
+            const comparison = state.vfpr_i.slice().join();
+            state.vfpuSum(1, 1, size, false);
+            return comparison + '/' + state.vfpr_i[1];
+        };
+        for (const size of [VectorSize.Quad, VectorSize.Triple, VectorSize.Pair]) {
+            for (const op of [VfpuCompareOperation.LessThan, VfpuCompareOperation.GreaterOrEqual, VfpuCompareOperation.ThreeWay]) {
+                for (const prefix of [0xf000, 0xf055, 0x1b]) {
+                    const expected = run(false, size, op, prefix);
+                    Object_definePropertyTemporarilly(state, 'readVfpuBits', {
+                        configurable: true, value: () => { throw new Error('Temporary VFPU operand array'); },
+                    }, () => assert.equal(run(true, size, op, prefix), expected));
+                }
+            }
+        }
+        state.vfpr.set([1, 2, 3, 4]);
+        state.vfpuSum(0, 0x20, VectorSize.Quad, true);
+        assert.equal(state.vfpr[0], 2.5);
+        state.vfpr.set([-1, 1, 2 ** -130, -0]);
+        state.vfpuSum(0, 0x20, VectorSize.Quad, false);
+        assert.equal(state.vfpr_i[0], 0);
     });
 
     it('reads valid T swizzles directly in fast arithmetic before writing overlapping lanes', () => {

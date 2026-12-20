@@ -1876,12 +1876,25 @@ export class CpuState extends Instruction {
     int_vtfm3() { this.interpretVfpuTransform(VectorSize.Triple); }
     int_vtfm4() { this.interpretVfpuTransform(VectorSize.Quad); }
 
+    private static readonly averageWeights = [0, 0xf000, 0xf0ff, 0xff55, 0xffaa];
+
     vfpuSum(destination: number, source: number, size: VectorSize, average: boolean) {
-        const values = this.readVfpuBits(source, size, VectorSize.Quad);
-        const weights = [0, 0xf000, 0xf0ff, 0xff55, 0xffaa];
+        if (!average && this.fastVfpuWithoutPrefixes) {
+            const regs = getVectorRegs(source, size), floats = this.vfpr;
+            let sum = 0;
+            for (let lane = 0; lane < size; lane++) sum += dotOperand(floats[regs[lane]]);
+            // VFAD is a dot product with ones. Preserve the exceptional
+            // cases handled by vfpuDotBitsFast, including cancellation.
+            if (Number.isFinite(sum) && Math.abs(sum) >= minNormalFloat) {
+                floats[destination] = sum;
+                return;
+            }
+        }
+        const values = CpuState.vfpuScratchLeft, factors = CpuState.vfpuScratchRight;
+        this.readVfpuScratch(values, source, size, this.vpfxs);
         // The T prefix uses one, one half, one third or one quarter as a weight per lane.
-        const factors = this.readVfpuBits(source, size, VectorSize.Quad, this.vpfxt,
-            average ? 0xfff : 0xff, average ? weights[size] : 0xf055);
+        this.readVfpuScratch(factors, source, size, this.vpfxt,
+            average ? 0xfff : 0xff, average ? CpuState.averageWeights[size] : 0xf055);
         this.vfpuWriteImmediate(destination, this.config.vfpuDotProduct(values, factors));
     }
 
@@ -2110,20 +2123,40 @@ export class CpuState extends Instruction {
     int_vscl() { this.vfpuMultiply(this.VD, this.VS, this.VT, this.ONE_TWO, true); this.advance_pc(); }
 
     vfpuSetCompare(destination: number, source: number, target: number, size: VectorSize, operation: VfpuCompareOperation) {
-        const left = this.readVfpuBits(source, size);
-        const right = this.readVfpuBits(target, size, size, this.vpfxt);
-        const values = left.map((bits, lane) => {
-            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) return 0;
+        const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
+        const out = getVectorRegs(destination, size);
+        // A T prefix of [0,0,0,0] makes the target register irrelevant.
+        // Finish reading S before writing any overlapping destination lanes.
+        if (operation !== VfpuCompareOperation.ThreeWay && this.config.vfpuPrecision === 'fast' &&
+            !this.vpfxs.enabled && !this.vpfxd.enabled && this.vpfxt.enabled && this.vpfxt.getInfo() === 0xf000) {
+            const regs = getVectorRegs(source, size), floats = this.vfpr;
+            for (let lane = 0; lane < size; lane++) {
+                const s = dotOperand(floats[regs[lane]]);
+                left[lane] = Number(operation === VfpuCompareOperation.GreaterOrEqual ? s >= 0 : s < 0);
+            }
+            for (let lane = 0; lane < size; lane++) floats[out[lane]] = left[lane];
+            this.eatPrefixes();
+            return;
+        }
+        this.readVfpuScratch(left, source, size, this.vpfxs);
+        this.readVfpuScratch(right, target, size, this.vpfxt);
+        for (let lane = 0; lane < size; lane++) {
+            if (this.vpfxs.hasInvalidSwizzle(lane, size) || this.vpfxt.hasInvalidSwizzle(lane, size)) {
+                left[lane] = 0;
+                continue;
+            }
+            const bits = left[lane];
             const s = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(bits));
             const t = MathFloat.reinterpretIntAsFloat(vfpuFlushDenormal(right[lane]));
             if (operation === VfpuCompareOperation.ThreeWay) {
                 const difference = s - t;
                 const order = Number.isNaN(difference) ? vfpuMinMaxKey(bits) - vfpuMinMaxKey(right[lane]) : difference;
-                return order > 0 ? 0x3f800000 : order < 0 ? 0xbf800000 : 0;
+                left[lane] = order > 0 ? 0x3f800000 : order < 0 ? 0xbf800000 : 0;
+            } else {
+                left[lane] = (operation === VfpuCompareOperation.GreaterOrEqual ? s >= t : s < t) ? 0x3f800000 : 0;
             }
-            return (operation === VfpuCompareOperation.GreaterOrEqual ? s >= t : s < t) ? 0x3f800000 : 0;
-        });
-        this.vpfxd.storeTransformedValues(this.vfpr_i, getVectorRegs(destination, size), values, true,
+        }
+        this.vpfxd.storeTransformedValues(this.vfpr_i, out, left, true,
             operation === VfpuCompareOperation.ThreeWay);
         this.eatPrefixes();
     }
