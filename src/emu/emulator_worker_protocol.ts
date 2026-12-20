@@ -18,7 +18,7 @@ export type EmulatorWorkerReply =
     {kind: 'stateSlots'; slots: number[]} |
     {kind: 'result'; id: number; slots: number[]; title?: string; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |
-    {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean} |
+    {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean; guestMs: number} |
     {kind: 'dialog'; token: number; message: string; options: Omit<SystemMessageOptions, 'signal'>} |
     {kind: 'dismissDialog'; token?: number} |
     {kind: 'gameIcon'; data: Uint8Array} |

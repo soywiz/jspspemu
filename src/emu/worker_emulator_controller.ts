@@ -122,7 +122,8 @@ export class WorkerEmulatorController implements DebugRenderer {
                 break;
             case 'audio':
                 session.audio.add(message.channel);
-                void this.audio.playDataAsync(message.channel, message.channels, message.data, message.left, message.right, message.rate, message.realtime)
+                void this.audio.playDataAsync(message.channel, message.channels, message.data, message.left, message.right,
+                    message.rate, message.realtime, message.guestMs)
                     .finally(() => { if (this.session === session) this.sendCpu({kind: 'audioDone', token: message.token}); });
                 break;
             case 'dialog': {

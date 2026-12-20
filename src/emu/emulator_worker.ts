@@ -99,7 +99,7 @@ class WorkerRuntime {
             const data = samples.slice();
             this.sounds.set(token, () => resolve(0));
             reply({kind: 'audio', token, channel, channels, data, left, right, rate: emulator.audio.getChannelFrequency(channel),
-                realtime: emulator.audio.isClockedChannel(channel)}, [data.buffer]);
+                realtime: emulator.audio.isClockedChannel(channel), guestMs: emulator.context.threadManager.clock.microseconds / 1000}, [data.buffer]);
         }));
     }
 

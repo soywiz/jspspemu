@@ -38,4 +38,5 @@ import './cpu/cpu_interpreterTest';
 import './cpu/cpu_dynarecTest';
 import './cpu/cpu_wasmTest';
 import './displayTest';
+import './audioOutputTest';
 import './codegen/reloopertest';

@@ -1,6 +1,8 @@
-import {PromiseFast} from "../global/utils";
 import {waitAsync} from "../global/async";
 import {convertS16ToF32} from "../core/audio";
+import {AudioTempo, StereoOverlap} from "./audioTempo";
+
+const callbackFrames = 1024;
 
 export class PspAudioBuffer {
     offset: number = 0;
@@ -30,16 +32,22 @@ export class PspAudioBuffer {
     }
 }
 
-class Audio2Channel {
+export class Audio2Channel {
     private buffers: PspAudioBuffer[] = [];
+    private queuedFrames = 0;
+    private priming = 0;
+    private silentFrames = Infinity;
+    private readonly overlap = new StereoOverlap(callbackFrames);
+    private realtime = false;
+    private correction = 0;
     private node?: ScriptProcessorNode;
     private sourceRate = 0;
     private sourcePosition = 0;
     currentBuffer: PspAudioBuffer | undefined | null;
 
-    constructor(public id: number, public context: AudioContext | null) {
+    constructor(public id: number, public context: AudioContext | null, private readonly tempo = new AudioTempo()) {
         if (this.context) {
-            this.node = this.context.createScriptProcessor(1024, 2, 2)
+            this.node = this.context.createScriptProcessor(callbackFrames, 2, 2)
             this.node.addEventListener("audioprocess", (e) => {
                 this.process(e)
             })
@@ -56,6 +64,9 @@ class Audio2Channel {
         this.currentBuffer = null;
         for (const buffer of this.buffers) buffer.resolve();
         this.buffers.length = 0;
+        this.queuedFrames = this.priming = this.sourcePosition = 0;
+        this.silentFrames = Infinity;
+        this.overlap.clear();
     }
 
     process(e: AudioProcessingEvent) {
@@ -63,11 +74,16 @@ class Audio2Channel {
         const right = e.outputBuffer.getChannelData(1);
         const sampleCount = left.length;
         const hidden = document.hidden;
+        if (this.priming > 0) {
+            this.priming--;
+            return;
+        }
 
-        for (let n = 0; n < sampleCount; n++) {
-            if (!this.currentBuffer) {
-                if (this.buffers.length == 0) {
-                    //console.warn(`Incomplete audio sampleCount=${sampleCount}, n=${n}`)
+        let n = this.overlap.begin(left, right);
+        while (n < sampleCount) {
+            if (!this.currentBuffer || this.currentBuffer.available < 2) {
+                if (!this.buffers.length) {
+                    this.silentFrames += sampleCount - n;
                     break;
                 }
 
@@ -75,19 +91,24 @@ class Audio2Channel {
                     this.buffers[m].resolve()
                 }
 
-                this.currentBuffer = this.buffers.shift();
-                this.currentBuffer?.resolve()
+                this.currentBuffer = this.buffers.shift()!;
+                this.queuedFrames -= this.currentBuffer.length / 2;
             }
-
-            if (this.currentBuffer != null && this.currentBuffer.available >= 2) {
-                left[n] = this.currentBuffer.read()
-                right[n] = this.currentBuffer.read()
-            } else {
-                this.currentBuffer = null;
-                n--;
+            const buffer = this.currentBuffer;
+            const end = n + Math.min(sampleCount - n, buffer.available >> 1);
+            while (n < end) {
+                left[n] = buffer.read();
+                right[n++] = buffer.read();
             }
-
-            if (hidden) left[n] = right[n] = 0;
+        }
+        if (n === sampleCount && this.realtime && this.tempo.speed < 1) {
+            this.overlap.finish(left, right, Math.max(0.4, Math.min(1, this.tempo.speed + this.correction)));
+        } else {
+            this.overlap.clear();
+        }
+        if (hidden) {
+            left.fill(0);
+            right.fill(0);
         }
     }
 
@@ -97,22 +118,37 @@ class Audio2Channel {
             return 0
         }
 
-        if (realtime && this.buffers.length >= 8) this.buffers.shift()?.resolve();
-        if (this.buffers.length < 8) {
-            //if (this.buffers.length < 16) {
-            //(data.length / 2)
-            this.buffers.push(new PspAudioBuffer(null, data));
-            //return 0;
-            return 0
-        } else {
-            return new Promise<number>((resolved, rejected) => {
-                this.buffers.push(new PspAudioBuffer(resolved, data));
-                return 0;
-            });
+        if (data.length < 2) return 0;
+        const frames = data.length / 2;
+        this.realtime = realtime;
+        if (realtime) {
+            // Clocked PSP channels cannot wait for the browser. Leave two
+            // callbacks of slack for worker jitter, even with a single packet.
+            if (this.silentFrames >= this.context!.sampleRate / 4) this.priming = 2;
+            // Limit queued time, not packet count. Eight 64-frame packets
+            // would fill only half of one callback.
+            const limit = this.context!.sampleRate / 8;
+            while (this.buffers.length && this.queuedFrames - this.buffers[0].length / 2 >= limit) {
+                const dropped = this.buffers.shift()!;
+                this.queuedFrames -= dropped.length / 2;
+                dropped.resolve();
+            }
+            // Correct drift over the next half second. Measure *before* each
+            // arrival so a long packet does not look like excess latency.
+            const ahead = this.queuedFrames + this.overlap.pending + (this.currentBuffer?.available ?? 0) / 2;
+            this.correction = 2 * (ahead / this.context!.sampleRate - 0.04);
         }
+        this.silentFrames = 0;
+        this.queuedFrames += frames;
+        if (!realtime && this.buffers.length >= 8) {
+            return new Promise<number>(resolve => this.buffers.push(new PspAudioBuffer(resolve, data)));
+        }
+        this.buffers.push(new PspAudioBuffer(null, data));
+        return 0;
     }
 
-    playDataAsync(channels: number, data: Int16Array, leftVolume: number, rightVolume: number, sourceRate: number, realtime: boolean): Promise<any> {
+    playDataAsync(channels: number, data: Int16Array, leftVolume: number, rightVolume: number, sourceRate: number, realtime: boolean, guestMs?: number): Promise<any> {
+        if (realtime && guestMs !== undefined) this.tempo.observe(guestMs);
         const samples = convertS16ToF32(channels, data, leftVolume, rightVolume);
         const outputRate = this.context?.sampleRate;
         if (!outputRate || samples.length === 0) return this.playAsync(samples, realtime);
@@ -141,6 +177,7 @@ class Audio2Channel {
 
 export class Html5Audio2 {
     private channels = new Map<number, Audio2Channel>();
+    private tempo = new AudioTempo();
     private context: AudioContext | null = null;
 
     constructor() {
@@ -181,7 +218,7 @@ export class Html5Audio2 {
     }
 
     getChannel(id: number): Audio2Channel {
-        if (!this.channels.has(id)) this.channels.set(id, new Audio2Channel(id, this.context));
+        if (!this.channels.has(id)) this.channels.set(id, new Audio2Channel(id, this.context, this.tempo));
         return this.channels.get(id)!;
     }
 
@@ -193,9 +230,10 @@ export class Html5Audio2 {
         const channel = this.channels.get(id);
         this.channels.delete(id);
         channel?.stop();
+        if (!this.channels.size) this.tempo = new AudioTempo();
     }
 
-    playDataAsync(id: number, channels: number, data: Int16Array, leftVolume: number, rightVolume: number, sourceRate = 44100, realtime = false) {
-        return this.getChannel(id).playDataAsync(channels, data, leftVolume, rightVolume, sourceRate, realtime);
+    playDataAsync(id: number, channels: number, data: Int16Array, leftVolume: number, rightVolume: number, sourceRate = 44100, realtime = false, guestMs?: number) {
+        return this.getChannel(id).playDataAsync(channels, data, leftVolume, rightVolume, sourceRate, realtime, guestMs);
     }
 }

@@ -125,7 +125,7 @@ export class EmulatorController {
         });
         emulator.audio.onPlayDataAsync.add((id: number, channels: number, data: Int16Array, left: number, right: number) => {
             return audio.playDataAsync(id, channels, ArrayBufferUtils.cloneInt16Array(data), left, right,
-                emulator.audio.getChannelFrequency(id), emulator.audio.isClockedChannel(id));
+                emulator.audio.getChannelFrequency(id), emulator.audio.isClockedChannel(id), emulator.context.threadManager.clock.microseconds / 1000);
         });
         emulator.audio.onStart.add(id => audio.startChannel(id));
         emulator.audio.onStop.add(id => audio.stopChannel(id));
