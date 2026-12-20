@@ -714,10 +714,10 @@ export abstract class Memory {
         return {buffer: this.getBuffer(address), start, end: start + size};
     }
 
-    // Both ranges are already validated and the destination is a contiguous
-    // physical VRAM range. A GE upload replaces bytes without reading them.
+    // Both physical ranges are contiguous and disjoint. Only the source
+    // needs to resolve pending pixels before the GE replaces the destination.
     copyToVram(from: number, to: number, length: number) {
-        const source = this.getPointerU8Array(from, length);
+        const source = this.readBytes(from, length);
         new Uint8Array(this.getBuffer(to), this.getOffsetInBuffer(to), length).set(source);
         this.overwriteVramWrites(to, to + length);
         this.markVramWrite(to, length);

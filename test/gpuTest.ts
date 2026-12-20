@@ -2206,6 +2206,29 @@ describe('gpu', () => {
         assert.equal(downloads, 1);
     });
 
+    it('reads the TRXKICK source while leaving the old VRAM destination lazy', () => {
+        const memory = createMemory(0x1000), base = Memory.DEFAULT_FRAME_ADDRESS;
+        const ge = new GpuState().data;
+        ge[GpuOpCodes.TRXSBW] = ge[GpuOpCodes.TRXDBW] = 0x40010;
+        ge[GpuOpCodes.TRXDBP] = 0x400;
+        for (const width of [14, 16]) {
+            let reads = 0, discarded = 0;
+            ge[GpuOpCodes.TRXSIZE] = (1 << 10) | (width - 1);
+            memory.deferVramWrite(base, 128, 64, bytes => bytes!.fill(0x12));
+            memory.deferVramWrite(base + 0x400, 128, 64, bytes => {
+                if (!bytes) { discarded++; return; }
+                reads++;
+                bytes.fill(0x34);
+            });
+            assert.equal(copyGeTransfer(memory, ge, 1), width * 8);
+            assert.equal(memory.lwu(base + 0x440), 0x12121212);
+            assert.equal(reads, 0);
+            assert.equal(discarded, width === 16 ? 1 : 0);
+            assert.equal(memory.lwu(base + 0x47c), width === 16 ? 0x12121212 : 0x34343434);
+            assert.equal(memory.lwu(base + 0x400), 0x12121212);
+        }
+    });
+
     it('reuses hazard checks for GE words in VRAM and sees new writes inside a previously clear run', () => {
         const memory = createMemory(0x1000);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

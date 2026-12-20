@@ -109,7 +109,7 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
         const src = contiguousAddress(memory, rowAddress(source, 0), bytes, source.vram);
         const dst = contiguousAddress(memory, rowAddress(destination, 0), bytes, destination.vram);
         if (src >= 0 && dst >= 0 && Math.abs(src - dst) >= bytes) {
-            if (!source.vram && destination.vram) memory.copyToVram(src, dst, bytes);
+            if (destination.vram) memory.copyToVram(src, dst, bytes);
             else memory.copy(src, dst, bytes);
             memory.invalidateDataRange.dispatch(dst, dst + bytes);
             return bytes;
@@ -127,7 +127,7 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
             if (physicalSrc === physicalDst) continue;
             if (Math.abs(physicalSrc - physicalDst) < widthBytes) {
                 copyTransferRow(memory, physicalSrc, physicalDst, widthBytes, false, false);
-            } else if (!source.vram && destination.vram) {
+            } else if (destination.vram) {
                 memory.copyToVram(physicalSrc, physicalDst, widthBytes);
             } else {
                 memory.copy(physicalSrc, physicalDst, widthBytes);
