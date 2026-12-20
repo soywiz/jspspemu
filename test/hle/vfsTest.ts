@@ -14,6 +14,9 @@ import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {MemoryVfs} from "../../src/hle/vfs/vfs_memory";
 import {MountableVfs} from "../../src/hle/vfs/vfs_mountable";
 import {FileManager} from "../../src/hle/manager/file";
+import {ModuleManager} from "../../src/hle/manager/module";
+import {CpuConfig, CpuState, SyscallManager} from "../../src/core/cpu/cpu_core";
+import {getMemoryInstance} from "../../src/core/memory";
 import {EmulatorContext} from "../../src/emu/context";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
@@ -28,6 +31,25 @@ describe('vfs', async () => {
         const data = await downloadFileAsync('data/samples/cube.iso')
         isoData = new Uint8Array(data);
 	});
+
+    it('resolves sceIoSync by NID and returns success for device flushes', () => {
+        const context = new EmulatorContext();
+        const memory = context.memory = getMemoryInstance();
+        const modules = new ModuleManager(context);
+        modules.registerModule({IoFileMgrForUser});
+        const sync = modules.getByName('IoFileMgrForUser').getByNid(0xAB96437F);
+        assert.ok(sync);
+        const state = new CpuState(memory, new SyscallManager(context), new CpuConfig());
+        const address = 0x08810000;
+        memory.writeUint8Array(address, new TextEncoder().encode('ms0:\0'));
+        for (const flag of [0, 1]) {
+            state.setGPR(4, address);
+            state.setGPR(5, flag);
+            state.setGPR(2, -1);
+            sync.call(context, state);
+            assert.equal(state.V0, 0);
+        }
+    });
 
     it('reports a missing optional directory to the guest but still diagnoses storage failures', async () => {
         const context = new EmulatorContext();

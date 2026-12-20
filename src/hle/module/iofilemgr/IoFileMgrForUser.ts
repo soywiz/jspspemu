@@ -379,6 +379,13 @@ export class IoFileMgrForUser {
         return this.write(file, input.toArrayBuffer());
 	}
 
+    @nativeFunction(0xAB96437F, 150)
+    @I32 sceIoSync(@STRING _deviceName: string | null, @I32 _flag: number) {
+        // Synchronous writes already await the VFS. Per-file async results
+        // remain available to sceIoWaitAsync and sceIoPollAsync.
+        return 0;
+    }
+
     private write(file: HleFile, data: ArrayBuffer) {
         const length = data.byteLength;
         const offset = file.cursor;
