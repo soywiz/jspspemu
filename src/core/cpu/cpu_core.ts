@@ -1100,14 +1100,17 @@ export class CpuState extends Instruction {
         return condition;
     }
 
+    private get fastFpuEnvironment() {
+        return this.config.vfpuPrecision === 'fast' && !this.fcr31_fs && (this.fcr31Exceptions & 0xf80) === 0;
+    }
+
     get fastScalar() {
         // Fast relies on the float32 register store for rounding and skips exception flags.
-        return this.config.vfpuPrecision === 'fast' && this.fcr31_rm === 0 &&
-            !this.fcr31_fs && (this.fcr31Exceptions & 0xf80) === 0;
+        return this.fcr31_rm === 0 && this.fastFpuEnvironment;
     }
 
     get canRunWasmBlocks() {
-        return this.fastScalar && this.memory.coherentRam && this.delaySlot === DelaySlot.None &&
+        return this.fastFpuEnvironment && this.memory.coherentRam && this.delaySlot === DelaySlot.None &&
             (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) === -1;
     }
 

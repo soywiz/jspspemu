@@ -62,6 +62,44 @@ describe('shared worker CPU blocks', () => {
         assert.equal(blocks.execute(state, 100), false);
     });
 
+    it('keeps blocks linked across directed rounding and matches the live scalar result and flags', async () => {
+        const {state} = setup([
+            0x24010001, // li r1, 1
+            0x46020900, // add.s f4, f1, f2
+            0x46020941, // sub.s f5, f1, f2
+            0x46031982, // mul.s f6, f3, f3
+            0x03e00008, // jr ra
+            0x460309c3, // div.s f7, f1, f3 in the delay slot
+        ]);
+        state.fpr[1] = 1;
+        state.fpr[2] = 3 * 2 ** -25;
+        state.fpr[3] = 3.1;
+        const reset = (mode: number) => {
+            state.setPC(entry);
+            state.fcr31 = mode;
+            state.setGPR(1, 0);
+            state.fpr.fill(0, 4, 8);
+        };
+        const result = () => [state.PC, state.fcr31, state.getGPR(1), ...state.fpr_i.slice(4, 8)].join();
+        const code = state.getFunction(entry);
+        code.execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const mode of [1, 2, 3, 0, 1]) {
+            reset(mode);
+            code.execute(state);
+            const expected = result();
+            reset(mode);
+            assert.equal(blocks.execute(state, 6), true);
+            assert.equal(result(), expected);
+        }
+        for (const mode of [0x01000001, 0x81]) {
+            reset(mode);
+            assert.equal(blocks.execute(state, 6), false);
+            assert.equal(state.getGPR(1), 0);
+        }
+    });
+
     it('links local branches across a dispatch slot collision and invalidates the whole region', async () => {
         if (!supportsWasmTailCalls()) return;
         const {state, memory} = setup([

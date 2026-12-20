@@ -8,7 +8,8 @@ import {branchComparisons, constant, field, immediateBinary, immediateShift, Op,
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
 // final padding, outside all guest views, cache data and persistent saves.
 const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
-const vfpuBase = remaining + 1;
+const roundingMode = remaining + 1;
+const vfpuBase = roundingMode + 1;
 const scratchWords = vfpuBase + 128;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -24,7 +25,7 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots, ScalarArithmetic }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -212,9 +213,17 @@ class BlockEmitter {
             return this.write(rd, [...this.read(rt), ...this.read(rs), immediateShift[op.slice(0, 3)]]);
         }
         if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
-        if (floats[op]) return this.write(fd + 32, [
-            ...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), floats[op],
-        ], Op.F32Store);
+        // Wasm f32 always rounds to nearest. CTC1 ends a block, so the mode
+        // sampled on entry is valid across linked blocks and their delay slots.
+        if (floats[op]) return [
+            ...this.read(roundingMode), Op.If, voidType,
+            ...transfer(Transfer.ScalarArithmetic, floats[op], constant(di.instruction.IDATA)),
+            Op.Else,
+            ...this.write(fd + 32, [
+                ...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), floats[op],
+            ], Op.F32Store),
+            Op.End,
+        ];
         // Keep compare/branch hazards on the dynarec path, including delay slots.
         if (compares[op] && next && !next.type.hasDelayedBranch && !next.type.isSyscall &&
             !next.type.isBreak && next.type.name !== 'eret') {
@@ -413,6 +422,7 @@ export class WasmBlockCache {
         this.vectorBits = this.registers.subarray(vfpuBase);
         this.vectorFloats = new Float32Array(ram.buffer, this.vectorBits.byteOffset, this.vectorBits.length);
         const floats = new Float32Array(ram.buffer, this.fpr.byteOffset, 32);
+        const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
         this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
         this.imports = {env: {
@@ -431,6 +441,17 @@ export class WasmBlockCache {
                     }
                     case Transfer.LoadScalar: v[reg] = memory.lw(value); break;
                     case Transfer.StoreScalar: memory.sw(value, v[reg]); break;
+                    case Transfer.ScalarArithmetic: {
+                        scalar.IDATA = value;
+                        const left = floats[scalar.fs], right = floats[scalar.ft];
+                        switch (reg) {
+                            case Op.F32Add: floats[scalar.fd] = state.fpuAdd(left, right); break;
+                            case Op.F32Sub: floats[scalar.fd] = state.fpuAdd(left, right, true); break;
+                            case Op.F32Mul: floats[scalar.fd] = state.fpuMul(left, right); break;
+                            case Op.F32Div: floats[scalar.fd] = state.fpuDiv(left, right); break;
+                        }
+                        break;
+                    }
                     case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
                     case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
                     case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
@@ -534,6 +555,7 @@ export class WasmBlockCache {
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
+        r[roundingMode] = state.fcr31_rm;
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         // JS arithmetic helpers and native transfers must see the same lanes.
         // Restore the thread's own views before returning to the scheduler.
