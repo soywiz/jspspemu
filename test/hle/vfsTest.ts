@@ -14,6 +14,10 @@ import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
 import {MemoryVfs} from "../../src/hle/vfs/vfs_memory";
 import {MountableVfs} from "../../src/hle/vfs/vfs_mountable";
 import {FileManager} from "../../src/hle/manager/file";
+import {EmulatorContext} from "../../src/emu/context";
+import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
+import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
+import {VfsError} from "../../src/hle/vfs/errors";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -24,6 +28,27 @@ describe('vfs', async () => {
         const data = await downloadFileAsync('data/samples/cube.iso')
         isoData = new Uint8Array(data);
 	});
+
+    it('reports a missing optional directory to the guest but still diagnoses storage failures', async () => {
+        const context = new EmulatorContext();
+        context.fileManager = new FileManager().mount('ms0', new StorageVfs('missing-directory'));
+        const io = new IoFileMgrForUser(context);
+        const errors: unknown[][] = [];
+        const report = console.error;
+        try {
+            console.error = (...args) => errors.push(args);
+            assert.equal(await io.sceIoDopen('ms0:/PSP/SAVEDATA/OPTIONAL/'), SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND);
+            assert.equal(errors.length, 0);
+
+            const failure = new VfsError(SceKernelErrors.ERROR_ERRNO_IO_ERROR, 'Storage unavailable');
+            context.fileManager.openDirectoryAsync = async () => { throw failure; };
+            assert.equal(await io.sceIoDopen('ms0:/'), failure.code);
+            assert.equal(errors.length, 1);
+            assert.ok(errors[0].includes(failure));
+        } finally {
+            console.error = report;
+        }
+    });
 
     it('resolves the parent directories of the mounted sample on its current device', async () => {
         const samples = new MountableVfs()

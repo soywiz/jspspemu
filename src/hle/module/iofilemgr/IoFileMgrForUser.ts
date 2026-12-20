@@ -653,7 +653,12 @@ export class IoFileMgrForUser {
 			log.log(`opened directory "${path}"`);
 			return this.directoryUids.allocate(directory);
 		}).catch((error) => {
-			log.error(error);
+			// Games probe optional install and save directories on an empty stick.
+			if (error instanceof VfsError && error.code === SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) {
+				log.debug(`sceIoDopen("${path}"): directory not found`);
+			} else {
+				log.error(error);
+			}
 			return error instanceof VfsError ? error.code : SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
 		});
 	}
