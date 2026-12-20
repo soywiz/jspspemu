@@ -2027,6 +2027,35 @@ describe('gpu', () => {
         source.release();
     });
 
+    it('retains the original CLUT32 words when a 16-bit pass covers the start of every row', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipeline: {}, capacity: width,
+        });
+        let reads = 0;
+        for (const bytes of [4, 2]) {
+            const pixels = Uint32Array.from({length: drawWidth * width}, (_, i) => Math.imul(i + bytes, 0x13579bdf));
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address, stride: width * 4 / bytes, width, rows: width, bytes,
+                format: bytes === 4 ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_5650}, snapshot, 0, width);
+            snapshot.release();
+        }
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        state.data[GpuOpCodes.TSIZE0] = 0x0606;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+        const source = frame.captureTexture(state.texture);
+        assert.ok(source);
+        assert.equal(reads, 0);
+        const expected = memory.readBytes(address, width * width * 4);
+        assert.equal(reads, 2);
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        const saved = source.read();
+        assert.equal(expected.findIndex((byte, i) => byte !== saved[i]), -1);
+        source.release();
+    });
+
     it('keeps mirrored CLUT16 depth linear for saved batches and rejects stale or swizzled views', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const height = 272, offset = 0x110000, address = 0x04600000 + offset;

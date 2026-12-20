@@ -255,7 +255,8 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('looks up channels from a narrow 8888 target with independent queued CLUT32 palettes', async () => {
+    for (const mixed of [false, true]) it('looks up independent queued CLUT32 palettes from ' +
+        (mixed ? 'overlapping 565 and 8888 targets' : 'a narrow 8888 target'), async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -274,6 +275,24 @@ describe('WebGPU framebuffer restore', () => {
             frame['storeColor']({address: Memory.DEFAULT_FRAME_ADDRESS, width, stride: width, rows: endRow,
                 format: PixelFormat.RGBA_8888, bytes: 4, size: width * endRow * 4, truncated: false}, snapshot, firstRow, endRow);
             snapshot.release();
+            if (mixed) {
+                const base = drawWidth * frame.capacity * 2;
+                const native = device.createBuffer({size: (base + endRow * drawWidth / 2) * 4,
+                    usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+                const words = new Uint32Array(native.getMappedRange());
+                for (let y = 0; y < width; y++) {
+                    for (let x = 0; x < width / 2; x++) {
+                        const word = Math.imul(x + y * width, 0x2468ace1);
+                        indices[y * width + x] = words[base + (firstRow + y) * drawWidth / 2 + x] = word;
+                    }
+                }
+                native.unmap();
+                const overlay = new FramebufferSnapshot(() => { throw new Error('Unexpected overlay download'); },
+                    () => native.destroy(), native);
+                frame['storeColor']({address: Memory.DEFAULT_FRAME_ADDRESS, width, stride: width * 2, rows: endRow,
+                    format: PixelFormat.RGBA_5650, bytes: 2, size: width * endRow * 4, truncated: false}, overlay, firstRow, endRow);
+                overlay.release();
+            }
             const state = new GpuState();
             state.data[GpuOpCodes.TEXADDR0] = firstRow * width * 4;
             state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
