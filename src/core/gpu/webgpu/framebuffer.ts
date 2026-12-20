@@ -271,7 +271,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     read() {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
-        const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : new Uint16Array(data.buffer);
+        const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : this.bytes === 2 ? new Uint16Array(data.buffer) : data;
         for (const {first, x, data: rows} of this.memoryRows) data.set(rows, (first * this.stride + x) * this.bytes);
         for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, clut} of this.snapshots) {
             const source = snapshot.readPixels();
@@ -287,6 +287,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                         const hi = PixelConverter.packFramebufferColor(packed16.format, right, 0, right >>> 24);
                         pixels[destination + i] = lo | (hi << 16);
                     }
+                } else if (clut && this.bytes === 1) {
+                    data.set(new Uint8Array(source.buffer, source.byteOffset + start * 4, width), destination);
                 } else if (clut) {
                     // A save state needs the original indices, before palette lookup.
                     pixels.set(source.subarray(start, start + width), destination);
@@ -396,11 +398,14 @@ struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32 }
 @group(0) @binding(8) var<uniform> rect: RestoreRect;
 struct TextureClut { shift: u32, offset: u32, endRow: u32, pitch: u32, x: u32, width: u32, colors: array<u32, 256> }
 @group(0) @binding(9) var<storage, read> clut: TextureClut;
+override byteIndices: bool = false;
 
 @compute @workgroup_size(8, 8)
 fn applyClut(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= clut.width || id.y >= clut.endRow { return; }
-    let index = restorePixels[clut.offset + id.y * clut.pitch + id.x];
+    let column = select(id.x, id.x >> 2u, byteIndices);
+    var index = restorePixels[clut.offset + id.y * clut.pitch + column];
+    if byteIndices { index = (index >> ((id.x & 3u) * 8u)) & 255u; }
     let colorIndex = (index >> clut.shift) & 255u;
     textureStore(restoreColor, vec2u(clut.x + id.x, id.y), unpack4x8unorm(clut.colors[colorIndex]));
 }
@@ -502,7 +507,7 @@ export class Framebuffer {
     private readonly decode565?: GPUComputePipeline;
     private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline[];
-    private clutPipeline?: GPUComputePipeline;
+    private readonly clutPipelines: GPUComputePipeline[] = [];
     private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
@@ -842,6 +847,25 @@ export class Framebuffer {
         if (covered === sampledWidth) return this.captureClut(texture, strips, sampledHeight);
     }
 
+    // Each RGBA8888 word supplies four byte indices. A single-row lookup
+    // can use a different byte pitch from the underlying framebuffer.
+    private captureByteClut(texture: TextureState) {
+        const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
+        if (!this.restoreRGBA || !sampledWidth || (address & (Memory.EDRAM_SIZE | 3))) return;
+        const physical = this.memory.mapVramAddress(address);
+        for (const {target, snapshot, start, pending, firstRow, endRow} of this.colorWrites.values()) {
+            const pitch = target.stride * 4;
+            if (target.format !== PixelFormat.RGBA_8888 || physical < start ||
+                (sampledHeight > 1 && rowStride !== pitch)) continue;
+            const delta = physical - target.address;
+            const y = Math.floor(delta / pitch), column = delta % pitch;
+            if (y < firstRow || y + sampledHeight > endRow || column + sampledWidth > target.width * 4 ||
+                !this.memory.hasPendingVramWrite(start, pending)) continue;
+            return this.captureClut(texture, [{snapshot, offset: y * drawWidth + column / 4,
+                first: 0, end: sampledHeight, x: 0, width: sampledWidth}], sampledHeight);
+        }
+    }
+
     private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         const {pixelFormat, snapshot: bytes, shift, mask, indexOffset} = texture.clut;
@@ -849,8 +873,9 @@ export class Framebuffer {
             texture.hasAlpha);
         const colors = new Uint32Array(256);
         for (let i = 0; i < colors.length; i++) colors[i] = palette[(i & mask) | indexOffset];
-        const pipeline = this.clutPipeline ??= this.device.createComputePipeline({layout: 'auto',
-            compute: {module: this.transferModule, entryPoint: 'applyClut'}});
+        const byteIndices = Number(texture.pixelFormat === PixelFormat.PALETTE_T8);
+        const pipeline = this.clutPipelines[byteIndices] ??= this.device.createComputePipeline({layout: 'auto',
+            compute: {module: this.transferModule, entryPoint: 'applyClut', constants: {byteIndices}}});
         const clut = {pipeline, colors, shift};
         for (const strip of strips) strip.clut = clut;
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
@@ -861,6 +886,7 @@ export class Framebuffer {
         const format = texture.pixelFormat;
         const mip = texture.mipmap;
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
+        if (format === PixelFormat.PALETTE_T8) return this.captureByteClut(texture);
         if (format === PixelFormat.PALETTE_T16) return this.captureDepthClut(texture, endRow);
         if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture);
         if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;

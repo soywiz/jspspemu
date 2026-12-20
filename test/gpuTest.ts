@@ -2043,7 +2043,7 @@ describe('gpu', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64, pitch = width * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
-            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipeline: {},
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [{}],
         });
         const pixels = Uint32Array.from({length: drawWidth * 66}, (_, i) => Math.imul(i, 0x13579bdf));
         let downloads = 0;
@@ -2074,7 +2074,7 @@ describe('gpu', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
-            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipeline: {}, capacity: width,
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [{}], capacity: width,
         });
         let reads = 0;
         for (const bytes of [4, 2]) {
@@ -2104,7 +2104,7 @@ describe('gpu', () => {
         const height = 272, offset = 0x110000, address = 0x04600000 + offset;
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, capacity: height, depthStride: 512, depthOffset: offset, endDepthRow: height,
-            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), decodeDepth: [], clutPipeline: {},
+            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), decodeDepth: [], clutPipelines: [{}],
         });
         const pixels = new Uint32Array(512 * height * 2);
         for (let i = 0; i < 512 * height; i++) pixels[512 * height + i] = (i * 13 + 19) & 0xffff;
