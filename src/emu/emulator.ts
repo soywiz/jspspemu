@@ -228,6 +228,7 @@ export class Emulator {
                     this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     checkpoint.restore();
+                    if (context.symbolLookup instanceof PspElfLoader) context.symbolLookup.restoreGuestLinkTargets();
                     this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
                     this.dismissSystemMessages?.();
                     applied = true;

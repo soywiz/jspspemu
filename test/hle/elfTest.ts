@@ -116,7 +116,7 @@ describe('elf', () => {
         }
     });
 
-    it('relinks guest function stubs when a module is loaded and restores them on unload', () => {
+    it('relinks guest function stubs on load and unload, including after switching save states', async () => {
         const emulator = new Emulator();
         emulator.start();
         try {
@@ -154,16 +154,29 @@ describe('elf', () => {
             const importer = 0x08860000;
             const exporter = 0x08880000;
             const stub = importer + 0xe0;
-            load(importer, false);
+            emulator.context.symbolLookup = moduleManager.getGuestModule(load(importer, false))!;
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             const fallback = memory.readUInt32(stub + 4);
             assert.equal(fallback & 0x3f, 12);
+            await emulator.saveState(1);
 
             const module = load(exporter, true);
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0xe0);
             assert.equal(memory.readUInt32(stub + 4), 0);
+            await emulator.saveState(2);
 
+            // Return to the unlinked state while the exporter is still live.
+            await emulator.loadState(1);
+            assert.equal(memory.readUInt32(stub + 4), fallback);
+            assert.equal(load(exporter, true), module);
+            assert.equal(memory.readUInt32(stub) >>> 26, 2);
+            moduleManager.unregisterGuestModule(module);
+            assert.equal(memory.readUInt32(stub + 4), fallback);
+
+            // Restore the linked state after unload, then unload again.
+            await emulator.loadState(2);
+            assert.equal(memory.readUInt32(stub) >>> 26, 2);
             moduleManager.unregisterGuestModule(module);
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             assert.equal(memory.readUInt32(stub + 4), fallback);

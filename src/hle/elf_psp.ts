@@ -247,6 +247,14 @@ export class PspElfLoader implements ISymbolLookup {
         return this.guestFunctionExports?.get(library)?.get(nid);
     }
 
+    restoreGuestLinkTargets() {
+        // The main ELF is kept live for symbol lookup. Its cached targets must
+        // follow the restored module table without rewriting guest-patched RAM.
+        for (const stub of this.guestFunctionImports) {
+            stub.target = this.moduleManager.findGuestFunction(stub.library, stub.nid) ?? 0;
+        }
+    }
+
     linkGuestFunctions() {
         let low = Infinity;
         let high = 0;
