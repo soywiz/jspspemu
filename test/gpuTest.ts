@@ -4156,6 +4156,42 @@ describe('gpu', () => {
         }
     });
 
+    it('rejects disjoint mip reads without scanning targets and expands the bounds for new writes', () => {
+        const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const data = new GpuState().data, base = Memory.DEFAULT_FRAME_ADDRESS;
+        const op = GpuOpCodes, targets = gpu['colorTargets'];
+        const add = (offset: number) => {
+            data[op.FRAMEBUFPTR] = base + offset;
+            data[op.FRAMEBUFWIDTH] = 512;
+            data[op.PSM] = PixelFormat.RGBA_5551;
+            data[op.SCISSOR2] = (271 << 10) | 479;
+            gpu.trackRenderTargets(data, PrimitiveType.TriangleStrip);
+        };
+        let scans = 0;
+        const iterator = targets[Symbol.iterator].bind(targets);
+        Object_definePropertyTemporarilly(targets, Symbol.iterator, {configurable: true, value: () => {
+            scans++;
+            return iterator();
+        }}, () => {
+            add(0x44000);
+            assert.equal(gpu.readsRenderTarget(base, 0x44000), false);
+            assert.equal(gpu.readsRenderTarget(base + 0x88000, 0x10000), false);
+            assert.equal(scans, 0);
+            assert.equal(gpu.readsRenderTarget(base + 0x43fff, 2), true);
+            add(0);
+            add(0xcc000);
+            assert.equal(gpu.readsRenderTarget(base, 4), true);
+            assert.equal(gpu.readsRenderTarget(base + 0xcc000, 4), true);
+            assert.equal(gpu.readsRenderTarget(base + 0x88000, 0x10000), false);
+            gpu.unregister();
+            add(0x44000);
+            scans = 0;
+            assert.equal(gpu.readsRenderTarget(base, 4), false);
+            assert.equal(gpu.readsRenderTarget(base + 0xcc000, 4), false);
+            assert.equal(scans, 0);
+        });
+    });
+
     it('reads palettes from scissored row padding without flushing queued draws', () => {
         for (const bytes of [2, 4]) {
             const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());

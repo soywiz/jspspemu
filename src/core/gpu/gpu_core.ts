@@ -1483,8 +1483,13 @@ export class PspGpu implements Component {
 	private batches: OptimizedBatch[] = [];
 	// A numeric end covers the full range, including depth and mixed pitches.
 	private readonly colorTargets = new Map<number, number | {end: number; pitch: number; rowBytes: number}>();
+	private targetStart = Memory.DEFAULT_FRAME_ADDRESS;
+	private targetEnd = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE;
 
 	private overlapsRenderTarget(start: number, end: number, reading = false) {
+		// Most mip levels sit entirely above the pending color and depth buffers.
+		// Check mapped addresses here so VRAM mirrors still hit their physical rows.
+		if (start >= this.targetEnd || end <= this.targetStart) return false;
 		for (const [address, target] of this.colorTargets) {
 			const targetEnd = typeof target === 'number' ? target : target.end;
 			if (address >= end || start >= targetEnd) continue;
@@ -1589,6 +1594,8 @@ export class PspGpu implements Component {
 
 	private trackRenderTarget(start: number, end: number, pitch = 0, rowBytes = pitch) {
 		if (start >= end) return;
+		this.targetStart = this.colorTargets.size ? Math.min(this.targetStart, start) : start;
+		this.targetEnd = this.colorTargets.size ? Math.max(this.targetEnd, end) : end;
 		const previous = this.colorTargets.get(start);
 		if (rowBytes < pitch && previous === undefined) {
 			this.colorTargets.set(start, {end, pitch, rowBytes});
