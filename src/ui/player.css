@@ -87,13 +87,25 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     .tide { animation: tide 7s ease-in-out infinite alternate; }
     .swell { animation: swell 5.6s ease-in-out -3s infinite alternate; }
     .lights { animation: drift 12s ease-in-out infinite alternate; }
+    .tide path { animation: ripple 14s linear infinite; }
+    .swell path { animation: ripple 19s linear infinite; }
+    @keyframes ripple {
+        0%, 100% { d: var(--wave-0); }
+        12.5% { d: var(--wave-1); }
+        25% { d: var(--wave-2); }
+        37.5% { d: var(--wave-3); }
+        50% { d: var(--wave-4); }
+        62.5% { d: var(--wave-5); }
+        75% { d: var(--wave-6); }
+        87.5% { d: var(--wave-7); }
+    }
     @keyframes tide {
-        from { transform: translate(-4%, -3%) scale(1.05, 1.05) skewY(-2deg); }
-        to { transform: translate(6%, 5%) scale(1.13, .78) skewY(4deg); }
+        from { transform: translateY(-2%) scaleY(.88) skewY(-2deg); }
+        to { transform: translateY(3%) scaleY(1.05) skewY(2deg); }
     }
     @keyframes swell {
-        from { transform: translate(7%, 4%) scale(1.2, .85) skewY(3deg); }
-        to { transform: translate(-6%, -6%) scale(1.14, 1.22) skewY(-4deg); }
+        from { transform: translateY(3%) scaleY(1.08) skewY(2deg); }
+        to { transform: translateY(-3%) scaleY(.8) skewY(-2deg); }
     }
     @keyframes drift { to { transform: translate(4%, -9%) scale(1.14); opacity: .55; } }
     @keyframes appear { from { opacity: 0; transform: translateX(var(--slide, 38px)); } }

@@ -10,6 +10,40 @@ function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
 }
 
+function checkWaveShape(motion: boolean) {
+    // Sample in path coordinates so moving the entire SVG group cannot pass this check.
+    const edges: number[][] = [];
+    for (const selector of ['.tide > path', '.tide g path', '.swell > path']) {
+        const path = document.querySelector<SVGPathElement>('#waves ' + selector)!;
+        const animations = path.getAnimations();
+        check(!!animations.length === motion, 'Respect motion preference for ' + selector);
+        if (!motion) continue;
+        const animation = animations[0];
+        const original = animation.currentTime;
+        const bend = (ms: number) => {
+            animation.currentTime = ms;
+            const length = path.getTotalLength();
+            const y = (t: number) => path.getPointAtLength(length * t).y;
+            return y(.1) - 2 * y(.25) + y(.4);
+        };
+        try {
+            check(Math.abs(bend(0) - bend(3000)) > 5, 'The wave must change curvature in ' + selector);
+            if (path.matches('g > path[stroke]')) {
+                edges.push([0, 6000].map(ms => {
+                    animation.currentTime = ms;
+                    return path.getPointAtLength(path.getTotalLength() / 2).y;
+                }));
+            }
+        } finally {
+            animation.currentTime = original;
+        }
+    }
+    if (motion) {
+        const [first, second] = edges;
+        check((first[0] - second[0]) * (first[1] - second[1]) < 0, 'The wave edges must cross as they travel');
+    }
+}
+
 export function checkLauncher() {
     const key = (key: string) => document.body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
     const pad = (index: number) => padCommand({buttons: Array.from({length: 16}, (_, i) => ({pressed: i === index})), axes: [0, 0]} as unknown as Gamepad);
@@ -33,6 +67,7 @@ export function checkLauncher() {
     check(!!document.querySelector('#install-game')!.getAnimations({subtree: true}).length === motion,
         'The highlighted row must animate only with motion enabled');
     check(!!document.querySelector('#waves .tide')!.getAnimations().length === motion, 'Wave motion preference');
+    checkWaveShape(motion);
     check(aligned(), 'The zoom must begin at each icon center');
     const changes = document.querySelector('#games')!.getAnimations({subtree: true});
     for (const change of changes) change.currentTime = 90;
