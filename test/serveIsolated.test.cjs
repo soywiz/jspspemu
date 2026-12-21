@@ -11,7 +11,7 @@ test('the console starts on Games, keeps launch actions in order and puts CPU se
     assert.deepEqual([...games.matchAll(/<button[^>]* id="([^"]+)"/g)].map(match => match[1]).slice(0, 5),
         ['resume', 'close-game', 'choose-file', 'install-game', 'show-url']);
     assert.match(games, /id="resume" hidden/);
-    assert.match(games, /id="close-game" hidden/);
+    assert.match(games, /id="close-game" hidden[^>]*><svg[^>]*><use href="#i-exit"/);
     assert.match(games, /id="show-url"[\s\S]*<ul id="installed-games"/);
     assert.doesNotMatch(html, /id="show-library"/);
     assert.match(html, /<section id="settings"[^>]*>(?:(?!<\/section>)[\s\S])*id="show-backend"/);
