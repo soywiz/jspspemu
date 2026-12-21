@@ -1,4 +1,5 @@
 import {MathFloat} from '../../global/math';
+import {ArrayBufferUtils} from '../../global/utils';
 import {PixelConverter, PixelFormat} from '../pixelformat';
 import {addViewportCenter, geDifferenceOfProducts} from './gpu_math';
 import {GpuOpCodes as Op} from './gpu_opcodes';
@@ -9,6 +10,15 @@ import {readVertexComponent} from './gpu_vertex';
 
 const controlPointSize = 9; // XYZ, UV, RGBA
 const maxPatchVertices = 65536;
+const maxCacheBytes = 4 * 1024 * 1024;
+const maxCachedPatches = 512;
+
+interface PatchMesh {
+    vertices: Uint8Array;
+    elements: Uint16Array;
+    primitive: PrimitiveType;
+    vertexType: number;
+}
 
 function patchParameter(step: number, divisions: number) {
     // The GE quantizes to 1/256, toward the middle from either end.
@@ -135,6 +145,25 @@ export class PatchBuffer {
     private morph?: MorphVertexBuffer;
     private pixels = new Uint8Array(0);
     private pixelIndices?: Uint16Array;
+    private readonly meshes = new Map<string, {controls: Uint8Array, mesh: PatchMesh, size: number}>();
+    private cachedBytes = 0;
+
+    private remember(key: string, controls: Uint8Array, mesh: PatchMesh) {
+        const size = controls.byteLength + mesh.vertices.byteLength + mesh.elements.byteLength;
+        if (size > maxCacheBytes) return;
+        const previous = this.meshes.get(key);
+        if (previous) {
+            this.cachedBytes -= previous.size;
+            this.meshes.delete(key);
+        }
+        while (this.cachedBytes + size > maxCacheBytes || this.meshes.size >= maxCachedPatches) {
+            const oldest = this.meshes.keys().next().value!;
+            this.cachedBytes -= this.meshes.get(oldest)!.size;
+            this.meshes.delete(oldest);
+        }
+        this.meshes.set(key, {controls, mesh, size});
+        this.cachedBytes += size;
+    }
 
     tessellate(state: GpuState, source: VertexInfo, input: Uint8Array, uCount: number, vCount: number,
                indices?: Uint8Array | Uint16Array, spline?: {uEdges: number, vEdges: number}) {
@@ -172,17 +201,27 @@ export class PatchBuffer {
         const columns = rowStride - 1;
         const strips = rows - 1;
         const indicesPerGrid = primitive === PrimitiveType.Lines ? (4 * columns + 2 * columns / divU) * strips : 6 * columns * strips;
+        const points = readControlPoints(state, source, input, uCount * vCount, indices);
+        const facing = state.patchCullingState.faceFlag ? -1 : 1;
+        // Projected patches are independent of the camera and texture bindings.
+        // Compare the actual controls after indexing, morphing and skinning.
+        // Through-mode rasterization below can depend on additional draw state.
+        const controls = new Uint8Array(points.buffer);
+        const key = source.transform2D ? undefined : [uCount, vCount, divU, divV, spline?.uEdges, spline?.vEdges,
+            primitive, format.value, source.hasTexture, facing, ArrayBufferUtils.hashFast(controls)].join();
+        if (key) {
+            const entry = this.meshes.get(key);
+            if (entry && ArrayBufferUtils.equalBytes(entry.controls, controls)) return entry.mesh;
+        }
         const vertices = new Uint8Array(gridCount * rowStride * rows * format.size);
         const elements = new Uint16Array(gridCount * indicesPerGrid);
         const output = new DataView(vertices.buffer);
-        const points = readControlPoints(state, source, input, uCount * vCount, indices);
         const gridsU = spline ? [splineSamples(patchesU, divU, spline.uEdges)] : bezierSamples(patchesU, divU);
         const gridsV = spline ? [splineSamples(patchesV, divV, spline.vEdges)] : bezierSamples(patchesV, divV);
         const intermediate = new Float32Array(uCount * controlPointSize);
         const columnTangents = hasNormals ? new Float32Array(uCount * 3 * 2) : undefined;
         const rowTangents = hasNormals ? new Float32Array(3 * 2) : undefined;
         const tangentU = new Float32Array(3), tangentV = new Float32Array(3);
-        const facing = state.patchCullingState.faceFlag ? -1 : 1;
         const components = source.colorSize ? controlPointSize : 5;
         let vertex = 0, index = 0;
         for (const parametersU of gridsU) {
@@ -278,6 +317,8 @@ export class PatchBuffer {
                 return {vertices: pixels, elements: points, primitive: PrimitiveType.Points, vertexType: format.value};
             }
         }
-        return {vertices, elements, primitive, vertexType: format.value};
+        const mesh = {vertices, elements, primitive, vertexType: format.value};
+        if (key) this.remember(key, controls, mesh);
+        return mesh;
     }
 }

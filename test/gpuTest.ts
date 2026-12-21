@@ -5,6 +5,7 @@ import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
+import {PatchBuffer} from "../src/core/gpu/gpu_bezier";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {MathFloat} from "../src/global/math";
 import {create as createMemory, createSharedMemory, Memory, TestMemory} from "../src/core/memory";
@@ -24,7 +25,7 @@ import {copyGeTransfer, copyVramStrip} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay, PspDisplay} from "../src/core/display";
 import {InterruptManager} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
-import {Microtask, UidCollection} from "../src/global/utils";
+import {ArrayBufferUtils, Microtask, UidCollection} from "../src/global/utils";
 import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
 import {GeResult, GeWorkerMemory, vramPageSize} from "../src/emu/gpu_worker_protocol";
 import {GeListProcessor} from "../src/emu/ge_list_processor";
@@ -4977,6 +4978,43 @@ describe('gpu', () => {
         } finally {
             gpu.unregister();
         }
+    });
+
+    it('reuses projected patches only for matching control points, topology and normal generation', () => {
+        const patches = new PatchBuffer(), state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        state.data[GpuOpCodes.PATCHDIVISION] = 0x0404;
+        state.data[GpuOpCodes.LIGHTINGENABLE] = 1;
+        const format = new VertexInfo().setState(state);
+        const xyz = Float32Array.from({length: 16 * 3}, (_, i) => i % 3 === 0 ? (i / 3) & 3 : i % 3 === 1 ? i / 12 | 0 : 0);
+        const indices = Uint8Array.from({length: 16}, (_, i) => i);
+        const draw = (spline?: {uEdges: number, vEdges: number}) =>
+            patches.tessellate(state, format, new Uint8Array(xyz.buffer), 4, 4, indices, spline);
+        const original = draw();
+        state.data[GpuOpCodes.TEXADDR0] = 0x1234;
+        assert.ok(draw() === original);
+        state.data[GpuOpCodes.PATCHFACING] = 1;
+        const flipped = draw();
+        assert.ok(!ArrayBufferUtils.equalBytes(original.vertices, flipped.vertices));
+        state.data[GpuOpCodes.LIGHTINGENABLE] = 0;
+        const unlit = draw();
+        assert.ok(unlit.vertexType !== original.vertexType);
+        state.data[GpuOpCodes.PATCHDIVISION] = 0x0405;
+        assert.equal(draw().elements.length, 4 * 5 * 6);
+        state.data[GpuOpCodes.PATCHPRIMITIVE] = 1;
+        assert.equal(draw().primitive, PrimitiveType.Lines);
+        const curve = draw({uEdges: 0, vEdges: 0});
+        assert.ok(draw({uEdges: 0, vEdges: 0}) === curve);
+        assert.ok(!ArrayBufferUtils.equalBytes(draw({uEdges: 3, vEdges: 3}).vertices, curve.vertices));
+
+        Object_definePropertyTemporarilly(ArrayBufferUtils, 'hashFast', {configurable: true, value: () => 0}, () => {
+            const first = draw();
+            indices[0] = 2;
+            const indexed = draw();
+            assert.ok(!ArrayBufferUtils.equalBytes(indexed.vertices, first.vertices));
+            xyz[6] += 4;
+            assert.ok(!ArrayBufferUtils.equalBytes(draw().vertices, indexed.vertices));
+        });
     });
 
     it('draws consecutive Bézier patches with generated UVs and advances VADDR', () => {

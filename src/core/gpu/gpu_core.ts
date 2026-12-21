@@ -913,8 +913,6 @@ export class PspGpuList {
         }
     }
 
-	private patches?: PatchBuffer;
-
 	private drawImmediate(parameter: number) {
 		const state = this.state;
 		const draw = this.immediate.add(state, parameter);
@@ -973,9 +971,11 @@ export class PspGpuList {
 		const input = this.memory.readGeBytes(vertexAddress, vertexBytes);
 		if (!indices) state.vertexAddress += vertexBytes;
 
-		this.patches ??= new PatchBuffer();
+		// Share derived geometry across lists without serializing it in save states.
+		let patches = patchBuffers.get(this.gpu);
+		if (!patches) patchBuffers.set(this.gpu, patches = new PatchBuffer());
 		const edges = spline ? {uEdges: (p >>> 16) & 3, vEdges: (p >>> 18) & 3} : undefined;
-		const patch = this.patches.tessellate(state, format, input, uCount, vCount, indices, edges);
+		const patch = patches.tessellate(state, format, input, uCount, vCount, indices, edges);
 		this.gpu.drawBuffer.addVerticesData(patch.vertices, patch.vertices.length);
 		this.gpu.drawBuffer.addVerticesIndicesList(patch.elements);
 		const batch = this.gpu.drawBuffer.createBatch(state, patch.primitive);
@@ -1218,6 +1218,7 @@ export interface IdleGeState {
 type TextureBatchIndex = {indexed: number, candidates: OptimizedBatch[]};
 const vramTextureBatches = new WeakMap<OptimizedBatch[], TextureBatchIndex>();
 const ramTextureBatches = new WeakMap<OptimizedBatch[], TextureBatchIndex>();
+const patchBuffers = new WeakMap<PspGpu, PatchBuffer>();
 
 export class PspGpu implements Component {
     private static readonly prepareInterrupt = registerStateCallback('gpu.prepareInterrupt', (pc: number, state: CpuState) => state.setGPR(6, pc));
