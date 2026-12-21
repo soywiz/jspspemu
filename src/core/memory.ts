@@ -141,6 +141,8 @@ export interface WordMmio {
 
 export abstract class Memory {
     private static readonly beforeVramAccess = new WeakMap<Memory, VramAccess>();
+    // The current worker's page table is host state, outside save states.
+    #pendingGePages?: Int32Array;
     private static readonly cleanGePage = new WeakMap<Memory, number>();
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
@@ -232,6 +234,7 @@ export abstract class Memory {
 
 	static DEFAULT_FRAME_ADDRESS: number = 0x04000000;
 	static readonly EDRAM_SIZE = 2 * 1024 * 1024;
+    static readonly VRAM_PAGE_SIZE = 4096;
 	static readonly VRAM_WINDOW_SIZE = Memory.EDRAM_SIZE * 4;
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
@@ -324,7 +327,9 @@ export abstract class Memory {
         }
     }
 
-    setVramAccessHandler(handler?: VramAccess) {
+    setVramAccessHandler(handler?: VramAccess, pendingPages?: Int32Array) {
+        this.#pendingGePages = handler && pendingPages?.length === Memory.EDRAM_SIZE / Memory.VRAM_PAGE_SIZE
+            ? pendingPages : undefined;
         if (handler) Memory.beforeVramAccess.set(this, handler);
         else Memory.beforeVramAccess.delete(this);
     }
@@ -551,7 +556,13 @@ export abstract class Memory {
         let aligned = (address & MASK) & ~(size - 1);
         if (Memory.isVramAddress(aligned)) {
             aligned = this.mapVramAddress(aligned);
-            this.resolveVramWrites(aligned, size, false, writing ? 'write' : 'read');
+            // An aligned scalar store fits in one physical page. Check its
+            // live flag even for adjacent words, since the GE can run ahead.
+            const pages = this.#pendingGePages;
+            if (!writing || !pages || this.pendingVramWrites.size ||
+                Atomics.load(pages, Math.floor((aligned - Memory.DEFAULT_FRAME_ADDRESS) / Memory.VRAM_PAGE_SIZE))) {
+                this.resolveVramWrites(aligned, size, false, writing ? 'write' : 'read');
+            }
             if (writing) this.markVramWrite(aligned, size);
         }
         return aligned;

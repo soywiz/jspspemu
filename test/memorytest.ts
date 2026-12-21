@@ -8,6 +8,43 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('checks shared GE ownership on each VRAM store and still publishes clean-page writes', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pageSize = Memory.VRAM_PAGE_SIZE;
+        const pages = new Int32Array(new SharedArrayBuffer(Memory.EDRAM_SIZE / pageSize * 4));
+        const calls: number[] = [];
+        memory.setVramAccessHandler(address => calls.push(address - base), pages);
+        const address = 0x40000000 | base;
+        memory.sw(address + pageSize - 1, 0x11223344);
+        assert.equal(calls.length, 0);
+        Atomics.store(pages, 1, 1);
+        memory.sw(address + pageSize, 0x55667788);
+        Atomics.store(pages, 1, 0);
+        memory.sw(address + pageSize + 4, 0x12345678);
+        assert.equal(calls.join(), String(pageSize));
+        const ranges = memory.takeCpuVramWriteRanges();
+        assert.equal(ranges.length, 1);
+        assert.equal(ranges[0].start, base + pageSize - 4);
+        assert.equal(ranges[0].end, base + pageSize + 8);
+
+        const mirror = base + Memory.EDRAM_SIZE * 3;
+        const physical = memory.mapVramAddress(mirror);
+        Atomics.store(pages, (physical - base) / pageSize | 0, 1);
+        memory.sw(mirror, 19);
+        assert.equal(calls[1], physical - base);
+        let resolved = false;
+        memory.deferVramWrite(base, 8, 8, dst => { if (dst) { resolved = true; dst.fill(42); } });
+        memory.sw(base, 12);
+        assert.ok(resolved);
+        memory.setVramAccessHandler();
+        assert.equal(memory.lwu(base), 12);
+        assert.equal(memory.lbu(base + 4), 42);
+        assert.equal(memory.lwu(physical), 19);
+        assert.equal(memory.lwu(base + pageSize - 4), 0x11223344);
+        assert.equal(memory.lwu(base + pageSize), 0x55667788);
+        assert.equal(memory.lwu(base + pageSize + 4), 0x12345678);
+    });
+
     it('locates an early overwrite without scanning all later VRAM intervals', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

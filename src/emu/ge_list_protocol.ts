@@ -77,7 +77,7 @@ const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
     InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, Count,
 }
-export const gePageSize = 4096;
+export const gePageSize = Memory.VRAM_PAGE_SIZE;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
 const dataOffset = ReplyWord.Count * 4;
 const stallWritesOffset = dataOffset + GpuState.contextSize + pageCount * 4;

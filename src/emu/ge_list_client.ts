@@ -33,7 +33,8 @@ export class GeListClient implements GeInterface {
                 private onError: (error: Error) => void) {
         port.onmessage = ({data}: MessageEvent<GeRendererReply>) => this.receive(data);
         port.onmessageerror = () => this.fail(new Error('Could not read the GE worker reply.'));
-        memory.setVramAccessHandler((start, size, writing, rows) => this.resolveVram(start, size, writing, rows));
+        memory.setVramAccessHandler((start, size, writing, rows) => this.resolveVram(start, size, writing, rows),
+            mailbox.pendingVram);
         gpu.interrupts.setExternalSource(() => this.takeInterrupt());
     }
 
