@@ -5,7 +5,8 @@ import {getMemoryInstance, Memory} from "../memory";
 import {PixelFormat} from "../pixelformat";
 import {alignSpriteSpan} from "./gpu_math";
 import type {DisplayFrameBuffer} from "../display";
-import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
+import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureLevelMode, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
+import {GpuOpCodes as Op} from "./gpu_opcodes";
 import type {ImmediateColorPlane} from "./gpu_immediate";
 import type {TransferRenderer} from "./gpu_transfer";
 
@@ -457,6 +458,8 @@ export class OptimizedDrawBufferTransfer {
 			const palette = batch.clutData;
 			if (palette && !paletteSegments.has(palette)) paletteSegments.set(palette, allocData(palette));
 			const bcl = palette ? paletteSegments.get(palette)! : 0;
+            // Older snapshots stored only the bias and used one mode per batch.
+            const levels = batch.mipLevels ?? batch.mipBiases?.map(bias => (bias << 2) | (batch.stateData[Op.TBIAS] & 3));
 			const transfer = {
 				stateOffset: local ? -1 : packContext(batch.stateData),
                 localState: local ? batch.stateData : undefined,
@@ -472,7 +475,7 @@ export class OptimizedDrawBufferTransfer {
 				textureLow: btl,
 				textureHigh: btl + (textureData?.length ?? 0),
 				mipmapRanges: batch.mipmapData?.map(data => ({offset: allocMemoryData(data), length: data?.length ?? 0})),
-                mipBiasOffset: batch.mipBiases && allocData(batch.mipBiases),
+                mipBiasOffset: levels && allocData(levels),
 				clutLow: bcl,
 				clutHigh: bcl + (batch.clutData ? batch.clutData.length : 0),
 			};
@@ -609,9 +612,9 @@ export class OptimizedDrawBuffer {
         return true;
     }
 
-    endMipBiasRun(bias: number) {
+    endMipBiasRun(bias: number, mode = TextureLevelMode.Auto) {
         const runs = this.mipBiasRuns ??= [];
-        if (runs[runs.length - 2] !== this.vertexIndex) runs.push(this.vertexIndex, bias);
+        if (runs[runs.length - 2] !== this.vertexIndex) runs.push(this.vertexIndex, (bias << 2) | mode);
     }
 
 	createBatch(state: GpuState, primType: PrimitiveType, footprint?: TextureFootprint) {
@@ -624,10 +627,10 @@ export class OptimizedDrawBuffer {
             // Use vertex ranges so degenerate connectors and winding changes
             // do not consume bias entries. Preserve the final guest register.
             const runs = this.mipBiasRuns;
-            this.endMipBiasRun(state.texture.mipmapBias);
-            data.mipBiases = new Int32Array(this.vertexIndex);
+            this.endMipBiasRun(state.texture.mipmapBias, state.texture.levelMode);
+            data.mipLevels = new Int32Array(this.vertexIndex);
             for (let i = 0, start = 0; i < runs.length; i += 2) {
-                data.mipBiases.fill(runs[i + 1], start, runs[i]);
+                data.mipLevels.fill(runs[i + 1], start, runs[i]);
                 start = runs[i];
             }
             this.mipBiasRuns = undefined;
@@ -858,7 +861,8 @@ export class OptimizedBatch {
 	public immediateColorPlane?: ImmediateColorPlane;
 	public textureData:Uint8Array|null = null;
 	public mipmapData?: (Uint8Array | null)[];
-    mipBiases?: Int32Array;
+    mipLevels?: Int32Array;
+    declare mipBiases?: Int32Array; // Legacy snapshots.
 	public clutData: Uint8Array|null = null;
 	public indexCount: number;
 	

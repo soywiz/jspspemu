@@ -625,15 +625,18 @@ export class PspGpuList {
                         this.batchCull ??= state.data[op];
                     } else this.finishPrimBatch();
                     break;
-                case Op.TBIAS:
+                case Op.TBIAS: {
                     if (state.data[op] === p || !this.gpu.drawBuffer.hasElements) break;
-                    // Only the signed bias byte can vary within a draw. Changing
-                    // how the level is computed still requires another batch.
-                    if (!((state.data[op] ^ p) & 0xffff) && this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
+                    // Auto and constant LOD share the filtered mesh path. Keep
+                    // changes to slope mode and reserved bits as batch boundaries.
+                    const sameMode = !((state.data[op] ^ p) & 0xffff);
+                    const autoOrConstant = !((state.data[op] | p) & 0xfffe);
+                    if ((sameMode || autoOrConstant) && this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
                         this.gpu.drawBuffer.canBatchMipmappedStrip(state, this.vertexInfo)) {
-                        this.gpu.drawBuffer.endMipBiasRun(state.texture.mipmapBias);
+                        this.gpu.drawBuffer.endMipBiasRun(state.texture.mipmapBias, state.texture.levelMode);
                     } else this.finishPrimBatch();
                     break;
+                }
 
 				default: if (state.data[op] != p) this.finishPrimBatch(); break;
 			}

@@ -389,7 +389,9 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    it('samples two mip levels in one draw when adjacent strips have opposite level biases', async () => {
+    for (const mixedMode of [false, true]) it(mixedMode
+        ? 'keeps automatic and constant mip selection distinct within one draw'
+        : 'samples two mip levels in one draw when adjacent strips have opposite level biases', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
         const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
@@ -413,10 +415,11 @@ describe('WebGPU scaled edges', () => {
             buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
         };
         strip(-1);
-        buffer.endMipBiasRun(-64);
+        buffer.endMipBiasRun(mixedMode ? 16 : -64);
         buffer.joinTriangleStrip();
         strip(0);
-        data[Op.TBIAS] = 64 << 16;
+        // With identical bias, only the automatic strip uses the small UV derivative.
+        data[Op.TBIAS] = mixedMode ? (16 << 16) | 1 : 64 << 16;
         const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
