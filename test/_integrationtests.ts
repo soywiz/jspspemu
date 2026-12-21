@@ -14,4 +14,5 @@ if (includeStandaloneTests) {
     require('./gpuEdgesTest');
     require('./gpuDepthTest');
     require('./gpuRestoreTest');
+    require('./gpuPresentationTest');
 }

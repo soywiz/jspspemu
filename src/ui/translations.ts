@@ -5,6 +5,9 @@ type Labels = [ja: string, en: string, fr: string, es: string, de: string, it: s
     pt: string, ru: string, ko: string, zhHant: string, zhHans: string];
 
 const messages: Record<string, Labels> = {
+    "Activado": ["オン", "On", "Activé", "Activado", "Ein", "Attivo", "Aan", "Ativado", "Вкл.", "켜짐", "開", "开"],
+    "Más de 1080p, hasta 4K": ["1080p超、最大4K", "Above 1080p, up to 4K", "Au-delà de 1080p, jusqu’à 4K", "Más de 1080p, hasta 4K", "Über 1080p, bis 4K", "Oltre 1080p, fino a 4K", "Boven 1080p, tot 4K", "Acima de 1080p, até 4K", "Выше 1080p, до 4K", "1080p 초과, 최대 4K", "高於 1080p，最高 4K", "高于 1080p，最高 4K"],
+    "Suavizado de bordes": ["アンチエイリアス", "Edge smoothing", "Anticrénelage", "Suavizado de bordes", "Kantenglättung", "Antialiasing", "Randverzachting", "Suavização de bordas", "Сглаживание", "가장자리 다듬기", "邊緣平滑", "边缘平滑"],
     "Idioma de la PSP": ["PSPの言語", "PSP language", "Langue de la PSP", "Idioma de la PSP", "PSP-Sprache", "Lingua PSP", "PSP-taal", "Idioma da PSP", "Язык PSP", "PSP 언어", "PSP 語言", "PSP 语言"],
     "Idioma del navegador": ["ブラウザーの言語", "Browser language", "Langue du navigateur", "Idioma del navegador", "Browsersprache", "Lingua del browser", "Browsertaal", "Idioma do navegador", "Язык браузера", "브라우저 언어", "瀏覽器語言", "浏览器语言"],
     "Juegos": ["ゲーム", "Games", "Jeux", "Juegos", "Spiele", "Giochi", "Games", "Jogos", "Игры", "게임", "遊戲", "游戏"],

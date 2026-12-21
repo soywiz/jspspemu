@@ -127,6 +127,9 @@ async function receive(request: GpuWorkerRequest) {
             case 'present':
                 self.postMessage({id: request.id, shown: driver.presentDisplay(request.frame), frames: stats.presentedFrames});
                 return;
+            case 'presentation':
+                driver.setPresentation(request.settings);
+                break;
             case 'redraw':
                 configure(request.settings);
                 driver.redrawLastTransfer();

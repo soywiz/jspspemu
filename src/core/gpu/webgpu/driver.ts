@@ -23,6 +23,7 @@ import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, renderHeight, ResidentFramebufferTexture} from './framebuffer';
+import {PresentationFilter, presentationSize, type PresentationSettings} from './presentation';
 import {Effect} from './shaders';
 import {joinUvStrips} from './strips';
 import {LazyFramebufferReadback} from './readback';
@@ -329,6 +330,10 @@ export class WebGpuPspDrawDriver {
     private readonly lastTransferTexcoord = new Float32Array(2);
     private lastTransfer: BatchesTransfer | null = null;
     private visibleWidth = 480;
+    private visibleHeight = 272;
+    private presentation?: PresentationSettings;
+    private filter?: PresentationFilter;
+    private presentationPending = false;
     private disposed = false;
     private failure?: Error;
     private submissionFence?: Promise<void>;
@@ -402,6 +407,7 @@ export class WebGpuPspDrawDriver {
             this.lazyReadback?.dispose();
             this.textures.dispose();
             this.frame.dispose();
+            this.filter?.dispose();
             this.commands.dispose();
             this.context.unconfigure();
             this.device.destroy();
@@ -416,19 +422,47 @@ export class WebGpuPspDrawDriver {
             return;
         }
         this.visibleWidth = width;
-        this.canvas.width = Math.round(width * drawWidth / 480);
-        this.canvas.height = height;
+        this.visibleHeight = height;
+        this.configurePresentation();
         this.resize();
     }
 
-    getFramebufferSize() { return this.requestedSize ?? {width: this.visibleWidth, height: this.canvas.height}; }
+    setPresentation(settings: PresentationSettings) {
+        this.presentation = settings;
+        if (this.pending) {
+            this.presentationPending = true;
+            return;
+        }
+        this.configurePresentation();
+        this.frame.filter = this.filter;
+        this.frame.refreshDisplay();
+    }
+
+    private configurePresentation() {
+        this.presentationPending = false;
+        const output = presentationSize(this.visibleWidth, this.visibleHeight, this.presentation);
+        // The player crops the 512-wide pitch to the 480-pixel LCD.
+        const pitch = Math.round(output.width * drawWidth / lcdWidth);
+        if (this.canvas.width !== pitch) this.canvas.width = pitch;
+        if (this.canvas.height !== output.height) this.canvas.height = output.height;
+        if (output.fsr || output.fxaa) {
+            this.filter ??= new PresentationFilter(this.device);
+            this.filter.configure(this.visibleWidth, this.visibleHeight, output);
+        } else {
+            this.filter?.dispose();
+            this.filter = undefined;
+        }
+    }
+
+    getFramebufferSize() { return this.requestedSize ?? {width: this.visibleWidth, height: this.visibleHeight}; }
     get supportsLazyReadback() { return !!this.lazyReadback; }
     get fastMeshBatching() { return !this.preciseBlending && this.enableTextures && this.frame.ratio > 1; }
     get fastTextureScale() { return this.preciseBlending || !this.enableTextures ? 0 : this.frame.ratio; }
-    private getScaleRatio() { return this.canvas.width / drawWidth * (this.antialiasing ? 2 : 1); }
+    private getScaleRatio() { return this.visibleWidth / lcdWidth * (this.antialiasing ? 2 : 1); }
     private resize(capacity = this.frame?.capacity ?? drawHeight) {
         this.frame?.dispose();
         this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing, this.lazyReadback, capacity);
+        this.frame.filter = this.filter;
         mat4.ortho(this.transformMatrix2d, 0, drawWidth, capacity, 0, 0, -0xFFFF);
     }
 
@@ -757,6 +791,7 @@ export class WebGpuPspDrawDriver {
                 this.requestedSize = undefined;
                 this.setFramebufferSize(width, height);
             }
+            if (this.presentationPending && !this.disposed) this.setPresentation(this.presentation!);
             if (this.redrawRequested && !this.disposed) {
                 this.redrawRequested = false;
                 this.redrawLastTransfer();

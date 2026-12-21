@@ -1,4 +1,5 @@
 import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
+import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {SceCtrlData} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
 import {GpuStats} from '../core/gpu/gpu_stats';
@@ -61,6 +62,8 @@ export class WorkerEmulatorController implements DebugRenderer {
     private height: number;
     private sequence = 0;
     private session?: PlayerSession;
+    private presentation?: PresentationSettings;
+    private geReady = false;
     private savedSlots = new Set<number>();
     onStateSlotsChanged?: () => void;
     private inputBlocked = false;
@@ -211,7 +214,9 @@ export class WorkerEmulatorController implements DebugRenderer {
         try {
             await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram,
                 mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
+            this.geReady = true;
             this.redrawLastTransfer();
+            if (this.presentation) this.setPresentation(this.presentation);
             const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, canvas, ram,
@@ -229,6 +234,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         const session = this.session;
         if (!session) return;
         this.session = undefined;
+        this.geReady = false;
         session.cpu.terminate();
         session.ge.terminate();
         for (const replies of [session.cpuReplies, session.geReplies]) {
@@ -287,6 +293,10 @@ export class WorkerEmulatorController implements DebugRenderer {
         if (session) void this.request(session.ge, session.geReplies, message, []).catch(error => this.fail(session, error));
     }
 
+    setPresentation(settings: PresentationSettings) {
+        this.presentation = settings;
+        if (this.geReady) this.sendSettings({kind: 'presentation', settings});
+    }
     setFramebufferSize(width: number, height: number) { this.width = width; this.height = height; }
     getFramebufferSize() { return {width: this.width, height: this.height}; }
     redrawLastTransfer() {

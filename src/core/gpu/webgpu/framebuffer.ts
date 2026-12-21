@@ -8,6 +8,7 @@ import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
+import type {PresentationFilter} from './presentation';
 
 export const drawWidth = 512;
 export const lcdWidth = 480;
@@ -546,6 +547,7 @@ export class Framebuffer {
     private readonly scaled: Uint32Array;
     private target?: ColorTarget;
     private presented?: ColorSurface;
+    filter?: PresentationFilter;
     private depthOffset = 0;
     private depthStride = 0;
     depthClear?: {left: number; top: number; right: number; bottom: number; value: number};
@@ -1586,21 +1588,38 @@ export class Framebuffer {
         this.copyToDisplay(encoder, this.surface);
     }
 
+    refreshDisplay() {
+        const source = this.presented;
+        if (!source || (source.scanoutDirty && !source.scanoutValid)) return;
+        // A frozen debugger frame can be marked dirty after the transfer was
+        // replayed. Resizing must not consume the next display latch.
+        const encoder = this.device.createCommandEncoder();
+        this.blitDisplay(encoder, source);
+        this.device.queue.submit([encoder.finish()]);
+    }
+
     private copyToDisplay(encoder: GPUCommandEncoder, source: ColorSurface) {
         this.presented = source;
         source.scanoutDirty = false;
+        this.blitDisplay(encoder, source);
+    }
+
+    private blitDisplay(encoder: GPUCommandEncoder, source: ColorSurface) {
         const texture = this.context.getCurrentTexture();
+        let input = source.color;
         if (this.resolve) {
+            input = this.filter?.resolveTarget(this.width / 2, drawHeight * this.ratio / 2) ?? texture;
             const pass = encoder.beginRenderPass({colorAttachments: [
-                {view: texture.createView(), loadOp: 'clear', storeOp: 'store'},
+                {view: input.createView(), loadOp: 'clear', storeOp: 'store'},
             ]});
             pass.setPipeline(this.resolve);
             pass.setBindGroup(0, source.resolveGroup!);
             pass.draw(3);
             pass.end();
-        } else {
+        } else if (!this.filter) {
             encoder.copyTextureToTexture({texture: source.color}, {texture}, [this.width, drawHeight * this.ratio]);
         }
+        this.filter?.draw(encoder, input, texture);
     }
 
     markColorRows(y: number, height: number, right = this.width) {

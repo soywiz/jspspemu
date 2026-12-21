@@ -14,6 +14,7 @@ import { GameLibrary } from './ui/game_library';
 import { setupGamePreview } from './ui/game_preview';
 import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
+import { setupPresentation } from './ui/presentation';
 
 globalReferenced();
 
@@ -270,6 +271,7 @@ async function initializeController() {
         initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
+        attachPresentation(controller);
         controller.onStateSlotsChanged = updateStateControls;
         return controller;
     } finally {
@@ -676,6 +678,7 @@ bindChoice('show-language', 'Idioma de la PSP', 'language');
 bindChoice('show-scale', 'Escala de renderizado', 'render-scale', 'jspspemu.renderScale', '4');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
+const attachPresentation = setupPresentation(screen);
 syncSettings();
 player.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;

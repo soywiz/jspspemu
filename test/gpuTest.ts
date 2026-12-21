@@ -12,6 +12,7 @@ import {create as createMemory, createSharedMemory, Memory, TestMemory} from "..
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
+import {presentationSize} from "../src/core/gpu/webgpu/presentation";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Effect} from "../src/core/gpu/webgpu/shaders";
 import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
@@ -1772,6 +1773,38 @@ describe('gpu', () => {
         const pixels = PixelConverter.decode(PixelFormat.PALETTE_T4, Uint8Array.of(0xE2, 0x75), new Uint32Array(3),
             false, palette, 8, 1, 3, 16);
         assert.equal(pixels.join(','), [0xFF112219, 0xFF11221b, 0xFF11221a].join(','));
+    });
+
+    it('upscales only above Full HD and only when the visible screen exceeds the render size', () => {
+        const settings = {height: 2160, fsr: true, fxaa: false};
+        const uhd = presentationSize(1920, 1088, settings);
+        assert.equal(uhd.width, 3812);
+        assert.equal(uhd.height, 2160);
+        assert.equal(uhd.fsr, true);
+        assert.equal(presentationSize(480, 272, {...settings, height: 4320}).height, 2160);
+        assert.equal(presentationSize(1920, 1088, {...settings, height: 1084}).fsr, false);
+        assert.equal(presentationSize(1920, 1088).width, 1920);
+        assert.equal(presentationSize(1920, 1088, {...settings, fsr: false}).fsr, false);
+        const hd = presentationSize(960, 544, {...settings, height: 1080, fxaa: true});
+        assert.equal(hd.fsr, false);
+        assert.equal(hd.fxaa, true);
+        assert.equal(hd.width, 960);
+    });
+
+    it('refreshes a frozen scanout after a filter change without consuming a guest frame', () => {
+        const source = {scanoutDirty: true, scanoutValid: true, color: {}};
+        let draws = 0;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            presented: source, context: {getCurrentTexture: () => ({})},
+            filter: {draw() { draws++; }},
+            device: {createCommandEncoder: () => ({finish() {}}), queue: {submit() {}}},
+        });
+        frame.refreshDisplay();
+        assert.equal(draws, 1);
+        assert.equal(source.scanoutDirty, true);
+        source.scanoutValid = false;
+        frame.refreshDisplay();
+        assert.equal(draws, 1);
     });
 
     it('keeps canvas and render target dimensions together until a pending draw finishes', async () => {
