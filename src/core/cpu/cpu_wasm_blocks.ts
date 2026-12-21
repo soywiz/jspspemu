@@ -235,7 +235,9 @@ class BlockEmitter {
         const vector = vectorIndex.get(op);
         if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
         switch (op) {
-            case 'vnop': return [];
+            // VFPU operations have already completed. Keep the instruction
+            // in the cycle count and the PC gap between VCMP and MFVC.
+            case 'vnop': case 'vsync': case 'vflush': return [];
             case 'vcmp': return transfer(Transfer.Compare, di.PC, constant(di.instruction.IDATA));
             case 'mfvc': return rt && di.instruction.IMM7 < VFPU_CTRL.MAX ?
                 transfer(Transfer.ReadControl, di.PC, constant(di.instruction.IDATA)) : [];

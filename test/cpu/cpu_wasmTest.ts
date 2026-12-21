@@ -584,6 +584,41 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('keeps VFPU sync and flush in worker blocks and charges the CC read delay', async () => {
+        const words = [
+            0x6c048004, // vcmp.t TR, C000, C100
+            0xffff0320, // vsync
+            0x48660083, // mfvc r6, CC
+            0x6c048000, // vcmp.t FL, C000, C100
+            0xffff040d, // vflush
+            0x48670083, // mfvc r7, CC
+            0xdc00001b, // vpfxs [w,z,y,x]
+            0xffff0320, // vsync
+            0xffff040d, // vflush
+            0x48680080, // mfvc r8, SPREFIX
+            0x03e00008, // jr ra
+            0x00000000,
+        ];
+        const {state, clock} = setup(words);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        state.setPC(entry);
+        state.vfprc[3] = 0;
+        state.setGPR(6, -1);
+        state.setGPR(7, -1);
+        state.setGPR(8, -1);
+        state.setVpfxs(0xe4);
+        const start = clock.microseconds;
+        assert.equal(blocks.execute(state, words.length - 1), false);
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.getGPR(6), 0x37);
+        assert.equal(state.getGPR(7), 0);
+        assert.equal(state.getGPR(8), 0x1b);
+        assert.equal(Math.round((clock.microseconds - start) * 222), words.length);
+    });
+
     it('assembles large worker modules with multi-byte function sizes and indices', async () => {
         const {state, memory} = setup([]);
         const words = [...Array(24).fill(0x24420001), 0x03e00008, 0x24420001];
