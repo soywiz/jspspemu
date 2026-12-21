@@ -437,6 +437,47 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('shares masked sprite feedback across adjacent strips but not a return to the first strip', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = 0x80011c; // Through, RGBA8888, signed short positions.
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            const widths: number[] = [];
+            commands.feedback = (rect, stencil) => { widths.push(rect.width); feedback(rect, stencil); };
+            const draw = async (precise: boolean, overlap: boolean) => {
+                driver.preciseBlending = precise;
+                widths.length = 0;
+                buffer.reset();
+                const sprites = (mask: number, spans: number[][]) => {
+                    data[Op.PMSKC] = mask;
+                    const vertices = new Int16Array(spans.flatMap(([x, end, color]) =>
+                        [color,0xff00,x,2,0,0, color,0xff00,end,22,0,0]));
+                    buffer.addSpriteVertices(new Uint8Array(vertices.buffer), spans.length * 2, new VertexInfo().setState(state));
+                    return buffer.createBatch(state, PrimitiveType.Sprites);
+                };
+                const batches = [sprites(0, [[0,80,0xff00]]), sprites(0xffe307,
+                    [[0,16,0xff], [16,32,0x80], [32,48,0x40], overlap ? [4,12,0x20] : [48,64,0x20]])];
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+                assert.equal(widths.length, precise || overlap ? 4 : 1);
+                if (!precise && !overlap) assert.equal(widths[0], 64 * driver['frame'].ratio);
+                return pixels(driver);
+            };
+            for (const overlap of [false, true]) {
+                const reference = await draw(true, overlap);
+                const fast = await draw(false, overlap);
+                assert.ok(reference(2, 8) !== reference(40, 8));
+                for (let y = 0; y < 48; y++) for (let x = 0; x < 160; x++) assert.equal(fast(x, y), reference(x, y));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('shares feedback until a through strip folds over earlier triangles', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

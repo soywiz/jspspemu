@@ -185,7 +185,8 @@ export function clipWrappedSprite(rect: Rect, bounds: ReturnType<typeof throughV
 
 // Sprites which all fit before the pitch can share one scissor and stay in
 // index order. A crossing sprite must be interleaved with the next row.
-function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint32Array, ratio: number, pitch: number, rect: Rect) {
+function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint32Array, ratio: number, pitch: number,
+                               rect: Rect, feedback = false) {
     if (indices.length <= 6 || indices.length % 6) return;
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (let i = 0; i < indices.length; i += 6) {
@@ -194,6 +195,10 @@ function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint
         // Offscreen sprites must not extend the dirty VRAM rows.
         const visible = clipWrappedSprite(rect, bounds, 0, 0);
         if (!visible) continue;
+        // One destination copy is sufficient only if no sprite can sample a
+        // pixel written by an earlier sprite. Check the entire preceding span.
+        if (feedback && visible.x < right && visible.x + visible.width > left &&
+            visible.y < bottom && visible.y + visible.height > top) return;
         left = Math.min(left, visible.x);
         right = Math.max(right, visible.x + visible.width);
         top = Math.min(top, visible.y);
@@ -1121,10 +1126,13 @@ export class WebGpuPspDrawDriver {
         const nibble = framebufferStencilBits === 4 ? stencilStep : 0;
         const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
         const regions = this.regions(wrap, pageX);
-        const wrappedVertices = wrap && !batch.immediate && !vs.hasWeight
+        const groupSprites = throughSprite && !this.preciseBlending && !nibble && !texturePlanes && regions[0]?.left === 0 &&
+            (feedback ? !wrap && !morph && vs.position === NumericEnum.Short && elements.length > 6 &&
+                regions.length === 1 && !regions[0].row : wrap);
+        const spriteView = (wrap || groupSprites) && !batch.immediate && !vs.hasWeight
             ? new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength) : undefined;
-        const groupedBounds = wrappedVertices && !this.preciseBlending && !feedback && !nibble && !texturePlanes && regions[0]?.left === 0
-            ? unwrappedSpriteBounds(wrappedVertices, vs, elements, ratio, this.frame.colorStride, regions[0].rect) : undefined;
+        const groupedBounds = spriteView && groupSprites
+            ? unwrappedSpriteBounds(spriteView, vs, elements, ratio, this.frame.colorStride, regions[0].rect, feedback) : undefined;
         let writtenRows: Rect | undefined;
         if (throughSprite && !wrap && !batch.immediate && !vs.hasWeight &&
             vs.position !== NumericEnum.Byte && elements.length === 6 && regions.length === 1) {
@@ -1180,7 +1188,7 @@ export class WebGpuPspDrawDriver {
                     params.int('edgeY', a.y,b.y,c.y);
                 }
             }
-            const bounds = groupedBounds ?? (wrappedVertices && throughVertexBounds(wrappedVertices, vs, elements, start, ratio));
+            const bounds = groupedBounds ?? (wrap && spriteView && throughVertexBounds(spriteView, vs, elements, start, ratio));
             for (const region of regions) {
                 const {left, row} = region;
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;
@@ -1204,8 +1212,9 @@ export class WebGpuPspDrawDriver {
         };
         // A non-overlapping grid reads the same destination in every triangle.
         // Share one copy while keeping the GE blend equation and dither order.
-        const sharedFeedback = feedback && mesh && !this.preciseBlending && primType === PrimitiveType.TriangleStrip &&
-            !texturePlanes && !nibble && isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix);
+        const sharedFeedback = feedback && (!!groupedBounds || (mesh && !this.preciseBlending &&
+            primType === PrimitiveType.TriangleStrip && !texturePlanes && !nibble &&
+            isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix)));
         if (feedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
             !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
             vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&
