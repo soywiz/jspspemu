@@ -23,6 +23,16 @@ export class FramebufferSnapshot {
                 private probeColor?: (x: number, y: number, channel: number) => number | undefined) {}
 
     readPixels() { return this.pixels ??= this.read(); }
+
+    // The staging buffer can already be recycled. Only compare pixels that
+    // have actually been downloaded, without starting another GPU readback.
+    matchesColor(words: Uint32Array) {
+        const pixels = this.pixels;
+        if (!pixels || words.length > pixels.length) return false;
+        for (let i = 0; i < words.length; i++) if (pixels[i] !== words[i]) return false;
+        return true;
+    }
+
     readDepth(x: number, y: number) { return this.pixels ? undefined : this.probeDepth?.(x, y); }
     readColorByte(x: number, y: number, channel: number) {
         return this.pixels ? undefined : this.probeColor?.(x, y, channel);

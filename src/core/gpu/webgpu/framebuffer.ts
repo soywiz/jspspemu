@@ -1223,7 +1223,8 @@ export class Framebuffer {
             return;
         }
         this.validColorRows = undefined;
-        if (resident?.firstRow === 0 && resident.endRow === target.rows) {
+        if ((resident?.firstRow === 0 && resident.endRow === target.rows) ||
+            (!dirty && write && this.surface.scanoutValid && this.matchesDownloadedColor(write))) {
             if (stencil) encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
                 {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
             return;
@@ -1243,6 +1244,17 @@ export class Framebuffer {
             return;
         }
         this.uploadColorRows(target, 0, target.rows);
+    }
+
+    private matchesDownloadedColor(write: ColorWrite) {
+        const {target, snapshot, pending, firstRow, endRow} = write;
+        if (!this.allowLazyReadback || !snapshot.buffer || pending.overwritten || target.bytes !== 4 ||
+            target.stride !== drawWidth || target.width !== drawWidth || firstRow !== 0 || endRow !== target.rows ||
+            this.memory.readableVramEnd(target.address) < target.address + target.size) return false;
+        // A CPU read resolves the pending write but leaves the scaled surface
+        // intact. Check every word since mutable views can bypass dirty tracking.
+        const data = this.memory.readBytes(target.address, target.size);
+        return snapshot.matchesColor(new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4));
     }
 
     // A block transfer can restore a temporary effect in the corner of the

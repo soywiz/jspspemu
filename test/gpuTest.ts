@@ -1923,8 +1923,20 @@ describe('gpu', () => {
 
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         assert.equal(memory.lwu(base), 0xffffffff);
-        select(0);
         frame.allowLazyReadback = true;
+        // Reading the front surface on the CPU does not change its scaled
+        // pixels. Reselect it and restore the stencil without uploading VRAM.
+        const bytesBefore = stats.webgpuUploadBytes;
+        select(0);
+        assert.equal(stats.webgpuUploadBytes, bytesBefore);
+        assert.equal(stencilRestores, 4);
+        // A mutable memory view can change a byte without marking a dirty span.
+        select(0x88000);
+        const last = base + 512 * 272 * 4 - 1;
+        memory.getPointerU8Array(last, 1)[0] = 17;
+        const beforeEdit = stats.webgpuUploadBytes;
+        select(0);
+        assert.equal(stats.webgpuUploadBytes - beforeEdit, 512 * 272 * 4);
         frame.markColorRows(4, 8);
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
