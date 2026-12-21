@@ -3611,6 +3611,43 @@ describe('gpu', () => {
         assert.equal(reads.join(), '0,0,64,128');
     });
 
+    it('uses the canvas allocation for full-pitch color and matching depth rows only', () => {
+        const buffer = {size: drawWidth * 272 * snapshotBytesPerPixel} as GPUBuffer;
+        const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+            available: [buffer], rowData: new Uint32Array(4), canvas: {width: drawWidth, height: 544},
+            readRegion: () => new Uint8ClampedArray(words.buffer, words.byteOffset, words.byteLength),
+        });
+        const count = drawWidth * 2;
+        let words = new Uint32Array(new ArrayBuffer(count * 4 + 8), 4, count).fill(0xff174389);
+        const rows = {firstColorRow: 0, colorRows: 2, depthRows: 0, stencil: false, columns: drawWidth};
+        const read = () => {
+            const {snapshot} = pool.capture(buffer.size, rows)!;
+            const result = snapshot.readPixels();
+            snapshot.release();
+            return result;
+        };
+        const colors = read();
+        assert.ok(colors.buffer === words.buffer);
+        assert.equal(colors.byteOffset, 4);
+        assert.equal(colors[count - 1], 0xff174389);
+        words = new Uint32Array(2 * count).fill(0xff123456);
+        words.fill(0xffabcd78, count);
+        rows.stencil = true;
+        rows.depthRows = 2;
+        const both = read();
+        assert.ok(both.buffer === words.buffer);
+        assert.equal(both[count - 1], 0x78123456);
+        assert.equal(both[count], 0xabcd);
+        assert.equal(both[count * 2 - 1], 0xabcd);
+        rows.firstColorRow = 1;
+        words.fill(0xffabcd78, count);
+        const offset = read();
+        assert.ok(offset.buffer !== words.buffer);
+        assert.equal(offset[0], 0);
+        assert.equal(offset[drawWidth], 0x78123456);
+        assert.equal(offset[3 * drawWidth], 0xabcd);
+    });
+
     it('reads narrow effects at their real width and restores color, stencil and mirrored depth at the GE pitch', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const width = 64, height = 272, offset = 0x158000;

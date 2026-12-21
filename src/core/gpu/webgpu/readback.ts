@@ -206,10 +206,14 @@ export class LazyFramebufferReadback {
         this.rowData.set([firstColorRow, colorRows, depthRows, Number(stencil)]);
         const data = this.readRegion(buffer, 0, 0, columns, readRows);
         const words = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
-        // Keep the GE pitch and two equal planes for texture and VRAM readers.
-        // The CPU copy only needs to reach the last row captured in either plane.
+        // getImageData owns a fresh opaque RGBA buffer. A full-pitch RGB565
+        // snapshot without depth already has the required color layout.
+        const fullRows = firstColorRow === 0 && columns === width;
+        if (fullRows && !depthRows && !stencil) return words;
+        // Matching planes can be unpacked in place: consume all stencil
+        // bytes before replacing the second plane with the depth values.
         const plane = Math.max(firstColorRow + colorRows, depthRows) * width;
-        const pixels = new Uint32Array(plane * 2);
+        const pixels = fullRows && colorRows === depthRows ? words : new Uint32Array(plane * 2);
         const colorCount = colorRows * columns;
         for (let y = 0; y < colorRows; y++) {
             const base = (firstColorRow + y) * width;
