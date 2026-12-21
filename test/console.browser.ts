@@ -5,6 +5,7 @@ import {PspCtrlButtons as Button} from '../src/core/controller';
 import {Html5Touch} from '../src/html5/Html5Touch';
 import {padCommand} from '../src/ui/console_menu';
 import {GameLibrary} from '../src/ui/game_library';
+import {ArtworkCache, artworkFilter, artworkKey} from '../src/ui/artwork_scaler';
 
 function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
@@ -100,6 +101,61 @@ export function checkLauncher() {
     check(choice.textContent === backend.selectedOptions[0].text, 'Both selectors must display the same CPU backend');
     choice.click();
     key('Escape');
+}
+
+export async function checkArtwork() {
+    const previous = localStorage.getItem(artworkKey);
+    const gameplay = localStorage.getItem('jspspemu.textureScaling');
+    const image = new Image();
+    const input = document.createElement('canvas');
+    input.width = 13;
+    input.height = 11;
+    const draw = input.getContext('2d')!;
+    draw.fillStyle = '#e64020';
+    for (let y = 0; y < input.height; y++) draw.fillRect(0, y, y + 2, 1);
+    image.src = input.toDataURL();
+    await image.decode();
+    image.width = input.width * 3;
+    image.height = input.height * 3;
+    document.body.append(image);
+    document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+    const select = (i: number) => {
+        document.getElementById('show-artwork-filter')!.click();
+        document.querySelectorAll<HTMLButtonElement>('#choice-buttons button')[i].click();
+    };
+    try {
+        localStorage.removeItem(artworkKey);
+        check(artworkFilter() === 'anime4k', 'Anime4K by default');
+        const controller = new AbortController();
+        const outputs: Uint8ClampedArray[] = [];
+        for (const [i, name] of ['anime4k', 'xbrz', 'original'].entries()) {
+            select(i);
+            check(artworkFilter() === name && localStorage.getItem(artworkKey) === name, 'Save ' + name);
+            check(localStorage.getItem('jspspemu.textureScaling') === gameplay, 'Keep the gameplay filter independent');
+            const cache = new ArtworkCache(artworkFilter());
+            const scaled = await cache.scale(image, controller.signal);
+            if (name === 'original' || !navigator.gpu) {
+                check(!scaled, 'Retain the original PNG');
+                continue;
+            }
+            if (!scaled || scaled.width !== 52 || scaled.height !== 44) throw new Error('Expected 4x ' + name);
+            check(scaled === await cache.scale(image, controller.signal), 'Reuse the selected preview');
+            const cancelled = new AbortController();
+            cancelled.abort();
+            check(!await cache.scale(image, cancelled.signal), 'Ignore a cancelled preview');
+            const row = document.createElement('canvas').getContext('2d')!;
+            row.drawImage(scaled, 0, 0);
+            const pixels = row.getImageData(0, 20, scaled.width, 1).data;
+            check(pixels[0] > 200 && pixels[3] === 255, 'Preserve opaque color');
+            check(pixels[pixels.length - 1] === 0, 'Preserve transparent pixels');
+            outputs.push(pixels);
+        }
+        if (outputs.length === 2) check(outputs[0].some((v, i) => v !== outputs[1][i]), 'Distinct edge reconstruction');
+    } finally {
+        image.remove();
+        select(previous === 'original' ? 2 : previous === 'xbrz' ? 1 : 0);
+        if (previous === null) localStorage.removeItem(artworkKey);
+    }
 }
 
 export function checkPresentationKeys() {

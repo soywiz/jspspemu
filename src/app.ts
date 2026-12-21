@@ -12,6 +12,7 @@ import { setupMenu } from './ui/console_menu';
 import { paintWaves } from './ui/waves';
 import { GameLibrary } from './ui/game_library';
 import { setupGamePreview } from './ui/game_preview';
+import { artworkFilter, artworkKey } from './ui/artwork_scaler';
 import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
 import { setupPresentation } from './ui/presentation';
@@ -676,6 +677,8 @@ backend.addEventListener('change', async () => {
 
 function syncSettings() {
     const filter = localStorage.getItem('jspspemu.textureScaling');
+    const artwork = artworkFilter();
+    element('artwork-filter-value').textContent = artwork === 'original' ? t('Original') : artwork === 'xbrz' ? 'xBRZ' : 'Anime4K';
     element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') : 'xBRZ';
     element('scale-value').textContent = (localStorage.getItem('jspspemu.renderScale') ?? '4') + '×';
     element('backend-value').textContent = backend.selectedOptions[0].text;
@@ -690,6 +693,7 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
         const select = element<HTMLSelectElement>(id);
         const values = select ? Array.from(select.options) : id === 'render-scale' ?
             ['1', '2', '3', '4'].map(n => new Option(n + '×', n)) :
+            id === 'artwork-filter' ? [new Option('Anime4K', 'anime4k'), new Option('xBRZ', 'xbrz'), new Option(t('Original'), 'original')] :
             [new Option('Off', 'off'), new Option('Bicubic', 'bicubic'), new Option('xBRZ', 'xbrz')];
         for (const option of values) {
             const item = document.createElement('button');
@@ -715,6 +719,7 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
 bindChoice('show-language', 'Idioma de la PSP', 'language');
 bindChoice('show-scale', 'Escala de renderizado', 'render-scale', 'jspspemu.renderScale', '4');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
+bindChoice('show-artwork-filter', 'Fondos e iconos de juegos', 'artwork-filter', artworkKey, 'anime4k');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
 const attachPresentation = setupPresentation(screen);
 syncSettings();

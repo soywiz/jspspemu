@@ -7,6 +7,7 @@ import {CodecType} from '../me/atrac3plus/Atrac3plusConstants';
 import {Atrac3plusDecoder} from '../me/atrac3plus/Atrac3plusDecoder';
 import {Atrac3PlusUtil, AtracFileInfo} from '../me/atrac3plus/Atrac3PlusUtil';
 import {GameLibrary} from './game_library';
+import {ArtworkCache, artworkFilter} from './artwork_scaler';
 import {menuAudio} from './menu_audio';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -106,7 +107,7 @@ export function setupGamePreview(library: GameLibrary, launcher: HTMLElement) {
     launcher.querySelector('.wallpaper')!.append(art);
     let active: HTMLElement | undefined;
     let token: AbortController | undefined;
-    let last: {row: HTMLElement, media: Awaited<ReturnType<typeof readGamePreview>>} | undefined;
+    let last: {row: HTMLElement, media: Awaited<ReturnType<typeof readGamePreview>>, cache: ArtworkCache} | undefined;
     const motion = matchMedia('(prefers-reduced-motion: no-preference)');
 
     async function show(row: HTMLElement, signal: AbortSignal) {
@@ -115,7 +116,20 @@ export function setupGamePreview(library: GameLibrary, launcher: HTMLElement) {
         const media = last?.row === row ? last.media :
             await readGamePreview(new FileAsyncStream(await library.open(row.title)));
         if (signal.aborted) return;
-        last = {row, media};
+        const filter = artworkFilter();
+        const cache = last?.row === row && last.cache.filter === filter ? last.cache : new ArtworkCache(filter);
+        last = {row, media, cache};
+        function enhance(image: HTMLImageElement, restore = false) {
+            void cache.scale(image, signal).then(canvas => {
+                if (!canvas || signal.aborted || !image.isConnected) return;
+                image.replaceWith(canvas);
+                if (restore) signal.addEventListener('abort', () => canvas.replaceWith(image), {once: true});
+            }).catch(error => {
+                if (!signal.aborted) console.warn('Using original game artwork', error);
+            });
+        }
+        const icon = row.querySelector('img');
+        if (icon) enhance(icon, true);
         for (const [layer, data] of [['background', media.background], ['overlay', media.overlay]] as const) {
             if (!data) continue;
             const image = new Image();
@@ -123,8 +137,11 @@ export function setupGamePreview(library: GameLibrary, launcher: HTMLElement) {
             image.alt = '';
             const url = URL.createObjectURL(new Blob([data], {type: 'image/png'}));
             image.onload = () => {
-                if (!signal.aborted) art.append(image);
                 URL.revokeObjectURL(url);
+                if (signal.aborted) return;
+                if (layer === 'background') art.prepend(image);
+                else art.append(image);
+                enhance(image);
             };
             image.onerror = () => URL.revokeObjectURL(url);
             image.src = url;

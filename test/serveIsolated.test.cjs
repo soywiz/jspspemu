@@ -46,11 +46,12 @@ test('the console starts on Games, keeps launch actions in order and puts CPU se
 test('launcher provides sound controls, PSP technology credits and library links', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     assert.match(html, /id="toggle-sounds"/);
+    assert.ok(html.includes('id="show-artwork-filter"'));
     const about = html.match(/<section id="about"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
     for (const name of ['Web Audio', 'Web Workers', 'WebGPU', 'WebAssembly', 'JavaScript dynarec']) {
         assert.ok(about.includes(name), name);
     }
-    for (const library of ['openh264-kmp', 'wasm-audio-decoders', 'swf2es', 'fzstd', 'lzma-wasm', 'carta3', 'jpeg-js']) {
+    for (const library of ['openh264-kmp', 'wasm-audio-decoders', 'swf2es', 'fzstd', 'lzma-wasm', 'carta3', 'jpeg-js', 'Anime4K']) {
         assert.ok(about.includes('/' + library + '"'), library);
     }
 });

@@ -6,7 +6,8 @@ export type TextureScaling = 'off' | 'bicubic' | 'xbrz';
 // https://github.com/hrydgard/ppsspp/tree/cde820ca0632f70551369189e8f29146da5858c1/assets/shaders
 // Each invocation reconstructs one 4x4 block. Rotate the axes around the
 // source texel so all four corners share the same gradient and coverage code.
-const shader = /* wgsl */ `
+export const xbrzShader = /* wgsl */ `
+override artwork: bool = false;
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var result: texture_storage_2d<rgba8unorm, write>;
 
@@ -42,6 +43,8 @@ fn classify(at: vec2i, x: vec2i, y: vec2i, e: vec4f) -> i32 {
 
 fn premultiply(c: vec4f) -> vec4f { return vec4f(c.rgb * c.a, c.a); }
 fn store(at: vec2i, c: vec4f, center: vec4f) {
+    // The launcher writes premultiplied pixels to a standalone canvas.
+    if (artwork) { textureStore(result, at, c); return; }
     // The GE can draw RGB with alpha == 0. Keep the source color where
     // there is no coverage to unpremultiply, without mixing it into edges.
     let rgb = select(center.rgb, c.rgb / max(c.a, 0.000001), c.a > 0.0);
@@ -56,7 +59,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let factor = i32(textureDimensions(result).x / size.x);
     let center = pixel(at);
     // Keep an unmodified native band for minification and sprite atlas edges.
-    textureStore(result, at + vec2i(0, i32(size.y)*factor), center);
+    if (!artwork) { textureStore(result, at + vec2i(0, i32(size.y)*factor), center); }
     let axes = array(vec2i(1,0), vec2i(0,-1), vec2i(-1,0), vec2i(0,1));
     var kind: array<i32,4>;
     for (var k = 0; k < 4; k++) {
@@ -153,7 +156,7 @@ export class XbrzScaler {
         }
 
         this.pipeline ??= this.device.createComputePipeline({layout: 'auto', compute: {
-            module: this.device.createShaderModule({label: 'xBRZ', code: shader}), entryPoint: 'main',
+            module: this.device.createShaderModule({label: 'xBRZ', code: xbrzShader}), entryPoint: 'main',
         }});
         if (!this.pass) {
             this.encoder = this.device.createCommandEncoder();
