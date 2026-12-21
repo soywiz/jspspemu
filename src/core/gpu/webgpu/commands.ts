@@ -42,7 +42,8 @@ export function rgbWriteMask(mask: number) {
 }
 
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
-    {component: GPUBlendComponent; constant?: number; alphaAdd?: boolean; doubleAlphaAdd?: boolean; fixedSource?: number} | undefined {
+    {component: GPUBlendComponent; constant?: number; alphaAdd?: boolean; doubleAlphaAdd?: boolean;
+        scaleDestination?: boolean; fixedSource?: number} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. On RGB565 restrict this
@@ -75,6 +76,14 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     if (fast4444) {
         if (equation === GuBlendingEquation.Max) return {component: {operation: 'max', srcFactor: 'one', dstFactor: 'one'}};
         return {component: {operation: 'add', srcFactor: 'one', dstFactor: 'one'}, alphaAdd: true};
+    }
+    // With FIX black the source term vanishes. Both remaining terms can
+    // multiply the live destination, even when the GE factor exceeds one.
+    if (!precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
+        (equation === GuBlendingEquation.Add || equation === GuBlendingEquation.ReverseSubstract) &&
+        functionSource === GuBlendingFactor.GU_FIX && !(data[Op.SFIX] & 0xffffff) &&
+        functionDestination === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA) {
+        return {component: {operation: 'add', srcFactor: 'dst', dstFactor: 'src-alpha'}, scaleDestination: true};
     }
     // Compute the source term before normalized attachment alpha clamps. The
     // destination can use either a unit factor or the saturated inverse of 2a.

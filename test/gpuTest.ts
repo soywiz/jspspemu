@@ -5182,6 +5182,32 @@ describe('gpu', () => {
         }
     });
 
+    it('scales live RGBA8888 by doubled source alpha only when the source term is zero', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        data[GpuOpCodes.SFIX] = 0xe0000000;
+        for (const mode of [0x6a, 0x26a]) {
+            data[GpuOpCodes.ALPHA] = mode;
+            const blend = nativeColorBlend(state, false);
+            assert.equal(blend?.component.operation, 'add');
+            assert.equal(blend?.component.srcFactor, 'dst');
+            assert.equal(blend?.component.dstFactor, 'src-alpha');
+            assert.equal(pipelineState(state, PrimitiveType.TriangleStrip, blend?.component).writeMask, 7);
+            assert.equal(nativeColorBlend(state, true), undefined);
+        }
+        for (const [op, value] of [
+            [GpuOpCodes.ALPHA, 0x16a], [GpuOpCodes.SFIX, 1], [GpuOpCodes.DITHERENABLE, 1],
+            [GpuOpCodes.PSM, PixelFormat.RGBA_5551], [GpuOpCodes.PMSKC, 0x80], [GpuOpCodes.LOGICOPENABLE, 1],
+        ]) {
+            const previous = data[op];
+            data[op] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[op] = previous;
+        }
+    });
+
     it('precomputes twice-source-alpha addition with a fixed white destination', () => {
         const state = new GpuState();
         const data = state.data;

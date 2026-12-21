@@ -1106,6 +1106,7 @@ export class WebGpuPspDrawDriver {
         if (feedback) effects |= Effect.Feedback;
         if (nativeBlend?.alphaAdd) effects |= Effect.AlphaAdd;
         if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;
+        if (nativeBlend?.scaleDestination) effects |= Effect.ScaleDestination;
         if (nativeBlend?.fixedSource !== undefined) effects |= Effect.FixedSource;
         if (state.dithering.enabled) effects |= Effect.Dither;
         if (depth) effects |= Effect.Depth;

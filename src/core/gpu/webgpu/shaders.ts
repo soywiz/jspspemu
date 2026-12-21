@@ -7,7 +7,7 @@ export enum Effect {
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
     StripUV = 33554432, AtlasQuads = 67108864, StripBias = 134217728, AlphaAdd = 268435456,
-    CenteredLine = 536870912,
+    CenteredLine = 536870912, ScaleDestination = 1073741824,
 }
 
 export const geShader = /* wgsl */ `
@@ -876,6 +876,12 @@ struct Fragment {
         rgb = term(rgb, vec3i(2 * rgba.a));
         // Only the blend unit consumes this alpha. Stencil writes are separate.
         rgba.a = min(255, 2 * rgba.a);
+    } else if (has(ScaleDestination)) {
+        // RGB * dst + dst * alpha. Split at GE unity (128 * 2) so an
+        // alpha of 128 leaves the destination unchanged on every overlap.
+        let gain = 2 * rgba.a;
+        rgb = vec3i(max(0, gain - 256));
+        rgba.a = min(255, gain);
     } else if (has(FixedSource)) {
         rgb = term(rgb, p.fixSource.rgb);
     }

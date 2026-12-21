@@ -791,23 +791,61 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    it('matches integer GE addition at every doubled source alpha on overlapping draws', async () => {
+    function alphaRamp() {
         const {state, memory, buffer} = atlas();
         const data = state.data;
         const address = Memory.MAIN_OFFSET + 0x100;
         data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
         data[Op.TFLT] = 0;
-        data[Op.ALPHA] = 0xa6;
-        data[Op.DFIX] = 0xffffff;
-        for (let alpha = 0; alpha < 256; alpha++) {
-            memory.sw((address + alpha * 4) | 0x40000000, (alpha << 24) | 0x914721);
-        }
+        for (let a = 0; a < 256; a++) memory.sw((address + a * 4) | 0x40000000, (a << 24) | 0x914721);
         const layer = (blend: boolean) => {
             data[Op.ALPHABLENDENABLE] = Number(blend);
             const vertices = Int16Array.of(0, 0, 0, 0, 0, 16, 16, 16, 16, 0);
             buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
             return buffer.createBatch(state, PrimitiveType.Sprites);
         };
+        return {memory, buffer, data, layer};
+    }
+
+    it('scales the live destination above and below unity without per-primitive copies in fast mode', async () => {
+        const {memory, buffer, data, layer} = alphaRamp();
+        data[Op.ALPHA] = 0x26a; // dst * (2 * src.a) - src * black
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            for (const count of [1, 2]) {
+                buffer.reset();
+                const layers = [layer(false), ...Array.from({length: count}, () => layer(true))];
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, layers);
+                for (const precise of [true, false]) {
+                    driver.preciseBlending = precise;
+                    copies = 0;
+                    await driver.drawBatchesTransfer(transfer);
+                    assert.equal(copies, precise ? count : 0);
+                    const color = await pixels(driver);
+                    for (let a = 0; a < 256; a++) {
+                        const rgb = color(a % 16, a >> 4);
+                        for (const shift of [0, 8, 16]) {
+                            let expected = (0x914721 >>> shift) & 255;
+                            for (let i = 0; i < count; i++) expected = Math.min(255, ((2 * expected + 1) * (4 * a + 1)) >> 10);
+                            const tolerance = precise || a === 128 ? 0 : count === 1 ? 1 : 3;
+                            assert.ok(Math.abs(((rgb >>> shift) & 255) - expected) <= tolerance);
+                        }
+                    }
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('matches integer GE addition at every doubled source alpha on overlapping draws', async () => {
+        const {memory, buffer, data, layer} = alphaRamp();
+        data[Op.ALPHA] = 0xa6;
+        data[Op.DFIX] = 0xffffff;
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [layer(false), layer(true), layer(true)]);
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
         try {
