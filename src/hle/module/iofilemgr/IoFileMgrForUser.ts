@@ -364,14 +364,19 @@ export class IoFileMgrForUser {
         const error = this.bufferError(address, length);
         if (error) return error;
         if (length === 0) return 0;
-        const input = this.context.memory.getPointerStream(address, length)!;
         if (standardOutput) {
-            const str = input.readString(length);
-            log.warn(`STD[${fileId}]`, str);
+            // Some games print from every vblank interrupt. Avoid decoding
+            // stdout when neither a debugger nor a headless client needs it.
+            const stderr = fileId === IoFileMgrForUser.STDERR_ID;
+            if (!stderr && !log.isDebugEnabled && !this.context.onStdout.length) return 0;
+            const str = this.context.memory.getPointerStream(address, length)!.readString(length);
+            if (stderr) log.warn('STD[2]', str);
+            else log.debug('STD[1]', str);
             this.context.onStdout.dispatch(str);
             return 0;
         }
 
+        const input = this.context.memory.getPointerStream(address, length)!;
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         if (file.entry instanceof GuestIoFile) {
             return this.callGuestFile(thread, file.entry, DriverFunction.Write, [address, length]);

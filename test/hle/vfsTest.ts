@@ -1,5 +1,5 @@
 ﻿
-import {assert, before, after, it, describe} from "../@microtest";
+import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
 import {downloadFileAsync} from "../../src/global/async";
 import {DelayedAsyncStream, MemoryAsyncStream, Stream} from "../../src/global/stream";
 import {ArrayBufferUtils} from "../../src/global/utils";
@@ -49,6 +49,29 @@ describe('vfs', async () => {
             sync.call(context, state);
             assert.equal(state.V0, 0);
         }
+    });
+
+    it('keeps guest stdout available to listeners without turning every line into a warning', () => {
+        const context = new EmulatorContext();
+        const memory = context.memory = getMemoryInstance();
+        const io = new IoFileMgrForUser(context);
+        const address = 0x08810000;
+        const line = 'lock failed\n';
+        memory.writeUint8Array(address, new TextEncoder().encode(line));
+        const output: string[] = [], warnings: unknown[][] = [];
+        const warn = (...args: unknown[]) => warnings.push(args);
+        const write = (fd: number) => io.sceIoWrite(fd, address, line.length, null!);
+        Object_definePropertyTemporarilly(console, 'warn', {configurable: true, value: warn}, () => {
+            assert.equal(write(1), 0);
+            assert.equal(io.sceIoWrite(1, 0, line.length, null!), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            context.onStdout.add(text => output.push(text));
+            assert.equal(write(1), 0);
+            assert.equal(output.join(''), line);
+            assert.equal(warnings.length, 0);
+            assert.equal(write(2), 0);
+            assert.equal(warnings.length, 1);
+            assert.ok(warnings[0].includes(line));
+        });
     });
 
     it('reports a missing optional directory to the guest but still diagnoses storage failures', async () => {
