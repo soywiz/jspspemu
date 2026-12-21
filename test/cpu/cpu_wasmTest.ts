@@ -685,6 +685,57 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('unlinks rewritten code on a guest instruction cache hit without evicting the caller', async () => {
+        const {state, memory} = setup([0xbc880010, 0x03e00008, 0]); // cache 8, 16(r4)
+        const target = entry + 128;
+        memory.sw(target, 0x03e00008);
+        memory.sw(target + 4, 0x24010001);
+        state.setGPR(4, target);
+        state.getFunction(entry).execute(state);
+        state.setPC(target);
+        const callee = state.getFunction(target);
+        callee.execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        state.setPC(target);
+        assert.equal(blocks.execute(state, 8), true);
+        memory.sw(target + 4, 0x24010002);
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 8), true);
+        state.setPC(target);
+        assert.equal(blocks.execute(state, 8), false);
+        callee.execute(state);
+        assert.equal(state.getGPR(1), 2);
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 8), true);
+    });
+
+    it('keeps unrelated links when an in-flight block is replaced at the same PC', async () => {
+        const {state, memory} = setup([0x03e00008, 0x24010001]);
+        const neighbour = entry + 64;
+        memory.sw(neighbour, 0x03e00008);
+        memory.sw(neighbour + 4, 0x24020003);
+        state.getFunction(entry).execute(state);
+        state.setPC(neighbour);
+        state.getFunction(neighbour).execute(state);
+        const blocks = state.icache.blocks!;
+        const compiling = blocks.flush();
+        memory.sw(entry + 4, 0x24010002);
+        state.cache(entry, 8, 0);
+        state.setPC(entry);
+        state.getFunction(entry).execute(state);
+        const replacement = blocks.flush();
+        await Promise.all([compiling, replacement]);
+        state.setGPR(1, 0);
+        state.setGPR(2, 0);
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 8), true);
+        assert.equal(state.getGPR(1), 2);
+        state.setPC(neighbour);
+        assert.equal(blocks.execute(state, 8), true);
+        assert.equal(state.getGPR(2), 3);
+    });
+
     it('discards stale asynchronous links and revalidates code after restore', async () => {
         const {state, memory} = setup([0x03e00008, 0x24010001]);
         state.getFunction(entry).execute(state);

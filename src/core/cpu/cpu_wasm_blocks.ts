@@ -123,7 +123,10 @@ export function supportsWasmTailCalls() {
 }
 
 function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
-    const {code, owner, count, targets} = block;
+    const {owner, count, targets} = block;
+    // A CACHE during async compilation can require linking this block
+    // again with different local indices. Keep the emitted body intact.
+    const code = block.code.slice();
     const edge = (pc?: number) => {
         const index = pc === undefined ? undefined : local.get(pc);
         const direct = index !== undefined && blocks[index].owner === owner;
@@ -412,7 +415,8 @@ export class WasmBlockCache {
     private readonly link = supportsWasmTailCalls();
     private readonly table = new WebAssembly.Table({initial: slots, element: 'anyfunc'});
     private readonly entries = new Uint32Array(slots);
-    private readonly owners = new Map<number, number>();
+    // Keep the exact block until linking, then only its owning region PC.
+    private readonly owners = new Map<number, number | Block>();
     private readonly emitter: BlockEmitter;
     private readonly imports: WebAssembly.Imports;
     private readonly registers: Int32Array;
@@ -424,7 +428,6 @@ export class WasmBlockCache {
     private readonly run: (pc: number, budget: number) => number;
     private pending: Block[] = [];
     private timer?: ReturnType<typeof setTimeout>;
-    private generation = 0;
     private disabled = false;
     private active?: CpuState;
 
@@ -522,7 +525,7 @@ export class WasmBlockCache {
             if (this.owners.has(pc)) continue;
             const block = this.emitter.block(instructions, i, info.start);
             if (!block) continue;
-            this.owners.set(pc, info.start);
+            this.owners.set(pc, block);
             this.pending.push(block);
             if (this.pending.length === 128) void this.flush();
         }
@@ -533,32 +536,56 @@ export class WasmBlockCache {
         if (this.timer !== undefined) clearTimeout(this.timer);
         this.timer = undefined;
         if (!this.pending.length || this.disabled) return;
-        const generation = this.generation;
-        const blocks = this.pending;
+        const current = (block: Block) => this.owners.get(block.pc) === block;
+        let blocks = this.pending.filter(current);
         this.pending = [];
         try {
-            const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks, this.link));
-            // Instantiation writes the table. Reject late completions before linking.
-            if (generation !== this.generation || this.disabled) return;
-            new WebAssembly.Instance(module, this.imports);
-            for (const {pc} of blocks) this.entries[slot(pc)] = pc;
+            while (blocks.length) {
+                const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks, this.link));
+                if (this.disabled) return;
+                // Instantiation writes the whole table segment. A guest CACHE
+                // may have replaced just one region while compilation ran.
+                if (!blocks.every(current)) {
+                    blocks = blocks.filter(current);
+                    continue;
+                }
+                new WebAssembly.Instance(module, this.imports);
+                for (const {pc, owner} of blocks) {
+                    this.owners.set(pc, owner);
+                    this.entries[slot(pc)] = pc;
+                }
+                break;
+            }
         } catch {
             // JS regions already exist and remain the fallback on a compilation failure.
             this.disabled = true;
         }
     }
 
+    private unlink(pc: number) {
+        this.owners.delete(pc);
+        if (this.entries[slot(pc)] !== pc) return;
+        this.entries[slot(pc)] = 0;
+        this.table.set(slot(pc), null);
+    }
+
+    invalidateRegion(start: number, end: number) {
+        // Direct links never cross owners. Retract every entry in this
+        // region, including those outside the modified instruction line.
+        for (let pc = start; pc < end; pc += 4) {
+            const value = this.owners.get(pc);
+            if ((typeof value === 'number' ? value : value?.owner) === start) this.unlink(pc);
+        }
+    }
+
     invalidate(removed?: Set<number>) {
-        this.generation++;
-        this.pending = [];
-        if (this.timer !== undefined) clearTimeout(this.timer);
-        this.timer = undefined;
-        for (const [pc, owner] of this.owners) {
-            if (removed && !removed.has(owner) && this.entries[slot(pc)] === pc) continue;
-            this.owners.delete(pc);
-            if (this.entries[slot(pc)] !== pc) continue;
-            this.entries[slot(pc)] = 0;
-            this.table.set(slot(pc), null);
+        if (!removed) {
+            this.pending = [];
+            if (this.timer !== undefined) clearTimeout(this.timer);
+            this.timer = undefined;
+        }
+        for (const [pc, value] of this.owners) {
+            if (!removed || removed.has(typeof value === 'number' ? value : value.owner)) this.unlink(pc);
         }
     }
 

@@ -196,6 +196,30 @@ describe('Dynarec regions', () => {
         assert.equal(state.V0, 22);
     });
 
+    it('invalidates overlapping code on CACHE hit using the aligned physical instruction line', () => {
+        const state = cpu();
+        const line = entry + 0x80;
+        const target = state.getFunction(line - 4);
+        const neighbour = state.getFunction(line + 64);
+        for (const address of [line - 4, line + 64]) {
+            state.memory.sw(address, ret);
+            state.memory.sw(address + 4, add);
+            state.setPC(address);
+            state.getFunction(address).execute(state);
+        }
+        state.memory.sw(line, add + 6);
+        state.setGPR(4, (line + 64) | 0x80000000);
+        state.memory.sw(entry, 0xbc88ffff); // cache 8, -1(r4)
+        state.memory.sw(entry + 4, ret);
+        state.memory.sw(entry + 8, 0);
+        state.setPC(entry);
+        state.getFunction(entry).execute(state);
+        assert.equal(neighbour.revision, 0);
+        state.setPC(line - 4);
+        target.execute(state);
+        assert.equal(state.getGPR(1), 9);
+    });
+
     it('preserves the uncached bytes through repeated writes to the most recently used way', () => {
         const ram = new Uint8Array(0x10000);
         const cache = new CpuDataCache(ram, 0);

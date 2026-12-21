@@ -1247,6 +1247,7 @@ export class CpuState extends Instruction {
 	cache(rs: number, type: number, offset: number) {
 		const address = (rs + offset) | 0;
 		switch (type) {
+			case 0x08: this.icache.invalidateLine(address); break;
 			case 0x19: this.memory.maintainDataCacheLine(DataCacheOperation.Invalidate, address); break;
 			case 0x1a: this.memory.maintainDataCacheLine(DataCacheOperation.Writeback, address); break;
 			case 0x1b: this.memory.maintainDataCacheLine(DataCacheOperation.WritebackInvalidate, address); break;
@@ -2758,6 +2759,25 @@ export class InstructionCache {
         for (const pc in this.cache) this.cache[pc].invalidate();
     }
 
+    invalidateLine(address: number) {
+        const low = address & Memory.MASK & ~63;
+        const high = low + 64;
+        // Generated regions are contiguous and bounded. Include earlier
+        // entries with a tail or branch delay slot in the invalidated line.
+        const first = Math.max(0, low - (FunctionGenerator.maxInstructions - 1) * 4);
+        for (let start = first; start < high; start += 4) {
+            if (this.wasmLoops.size) {
+                const loop = this.wasmLoops.get(start);
+                if (loop && loop.end > low) this.wasmLoops.delete(start);
+            }
+            const region = this.compiledRegions.get(start);
+            if (!region || region.end <= low) continue;
+            this.blocks?.invalidateRegion(start, region.end);
+            this.cache[start].invalidate();
+            this.compiledRegions.delete(start);
+        }
+    }
+
     invalidateRange(from: number, to: number) {
         const size = to - from;
         if (size <= 0) return;
@@ -2866,7 +2886,7 @@ export class FunctionGenerator {
 	private instructionUsageCount: StringDictionary<number> = {};
 
     // Bound the cost of a cold entry, including a resume at an interior PC.
-    private static readonly maxInstructions = 128;
+    static readonly maxInstructions = 128;
     private static readonly maxBackEdges = 2;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, public instructionCache: InstructionCache) {
