@@ -75,7 +75,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, Count,
 }
 export const gePageSize = Memory.VRAM_PAGE_SIZE;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -101,6 +101,9 @@ export class GeListMailbox {
     private readonly stallWrites = new Int32Array(this.buffer, stallWritesOffset, maxStallWrites * 2);
 
     constructor(readonly buffer: SharedArrayBuffer) {}
+
+    get enqueuePending() { return Atomics.load(this.words, ReplyWord.EnqueuePending) !== 0; }
+    set enqueuePending(pending: boolean) { Atomics.store(this.words, ReplyWord.EnqueuePending, +pending); }
 
     get frames() { return Atomics.load(this.words, ReplyWord.PresentedFrames); }
     // The CPU and GE publish independently. Keep the GE count separate for state capture.

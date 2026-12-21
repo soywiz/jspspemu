@@ -211,12 +211,17 @@ export class GeListClient implements GeInterface {
 
     listEnqueue(start: number, stall: number, callback: number, args: Stream | null, head = false, sdk = 0) {
         const bytes = this.copyInput(args, 16);
-        const id = this.command({kind: 'enqueue', start, stall, callback, head, sdk, bytes});
-        if (id >= 0) {
-            this.work++;
-            if (stall || head) this.commandsThatMayStall.add(id);
+        this.mailbox.enqueuePending = true;
+        try {
+            const id = this.command({kind: 'enqueue', start, stall, callback, head, sdk, bytes});
+            if (id >= 0) {
+                this.work++;
+                if (stall || head) this.commandsThatMayStall.add(id);
+            }
+            return id;
+        } finally {
+            this.mailbox.enqueuePending = false;
         }
-        return id;
     }
 
     updateStallAddr(id: number, address: number) {

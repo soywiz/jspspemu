@@ -1234,6 +1234,37 @@ describe('gpu', () => {
         }
     });
 
+    it('lets a blocked list enqueue reach the GE between render barriers', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create(), worker = new GeListMailbox(mailbox.buffer);
+        const local = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const processor = new GeListProcessor(memory, new GpuStats(), worker, () => {}, async () => {}, () => {});
+        let resumed = 0;
+        const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
+            if (request.kind !== 'command') return;
+            Microtask.queue(() => { resumed++; });
+            processor['resumeAfterDraw']();
+            assert.equal(resumed, 0);
+            worker.publish(request.sequence, 7);
+        }, close() {}};
+        const client = new GeListClient(port, mailbox, local, memory, error => { throw error; });
+        try {
+            assert.equal(client.listEnqueue(Memory.MAIN_OFFSET, 0, 0, null), 7);
+            processor['resumeAfterDraw']();
+            assert.equal(resumed, 1);
+            port.postMessage = () => { throw new Error('closed port'); };
+            let message = '';
+            try { client.listEnqueue(Memory.MAIN_OFFSET, 0, 0, null); }
+            catch (error) { message = (error as Error).message; }
+            assert.equal(message, 'closed port');
+            assert.equal(worker.enqueuePending, false);
+        } finally {
+            Microtask.execute();
+            processor.close();
+            client.close();
+        }
+    });
+
     it('resumes GE work after a render barrier before a queued CPU store can force a readback', async () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create();
