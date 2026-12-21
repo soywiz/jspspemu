@@ -654,7 +654,7 @@ export class OptimizedDrawBuffer {
 
 	addVerticesData(vertices:Uint8Array, verticesSize:number) {
 		this.reserveVertices(verticesSize);
-		ArrayBufferUtils.copy(vertices, 0, this.data, this.dataOffset, verticesSize);
+        this.data.set(vertices.length <= verticesSize ? vertices : vertices.subarray(0, verticesSize), this.dataOffset);
 		this.dataOffset += verticesSize;
 	}
 

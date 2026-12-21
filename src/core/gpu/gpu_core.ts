@@ -89,7 +89,7 @@ class PrimitiveContinuation {
     }
 
     remember(format: VertexInfo, vertices: Uint8Array, stride: number, count: number,
-             indices?: Uint8Array | Uint16Array, sequenceCount = count) {
+             indices?: Uint8Array | Uint16Array, base = 0, sequenceCount = count) {
         this.sequenceCount = sequenceCount;
         switch (this.type) {
             case PrimitiveType.Lines:
@@ -102,10 +102,19 @@ class PrimitiveContinuation {
         }
         if (this.count === 0) return;
         if (!this.sameLayout(format)) this.format.copyFrom(format);
-        if (this.data.length < this.count * stride) this.data = new Uint8Array(this.count * stride);
+        const bytes = this.count * stride;
+        if (this.data.length < bytes) this.data = new Uint8Array(bytes);
+        // A fan carries its anchor, but all other non-indexed primitives
+        // resume from a contiguous suffix of the final PRIM in the batch.
+        if (!indices && this.type !== PrimitiveType.TriangleFan) {
+            const end = base + count * stride;
+            if (end > vertices.length) this.data.fill(0, 0, bytes);
+            this.data.set(vertices.subarray(end - bytes, end));
+            return;
+        }
         for (let index = 0; index < this.count; index++) {
             const vertex = this.type === PrimitiveType.TriangleFan && index === 0 ? 0 : count - this.count + index;
-            const offset = (indices ? indices[vertex] : vertex) * stride;
+            const offset = base + (indices ? indices[vertex] : vertex) * stride;
             const start = index * stride;
             this.data.fill(0, start, start + stride);
             this.data.set(vertices.subarray(offset, offset + stride), start);
@@ -777,7 +786,7 @@ export class PspGpuList {
         }
 
         const primitive = continuation.type;
-        continuation.remember(format, packed, stride, total, undefined, previousCount + count);
+        continuation.remember(format, packed, stride, total, undefined, 0, previousCount + count);
         this.primBatchPrimitiveType = primitive;
         if (primitive === PrimitiveType.Sprites) {
             if (total >= 2) this.gpu.drawBuffer.addSpriteVertices(packed, total & ~1, format);
@@ -850,7 +859,7 @@ export class PspGpuList {
 		const totalVerticesSize = totalVertexCount * vertexSize;
 		const lastOffset = (totalVertexCount - lastVertexCount) * vertexSize;
 		const vertices = lastSprites ?? this.readPrimitiveVertices(vertexAddress, vertexSize, totalVertexCount);
-		this.continuation.remember(vertexInfo, lastSprites ?? vertices.subarray(lastOffset), vertexSize, lastVertexCount);
+		this.continuation.remember(vertexInfo, vertices, vertexSize, lastVertexCount, undefined, lastSprites ? 0 : lastOffset);
 		if (!isSprite) drawBuffer.addVerticesData(vertices, totalVerticesSize);
 		this.state.vertexAddress += totalVerticesSize;
 		this.batchPrimCount = batchPrimCount;

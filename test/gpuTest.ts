@@ -4687,6 +4687,46 @@ describe('gpu', () => {
         assert.equal(run(true, 19, 6, true).types.length, 5);
     });
 
+    it('copies just the contiguous tail of the last strip when preparing a continuation', () => {
+        const memory = new TestMemory(1024);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const op = GpuOpCodes, strip = (op.PRIM << 24) | (PrimitiveType.TriangleStrip << 16);
+        const commands = [(op.VERTEXTYPE << 24) | (NumericEnum.Float << 7), (op.VADDR << 24) | 0x200,
+            strip | 5, strip | 4, (op.PRIM << 24) | (PrimitiveType.KeepPrevious << 16) | 1, op.END << 24];
+        commands.forEach((value, i) => memory.sw(0x100 + i * 4, value));
+        for (let i = 0; i < 10; i++) memory.sb(0x200 + i * 12, i);
+        const read = memory.readGeBytes.bind(memory);
+        const views: number[] = [];
+        memory.readGeBytes = (address, size) => {
+            const vertices = read(address, size);
+            if (address === 0x200) {
+                const slice = vertices.subarray.bind(vertices);
+                vertices.subarray = (start, end) => {
+                    const view = slice(start, end);
+                    views.push(view.byteLength);
+                    return view;
+                };
+            }
+            return vertices;
+        };
+        let tail = '';
+        gpu.onDrawBatches.add((buffer, batches) => {
+            const start = batches[batches.length - 1].dataLow;
+            tail = [0, 12, 24].map(offset => buffer.getData()[start + offset]).join();
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(0x100, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(tail, '7,8,9');
+            assert.equal(views.join(), '24');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('restarts each triangle fan and only carries its own vertices into a continuation', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
