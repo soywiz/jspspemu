@@ -614,6 +614,42 @@ describe('gpu', () => {
         }
     });
 
+    it('drains queued FINISH callbacks for one snapshot without a guest draw sync', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const replies: GeListReply[] = [];
+        const worker = new GeListProcessor(memory, new GpuStats(), mailbox, data => replies.push(data), async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        try {
+            worker.handle({kind: 'callback', callback: {id: 0, signalFunction: 0, signalArgument: 0, finishFunction: start, finishArgument: 0}});
+            for (let i = 0; i < 2; i++) {
+                const address = start + i * 8;
+                memory.sw(address | 0x40000000, (GpuOpCodes.FINISH << 24) | (i + 1));
+                memory.sw((address + 4) | 0x40000000, GpuOpCodes.END << 24);
+                worker.handle({kind: 'command', sequence: i + 1, command: {kind: 'enqueue', start: address,
+                    stall: 0, callback: 0, head: false, sdk: 0, bytes: 0}, vram});
+                assert.ok(mailbox.wait(i + 1) >= 0);
+            }
+            worker.gpu.advanceLists();
+            worker.handle({kind: 'snapshot', sequence: 3});
+            for (let i = 0; i < 2; i++) {
+                assert.equal(replies.length, i + 1);
+                const interrupt = replies[i];
+                if (interrupt.kind !== 'interrupt') throw new Error('Expected FINISH before snapshot');
+                assert.equal(mailbox.takeInterrupt(interrupt.sequence)?.token, i + 1);
+                worker.handle({kind: 'interruptDone', sequence: interrupt.sequence, vram});
+                Microtask.execute();
+            }
+            const snapshot = replies[2];
+            if (snapshot?.kind !== 'snapshot' || !snapshot.state) throw new Error('Expected an idle GE snapshot');
+            assert.equal(snapshot.sequence, 3);
+            assert.equal(snapshot.state.lists.filter(list => list.completed).length, 2);
+        } finally {
+            worker.close();
+        }
+    });
+
     it('acknowledges each shared stall in order and rejects stale updates after END', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const cpu = GeListMailbox.create();

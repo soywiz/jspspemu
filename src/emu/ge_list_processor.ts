@@ -99,6 +99,7 @@ export class GeListProcessor {
     private readonly display = new DummyPspDisplay();
     private readonly interrupts: GeWorkerInterrupts;
     private readonly drawWaits = new Set<number>();
+    private snapshot?: {sequence: number; timer: ReturnType<typeof setTimeout>};
     private resumeStart?: number;
     private readonly vramPages: Uint8Array;
     readonly gpu: WorkerGpu;
@@ -138,6 +139,10 @@ export class GeListProcessor {
     }
 
     close() {
+        if (this.snapshot) {
+            clearTimeout(this.snapshot.timer);
+            this.snapshot = undefined;
+        }
         this.gpu.unregister();
         this.mailbox.clearInterrupt();
     }
@@ -181,7 +186,7 @@ export class GeListProcessor {
                     if (request.immediate && this.gpu.isIdle) this.present(request.immediate);
                     break;
                 case 'snapshot':
-                    this.reply({kind: 'snapshot', sequence: request.sequence, state: this.gpu.captureIdleState()});
+                    this.requestSnapshot(request.sequence);
                     break;
                 case 'restore':
                     this.gpu.restoreIdleState(request.state);
@@ -226,6 +231,28 @@ export class GeListProcessor {
 
     private checkAfterDecode() {
         if (this.drawWaits.size) Microtask.queue(() => this.checkGuestProgress());
+        if (this.snapshot) Microtask.queue(() => {
+            if (this.gpu.isIdle || this.gpu.requiresGuestProgress) this.finishSnapshot();
+        });
+    }
+
+    private requestSnapshot(sequence: number) {
+        if (this.gpu.isIdle || this.gpu.requiresGuestProgress || this.snapshot) {
+            this.reply({kind: 'snapshot', sequence, state: this.gpu.captureIdleState()});
+            return;
+        }
+        // Keep guest dispatch paused while queued draws and FINISH callbacks
+        // drain. Resuming on each busy reply can refill the queue forever.
+        // A masked interrupt may need guest code, so bound the pause too.
+        this.snapshot = {sequence, timer: setTimeout(() => this.finishSnapshot(), 100)};
+    }
+
+    private finishSnapshot() {
+        if (!this.snapshot) return;
+        const {sequence, timer} = this.snapshot;
+        this.snapshot = undefined;
+        clearTimeout(timer);
+        this.reply({kind: 'snapshot', sequence, state: this.gpu.captureIdleState()});
     }
 
     private checkGuestProgress() {
