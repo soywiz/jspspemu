@@ -305,6 +305,7 @@ export class sceUtility {
     }
 
     @nativeFunction(0x6332AA39, 150) // sceUtilityNetconfGetStatus
+    @nativeFunction(0xF88155F6, 150) // sceUtilityNetconfShutdownStart
     @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
     @nativeFunction(0xD81957B7, 150) // sceUtilityScreenshotGetStatus
     @nativeFunction(0xB57E95D9, 150) // sceUtilityGamedataInstallGetStatus
@@ -314,6 +315,7 @@ export class sceUtility {
     @nativeFunction(0xF5CE1134, 150) // sceUtilityHtmlViewerShutdownStart
     @U32 getInactiveDialogStatus() { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
+    @nativeFunction(0x91E70E35, 150) // sceUtilityNetconfUpdate
     @nativeFunction(0x7853182D, 150) // sceUtilityGameSharingUpdate
     @nativeFunction(0x05AFB9E4, 150) // sceUtilityHtmlViewerUpdate
     @U32 updateInactiveDialog(@I32 _animationSpeed: number) { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }

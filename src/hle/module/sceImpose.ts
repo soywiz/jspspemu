@@ -4,7 +4,20 @@ import {EmulatorContext} from "../../emu/context";
 import {ButtonPreference, PspLanguages} from "../structs";
 
 export class sceImpose {
+    private umdPopup = 0;
+
 	constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x72189C48, 150)
+    @U32 sceImposeSetUMDPopup(@U32 mode: number) {
+        this.umdPopup = mode;
+        return 0;
+    }
+
+    @nativeFunction(0xE0887BC8, 150)
+    @U32 sceImposeGetUMDPopup() {
+        return this.umdPopup ?? 0;
+    }
 
 	@nativeFunction(0x8C943191, 150)
 	@U32 sceImposeGetBatteryIconStatus(@PTR isChargingPointer: Stream, @PTR iconStatusPointer: Stream) {
