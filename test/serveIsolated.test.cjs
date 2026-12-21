@@ -23,7 +23,9 @@ test('Cloudflare builds version the launcher CSS and JS together without changin
 test('the launcher has a scalable local tab icon before any game provides its own', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="favicon\.svg"/);
-    assert.match(await readFile('src/ui/favicon.svg', 'utf8'), /viewBox="0 0 64 64"/);
+    const icon = await readFile('src/ui/favicon.svg', 'utf8');
+    assert.match(icon, /viewBox="0 0 64 64"/);
+    assert.equal(icon.match(/<circle /g)?.length, 4);
 });
 
 test('the console starts on Games, keeps launch actions in order and puts CPU settings in developer tools', async () => {
