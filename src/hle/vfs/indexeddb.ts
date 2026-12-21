@@ -11,6 +11,7 @@ export abstract class MyStorage {
 	abstract hasAsync(key: string): Promise<boolean>;
 	abstract getAsync(key: string): Promise<any>;
     abstract keysAsync(): Promise<string[]>;
+    abstract shortNamesAsync(candidates: readonly string[]): Promise<{indexed: Set<string>, matches: Map<string, string>}>;
     abstract replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[]): Promise<void>;
 }
 
@@ -22,23 +23,38 @@ class MyStorageIndexedDb extends MyStorage {
 	static async openAsync(name: string) {
 		console.info(`MyStorageIndexedDb.openAsync("${name}")`)
 		return new Promise<MyStorage>((resolve, reject) => {
-            const request = indexedDB.open(name, 1);
-            request.onupgradeneeded = function (e) {
+            const request = indexedDB.open(name, 2);
+            let stopTimer = () => {};
+            let cancelled = false;
+            request.onblocked = () => {
+                // Allow a closing tab to finish its last transaction.
+                const timer = setTimeout(() => {
+                    cancelled = true;
+                    reject(new Error('Close older emulator tabs and reload to update the Memory Stick index.'));
+                }, 3000);
+                stopTimer = () => clearTimeout(timer);
+            };
+            request.onupgradeneeded = event => {
+                stopTimer();
+                const tx = request.transaction!;
+                if (cancelled) return tx.abort();
+                // Version 1 already contains the user's files. Index their
+                // existing aliases in place, keeping unaliased records intact.
+                const store = event.oldVersion === 0 ? request.result.createObjectStore('items', {keyPath: 'key'})
+                    : tx.objectStore('items');
+                store.createIndex('shortName', 'value.shortName');
+            };
+            request.onerror = () => {
+                stopTimer();
+                reject(request.error);
+            };
+            request.onsuccess = () => {
+                stopTimer();
                 const db = request.result;
-
-                // A versionchange transaction is started automatically.
-				//request.transaction.onerror = html5rocks.indexedDB.onerror;
-				console.log('upgrade!');
-
-				if (db.objectStoreNames.contains('items')) db.deleteObjectStore('items');
-				db.createObjectStore('items', { keyPath: "key" });
-			};
-			request.onerror = (event) => {
-				reject(new Error("Can't open indexedDB"));
-			};
-			request.onsuccess = (event) => {
-				resolve(new MyStorageIndexedDb(request.result));
-			};
+                if (cancelled) return db.close();
+                db.onversionchange = () => db.close();
+                resolve(new MyStorageIndexedDb(db));
+            };
 		});
 	}
 
@@ -52,6 +68,23 @@ class MyStorageIndexedDb extends MyStorage {
             request.onsuccess = () => resolve(request.result as string[]);
             request.onerror = () => reject(request.error);
         });
+    }
+
+    async shortNamesAsync(candidates: readonly string[]) {
+        // Queue all key-only lookups together. A cursor would have to yield
+        // to the emulator's event loop once per file on the Memory Stick.
+        const index = this.db.transaction('items', 'readonly').objectStore('items').index('shortName');
+        const keys = (name?: string) => new Promise<string[]>((resolve, reject) => {
+            const request = index.getAllKeys(name);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => resolve(request.result as string[]);
+        });
+        const [all, ...groups] = await Promise.all([keys(), ...candidates.map(name => keys(name))]);
+        const matches = new Map<string, string>();
+        groups.forEach((group, i) => {
+            for (const key of group) matches.set(key, candidates[i]);
+        });
+        return {indexed: new Set(all), matches};
     }
 
     replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[]): Promise<void> {
@@ -134,7 +167,7 @@ class MyStorageIndexedDb extends MyStorage {
 }
 
 class MyStorageFake extends MyStorage {
-	private items: StringDictionary<string> = Object.create(null);
+	private items: StringDictionary<{shortName?: string}> = Object.create(null);
 
 	constructor(private name: string) {
 		super();
@@ -166,6 +199,17 @@ class MyStorageFake extends MyStorage {
 	}
 
     keysAsync() { return Promise.resolve(Object.keys(this.items)); }
+
+    async shortNamesAsync(candidates: readonly string[]) {
+        const indexed = new Set<string>();
+        const matches = new Map<string, string>();
+        for (const [key, record] of Object.entries(this.items)) {
+            if (!record?.shortName) continue;
+            indexed.add(key);
+            if (candidates.includes(record.shortName)) matches.set(key, record.shortName);
+        }
+        return {indexed, matches};
+    }
 
     async replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[]) {
         for (const key of removed) delete this.items[key];

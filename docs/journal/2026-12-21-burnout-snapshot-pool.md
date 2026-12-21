@@ -21,8 +21,6 @@ Limit the on-demand readback pool by both count and actual bytes. Allow up to 24
 - In two new worker sessions, restored slot 2 and held Cross for 17.503 s. Before the change the game presented 475 frames (27.1 FPS) and fell back 150 times, each causing a 512×544 download. Afterward it presented 510 frames (29.1 FPS) and made zero such downloads. Peak occupancy was 17 buffers of 1,392,640 bytes with 12 pending transfers.
 - The 512×2 CLUT read at `0x04176000` remains. Its count varied from 47 to 53 as the car traveled further. The local game stays in `ingame` pending further review. Ordinary layouts can now hold more memory than the former 16-page limit. Allocation is lazy.
 
-## Image check
-
 ## Screenshots
 
 Restored slot 4 during the first challenge with the pause menu open at 4×. Both PNGs have identical bytes. The performance measurements use the moving car in slot 2.

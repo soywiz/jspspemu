@@ -200,7 +200,7 @@ describe('vfs', async () => {
         assert.equal(new Uint8Array(data)[0], 2);
     });
 
-    it('does not read unrelated save states to assign a new FAT alias', async () => {
+    it('assigns a new FAT alias without reading save state contents', async () => {
         const storage = new StorageVfs('state-aliases', ['states']);
         const save = (name: string) => storage.replaceFilesAsync([{path: 'states/' + name, data: Uint8Array.of(1).buffer}]);
         await save('ABCDEF001-slot-1.state');
@@ -211,7 +211,7 @@ describe('vfs', async () => {
         const get = db.getAsync.bind(db);
         db.getAsync = key => { reads.push(key); return get(key); };
         await save('ABCDEF001-slot-2.state');
-        assert.equal(reads.join(), 'states/ABCDEF001-slot-1.state');
+        assert.equal(reads.length, 0);
         assert.equal((await storage.getStatAsync('states/ABCDEF001-slot-2.state')).shortName, 'ABCDEF~2.STA');
     });
 
@@ -220,6 +220,15 @@ describe('vfs', async () => {
         for (const prefix of ['ABCDEZ', 'ABCDEF']) {
             for (let i = 1; i <= 10; i++) await storage.writeAllAsync(prefix + '-slot-' + i + '.state', Uint8Array.of(i).buffer);
         }
+        const db = await storage['database']();
+        const reads: string[] = [];
+        const get = db.getAsync.bind(db);
+        db.getAsync = key => { reads.push(key); return get(key); };
+        await storage.replaceFilesAsync([{path: 'ABCDEF-slot-11.state', data: Uint8Array.of(11).buffer}]);
+        assert.equal(reads.length, 0);
+        assert.equal(new Uint8Array(await storage.readAllAsync('ABCDE~12.STA'))[0], 11);
+        assert.equal(reads.join(), 'ABCDEF-slot-11.state');
+        assert.equal((await storage.getStatAsync('ABCDEF-slot-11.state')).shortName, 'ABCDE~12.STA');
         assert.equal((await storage.getStatAsync('ABCDEZ-slot-10.state')).shortName, 'ABCDE~10.STA');
         assert.equal((await storage.getStatAsync('ABCDEF-slot-10.state')).shortName, 'ABCDE~11.STA');
     });
@@ -235,6 +244,16 @@ describe('vfs', async () => {
         assert.equal((await storage.getStatAsync(name)).shortName, 'ABCDEF~2.STA');
         assert.equal((await storage.getStatAsync('ABCDEF-X.state')).shortName, 'ABCDEF~3.STA');
         assert.equal((await storage.getStatAsync('ABCDEF-Y.state')).shortName, 'ABCDEF~4.STA');
+    });
+
+    it('scopes matching short names to the requested directory and reuses a renamed file alias', async () => {
+        const storage = new StorageVfs('alias-directory', ['first', 'second']);
+        await storage.writeAllAsync('first/ABCDEF-a.state', Uint8Array.of(1).buffer);
+        await storage.writeAllAsync('second/ABCDEF-b.state', Uint8Array.of(2).buffer);
+        await storage.renameAsync('first/ABCDEF-a.state', 'first/ABCDEF-c.state');
+        assert.equal(new Uint8Array(await storage.readAllAsync('first/abcdef~1.sta'))[0], 1);
+        assert.equal(new Uint8Array(await storage.readAllAsync('second/abcdef~1.sta'))[0], 2);
+        assert.equal((await storage.getStatAsync('first/ABCDEF-c.state')).shortName, 'ABCDEF~1.STA');
     });
 
 	it('memorystick', async () => {
