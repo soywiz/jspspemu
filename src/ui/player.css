@@ -37,6 +37,10 @@ input::placeholder { color: #d8ecffbf; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; width: 1.42em; height: 1.42em; flex: none; }
 .player { position: relative; width: 100%; height: 100vh; height: 100dvh; isolation: isolate; overflow: hidden; background: black; }
+@media (display-mode: standalone) {
+    /* Home Screen Safari can subtract the status bar twice from 100dvh. */
+    html, body, .player { height: 100%; }
+}
 .player.is-expanded { position: fixed; inset: 0; z-index: 20; }
 .player-stage { display: grid; width: 100%; height: 100%; place-items: center; container-type: size; position: relative; }
 .screen { width: min(100%, 100cqh * 480 / 272); aspect-ratio: 480 / 272; overflow: hidden; position: relative; outline: 0; }
@@ -54,6 +58,11 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .system-bar button { pointer-events: auto; }
 .brand { display: flex; align-items: center; gap: .44em; font-weight: 640; letter-spacing: -.055em; font-size: clamp(20px, 2vw, 32px); }
 .brand svg { width: 1.65em; }
+#build-version { color: #b6e4ff; font: 500 clamp(12px, 1vw, 16px)/1.2 ui-monospace, monospace; letter-spacing: 0; }
+@media (max-width: 359px) {
+    .brand { position: relative; }
+    #build-version { position: absolute; right: 0; top: calc(100% + 3px); }
+}
 #clock { margin-left: auto; font-size: clamp(16px, 1.45vw, 24px); font-weight: 450; letter-spacing: .035em; font-variant-numeric: tabular-nums; }
 .pill { display: inline-flex; gap: 9px; align-items: center; justify-content: center; font-size: clamp(14px, 1.08vw, 19px); font-weight: 510;
     border-radius: 100px; padding: 10px 17px; background: #cae9ff14; border: 1px solid #e6f4ff5c; }
@@ -192,8 +201,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 #about dl { display: grid; grid-template-columns: auto 1fr; gap: .24em 1.35em; margin: 0; }
 #about dt { color: #b6ecff; }
 #about dd { margin: 0; }
-#about a { display: inline-flex; gap: .45em; align-items: center; padding: .32em .6em; border-radius: .45em; }
-#about a:is(:hover, [data-selected]) { background: #d7efff38; box-shadow: inset 0 0 0 1px #bdefff80; }
+#about :is(a, button) { display: inline-flex; gap: .45em; align-items: center; padding: .32em .6em; border-radius: .45em; }
+#about :is(a, button):is(:hover, [data-selected]) { background: #d7efff38; box-shadow: inset 0 0 0 1px #bdefff80; }
+#refresh-player { background: #002f6866; min-height: 44px; margin-block: .2em; }
 #about svg { width: 1.14em; height: 1.14em; }
 .credits { display: flex; flex-wrap: wrap; gap: .2em; padding-bottom: .45em; }
 .credits a { background: #002f6866; }

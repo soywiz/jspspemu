@@ -14,9 +14,13 @@ const assets = new Set([
     url('icon-192.png'), url('icon-512.png'), url('data/codecs/openh264.wasm'), demo,
 ]);
 
-self.addEventListener('install', event => {
-    event.waitUntil(caches.open(cacheName).then(cache => cache.addAll([home, ...assets])));
-});
+async function cachePlayer(mode) {
+    const cache = await caches.open(cacheName);
+    // addAll replaces the complete set atomically, retaining the offline copy on failure.
+    await cache.addAll([home, ...assets].map(url => new Request(url, {cache: mode})));
+}
+
+self.addEventListener('install', event => event.waitUntil(cachePlayer('default')));
 
 self.addEventListener('activate', event => {
     event.waitUntil((async () => {
@@ -30,7 +34,7 @@ self.addEventListener('activate', event => {
 async function serve(request, key) {
     // Always check for a new launcher online. Local development uses unversioned assets.
     if (key === home || !revision) {
-        try { return await fetch(request); } catch { /* Offline */ }
+        try { return await fetch(request, {cache: 'no-cache'}); } catch { /* Offline */ }
     }
     const cache = await caches.open(cacheName);
     const cached = await cache.match(key);
@@ -39,12 +43,26 @@ async function serve(request, key) {
     return request.method === 'HEAD' ? new Response(null, {headers: cached.headers}) : cached;
 }
 
+async function refreshPlayer() {
+    const latest = await fetch(home, {cache: 'reload'});
+    const script = revision ? 'app.js?v=' + revision : 'app.js';
+    // A changed script URL will install a new worker and cache on the next navigation.
+    if (latest.ok && (await latest.clone().text()).includes(`src="${script}"`)) {
+        await cachePlayer('reload');
+    }
+    return latest;
+}
+
 self.addEventListener('fetch', event => {
     const request = event.request;
     if (request.method !== 'GET' && !(request.method === 'HEAD' && request.url === demo)) return;
     if (request.headers.has('authorization')) return;
     // A #samples/... deep link loads the same launcher, even when reloaded offline.
     const key = request.url.split('#', 1)[0];
+    if (key === home && request.headers.get('X-jspspemu-Refresh') === '1') {
+        event.respondWith(refreshPlayer());
+        return;
+    }
     if (key === home ? request.mode !== 'navigate' : !assets.has(key)) return;
     event.respondWith(serve(request, key));
 });

@@ -118,7 +118,7 @@
       </div>
     </div>
     <header class="system-bar">
-      <div class="brand"><svg aria-hidden="true"><use href="#i-psp"/></svg>jspspemu</div>
+      <div class="brand"><svg aria-hidden="true"><use href="#i-psp"/></svg>jspspemu<small id="build-version"></small></div>
       <button id="home-button" class="pill" aria-label="Abrir menú" title="Menú (Esc)"><svg aria-hidden="true"><use href="#i-menu"/></svg><span>Menú</span></button>
       <span id="player-game"></span>
       <time id="clock"></time>
@@ -187,6 +187,7 @@
           <h1>jspspemu</h1>
           <p>Emulador de PSP de código abierto creado por soywiz y la comunidad.</p>
           <a class="source" href="https://github.com/soywiz/jspspemu" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-urlLink"/></svg>Proyecto en GitHub</a>
+          <button type="button" id="refresh-player"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11a9 9 0 1 0-2 7M21 5v6h-6"/></svg>Actualizar emulador</button>
           <h2>Tecnologías</h2>
           <dl>
             <dt>CPU</dt><dd>JavaScript dynarec · WebAssembly · <span>Intérprete</span></dd>

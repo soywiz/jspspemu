@@ -22,7 +22,7 @@ Other demos and streamed games still need a network connection. Storage availabi
 
 ## Screenshots
 
-Safari on the same simulated iPhone 17 Pro with iOS 26.5, Spanish locale and the launcher open. The old public build shows a letter and the page title. The updated local build shows the controller and jspspemu.
+Safari on the same simulated iPhone 17 Pro with iOS 26.5, Spanish locale and the public launcher open. The old build shows a letter and the page title. The deployed update shows the controller and jspspemu. Adding this web app and tapping the icon opened the standalone launcher.
 
 ![Before, Safari Add to Home Screen sheet](./images/2026-12-21-iphone-web-app/before.png)
 

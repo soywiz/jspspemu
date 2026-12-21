@@ -48,16 +48,24 @@ test('offline launcher handles game fragments and keeps private data out of its 
     const scope = 'https://example.org/psp/';
     const events = {};
     const cached = new Map();
+    const fills = [];
     const store = {
-        addAll(urls) { for (const url of urls) cached.set(url, new Response(url)); },
+        addAll(requests) {
+            fills.push(requests);
+            for (const {url} of requests) cached.set(url, new Response(url));
+        },
         match(url) { return cached.get(url)?.clone(); },
     };
     const worker = await readFile('src/ui/pwa/service-worker.js', 'utf8');
+    let online;
     runInNewContext(worker, {
         self: {location: {href: scope + 'service-worker.js?v=abcd'}, registration: {scope},
             addEventListener(type, cb) { events[type] = cb; }},
-        caches: {open: async () => store}, URL, Response,
-        fetch: async () => { throw new Error('offline'); },
+        caches: {open: async () => store}, URL, Response, Request,
+        fetch: async () => {
+            if (!online) throw new Error('offline');
+            return new Response(online);
+        },
     });
     let installed;
     events.install({waitUntil(task) { installed = task; }});
@@ -82,6 +90,17 @@ test('offline launcher handles game fragments and keeps private data out of its 
     }
     assert.equal(request(demo, {method: 'POST'}), undefined);
     assert.equal(request(demo, {headers: new Headers({Authorization: 'test'})}), undefined);
+    const refresh = () => request(scope, {headers: new Headers({'X-jspspemu-Refresh': '1'})});
+    await assert.rejects(refresh(), /offline/);
+    assert.equal(fills.length, 1);
+    online = '<script src="app.js?v=abcd"></script>';
+    await refresh();
+    assert.equal(fills.length, 2);
+    assert.deepEqual(fills[1].map(r => r.url), fills[0].map(r => r.url));
+    assert.ok(fills[1].every(r => r.cache === 'reload'));
+    online = '<script src="app.js?v=ef01"></script>';
+    await refresh();
+    assert.equal(fills.length, 2, 'Never write the new release into the previous offline cache');
 });
 
 test('the launcher has a scalable local tab icon before any game provides its own', async () => {
@@ -119,6 +138,8 @@ test('launcher provides sound controls, PSP technology credits and library links
     assert.match(html, /id="toggle-sounds"/);
     assert.ok(html.includes('id="show-artwork-filter"'));
     const about = html.match(/<section id="about"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
+    assert.ok(html.includes('id="build-version"'));
+    assert.ok(about.includes('id="refresh-player"'));
     for (const name of ['Web Audio', 'Web Workers', 'WebGPU', 'WebAssembly', 'JavaScript dynarec']) {
         assert.ok(about.includes(name), name);
     }

@@ -32,6 +32,9 @@ function element<T extends HTMLElement = HTMLElement>(id: string) {
 }
 
 const player = element('canvas_container');
+const revision = playerAssetUrl('app.js').searchParams.get('v');
+element('build-version').textContent = revision ? '#' + revision.slice(0, 8) : 'dev';
+element('build-version').title = revision || 'dev';
 const screen = element('player-screen');
 const message = element('screen-message');
 const dropMessage = element('drop-message');
@@ -98,6 +101,24 @@ let frameRateTimer: number | undefined;
 const launcher = element('launcher');
 const resume = element('resume');
 const closeGame = element<HTMLButtonElement>('close-game');
+const refreshPlayer = element<HTMLButtonElement>('refresh-player');
+refreshPlayer.onclick = async () => {
+    if (playing || loading) return notice(t('Cierra el juego antes de actualizar.'), true);
+    refreshPlayer.disabled = true;
+    notice(t('Actualizando…'));
+    try {
+        const latest = await fetch(new URL('./', document.baseURI), {
+            cache: 'reload', headers: {'X-jspspemu-Refresh': '1'},
+        });
+        if (!latest.ok || !(await latest.text()).includes('src="app.js')) throw new Error('Missing player');
+        if (playing || loading) return notice(t('Cierra el juego antes de actualizar.'), true);
+        location.reload();
+    } catch {
+        notice(t('No se pudo actualizar. Comprueba la conexión.'), true);
+    } finally {
+        refreshPlayer.disabled = false;
+    }
+};
 const homeTitle = document.title;
 const dialog = (id: string) => element<HTMLDialogElement>(id);
 const states = dialog('state-dialog');
