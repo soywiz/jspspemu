@@ -168,7 +168,7 @@ interface DepthSurface {
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
     clut?: {pipeline: GPUComputePipeline; colors: Uint32Array; shift: number};
-    rowStep?: number;
+    sourceStride?: number;
     packed16?: {base: number; format: PixelFormat};
     reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
@@ -238,7 +238,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         this.texture = device.createTexture({size, format: 'rgba8unorm',
             usage: palette ? usage | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC : usage});
         const view = this.texture.createView();
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, clut} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, sourceStride, packed16, reinterpret, clut} of this.snapshots) {
             if (clut) {
                 // Keep each queued draw's palette immutable until the batch is released.
                 const {pipeline, colors, shift} = clut;
@@ -263,7 +263,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             }
             const buffer = (decodeWords ?? depth?.decode ?? reinterpret?.decode)?.(encoder) ?? snapshot.buffer!;
             const bytes = packed16 ? 2 : 4;
-            const bytesPerRow = depth ? this.stride * 4 : drawWidth * bytes * (rowStep ?? (decodeWords ? 2 : 1));
+            const bytesPerRow = depth ? this.stride * 4 : bytes * (sourceStride ?? drawWidth * (decodeWords ? 2 : 1));
             const byteOffset = (packed16?.base ?? 0) + offset * bytes;
             if (depth && bytesPerRow % 256) {
                 // A single row needs no WebGPU pitch alignment.
@@ -290,10 +290,10 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : this.bytes === 2 ? new Uint16Array(data.buffer) : data;
         for (const {first, x, data: rows} of this.memoryRows) data.set(rows, (first * this.stride + x) * this.bytes);
-        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, rowStep, packed16, reinterpret, clut} of this.snapshots) {
+        for (const {snapshot, offset, first, end, x, width, decodeWords, depth, sourceStride, packed16, reinterpret, clut} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
-            const pitch = depth ? this.stride : drawWidth * (rowStep ?? (words ? 2 : 1));
+            const pitch = depth ? this.stride : sourceStride ?? drawWidth * (words ? 2 : 1);
             for (let y = first; y < end; y++) {
                 const start = offset + (y - first) * pitch;
                 const destination = y * this.stride + x;
@@ -1035,7 +1035,7 @@ export class Framebuffer {
             capturedRows, wrapLast);
     }
 
-    // A texture can span narrower color passes and the surviving parts of a
+    // A texture can span differently pitched color passes and the surviving parts of a
     // translated depth bank. Split at both guest and source row boundaries.
     private captureBackingRows(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
                                bytes: number, width: number, height: number) {
@@ -1057,6 +1057,25 @@ export class Framebuffer {
                 (target.format !== format && format !== PixelFormat.RGBA_8888) ||
                 pending.end <= address || pending.start >= limit) continue;
             const rowBytes = target.stride * target.bytes, rows = pitch / rowBytes;
+            if (pitch < rowBytes) {
+                // Several texture rows fit inside one older render target row.
+                // Stop each copy at the snapshot's padding and leave partially
+                // overwritten rows to the ordinary memory path.
+                if (target.format !== format || rowBytes % pitch || (address - target.address) % pitch || width % 64) continue;
+                for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
+                    let first = Math.ceil((range.start - address) / pitch);
+                    const stop = Math.floor((range.end - address) / pitch);
+                    while (first < stop) {
+                        const pixel = (address - target.address) / bytes + first * width;
+                        const column = pixel % target.stride;
+                        const offset = Math.floor(pixel / target.stride) * drawWidth + column;
+                        const end = Math.min(stop, first + (target.stride - column) / width);
+                        add({snapshot, offset, first, end, sourceStride: width, x: 0, width});
+                        first = end;
+                    }
+                }
+                continue;
+            }
             if (!Number.isInteger(rows) || rows > 16 || (address - target.address) % bytes) continue;
             const packed16 = target.bytes === bytes ? undefined : {base: drawWidth * this.capacity * 8, format: target.format};
             const stripWidth = rowBytes / bytes;
@@ -1075,7 +1094,7 @@ export class Framebuffer {
                         const column = pixel % stripWidth;
                         const offset = Math.floor(pixel / stripWidth) * drawWidth + column * bytes / target.bytes;
                         const count = Math.min(stop - i, stripWidth - column);
-                        add({snapshot, packed16, offset, first, end, rowStep: rows, x: i % width, width: count});
+                        add({snapshot, packed16, offset, first, end, sourceStride: rows * drawWidth, x: i % width, width: count});
                         i += count;
                     }
                     left = end * width;

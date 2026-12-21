@@ -2639,6 +2639,48 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('keeps the tail of a narrow texture in a wider framebuffer without sampling row padding', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x110000;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {},
+        });
+        let downloads = 0;
+        const store = (width: number, rows: number) => {
+            const pixels = Uint32Array.from({length: drawWidth * rows}, (_, i) => width * 100000 + i);
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {pixels} as any);
+            frame.storeColor({address, stride: width, width, rows, format: PixelFormat.RGBA_8888, bytes: 4}, snapshot, 0, rows);
+            snapshot.release();
+        };
+        store(256, 136);
+        store(64, 34);
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 64;
+        state.data[GpuOpCodes.TSIZE0] = 0x0606;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        const texture = frame.captureTexture(state.texture)!;
+        assert.equal(downloads, 0);
+        const gpu = new Uint32Array(64 * 64);
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}})};
+        const encoder = {copyBufferToTexture(src: {offset: number, bytesPerRow: number, buffer: {pixels: Uint32Array}},
+                                            dst: {origin: number[]}, [width, height]: number[]) {
+            assert.equal(src.bytesPerRow % 256, 0);
+            for (let y = 0; y < height; y++) {
+                const offset = (src.offset + y * src.bytesPerRow) / 4;
+                gpu.set(src.buffer.pixels.subarray(offset, offset + width), (dst.origin[1] + y) * 64 + dst.origin[0]);
+            }
+        }};
+        texture.upload(device, encoder, new GpuStats());
+        assert.equal(downloads, 0);
+        const saved = new Uint32Array(texture.read().buffer);
+        assert.ok(saved.every((pixel, i) => {
+            const width = i < 34 * 64 ? 64 : 256;
+            return pixel === gpu[i] && pixel === width * 100000 + Math.floor(i / width) * drawWidth + i % width;
+        }));
+        texture.release();
+    });
+
     it('keeps intact depth rows behind a color effect and merges a split row through RAM', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, rows = 272, width = 256, pitch = width * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
