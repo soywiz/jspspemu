@@ -162,13 +162,23 @@ export class LazyFramebufferReadback {
         // bulk read waits on the GPU twice. Resolve these on first access,
         // bounding both the canvas read and the pitched CPU allocation.
         const small = rows.columns <= 64 && rows.depthRows <= 64 && rows.firstColorRow + rows.colorRows <= 64;
+        // Nearby visibility probes can share one GPU wait. Cache one small
+        // window per immutable snapshot and fall back to bulk outside it.
+        let tile: {left: number, top: number, width: number, height: number, data: Uint8ClampedArray} | undefined;
         const probe = rows.depthRows && !small ? (x: number, y: number) => {
-            if (x >= rows.columns || y >= rows.depthRows || y >= this.canvas.height) return;
-            // With no color rows the depth plane starts at Y=0. The shader
-            // indexes by fragment position, so only rasterize the requested pixel.
-            this.rowData.set([0, 0, rows.depthRows, 0]);
-            const data = this.readRegion(buffer, x, y, 1, 1);
-            return data[1] | (data[2] << 8);
+            const bottom = Math.min(rows.depthRows, this.canvas.height);
+            if (x < 0 || y < 0 || x >= rows.columns || y >= bottom) return;
+            if (!tile) {
+                const width = Math.min(rows.columns, 32), height = Math.min(bottom, 32);
+                const left = Math.max(0, Math.min(x - 16, rows.columns - width));
+                const top = Math.max(0, Math.min(y - 16, bottom - height));
+                this.rowData.set([0, 0, rows.depthRows, 0]);
+                tile = {left, top, width, height, data: this.readRegion(buffer, left, top, width, height)};
+            }
+            const dx = x - tile.left, dy = y - tile.top;
+            if (dx < 0 || dy < 0 || dx >= tile.width || dy >= tile.height) return;
+            const i = (dy * tile.width + dx) * 4;
+            return tile.data[i + 1] | (tile.data[i + 2] << 8);
         } : undefined;
         const color = rows.colorRows ? (x: number, y: number, channel: number) => {
             if (x >= rows.columns || y < rows.firstColorRow || y >= rows.firstColorRow + rows.colorRows) return;

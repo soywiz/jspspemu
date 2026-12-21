@@ -3991,7 +3991,6 @@ describe('gpu', () => {
         const clear = () => throughDepthClear(scissor, vertices, format, indices, 4);
         let probes = 0;
         const read = (x: number, y: number) => {
-            // Only the first isolated halfword of a snapshot takes the probe path.
             const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected full depth read'); },
                 undefined, {} as GPUBuffer, () => { probes++; return 0x1234; });
             frame.depthClear = clear();
@@ -4015,7 +4014,7 @@ describe('gpu', () => {
         assert.equal(clear(), undefined);
     });
 
-    it('downloads one depth probe, keeps the remaining samples pending and preserves later CPU writes', () => {
+    it('shares a depth probe across nearby samples and preserves CPU writes on a distant read', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0xcc000, rows = 272;
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
@@ -4036,13 +4035,18 @@ describe('gpu', () => {
                 })}),
             },
             output: {drawImage() {}, getImageData(_x: number, _y: number, w: number, h: number) {
-                if (w === 1 && h === 1) return {data: Uint8ClampedArray.of(0, 0x34, 0x12, 255)};
+                if (w < width) {
+                    const [left, top] = reads[0].split(',').map(Number);
+                    const tile = Uint32Array.from({length: w * h}, (_, i) =>
+                        0xff000000 | (((top + Math.floor(i / w)) * 256 + left + i % w) << 8));
+                    return {data: new Uint8ClampedArray(tile.buffer)};
+                }
                 pixels.fill(0xffabcd00);
                 return {data: new Uint8ClampedArray(pixels.buffer)};
             }},
         });
         const mirror = base + Memory.EDRAM_SIZE * 3 + offset;
-        for (const [translation, x, y] of [[1024, 0, 0], [512, 157, 35], [1024, 511, 271]]) {
+        for (const [translation, x, y] of [[1024, 0, 0], [512, 157, 35], [1024, 511, 271], [1024, 249, 99]]) {
             memory.setEdramTranslation(translation);
             const {snapshot} = pool.capture(buffer.size, {firstColorRow: 0, colorRows: rows, depthRows: rows,
                 stencil: true, columns: width})!;
@@ -4050,11 +4054,20 @@ describe('gpu', () => {
             snapshot.release();
             const address = memory.mapVramAddress(mirror + 2 * (y * width + x));
             memory.readVramRange(address, 2);
-            assert.equal(memory.lhu(address), 0x1234);
-            assert.equal(reads.join(), [x,y,1,1].join());
+            assert.equal(memory.lhu(address), (y * 256 + x) & 0xffff);
             memory.sh(address, 0xbeef);
-            assert.equal(memory.lhu(address ^ 2), 0xabcd);
+            const nx = x < 4 ? x + 4 : x - 4, ny = y + 7 < rows ? y + 7 : y - 7;
+            const nearby = memory.mapVramAddress(mirror + 2 * (ny * width + nx));
+            memory.readVramRange(nearby, 2);
+            assert.equal(memory.lhu(nearby), (ny * 256 + nx) & 0xffff);
+            assert.equal(reads.length, 1);
+            const [left, top, w, h] = reads[0].split(',').map(Number);
+            assert.ok(left >= 0 && top >= 0 && left + w <= width && top + h <= rows && w * h <= 1024);
+            memory.sh(nearby, 0xcafe);
+            const distant = memory.mapVramAddress(mirror + 2 * (y * width + (x ^ 256)));
+            assert.equal(memory.lhu(distant), 0xabcd);
             assert.equal(memory.lhu(address), 0xbeef);
+            assert.equal(memory.lhu(nearby), 0xcafe);
             assert.equal(reads.pop(), [0,0,width,rows * 2].join());
             assert.equal(reads.length, 1);
             reads.length = 0;

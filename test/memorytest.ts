@@ -45,6 +45,19 @@ describe('memory', function () {
         assert.equal(memory.lwu(base + pageSize + 4), 0x12345678);
     });
 
+    it('preserves a single newer byte when probing an overlapping depth halfword', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const pending = memory.deferVramWrite(base, 8, 8, dst => dst?.fill(0x12));
+        pending.readHalfword = () => 0x1212;
+        assert.equal(memory.lhu(base), 0x1212);
+        memory.invalidateVramRanges([{start: base + 3, end: base + 4}]);
+        memory.sb(base + 3, 0xab);
+        assert.equal(memory.lhu(base + 2), 0xab12);
+        memory.flushVramWrites();
+        assert.equal(memory.lhu(base + 2), 0xab12);
+    });
+
     it('locates an early overwrite without scanning all later VRAM intervals', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

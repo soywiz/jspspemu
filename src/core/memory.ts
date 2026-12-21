@@ -517,9 +517,8 @@ export abstract class Memory {
                 const column = (first - address) % write.rowBytes;
                 if (column >= write.dirtyRowBytes && end - first <= write.rowBytes - column) continue;
             }
-            // Resolve one isolated probe without copying the entire plane.
-            // The CPU now owns these bytes. A different read falls through to
-            // bulk resolution, preserving the probe even if the CPU changed it.
+            // The CPU owns the returned bytes, even if a mutable view changes
+            // them before the rest of the snapshot is resolved.
             if (size === 1 && write.readByte && !includeOverwritten && access !== 'write') {
                 // hasPendingVramBytes already excludes newer writes to this byte.
                 const value = write.readByte(start);
@@ -530,12 +529,16 @@ export abstract class Memory {
                     continue;
                 }
             }
-            if (write.readHalfword && !write.overwritten && !includeOverwritten && access !== 'write' &&
-                size === 2 && !(start & 1) && end - first === 2) {
+            // Limit fragmentation and never replace a newer single byte
+            // with a cached depth halfword from the original snapshot.
+            if (write.readHalfword && !includeOverwritten && access !== 'write' &&
+                size === 2 && !(start & 1) && end - first === 2 &&
+                (!write.overwritten || (write.overwritten.length < 16 &&
+                    !write.overwritten.some(range => range.start < end && range.end > start)))) {
                 const value = write.readHalfword(start);
                 if (value !== undefined) {
                     new Uint16Array(this.getBuffer(start), this.getOffsetInBuffer(start), 1)[0] = value;
-                    write.overwritten = [{start, end}];
+                    mergeVramRange(write.overwritten ??= [], start, end);
                     continue;
                 }
             }
