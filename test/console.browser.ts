@@ -95,6 +95,8 @@ export function checkTabViewport() {
 }
 
 export function checkLauncher() {
+    const time = document.querySelector<HTMLTimeElement>('#build-version time')!;
+    if (time.dateTime) check(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(time.textContent!), 'Compact build timestamp');
     const key = (key: string) => document.body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
     const pad = (index: number) => padCommand({buttons: Array.from({length: 16}, (_, i) => ({pressed: i === index})), axes: [0, 0]} as unknown as Gamepad);
     check(pad(10) === 'home' && pad(0) === 'enter' && pad(13) === 'down' && pad(14) === 'left', 'Gamepad navigation');

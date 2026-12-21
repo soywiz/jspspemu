@@ -40,7 +40,7 @@ version.querySelector('span')!.textContent = build.revision === 'dev' ? 'dev' : 
 const builtAt = version.querySelector('time')!;
 if (build.date) {
     builtAt.dateTime = build.date;
-    builtAt.textContent = build.date.slice(0, 16).replace('T', ' ') + ' UTC';
+    builtAt.textContent = build.date.slice(0, 16).replace('T', ' ');
 }
 const screen = element('player-screen');
 const message = element('screen-message');
