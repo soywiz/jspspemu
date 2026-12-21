@@ -102,6 +102,32 @@ export function checkLauncher() {
     key('Escape');
 }
 
+export function checkPresentationKeys() {
+    const press = (key: string, extra: KeyboardEventInit = {}) => !document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...extra}));
+    const fxaa = document.getElementById('toggle-fxaa')!;
+    const fsr = document.getElementById('toggle-fsr')!;
+    const original = [fxaa, fsr].map(button => button.getAttribute('aria-pressed'));
+    try {
+        check(!press('F6') && !press('F7'), 'Leave browser keys alone');
+        for (const [index, key] of ['F8', 'F9'].entries()) {
+            const button = [fxaa, fsr][index];
+            const other = [fsr, fxaa][index];
+            check(!press(key, {ctrlKey: true}), 'Ignore modified ' + key);
+            check(press(key), 'Handle ' + key);
+            const enabled = button.getAttribute('aria-pressed');
+            check(enabled !== original[index], 'Toggle ' + button.id);
+            check(other.getAttribute('aria-pressed') === original[1 - index], 'Keep ' + other.id);
+            check(localStorage.getItem('jspspemu.' + button.id.slice(7)) === (enabled === 'true' ? 'on' : 'off'), 'Persist ' + key);
+            press(key, {repeat: true});
+            check(button.getAttribute('aria-pressed') === enabled, 'Ignore repeats');
+            press(key);
+        }
+    } finally {
+        [fxaa, fsr].forEach((button, i) => { if (button.getAttribute('aria-pressed') !== original[i]) button.click(); });
+    }
+}
+
 export function checkLanguages() {
     const select = document.querySelector<HTMLSelectElement>('#language')!;
     const original = select.selectedIndex;

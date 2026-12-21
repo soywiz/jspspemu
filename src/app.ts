@@ -427,10 +427,23 @@ stateSlot.addEventListener('change', updateStateControls);
 saveStateButton.addEventListener('click', () => void changeState(true));
 loadStateButton.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
-    if (!playing || !launcher.hidden || document.querySelector('dialog:modal') || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!['F2', 'F3', 'F8', 'F9'].includes(event.key) || document.querySelector('dialog:modal')) return;
     if (event.target instanceof HTMLElement && event.target !== stateSlot &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
-    if (event.key !== 'F2' && event.key !== 'F3') return;
+    if (event.key === 'F8' || event.key === 'F9') {
+        event.preventDefault();
+        if (event.repeat) return;
+        const key = event.key === 'F8' ? 'fxaa' : 'fsr';
+        const button = element<HTMLButtonElement>('toggle-' + key);
+        if (!button) return;
+        button.click();
+        const hint = key === 'fsr' && button.getAttribute('aria-pressed') === 'true'
+            ? ' · ' + t('Más de 1080p, hasta 4K') : '';
+        notice(key.toUpperCase() + ' · ' + element(key + '-state').textContent + hint);
+        return;
+    }
+    if (!playing || !launcher.hidden) return;
     event.preventDefault();
     if (!event.repeat) void changeState(event.key === 'F2');
 });

@@ -161,8 +161,8 @@
           <select id="language" hidden></select>
           <button type="button" class="entry" id="show-filter"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>Filtro de texturas<small><span id="filter-value"></span></small></span></button>
           <button type="button" class="entry" id="show-scale"><svg aria-hidden="true"><use href="#i-scale"/></svg><span>Escala de renderizado<small><span id="scale-value"></span></small></span></button>
-          <button type="button" class="entry" id="toggle-fsr"><svg aria-hidden="true"><use href="#i-full"/></svg><span>AMD FSR 1<small><span id="fsr-state"></span> · <span>Más de 1080p, hasta 4K</span></small></span></button>
-          <button type="button" class="entry" id="toggle-fxaa"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>FXAA<small><span id="fxaa-state"></span> · <span>Suavizado de bordes</span></small></span></button>
+          <button type="button" class="entry" id="toggle-fsr" aria-keyshortcuts="F9"><svg aria-hidden="true"><use href="#i-full"/></svg><span>AMD FSR 1<small><span id="fsr-state"></span> · <span>Más de 1080p, hasta 4K</span></small></span></button>
+          <button type="button" class="entry" id="toggle-fxaa" aria-keyshortcuts="F8"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>FXAA<small><span id="fxaa-state"></span> · <span>Suavizado de bordes</span></small></span></button>
           <button type="button" class="entry" id="toggle-interpolation"><svg aria-hidden="true"><use href="#i-play"/></svg><span>Interpolación 2×<small><span id="interpolation-state"></span> · <span>Experimental, añade latencia</span></small></span></button>
           <button type="button" class="entry" id="show-backend"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Motor de CPU<small id="backend-value"></small></span></button>
           <button type="button" class="entry" id="toggle-sounds"><svg aria-hidden="true"><use href="#i-volume"/></svg><span>Sonidos del menú<small id="sound-state"></small></span></button>
@@ -315,6 +315,8 @@
       <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
       <dt>Guardar estado</dt><dd><kbd>F2</kbd></dd>
       <dt>Cargar estado</dt><dd><kbd>F3</kbd></dd>
+      <dt>FXAA</dt><dd><kbd>F8</kbd></dd>
+      <dt>AMD FSR 1</dt><dd><kbd>F9</kbd></dd>
     </dl>
     <p>Pulsa Esc o L3 para abrir el menú durante el juego.</p>
     <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Proyecto en GitHub</a><button type="submit" class="button secondary">Volver</button></form>
