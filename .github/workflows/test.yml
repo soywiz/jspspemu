@@ -24,11 +24,6 @@ jobs:
       - run: npm ci
       - name: Build
         run: npm run build
-      # The unit test bundle also writes to dist. Publish only the player.
-      - uses: actions/upload-pages-artifact@v3
-        if: github.ref == 'refs/heads/main'
-        with:
-          path: dist
       - name: Unit Test
         run: npm run unit_test
 
@@ -53,19 +48,3 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Integration Test
         run: npm run integration_test -- --skip-network --shard=${{ matrix.shard }}/6
-
-  deploy:
-    name: Deploy to GitHub Pages
-    if: github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    concurrency: github-pages
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/deploy-pages@v5
-        id: deployment
