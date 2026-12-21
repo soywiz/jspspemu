@@ -20,6 +20,13 @@ import { Html5Camera } from './html5/Html5Camera';
 
 globalReferenced();
 
+if (window.isSecureContext && 'serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register(playerAssetUrl('service-worker.js'), {updateViaCache: 'none'})
+            .catch(error => console.warn('Offline player unavailable', error));
+    }, {once: true});
+}
+
 function element<T extends HTMLElement = HTMLElement>(id: string) {
     return document.getElementById(id) as T;
 }

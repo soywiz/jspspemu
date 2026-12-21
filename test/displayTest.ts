@@ -26,7 +26,7 @@ describe('Browser player execution', () => {
     it('uses the launcher revision for both workers without forwarding page or script parameters', () => {
         const base = 'https://example.org/psp/';
         const page = base + '?cpu=javascript&v=page#samples/lights.pbp';
-        for (const asset of ['emulator_worker.js', 'gpu_worker.js', 'samples/index.json']) {
+        for (const asset of ['emulator_worker.js', 'gpu_worker.js', 'samples/index.json', 'service-worker.js']) {
             assert.equal(playerAssetUrl(asset, page, base + 'app.js?v=abcd&debug=1').href, base + asset + '?v=abcd');
             assert.equal(playerAssetUrl(asset, page, base + 'app.js').href, base + asset);
         }

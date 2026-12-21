@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { readFile } = require('node:fs/promises');
 const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
 const esbuild = require('esbuild');
 
 test('Cloudflare builds version the launcher CSS and JS together without changing local URLs', async () => {
@@ -13,11 +14,74 @@ test('Cloudflare builds version the launcher CSS and JS together without changin
     const published = versionPlayer(html, revision);
     assert.ok(published.includes(`href="app.css?v=${revision}"`));
     assert.ok(published.includes(`href="favicon.svg?v=${revision}"`));
+    assert.ok(published.includes(`href="manifest.webmanifest?v=${revision}"`));
+    assert.ok(published.includes(`href="apple-touch-icon.png?v=${revision}"`));
     assert.ok(published.includes(`src="app.js?v=${revision}"`));
     assert.equal(versionPlayer(published, revision), published);
     const next = 'fedc'.repeat(10);
     assert.equal(versionPlayer(published, next), versionPlayer(html, next));
     assert.throws(() => versionPlayer(html.replace('app.css', 'missing.css'), next));
+});
+
+test('the installed player opens the launcher standalone with full-size icons', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    assert.match(html, /rel="manifest" href="manifest\.webmanifest"/);
+    assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
+    assert.match(html, /name="apple-mobile-web-app-title" content="jspspemu"/);
+    assert.match(html, /<title>jspspemu<\/title>/);
+    assert.match(html, /rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon\.png"/);
+    const manifest = JSON.parse(await readFile('src/ui/pwa/manifest.webmanifest', 'utf8'));
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.name, 'jspspemu');
+    assert.equal(manifest.short_name, 'jspspemu');
+    for (const key of ['scope', 'id', 'start_url']) assert.equal(manifest[key], './');
+    for (const size of [180, 192, 512]) {
+        const icon = size === 180 ? 'apple-touch-icon.png' :
+            manifest.icons.find(icon => icon.sizes === `${size}x${size}` && icon.type === 'image/png').src;
+        const png = await readFile('src/ui/pwa/' + icon);
+        assert.equal(png.toString('ascii', 1, 4), 'PNG');
+        assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size]);
+    }
+});
+
+test('offline launcher handles game fragments and keeps private data out of its cache', async () => {
+    const scope = 'https://example.org/psp/';
+    const events = {};
+    const cached = new Map();
+    const store = {
+        addAll(urls) { for (const url of urls) cached.set(url, new Response(url)); },
+        match(url) { return cached.get(url)?.clone(); },
+    };
+    const worker = await readFile('src/ui/pwa/service-worker.js', 'utf8');
+    runInNewContext(worker, {
+        self: {location: {href: scope + 'service-worker.js?v=abcd'}, registration: {scope},
+            addEventListener(type, cb) { events[type] = cb; }},
+        caches: {open: async () => store}, URL, Response,
+        fetch: async () => { throw new Error('offline'); },
+    });
+    let installed;
+    events.install({waitUntil(task) { installed = task; }});
+    await installed;
+    function request(url, options = {}) {
+        let response;
+        events.fetch({request: {url, method: 'GET', headers: new Headers(), ...options},
+            respondWith(task) { response = task; }});
+        return response;
+    }
+    const demo = scope + 'samples/lights.pbp';
+    assert.equal(await (await request(scope + '#samples/lights.pbp', {mode: 'navigate'})).text(), scope);
+    for (const name of ['app.css', 'app.js', 'emulator_worker.js', 'gpu_worker.js', 'samples/index.json']) {
+        const url = scope + name + '?v=abcd';
+        assert.equal(await (await request(url)).text(), url);
+    }
+    assert.equal((await request(demo, {method: 'HEAD'})).body, null);
+    assert.equal(await (await request(demo, {headers: new Headers({Range: 'bytes=0-0'})})).text(), demo);
+    for (const url of [scope + '?code=private', scope + 'PSP/SAVEDATA/game', scope + 'game.iso', 'https://api.dropboxapi.com/']) {
+        assert.equal(request(url, {mode: 'navigate'}), undefined);
+        assert.equal(cached.has(url), false);
+    }
+    assert.equal(request(demo, {method: 'POST'}), undefined);
+    assert.equal(request(demo, {headers: new Headers({Authorization: 'test'})}), undefined);
 });
 
 test('the launcher has a scalable local tab icon before any game provides its own', async () => {
