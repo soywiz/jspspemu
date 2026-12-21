@@ -175,6 +175,53 @@ describe('Browser audio output', () => {
         assert.equal(played.join(), '0,0,2,2,5,5,6,6');
     });
 
+    it('keeps resampled movie audio continuous when the second packet takes 121 ms to arrive', () => {
+        const channel = audioChannel();
+        const packet = new Int16Array(2048 * 2).fill(16384);
+        const blocks: Float32Array[] = [];
+        for (let tick = 0; tick < 13; tick++) {
+            // 44.1 kHz ATRAC at 48 kHz. The first six browser callbacks
+            // see just one packet. The stream then settles to its usual rate.
+            if ([0, 6, 8, 10, 12].includes(tick)) void channel.playDataAsync(2, packet, 1, 1, 44100, true);
+            blocks.push(render(channel)[0]);
+        }
+        const first = blocks.findIndex(block => block[0] !== 0);
+        assert.ok(first >= 2 && first <= 4);
+        assert.ok(blocks.slice(first).every(block => block.every(value => value === blocks[first][0])));
+    });
+
+    it('starts on-time long packets promptly and drains an isolated long packet', () => {
+        const packet = new Float32Array(2230 * 2).fill(1);
+        const channel = audioChannel();
+        void channel.playAsync(packet, true);
+        render(channel);
+        render(channel);
+        void channel.playAsync(packet, true);
+        assert.equal(render(channel)[0][0], 1);
+
+        const isolated = audioChannel();
+        void isolated.playAsync(packet, true);
+        let played = 0;
+        for (let tick = 0; tick < 7; tick++) played += render(isolated)[0].filter(x => x === 1).length;
+        assert.equal(played, 2230);
+    });
+
+    it('restarts a long stream after one empty callback between consecutive movies', () => {
+        const channel = audioChannel();
+        const send = () => void channel.playAsync(new Float32Array(2 * 2229).fill(1), true);
+        send();
+        send();
+        // Two startup callbacks, four full blocks, a partial block and one empty block.
+        for (let tick = 0; tick < 8; tick++) render(channel);
+        const played: Float32Array[] = [];
+        for (let tick = 0; tick < 6; tick++) {
+            if (tick === 0 || tick === 2 || tick === 5) send();
+            played.push(render(channel)[0]);
+        }
+        assert.ok(played.slice(0, 2).every(block => block.every(value => value === 0)));
+        assert.ok(played.slice(2).every(block => block.every(value => value === 1)));
+    });
+
     it('does not re-prime short effects after the same gap between bursts', () => {
         const channel = audioChannel();
         void channel.playAsync(new Float32Array(2 * 256).fill(1), true);

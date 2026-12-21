@@ -3,6 +3,7 @@ import {convertS16ToF32} from "../core/audio";
 import {AudioTempo, StereoOverlap} from "./audioTempo";
 
 const callbackFrames = 1024;
+const primingCallbacks = 2;
 
 export class PspAudioBuffer {
     offset: number = 0;
@@ -36,6 +37,7 @@ export class Audio2Channel {
     private buffers: PspAudioBuffer[] = [];
     private queuedFrames = 0;
     private priming = 0;
+    private waitForSecondPacket = 0;
     private silentFrames = Infinity;
     private readonly overlap = new StereoOverlap(callbackFrames);
     private realtime = false;
@@ -64,7 +66,7 @@ export class Audio2Channel {
         this.currentBuffer = null;
         for (const buffer of this.buffers) buffer.resolve();
         this.buffers.length = 0;
-        this.queuedFrames = this.priming = this.sourcePosition = 0;
+        this.queuedFrames = this.priming = this.waitForSecondPacket = this.sourcePosition = 0;
         this.silentFrames = Infinity;
         this.overlap.clear();
     }
@@ -76,6 +78,10 @@ export class Audio2Channel {
         const hidden = document.hidden;
         if (this.priming > 0) {
             this.priming--;
+            return;
+        }
+        if (this.waitForSecondPacket > 0) {
+            this.waitForSecondPacket--;
             return;
         }
 
@@ -121,14 +127,20 @@ export class Audio2Channel {
         if (data.length < 2) return 0;
         const frames = data.length / 2;
         this.realtime = realtime;
+        this.waitForSecondPacket = 0;
         if (realtime) {
-            // Clocked PSP channels cannot wait for the browser. Leave two
-            // callbacks of slack for worker jitter, even with a single packet.
-            // Movie players reuse the same channel between clips. Once two
-            // callbacks have drained, a long packet needs its reserve back.
-            // Keep isolated short effects responsive between bursts.
-            const restartGap = frames >= callbackFrames ? 2 * callbackFrames : this.context!.sampleRate / 4;
-            if (this.silentFrames >= restartGap) this.priming = 2;
+            // Movies can reuse a channel after just one empty callback.
+            // Keep the longer gap for small, intermittent sound effects.
+            const longPacket = frames > primingCallbacks * callbackFrames;
+            const restartGap = frames < callbackFrames ? this.context!.sampleRate / 4
+                : longPacket ? callbackFrames : primingCallbacks * callbackFrames;
+            if (this.silentFrames >= restartGap) {
+                this.priming = primingCallbacks;
+                // Long packets can span the whole reserve while the movie
+                // decoder starts. Allow one extra reserve only until the
+                // next packet arrives, so a lone sound still drains.
+                if (longPacket) this.waitForSecondPacket = primingCallbacks;
+            }
             // Limit queued time, not packet count. Eight 64-frame packets
             // would fill only half of one callback.
             const limit = this.context!.sampleRate / 8;
