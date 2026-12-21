@@ -167,7 +167,7 @@ export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInf
     return vertices;
 }
 
-function transferUsesVram(strideAndAddress: number) {
+export function transferUsesVram(strideAndAddress: number) {
     const upperAddress = (strideAndAddress << 8) & 0x0F000000;
     return upperAddress === Memory.DEFAULT_FRAME_ADDRESS;
 }

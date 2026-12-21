@@ -560,7 +560,73 @@ describe('gpu', () => {
         assert.equal(batch.mipmapData?.[0]?.[0], 0x66);
     });
 
-    it('decodes an enqueued list from shared RAM and waits for the guest interrupt to finish', () => {
+    it('keeps submitted GE instructions when the CPU reuses their RAM, but reads stalled lists live', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const worker = new GeListProcessor(ge, new GpuStats(), mailbox, () => {}, async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: cpu.vramTranslation, writes: []};
+        let seq = 0;
+        const run = (fastTextureScale: number, stalled: boolean) => {
+            worker.gpu.drawBuffer.setRenderer({fastTextureScale, captureTexture: () => undefined});
+            cpu.sw(start, GpuOpCodes.TMAP << 24);
+            cpu.sw(start + 4, GpuOpCodes.FINISH << 24);
+            cpu.sw(start + 8, GpuOpCodes.END << 24);
+            cpu.maintainDataCacheLine(DataCacheOperation.Writeback, start);
+            worker.handle({kind: 'command', sequence: ++seq, command: {kind: 'enqueue', start, stall: stalled ? start : 0,
+                callback: 0, head: false, sdk: 0, bytes: 0}, vram});
+            const id = mailbox.wait(seq);
+            // A vertex X coordinate in the following frame looks like a TMAP command.
+            cpu.sw(start, 0xc0960a40);
+            cpu.maintainDataCacheLine(DataCacheOperation.Writeback, start);
+            if (stalled) {
+                worker.handle({kind: 'command', sequence: ++seq, command: {kind: 'stall', id, address: 0}, vram});
+                assert.equal(mailbox.wait(seq), 0);
+            }
+            worker.handle({kind: 'command', sequence: ++seq, command: {kind: 'listStatus', id, mode: SyncType.Peek, waitError: 0}, vram});
+            assert.equal(mailbox.wait(seq), DisplayListStatus.Completed);
+            return worker.gpu.state.data[GpuOpCodes.TMAP];
+        };
+        try {
+            assert.equal(run(4, false), 0);
+            assert.equal(run(4, true), 0x960a40);
+            assert.equal(run(0, false), 0x960a40);
+        } finally {
+            worker.close();
+        }
+    });
+
+    it('lets a GE transfer replace a later instruction in a submitted RAM list', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const worker = new GeListProcessor(memory, new GpuStats(), mailbox, () => {}, async () => {}, () => {});
+        worker.gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const op = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const words = [
+            op(GpuOpCodes.TRXSBP, 0x200), op(GpuOpCodes.TRXSBW, 0x80008),
+            op(GpuOpCodes.TRXDBP, 0x120), op(GpuOpCodes.TRXDBW, 0x80008),
+            op(GpuOpCodes.TRXSPOS), op(GpuOpCodes.TRXDPOS), op(GpuOpCodes.TRXSIZE), op(GpuOpCodes.TRXKICK, 1),
+            op(GpuOpCodes.TMAP), op(GpuOpCodes.FINISH), op(GpuOpCodes.END),
+        ];
+        words.forEach((word, i) => memory.sw(start + 4 * i, word));
+        memory.sw(Memory.MAIN_OFFSET + 0x200, op(GpuOpCodes.TMAP, 2));
+        memory.maintainDataCache(DataCacheOperation.Writeback);
+        try {
+            worker.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: 0,
+                callback: 0, head: false, sdk: 0, bytes: 0}, vram});
+            const id = mailbox.wait(1);
+            worker.handle({kind: 'command', sequence: 2, command: {kind: 'listStatus', id, mode: SyncType.Peek, waitError: 0}, vram});
+            assert.equal(mailbox.wait(2), DisplayListStatus.Completed);
+            assert.equal(worker.gpu.state.data[GpuOpCodes.TMAP], 2);
+        } finally {
+            worker.close();
+        }
+    });
+
+    it('waits for the guest interrupt and sees its patches to submitted instructions', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
         const mailbox = GeListMailbox.create();
@@ -569,9 +635,10 @@ describe('gpu', () => {
         const start = Memory.MAIN_OFFSET + 0x100;
         const vram = {translation: cpu.vramTranslation, writes: []};
         const write = (address: number, opcode: GpuOpCodes, value = 0) => cpu.sw(address, (opcode << 24) | value);
+        worker.gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
         write(start, GpuOpCodes.SIGNAL, (1 << 16) | 0x37);
         write(start + 4, GpuOpCodes.END);
-        write(start + 8, GpuOpCodes.TEXTUREMAPENABLE, 1);
+        write(start + 8, GpuOpCodes.TEXTUREMAPENABLE, 0);
         write(start + 12, GpuOpCodes.FINISH);
         write(start + 16, GpuOpCodes.END);
         cpu.maintainDataCacheLine(DataCacheOperation.Writeback, start);
@@ -590,6 +657,8 @@ describe('gpu', () => {
             assert.equal(replies.length, 0);
             worker.handle({kind: 'interruptDone', sequence: event.sequence + 1, vram});
             assert.equal(replies.length, 0);
+            write(start + 8, GpuOpCodes.TEXTUREMAPENABLE, 1);
+            cpu.maintainDataCacheLine(DataCacheOperation.Writeback, start);
             worker.handle({kind: 'interruptDone', sequence: event.sequence, vram});
             worker.handle({kind: 'command', sequence: 3, command: {kind: 'listStatus', id, mode: SyncType.Peek, waitError: 0}, vram});
             assert.equal(mailbox.wait(3), DisplayListStatus.Completed);

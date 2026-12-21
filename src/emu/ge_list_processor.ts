@@ -1,10 +1,11 @@
 import {DummyPspDisplay, type DisplayFrameBuffer} from '../core/display';
 import {PspGpu, PspGpuCallback, type PspGpuList} from '../core/gpu/gpu_core';
+import {GpuOpCodes as Op} from '../core/gpu/gpu_opcodes';
 import {GpuState, SyncType} from '../core/gpu/gpu_state';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {OptimizedBatch, OptimizedDrawBuffer} from '../core/gpu/gpu_vertex';
 import {InterruptHandler, InterruptManager} from '../core/interrupt';
-import type {Memory} from '../core/memory';
+import {Memory} from '../core/memory';
 import {Stream} from '../global/stream';
 import {Microtask, PromiseFast} from '../global/utils';
 import {gePageSize, type GeCommand, type GeInterrupt, type GeListMailbox, type GeListReply,
@@ -102,6 +103,7 @@ export class GeListProcessor {
     private snapshot?: {sequence: number; timer: ReturnType<typeof setTimeout>};
     private resumeStart?: number;
     private readonly vramPages: Uint8Array;
+    private commandBuffer = new Uint32Array(0);
     readonly gpu: WorkerGpu;
 
     constructor(private memory: Memory, stats: GpuStats, private mailbox: GeListMailbox,
@@ -281,11 +283,38 @@ export class GeListProcessor {
         return new Stream(new DataView(data.buffer, data.byteOffset, bytes));
     }
 
+    // Capture a complete, runnable RAM list before acknowledging its submission.
+    // Queued or stalled lists can still be under construction. Only the front
+    // list can borrow this buffer, and a break releases it before a head insert.
+    private prefetchCommands(list: PspGpuList) {
+        const start = list.start4 << 2;
+        const bytes = Math.min(512 * 1024, Memory.MAIN_OFFSET + this.memory.mainRamSize - start);
+        if (start < Memory.MAIN_OFFSET || bytes < 8) return;
+        const source = this.memory.readGeBytes(start, bytes);
+        const words = new Uint32Array(source.buffer, source.byteOffset, source.byteLength >>> 2);
+        for (let i = 1; i < words.length; i++) {
+            if (words[i] >>> 24 !== Op.END || words[i - 1] >>> 24 !== Op.FINISH) continue;
+            const count = i + 1;
+            if (this.commandBuffer.length < count) this.commandBuffer = new Uint32Array(2 ** Math.ceil(Math.log2(count)));
+            const submitted = this.commandBuffer.subarray(0, count);
+            submitted.set(words.subarray(0, count));
+            list.setSubmittedWords(submitted);
+            return;
+        }
+    }
+
     private command(command: Exclude<GeCommand, {kind: 'stall'}>) {
         const gpu = this.gpu;
         switch (command.kind) {
-            case 'enqueue': return gpu.listEnqueue(command.start, command.stall, command.callback, this.stream(command.bytes),
-                command.head, command.sdk, true);
+            case 'enqueue': {
+                const id = gpu.listEnqueue(command.start, command.stall, command.callback, this.stream(command.bytes),
+                    command.head, command.sdk, true);
+                const list = gpu.currentList;
+                if (!command.head && !command.stall && list?.id === id && gpu.drawBuffer.renderer?.fastTextureScale) {
+                    this.prefetchCommands(list);
+                }
+                return id;
+            }
             case 'listStatus': return gpu.listSync(command.id, command.mode, command.waitError) as number;
             case 'drawPeek': return gpu.drawSync(SyncType.Peek) as number;
             case 'break': return gpu.breakLists(command.mode);

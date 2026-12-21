@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
-import { copyGeTransfer, copyVramStrip, geUploadRange } from './gpu_transfer';
+import { copyGeTransfer, copyVramStrip, geUploadRange, transferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -166,6 +166,11 @@ export class PspGpuList {
         list.pendingSignals.delete(handler);
         if (list.suspendedSignal === handler) {
             list.suspendedSignal = null;
+            // The guest may patch subsequent commands in a SIGNAL callback.
+            if (list.submittedWords) {
+                const bytes = list.memory.readGeBytes(list.start4 << 2, list.submittedWords.byteLength);
+                new Uint8Array(list.submittedWords.buffer, list.submittedWords.byteOffset, bytes.length).set(bytes);
+            }
             list.runner.schedule();
         }
     });
@@ -190,6 +195,7 @@ export class PspGpuList {
     });
 
     start4 = 0;
+    private submittedWords?: Uint32Array;
     compiledSdkVersion = 0;
     current4: number = 0
     stall4: number = 0
@@ -224,6 +230,7 @@ export class PspGpuList {
     }
 
     complete() {
+        this.submittedWords = undefined;
         if (this.context && this.contextSaved) this.state.restoreContext(this.context);
         this.context = null;
         this.completed = true;
@@ -234,6 +241,7 @@ export class PspGpuList {
     }
 
     invalidate() {
+        this.submittedWords = undefined;
         this.valid = false;
         this.context = null;
         for (const signal of this.pendingSignals) signal.enabled = false;
@@ -326,6 +334,7 @@ export class PspGpuList {
         const handler = this.makeInterrupt(token, pc4, false);
         if (!handler.address) return;
         if (type === GeSignal.Suspend) this.suspendedSignal = handler;
+        else this.submittedWords = undefined;
         handler.onExit = PspGpuList.signalExit({list: this, handler});
         this.pendingSignals.add(handler);
         // CONTINUE lets the GE reach the next stall or FINISH while the interrupt is pending.
@@ -442,6 +451,17 @@ export class PspGpuList {
 			!atStall && this.status !== DisplayListStatus.Paused;
 	}
 	
+    // The CPU can reuse a finished command buffer while the host worker is
+    // still drawing. Keep only the submitted instructions, never freeze vertex,
+    // texture or transfer reads, and fetch external subroutines from the bus.
+    setSubmittedWords(words?: Uint32Array) { this.submittedWords = words; }
+
+    private commandWord(address4: number) {
+        const words = this.submittedWords;
+        const index = (address4 - this.start4) >>> 0;
+        return words && index < words.length ? words[index] : this.memory.readGeWord(address4);
+    }
+
 	private runUntilStallInner() {
 		let memory = this.memory;
 		//let showOpcodes = this.showOpcodes;
@@ -459,7 +479,7 @@ export class PspGpuList {
 			}
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
-			let instruction = memory.readGeWord(instructionPC4);
+			let instruction = this.commandWord(instructionPC4);
 			let op = (instruction >> 24) & 0xFF;
 			let p = instruction & 0xFFFFFF;
 			
@@ -515,7 +535,7 @@ export class PspGpuList {
 					break;
 				case Op.END: {
 					this.finishPrimBatch();
-					const previous = memory.readGeWord(instructionPC4 - 1);
+					const previous = this.commandWord(instructionPC4 - 1);
 					if ((previous >>> 24) === Op.SIGNAL) {
 						current4 = this.executeSignal(previous, p, current4);
 						if (!this.valid || this.suspendedSignal || this.invalidSignal || this.status === DisplayListStatus.Paused) break loop;
@@ -559,6 +579,8 @@ export class PspGpuList {
 						break loop;
 					}
 					const bytes = copyGeTransfer(memory, state.data, p, this.gpu.drawBuffer.renderer);
+                    // A GE copy can patch the rest of the command stream in RAM.
+                    if (!transferUsesVram(state.data[Op.TRXDBW])) this.submittedWords = undefined;
 					if (this.clock) {
 						// Estimate block-transfer throughput at the PSP's default GE clock.
 						this.operationDeadline = Math.max(this.operationDeadline, this.clock.microseconds) + bytes * (1.6 / 222);
@@ -804,9 +826,8 @@ export class PspGpuList {
 	private primOptimizedNoIndex(primitiveType: PrimitiveType, drawType: PrimDrawType, vertexCount: number,
 	                             vertexSize: number, vertexInfo: VertexInfo, vertexAddress: number, joinStrip: boolean) {
         let current4 = (this.current4 - 1) | 0;
-        const memory = this.memory;
         const singleDraw = drawType === PrimDrawType.SINGLE_DRAW;
-        const next = singleDraw && this.current4 !== this.stall4 ? memory.readGeWord(this.current4) : 0;
+        const next = singleDraw && this.current4 !== this.stall4 ? this.commandWord(this.current4) : 0;
         // Convert consecutive complete fans to a triangle list so each draw keeps its own anchor.
         const batchFans = vertexCount >= 3 && (next >>> 24) === Op.PRIM &&
             param3(next, 16) === PrimitiveType.TriangleFan && param16(next, 0) >= 3;
@@ -826,7 +847,7 @@ export class PspGpuList {
         primitiveType |= 0;
 		vertexSize |= 0;
 		while (batchEnd4 === 0 || current4 !== batchEnd4) {
-			p2 = memory.readGeWord(current4) | 0;
+			p2 = this.commandWord(current4) | 0;
 			if ((((p2 >> 24) & 0xFF) != Op.PRIM) || (param3(p2, 16) != primitiveType)) break;
 			vertex2Count = param16(p2, 0) | 0;
 			if (batchFans && vertex2Count < 3) break;
@@ -992,6 +1013,7 @@ export class PspGpuList {
     }
 
     updateStall(stall: number) {
+        this.submittedWords = undefined;
         this.stall4 = (stall & Memory.MASK) >>> 2;
         // While a legacy SUSPEND handler runs, the firmware updates only its saved stall address.
         if (!this.suspendedForOldSdk) this.activeStall4 = this.stall4;
@@ -999,6 +1021,7 @@ export class PspGpuList {
     }
 
 	start(context: Stream | null, paused: boolean) {
+        this.submittedWords = undefined;
 		this.continuation.reset();
 		this.immediate.reset();
 		this.boundsVisible = false;
@@ -1317,6 +1340,7 @@ export class PspGpu implements Component {
 	}
 
 	get state() { return this.listRunner.state; }
+    get currentList() { return this.listRunner.current; }
     get requiresGuestProgress() { return this.listRunner.current?.requiresGuestProgress ?? false; }
 
 	dequeueList(id: number) { return this.listRunner.dequeue(id); }
@@ -1334,6 +1358,7 @@ export class PspGpu implements Component {
 			return 0;
 		}
 		if (list.syncStatus === DisplayListStatus.Paused) return SceKernelErrors.ERROR_BUSY;
+        list.setSubmittedWords();
 		list.start4 = list.current4;
 		list.interrupted = true;
 		list.status = DisplayListStatus.Paused;
