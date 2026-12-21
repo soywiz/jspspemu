@@ -937,7 +937,9 @@ export class OptimizedBatch {
         const repeat = texture.wrapV === WrapMode.Repeat;
         const nearest = !((texture.filterMinification | texture.filterMagnification) & 1);
         const indexedCopy = texture.pixelFormat === PixelFormat.PALETTE_T32 && nearest;
-        if (repeat && ((!indexedCopy && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
+        const depthClut = texture.pixelFormat === PixelFormat.PALETTE_T16 &&
+            (mip.address & (3 * Memory.EDRAM_SIZE)) === 3 * Memory.EDRAM_SIZE;
+        if (repeat && ((!indexedCopy && !depthClut && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
             (mip.address & (Memory.EDRAM_SIZE - 1)) + mip.sizeInBytes > Memory.EDRAM_SIZE)) return;
         // The first two vertices of each expanded sprite are the GE
         // endpoints. Positive power-of-two spans give an exact reciprocal.
@@ -968,6 +970,12 @@ export class OptimizedBatch {
                 }
             }
             if (top || first || (!repeat && right > 512)) return;
+            // A depth reduction starts at V=0. Keep both lower filter taps
+            // here and the wrapped top neighbour in the resident texture.
+            if (repeat && depthClut && v >= height && MathUtils.isPowerOfTwo(height) && MathUtils.isPowerOfTwo(width)) {
+                last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
+                continue;
+            }
             // Side-by-side display pages may start past X=480. For repeat
             // only trim exact copies. The top filter tap is captured separately.
             if (repeat && (v !== height || height > 272 ||

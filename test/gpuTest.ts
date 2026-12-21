@@ -2969,6 +2969,21 @@ describe('gpu', () => {
         assert.equal(frame.captureTexture(state.texture, 274), undefined);
         state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
         memory.sw(address + height * 1024, 0x12345678);
+        memory.sw(address + 511 * 1024, 0x87654321);
+        // A bilinear reduction can tap both row 272 and row -1 (511).
+        state.data[GpuOpCodes.TWRAP] = 0;
+        state.data[GpuOpCodes.TFLT] = 0x101;
+        state.data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        const draw = new OptimizedDrawBuffer(memory);
+        draw.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+        const sprites = Uint16Array.of(0,0,0,0,0, 120,272,32,128,0, 120,0,32,0,0, 240,272,64,128,0);
+        draw.addSpriteVertices(new Uint8Array(sprites.buffer), 4, new VertexInfo().setState(state));
+        const batch = draw.createBatch(state, PrimitiveType.Sprites);
+        const wrapped = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(wrapped);
+        assert.equal(wrapped['capturedRows'], 274);
+        state.data[GpuOpCodes.TWRAP] = 0x101;
         const source = frame.captureTexture(state.texture, 274);
         assert.ok(source);
         assert.equal(downloads, 0);
@@ -2976,6 +2991,10 @@ describe('gpu', () => {
         assert.equal(downloads, 1);
         assert.equal(saved.subarray(0, 512 * height).findIndex((z, i) => z !== pixels[512 * height + i]), -1);
         assert.equal(saved[512 * height], 0x5678);
+        const reduced = new Uint16Array(wrapped.read().buffer);
+        assert.equal(reduced.subarray(0, 512 * 274).findIndex((z, i) => z !== saved[i]), -1);
+        assert.equal(reduced[512 * 511], 0x4321);
+        releaseResidentTexture(batch);
         memory.sw(address, 0x01020304);
         assert.equal(frame.captureTexture(state.texture, 274), undefined);
         source.release();

@@ -812,9 +812,10 @@ export class Framebuffer {
         // Mirror 3 presents the same linear order as the packed GE depth plane.
         // Only a whole, intact depth write can skip the eDRAM bank permutation.
         const mirror = Memory.EDRAM_SIZE * 3;
-        if (!this.decodeDepth || (address & mirror) !== mirror || rowStride !== drawWidth || sampledWidth !== drawWidth ||
-            texture.wrapV !== WrapMode.Clamp) return;
         const capturedRows = endRow ?? sampledHeight;
+        const wrapLast = texture.wrapV === WrapMode.Repeat && capturedRows < sampledHeight;
+        if (!this.decodeDepth || (address & mirror) !== mirror || rowStride !== drawWidth || sampledWidth !== drawWidth ||
+            (texture.wrapV !== WrapMode.Clamp && !wrapLast)) return;
         const physical = Memory.DEFAULT_FRAME_ADDRESS + (address & (Memory.EDRAM_SIZE - 1));
         if (physical + capturedRows * rowStride * 2 > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
         for (const [pending, {snapshot, base, rows}] of this.depthWrites) {
@@ -822,7 +823,7 @@ export class Framebuffer {
                 !this.memory.hasPendingVramWrite(physical, pending)) continue;
             const end = Math.min(capturedRows, (pending.end - pending.start) / pending.rowBytes);
             return this.captureClut(texture, [{snapshot, offset: drawWidth * this.capacity,
-                first: 0, end, x: 0, width: sampledWidth}], capturedRows);
+                first: 0, end, x: 0, width: sampledWidth}], capturedRows, wrapLast);
         }
     }
 
@@ -933,7 +934,7 @@ export class Framebuffer {
         }
     }
 
-    private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number) {
+    private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number, wrapLast = false) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         const {pixelFormat, snapshot: bytes, shift, mask, indexOffset} = texture.clut;
         const palette = PixelConverter.decode(pixelFormat, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(pixelFormat, 1)),
@@ -948,7 +949,7 @@ export class Framebuffer {
         const clut = {pipeline, colors, shift};
         for (const strip of strips) strip.clut = clut;
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
-            this.memory, address, undefined, capturedRows);
+            this.memory, address, undefined, capturedRows, wrapLast);
     }
 
     captureTexture(texture: TextureState, endRow?: number) {

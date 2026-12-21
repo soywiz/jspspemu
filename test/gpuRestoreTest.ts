@@ -682,24 +682,32 @@ describe('WebGPU framebuffer restore', () => {
             const indices = new Uint16Array(count + 2 * drawWidth);
             for (let i = 0; i < count; i++) indices[i] = i;
             memory.sw(0x04600000 + offset + count * 2, 0x1234abcd);
+            memory.sw(0x04600000 + offset + 511 * drawWidth * 2, 0x9876fedc);
             indices[count] = 0xabcd;
             indices[count + 1] = 0x1234;
             const encoder = device.createCommandEncoder();
-            const cases = [[PixelFormat.RGBA_8888, 8, 255, 0, 1], [PixelFormat.RGBA_4444, 3, 0x5f, 16, 0]];
-            const queued = cases.map(([format, shift, mask, start, alpha]) => {
+            const cases = [[PixelFormat.RGBA_8888, 8, 255, 0, 1], [PixelFormat.RGBA_4444, 3, 0x5f, 16, 0],
+                [PixelFormat.RGBA_5650, 0, 255, 0, 1, 1]];
+            const queued = cases.map(([format, shift, mask, start, alpha, repeat]) => {
+                state.data[GpuOpCodes.TWRAP] = repeat ? 0 : 0x101;
                 state.data[GpuOpCodes.CMODE] = format | (shift << 2) | (mask << 8) | (start << 16);
                 state.data[GpuOpCodes.TFUNC] = alpha << 8;
                 const clut = state.texture.clut;
                 const bytes = clut.snapshot;
                 for (let i = 0; i < bytes.length; i++) bytes[i] = i * 31 + (i >> 7);
                 const palette = PixelConverter.decode(format, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(format, 1)));
-                const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, new Uint8Array(indices.buffer),
-                    new Uint32Array(indices.length), !!alpha, palette, clut.indexOffset, shift, mask);
+                const raw = new Uint16Array(indices.length + (repeat ? drawWidth : 0));
+                raw.set(indices);
+                if (repeat) raw.set([0xfedc, 0x9876], indices.length);
+                const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, new Uint8Array(raw.buffer),
+                    new Uint32Array(raw.length), !!alpha, palette, clut.indexOffset, shift, mask);
                 const source = frame.captureTexture(state.texture, rows + 2)!;
                 bytes.fill(0);
                 source.upload(device, encoder, stats);
                 const read = device.createBuffer({size: expected.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
                 encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: drawWidth * 4}, [drawWidth, rows + 2]);
+                if (repeat) encoder.copyTextureToBuffer({texture: source['texture']!, origin: [0, 511]},
+                    {buffer: read, offset: indices.length * 4}, [drawWidth, 1]);
                 return {source, expected, read};
             });
             device.queue.submit([encoder.finish()]);
