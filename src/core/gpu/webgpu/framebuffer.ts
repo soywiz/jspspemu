@@ -169,7 +169,7 @@ interface SnapshotRows {
     snapshot: FramebufferSnapshot;
     clut?: {pipeline: GPUComputePipeline; colors: Uint32Array; shift: number};
     sourceStride?: number;
-    packed16?: {base: number; format: PixelFormat};
+    packed16?: {base: number; format: PixelFormat; runs?: Uint32Array};
     reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
     depth?: {stride: number; translation: number; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
@@ -242,13 +242,15 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             if (clut) {
                 // Keep each queued draw's palette immutable until the batch is released.
                 const {pipeline, colors, shift} = clut;
-                const buffer = device.createBuffer({size: colors.byteLength + 28,
+                const runs = packed16?.runs;
+                const buffer = device.createBuffer({size: colors.byteLength + 28 + (runs?.byteLength ?? 0),
                     usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
                 (this.paletteBuffers ??= []).push(buffer);
                 const data = new Uint32Array(buffer.getMappedRange());
                 const base = packed16 ? packed16.base / 4 + offset / 2 : offset;
-                data.set([shift, base, end - first, packed16 ? drawWidth / 2 : drawWidth, x, width, first]);
+                data.set([shift, base, end - first, runs ? 0 : packed16 ? drawWidth / 2 : drawWidth, x, width, first]);
                 data.set(colors, 7);
+                if (runs) data.set(runs, 7 + colors.length);
                 buffer.unmap();
                 stats.webgpuUploadBytes += buffer.size;
                 const pass = encoder.beginComputePass();
@@ -301,7 +303,9 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     // A native halfword supplies two T8 indices, one T16 index or half a T32 word.
                     const dest = destination * this.bytes, size = width * this.bytes;
                     for (let i = 0; i < size; i += 2) {
-                        const pixel = source[start + i / 2];
+                        const runs = packed16.runs;
+                        const sample = runs ? runs[((y - first) * width + i / 2) >>> 4] + ((i >>> 1) & 15) : start + i / 2;
+                        const pixel = source[sample];
                         const word = PixelConverter.packFramebufferColor(packed16.format, pixel, 0, pixel >>> 24);
                         data[dest + i] = word;
                         if (i + 1 < size) data[dest + i + 1] = word >>> 8;
@@ -411,7 +415,7 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(7) var<storage, read_write> restoreStencil: array<u32>;
 struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32 }
 @group(0) @binding(8) var<uniform> rect: RestoreRect;
-struct TextureClut { shift: u32, offset: u32, rows: u32, pitch: u32, x: u32, width: u32, firstRow: u32, colors: array<u32, 256> }
+struct TextureClut { shift: u32, offset: u32, rows: u32, pitch: u32, x: u32, width: u32, firstRow: u32, colors: array<u32> }
 @group(0) @binding(9) var<storage, read> clut: TextureClut;
 override indexBits: u32 = 32u;
 
@@ -419,7 +423,14 @@ override indexBits: u32 = 32u;
 fn applyClut(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= clut.width || id.y >= clut.rows { return; }
     let bit = id.x * indexBits;
-    let word = restorePixels[clut.offset + id.y * clut.pitch + (bit >> 5u)];
+    var src = id.y * clut.pitch + (bit >> 5u);
+    if indexBits == 16u && clut.pitch == 0u {
+        // The 256 palette entries are followed by one native halfword
+        // offset per 32-byte eDRAM run, in texture order.
+        let run = (id.y * clut.width + id.x) >> 4u;
+        src = (clut.colors[256u + run] + (id.x & 15u)) >> 1u;
+    }
+    let word = restorePixels[clut.offset + src];
     let index = (word >> (bit & 31u)) & (0xffffffffu >> (32u - indexBits));
     let colorIndex = (index >> clut.shift) & 255u;
     textureStore(restoreColor, vec2u(clut.x + id.x, clut.firstRow + id.y), unpack4x8unorm(clut.colors[colorIndex]));
@@ -822,8 +833,39 @@ export class Framebuffer {
             if (pending.rowBytes !== rowStride * 2 || pending.start !== base || pending.end - base !== rows * pending.rowBytes ||
                 !this.memory.hasPendingVramWrite(physical, pending)) continue;
             const end = Math.min(capturedRows, (pending.end - pending.start) / pending.rowBytes);
-            return this.captureClut(texture, [{snapshot, offset: drawWidth * this.capacity,
-                first: 0, end, x: 0, width: sampledWidth}], capturedRows, wrapLast);
+            const strips: SnapshotRows[] = [{snapshot, offset: drawWidth * this.capacity,
+                first: 0, end, x: 0, width: sampledWidth}];
+            if (end < capturedRows && capturedRows - end <= 2) {
+                const margin = this.captureDepthMargin(address, end, capturedRows);
+                if (margin) strips.push(margin);
+            }
+            return this.captureClut(texture, strips, capturedRows, wrapLast);
+        }
+    }
+
+    // Filtering past a depth target can reach a packed color surface. Freeze
+    // the mirror permutation while the original eDRAM translation is active.
+    private captureDepthMargin(address: number, first: number, end: number): SnapshotRows | undefined {
+        const start = address + first * drawWidth * 2;
+        if (start & 31 || !this.colorWrites.size) return;
+        const runs = new Uint32Array((end - first) * drawWidth / 16);
+        let low = Infinity, high = 0;
+        for (let i = 0; i < runs.length; i++) {
+            const physical = runs[i] = this.memory.mapVramAddress(start + i * 32);
+            low = Math.min(low, physical);
+            high = Math.max(high, physical + 32);
+        }
+        for (const {target, snapshot, pending} of this.colorWrites.values()) {
+            if (target.bytes !== 2 || target.width !== target.stride || (target.stride & 15) ||
+                (target.address & 31) || low < pending.start || high > pending.end) continue;
+            const ranges = this.memory.pendingVramRanges(pending, low, high);
+            if (ranges.length !== 1 || ranges[0].start !== low || ranges[0].end !== high) continue;
+            for (let i = 0; i < runs.length; i++) {
+                const sample = (runs[i] - target.address) / 2;
+                runs[i] = Math.floor(sample / target.stride) * drawWidth + sample % target.stride;
+            }
+            return {snapshot, offset: 0, first, end, x: 0, width: drawWidth,
+                packed16: {base: drawWidth * this.capacity * 8, format: target.format, runs}};
         }
     }
 
@@ -941,13 +983,15 @@ export class Framebuffer {
             texture.hasAlpha);
         const colors = new Uint32Array(256);
         for (let i = 0; i < colors.length; i++) colors[i] = palette[(i & mask) | indexOffset];
-        // Depth samples already occupy a whole host word, even for CLUT16.
-        const packedBytes = texture.pixelFormat === PixelFormat.PALETTE_T8 ? 1 :
-            texture.pixelFormat === PixelFormat.PALETTE_T16 && strips[0].packed16 ? 2 : 0;
-        const pipeline = this.clutPipelines[packedBytes] ??= this.device.createComputePipeline({layout: 'auto',
-            compute: {module: this.transferModule, entryPoint: 'applyClut', constants: {indexBits: (packedBytes || 4) * 8}}});
-        const clut = {pipeline, colors, shift};
-        for (const strip of strips) strip.clut = clut;
+        for (const strip of strips) {
+            // Depth samples occupy a whole host word. Their filter margin
+            // can come from packed halfwords with the very same palette.
+            const packedBytes = texture.pixelFormat === PixelFormat.PALETTE_T8 ? 1 :
+                texture.pixelFormat === PixelFormat.PALETTE_T16 && strip.packed16 ? 2 : 0;
+            const pipeline = this.clutPipelines[packedBytes] ??= this.device.createComputePipeline({layout: 'auto',
+                compute: {module: this.transferModule, entryPoint: 'applyClut', constants: {indexBits: (packedBytes || 4) * 8}}});
+            strip.clut = {pipeline, colors, shift};
+        }
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
             this.memory, address, undefined, capturedRows, wrapLast);
     }

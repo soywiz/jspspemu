@@ -652,7 +652,7 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('maps every mirrored depth value through the draw palette and preserves the RAM filter margin', async () => {
+    it('maps every mirrored depth value through the draw palette with RAM and GPU filter margins', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -665,9 +665,11 @@ describe('WebGPU framebuffer restore', () => {
             const buffer = device.createBuffer({size: plane * snapshotBytesPerPixel, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
             const depths = new Uint32Array(buffer.getMappedRange(), plane * 4, count);
             for (let i = 0; i < count; i++) depths[i] = i;
+            const saved = new Uint32Array(2 * plane);
+            saved.set(depths, plane);
             buffer.unmap();
-            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
-                () => buffer.destroy(), buffer);
+            let downloads = 0;
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return saved; }, () => buffer.destroy(), buffer);
             frame['depthStride'] = drawWidth;
             frame['depthOffset'] = offset;
             frame['endDepthRow'] = rows;
@@ -687,8 +689,30 @@ describe('WebGPU framebuffer restore', () => {
             indices[count + 1] = 0x1234;
             const encoder = device.createCommandEncoder();
             const cases = [[PixelFormat.RGBA_8888, 8, 255, 0, 1], [PixelFormat.RGBA_4444, 3, 0x5f, 16, 0],
-                [PixelFormat.RGBA_5650, 0, 255, 0, 1, 1]];
-            const queued = cases.map(([format, shift, mask, start, alpha, repeat]) => {
+                [PixelFormat.RGBA_5650, 0, 255, 0, 1, 1], [PixelFormat.RGBA_8888, 4, 255, 0, 1, 1, 1]];
+            const queued = cases.map(([format, shift, mask, start, alpha, repeat, resident]) => {
+                if (resident) {
+                    // The next two depth rows alias four 256-wide color rows through mirror 3.
+                    const margin = 0x04600000 + offset + count * 2;
+                    const address = memory.mapVramAddress(margin) & ~1023;
+                    const format = PixelFormat.RGBA_5551;
+                    const colors = Uint32Array.from({length: drawWidth * 4}, (_, i) => Math.imul(i + 7, 0x1234567));
+                    const packed = device.createBuffer({size: plane * snapshotBytesPerPixel,
+                        usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+                    const native = new Uint16Array(packed.getMappedRange(), plane * 8);
+                    for (let i = 0; i < colors.length; i++) {
+                        native[i] = PixelConverter.packFramebufferColor(format, colors[i], 0, colors[i] >>> 24);
+                    }
+                    for (let i = 0; i < 2 * drawWidth; i++) {
+                        const word = (memory.mapVramAddress(margin + i * 2) - address) / 2;
+                        indices[count + i] = native[Math.floor(word / 256) * drawWidth + word % 256];
+                    }
+                    packed.unmap();
+                    const color = new FramebufferSnapshot(() => { downloads++; return colors; }, () => packed.destroy(), packed);
+                    frame['storeColor']({address, width: 256, stride: 256, rows: 4, bytes: 2, size: 2048,
+                        format, truncated: false}, color, 0, 4);
+                    color.release();
+                }
                 state.data[GpuOpCodes.TWRAP] = repeat ? 0 : 0x101;
                 state.data[GpuOpCodes.CMODE] = format | (shift << 2) | (mask << 8) | (start << 16);
                 state.data[GpuOpCodes.TFUNC] = alpha << 8;
@@ -708,17 +732,28 @@ describe('WebGPU framebuffer restore', () => {
                 encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: drawWidth * 4}, [drawWidth, rows + 2]);
                 if (repeat) encoder.copyTextureToBuffer({texture: source['texture']!, origin: [0, 511]},
                     {buffer: read, offset: indices.length * 4}, [drawWidth, 1]);
-                return {source, expected, read};
+                return {source, expected, read, raw};
             });
             device.queue.submit([encoder.finish()]);
-            for (const {source, expected, read} of queued) {
+            assert.equal(downloads, 0);
+            for (const {source, expected, read, raw} of queued) {
                 await read.mapAsync(GPUMapMode.READ);
                 const actual = new Uint32Array(read.getMappedRange());
                 assert.equal(actual.findIndex((value, i) => value !== expected[i]), -1);
+                const serialized = new Uint16Array(source.read().buffer);
+                assert.equal(serialized.subarray(0, indices.length).findIndex((value, i) => value !== raw[i]), -1);
                 read.unmap();
                 read.destroy();
                 source.release();
             }
+            // Losing even one halfword invalidates the all-GPU margin.
+            const changed = memory.mapVramAddress(0x04600000 + offset + count * 2 + 32);
+            memory.invalidateVramRanges([{start: changed, end: changed + 2}]);
+            memory.sh(changed, 0x1357);
+            const partial = frame.captureTexture(state.texture, rows + 2)!;
+            assert.equal(new Uint16Array(partial.read().buffer)[count + 16], 0x1357);
+            partial.release();
+            memory.reset();
         } finally {
             frame.dispose();
             device.destroy();

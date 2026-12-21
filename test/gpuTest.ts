@@ -2983,7 +2983,7 @@ describe('gpu', () => {
         const height = 272, offset = 0x110000, address = 0x04600000 + offset;
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, capacity: height, depthStride: 512, depthOffset: offset, endDepthRow: height,
-            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), decodeDepth: [], clutPipelines: [{}],
+            target: {rows: height}, surfaces: new Map(), depthWrites: new Map(), colorWrites: new Map(), decodeDepth: [], clutPipelines: [{}],
         });
         const pixels = new Uint32Array(512 * height * 2);
         for (let i = 0; i < 512 * height; i++) pixels[512 * height + i] = (i * 13 + 19) & 0xffff;
