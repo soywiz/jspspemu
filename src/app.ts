@@ -10,6 +10,7 @@ import { globalReferenced } from './emu/global';
 import { setupMenu } from './ui/console_menu';
 import { paintWaves } from './ui/waves';
 import { GameLibrary } from './ui/game_library';
+import { setupGamePreview } from './ui/game_preview';
 import { setupDropbox } from './ui/cloud';
 
 globalReferenced();
@@ -77,6 +78,12 @@ const menu = setupMenu(() => { if (playing) showHome(true); }, () => {
     else menu.select(0);
 });
 paintWaves(document.querySelector('#waves')!);
+setupGamePreview(library, launcher);
+element('games').addEventListener('pointermove', event => {
+    if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return;
+    const row = event.target.closest<HTMLElement>('.entry');
+    if (row && !row.hasAttribute('data-selected')) row.focus({preventScroll: true});
+});
 function clock() {
     element('clock').textContent = new Date().toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'});
 }

@@ -3,7 +3,7 @@ import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
-import {Atrac3Decoder, Atrac3Mode} from "../../me/atrac3/Atrac3Decoder";
+import {Atrac3Decoder, Atrac3Mode, atrac3Mode} from "../../me/atrac3/Atrac3Decoder";
 import {Atrac3PlusUtil, AtracFileInfo} from "../../me/atrac3plus/Atrac3PlusUtil";
 import {Atrac3plusDecoder} from "../../me/atrac3plus/Atrac3plusDecoder";
 import {Atrac3plusConstants, CodecType} from "../../me/atrac3plus/Atrac3plusConstants";
@@ -21,14 +21,6 @@ const atracContextInfoOffset = 128;
 const atracContextStateOffset = atracContextInfoOffset + 21;
 
 function decoderDelay(codec: number) { return codec === CodecType.PSP_MODE_AT_3_PLUS ? 368 : 69; }
-
-function atrac3Mode(info: AtracFileInfo) {
-    const size = info.atracBytesPerFrame;
-    if (info.atracCodingMode === 1) return size === 192 ? Atrac3Mode.JointStereo : undefined;
-    if (info.atracCodingMode !== 0) return undefined;
-    if (size === 192 || size === 152) return Atrac3Mode.Mono;
-    if (size === 384 || size === 304) return Atrac3Mode.Stereo;
-}
 
 const enum AtracBufferState {
     NoData = 1, Loaded = 2, Halfway = 3, Streaming = 4, StreamingLoop = 5, StreamingLoopWithTrailer = 6, LowLevel = 8, Sas = 16,

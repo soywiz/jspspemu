@@ -1,11 +1,20 @@
 /// <reference path="./carta3.d.ts" />
 
+import type {AtracFileInfo} from '../atrac3plus/Atrac3PlusUtil';
 import {BufferPool, decode} from 'carta3';
 import type {DecoderState} from 'carta3';
 import {registerStatePrototype} from '../../global/state_callback';
 
 export const enum Atrac3Mode { Stereo, JointStereo, Mono }
 export const enum Atrac3FrameError { InvalidSoundUnit = 0x182, MissingJointStereoMarker = 0x183 }
+
+export function atrac3Mode(info: AtracFileInfo) {
+    const size = info.atracBytesPerFrame;
+    if (info.atracCodingMode === 1) return size === 192 ? Atrac3Mode.JointStereo : undefined;
+    if (info.atracCodingMode !== 0) return undefined;
+    if (size === 192 || size === 152) return Atrac3Mode.Mono;
+    if (size === 384 || size === 304) return Atrac3Mode.Stereo;
+}
 
 const pipelines = new WeakMap<Atrac3Decoder, {history: DecoderState, decode: ReturnType<typeof decode>}>();
 

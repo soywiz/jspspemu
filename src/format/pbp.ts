@@ -47,7 +47,6 @@ export class Pbp {
         return pbp;
     }
 
-    // The launcher needs two resources from a potentially very large package.
     // Read the same header as the boot path, without materializing DATA.PSP or DATA.PSAR.
     static async openResources(source: Pick<AsyncStream, 'readChunkAsync' | 'size'>) {
         const length = PbpHeader.struct.length;

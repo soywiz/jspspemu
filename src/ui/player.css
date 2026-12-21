@@ -70,6 +70,18 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .launcher, .screen-message { background: radial-gradient(ellipse at 76% 57%, #149bdb 0%, transparent 58%), linear-gradient(155deg,#071d52 1%,#0751a7 48%,#064590 70%,#071945); }
 .wallpaper { overflow: hidden; background: radial-gradient(ellipse at 95% 47%, #3defff63, transparent 47%), radial-gradient(ellipse at 3% 57%, #00bce441, transparent 34%); }
 #waves { width: 100%; height: 100%; stroke: none; }
+.game-art, .game-art .background, .game-art::after { position: absolute; inset: 0; width: 100%; height: 100%; }
+.game-art .background { object-fit: cover; object-position: right center; }
+@media (orientation:portrait) {
+    .game-art .background { object-fit: contain; object-position: center; mask-image: linear-gradient(transparent, black 20% 80%, transparent); }
+}
+.game-art .overlay { position: absolute; width: 56%; right: 3%; top: 50%; transform: translateY(-50%); }
+.game-art:not(:empty)::after { content: ''; background: linear-gradient(90deg, #001636aa 0%, #00163494 42%, #0001 90%),
+    linear-gradient(#00132980, transparent 56%, #0007); }
+@media (prefers-reduced-motion:no-preference) {
+    @keyframes preview-in { from { opacity: 0; } }
+    .game-art:not(:empty) { animation: preview-in .42s ease-out; }
+}
 .tide, .swell, .lights { transform-origin: center; }
 @media (prefers-reduced-motion:no-preference) {
     .tide { animation: tide 7s ease-in-out infinite alternate; }
@@ -551,10 +563,11 @@ dialog #game-url, .share-field input { flex: 1; }
 #choice-buttons, #cloud-actions { display: grid; }
 #installed-games { list-style: none; margin: 0; padding: 0; max-width: 760px; }
 #installed-games li { display: flex; align-items: center; gap: 12px; }
-#installed-games .entry { flex: 1; min-width: 0; }
-#installed-games img { width: var(--icon); aspect-ratio: 144 / 80; object-fit: contain; flex: none;
+#installed-games .entry { flex: 1; min-width: 0; position: relative; }
+#installed-games canvas { position: absolute; left: 0; top: 50%; translate: 0 -50%; z-index: 1; }
+#installed-games :is(img, canvas) { width: var(--icon); height: auto; aspect-ratio: 144 / 80; object-fit: contain; flex: none;
     border-radius: 6%; box-shadow: 0 2px 6px #00123388; transition: transform .18s; }
-#installed-games .entry[data-selected] img { transform: scale(1.23); box-shadow: 0 0 10px #d8f8ff66; }
+#installed-games .entry[data-selected] :is(img, canvas) { transform: scale(1.23); box-shadow: 0 0 10px #d8f8ff66; }
 .game-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #installed-games .entry[data-selected] .game-name { white-space: normal; overflow-wrap: anywhere; font-size: .77em; }
 .remove-game { flex: none; opacity: .7; width: 44px; height: 44px; border-radius: 50%; }
