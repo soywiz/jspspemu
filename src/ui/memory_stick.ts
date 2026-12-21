@@ -1,3 +1,4 @@
+import {t} from './locale';
 import {memoryStickDirectories, StorageVfs} from '../hle/vfs/vfs_storage';
 
 function sizeLabel(bytes: number) {
@@ -26,7 +27,7 @@ export function setupMemoryStick() {
             link.click();
             setTimeout(() => URL.revokeObjectURL(link.href), 30000);
         } catch {
-            if (!signal.aborted) status.textContent = 'No se pudo leer el archivo.';
+            if (!signal.aborted) status.textContent = t('No se pudo leer el archivo.');
         }
     }
 
@@ -37,13 +38,13 @@ export function setupMemoryStick() {
         const directory = folders.join('/');
         path.textContent = 'ms0:/' + (directory ? directory + '/' : '');
         entries.replaceChildren();
-        status.textContent = 'Cargando…';
+        status.textContent = t('Cargando…');
         try {
             const items = await card.browseAsync(directory, signal);
             if (signal.aborted) return;
             items.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) ||
                 a.name.localeCompare(b.name, document.documentElement.lang, {numeric: true}));
-            status.textContent = items.length ? '' : 'Carpeta vacía';
+            status.textContent = items.length ? '' : t('Carpeta vacía');
             let selected: HTMLButtonElement | undefined;
             for (const {name, size, isDirectory} of items) {
                 const button = document.createElement('button');
@@ -58,7 +59,7 @@ export function setupMemoryStick() {
                     button.onclick = () => { folders.push(name); void browse(); };
                 } else {
                     button.querySelector('small')!.textContent = sizeLabel(size);
-                    button.title = 'Descargar archivo';
+                    button.title = t('Descargar archivo');
                     button.setAttribute('aria-label', button.title + ' · ' + name + ' · ' + sizeLabel(size));
                     button.onclick = () => void download(directory ? directory + '/' + name : name, name, signal);
                 }
@@ -70,7 +71,7 @@ export function setupMemoryStick() {
             target.scrollIntoView({block: 'nearest'});
         } catch {
             if (signal.aborted) return;
-            status.textContent = 'No se pudo abrir la Memory Stick.';
+            status.textContent = t('No se pudo abrir la Memory Stick.');
             back.focus();
         }
     }

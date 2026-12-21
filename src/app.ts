@@ -7,6 +7,7 @@ import { selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
+import { setupLanguage, pspLanguage, t } from './ui/locale';
 import { setupMenu } from './ui/console_menu';
 import { paintWaves } from './ui/waves';
 import { GameLibrary } from './ui/game_library';
@@ -74,6 +75,21 @@ const homeTitle = document.title;
 const dialog = (id: string) => element<HTMLDialogElement>(id);
 const states = dialog('state-dialog');
 const library = new GameLibrary();
+setupLanguage(player, language => {
+    controller?.setLanguage(language);
+    syncSettings();
+    updateStateControls();
+    updateTouchControls();
+    updateFullscreen();
+    clock();
+    if (demos.length) demoStatus.textContent = t('No hay coincidencias.');
+    element('install-back').textContent = t('Volver');
+    for (const row of element('installed-games').querySelectorAll('li')) {
+        const name = row.querySelector('button')!.title;
+        row.querySelector('.remove-game')!.setAttribute('aria-label', t('Eliminar juego') + ' · ' + name);
+    }
+    window.dispatchEvent(new Event('launcher-language'));
+});
 const menu = setupMenu(() => { if (playing) showHome(true); }, () => {
     if (playing) showHome(false);
     else menu.select(0);
@@ -86,7 +102,7 @@ element('games').addEventListener('pointermove', event => {
     if (row && !row.hasAttribute('data-selected')) row.focus({preventScroll: true});
 });
 function clock() {
-    element('clock').textContent = new Date().toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'});
+    element('clock').textContent = new Date().toLocaleTimeString(document.documentElement.lang, {hour:'2-digit', minute:'2-digit'});
 }
 clock();
 setInterval(clock, 10000);
@@ -124,7 +140,7 @@ element('back-home').onclick = () => {
 };
 resume.onclick = () => showHome(false);
 if (closeGame) closeGame.onclick = async () => {
-    if (!playing || changingState || !await confirmAction('Cerrar juego actual', 'Se perderá el progreso que no hayas guardado.')) return;
+    if (!playing || changingState || !await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
     controller?.stop();
     currentLaunch = undefined;
     playing = false;
@@ -189,7 +205,7 @@ function filterDemos() {
     });
     demoList.hidden = visibleDemos.length === 0;
     demoStatus.hidden = !demoList.hidden;
-    demoStatus.textContent = demos.length ? 'No hay coincidencias.' : 'No hay demos disponibles.';
+    demoStatus.textContent = demos.length ? t('No hay coincidencias.') : t('No hay demos disponibles.');
     demoList.scrollTop = 0;
     highlightDemo(visibleDemos[0]);
 }
@@ -214,7 +230,7 @@ async function loadSampleCatalog() {
         updateDemoButtons();
         filterDemos();
     } catch (error) {
-        demoStatus.textContent = 'No se pudo cargar el catálogo.';
+        demoStatus.textContent = t('No se pudo cargar el catálogo.');
         console.error(error);
     }
 }
@@ -265,7 +281,7 @@ function updateTouchControls() {
     touchControls.hidden = !playing || !launcher.hidden || !touchEnabled;
     player.classList.toggle('has-touch-controls', !touchControls.hidden);
     touchToggle.setAttribute('aria-pressed', String(touchEnabled));
-    element('touch-state').textContent = touchEnabled ? 'Activados' : 'Desactivados';
+    element('touch-state').textContent = touchEnabled ? t('Activados') : t('Desactivados');
     if (touchControls.hidden) controller?.clearTouchControls();
 }
 function updateStateControls() {
@@ -275,7 +291,7 @@ function updateStateControls() {
     loadStateButton.disabled = saveStateButton.disabled || !controller?.hasStateInSlot(Number(stateSlot.value));
     for (const option of stateSlot.options) {
         const saved = playing && controller?.hasStateInSlot(Number(option.value));
-        option.textContent = `Slot ${option.value}${saved ? ' · guardado' : ''}`;
+        option.textContent = t('Ranura de guardado') + ' ' + option.value + (saved ? ' · ' + t('guardado') : '');
     }
 }
 
@@ -286,12 +302,12 @@ async function changeState(saving: boolean) {
     changingState = true;
     updateStateControls();
     states.close();
-    notice(saving ? 'Guardando…' : 'Cargando…');
+    notice(saving ? t('Guardando…') : t('Cargando…'));
     try {
         if (saving) await controller.saveState(slot);
         else await controller.loadState(slot);
         if (launch === launchSequence) {
-            notice((saving ? "Estado guardado en la ranura " : "Estado cargado de la ranura ") + slot);
+            notice(t(saving ? 'Estado guardado en la ranura' : 'Estado cargado de la ranura') + ' ' + slot);
         }
     } catch (error) {
         if (launch === launchSequence) {
@@ -338,7 +354,7 @@ function urlGameName(url: URL) {
 function webUrl(value: string) {
     const url = new URL(value, document.baseURI);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error('Escribe una dirección HTTP o HTTPS.');
+        throw new Error(t('Escribe una dirección HTTP o HTTPS.'));
     }
     return url;
 }
@@ -360,13 +376,14 @@ async function load(source: string | File) {
     showHome(false);
     message.hidden = false;
     status.hidden = true;
-    screenTitle.textContent = 'Cargando juego…';
+    screenTitle.textContent = t('Cargando juego…');
     description.textContent = '';
     element('back-home').hidden = true;
 
     try {
         const url = typeof source === 'string' ? webUrl(source) : undefined;
         const emulator = await initializeController();
+        emulator.setLanguage(pspLanguage());
         emulator.showDeveloperTools(developerPanel.open);
         const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend);
         const name = url ? urlGameName(url) : (source as File).name;
@@ -387,7 +404,7 @@ async function load(source: string | File) {
         currentLaunch = undefined;
         console.error(error);
         const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Check the file or use a server that allows cross-origin requests.';
-        screenTitle.textContent = 'No se pudo cargar el juego';
+        screenTitle.textContent = t('No se pudo cargar el juego');
         description.textContent = detail;
         element('back-home').hidden = false;
         element('back-home').focus();
@@ -425,10 +442,10 @@ let installing = false;
 let download: AbortController | undefined;
 function showUrl(install: boolean) {
     installing = install;
-    element('url-dialog-heading').textContent = install ? 'Instalar desde URL' : 'Cargar desde URL';
-    element('url-hint').textContent = install ? 'Descarga el juego completo en este navegador.' :
-        'Para jugar en streaming, el servidor debe permitir solicitudes por rangos y acceso desde este sitio.';
-    openUrl.textContent = install ? 'Instalar' : 'Cargar';
+    element('url-dialog-heading').textContent = install ? t('Instalar desde URL') : t('Cargar desde URL');
+    element('url-hint').textContent = install ? t('Descarga el juego completo en este navegador.') :
+        t('Para jugar en streaming, el servidor debe permitir solicitudes por rangos y acceso desde este sitio.');
+    openUrl.textContent = install ? t('Instalar') : t('Cargar');
     urlDialog.showModal();
     urlInput.focus();
 }
@@ -446,7 +463,7 @@ function confirmAction(title: string, text: string) {
     });
 }
 
-const explain = (error: unknown) => error instanceof Error ? error.message : String(error);
+const explain = (error: unknown) => t(error instanceof Error ? error.message : String(error));
 
 async function refreshLibrary(focusName?: string) {
     const list = element('installed-games');
@@ -465,9 +482,9 @@ async function refreshLibrary(focusName?: string) {
                 catch (error) { notice(explain(error), true); }
             };
             const remove = row.querySelector<HTMLButtonElement>('.remove-game')!;
-            remove.setAttribute('aria-label', 'Eliminar ' + name);
+            remove.setAttribute('aria-label', t('Eliminar juego') + ' · ' + name);
             remove.onclick = async () => {
-                if (!await confirmAction('Eliminar juego', 'Se borrará la copia local de ' + name + '. Conservarás tus partidas.')) return;
+                if (!await confirmAction(t('Eliminar juego'), t('Se borrará la copia local de {name}. Conservarás tus partidas.').replace('{name}', () => name))) return;
                 try {
                     await library.remove(name);
                     const next = row.nextElementSibling ?? row.previousElementSibling;
@@ -498,7 +515,7 @@ async function refreshLibrary(focusName?: string) {
             }
         }
     } catch (error) {
-        notice('Biblioteca no disponible. ' + explain(error), true);
+        notice(t('Biblioteca no disponible.') + ' ' + explain(error), true);
     }
 }
 
@@ -511,11 +528,11 @@ async function install(source: File | URL) {
     const percent = element('install-percent');
     const back = element('install-back');
     const name = source instanceof URL ? urlGameName(source) : source.name;
-    const sizes = new Intl.NumberFormat('es-ES', {style: 'unit', unit: 'megabyte', maximumFractionDigits: 1});
+    const sizes = new Intl.NumberFormat(document.documentElement.lang, {style: 'unit', unit: 'megabyte', maximumFractionDigits: 1});
     element('install-options').hidden = true;
     element('install-transfer').hidden = false;
     element('install-name').textContent = name;
-    back.textContent = 'Cancelar';
+    back.textContent = t('Cancelar');
     back.focus();
     info.textContent = '';
     let nextUpdate = 0;
@@ -532,9 +549,9 @@ async function install(source: File | URL) {
             bar.value = written;
         } else bar.removeAttribute('value');
         const done = known && total === written;
-        const verb = source instanceof URL ? 'Descargando' : 'Copiando';
-        amount.textContent = done ? 'Finalizando instalación…' : verb + ' · ' + sizes.format(written / 1e6) +
-            (known ? ' de ' + sizes.format(total / 1e6) : '');
+        const verb = source instanceof URL ? t('Descargando') : t('Copiando');
+        amount.textContent = done ? t('Finalizando instalación…') : verb + ' · ' + sizes.format(written / 1e6) +
+            (known ? ' / ' + sizes.format(total / 1e6) : '');
         percent.textContent = known ? Math.floor(100 * written / total) + ' %' : '';
     }
     report(0, 0);
@@ -548,7 +565,7 @@ async function install(source: File | URL) {
         if (!token.signal.aborted) {
             token.abort();
             info.textContent = error instanceof DOMException && error.name === 'ConstraintError' ?
-                'Ya hay un juego instalado con ese nombre.' : explain(error);
+                t('Ya hay un juego instalado con ese nombre.') : explain(error);
         }
     } finally {
         element('install-options').hidden = false;
@@ -603,7 +620,7 @@ void loadSampleCatalog();
 let activeBackend = backend.value;
 backend.addEventListener('change', async () => {
     if (backend.value === activeBackend) return;
-    if (playing && !await confirmAction('Reiniciar juego', 'Cambiar el motor reiniciará el juego actual.')) {
+    if (playing && !await confirmAction(t('Reiniciar juego'), t('Cambiar el motor reiniciará el juego actual.'))) {
         backend.value = activeBackend;
         return;
     }
@@ -619,7 +636,7 @@ backend.addEventListener('change', async () => {
 
 function syncSettings() {
     const filter = localStorage.getItem('jspspemu.textureScaling');
-    element('filter-value').textContent = filter === 'off' ? 'Desactivado' : filter === 'bicubic' ? 'Bicúbico' : 'xBRZ';
+    element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') : 'xBRZ';
     element('scale-value').textContent = (localStorage.getItem('jspspemu.renderScale') ?? '4') + '×';
     element('backend-value').textContent = backend.selectedOptions[0].text;
 }
@@ -628,17 +645,18 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
     element(button).onclick = async () => {
         const modal = dialog('choice');
         const choices = element('choice-buttons');
-        element('choice-heading').textContent = label;
+        element('choice-heading').textContent = t(label);
         choices.replaceChildren();
         const select = element<HTMLSelectElement>(id);
         const values = select ? Array.from(select.options) : id === 'render-scale' ?
             ['1', '2', '3', '4'].map(n => new Option(n + '×', n)) :
-            [new Option('Desactivado', 'off'), new Option('Bicúbico', 'bicubic'), new Option('xBRZ', 'xbrz')];
+            [new Option('Off', 'off'), new Option('Bicubic', 'bicubic'), new Option('xBRZ', 'xbrz')];
         for (const option of values) {
             const item = document.createElement('button');
             item.className = 'button secondary';
             item.disabled = option.disabled;
-            item.textContent = option.text;
+            if (id === 'language' && option.value !== 'auto') item.lang = option.value;
+            item.textContent = option.value === 'off' ? t('Desactivado') : option.value === 'bicubic' ? t('Bicúbico') : option.text;
             item.setAttribute('aria-pressed', String(option.value === (select?.value ?? localStorage.getItem(key!) ?? fallback)));
             item.onclick = async () => {
                 modal.close();
@@ -654,6 +672,7 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
         choices.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus();
     };
 }
+bindChoice('show-language', 'Idioma de la PSP', 'language');
 bindChoice('show-scale', 'Escala de renderizado', 'render-scale', 'jspspemu.renderScale', '4');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
@@ -702,7 +721,7 @@ function nativeFullscreenElement() {
 
 function updateFullscreen() {
     const active = expanded || !!nativeFullscreenElement();
-    const label = active ? 'Salir de pantalla completa' : 'Pantalla completa';
+    const label = active ? t('Salir de pantalla completa') : t('Pantalla completa');
     fullscreen.setAttribute('aria-label', label);
     fullscreen.setAttribute('aria-pressed', String(active));
     fullscreen.title = label;
@@ -783,10 +802,10 @@ share.addEventListener('click', () => {
 element('copy-link').addEventListener('click', async () => {
     try {
         await navigator.clipboard.writeText(shareLink.value);
-        shareStatus.textContent = 'Enlace copiado.';
+        shareStatus.textContent = t('Enlace copiado.');
     } catch {
         shareLink.select();
-        shareStatus.textContent = 'Copia el enlace seleccionado.';
+        shareStatus.textContent = t('Copia el enlace seleccionado.');
     }
 });
 

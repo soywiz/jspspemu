@@ -56,6 +56,32 @@ export function checkLauncher() {
     key('Escape');
 }
 
+export function checkLanguages() {
+    const select = document.querySelector<HTMLSelectElement>('#language')!;
+    const original = select.selectedIndex;
+    const change = (index: number) => {
+        document.getElementById('show-language')!.click();
+        document.querySelectorAll<HTMLButtonElement>('#choice-buttons button')[index].click();
+    };
+    document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+    try {
+        check(select.options.length === 13, 'Browser language and twelve explicit PSP languages');
+        for (let id = 1; id < select.options.length; id++) {
+            change(id);
+            check(document.documentElement.lang === select.options[id].value, 'Update the menu language');
+            check(localStorage.getItem('jspspemu.language') === select.value, 'Persist the language');
+        }
+        check(document.getElementById('stick-back')!.textContent === '返回', 'Localize dialog controls');
+        change(4);
+        check(document.querySelector('[aria-controls=games]')!.textContent!.trim() === 'Juegos', 'Restore Spanish');
+        change(0);
+        check(!localStorage.getItem('jspspemu.language'), 'Follow browser preferences again');
+    } finally {
+        change(original);
+        document.querySelector<HTMLButtonElement>('[aria-controls=games]')!.click();
+    }
+}
+
 export async function checkMemoryStick() {
     const modal = document.querySelector<HTMLDialogElement>('#stick')!;
     const folder = async (name: string) => {

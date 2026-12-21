@@ -18,6 +18,9 @@ export interface WlanAccessPoint {
 	localNetwork?: boolean;
 }
 
+// The index is the PSP system language ID, including the two Chinese scripts.
+export const pspLanguageTags = ['ja', 'en', 'fr', 'es', 'de', 'it', 'nl', 'pt', 'ru', 'ko', 'zh-Hant', 'zh-Hans'] as const;
+
 export class Config {
 	language = PspLanguages.ENGLISH;
 	buttonPreference = ButtonPreference.NA;
@@ -38,25 +41,20 @@ export class Config {
 		this.language = Config.detectLanguage();
 	}
 
-	static detectLanguage() {
-		if (typeof navigator == 'undefined') return PspLanguages.ENGLISH;
-		if (!navigator.language) return PspLanguages.ENGLISH;
-		// en_US
-		switch (navigator.language.split(/[_\-]/g)[0]) {
-			case 'ja': return PspLanguages.JAPANESE;
-			case 'en': return PspLanguages.ENGLISH;
-			case 'fr': return PspLanguages.FRENCH;
-			case 'es': return PspLanguages.SPANISH;
-			case 'de': return PspLanguages.GERMAN;
-			case 'it': return PspLanguages.ITALIAN;
-			case 'nl': return PspLanguages.DUTCH;
-			case 'pt': return PspLanguages.PORTUGUESE;
-			case 'ru': return PspLanguages.RUSSIAN;
-			case 'ko': return PspLanguages.KOREAN;
-			// @TODO which value have navigators for chinese?
-			case 'zh': return PspLanguages.TRADITIONAL_CHINESE;
-			case 'zh2': return PspLanguages.SIMPLIFIED_CHINESE;
-			default: return PspLanguages.ENGLISH;
+	static detectLanguage(preferences?: readonly string[]): PspLanguages {
+		if (!preferences && typeof navigator !== 'undefined') {
+			preferences = navigator.languages?.length ? navigator.languages : [navigator.language];
 		}
+		for (const tag of preferences ?? []) {
+			const [language, ...parts] = (tag || '').toLowerCase().split(/[-_]/);
+			if (language === 'zh') {
+				const traditional = parts.includes('hant') || (!parts.includes('hans') &&
+					parts.some(part => ['tw', 'hk', 'mo'].includes(part)));
+				return traditional ? PspLanguages.TRADITIONAL_CHINESE : PspLanguages.SIMPLIFIED_CHINESE;
+			}
+			const id = pspLanguageTags.findIndex(code => code === language);
+			if (id >= 0) return id;
+		}
+		return PspLanguages.ENGLISH;
 	}
 }

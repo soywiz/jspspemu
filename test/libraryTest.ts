@@ -1,8 +1,23 @@
 import {assert, describe, it} from './@microtest';
+import {Config, pspLanguageTags} from '../src/hle/config';
+import {PspLanguages} from '../src/hle/structs';
 import {StorageVfs} from '../src/hle/vfs/vfs_storage';
 import {isSavePath} from '../src/ui/cloud';
 
 describe('game library', () => {
+    it('matches browser language preferences to all twelve PSP language IDs', () => {
+        assert.equal(Config.detectLanguage(['ca-ES', 'es_ES']), PspLanguages.SPANISH);
+        assert.equal(Config.detectLanguage(['pt-BR']), PspLanguages.PORTUGUESE);
+        assert.equal(Config.detectLanguage(['zh-CN']), PspLanguages.SIMPLIFIED_CHINESE);
+        assert.equal(Config.detectLanguage(['zh_HK']), PspLanguages.TRADITIONAL_CHINESE);
+        assert.equal(Config.detectLanguage(['zh-Hans-TW']), PspLanguages.SIMPLIFIED_CHINESE);
+        assert.equal(Config.detectLanguage(['zh-Hant-CN']), PspLanguages.TRADITIONAL_CHINESE);
+        assert.equal(Config.detectLanguage(['unknown']), PspLanguages.ENGLISH);
+        assert.equal(Config.detectLanguage([]), PspLanguages.ENGLISH);
+        assert.equal(pspLanguageTags.length, 12);
+        pspLanguageTags.forEach((tag, id) => assert.equal(Config.detectLanguage([tag]), id));
+    });
+
     it('browses only immediate Memory Stick children without opening handles or changing contents', async () => {
         const card = new StorageVfs('browse-test', ['PSP', 'PSP/SAVEDATA', 'PSP/SAVESTATES']);
         await card.mkdirAsync('PSP/SAVEDATA/Empty');

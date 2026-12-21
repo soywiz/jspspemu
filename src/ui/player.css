@@ -217,7 +217,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     .has-touch-controls.idle .system-bar:not(:focus-within,:hover) button { pointer-events: auto; }
 }
 @media (max-width:760px) {
-    :root { --col: 23vw; --icon: clamp(41px, 12vw, 65px); }
+    :root { --col: 24vw; --icon: clamp(41px, 12vw, 65px); }
     .tabs button { font-size: clamp(11px, 2.85vw, 16px); }
     .pages { left: 7%; top: 33%; }
     .entry { gap: 16px; }
@@ -234,7 +234,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     :root { --icon: clamp(34px,10dvh,56px); }
     .system-bar { top: max(6px,env(safe-area-inset-top)); }
     .tabs { top: 15%; }
-    .tabs button { gap: 4px; font-size: 14px; }
+    .tabs button { gap: 4px; font-size: clamp(10.5px, 3.1vw, 14px); }
     .pages { top: 34%; bottom: 13%; }
     .entry, #settings .entry { padding: 3px 0; min-height: max(14dvh, 50px); font-size: 16px; }
     .entry[data-selected] { font-size: 21px; }
@@ -537,8 +537,8 @@ dialog:not(.psp-system-dialog, .developer-panel) .button {
     border: 1px solid transparent; background: transparent; color: #eff8ff; margin: 0;
     min-height: 46px; padding: .65em .95em; border-radius: 7px; font-size: 1em; font-weight: 500;
 }
-dialog:not(.psp-system-dialog, .developer-panel) .button:hover { background: #d7efff22; }
-dialog:not(.psp-system-dialog, .developer-panel) .button:focus {
+dialog:not(.psp-system-dialog, .developer-panel) .button:hover:not(:disabled) { background: #d7efff22; }
+dialog:not(.psp-system-dialog, .developer-panel) .button:focus:not(:disabled) {
     background: linear-gradient(90deg,#c8eaff29,#def6ff52,#c8eaff29); color: white;
     outline: 2px solid #d2f6ff; outline-offset: -2px; box-shadow: 0 0 18px #65d8ff50;
 }

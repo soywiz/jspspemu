@@ -5,6 +5,7 @@ import {GpuStats} from '../core/gpu/gpu_stats';
 import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
 import {allocateWorkerRam} from '../core/memory';
 import {Signal0} from '../global/utils';
+import type {PspLanguages} from '../hle/structs';
 import {Config} from '../hle/config';
 import {Html5Audio2} from '../html5/Html5Audio';
 import {Html5Battery} from '../html5/Html5Battery';
@@ -48,6 +49,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     drawRatio = 1;
 
     private readonly audio = new Html5Audio2();
+    private language = Config.detectLanguage();
     private readonly cpuConfig = new CpuConfig();
     private readonly input = new SceCtrlData();
     private readonly gamepad = new Html5Gamepad();
@@ -75,7 +77,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             this.inputBlocked = blocked;
             if (blocked) this.session?.input.publish(0, 128, 128);
         });
-        EmulatorUI.showError = message => this.dialogs.show(message, {language: Config.detectLanguage()});
+        EmulatorUI.showError = message => this.dialogs.show(message, {language: this.language});
         this.overlay = new DebugOverlay(debugTools, this, this.cpuConfig,
             frozen => { this.sendSettings({kind: 'freezeLists', frozen}); if (frozen) this.redrawLastTransfer(); },
             () => this.sendSettings({kind: 'dumpLists'}),
@@ -212,7 +214,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             this.redrawLastTransfer();
             const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
-                language: Config.detectLanguage(), canvas, ram,
+                language: this.language, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, [canvas, channel.port1]);
             this.overlay.setGameActive(true);
             if (result.title) document.title = `${result.title} - jspspemu`;
@@ -259,6 +261,11 @@ export class WorkerEmulatorController implements DebugRenderer {
     }
 
     clearTouchControls() { this.touch.clear(); }
+    setLanguage(language: PspLanguages) {
+        this.language = language;
+        this.sendCpu({kind: 'language', language});
+    }
+
     setMenuOpen(open: boolean) {
         this.menuOpen = open;
         if (open) this.session?.input.publish(0, 128, 128);

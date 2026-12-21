@@ -214,6 +214,7 @@ class WorkerRuntime {
                 break;
             case 'dialogDone': this.dialogs.get(request.token)?.(request.answer); break;
             case 'battery': Object.assign(this.emulator.battery, request.info); break;
+            case 'language': this.emulator.config.language = request.language; break;
             case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
             case 'dataCache':
                 this.emulator.cpuConfig.emulateDataCache = request.enabled;

@@ -1,3 +1,4 @@
+import {t} from './locale';
 import { indexedDbOpenAsync } from '../hle/vfs/indexeddb';
 import type { StorageRecord } from '../hle/vfs/vfs_storage';
 
@@ -37,12 +38,12 @@ async function connect(params: URLSearchParams) {
     sessionStorage.removeItem(pending);
     history.replaceState(null, '', location.pathname);
     const code = params.get('code');
-    if (!code || !state || state !== params.get('state')) throw new Error('No se pudo confirmar el inicio de sesión.');
+    if (!code || !state || state !== params.get('state')) throw new Error(t('No se pudo confirmar el inicio de sesión.'));
     const response = await fetch('https://api.dropboxapi.com/oauth2/token', {
         method: 'POST', body: new URLSearchParams({client_id: clientId, grant_type: 'authorization_code',
             code, code_verifier: verifier, redirect_uri: redirect})
     });
-    if (!response.ok) throw new Error('No se pudo iniciar sesión en Dropbox.');
+    if (!response.ok) throw new Error(t('No se pudo iniciar sesión en Dropbox.'));
     const data = await response.json();
     sessionStorage.setItem(session, JSON.stringify({token: data.access_token, expires: Date.now() + data.expires_in * 1000}));
 }
@@ -55,15 +56,15 @@ function accessToken(): string | undefined {
 
 async function transfer(path: string, body?: Uint8Array<ArrayBuffer>) {
     const token = accessToken();
-    if (!token) throw new Error('Vuelve a iniciar sesión en Dropbox.');
+    if (!token) throw new Error(t('Vuelve a iniciar sesión en Dropbox.'));
     const action = body ? 'upload' : 'download';
     const headers = new Headers({'Authorization': 'Bearer ' + token,
         'Dropbox-API-Arg': JSON.stringify(body ? {path, mode: 'overwrite', mute: true} : {path})});
     if (body) headers.set('Content-Type', 'application/octet-stream');
     const result = await fetch('https://content.dropboxapi.com/2/files/' + action, {method: 'POST', headers, body});
     if (result.status === 401) sessionStorage.removeItem(session);
-    if (!result.ok) throw new Error(result.status === 409 && !body ? 'No se encontró la copia en Dropbox.' :
-        'Error de Dropbox (HTTP ' + result.status + ').');
+    if (!result.ok) throw new Error(result.status === 409 && !body ? t('No se encontró la copia en Dropbox.') :
+        'Dropbox (HTTP ' + result.status + ').');
     return result;
 }
 
@@ -78,7 +79,7 @@ async function backup(progress: Progress) {
     for (const key of keys) {
         const record: StorageRecord = await db.getAsync(key);
         if (!record?.exists || !isSavePath(record.name)) continue;
-        progress('Guardando ' + (files.length + 1) + ' de ' + keys.length + '…');
+        progress(t('Guardando…') + ' ' + (files.length + 1) + ' / ' + keys.length);
         const {content, date, created, ...metadata} = record;
         const blocks: string[] = [];
         for (let i = 0; i < content.length; i += chunkSize) {
@@ -90,10 +91,10 @@ async function backup(progress: Progress) {
         }
         files.push({...metadata, key, date: date.toISOString(), created: created?.toISOString(), blocks, size: content.length});
     }
-    if (!files.some(file => !file.directory)) throw new Error('No hay partidas ni estados que guardar.');
+    if (!files.some(file => !file.directory)) throw new Error(t('No hay partidas ni estados que guardar.'));
     // Commit the index last so a failed upload leaves the previous backup readable.
     await transfer(indexPath, new TextEncoder().encode(JSON.stringify({version: 1, files})));
-    progress('Copia guardada en Dropbox.');
+    progress(t('Copia guardada en Dropbox.'));
 }
 
 function validName(name: string) {
@@ -105,7 +106,7 @@ export function isSavePath(path: string) {
 }
 async function restore(progress: Progress) {
     const index = await (await transfer(indexPath)).json();
-    if (index?.version !== 1 || !Array.isArray(index.files)) throw new Error(invalid);
+    if (index?.version !== 1 || !Array.isArray(index.files)) throw new Error(t(invalid));
     const files = new Map<string, StorageRecord>();
     for (const file of index.files as Entry[]) {
         const {key, name, size, date, created, directory, shortName, readOnly, blocks} = file;
@@ -115,24 +116,24 @@ async function restore(progress: Progress) {
             (created !== undefined && !Number.isFinite(Date.parse(created))) ||
             (shortName !== undefined && (!validName(shortName) || shortName.includes('/'))) ||
             !Number.isSafeInteger(size) || size < 0 || !Array.isArray(blocks) || blocks.length !== Math.ceil(size / chunkSize)) {
-            throw new Error(invalid);
+            throw new Error(t(invalid));
         }
-        progress('Recuperando ' + (files.size + 1) + ' de ' + index.files.length + '…');
+        progress(t('Recuperando…') + ' ' + (files.size + 1) + ' / ' + index.files.length);
         const content = new Uint8Array(size);
         for (let i = 0; i < blocks.length; ++i) {
             const path = blocks[i];
-            if (typeof path !== 'string' || !/^\/jspspemu-[a-f0-9]{64}\.bin$/.test(path)) throw new Error(invalid);
+            if (typeof path !== 'string' || !/^\/jspspemu-[a-f0-9]{64}\.bin$/.test(path)) throw new Error(t(invalid));
             const bytes = new Uint8Array(await (await transfer(path)).arrayBuffer());
-            if (bytes.length !== Math.min(size - i * chunkSize, chunkSize) || await blockName(bytes) !== path) throw new Error(invalid);
+            if (bytes.length !== Math.min(size - i * chunkSize, chunkSize) || await blockName(bytes) !== path) throw new Error(t(invalid));
             content.set(bytes, i * chunkSize);
         }
         files.set(key, {name, content, date: new Date(date), created: created ? new Date(created) : undefined,
             directory: !!directory, readOnly: !!readOnly, shortName, exists: true});
     }
     // Only touch local files once the entire backup has been checked.
-    if (!files.size) throw new Error('La copia no contiene partidas ni estados.');
+    if (!files.size) throw new Error(t('La copia no contiene partidas ni estados.'));
     await (await storage()).replaceAsync(Array.from(files), []);
-    progress('Copia recuperada en este navegador.');
+    progress(t('Copia recuperada en este navegador.'));
 }
 
 export function setupDropbox(confirmAction: (title: string, text: string) => Promise<boolean>, busy: () => boolean, open: () => void) {
@@ -143,7 +144,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         const connected = !!accessToken();
         button('login').hidden = connected;
         document.getElementById('cloud-actions')!.hidden = !connected;
-        document.getElementById('cloud-state')!.textContent = connected ? 'Sesión iniciada para guardar partidas y estados' : 'Inicia sesión para guardar partidas y estados';
+        document.getElementById('cloud-state')!.textContent = connected ? t('Sesión iniciada para guardar partidas y estados') : t('Inicia sesión para guardar partidas y estados');
     }
     async function run(action: (progress: Progress) => Promise<void>) {
         const buttons = dialog.querySelectorAll('button');
@@ -163,22 +164,23 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         dialog.showModal();
     };
     button('login').onclick = async () => {
-        if (!busy() || await confirmAction('Iniciar sesión', 'Se cerrará el juego para ir a Dropbox.')) await run(login);
+        if (!busy() || await confirmAction(t('Iniciar sesión'), t('Se cerrará el juego para ir a Dropbox.'))) await run(login);
     };
-    button('logout').onclick = () => { sessionStorage.removeItem(session); refresh(); progress('Sesión cerrada.'); };
+    button('logout').onclick = () => { sessionStorage.removeItem(session); refresh(); progress(t('Sesión cerrada.')); };
     button('backup').onclick = async () => {
-        if (await confirmAction('Guardar en Dropbox', 'Se actualizará la copia de tus partidas y estados en Dropbox.')) await run(backup);
+        if (await confirmAction(t('Guardar en Dropbox'), t('Se actualizará la copia de tus partidas y estados en Dropbox.'))) await run(backup);
     };
     button('restore').onclick = async () => {
-        if (busy()) return progress('Cierra el juego actual antes de recuperar la copia.');
-        if (await confirmAction('Recuperar copia', 'Los archivos locales del mismo nombre se sobrescribirán.')) await run(restore);
+        if (busy()) return progress(t('Cierra el juego actual antes de recuperar la copia.'));
+        if (await confirmAction(t('Recuperar copia'), t('Los archivos locales del mismo nombre se sobrescribirán.'))) await run(restore);
     };
     refresh();
+    window.addEventListener('launcher-language', refresh);
     const params = new URLSearchParams(location.search);
     if (sessionStorage.getItem(pending) && (params.has('code') || params.has('error'))) {
         open();
         dialog.showModal();
-        progress('Conectando…');
-        void run(async () => { await connect(params); progress('Sesión iniciada.'); });
+        progress(t('Conectando…'));
+        void run(async () => { await connect(params); progress(t('Sesión iniciada.')); });
     }
 }

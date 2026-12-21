@@ -4,8 +4,7 @@ import type { DisplayFrameBuffer } from '../core/display';
 import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
 import { OptimizedDrawBufferTransfer } from '../core/gpu/gpu_vertex';
 import { ArrayBufferUtils, Microtask } from '../global/utils';
-import { Config } from '../hle/config';
-import { ButtonPreference } from '../hle/structs';
+import { ButtonPreference, type PspLanguages } from '../hle/structs';
 import { Html5Audio2 } from '../html5/Html5Audio';
 import { Html5Battery } from '../html5/Html5Battery';
 import { Html5Icons } from '../html5/Html5Icons';
@@ -71,7 +70,6 @@ export class EmulatorController {
         emulator.canvas = canvas;
         emulator.webgpu_canvas = webgpuCanvas;
         emulator.onRuntimeStarted = () => emulator.display.setHostCanvasFrameCallback(() => this.canvasFrames++);
-        emulator.config.language = Config.detectLanguage();
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
         emulator.restoreDisplayFrame = frame => { if (frame) driver.restoreFrame(frame); };
         emulator.onPic0.add(data => Html5Icons.setPic0(data));
@@ -171,6 +169,8 @@ export class EmulatorController {
     clearTouchControls() {
         this.touch.clear();
     }
+
+    setLanguage(language: PspLanguages) { this.emulator.config.language = language; }
 
     setMenuOpen(open: boolean) {
         this.menuOpen = open;

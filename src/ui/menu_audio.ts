@@ -1,3 +1,5 @@
+import {t} from './locale';
+
 // The launcher has its own quiet output. It never changes the game's audio graph.
 let context: AudioContext | undefined;
 const preference = 'jspspemu.menuSounds';
@@ -39,9 +41,10 @@ export function setupMenuAudio(launcher: HTMLElement) {
     if (!toggle) return;
     const sync = () => {
         toggle.setAttribute('aria-pressed', String(enabled));
-        document.getElementById('sound-state')!.textContent = enabled ? 'Activados' : 'Desactivados';
+        document.getElementById('sound-state')!.textContent = enabled ? t('Activados') : t('Desactivados');
     };
     sync();
+    window.addEventListener('launcher-language', sync);
     toggle.onclick = () => {
         enabled = !enabled;
         localStorage.setItem(preference, enabled ? 'on' : 'off');

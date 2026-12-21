@@ -20,6 +20,7 @@
     <symbol id="i-trash" viewBox="0 0 32 32"><path d="M5 8h22M12 8V4h8v4M8 8l1 20h14l1-20M13 13v10m6-10v10"/></symbol>
     <symbol id="i-install" viewBox="0 0 32 32"><path d="M16 3v15m-6-6 6 6 6-6M7 16H5l-3 7v4h28v-4l-3-7h-2M3 22h8l2 2h6l2-2h8"/></symbol>
     <symbol id="i-url" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13"/><ellipse cx="16" cy="16" rx="6.3" ry="13"/><path d="M3 16h26M6 8.5q10 4 20 0M6 23.5q10-4 20 0"/></symbol>
+    <symbol id="i-language" viewBox="0 0 32 32"><path d="M2 7h17M10 3v4M15 7Q14 17 3 22M6 11q2 5 8 8m1 10 7-17 7 17m-11-6h9"/></symbol>
     <symbol id="i-folder" viewBox="0 0 32 32"><path d="M3 9V7a2 2 0 0 1 2-2h7l4 4h11a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9Zm0 4h26"/></symbol>
     <symbol id="i-file" viewBox="0 0 32 32"><path d="M7 3h12l6 6v20H7zM18 3v7h7M12 16h8m-8 5h6"/></symbol>
     <symbol id="i-card" viewBox="0 0 32 32"><path d="M7 3h13l5 5v21H7zM11 4v7h9V4m-5.8 0v7m-2.7 9h9m-9 4h6"/></symbol>
@@ -152,6 +153,8 @@
         <section id="settings" aria-label="Configuración" hidden>
           <button type="button" class="entry" id="show-cloud"><svg aria-hidden="true"><use href="#i-dropbox"/></svg><span>Dropbox<small><span id="cloud-state">Memory Stick</span></small></span></button>
           <button type="button" class="entry" id="show-stick" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-card"/></svg><span>Explorar Memory Stick<small>Ver carpetas y descargar archivos</small></span></button>
+          <button type="button" class="entry" id="show-language" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-language"/></svg><span>Idioma de la PSP<small id="language-value"></small></span></button>
+          <select id="language" hidden></select>
           <button type="button" class="entry" id="show-filter"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>Filtro de texturas<small><span id="filter-value"></span></small></span></button>
           <button type="button" class="entry" id="show-scale"><svg aria-hidden="true"><use href="#i-scale"/></svg><span>Escala de renderizado<small><span id="scale-value"></span></small></span></button>
           <button type="button" class="entry" id="show-backend"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Motor de CPU<small id="backend-value"></small></span></button>
@@ -166,7 +169,7 @@
           <a class="source" href="https://github.com/soywiz/jspspemu" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-urlLink"/></svg>Proyecto en GitHub</a>
           <h2>Tecnologías</h2>
           <dl>
-            <dt>CPU</dt><dd>JavaScript dynarec · WebAssembly · Intérprete</dd>
+            <dt>CPU</dt><dd>JavaScript dynarec · WebAssembly · <span>Intérprete</span></dd>
             <dt>Gráficos y sonido</dt><dd>WebGPU · OffscreenCanvas · Web Audio</dd>
             <dt>Ejecución</dt><dd>Web Workers · SharedArrayBuffer · Atomics</dd>
             <dt>Almacenamiento</dt><dd>IndexedDB · OPFS</dd>
@@ -226,7 +229,7 @@
     <dialog id="url-dialog" aria-labelledby="url-dialog-heading">
       <h2 id="url-dialog-heading">Cargar desde URL</h2>
       <p id="url-hint"></p>
-      <form id="url-form"><input id="game-url" type="url" aria-label="URL del juego" inputmode="url" placeholder="https://…/juego.iso" spellcheck="false" required>
+      <form id="url-form"><input id="game-url" type="url" aria-label="URL del juego" inputmode="url" placeholder="https://…/game.iso" spellcheck="false" required>
         <button type="submit" class="button primary" id="open-url">Cargar</button>
       </form>
       <form method="dialog"><button class="button secondary">Volver</button></form>
@@ -276,7 +279,7 @@
             <span>CPU backend</span>
             <select id="cpu-backend">
               <option value="javascript">JavaScript dynarec</option>
-              <option value="interpreter">Interpreter</option>
+              <option value="interpreter">Intérprete</option>
               <option value="wasm">WebAssembly (experimental)</option>
             </select>
           </label>
@@ -292,16 +295,16 @@
   <dialog id="controls-dialog" aria-labelledby="controls-title">
     <h2 id="controls-title">Controles</h2>
     <dl class="key-list">
-      <dt>Directional pad</dt><dd><kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd></dd>
-      <dt>Analog stick</dt><dd><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></dd>
-      <dt>Triangle / Square / Cross / Circle</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
-      <dt>Left / Right trigger</dt><dd><kbd>Q</kbd> <kbd>E</kbd></dd>
+      <dt>Cruceta</dt><dd><kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd></dd>
+      <dt>Stick analógico</dt><dd><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></dd>
+      <dt>△ / □ / × / ○</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
+      <dt>L / R</dt><dd><kbd>Q</kbd> <kbd>E</kbd></dd>
       <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
-      <dt>Save state</dt><dd><kbd>F2</kbd></dd>
-      <dt>Load state</dt><dd><kbd>F3</kbd></dd>
+      <dt>Guardar estado</dt><dd><kbd>F2</kbd></dd>
+      <dt>Cargar estado</dt><dd><kbd>F3</kbd></dd>
     </dl>
     <p>Pulsa Esc o L3 para abrir el menú durante el juego.</p>
-    <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Source on GitHub</a><button type="submit" class="button secondary">Volver</button></form>
+    <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Proyecto en GitHub</a><button type="submit" class="button secondary">Volver</button></form>
   </dialog>
 
   <dialog id="share-dialog" aria-labelledby="share-title">

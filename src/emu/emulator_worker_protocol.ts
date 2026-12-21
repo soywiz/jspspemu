@@ -12,6 +12,7 @@ export type EmulatorWorkerRequest =
     {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
     {kind: 'battery'; info: BatteryInfo} |
     {kind: 'dataCache'; enabled: boolean} |
+    {kind: 'language'; language: PspLanguages} |
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 
 export type EmulatorWorkerReply =
