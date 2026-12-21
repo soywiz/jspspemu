@@ -9,6 +9,7 @@ export type EmulatorWorkerRequest =
     {kind: 'start'; id: number; source: string | File; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
         saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
+    {kind: 'refreshSlots'; id: number} |
     {kind: 'audioDone'; token: number} |
     {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
     {kind: 'battery'; info: BatteryInfo} |

@@ -524,9 +524,17 @@ export class Emulator {
         const game = id + '-' + digest + '-' + this.cpuConfig.backend;
         const bindings = new StateBindings(this.context, this.stateReferences());
         this.moduleManager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
-        const persistent = this.persistentState = {game, bindings, available: new Set<number>()};
-        const files = saveStateSlots.map(slot => this.stateFile(game, slot));
+        this.persistentState = {game, bindings, available: new Set<number>()};
+        await this.refreshStateSlots();
+    }
+
+    async refreshStateSlots() {
+        const persistent = this.persistentState;
+        if (!persistent) return;
+        const files = saveStateSlots.map(slot => this.stateFile(persistent.game, slot));
         const existing = await this.storageVfs.filterExistingPaths(files);
+        if (persistent !== this.persistentState) return;
+        persistent.available.clear();
         for (const [index, slot] of saveStateSlots.entries()) {
             if (existing.has(files[index])) persistent.available.add(slot);
         }

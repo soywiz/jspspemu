@@ -3,7 +3,8 @@
 const console = logger.named('indexeddb');
 
 //declare const indexedDB: any;
-// One marker per case-insensitive save path. The file bytes stay in items.
+// String keys belong to the local stick.
+// Compound keys isolate uncommitted Dropbox bytes by account and PSP path.
 export interface PendingSave {
     path: string;
     key: string;
@@ -13,11 +14,15 @@ export interface PendingSave {
     queuedAt: number;
 }
 
+function queueKey(change: PendingSave) {
+    return [change.owner, change.path];
+}
+
 export abstract class MyStorage {
 	abstract putAsync(key: string, value: any): Promise<void>;
 	abstract deleteAsync(key: string): Promise<void>;
 	abstract hasAsync(key: string): Promise<boolean>;
-	abstract getAsync(key: string, stamp?: string): Promise<any>;
+	abstract getAsync(key: string, pending?: PendingSave): Promise<any>;
     abstract keysAsync(): Promise<string[]>;
     abstract shortNamesAsync(candidates: readonly string[]): Promise<{indexed: Set<string>, matches: Map<string, string>}>;
     abstract replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[], pending?: PendingSave[]): Promise<void>;
@@ -76,7 +81,7 @@ class MyStorageIndexedDb extends MyStorage {
     keysAsync(): Promise<string[]> {
         const request = this.db.transaction('items', 'readonly').objectStore('items').getAllKeys();
         return new Promise((resolve, reject) => {
-            request.onsuccess = () => resolve(request.result as string[]);
+            request.onsuccess = () => resolve(request.result.filter((key): key is string => typeof key === 'string'));
             request.onerror = () => reject(request.error);
         });
     }
@@ -88,7 +93,7 @@ class MyStorageIndexedDb extends MyStorage {
         const keys = (name?: string) => new Promise<string[]>((resolve, reject) => {
             const request = index.getAllKeys(name);
             request.onerror = () => reject(request.error);
-            request.onsuccess = () => resolve(request.result as string[]);
+            request.onsuccess = () => resolve(request.result.filter((key): key is string => typeof key === 'string'));
         });
         const [all, ...groups] = await Promise.all([keys(), ...candidates.map(name => keys(name))]);
         const matches = new Map<string, string>();
@@ -105,38 +110,45 @@ class MyStorageIndexedDb extends MyStorage {
             const queue = transaction.objectStore('pendingSaves');
             transaction.oncomplete = () => resolve();
             transaction.onabort = () => reject(transaction.error);
-            // A subsequent local-only write must never go to an earlier account.
-            const stamps = new Map(pending.map(change => [change.key, change.stamp]));
+            const changes = new Map(pending.map(change => [change.key, change]));
             for (const key of removed) {
-                store.delete(key);
-                queue.delete(key.toLowerCase());
+                const change = changes.get(key);
+                store.delete(change ? queueKey(change) : key);
+                if (!change) queue.delete(key.toLowerCase());
             }
             for (const [key, value] of entries) {
-                store.put({key, value, stamp: stamps.get(key)});
-                if (!stamps.has(key)) queue.delete(key.toLowerCase());
+                const change = changes.get(key);
+                store.put({key: change ? queueKey(change) : key, value, stamp: change?.stamp});
+                if (!change) queue.delete(key.toLowerCase());
             }
-            for (const change of pending) queue.put(change);
+            for (const change of pending) {
+                queue.put({...change, path: queueKey(change)});
+            }
         });
     }
 
     pendingAsync(owner: string): Promise<PendingSave[]> {
         return new Promise((resolve, reject) => {
             const request = this.db.transaction('pendingSaves').objectStore('pendingSaves').getAll();
-            request.onsuccess = () => resolve(request.result.filter(change => change.owner === owner));
+            request.onsuccess = () => resolve(request.result.filter(change => Array.isArray(change.path) && change.owner === owner)
+                .map(change => ({...change, path: change.path[1]})));
             request.onerror = () => reject(request.error);
         });
     }
 
     acknowledgeAsync(changes: PendingSave[]): Promise<void> {
         return new Promise((resolve, reject) => {
-            const tx = this.db.transaction('pendingSaves', 'readwrite');
+            const tx = this.db.transaction(['items', 'pendingSaves'], 'readwrite');
             const queue = tx.objectStore('pendingSaves');
             tx.oncomplete = () => resolve();
             tx.onabort = () => reject(tx.error);
             for (const change of changes) {
-                const request = queue.get(change.path);
+                const key = queueKey(change);
+                const request = queue.get(key);
                 request.onsuccess = () => {
-                    if (request.result?.stamp === change.stamp) queue.delete(change.path);
+                    if (request.result?.stamp !== change.stamp) return;
+                    queue.delete(key);
+                    tx.objectStore('items').delete(key);
                 };
             }
         });
@@ -182,18 +194,18 @@ class MyStorageIndexedDb extends MyStorage {
         }
 	}
 
-    async getAsync(key: string, stamp?: string): Promise<any> {
+    async getAsync(key: string, pending?: PendingSave): Promise<any> {
         const store = this.db.transaction('items').objectStore('items');
         return new Promise((resolve, reject) => {
 			//console.log('rr');
 			//const keyRange = IDBKeyRange.only(key);
 			//const keyRange = IDBKeyRange.lowerBound(0);
 
-            const request = store.get(key);
+            const request = store.get(pending ? queueKey(pending) : key);
 
             request.onsuccess = (e:any) => {
                 const result = e.target['result'];
-                if (!result || (stamp !== undefined && result.stamp !== stamp)) {
+                if (!result || (pending && result.stamp !== pending.stamp)) {
 					console.log('getAsync', key, undefined);
 					resolve(undefined);
 				} else {
@@ -212,6 +224,7 @@ class MyStorageIndexedDb extends MyStorage {
 
 class MyStorageFake extends MyStorage {
     private pending = new Map<string, PendingSave>();
+    private staged = new Map<string, any>();
 	private items: StringDictionary<{shortName?: string}> = Object.create(null);
 
 	constructor(private name: string) {
@@ -237,8 +250,12 @@ class MyStorageFake extends MyStorage {
 		return Promise.resolve(value);
 	}
 
-	getAsync(key: string, stamp?: string): Promise<any> {
-        if (stamp !== undefined && this.pending.get(key.toLowerCase())?.stamp !== stamp) return Promise.resolve(undefined);
+	getAsync(key: string, pending?: PendingSave): Promise<any> {
+        if (pending) {
+            const id = JSON.stringify(queueKey(pending));
+            if (this.pending.get(id)?.stamp !== pending.stamp) return Promise.resolve(undefined);
+            return Promise.resolve(this.staged.get(id));
+        }
         const result = this.items[key];
         console.log('getAsync', key, result);
 		return Promise.resolve(result);
@@ -258,11 +275,17 @@ class MyStorageFake extends MyStorage {
     }
 
     async replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[], pending: PendingSave[] = []) {
-        for (const key of removed) delete this.items[key];
-        for (const [key, value] of entries) this.items[key] = value;
-        for (const key of removed) this.pending.delete(key.toLowerCase());
-        for (const [key] of entries) this.pending.delete(key.toLowerCase());
-        for (const change of pending) this.pending.set(change.path, change);
+        const changes = new Map(pending.map(change => [change.key, change]));
+        for (const [key, value] of [...entries, ...removed.map(key => [key, undefined] as const)]) {
+            const change = changes.get(key);
+            if (change) {
+                const id = JSON.stringify(queueKey(change));
+                if (change.deleted) this.staged.delete(id);
+                else this.staged.set(id, value);
+            } else if (value === undefined) delete this.items[key];
+            else this.items[key] = value;
+        }
+        for (const change of pending) this.pending.set(JSON.stringify(queueKey(change)), change);
     }
 
     async pendingAsync(owner: string) {
@@ -271,7 +294,10 @@ class MyStorageFake extends MyStorage {
 
     async acknowledgeAsync(changes: PendingSave[]) {
         for (const change of changes) {
-            if (this.pending.get(change.path)?.stamp === change.stamp) this.pending.delete(change.path);
+            const id = JSON.stringify(queueKey(change));
+            if (this.pending.get(id)?.stamp !== change.stamp) continue;
+            this.pending.delete(id);
+            this.staged.delete(id);
         }
     }
 }

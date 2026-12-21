@@ -310,6 +310,10 @@ export class WorkerEmulatorController implements DebugRenderer {
     get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
     get generatedFrames() { return this.session?.mailbox.generatedFrames ?? 0; }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
+    async refreshStateSlots() {
+        const session = this.session;
+        if (session?.saves) await this.request(session.cpu, session.cpuReplies, {kind: 'refreshSlots'}, []);
+    }
 
     async saveState(slot = 1) { await this.changeState('save', slot); }
     async loadState(slot = 1) { await this.changeState('load', slot); }

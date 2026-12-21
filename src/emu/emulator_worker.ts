@@ -227,6 +227,9 @@ class WorkerRuntime {
                 this.emulator.cpuConfig.emulateDataCache = request.enabled;
                 this.emulator.memory.setDataCacheEnabled(request.enabled);
                 break;
+            case 'refreshSlots':
+                void this.emulator.refreshStateSlots().then(() => this.result(request.id), error => this.result(request.id, error));
+                break;
             case 'load':
             case 'save': {
                 const operation = request.kind === 'load' ? this.emulator.loadState(request.slot) : this.emulator.saveState(request.slot);

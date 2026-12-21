@@ -1,6 +1,6 @@
 import type {SaveInfo, SaveMirror, StorageRecord} from '../hle/vfs/vfs_storage';
 
-type Operation = {kind: 'list' | 'uploadOwner' | 'queued'} | {kind: 'read', name: string} |
+type Operation = {kind: 'list', directory: string, recursive?: boolean} | {kind: 'uploadOwner' | 'queued'} | {kind: 'read', name: string} |
     {kind: 'replace', added: StorageRecord[], removed: string[]};
 
 // The page keeps the OAuth credentials. The worker cannot submit a Dropbox URL.
@@ -11,7 +11,7 @@ export function serveSaveMirror(port: MessagePort, mirror: SaveMirror) {
             switch (data.kind) {
                 case 'uploadOwner': port.postMessage({id, value: await mirror.uploadOwner?.()}); break;
                 case 'queued': mirror.queued?.(); break;
-                case 'list': port.postMessage({id, value: await mirror.list()}); break;
+                case 'list': port.postMessage({id, value: await mirror.list(data.directory, data.recursive)}); break;
                 case 'read': {
                     const value = await mirror.read(data.name);
                     port.postMessage({id, value}, value ? [value.content.buffer as ArrayBuffer] : []);
@@ -45,7 +45,7 @@ export function workerSaveMirror(port: MessagePort): SaveMirror {
     return {
         uploadOwner: () => request<string | undefined>({kind: 'uploadOwner'}),
         queued: () => port.postMessage({kind: 'queued'}),
-        list: () => request<SaveInfo[]>({kind: 'list'}),
+        list: (directory, recursive) => request<SaveInfo[] | undefined>({kind: 'list', directory, recursive}),
         read: name => request<StorageRecord | undefined>({kind: 'read', name}),
         replace: (added, removed) => request<void>({kind: 'replace', added, removed}),
     };

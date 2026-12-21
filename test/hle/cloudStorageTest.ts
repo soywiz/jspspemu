@@ -1,6 +1,7 @@
 import {assert, describe, it} from '../@microtest';
-import {DropboxSaves, indexPath, SaveUploads, type Transfer} from '../../src/ui/dropbox_saves';
+import {DropboxSaves, SaveUploads, type Transfer} from '../../src/ui/dropbox_saves';
 import {serveSaveMirror, workerSaveMirror} from '../../src/emu/save_mirror_port';
+import {FileOpenFlags} from '../../src/hle/vfs/vfs';
 import {memoryStickDirectories, StorageVfs, type StorageRecord, type SaveMirror} from '../../src/hle/vfs/vfs_storage';
 
 const dir = 'PSP/SAVEDATA/TEST00001';
@@ -58,26 +59,49 @@ describe('Cloud Memory Stick', () => {
 });
 
 function dropbox() {
-    const files = new Map<string, Uint8Array<ArrayBuffer>>();
-    const downloads: string[] = [], uploads: string[] = [];
-    let rev: string | null = null, version = 0;
-    const transfer: Transfer = async (path, body, previous) => {
-        if (body) {
-            if (path === indexPath) {
-                if (previous !== rev) throw new Error('conflict');
-                rev = String(++version);
-            }
+    const files = new Map<string, Uint8Array>();
+    const metadata = new Map<string, any>();
+    const downloads: string[] = [], uploads: string[] = [], lists: string[] = [];
+    let version = 0;
+    const transfer: Transfer = async (method, args, body) => {
+        const path = String(args.path);
+        const existing = metadata.get(path);
+        const missing = () => Response.json({error: {'.tag': 'path', path: {'.tag': 'not_found'}}}, {status: 409});
+        const clash = () => Response.json({error: {'.tag': 'path', path: {'.tag': 'conflict'}}}, {status: 409});
+        if (method === 'list_folder') {
+            lists.push(path);
+            if (path.length > 0 && !existing) return missing();
+            return Response.json({entries: [...metadata.values()].filter(e => e.path_display.startsWith(path + '/') &&
+                (args.recursive || !e.path_display.slice(path.length + 1).includes('/'))), has_more: false});
+        }
+        if (method === 'get_metadata') return existing ? Response.json(existing) : missing();
+        if (method === 'create_folder_v2') {
+            if (existing) return clash();
+            metadata.set(path, {'.tag': 'folder', path_display: path});
+            return Response.json({});
+        }
+        if (method === 'delete_v2') {
+            if (!existing) return missing();
+            if (args.parent_rev !== existing.rev) return clash();
+            files.delete(path);
+            metadata.delete(path);
+            return Response.json({});
+        }
+        if (method === 'upload') {
+            if (existing ? (args.mode as any).update !== existing.rev : args.mode !== 'add') return clash();
+            if (!metadata.has(path.slice(0, path.lastIndexOf('/')))) throw new Error('Missing Dropbox parent');
             uploads.push(path);
-            files.set(path, body);
-            return new Response(JSON.stringify({rev}));
+            files.set(path, body!);
+            metadata.set(path, {'.tag': 'file', rev: String(++version), path_display: path, size: body!.length,
+                client_modified: args.client_modified});
+            return Response.json(metadata.get(path));
         }
+        if (method !== 'download') throw new Error(method);
         downloads.push(path);
-        if (!files.has(path)) {
-            return new Response(JSON.stringify({error: {'.tag': 'path', path: {'.tag': 'not_found'}}}), {status: 409});
-        }
-        return new Response(files.get(path), {headers: {'Dropbox-API-Result': JSON.stringify({rev})}});
+        if (!files.has(path)) return missing();
+        return new Response(files.get(path)!.slice(), {headers: {'Dropbox-API-Result': JSON.stringify(existing)}});
     };
-    return {files, downloads, uploads, transfer, open: () => new DropboxSaves(transfer)};
+    return {files, metadata, lists, downloads, uploads, transfer, open: () => new DropboxSaves(transfer)};
 }
 
 describe('Background save uploads', () => {
@@ -85,7 +109,7 @@ describe('Background save uploads', () => {
         const owner = 'test-owner';
         let queued = 0;
         const mirror: SaveMirror = {
-            list: () => uploads.list(), read: key => remote.read(key),
+            list: (folder, recursive) => remote.list(folder, recursive), read: key => remote.read(key),
             uploadOwner: async () => owner, queued: () => queued++,
             async replace() { throw new Error('Sent file bytes back across the worker port'); },
         };
@@ -95,15 +119,115 @@ describe('Background save uploads', () => {
         return {owner, db, card, uploads, mirror, notifications: () => queued};
     }
 
+    it('keeps a connected empty stick separate from local saves and removes staging bytes after upload', async () => {
+        const cloud = dropbox();
+        const {owner, db, card, uploads} = connected(cloud.open());
+        const storage = await db;
+        const other = dir + '/OLD.BIN';
+        await storage.replaceAsync([[dir, record(dir)], [file, record(file, 1)], [other, record(other, 2)], [slot, record(slot, 3)]], []);
+        await card.writeAllAsync('PSP/GAME/Test.pbp', data(8));
+        assert.equal((await card.browseAsync('PSP/SAVEDATA')).length, 0);
+        assert.equal((await card.filterExistingPaths([slot, file])).size, 0);
+        assert.equal(new Uint8Array(await card.readAllAsync('PSP/GAME/Test.pbp'))[0], 8);
+        await card.mkdirAsync(dir);
+        await card.writeAllAsync(file, data(7));
+        assert.equal((await storage.getAsync(file)).content[0], 1);
+        assert.equal((await card.browseAsync(dir)).length, 1);
+        assert.equal(new Uint8Array(await card.readAllAsync(file))[0], 7);
+        const pending = (await storage.pendingAsync(owner)).find(c => c.key === file)!;
+        await uploads.flush();
+        assert.equal((await storage.pendingAsync(owner)).length, 0);
+        assert.equal(await storage.getAsync(file, pending), undefined);
+        const downloads = cloud.downloads.length;
+        assert.equal(new Uint8Array(await card.readAllAsync(file))[0], 7);
+        assert.equal(cloud.downloads.length, downloads + 1);
+        await card.deleteAsync(file);
+        await uploads.flush();
+        assert.equal((await card.filterExistingPaths([file, other])).size, 0);
+        assert.equal((await storage.getAsync(file)).content[0], 1);
+    });
+
+    it('stages a complete state without waiting for Dropbox and does not cache open files during enumeration', async () => {
+        const cloud = dropbox();
+        const {card, db, uploads} = connected(cloud.open());
+        await card.replaceFilesAsync([{path: slot, data: data(7)}]);
+        assert.equal(cloud.lists.length, 0);
+        await uploads.flush();
+        const handle = await card.openAsync(slot, FileOpenFlags.Read, 0);
+        const folder = await card.openDirectoryAsync('PSP/SAVESTATES');
+        try {
+            assert.equal((await folder.enumerateAsync()).length, 1);
+            assert.equal((await (await db).keysAsync()).length, 0);
+        } finally {
+            folder.close();
+            handle.close();
+        }
+    });
+
+    it('does not use an unrelated local file if the remote file cannot be read', async () => {
+        const cloud = dropbox();
+        await cloud.open().replace([record(dir), record(file, 7)], []);
+        const {card, db, mirror} = connected(cloud.open());
+        await (await db).replaceAsync([[file, record(file, 1)]], []);
+        mirror.read = async () => undefined;
+        await assert.catchExceptionAsync(() => card.readAllAsync(file));
+    });
+
+    it('keeps offline writes to the same slot independent across accounts', async () => {
+        const left = dropbox(), right = dropbox();
+        const {owner, db, card, uploads, mirror} = connected(left.open());
+        const second = new SaveUploads('second', db, right.open());
+        await card.replaceFilesAsync([{path: slot, data: data(7)}]);
+        mirror.uploadOwner = async () => second.owner;
+        mirror.list = (folder, recursive) => second.remote.list(folder, recursive);
+        mirror.read = key => second.remote.read(key);
+        assert.equal((await card.filterExistingPaths([slot])).size, 0);
+        await card.replaceFilesAsync([{path: slot, data: data(9)}]);
+        await second.flush();
+        assert.equal((await (await db).pendingAsync(owner)).length, 1);
+        await uploads.flush();
+        assert.equal((await left.open().read(slot))!.content[0], 7);
+        assert.equal((await right.open().read(slot))!.content[0], 9);
+        assert.equal((await (await db).keysAsync()).length, 0);
+    });
+
+    it('discovers a save published after launch and a replacement of an already synced slot', async () => {
+        const cloud = dropbox();
+        const phone = connected(cloud.open()), desktop = connected(cloud.open());
+        assert.equal((await desktop.card.filterExistingPaths([slot])).size, 0);
+        await phone.card.replaceFilesAsync([{path: slot, data: data(7)}]);
+        await phone.uploads.flush();
+        assert.equal((await desktop.card.filterExistingPaths([slot])).size, 1);
+        assert.equal(new Uint8Array(await desktop.card.readAllAsync(slot))[0], 7);
+        await desktop.card.replaceFilesAsync([{path: slot, data: data(9)}]);
+        await desktop.uploads.flush();
+        assert.equal(new Uint8Array(await phone.card.readAllAsync(slot))[0], 9);
+        await phone.card.replaceFilesAsync([{path: slot, data: data(11)}]);
+        assert.equal(new Uint8Array(await phone.card.readAllAsync(slot))[0], 11);
+    });
+
+    it('refreshes game saves and merges unrelated device writes without replacing newer data', async () => {
+        const cloud = dropbox();
+        const phone = connected(cloud.open()), desktop = connected(cloud.open());
+        await desktop.card.browseAsync("PSP/SAVEDATA");
+        await phone.card.mkdirAsync(dir);
+        await phone.card.replaceFilesAsync([{path: file, data: data(7)}]);
+        await phone.uploads.flush();
+        await desktop.card.replaceFilesAsync([{path: slot, data: data(9)}]);
+        await desktop.uploads.flush();
+        assert.equal(new Uint8Array(await phone.card.readAllAsync(slot))[0], 9);
+        assert.equal(new Uint8Array(await desktop.card.readAllAsync(file))[0], 7);
+    });
+
     it('can read, overwrite and delete a slot while the first upload is stalled', async () => {
         const cloud = dropbox();
         await cloud.open().replace([record(slot, 3)], []);
         let release!: () => void, started!: () => void;
         const stalled = new Promise<void>(resolve => release = resolve);
         const uploading = new Promise<void>(resolve => started = resolve);
-        const {card, db, owner, uploads} = connected(new DropboxSaves(async (path, body, rev) => {
-            if (body && path !== indexPath) { started(); await stalled; }
-            return cloud.transfer(path, body, rev);
+        const {card, db, owner, uploads} = connected(new DropboxSaves(async (method, args, body) => {
+            if (body) { started(); await stalled; }
+            return cloud.transfer(method, args, body);
         }));
         await card.replaceFilesAsync([{path: slot, data: data(4)}]);
         const task = uploads.flush();
@@ -117,15 +241,15 @@ describe('Background save uploads', () => {
             assert.equal((await (await db).pendingAsync(owner)).length, 1);
         } finally { release(); }
         await task;
-        assert.equal((await cloud.open().list()).length, 0);
+        assert.equal((await cloud.open().list('PSP', true))!.length, 0);
         assert.equal((await (await db).pendingAsync(owner)).length, 0);
     });
 
     it('resumes a failed batch for the original account only and never queues installed games', async () => {
         const cloud = dropbox();
-        const {card, db, owner, uploads} = connected(new DropboxSaves(async (path, body, rev) => {
+        const {card, db, owner, uploads} = connected(new DropboxSaves(async (method, args, body) => {
             if (body) throw new Error('offline');
-            return cloud.transfer(path, body, rev);
+            return cloud.transfer(method, args, body);
         }));
         await card.writeAllAsync('PSP/GAME/Test.pbp', data(9));
         await card.mkdirAsync(dir);
@@ -135,17 +259,18 @@ describe('Background save uploads', () => {
         assert.equal(cloud.uploads.length, 0);
         const storage = await db;
         const old = await storage.pendingAsync(owner);
-        assert.equal(old.length, 3);
+        assert.ok(cloud.metadata.has('/' + dir));
+        assert.equal(old.length, 2);
         await card.replaceFilesAsync([{path: slot, data: data(2)}]);
         const first = old.find(entry => entry.key === slot)!;
-        assert.equal(await storage.getAsync(slot, first.stamp), undefined);
+        assert.equal(await storage.getAsync(slot, first), undefined);
         await storage.acknowledgeAsync([first]);
-        assert.equal((await storage.pendingAsync(owner)).length, 3);
+        assert.equal((await storage.pendingAsync(owner)).length, 2);
         await new SaveUploads(owner, db, cloud.open()).flush();
         assert.equal((await cloud.open().read(slot))!.content[0], 2);
         assert.equal((await cloud.open().read(file))!.content[0], 7);
-        assert.equal((await cloud.open().list()).length, 3);
-        assert.equal(cloud.uploads.filter(p => p === indexPath).length, 1);
+        assert.equal((await cloud.open().list('PSP', true))!.length, 3);
+        assert.equal(cloud.uploads.sort().join(','), ['/' + file, '/' + slot].sort().join(','));
     });
 
     it('does not upload a signed-out overwrite or replace a newer remote state on restart', async () => {
@@ -156,12 +281,13 @@ describe('Background save uploads', () => {
         await cloud.open().replace([newer], []);
         const retry = new SaveUploads(owner, db, cloud.open());
         await assert.catchExceptionAsync(() => retry.flush());
-        assert.equal((await retry.list()).length, 0);
+        assert.equal(new Uint8Array(await card.readAllAsync(slot))[0], 1);
         const storage = await db;
         await storage.replaceAsync([[slot, record(slot, 8)]], []);
-        await retry.flush();
+        await assert.catchExceptionAsync(() => retry.flush());
         assert.equal((await cloud.open().read(slot))!.content[0], 4);
-        assert.equal((await storage.pendingAsync(owner)).length, 0);
+        assert.equal((await storage.getAsync(slot)).content[0], 8);
+        assert.equal((await storage.pendingAsync(owner)).length, 1);
     });
 
     it('notifies the page of a committed worker write without copying its data', async () => {
@@ -172,7 +298,7 @@ describe('Background save uploads', () => {
             const worker = workerSaveMirror(port2);
             const card = new StorageVfs('test-worker', memoryStickDirectories, worker);
             await card.replaceFilesAsync([{path: slot, data: data(7)}]);
-            await worker.list();
+            await worker.list('PSP/SAVESTATES');
             assert.equal(notifications(), 1);
             assert.equal((await (await card['database']()).pendingAsync('test-owner')).length, 1);
         } finally {
@@ -183,35 +309,55 @@ describe('Background save uploads', () => {
 });
 
 describe('Dropbox saves', () => {
-    it('shares blocks, preserves remote-only files and commits each multi-file change once', async () => {
-        const {open, uploads, downloads} = dropbox();
+    it('uses the exact PSP folders, raw file bytes, and external changes on every listing', async () => {
+        const {open, files, metadata, lists, uploads, downloads} = dropbox();
         const first = open();
         await first.replace([record(dir), record(file, 8), record(slot, 8), record('PSP/GAME/Game.iso', 1)], []);
-        assert.equal(uploads.length, 2);
-        assert.equal(uploads[1], indexPath);
-        const second = open();
-        assert.equal((await second.list()).length, 3);
-        assert.equal(downloads.join(','), [indexPath, indexPath].join(','));
-        await second.replace([record(file, 4)], []);
-        assert.equal(uploads.length, 4);
-        assert.equal((await second.read(slot))!.content[0], 8);
-        await second.replace([], [file, dir]);
-        const remaining = await open().list();
-        assert.equal(remaining.length, 1);
-        assert.equal(remaining[0].name, slot);
+        assert.equal(uploads.join(','), '/' + file + ',/' + slot);
+        assert.equal(files.get('/' + file)!.join(','), '8');
+        assert.equal((await first.list(dir))![0].name, file);
+        const moved = '/' + dir + '/Moved.BIN';
+        metadata.set(moved, {...metadata.get('/' + file), path_display: moved});
+        files.set(moved, files.get('/' + file)!);
+        metadata.delete('/' + file);
+        files.delete('/' + file);
+        assert.equal((await first.list(dir))![0].name, moved.slice(1));
+        assert.equal(lists.join(','), '/' + dir + ',/' + dir);
+        assert.equal(downloads.length, 0);
+        assert.equal((await first.read(moved.slice(1)))!.content[0], 8);
+        assert.equal(downloads.join(','), moved);
+        await first.replace([record(slot, 4)], [dir + '/Moved.BIN', dir]);
+        assert.equal(files.size, 1);
+        assert.equal(metadata.has('/' + dir), false);
+        assert.equal((await open().read(slot))!.content[0], 4);
     });
 
-    it('rejects stale commits and damaged blocks without changing the last good index', async () => {
-        const {open, files} = dropbox();
-        const left = open(), right = open();
-        await Promise.all([left.list(), right.list()]);
-        await left.replace([record(slot, 1)], []);
-        const previous = files.get(indexPath);
-        assert.equal((await assert.catchExceptionAsync(() => right.replace([record(slot, 2)], []))).message, 'conflict');
-        assert.equal(files.get(indexPath), previous);
-        const block = JSON.parse(new TextDecoder().decode(previous)).files[0].blocks[0];
-        files.set(block, new Uint8Array([9]));
-        await assert.catchExceptionAsync(() => open().read(slot));
+    it('follows Dropbox cursors, filters unrelated paths, and rejects mismatched downloads', async () => {
+        const cloud = dropbox();
+        await cloud.open().replace([record(file, 1)], []);
+        const paged = new DropboxSaves(async (method, args) => {
+            if (method === 'list_folder') return Response.json({has_more: true, entries: [], cursor: 'next'});
+            assert.equal(method, 'list_folder/continue');
+            assert.equal(args.cursor, 'next');
+            return Response.json({has_more: false, entries: [...cloud.metadata.values(),
+                {'.tag': 'file', path_display: '/PSP/GAME/Game.iso'}]});
+        });
+        assert.equal((await paged.list(dir))!.length, 1);
+        cloud.files.set('/' + file, new Uint8Array(0));
+        await assert.catchExceptionAsync(() => cloud.open().read(file));
+        await assert.catchExceptionAsync(() => cloud.open().replace([], [dir]));
+        assert.equal(cloud.metadata.has('/' + file), true);
+    });
+
+    it('refuses to overwrite a file that changed between metadata lookup and upload', async () => {
+        const cloud = dropbox();
+        await cloud.open().replace([record(file, 3)], []);
+        const other = new DropboxSaves(async (method, args, body) => {
+            if (method === 'upload') await cloud.open().replace([record(file, 8)], []);
+            return cloud.transfer(method, args, body);
+        });
+        await assert.catchExceptionAsync(() => other.replace([record(file, 5)], []));
+        assert.equal((await cloud.open().read(file))!.content[0], 8);
     });
 
     it('keeps the CPU worker on the same save paths and preserves its buffers', async () => {
@@ -223,7 +369,7 @@ describe('Dropbox saves', () => {
             const bytes = record(slot, 7);
             await saves.replace([bytes], []);
             assert.equal(bytes.content.length, 1);
-            assert.equal((await saves.list())[0].size, 1);
+            assert.equal((await saves.list('PSP/SAVESTATES'))![0].size, 1);
             assert.equal((await saves.read(slot))!.content[0], 7);
         } finally {
             port1.close();

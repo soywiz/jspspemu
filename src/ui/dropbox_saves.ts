@@ -1,147 +1,140 @@
 import {isSavePath, type SaveInfo, type SaveMirror, type StorageRecord} from '../hle/vfs/vfs_storage';
-import type {MyStorage} from '../hle/vfs/indexeddb';
-import {t} from './locale';
+import type {MyStorage, PendingSave} from '../hle/vfs/indexeddb';
 
-// Keep the v1 backup format. Listing slots only needs the index. File contents
-// are immutable, so the index can commit a PSP save and its PARAM.SFO together.
-export const indexPath = '/jspspemu-memory-stick.json';
-const chunkSize = 16 * 1024 * 1024;
-type Entry = Omit<SaveInfo, 'created' | 'date'> & {key: string, created?: string, date: string, blocks: string[]};
-type Index = {files: Map<string, Entry>, rev: string | null};
-export type Transfer = (path: string, body?: Uint8Array<ArrayBuffer>, revision?: string | null) => Promise<Response>;
+type Method = 'list_folder' | 'list_folder/continue' | 'get_metadata' | 'create_folder_v2' | 'delete_v2' | 'upload' | 'download';
+export type Transfer = (method: Method, args: Record<string, unknown>, bytes?: Uint8Array) => Promise<Response>;
 
-const invalid = () => new Error(t('La copia de la Memory Stick está dañada o no es compatible.'));
 export class SaveConflict extends Error {
     constructor() { super('Dropbox (HTTP 409).'); }
 }
 
-async function blockName(bytes: Uint8Array<ArrayBuffer>) {
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    return '/jspspemu-' + Array.from(hash, n => n.toString(16).padStart(2, '0')).join('') + '.bin';
+type Metadata = {
+    '.tag'?: 'file' | 'folder' | 'deleted';
+    path_display: string;
+    client_modified?: string;
+    server_modified?: string;
+    rev?: string;
+    size?: number;
+};
+
+function parent(name: string) { return name.substring(0, name.lastIndexOf('/')); }
+function allowedFolder(name: string) { return !name || /^PSP(?:\/(SAVEDATA|SAVESTATES))?$/i.test(name) || isSavePath(name); }
+function invalid() { return new Error('Invalid Dropbox file metadata'); }
+
+function info(entry: Metadata): SaveInfo {
+    const name = entry.path_display.slice(1);
+    const directory = entry['.tag'] === 'folder';
+    const size = directory ? 0 : entry.size;
+    const date = directory ? new Date(0) : new Date(entry.client_modified ?? entry.server_modified ?? '');
+    if (!entry.path_display.startsWith('/') || !isSavePath(name) || size === undefined ||
+        !Number.isSafeInteger(size) || size < 0 || !Number.isFinite(date.getTime())) throw invalid();
+    return {name, directory, exists: true, date, size};
 }
 
-function info(file: Entry): SaveInfo {
-    const {name, size, created, date, directory, shortName, readOnly} = file;
-    return {name, size, date: new Date(date), created: created ? new Date(created) : undefined,
-        directory: !!directory, readOnly: !!readOnly, shortName, exists: true};
-}
-
+// The app folder is the Memory Stick root. No manifest, file cache or path
+// translation is needed, including for files added in the Dropbox client.
 export class DropboxSaves implements SaveMirror {
-    private current?: Promise<Index>;
-    private pending = Promise.resolve();
-
     constructor(private transfer: Transfer) {}
 
-    private async load(): Promise<Index> {
-        const response = await this.transfer(indexPath);
-        const files = new Map<string, Entry>();
-        // An empty app folder is distinct from a network or permission failure.
+    private async request(method: Method, args: Record<string, unknown>, bytes?: Uint8Array) {
+        const response = await this.transfer(method, args, bytes);
         if (response.status === 409) {
             const {error} = await response.json();
-            if (error?.['.tag'] === 'path' && error.path?.['.tag'] === 'not_found') return {files, rev: null};
-            throw invalid();
+            const cause = error?.[error['.tag']];
+            if (cause?.['.tag'] === 'not_found' && method !== 'upload' && method !== 'create_folder_v2') return;
+            if (method === 'create_folder_v2' && cause?.conflict?.['.tag'] === 'folder') return;
+            throw new SaveConflict();
         }
-        const rev = JSON.parse(response.headers.get('Dropbox-API-Result') ?? '{}').rev;
-        const index = await response.json();
-        if (!rev || typeof rev !== 'string' || index?.version !== 1 || !Array.isArray(index.files)) throw invalid();
-        for (const file of index.files as Entry[]) {
-            const {key, name, size, date, created, shortName, blocks} = file;
-            // Older backups could also contain unrelated Memory Stick folders.
-            if (!isSavePath(key) || !isSavePath(name)) continue;
-            const id = name.toLowerCase();
-            if (key.toLowerCase() !== id || files.has(id) || !Number.isFinite(Date.parse(date)) ||
-                (created !== undefined && !Number.isFinite(Date.parse(created))) ||
-                (shortName !== undefined && (typeof shortName !== 'string' || !shortName || /[\\:/\0]/.test(shortName) ||
-                    shortName === '.' || shortName === '..')) ||
-                !Number.isSafeInteger(size) || size < 0 || !Array.isArray(blocks) || blocks.length !== Math.ceil(size / chunkSize) ||
-                blocks.some(path => typeof path !== 'string' || !/^\/jspspemu-[a-f0-9]{64}\.bin$/.test(path))) throw invalid();
-            files.set(id, file);
-        }
-        return {files, rev};
+        if (!response.ok) throw new Error('Dropbox (HTTP ' + response.status + ').');
+        return response;
     }
 
-    private index() {
-        return this.current ??= this.load().catch(error => {
-            this.current = undefined;
-            throw error;
-        });
-    }
-
-    async list() {
-        // The last committed index remains readable during an upload.
-        return Array.from((await this.index()).files.values(), info);
-    }
-
-    async read(name: string) {
-        const file = (await this.index()).files.get(name.toLowerCase());
-        if (!file) return;
-        const {size, ...metadata} = info(file);
-        const content = new Uint8Array(size);
-        for (let i = 0; i < file.blocks.length; ++i) {
-            const path = file.blocks[i];
-            const bytes = new Uint8Array(await (await this.transfer(path)).arrayBuffer());
-            if (bytes.length !== Math.min(size - i * chunkSize, chunkSize) || await blockName(bytes) !== path) throw invalid();
-            content.set(bytes, i * chunkSize);
-        }
-        return {...metadata, content};
-    }
-
-    replace(added: Iterable<StorageRecord> | AsyncIterable<StorageRecord>, removed: string[]) {
-        const result = this.pending.then(() => this.commit(added, removed));
-        this.pending = result.catch(() => {});
-        return result;
-    }
-
-    private async commit(added: Iterable<StorageRecord> | AsyncIterable<StorageRecord>, removed: string[]) {
-        const base = await this.index();
-        const files = new Map(base.files);
-        const known = new Set<string>();
-        for (const file of files.values()) for (const path of file.blocks) known.add(path);
-        let changed = false;
-        for (const key of removed) if (isSavePath(key) && files.delete(key.toLowerCase())) changed = true;
-        for await (const record of added) {
-            const {name, directory, date, created, shortName, readOnly, content} = record;
-            if (!record.exists || !isSavePath(name)) continue;
-            const blocks: string[] = [];
-            for (let i = 0; i < content.length; i += chunkSize) {
-                const block = content.slice(i, i + chunkSize);
-                const path = await blockName(block);
-                if (!known.has(path)) await this.transfer(path, block);
-                known.add(path);
-                blocks.push(path);
+    async list(directory: string, recursive = false): Promise<SaveInfo[] | undefined> {
+        if (!allowedFolder(directory)) return;
+        let response = await this.request('list_folder', {path: directory ? '/' + directory : '', recursive});
+        if (!response) return;
+        const prefix = directory ? directory.toLowerCase() + '/' : '';
+        const entries: SaveInfo[] = [];
+        for (;;) {
+            const page = await response.json();
+            for (const entry of page.entries as Metadata[]) {
+                if (entry['.tag'] !== 'file' && entry['.tag'] !== 'folder') continue;
+                const name = entry.path_display.slice(1);
+                if (!isSavePath(name) || !name.toLowerCase().startsWith(prefix) ||
+                    (!recursive && name.includes('/', prefix.length))) continue;
+                entries.push(info(entry));
             }
-            files.set(name.toLowerCase(), {name, key: name, directory, exists: true, readOnly, shortName,
-                date: date.toISOString(), created: created?.toISOString(), blocks, size: content.length});
-            changed = true;
+            if (!page.has_more) return entries;
+            if (!page.cursor) throw invalid();
+            response = await this.request('list_folder/continue', {cursor: page.cursor});
+            if (!response) throw invalid();
         }
-        if (!changed) return;
-        const body = new TextEncoder().encode(JSON.stringify({version: 1, files: Array.from(files.values())}));
-        const response = await this.transfer(indexPath, body, base.rev);
-        const {rev} = await response.json();
-        if (!rev || typeof rev !== 'string') throw invalid();
-        this.current = Promise.resolve({files, rev});
+    }
+
+    async read(name: string): Promise<StorageRecord | undefined> {
+        if (!isSavePath(name)) return;
+        const response = await this.request('download', {path: '/' + name});
+        if (!response) return;
+        const meta = info(JSON.parse(response.headers.get('Dropbox-API-Result') ?? '{}'));
+        const content = new Uint8Array(await response.arrayBuffer());
+        if (meta.name.toLowerCase() !== name.toLowerCase() || content.length !== meta.size) throw invalid();
+        return {...meta, content};
+    }
+
+    private async metadata(name: string): Promise<Metadata | undefined> {
+        const result = await this.request('get_metadata', {path: '/' + name});
+        return result?.json();
+    }
+
+    private async mkdir(name: string) {
+        if (!name) return;
+        const existing = await this.metadata(name);
+        if (existing?.['.tag'] === 'folder') return;
+        if (existing) throw new SaveConflict();
+        await this.mkdir(parent(name));
+        await this.request('create_folder_v2', {path: '/' + name, autorename: false});
+    }
+
+    async write(name: string, record: StorageRecord | undefined, queuedAt = Infinity) {
+        if (!isSavePath(name)) throw invalid();
+        if (record?.directory) return this.mkdir(name);
+        const remote = await this.metadata(name);
+        if (remote && info(remote).date.getTime() > queuedAt) throw new SaveConflict();
+        const path = '/' + name;
+        if (!record) {
+            if (!remote) return;
+            // Dropbox deletes folders recursively. Refuse to remove files that
+            // were added by hand after the game enumerated the directory.
+            if (remote['.tag'] === 'folder' && (await this.list(name))?.length) throw new SaveConflict();
+            await this.request('delete_v2', {path, parent_rev: remote.rev});
+            return;
+        }
+        if (remote && !remote.rev) throw new SaveConflict();
+        if (!remote) await this.mkdir(parent(name));
+        const mode = remote ? {'.tag': 'update', update: remote.rev} : 'add';
+        const client_modified = record.date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+        await this.request('upload', {path, mode, client_modified, mute: true, strict_conflict: true}, record.content);
+    }
+
+    async replace(added: Iterable<StorageRecord> | AsyncIterable<StorageRecord>, removed: string[]) {
+        for await (const record of added) {
+            if (record.exists && isSavePath(record.name)) await this.write(record.name, record);
+        }
+        for (const name of removed.filter(isSavePath).sort((a, b) => b.length - a.length)) await this.write(name, undefined);
     }
 }
 
-// Scope the queue to one Dropbox account. The VFS has already committed the
-// bytes and markers together before notifying the page, even in a CPU worker.
+// Commit new paths before removing old ones during a rename. Publish PARAM.SFO
+// last so another PSP sees a new save only after its data and icon exist.
+function order(change: PendingSave) {
+    return change.deleted ? 2 : change.path.endsWith('/param.sfo') ? 1 : 0;
+}
+
 export class SaveUploads {
     private active?: Promise<void>;
-    private local = new Set<string>();
-
     constructor(readonly owner: string, private db: Promise<MyStorage>, readonly remote: DropboxSaves) {}
 
     get running() { return this.active; }
-
-    async list() {
-        const files = await this.remote.list();
-        const pending = await (await this.db).pendingAsync(this.owner);
-        const hidden = new Set(pending.map(change => change.path));
-        return files.filter(file => {
-            const path = file.name.toLowerCase();
-            return !hidden.has(path) && !this.local.has(path);
-        });
-    }
 
     flush() {
         return this.active ??= this.drain().finally(() => { this.active = undefined; });
@@ -152,35 +145,18 @@ export class SaveUploads {
         for (;;) {
             const pending = await db.pendingAsync(this.owner);
             if (!pending.length) return;
-            const remote = new Map((await this.remote.list()).map(file => [file.name.toLowerCase(), file]));
+            pending.sort((a, b) => order(a) - order(b) || (a.deleted ? b.key.length - a.key.length : a.key.length - b.key.length));
             for (const change of pending) {
-                if (!isSavePath(change.key)) throw invalid();
-                const file = remote.get(change.path);
-                // A restart may have picked up a newer revision from another device.
-                if (file && file.date.getTime() > change.queuedAt) throw new SaveConflict();
-            }
-            // A long offline session can contain many large states. Stream one
-            // file at a time and abandon the index commit if a writer overtakes us.
-            const superseded = new Error('Save changed during upload');
-            async function* records() {
-                for (const change of pending) {
-                    if (change.deleted) continue;
-                    const record: StorageRecord | undefined = await db.getAsync(change.key, change.stamp);
-                    if (!record) throw superseded;
-                    if (!isSavePath(record.name) || record.name.toLowerCase() !== change.path) throw invalid();
-                    yield record;
+                if (!isSavePath(change.key) || change.key.toLowerCase() !== change.path) throw invalid();
+                const record: StorageRecord | undefined = change.deleted ? undefined : await db.getAsync(change.key, change);
+                if (!change.deleted && !record) {
+                    if ((await db.pendingAsync(this.owner)).some(c => c.path === change.path && c.stamp === change.stamp)) throw invalid();
+                    break;
                 }
+                if (record && (!record.exists || record.name.toLowerCase() !== change.path)) throw invalid();
+                await this.remote.write(change.key, record, change.queuedAt);
+                await db.acknowledgeAsync([change]);
             }
-            try {
-                await this.remote.replace(records(), pending.filter(c => c.deleted).map(c => c.key));
-            } catch (error) {
-                if (error !== superseded) throw error;
-                const next = await db.pendingAsync(this.owner);
-                if (pending.every(c => next.some(n => n.path === c.path && n.stamp === c.stamp))) throw invalid();
-                continue;
-            }
-            for (const change of pending) this.local.add(change.path);
-            await db.acknowledgeAsync(pending);
         }
     }
 }

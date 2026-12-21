@@ -81,7 +81,7 @@ export async function checkSaveQueue() {
             replace: async () => { throw new Error('Waited for network'); },
         });
         const save = (byte: number) => card.replaceFilesAsync([{path: slot, data: Uint8Array.of(byte).buffer}]);
-        if (new Uint8Array(await card.readAllAsync(slot))[0] !== 1) throw new Error('Lost pre-upgrade file');
+        if ((await card.filterExistingPaths([slot])).size) throw new Error('Local progress leaked into Dropbox');
         await save(2);
         const other = await indexedDbOpenAsync(key, 3, ['files']);
         const first = await other.pendingAsync('account');
@@ -90,12 +90,13 @@ export async function checkSaveQueue() {
         await save(3);
         await other.acknowledgeAsync(first);
         const [latest] = await other.pendingAsync('account');
-        if (await other.getAsync(slot, first[0].stamp) || (await other.getAsync(slot, latest.stamp)).content[0] !== 3) {
+        if (await other.getAsync(slot, first[0]) || (await other.getAsync(slot, latest)).content[0] !== 3) {
             throw new Error('Stale acknowledgement discarded a newer write');
         }
         await card.deleteAsync(slot);
         const deleted = await other.pendingAsync('account');
-        if (!deleted[0]?.deleted || await other.getAsync(slot)) throw new Error('Lost deletion');
+        if (!deleted[0]?.deleted || await other.getAsync(slot, latest)) throw new Error('Lost deletion');
+        if ((await other.getAsync(slot)).content[0] !== 1) throw new Error('Changed the pre-upgrade local file');
         await other.acknowledgeAsync(deleted);
         if ((await other.pendingAsync('account')).length) throw new Error('Upload did not clear');
     } finally {

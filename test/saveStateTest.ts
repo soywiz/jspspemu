@@ -771,6 +771,22 @@ describe('save states', () => {
         }
     });
 
+    it('updates slot availability after another device publishes a state during play', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const bindings = new StateBindings(emulator.context, emulator['stateReferences']());
+            emulator['persistentState'] = {game: 'refresh', bindings, available: new Set([1])};
+            const card = emulator['storageVfs'];
+            await card.replaceFilesAsync([{path: 'PSP/SAVESTATES/refresh-slot-3.state', data: new ArrayBuffer(8)}]);
+            await emulator.refreshStateSlots();
+            assert.ok(!emulator.hasStateInSlot(1));
+            assert.ok(emulator.hasStateInSlot(3));
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('saves and restores independent slots while preserving the original default slot', async () => {
         const emulator = new Emulator();
         emulator.start();

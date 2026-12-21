@@ -250,7 +250,10 @@ function openPlayerDialog(modal: HTMLDialogElement) {
     controller?.clearTouchControls();
     modal.showModal();
 }
-element('show-states').onclick = () => openPlayerDialog(states);
+element('show-states').onclick = () => {
+    openPlayerDialog(states);
+    void dropbox.check();
+};
 for (const modal of [states, shareDialog]) {
     modal.onclose = () => { controller?.setMenuOpen(!launcher.hidden); focusPlayer(); wakeBar(); };
 }
@@ -393,7 +396,11 @@ async function changeState(saving: boolean) {
     notice(saving ? t('Guardando…') : t('Cargando…'));
     try {
         if (saving) await controller.saveState(slot);
-        else await controller.loadState(slot);
+        else {
+            await dropbox.check();
+            if (launch !== launchSequence) return;
+            await controller.loadState(slot);
+        }
         if (launch === launchSequence) {
             if (saving && dropbox.warning) notice(dropbox.warning, true);
             else notice(t(saving ? 'Estado guardado en la ranura' : 'Estado cargado de la ranura') + ' ' + slot);
@@ -930,7 +937,11 @@ element('copy-link').addEventListener('click', async () => {
 
 
 showHome(true);
-const dropbox = setupDropbox(confirmAction, () => playing || loading, () => menu.select(2), text => notice(text, true));
-setupMemoryStick(() => dropbox.mount(true));
+const dropbox = setupDropbox(confirmAction, () => playing || loading, () => menu.select(2), notice, async () => {
+    if (!playing || loading || !controller) return;
+    await controller.refreshStateSlots();
+    updateStateControls();
+});
+setupMemoryStick(dropbox.mount);
 const fragment = location.hash.slice(1);
 if (fragment && !new URLSearchParams(fragment).has('access_token')) void load(fragment);
