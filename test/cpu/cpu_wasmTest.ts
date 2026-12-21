@@ -131,6 +131,39 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.getGPR(2), 99);
     });
 
+    it('recovers displaced worker blocks without reviving stale instructions after invalidation', async () => {
+        const {state, memory} = setup([0x03e00008, 0x24020001]); // jr ra / li r2, 1
+        const other = entry + 0x400000;
+        memory.sw(other, 0x03e00008);
+        memory.sw(other + 4, 0x24020002);
+        for (const pc of [entry, other]) {
+            state.setPC(pc);
+            state.getFunction(pc).execute(state);
+            await state.icache.blocks!.flush();
+        }
+        const run = (pc: number, result: number) => {
+            state.setPC(pc);
+            state.setGPR(2, 0);
+            assert.ok(state.icache.blocks!.execute(state, 2));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(2), result);
+        };
+        run(entry, 1);
+        run(other, 2);
+        state.icache.invalidateLine(entry + 4);
+        state.setPC(entry);
+        assert.equal(state.icache.blocks!.execute(state, 2), false);
+        run(other, 2);
+
+        memory.sw(entry + 4, 0x24020003);
+        state.setPC(entry);
+        state.getFunction(entry).execute(state);
+        await state.icache.blocks!.flush();
+        run(entry, 3);
+        state.icache.invalidateRange(entry, entry + 8);
+        run(other, 2);
+    });
+
     it('checks full PCs, annuls untaken likely slots and keeps aliased RAM coherent', async () => {
         const {state, memory} = setup([
             0x50200002, // beql r1, r0, entry+12

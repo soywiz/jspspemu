@@ -415,6 +415,10 @@ export class WasmBlockCache {
     private readonly link = supportsWasmTailCalls();
     private readonly table = new WebAssembly.Table({initial: slots, element: 'anyfunc'});
     private readonly entries = new Uint32Array(slots);
+    // Code 4 MiB apart shares a table slot. Retain the displaced function
+    // by full PC so the next dispatch can promote it without recompiling.
+    private readonly displaced = new Map<number, (pc: number, budget: number) => [number, number]>();
+    private readonly pendingSlots = new Set<number>();
     // Keep the exact block until linking, then only its owning region PC.
     private readonly owners = new Map<number, number | Block>();
     private readonly emitter: BlockEmitter;
@@ -525,6 +529,9 @@ export class WasmBlockCache {
             if (this.owners.has(pc)) continue;
             const block = this.emitter.block(instructions, i, info.start);
             if (!block) continue;
+            // Element segments in one instance must not overwrite each other.
+            if (this.pendingSlots.has(slot(pc))) void this.flush();
+            this.pendingSlots.add(slot(pc));
             this.owners.set(pc, block);
             this.pending.push(block);
             if (this.pending.length === 128) void this.flush();
@@ -539,6 +546,7 @@ export class WasmBlockCache {
         const current = (block: Block) => this.owners.get(block.pc) === block;
         let blocks = this.pending.filter(current);
         this.pending = [];
+        this.pendingSlots.clear();
         try {
             while (blocks.length) {
                 const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks, this.link));
@@ -549,6 +557,7 @@ export class WasmBlockCache {
                     blocks = blocks.filter(current);
                     continue;
                 }
+                for (const {pc} of blocks) this.retainSlot(slot(pc));
                 new WebAssembly.Instance(module, this.imports);
                 for (const {pc, owner} of blocks) {
                     this.owners.set(pc, owner);
@@ -562,8 +571,25 @@ export class WasmBlockCache {
         }
     }
 
+    private retainSlot(index: number) {
+        const pc = this.entries[index];
+        if (pc) this.displaced.set(pc, this.table.get(index));
+    }
+
+    private promote(pc: number) {
+        const block = this.displaced.get(pc);
+        if (!block) return false;
+        const index = slot(pc);
+        this.retainSlot(index);
+        this.displaced.delete(pc);
+        this.table.set(index, block);
+        this.entries[index] = pc;
+        return true;
+    }
+
     private unlink(pc: number) {
         this.owners.delete(pc);
+        this.displaced.delete(pc);
         if (this.entries[slot(pc)] !== pc) return;
         this.entries[slot(pc)] = 0;
         this.table.set(slot(pc), null);
@@ -581,6 +607,7 @@ export class WasmBlockCache {
     invalidate(removed?: Set<number>) {
         if (!removed) {
             this.pending = [];
+            this.pendingSlots.clear();
             if (this.timer !== undefined) clearTimeout(this.timer);
             this.timer = undefined;
         }
@@ -591,7 +618,9 @@ export class WasmBlockCache {
 
     execute(state: CpuState, budget: number) {
         const pc = state.PC;
-        if (this.disabled || !pc || this.entries[slot(pc)] !== pc || budget < 1 || !state.canRunWasmBlocks) return false;
+        if (this.disabled || !pc || budget < 1) return false;
+        if (this.entries[slot(pc)] !== pc && (!this.displaced.size || !this.promote(pc))) return false;
+        if (!state.canRunWasmBlocks) return false;
         const r = this.registers;
         this.fpr.set(state.fpr_i);
         r[lo] = state.LO;
