@@ -56,7 +56,15 @@ test('launcher provides sound controls, PSP technology credits and library links
     }
 });
 
-test('starts WebGPU at 4× and keeps the software display at native PSP resolution', async () => {
+test('the mobile viewport requests a fixed 1× scale and retains safe area support', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    const viewport = html.match(/<meta name="viewport" content="([^"]+)"/)[1].split(/,\s*/);
+    for (const setting of ['width=device-width', 'initial-scale=1', 'minimum-scale=1', 'maximum-scale=1', 'user-scalable=no', 'viewport-fit=cover']) {
+        assert.ok(viewport.includes(setting), setting);
+    }
+});
+
+test('the desktop WebGPU fallback is 4× and the software display is native PSP resolution', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     const dimensions = id => {
         const tag = html.match(new RegExp(`<canvas\\b[^>]*\\bid="${id}"[^>]*>`))[0];

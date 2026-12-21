@@ -16,9 +16,14 @@
 * { box-sizing: border-box; }
 [hidden], .symbols { display: none !important; }
 html, body { margin: 0; overflow: hidden; overscroll-behavior: none; }
+/* Allow one-finger scrolling without turning repeated taps or pinches into page zoom. */
+html, body, .player, dialog, button, a, .pages section, .game-list {
+    touch-action: manipulation;
+    touch-action: pan-x pan-y;
+}
 body, button, a { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; user-select: none; }
 button, select, input, a { font: inherit; color: inherit; }
-button, a { cursor: pointer; touch-action: manipulation; background: none; border: 0; padding: 0; text-decoration: none; }
+button, a { cursor: pointer; background: none; border: 0; padding: 0; text-decoration: none; }
 button:disabled { opacity: .43; cursor: default; }
 select, input:not([type="checkbox"], [type="range"]) { background: #00132f66; padding: 11px 15px; border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
 option { background: #07264d; color: white; }
@@ -29,7 +34,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .player.is-expanded { position: fixed; inset: 0; z-index: 20; }
 .player-stage { display: grid; width: 100%; height: 100%; place-items: center; container-type: size; position: relative; }
 .screen { width: min(100%, 100cqh * 480 / 272); aspect-ratio: 480 / 272; overflow: hidden; position: relative; outline: 0; }
-.screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 #webgpu_canvas { display: none; width: calc(100% * 512 / 480); }
 .system-bar, .legend {
     position: absolute;
@@ -226,7 +231,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .touch-stick span { width: 47%; aspect-ratio: 1; border: 1px solid #fff9; border-radius: 50%; background: #d6e5f8ac; pointer-events: none; transform: translate(var(--stick-x, 0), var(--stick-y, 0)); }
 
 @media (orientation:portrait) {
-    .has-touch-controls .player-stage { grid-template-rows: auto 1fr; padding-top: max(58px,env(safe-area-inset-top)); background: linear-gradient(180deg,#000 22%,#092448); }
+    .has-touch-controls .player-stage { grid-template-rows: auto 1fr; padding-top: max(58px, calc(env(safe-area-inset-top) + 48px)); background: linear-gradient(180deg,#000 22%,#092448); }
     .has-touch-controls .touch-controls { position: static; --size: clamp(39px, min(14cqw, (100cqh - 56.67cqw - 84px) / 6), 82px);
         width: 94%; height: 100%; max-height: calc(8 * var(--size)); padding: 14px 0 max(14px,env(safe-area-inset-bottom)); }
     .has-touch-controls .touch-controls button { background: #203b5a; }
@@ -466,6 +471,7 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 }
 .psp-keyboard input[type]:not([disabled]) {
     font: inherit;
+    font-size: max(16px, 1em);
     text-align: center;
     background: #202636;
     padding: .3em;
@@ -586,6 +592,9 @@ dialog:not(.psp-system-dialog, .developer-panel) form[method=dialog]:not(.action
     #install .actions button { max-width: none; }
 }
 dialog #game-url, .share-field input { flex: 1; }
+@media (pointer: coarse) {
+    input:is([type="url"], [type="search"], [type="text"]), select, select.button { font-size: max(16px, 1em); }
+}
 .share-field { display: flex; gap: 6px; align-items: center; }
 #choice-buttons, #cloud-actions { display: grid; }
 #installed-games { list-style: none; margin: 0; padding: 0; max-width: 760px; }

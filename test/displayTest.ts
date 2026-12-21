@@ -4,7 +4,7 @@ import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
 import {GeListMailbox} from '../src/emu/ge_list_protocol';
-import {playerAssetUrl, selectPlayerExecution} from '../src/emu/player_execution';
+import {playerAssetUrl, playerRenderScale, selectPlayerExecution} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
@@ -14,6 +14,15 @@ import {sceDisplay} from '../src/hle/module/sceDisplay';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
+    it('defaults to 2× for touch-first devices and 4× for desktop, preserving explicit overrides', () => {
+        for (const coarse of [true, false]) {
+            for (const value of [null, '', '0', '2.5', '5', 'invalid']) {
+                assert.equal(playerRenderScale(value, coarse), coarse ? 2 : 4);
+            }
+            for (const n of [1, 2, 3, 4]) assert.equal(playerRenderScale(String(n), coarse), n);
+        }
+    });
+
     it('uses the launcher revision for both workers without forwarding page or script parameters', () => {
         const base = 'https://example.org/psp/';
         const page = base + '?cpu=javascript&v=page#samples/lights.pbp';

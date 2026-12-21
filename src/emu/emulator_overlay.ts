@@ -83,8 +83,6 @@ export class DebugOverlay {
         const resolution = document.createElement('select');
         resolution.id = 'render-scale';
         for (const scale of [1, 2, 3, 4]) resolution.add(new Option(`${scale}×`, String(scale)));
-        const preferred = Number(localStorage.getItem('jspspemu.renderScale'));
-        if ([1, 2, 3, 4].includes(preferred)) driver.setFramebufferSize(480 * preferred, 272 * preferred);
         resolution.value = String(driver.getFramebufferSize().width / 480);
         resolution.addEventListener('change', () => {
             const scale = Number(resolution.value);

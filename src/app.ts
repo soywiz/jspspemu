@@ -3,7 +3,7 @@ import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
 import { WorkerEmulatorController } from './emu/worker_emulator_controller';
-import { playerAssetUrl, selectPlayerExecution } from './emu/player_execution';
+import { playerAssetUrl, playerRenderScale, selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
@@ -60,6 +60,16 @@ const shareStatus = element('share-status');
 for (const slot of saveStateSlots) stateSlot.add(new Option(`Slot ${slot}`, String(slot)));
 
 const touchPreference = localStorage.getItem('jspspemu.touch');
+const coarsePointer = matchMedia('(pointer: coarse)').matches;
+const renderScaleKey = 'jspspemu.renderScale';
+const renderScale = () => playerRenderScale(localStorage.getItem(renderScaleKey), coarsePointer);
+// Mobile Safari can ignore viewport zoom limits. Cancel its magnification gesture
+// without consuming individual contacts used by the virtual pad or scrolling lists.
+if (navigator.maxTouchPoints > 0) {
+    for (const name of ['gesturestart', 'gesturechange']) {
+        document.addEventListener(name, event => event.preventDefault(), {passive: false});
+    }
+}
 let touchEnabled = touchPreference === null ? matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0 : touchPreference === 'on';
 let loading = false;
 let playing = false;
@@ -680,7 +690,14 @@ function syncSettings() {
     const artwork = artworkFilter();
     element('artwork-filter-value').textContent = artwork === 'original' ? t('Original') : artwork === 'xbrz' ? 'xBRZ' : 'Anime4K';
     element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') : 'xBRZ';
-    element('scale-value').textContent = (localStorage.getItem('jspspemu.renderScale') ?? '4') + '×';
+    const scale = renderScale();
+    element('scale-value').textContent = scale + '×';
+    // Both renderers take their initial size from the canvas before it can be transferred.
+    if (!controller && !initializing) {
+        const canvas = element<HTMLCanvasElement>('webgpu_canvas');
+        if (canvas.width !== 480 * scale) canvas.width = 480 * scale;
+        if (canvas.height !== 272 * scale) canvas.height = 272 * scale;
+    }
     element('backend-value').textContent = backend.selectedOptions[0].text;
 }
 
@@ -695,13 +712,14 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
             ['1', '2', '3', '4'].map(n => new Option(n + '×', n)) :
             id === 'artwork-filter' ? [new Option('Anime4K', 'anime4k'), new Option('xBRZ', 'xbrz'), new Option(t('Original'), 'original')] :
             [new Option('Off', 'off'), new Option('Bicubic', 'bicubic'), new Option('xBRZ', 'xbrz')];
+        const selected = select?.value ?? (key === renderScaleKey ? String(renderScale()) : localStorage.getItem(key!) ?? fallback);
         for (const option of values) {
             const item = document.createElement('button');
             item.className = 'button secondary';
             item.disabled = option.disabled;
             if (id === 'language' && option.value !== 'auto') item.lang = option.value;
             item.textContent = option.value === 'off' ? t('Desactivado') : option.value === 'bicubic' ? t('Bicúbico') : option.text;
-            item.setAttribute('aria-pressed', String(option.value === (select?.value ?? localStorage.getItem(key!) ?? fallback)));
+            item.setAttribute('aria-pressed', String(option.value === selected));
             item.onclick = async () => {
                 modal.close();
                 if (select && select.value !== option.value) {
@@ -717,7 +735,7 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
     };
 }
 bindChoice('show-language', 'Idioma de la PSP', 'language');
-bindChoice('show-scale', 'Escala de renderizado', 'render-scale', 'jspspemu.renderScale', '4');
+bindChoice('show-scale', 'Escala de renderizado', 'render-scale', renderScaleKey);
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-artwork-filter', 'Fondos e iconos de juegos', 'artwork-filter', artworkKey, 'anime4k');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
