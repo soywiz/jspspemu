@@ -591,6 +591,36 @@ export class WebGpuPspDrawDriver {
         return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points, includesFog: fog !== undefined};
     }
 
+    // A closing HUD panel can shrink between native pixel centers. At higher
+    // scales it would reappear as a hairline. Keep both triangles if either
+    // one still covers a GE sample, including on an edge.
+    private emptyHudStrip(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const points = [];
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+        for (const index of indices) {
+            const point = this.trianglePosition(view, vertex, index);
+            if (!point) return false;
+            left = Math.min(left, point.x);
+            right = Math.max(right, point.x);
+            top = Math.min(top, point.y);
+            bottom = Math.max(bottom, point.y);
+            if (right - left > 1 && bottom - top > 1) return false;
+            points.push(point);
+        }
+        if (!(left >= 0 && top >= 0 && right <= drawWidth && bottom <= this.frame.capacity)) return false;
+        for (let i = 0; i < 2; i++) {
+            const edges = geTriangleSetup(points.slice(i, i + 3))?.coverage();
+            if (!edges) continue;
+            for (let y = Math.ceil(top - 0.5) + 0.5; y <= bottom; y++) {
+                for (let x = Math.ceil(left - 0.5) + 0.5; x <= right; x++) {
+                    if (edges.every(edge => edge.base + edge.x * x * 16 + edge.y * y * 16 >= 0)) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
                                   projection: boolean) {
         const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
@@ -952,6 +982,10 @@ export class WebGpuPspDrawDriver {
             state.texture.textureProjectionMapMode === TextureProjectionMapMode.GU_NORMALIZED_NORMAL;
         const directTexture = textured && (vs.transform2D || state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS) && vs.hasTexture &&
             (!state.texture.mipmapMaxLevel || state.texture.levelMode === TextureLevelMode.Auto);
+        if (mesh && directTexture && blending && !lighting && !state.stencil.enabled && !this.preciseBlending &&
+            this.frame.ratio > 1 && primType === PrimitiveType.TriangleStrip && drawIndices.length === 4 &&
+            !(state.data[Op.ANTIALIASENABLE] & 1) && this.transformMatrix[3] === 0 && this.transformMatrix[7] === 0 &&
+            this.transformMatrix[11] === 0 && this.emptyHudStrip(input, vs, drawIndices)) return;
         const texturePlanes = !pullStrip && !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
             triangle && (normalProjection || directTexture)
             ? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;

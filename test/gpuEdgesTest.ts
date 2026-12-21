@@ -307,6 +307,55 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps collapsed HUD strips hidden at higher scales without losing one-pixel bars', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(32);
+        data[Op.VIEWPORTY1] = float24(-32);
+        data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+        data[Op.ALPHABLENDENABLE] = 1;
+        data[Op.ALPHA] = 0x32;
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        const strip = (center: number, horizontal: boolean, straightEdge = false) => {
+            const vertices = new Float32Array(20);
+            for (let i = 0; i < 4; i++) {
+                const halfWidth = i % 2 && !straightEdge ? 7 / 16 : 0.5;
+                const x = center + (i < 2 ? halfWidth : -halfWidth);
+                const y = i % 2 ? 4.1875 : 21.8125;
+                const [u, v] = horizontal ? [y, x] : [x, y];
+                vertices.set([0.25, 0.25, (u - 32) / 32, (32 - v) / 32, 0], i * 5);
+            }
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        // The middle pair covers native samples only on the inclusive left or top edge.
+        const batches = [strip(24, false), strip(24, true), strip(27, false, true), strip(27, true, true),
+            strip(28.5, false), strip(28.5, true)];
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = false;
+            for (const scale of [1, 2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver, 32 * scale);
+                const edge = Math.floor(26.5 * scale);
+                assert.equal(color(edge, 12 * scale), 0x00ff00);
+                assert.equal(color(12 * scale, edge), 0x00ff00);
+                assert.equal(color(28 * scale, 12 * scale), 0x00ff00);
+                assert.equal(color(12 * scale, 28 * scale), 0x00ff00);
+                assert.equal(color(24 * scale, 12 * scale), 0);
+                assert.equal(color(12 * scale, 24 * scale), 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps projected glyph rows aligned after growing the render target beyond the LCD', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
