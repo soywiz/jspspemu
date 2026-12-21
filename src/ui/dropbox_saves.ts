@@ -1,4 +1,4 @@
-import {isSavePath, type SaveInfo, type SaveMirror, type StorageRecord} from '../hle/vfs/vfs_storage';
+import {isMirrorFolder, isMirrorPath, type SaveInfo, type SaveMirror, type StorageRecord} from '../hle/vfs/vfs_storage';
 import type {MyStorage, PendingSave} from '../hle/vfs/indexeddb';
 
 type Method = 'list_folder' | 'list_folder/continue' | 'get_metadata' | 'create_folder_v2' | 'delete_v2' | 'upload' | 'download';
@@ -18,7 +18,6 @@ type Metadata = {
 };
 
 function parent(name: string) { return name.substring(0, name.lastIndexOf('/')); }
-function allowedFolder(name: string) { return !name || /^PSP(?:\/(SAVEDATA|SAVESTATES))?$/i.test(name) || isSavePath(name); }
 function invalid() { return new Error('Invalid Dropbox file metadata'); }
 
 function info(entry: Metadata): SaveInfo {
@@ -26,7 +25,7 @@ function info(entry: Metadata): SaveInfo {
     const directory = entry['.tag'] === 'folder';
     const size = directory ? 0 : entry.size;
     const date = directory ? new Date(0) : new Date(entry.client_modified ?? entry.server_modified ?? '');
-    if (!entry.path_display.startsWith('/') || !isSavePath(name) || size === undefined ||
+    if (!entry.path_display.startsWith('/') || !isMirrorPath(name) || size === undefined ||
         !Number.isSafeInteger(size) || size < 0 || !Number.isFinite(date.getTime())) throw invalid();
     return {name, directory, exists: true, date, size};
 }
@@ -50,7 +49,7 @@ export class DropboxSaves implements SaveMirror {
     }
 
     async list(directory: string, recursive = false): Promise<SaveInfo[] | undefined> {
-        if (!allowedFolder(directory)) return;
+        if (!isMirrorFolder(directory)) return;
         let response = await this.request('list_folder', {path: directory ? '/' + directory : '', recursive});
         if (!response) return;
         const prefix = directory ? directory.toLowerCase() + '/' : '';
@@ -60,7 +59,7 @@ export class DropboxSaves implements SaveMirror {
             for (const entry of page.entries as Metadata[]) {
                 if (entry['.tag'] !== 'file' && entry['.tag'] !== 'folder') continue;
                 const name = entry.path_display.slice(1);
-                if (!isSavePath(name) || !name.toLowerCase().startsWith(prefix) ||
+                if (!isMirrorPath(name) || !name.toLowerCase().startsWith(prefix) ||
                     (!recursive && name.includes('/', prefix.length))) continue;
                 entries.push(info(entry));
             }
@@ -72,7 +71,7 @@ export class DropboxSaves implements SaveMirror {
     }
 
     async read(name: string): Promise<StorageRecord | undefined> {
-        if (!isSavePath(name)) return;
+        if (!isMirrorPath(name)) return;
         const response = await this.request('download', {path: '/' + name});
         if (!response) return;
         const meta = info(JSON.parse(response.headers.get('Dropbox-API-Result') ?? '{}'));
@@ -96,7 +95,7 @@ export class DropboxSaves implements SaveMirror {
     }
 
     async write(name: string, record: StorageRecord | undefined, queuedAt = Infinity) {
-        if (!isSavePath(name)) throw invalid();
+        if (!isMirrorPath(name)) throw invalid();
         if (record?.directory) return this.mkdir(name);
         const remote = await this.metadata(name);
         if (remote && info(remote).date.getTime() > queuedAt) throw new SaveConflict();
@@ -105,7 +104,12 @@ export class DropboxSaves implements SaveMirror {
             if (!remote) return;
             // Dropbox deletes folders recursively. Refuse to remove files that
             // were added by hand after the game enumerated the directory.
-            if (remote['.tag'] === 'folder' && (await this.list(name))?.length) throw new SaveConflict();
+            if (remote['.tag'] === 'folder') {
+                const listing = await this.request('list_folder', {path, recursive: false});
+                if (!listing) return;
+                const page = await listing.json();
+                if (page.entries.length || page.has_more) throw new SaveConflict();
+            }
             await this.request('delete_v2', {path, parent_rev: remote.rev});
             return;
         }
@@ -118,9 +122,9 @@ export class DropboxSaves implements SaveMirror {
 
     async replace(added: Iterable<StorageRecord> | AsyncIterable<StorageRecord>, removed: string[]) {
         for await (const record of added) {
-            if (record.exists && isSavePath(record.name)) await this.write(record.name, record);
+            if (record.exists && isMirrorPath(record.name)) await this.write(record.name, record);
         }
-        for (const name of removed.filter(isSavePath).sort((a, b) => b.length - a.length)) await this.write(name, undefined);
+        for (const name of removed.filter(isMirrorPath).sort((a, b) => b.length - a.length)) await this.write(name, undefined);
     }
 }
 
@@ -147,7 +151,7 @@ export class SaveUploads {
             if (!pending.length) return;
             pending.sort((a, b) => order(a) - order(b) || (a.deleted ? b.key.length - a.key.length : a.key.length - b.key.length));
             for (const change of pending) {
-                if (!isSavePath(change.key) || change.key.toLowerCase() !== change.path) throw invalid();
+                if (!isMirrorPath(change.key) || change.key.toLowerCase() !== change.path) throw invalid();
                 const record: StorageRecord | undefined = change.deleted ? undefined : await db.getAsync(change.key, change);
                 if (!change.deleted && !record) {
                     if ((await db.pendingAsync(this.owner)).some(c => c.path === change.path && c.stamp === change.stamp)) throw invalid();

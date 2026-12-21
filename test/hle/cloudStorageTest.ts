@@ -164,6 +164,50 @@ describe('Background save uploads', () => {
         }
     });
 
+    it('follows hand-made folders and moves outside the standard save directories without uploading games', async () => {
+        const cloud = dropbox();
+        const {card, uploads, db} = connected(cloud.open());
+        const folder = 'PSP/Personal', name = folder + '/Héroe.DAT';
+        const external = (path: string, directory: boolean) => {
+            cloud.metadata.set('/' + path, {'.tag': directory ? 'folder' : 'file', path_display: '/' + path,
+                size: 2, client_modified: new Date(1470000000000), rev: directory ? undefined : 'a'});
+            if (!directory) cloud.files.set('/' + path, new Uint8Array([34, 3]));
+        };
+        external('PSP', true);
+        external(folder, true);
+        external(name, false);
+        external('Notas', true);
+        external('Notas/Readme.txt', false);
+        external('jspspemu-memory-stick.json', false);
+        external('jspspemu-' + '0'.repeat(64) + '.bin', false);
+        assert.equal((await card.browseAsync('')).map(entry => entry.name).sort().join(','), 'Notas,PSP');
+        assert.ok((await card.browseAsync('PSP')).some(entry => entry.name === 'Personal'));
+        assert.equal((await card.browseAsync(folder))[0].name, 'Héroe.DAT');
+        assert.equal(cloud.lists.join(','), ',/PSP,/PSP/Personal');
+        assert.equal(new Uint8Array(await card.readAllAsync(name))[0], 34);
+        cloud.files.delete('/' + name);
+        cloud.metadata.delete('/' + name);
+        external('Notas/Héroe.DAT', false);
+        assert.equal((await card.browseAsync(folder)).length, 0);
+        assert.equal((await card.browseAsync('Notas')).length, 2);
+        await card.writeAllAsync('Notas/new.dat', data(9));
+        await card.writeAllAsync('PSP/GAME/Game.pbp', data(3));
+        await card.mkdirAsync('ISO');
+        await card.writeAllAsync('ISO/Game.iso', data(2));
+        await uploads.flush();
+        assert.equal(cloud.uploads.join(','), '/Notas/new.dat');
+        assert.equal(cloud.files.get('/Notas/new.dat')![0], 9);
+        assert.equal(await (await db).getAsync('Notas/new.dat'), undefined);
+        await card.renameAsync('Notas/new.dat', 'PSP/Personal/renamed.dat');
+        await uploads.flush();
+        assert.equal(cloud.files.has('/Notas/new.dat'), false);
+        assert.equal(cloud.files.get('/PSP/Personal/renamed.dat')![0], 9);
+        await card.deleteAsync('PSP/Personal/renamed.dat');
+        await uploads.flush();
+        assert.equal(cloud.files.has('/PSP/Personal/renamed.dat'), false);
+        assert.equal(cloud.files.has('/Notas/Héroe.DAT'), true);
+    });
+
     it('does not use an unrelated local file if the remote file cannot be read', async () => {
         const cloud = dropbox();
         await cloud.open().replace([record(dir), record(file, 7)], []);

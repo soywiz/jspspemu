@@ -106,7 +106,7 @@ async function backup(progress: Progress) {
 
 async function restore(progress: Progress) {
     const saves = new DropboxSaves(transfer);
-    const entries = await saves.list('PSP', true) ?? [];
+    const entries = (await saves.list('PSP', true) ?? []).filter(entry => isSavePath(entry.name));
     if (!entries.length) throw new Error(t('La copia no contiene partidas ni estados.'));
     const files: [string, StorageRecord][] = [];
     for (const {name, directory, ...metadata} of entries) {

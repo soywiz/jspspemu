@@ -7,9 +7,23 @@ import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} fro
 
 export const memoryStickDirectories = ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA', 'PSP/SAVESTATES'];
 
+// Explicit transfers of an existing local stick are limited to save data.
 export function isSavePath(path: string) {
-    return typeof path === 'string' && /^PSP\/(SAVEDATA|SAVESTATES)\//i.test(path) && !/[\\:\0]/.test(path) &&
-        path.split('/').every(part => !!part && part !== '.' && part !== '..');
+    return isMirrorPath(path) && /^PSP\/(SAVEDATA|SAVESTATES)\//i.test(path);
+}
+
+// A mounted stick also exposes folders created by hand and homebrew saves.
+// The player supplies the standard directories even on a new, empty stick.
+const virtualFolder = /^(?:PSP(?:\/(?:SAVEDATA|SAVESTATES))?)?$/i;
+export function isMirrorPath(path: string) {
+    if (typeof path !== 'string' || virtualFolder.test(path) || /[\\:\0]/.test(path)) return false;
+    if (/^(?:ISO|PSP\/GAME(?:\d{3})?)(?:\/|$)/i.test(path)) return false;
+    if (/^jspspemu-(?:[a-f0-9]{64}\.bin|memory-stick\.json)$/i.test(path)) return false;
+    return path.split('/').every(part => !!part && part !== '.' && part !== '..');
+}
+
+export function isMirrorFolder(path: string) {
+    return virtualFolder.test(path) || isMirrorPath(path);
 }
 
 export interface StorageRecord {
@@ -100,28 +114,30 @@ export class StorageVfs extends Vfs {
         // Snapshot pending writes first. If one finishes during the listing,
         // its published version is available when record() opens the file.
         const [keys, owner] = await Promise.all([db.keysAsync(), this.mirror?.uploadOwner?.()]);
-        // A connected account owns both save directories, including an empty
-        // directory. Never fill gaps with another device's local-only progress.
-        for (const key of keys) if (!owner || !isSavePath(key.replace(/^\/+|\/+$/g, ''))) add(key);
+        // While connected, only installed games come from the local stick.
+        // Never fill gaps with another device's local-only progress.
+        for (const key of keys) if (!owner || !isMirrorPath(key.replace(/^\/+|\/+$/g, ''))) add(key);
         if (!this.mirror) return paths;
         const changes = owner ? await db.pendingAsync(owner) : [];
         const hidden = new Set(changes.map(change => change.path));
         for (let folder of new Set(typeof directories === 'string' ? [directories] : directories)) {
             folder = folder.replace(/^\/+|\/+$/g, '');
-            if (folder && !/^PSP(?:\/(SAVEDATA|SAVESTATES))?$/i.test(folder) && !isSavePath(folder)) continue;
-            // A FAT short name must be resolved from its siblings first.
-            const alias = folder.includes('~');
-            if (alias) folder = folder.split('/').slice(0, 2).join('/');
-            const entries = await this.mirror.list(folder, recursive || alias);
+            if (!isMirrorFolder(folder)) continue;
+            let entries = await this.mirror.list(folder, recursive);
+            // A literal tilde in a Dropbox folder has priority over FAT aliases.
+            if (!entries && folder.includes('~')) {
+                folder = parentPath(folder.slice(0, folder.indexOf('~')));
+                entries = await this.mirror.list(folder, true);
+            }
             if (!entries) continue;
-            if (isSavePath(folder) && !hidden.has(folder.toLowerCase()) && !paths.has(folder.toLowerCase())) {
+            if (isMirrorPath(folder) && !hidden.has(folder.toLowerCase()) && !paths.has(folder.toLowerCase())) {
                 paths.set(folder.toLowerCase(), {name: folder});
             }
             for (const item of entries) {
-                if (isSavePath(item.name) && !hidden.has(item.name.toLowerCase())) add(item.name, item);
+                if (isMirrorPath(item.name) && !hidden.has(item.name.toLowerCase())) add(item.name, item);
             }
         }
-        for (const change of changes) if (!change.deleted && isSavePath(change.key)) add(change.key, undefined, change);
+        for (const change of changes) if (!change.deleted && isMirrorPath(change.key)) add(change.key, undefined, change);
         for (const [key, file] of this.files) {
             if (file.pendingEmpty && file.record.exists) add(key);
         }
@@ -131,8 +147,8 @@ export class StorageVfs extends Vfs {
     private async commit(db: MyStorage, added: [string, StorageRecord][], removed: string[]) {
         const mirror = this.mirror;
         if (!mirror) return db.replaceAsync(added, removed);
-        const saves = added.filter(([key, record]) => isSavePath(key) && isSavePath(record.name));
-        const deleted = removed.filter(isSavePath);
+        const saves = added.filter(([key, record]) => isMirrorPath(key) && isMirrorPath(record.name));
+        const deleted = removed.filter(isMirrorPath);
         if (!saves.length && !deleted.length) return db.replaceAsync(added, removed);
         const owner = await mirror.uploadOwner?.();
         if (!owner) {
@@ -353,7 +369,7 @@ export class StorageVfs extends Vfs {
                 const canonical = joinPath(await this.requireParent(db, paths, name), baseName(name));
                 const shortName = await this.newShortName(db, paths, canonical);
                 initial = {...makeRecord(canonical), shortName};
-                if (!this.mirror || !isSavePath(canonical)) await db.replaceAsync([[canonical, initial]], []);
+                if (!this.mirror || !isMirrorPath(canonical)) await db.replaceAsync([[canonical, initial]], []);
                 node = {name: canonical, key: canonical};
             } else if ((flags & (FileOpenFlags.Create | FileOpenFlags.Excl)) === (FileOpenFlags.Create | FileOpenFlags.Excl)) {
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS, path);
@@ -377,7 +393,7 @@ export class StorageVfs extends Vfs {
             if (flags & FileOpenFlags.Truncate) {
                 this.recent.delete(record.name.toLowerCase());
                 const truncated = withContent(record, new Uint8Array(0));
-                if (!this.mirror || !isSavePath(key)) await db.replaceAsync([[key, truncated]], []);
+                if (!this.mirror || !isMirrorPath(key)) await db.replaceAsync([[key, truncated]], []);
                 file.record = truncated;
                 // PSP O_TRUNC reports an empty file immediately, but seeking
                 // before the first write recovers the bytes up to that offset.
@@ -429,7 +445,7 @@ export class StorageVfs extends Vfs {
             if (!file.record.exists || file.record.content.byteLength > 512 * 1024) return;
             const name = file.record.name.toLowerCase();
             // A cloud refresh can replace a closed save without a local write.
-            if (!this.mirror || !isSavePath(name)) {
+            if (!this.mirror || !isMirrorPath(name)) {
                 this.recent.delete(name);
                 if (this.recent.size >= 16) this.recent.delete(this.recent.keys().next().value!);
                 this.recent.set(name, file);
