@@ -2797,9 +2797,16 @@ export class InstructionCache {
         if (removed?.size) this.blocks?.invalidate(removed);
     }
 
-    revalidateAfterRestore() {
-        // Existing wrappers keep their Wasm loops. New wrappers will compile
-        // loops from the restored memory.
+    invalidateGuestRange(address: number, size: number) {
+        this.invalidateRange(address, address + size);
+        // Games can replace a much larger overlay and only flush the first
+        // 16 KiB. Compiled blocks survive beyond the PSP I-cache capacity.
+        if (size >= 0x4000) this.invalidateChangedCode();
+    }
+
+    invalidateChangedCode() {
+        // Existing wrappers retain their verified loops. New wrappers will
+        // compile loops from the current instruction bytes.
         this.wasmLoops.clear();
         const removed = this.blocks && new Set<number>();
         for (const [start, region] of this.compiledRegions) {

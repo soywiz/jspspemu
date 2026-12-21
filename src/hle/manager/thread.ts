@@ -675,7 +675,7 @@ export class ThreadManager implements Component {
 
     nextReadyOrder() { return this.readyOrder++; }
 
-    revalidateCodeAfterRestore() { this.rootCpuState.icache.revalidateAfterRestore(); }
+    revalidateCodeAfterRestore() { this.rootCpuState.icache.invalidateChangedCode(); }
 
     invalidateGuestCode(low: number, high: number) { this.rootCpuState.icache.invalidateRange(low, high); }
 

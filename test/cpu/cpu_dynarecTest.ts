@@ -4,6 +4,9 @@ import {CpuDataCache, DataCacheOperation} from '../../src/core/cpu_data_cache';
 import {Memory, TestMemory} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
+import {UtilsForUser} from '../../src/hle/module/UtilsForUser';
+import {UtilsForKernel} from '../../src/hle/module/UtilsForKernel';
+import type {EmulatorContext} from '../../src/emu/context';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 
 describe('Dynarec regions', () => {
@@ -194,6 +197,31 @@ describe('Dynarec regions', () => {
 
         compiledImport.execute(state);
         assert.equal(state.V0, 22);
+    });
+
+    it('rechecks changed overlay code beyond a full I-cache flush requested by the game', () => {
+        for (const Utils of [UtilsForUser, UtilsForKernel]) {
+            const state = cpu();
+            const utils = new Utils({currentInstructionCache: state.icache} as EmulatorContext);
+            const target = entry + 0x8000;
+            const other = target + 0x100;
+            for (const address of [entry, target, other]) {
+                state.memory.sw(address, ret);
+                state.memory.sw(address + 4, add);
+                state.setPC(address);
+                state.getFunction(address).execute(state);
+            }
+            const linked = state.getFunction(target);
+            state.memory.sw(target + 4, add + 6);
+            state.icache.invalidateRange(entry, entry + 0x4000); // precise loader range
+            utils.sceKernelIcacheInvalidateRange(entry, 0x3fc0);
+            assert.equal(linked.revision, 0);
+            utils.sceKernelIcacheInvalidateRange(entry, 0x4000);
+            assert.equal(state.getFunction(other).revision, 0);
+            state.setPC(target);
+            linked.execute(state);
+            assert.equal(state.getGPR(1), 10);
+        }
     });
 
     it('invalidates overlapping code on CACHE hit using the aligned physical instruction line', () => {

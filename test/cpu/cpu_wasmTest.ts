@@ -859,10 +859,10 @@ describe('shared worker CPU blocks', () => {
         state.getFunction(entry).execute(state);
         await blocks.flush();
         state.setPC(entry);
-        state.icache.revalidateAfterRestore();
+        state.icache.invalidateChangedCode();
         assert.equal(blocks.execute(state, 8), true);
         memory.sw(entry + 4, 0x24010002);
-        state.icache.revalidateAfterRestore();
+        state.icache.invalidateChangedCode();
         state.setPC(entry);
         assert.equal(blocks.execute(state, 8), false);
         state.getFunction(entry).execute(state);

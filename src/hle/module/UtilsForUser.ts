@@ -59,7 +59,7 @@ export class UtilsForUser {
 
 	@nativeFunction(0xC2DF770E, 150)
 	@I32 sceKernelIcacheInvalidateRange(@U32 address: number, @I32 size: number) {
-		if (size > 0) this.context.currentInstructionCache.invalidateRange(address, address + size);
+		if (size > 0) this.context.currentInstructionCache.invalidateGuestRange(address, size);
 		return 0;
 	}
 
