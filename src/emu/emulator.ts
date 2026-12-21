@@ -312,6 +312,7 @@ export class Emulator {
                 const rewindMs = restored ? performance.now() - restored.time : 0;
                 if (restored) {
                     this.display.restoreClock(clock, restored.time);
+                    this.context.rtc.restoreClock(clock);
                     clock.resetHostTiming();
                     this.threadManager.eventOcurred();
                 }
@@ -382,9 +383,11 @@ export class Emulator {
             this.threadManager.exitPromise = previous.threadManager.exitPromise;
             this.threadManager.exitResolve = previous.threadManager.exitResolve;
         }
-        const clock = this.canvas ? undefined : this.threadManager.clock;
-        this.rtc = new PspRtc(clock)
-        this.controller = new PspController(clock)
+        // Frame limiters compare RTC ticks with vblank. Both need the same
+        // microsecond timebase even when the browser samples input on host time.
+        this.rtc = new PspRtc(this.threadManager.clock)
+        const controllerClock = this.canvas ? undefined : this.threadManager.clock;
+        this.controller = new PspController(controllerClock)
         this.controller.addContributors(...contributors)
         this.controller.register()
         this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgpu_canvas, this.threadManager.clock)
@@ -433,7 +436,7 @@ export class Emulator {
         this.context.init(this.interruptManager, this.display, this.controller, this.gpu, this.memoryManager, this.threadManager, this.audio, this.memory, this.fileManager, this.rtc, this.callbackManager, this.moduleManager, this.config, this.interop, this.netManager, this.battery)
 
         // The controller refreshes after the VBlank interrupt handlers have seen the previous sample.
-        this.display.vblankEnd.add(() => this.controller.frame(clock?.microseconds ?? this.rtc.getClockMicroseconds()))
+        this.display.vblankEnd.add(() => this.controller.frame(controllerClock?.microseconds ?? this.rtc.getClockMicroseconds()))
         this.display.register()
         this.gpu.register()
         this.onRuntimeStarted?.();

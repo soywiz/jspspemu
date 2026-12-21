@@ -2,10 +2,18 @@
 import type {EmulatedClock} from "./component";
 
 export class PspRtc {
-    private readonly unixOrigin: number;
+    private unixOrigin: number;
 
     constructor(private clock?: EmulatedClock) {
         this.unixOrigin = Date.now() * 1000 - Math.floor(clock?.microseconds ?? 0);
+    }
+
+    restoreClock(clock: EmulatedClock) {
+        if (this.clock) return;
+        // Old browser states read the wall clock on every query. Preserve
+        // their current date once, then advance with the restored PSP clock.
+        this.unixOrigin = this.getCurrentUnixMicroseconds() - Math.floor(clock.microseconds);
+        this.clock = clock;
     }
 
 	getCurrentUnixSeconds() { return this.getCurrentUnixMicroseconds() / 1000000; }

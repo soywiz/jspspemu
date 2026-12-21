@@ -9,6 +9,29 @@ import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_
 import {assert, describe, it, Object_definePropertyTemporarilly} from "../@microtest";
 
 describe('PSP RTC', () => {
+    it('advances browser RTC ticks in guest microseconds between calls in the same host millisecond', () => {
+        const emulator = new Emulator();
+        emulator.canvas = {getContext: () => null} as unknown as HTMLCanvasElement;
+        emulator.start();
+        try {
+            const rtc = new sceRtc(emulator.context);
+            const address = emulator.context.threadManager.create('RTC reader', 0, 0x20).stackPartition.low;
+            const readTick = () => {
+                rtc.sceRtcGetCurrentTick(address);
+                return emulator.memory.getPointerStream(address, 8)!.readInt64();
+            };
+            const now = Date.now();
+            Object_definePropertyTemporarilly(Date, 'now', {configurable: true, value: () => now}, () => {
+                const first = readTick();
+                emulator.context.threadManager.clock.advanceMicroseconds(500);
+                const elapsed = readTick().sub(first).number;
+                assert.ok(elapsed === 501 || elapsed === 502);
+            });
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('returns an advancing 64-bit accumulative tick in the current RTC epoch', () => {
         const emulator = new Emulator();
         emulator.start();

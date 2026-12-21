@@ -628,6 +628,29 @@ describe('save states', () => {
         assert.equal(gpr[2], 0x3f800000);
     });
 
+    it('moves a wall-clock RTC to guest time on load and preserves the new epoch on subsequent loads', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            const {rtc, threadManager} = emulator.context;
+            // Browser saves used to have no clock attached to the RTC.
+            rtc['clock'] = undefined;
+            await emulator.saveState();
+            await emulator.loadState();
+            const before = rtc.getCurrentUnixMicroseconds();
+            threadManager.clock.advanceMicroseconds(12345);
+            assert.equal(rtc.getCurrentUnixMicroseconds() - before, 12345);
+            const epoch = () => rtc.getCurrentUnixMicroseconds() - Math.floor(threadManager.clock.microseconds);
+            const savedEpoch = epoch();
+            await emulator.saveState(2);
+            await emulator.loadState(2);
+            assert.equal(epoch(), savedEpoch);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('keeps the active RAM mode when restoring states with different cache contents', async () => {
         const emulator = new Emulator(createMemory());
         emulator.start();
