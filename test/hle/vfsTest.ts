@@ -177,6 +177,43 @@ describe('vfs', async () => {
         assert.equal(new Uint8Array(data)[0], 2);
     });
 
+    it('does not read unrelated save states to assign a new FAT alias', async () => {
+        const storage = new StorageVfs('state-aliases', ['states']);
+        const save = (name: string) => storage.replaceFilesAsync([{path: 'states/' + name, data: Uint8Array.of(1).buffer}]);
+        await save('ABCDEF001-slot-1.state');
+        await save('UVWXYZ001-slot-1.state');
+        await save('abcdef001-slot-1.screen');
+        const db = await storage['database']();
+        const reads: string[] = [];
+        const get = db.getAsync.bind(db);
+        db.getAsync = key => { reads.push(key); return get(key); };
+        await save('ABCDEF001-slot-2.state');
+        assert.equal(reads.join(), 'states/ABCDEF001-slot-1.state');
+        assert.equal((await storage.getStatAsync('states/ABCDEF001-slot-2.state')).shortName, 'ABCDEF~2.STA');
+    });
+
+    it('checks shorter FAT stems when the alias number grows to two digits', async () => {
+        const storage = new StorageVfs('long-aliases');
+        for (const prefix of ['ABCDEZ', 'ABCDEF']) {
+            for (let i = 1; i <= 10; i++) await storage.writeAllAsync(prefix + '-slot-' + i + '.state', Uint8Array.of(i).buffer);
+        }
+        assert.equal((await storage.getStatAsync('ABCDEZ-slot-10.state')).shortName, 'ABCDE~10.STA');
+        assert.equal((await storage.getStatAsync('ABCDEF-slot-10.state')).shortName, 'ABCDE~11.STA');
+    });
+
+    it('reserves literal, legacy and batched FAT names together', async () => {
+        const storage = new StorageVfs('legacy-aliases');
+        const db = await storage['database']();
+        const entry = (path: string) => ({path, data: Uint8Array.of(1).buffer});
+        await storage.writeAllAsync('ABCDEF~1.STA', Uint8Array.of(1).buffer);
+        const name = 'abcdef-old.state';
+        await db.putAsync(name, {name, content: Uint8Array.of(2), date: new Date(), exists: true});
+        await storage.replaceFilesAsync([entry('ABCDEF-X.state'), entry('ABCDEF-Y.state')]);
+        assert.equal((await storage.getStatAsync(name)).shortName, 'ABCDEF~2.STA');
+        assert.equal((await storage.getStatAsync('ABCDEF-X.state')).shortName, 'ABCDEF~3.STA');
+        assert.equal((await storage.getStatAsync('ABCDEF-Y.state')).shortName, 'ABCDEF~4.STA');
+    });
+
 	it('memorystick', async () => {
         const storageVfs = new StorageVfs('test');
         const msVfs = new MemoryStickVfs([storageVfs], null as any, null as any);

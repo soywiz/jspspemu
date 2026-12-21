@@ -20,14 +20,21 @@ export function plainFatName(name: string, hostFile = false) {
     return shortExtension ? `${upperBase}.${shortExtension}` : upperBase;
 }
 
-export function nextFatAlias(name: string, occupied: ReadonlySet<string | undefined>) {
+export function fatAliasFormatter(name: string) {
     const [base, extension] = splitFatName(name);
     const clean = (part: string) => uppercaseFatPart(part).replace(/[ .]/g, '').replace(/[^A-Z0-9$%'_@~`!(){}^#&-]/g, '_');
     const stem = clean(base) || '_';
     const ext = clean(extension).slice(0, 3);
-    for (let serial = 1; ; serial++) {
+    return (serial: number) => {
         const suffix = `~${serial}`;
-        const candidate = stem.slice(0, 8 - suffix.length) + suffix + (ext ? `.${ext}` : '');
+        return stem.slice(0, 8 - suffix.length) + suffix + (ext ? `.${ext}` : '');
+    };
+}
+
+export function nextFatAlias(name: string, occupied: ReadonlySet<string | undefined>) {
+    const format = fatAliasFormatter(name);
+    for (let serial = 1; ; serial++) {
+        const candidate = format(serial);
         if (!occupied.has(candidate)) return candidate;
     }
 }

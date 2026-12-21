@@ -2,7 +2,7 @@ import {PromiseFast} from "../../global/utils";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {FileNotFoundError, VfsError} from "./errors";
 import {MyStorage, indexedDbOpenAsync} from "./indexeddb";
-import {nextFatAlias, plainFatName} from "./fat_names";
+import {fatAliasFormatter, nextFatAlias, plainFatName} from "./fat_names";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 
 interface StorageRecord {
@@ -117,12 +117,17 @@ export class StorageVfs extends Vfs {
         return node;
     }
 
-    private async directoryEntries(db: MyStorage, paths: Map<string, StoragePath>, directory: string) {
+    private directoryMembers(paths: Map<string, StoragePath>, directory: string) {
         const prefix = directory ? directory.toLowerCase() + '/' : '';
         const members: StoragePath[] = [];
         for (const [path, node] of paths) {
             if (path.startsWith(prefix) && path.length > prefix.length && !path.includes('/', prefix.length)) members.push(node);
         }
+        return members;
+    }
+
+    private async directoryEntries(db: MyStorage, paths: Map<string, StoragePath>, directory: string) {
+        const members = this.directoryMembers(paths, directory);
         const entries = await Promise.all(members.map(async node => ({node, record: await this.record(db, node)})));
         const taken = new Set(entries.map(({node, record}) => record.shortName ?? plainFatName(baseName(node.name))));
         const updated: [string, StorageRecord][] = [];
@@ -145,11 +150,38 @@ export class StorageVfs extends Vfs {
         return entries;
     }
 
+    private async singleDigitAlias(db: MyStorage, members: StoragePath[], fileName: string, omit: StoragePath | undefined, reserved: readonly string[]) {
+        // IndexedDB returns the entire file with its short name. For ~1 to ~9
+        // only names with the same six-character stem and extension compete.
+        const format = fatAliasFormatter(fileName), first = format(1);
+        const taken = new Set(reserved);
+        for (const node of members) {
+            if (node === omit) continue;
+            const sibling = baseName(node.name);
+            const direct = plainFatName(sibling);
+            if (direct) taken.add(direct);
+            if (fatAliasFormatter(sibling)(1) === first) {
+                const {shortName} = await this.record(db, node);
+                if (!shortName) return;
+                taken.add(shortName);
+            }
+        }
+        for (let serial = 1; serial <= 9; serial++) {
+            const candidate = format(serial);
+            if (!taken.has(candidate)) return candidate;
+        }
+    }
+
     private async newShortName(db: MyStorage, paths: Map<string, StoragePath>, name: string, omit?: StoragePath, reserved: readonly string[] = []) {
         const fileName = baseName(name);
         const plain = plainFatName(fileName);
         if (plain !== undefined && !reserved.includes(plain)) return plain;
-        const entries = await this.directoryEntries(db, paths, parentPath(name));
+        const directory = parentPath(name);
+        const alias = await this.singleDigitAlias(db, this.directoryMembers(paths, directory), fileName, omit, reserved);
+        if (alias) return alias;
+        // Legacy records need aliases assigned in directory order. Serial
+        // numbers with more digits can also collide with shorter stems.
+        const entries = await this.directoryEntries(db, paths, directory);
         const taken = new Set([...reserved, ...entries.filter(entry => entry.node !== omit).map(entry => entry.record.shortName)]);
         return nextFatAlias(fileName, taken);
     }
