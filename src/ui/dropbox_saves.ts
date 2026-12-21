@@ -1,4 +1,5 @@
 import {isSavePath, type SaveInfo, type SaveMirror, type StorageRecord} from '../hle/vfs/vfs_storage';
+import type {MyStorage} from '../hle/vfs/indexeddb';
 import {t} from './locale';
 
 // Keep the v1 backup format. Listing slots only needs the index. File contents
@@ -10,6 +11,9 @@ type Index = {files: Map<string, Entry>, rev: string | null};
 export type Transfer = (path: string, body?: Uint8Array<ArrayBuffer>, revision?: string | null) => Promise<Response>;
 
 const invalid = () => new Error(t('La copia de la Memory Stick está dañada o no es compatible.'));
+export class SaveConflict extends Error {
+    constructor() { super('Dropbox (HTTP 409).'); }
+}
 
 async function blockName(bytes: Uint8Array<ArrayBuffer>) {
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -56,15 +60,19 @@ export class DropboxSaves implements SaveMirror {
         return {files, rev};
     }
 
-    private index() { return this.current ??= this.load(); }
+    private index() {
+        return this.current ??= this.load().catch(error => {
+            this.current = undefined;
+            throw error;
+        });
+    }
 
     async list() {
-        await this.pending;
+        // The last committed index remains readable during an upload.
         return Array.from((await this.index()).files.values(), info);
     }
 
     async read(name: string) {
-        await this.pending;
         const file = (await this.index()).files.get(name.toLowerCase());
         if (!file) return;
         const {size, ...metadata} = info(file);
@@ -112,5 +120,67 @@ export class DropboxSaves implements SaveMirror {
         const {rev} = await response.json();
         if (!rev || typeof rev !== 'string') throw invalid();
         this.current = Promise.resolve({files, rev});
+    }
+}
+
+// Scope the queue to one Dropbox account. The VFS has already committed the
+// bytes and markers together before notifying the page, even in a CPU worker.
+export class SaveUploads {
+    private active?: Promise<void>;
+    private local = new Set<string>();
+
+    constructor(readonly owner: string, private db: Promise<MyStorage>, readonly remote: DropboxSaves) {}
+
+    get running() { return this.active; }
+
+    async list() {
+        const files = await this.remote.list();
+        const pending = await (await this.db).pendingAsync(this.owner);
+        const hidden = new Set(pending.map(change => change.path));
+        return files.filter(file => {
+            const path = file.name.toLowerCase();
+            return !hidden.has(path) && !this.local.has(path);
+        });
+    }
+
+    flush() {
+        return this.active ??= this.drain().finally(() => { this.active = undefined; });
+    }
+
+    private async drain() {
+        const db = await this.db;
+        for (;;) {
+            const pending = await db.pendingAsync(this.owner);
+            if (!pending.length) return;
+            const remote = new Map((await this.remote.list()).map(file => [file.name.toLowerCase(), file]));
+            for (const change of pending) {
+                if (!isSavePath(change.key)) throw invalid();
+                const file = remote.get(change.path);
+                // A restart may have picked up a newer revision from another device.
+                if (file && file.date.getTime() > change.queuedAt) throw new SaveConflict();
+            }
+            // A long offline session can contain many large states. Stream one
+            // file at a time and abandon the index commit if a writer overtakes us.
+            const superseded = new Error('Save changed during upload');
+            async function* records() {
+                for (const change of pending) {
+                    if (change.deleted) continue;
+                    const record: StorageRecord | undefined = await db.getAsync(change.key, change.stamp);
+                    if (!record) throw superseded;
+                    if (!isSavePath(record.name) || record.name.toLowerCase() !== change.path) throw invalid();
+                    yield record;
+                }
+            }
+            try {
+                await this.remote.replace(records(), pending.filter(c => c.deleted).map(c => c.key));
+            } catch (error) {
+                if (error !== superseded) throw error;
+                const next = await db.pendingAsync(this.owner);
+                if (pending.every(c => next.some(n => n.path === c.path && n.stamp === c.stamp))) throw invalid();
+                continue;
+            }
+            for (const change of pending) this.local.add(change.path);
+            await db.acknowledgeAsync(pending);
+        }
     }
 }

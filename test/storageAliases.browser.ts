@@ -1,6 +1,7 @@
 // Bundle with esbuild --platform=browser --global-name=AliasTest and call AliasTest.checkUpgrade().
 import '../src/emu/global';
-import {StorageVfs} from '../src/hle/vfs/vfs_storage';
+import {memoryStickDirectories, StorageVfs} from '../src/hle/vfs/vfs_storage';
+import {indexedDbOpenAsync} from '../src/hle/vfs/indexeddb';
 
 function openLegacy(database: string) {
     return new Promise<IDBDatabase>((resolve, reject) => {
@@ -54,6 +55,49 @@ export async function checkUpgrade() {
         await save(12);
         check((await storage.getStatAsync(path(12))).shortName === 'ULES00~2.STA', 'Deletion left a stale alias');
         check((await storage.getStatAsync(path(3))).shortName === 'ULES00~3.STA', 'Renumbered an existing slot');
+    } finally {
+        indexedDB.deleteDatabase(database);
+    }
+}
+
+// Upgrade a populated, already indexed v2 card and reopen it like a new tab.
+export async function checkSaveQueue() {
+    const key = 'queue-test-' + crypto.randomUUID();
+    const database = key + '_v2';
+    const slot = 'PSP/SAVESTATES/TEST-slot-1.state';
+    const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(database, 2);
+        request.onupgradeneeded = () => request.result.createObjectStore('items', {keyPath: 'key'})
+            .createIndex('shortName', 'value.shortName');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    const tx = legacy.transaction('items', 'readwrite');
+    tx.objectStore('items').put({key: slot, value: {name: slot, content: Uint8Array.of(1), shortName: 'TEST-S~1.STA', date: new Date(), exists: true}});
+    legacy.close();
+    try {
+        const card = new StorageVfs(key, memoryStickDirectories, {
+            list: async () => [], read: async () => undefined, uploadOwner: async () => 'account',
+            replace: async () => { throw new Error('Waited for network'); },
+        });
+        const save = (byte: number) => card.replaceFilesAsync([{path: slot, data: Uint8Array.of(byte).buffer}]);
+        if (new Uint8Array(await card.readAllAsync(slot))[0] !== 1) throw new Error('Lost pre-upgrade file');
+        await save(2);
+        const other = await indexedDbOpenAsync(key, 3, ['files']);
+        const first = await other.pendingAsync('account');
+        if (first.length !== 1 || (await other.keysAsync()).length !== 1) throw new Error('Missing or visible pending upload');
+        if ((await other.pendingAsync('other')).length) throw new Error('Cross-account replay');
+        await save(3);
+        await other.acknowledgeAsync(first);
+        const [latest] = await other.pendingAsync('account');
+        if (await other.getAsync(slot, first[0].stamp) || (await other.getAsync(slot, latest.stamp)).content[0] !== 3) {
+            throw new Error('Stale acknowledgement discarded a newer write');
+        }
+        await card.deleteAsync(slot);
+        const deleted = await other.pendingAsync('account');
+        if (!deleted[0]?.deleted || await other.getAsync(slot)) throw new Error('Lost deletion');
+        await other.acknowledgeAsync(deleted);
+        if ((await other.pendingAsync('account')).length) throw new Error('Upload did not clear');
     } finally {
         indexedDB.deleteDatabase(database);
     }

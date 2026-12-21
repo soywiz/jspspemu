@@ -28,6 +28,9 @@ export interface SaveMirror {
     list(): Promise<SaveInfo[]>;
     read(key: string): Promise<StorageRecord | undefined>;
     replace(added: StorageRecord[], removed: string[]): Promise<void>;
+    // A mirror sharing the Memory Stick database only needs a wake-up.
+    uploadOwner?(): Promise<string | undefined>;
+    queued?(): void;
 }
 
 interface StoragePath {
@@ -100,16 +103,24 @@ export class StorageVfs extends Vfs {
         return paths;
     }
 
-    private async publish(added: [string, StorageRecord][], removed: string[]) {
-        if (!this.mirror) return;
-        const saves = added.filter(([key, record]) => isSavePath(key) && isSavePath(record.name)).map(([, record]) => record);
-        const deleted = removed.filter(isSavePath);
-        if (saves.length || deleted.length) await this.mirror.replace(saves, deleted);
-    }
-
     private async commit(db: MyStorage, added: [string, StorageRecord][], removed: string[]) {
-        await db.replaceAsync(added, removed);
-        await this.publish(added, removed);
+        const mirror = this.mirror;
+        if (!mirror) return db.replaceAsync(added, removed);
+        const saves = added.filter(([key, record]) => isSavePath(key) && isSavePath(record.name));
+        const deleted = removed.filter(isSavePath);
+        if (!saves.length && !deleted.length) return db.replaceAsync(added, removed);
+        const owner = await mirror.uploadOwner?.();
+        if (!owner) {
+            await db.replaceAsync(added, removed);
+            return mirror.replace(saves.map(([, record]) => record), deleted);
+        }
+        const stamp = crypto.randomUUID(), queuedAt = Date.now();
+        const mark = (key: string, deleted: boolean) => ({key, path: key.toLowerCase(), stamp, owner, deleted, queuedAt});
+        await db.replaceAsync(added, removed, [
+            ...deleted.map(key => mark(key, true)),
+            ...saves.map(([key]) => mark(key, false)),
+        ]);
+        mirror.queued?.();
     }
 
     async filterExistingPaths(names: readonly string[]) {
@@ -378,14 +389,17 @@ export class StorageVfs extends Vfs {
         const close = () => {
             if (--file.handles !== 0) return;
             this.files.delete(file.key);
-            if (file.pendingEmpty) void this.publish([[file.key, file.record]], []);
             if (!file.record.exists || file.record.content.byteLength > 512 * 1024) return;
             const name = file.record.name.toLowerCase();
             this.recent.delete(name);
             if (this.recent.size >= 16) this.recent.delete(this.recent.keys().next().value!);
             this.recent.set(name, file);
+            if (file.pendingEmpty) {
+                file.pendingEmpty = false;
+                return this.database().then(db => this.commit(db, [[file.key, file.record]], []));
+            }
         };
-        if (this.queued) void this.enqueue(async () => close(), false);
+        if (this.queued || file.pendingEmpty) void this.enqueue(async () => close(), false);
         else close();
     }
 

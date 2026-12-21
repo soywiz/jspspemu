@@ -1,7 +1,7 @@
 import {t} from './locale';
 import {indexedDbOpenAsync} from '../hle/vfs/indexeddb';
 import {isSavePath, type SaveMirror, type StorageRecord} from '../hle/vfs/vfs_storage';
-import {DropboxSaves, indexPath, type Transfer} from './dropbox_saves';
+import {DropboxSaves, indexPath, SaveConflict, SaveUploads, type Transfer} from './dropbox_saves';
 
 const clientId = '4mdwp62ogo4tna1';
 const pending = 'jspspemu.dropbox.authorization';
@@ -34,13 +34,25 @@ async function connect(params: URLSearchParams) {
     });
     if (!response.ok) throw new Error(t('No se pudo iniciar sesión en Dropbox.'));
     const data = await response.json();
-    sessionStorage.setItem(session, JSON.stringify({token: data.access_token, expires: Date.now() + data.expires_in * 1000}));
+    sessionStorage.setItem(session, JSON.stringify({account: data.account_id, token: data.access_token, expires: Date.now() + data.expires_in * 1000}));
 }
 
 function accessToken(): string | undefined {
     const value = JSON.parse(sessionStorage.getItem(session) ?? 'null');
     if (value?.expires > Date.now()) return value.token;
     sessionStorage.removeItem(session);
+}
+
+function account(): string | undefined {
+    if (!accessToken()) return;
+    const value = JSON.parse(sessionStorage.getItem(session)!);
+    // Older sessions did not keep account_id. Never guess which account
+    // should receive their uploads after an explicit sign-out.
+    if (!value.account) {
+        value.account = crypto.randomUUID();
+        sessionStorage.setItem(session, JSON.stringify(value));
+    }
+    return value.account;
 }
 
 const transfer: Transfer = async (path, body, revision) => {
@@ -55,16 +67,23 @@ const transfer: Transfer = async (path, body, revision) => {
     const result = await fetch('https://content.dropboxapi.com/2/files/' + action, {
         method: 'POST', headers, body, signal: AbortSignal.timeout(30000)
     });
-    if (result.status === 401) sessionStorage.removeItem(session);
+    if (result.status === 401 && accessToken() === token) sessionStorage.removeItem(session);
+    if (result.status === 409 && body && path === indexPath) throw new SaveConflict();
     if (!result.ok && !(result.status === 409 && !body && path === indexPath)) throw new Error('Dropbox (HTTP ' + result.status + ').');
     return result;
 };
 
-const storage = () => indexedDbOpenAsync('psp_storage', 3, ['files']);
+let database: ReturnType<typeof indexedDbOpenAsync> | undefined;
+const storage = () => database ??= indexedDbOpenAsync('psp_storage', 3, ['files']).catch(error => {
+    database = undefined;
+    throw error;
+});
 type Progress = (text: string) => void;
 
 async function backup(progress: Progress) {
     const db = await storage();
+    const owner = account();
+    const pending = owner ? await db.pendingAsync(owner) : [];
     const keys = (await db.keysAsync()).filter(isSavePath);
     async function* records() {
         let count = 0, any = false;
@@ -79,6 +98,7 @@ async function backup(progress: Progress) {
     }
     // Merge explicit imports with saves that are still only on another device.
     await new DropboxSaves(transfer).replace(records(), []);
+    await db.acknowledgeAsync(pending.filter(change => !change.deleted));
     progress(t('Copia guardada en Dropbox.'));
 }
 
@@ -101,6 +121,55 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     const button = (name: string) => document.getElementById('cloud-' + name) as HTMLButtonElement;
     const progress = (text: string) => document.getElementById('cloud-status')!.textContent = text;
     let offline = false;
+    let uploads: SaveUploads | undefined;
+    let timer: number | undefined;
+    let retry = 5000;
+    let managing = false;
+    function queue() {
+        const owner = account();
+        if (!owner) return;
+        if (uploads?.owner !== owner) {
+            const scoped: Transfer = (path, body, revision) => {
+                if (account() !== owner) throw new Error(t(unavailable));
+                return transfer(path, body, revision);
+            };
+            uploads = new SaveUploads(owner, storage(), new DropboxSaves(scoped));
+        }
+        return uploads;
+    }
+    function failed(error: unknown) {
+        if (!offline) warn(t(unavailable));
+        offline = true;
+        refresh();
+        console.warn('Dropbox', error);
+    }
+    // Coalesce a game's small writes and upload from IndexedDB on the page.
+    // A worker can shut down immediately after saving without losing the job.
+    function schedule(delay = 250) {
+        clearTimeout(timer);
+        timer = window.setTimeout(async () => {
+            if (managing) return;
+            const current = queue();
+            if (!current) {
+                if (uploads) failed(new Error(t('Vuelve a iniciar sesión en Dropbox.')));
+                return;
+            }
+            try {
+                await current.flush();
+                if (uploads !== current) return;
+                retry = 5000;
+                offline = false;
+                refresh();
+            } catch (error) {
+                if (uploads !== current) return;
+                failed(error);
+                if (accessToken() && !(error instanceof SaveConflict)) {
+                    schedule(retry);
+                    retry = Math.min(60000, retry * 2);
+                }
+            }
+        }, delay);
+    }
     function refresh() {
         const connected = !!accessToken();
         button('login').hidden = connected;
@@ -112,9 +181,18 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         const buttons = dialog.querySelectorAll('button');
         buttons.forEach(b => b.disabled = true);
         dialog.oncancel = event => event.preventDefault();
-        try { await action(progress); offline = false; }
+        managing = true;
+        try {
+            // An explicit backup or restore must not race an older index commit.
+            await uploads?.running?.catch(() => {});
+            await action(progress);
+            uploads = undefined;
+            offline = false;
+        }
         catch (error) { progress(error instanceof Error ? error.message : String(error)); }
         finally {
+            managing = false;
+            if (accessToken()) schedule(0);
             dialog.oncancel = null;
             buttons.forEach(b => b.disabled = false);
             refresh();
@@ -128,7 +206,14 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     button('login').onclick = async () => {
         if (!busy() || await confirmAction(t('Iniciar sesión'), t('Se cerrará el juego para ir a Dropbox.'))) await run(login);
     };
-    button('logout').onclick = () => { offline = false; sessionStorage.removeItem(session); refresh(); progress(t('Sesión cerrada.')); };
+    button('logout').onclick = () => {
+        clearTimeout(timer);
+        uploads = undefined;
+        offline = false;
+        sessionStorage.removeItem(session);
+        refresh();
+        progress(t('Sesión cerrada.'));
+    };
     button('backup').onclick = async () => {
         if (busy()) return progress(t('Cierra el juego actual antes de gestionar copias.'));
         if (await confirmAction(t('Subir partidas y estados locales'), t('Se sobrescribirán las partidas y los estados del mismo nombre en Dropbox.'))) await run(backup);
@@ -139,6 +224,8 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     };
     refresh();
     window.addEventListener('launcher-language', refresh);
+    window.addEventListener('online', () => schedule(0));
+    if (accessToken()) schedule(0);
     const params = new URLSearchParams(location.search);
     if (sessionStorage.getItem(pending) && (params.has('code') || params.has('error'))) {
         open();
@@ -149,33 +236,28 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
 
     function mount(browsing = false): SaveMirror | undefined {
         if (browsing && offline) return;
-        if (!accessToken()) return;
-        if (offline) {
-            offline = false;
-            refresh();
-        }
-        const saves = new DropboxSaves(transfer);
-        let active = true;
+        // Check the remote index again on each game launch.
+        if (!browsing && !uploads?.running) uploads = undefined;
+        const saves = queue();
+        if (!saves) return;
         async function attempt<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
-            if (!active || !sessionStorage.getItem(session)) return fallback;
+            if (offline || saves !== uploads || !sessionStorage.getItem(session)) return fallback;
             try {
                 if (!accessToken()) throw new Error(t('Vuelve a iniciar sesión en Dropbox.'));
                 return await operation();
             } catch (error) {
-                // StorageVfs commits locally first. Never overwrite a newer remote
-                // revision or reload an old remote file after an upload failed.
-                active = false;
-                offline = true;
-                refresh();
-                console.warn('Dropbox', error);
-                warn(t(unavailable));
+                failed(error);
+                schedule(retry);
                 return fallback;
             }
         }
         return {
             list: () => attempt(() => saves.list(), []),
-            read: key => attempt(() => saves.read(key), undefined),
-            replace: (added, removed) => attempt(() => saves.replace(added, removed), undefined),
+            read: key => attempt(() => saves.remote.read(key), undefined),
+            uploadOwner: async () => saves === uploads ? saves.owner : undefined,
+            queued: () => schedule(),
+            // After logout a running game keeps its local Memory Stick.
+            replace: async () => {},
         };
     }
     return {mount, get warning() { return offline ? t(unavailable) : undefined; }};

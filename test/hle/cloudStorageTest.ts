@@ -1,5 +1,5 @@
 import {assert, describe, it} from '../@microtest';
-import {DropboxSaves, indexPath, type Transfer} from '../../src/ui/dropbox_saves';
+import {DropboxSaves, indexPath, SaveUploads, type Transfer} from '../../src/ui/dropbox_saves';
 import {serveSaveMirror, workerSaveMirror} from '../../src/emu/save_mirror_port';
 import {memoryStickDirectories, StorageVfs, type StorageRecord, type SaveMirror} from '../../src/hle/vfs/vfs_storage';
 
@@ -77,8 +77,110 @@ function dropbox() {
         }
         return new Response(files.get(path), {headers: {'Dropbox-API-Result': JSON.stringify({rev})}});
     };
-    return {files, downloads, uploads, open: () => new DropboxSaves(transfer)};
+    return {files, downloads, uploads, transfer, open: () => new DropboxSaves(transfer)};
 }
+
+describe('Background save uploads', () => {
+    function connected(remote: DropboxSaves) {
+        const owner = 'test-owner';
+        let queued = 0;
+        const mirror: SaveMirror = {
+            list: () => uploads.list(), read: key => remote.read(key),
+            uploadOwner: async () => owner, queued: () => queued++,
+            async replace() { throw new Error('Sent file bytes back across the worker port'); },
+        };
+        const card = new StorageVfs('test', memoryStickDirectories, mirror);
+        const db = card['database']();
+        const uploads = new SaveUploads(owner, db, remote);
+        return {owner, db, card, uploads, mirror, notifications: () => queued};
+    }
+
+    it('can read, overwrite and delete a slot while the first upload is stalled', async () => {
+        const cloud = dropbox();
+        await cloud.open().replace([record(slot, 3)], []);
+        let release!: () => void, started!: () => void;
+        const stalled = new Promise<void>(resolve => release = resolve);
+        const uploading = new Promise<void>(resolve => started = resolve);
+        const {card, db, owner, uploads} = connected(new DropboxSaves(async (path, body, rev) => {
+            if (body && path !== indexPath) { started(); await stalled; }
+            return cloud.transfer(path, body, rev);
+        }));
+        await card.replaceFilesAsync([{path: slot, data: data(4)}]);
+        const task = uploads.flush();
+        await uploading;
+        try {
+            assert.equal(new Uint8Array(await card.readAllAsync(slot))[0], 4);
+            await card.replaceFilesAsync([{path: slot, data: data(5)}]);
+            assert.equal(new Uint8Array(await card.readAllAsync(slot))[0], 5);
+            await card.deleteAsync(slot);
+            assert.equal((await card.filterExistingPaths([slot])).size, 0);
+            assert.equal((await (await db).pendingAsync(owner)).length, 1);
+        } finally { release(); }
+        await task;
+        assert.equal((await cloud.open().list()).length, 0);
+        assert.equal((await (await db).pendingAsync(owner)).length, 0);
+    });
+
+    it('resumes a failed batch for the original account only and never queues installed games', async () => {
+        const cloud = dropbox();
+        const {card, db, owner, uploads} = connected(new DropboxSaves(async (path, body, rev) => {
+            if (body) throw new Error('offline');
+            return cloud.transfer(path, body, rev);
+        }));
+        await card.writeAllAsync('PSP/GAME/Test.pbp', data(9));
+        await card.mkdirAsync(dir);
+        await card.replaceFilesAsync([{path: slot, data: data(1)}, {path: file, data: data(7)}]);
+        await assert.catchExceptionAsync(() => uploads.flush());
+        await new SaveUploads('another-user', db, cloud.open()).flush();
+        assert.equal(cloud.uploads.length, 0);
+        const storage = await db;
+        const old = await storage.pendingAsync(owner);
+        assert.equal(old.length, 3);
+        await card.replaceFilesAsync([{path: slot, data: data(2)}]);
+        const first = old.find(entry => entry.key === slot)!;
+        assert.equal(await storage.getAsync(slot, first.stamp), undefined);
+        await storage.acknowledgeAsync([first]);
+        assert.equal((await storage.pendingAsync(owner)).length, 3);
+        await new SaveUploads(owner, db, cloud.open()).flush();
+        assert.equal((await cloud.open().read(slot))!.content[0], 2);
+        assert.equal((await cloud.open().read(file))!.content[0], 7);
+        assert.equal((await cloud.open().list()).length, 3);
+        assert.equal(cloud.uploads.filter(p => p === indexPath).length, 1);
+    });
+
+    it('does not upload a signed-out overwrite or replace a newer remote state on restart', async () => {
+        const cloud = dropbox();
+        const {card, owner, db} = connected(cloud.open());
+        await card.replaceFilesAsync([{path: slot, data: data(1)}]);
+        const newer = {...record(slot, 4), date: new Date(Date.now() + 60000)};
+        await cloud.open().replace([newer], []);
+        const retry = new SaveUploads(owner, db, cloud.open());
+        await assert.catchExceptionAsync(() => retry.flush());
+        assert.equal((await retry.list()).length, 0);
+        const storage = await db;
+        await storage.replaceAsync([[slot, record(slot, 8)]], []);
+        await retry.flush();
+        assert.equal((await cloud.open().read(slot))!.content[0], 4);
+        assert.equal((await storage.pendingAsync(owner)).length, 0);
+    });
+
+    it('notifies the page of a committed worker write without copying its data', async () => {
+        const {mirror, notifications} = connected(dropbox().open());
+        const {port1, port2} = new MessageChannel();
+        try {
+            serveSaveMirror(port1, mirror);
+            const worker = workerSaveMirror(port2);
+            const card = new StorageVfs('test-worker', memoryStickDirectories, worker);
+            await card.replaceFilesAsync([{path: slot, data: data(7)}]);
+            await worker.list();
+            assert.equal(notifications(), 1);
+            assert.equal((await (await card['database']()).pendingAsync('test-owner')).length, 1);
+        } finally {
+            port1.close();
+            port2.close();
+        }
+    });
+});
 
 describe('Dropbox saves', () => {
     it('shares blocks, preserves remote-only files and commits each multi-file change once', async () => {
