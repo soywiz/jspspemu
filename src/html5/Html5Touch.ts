@@ -28,6 +28,7 @@ export class Html5Touch extends PspControllerContributor {
     }
 
     register() {
+        this.root.addEventListener('touchstart', this.preventSelection, {passive: false});
         this.root.addEventListener('pointerdown', this.press);
         this.root.addEventListener('pointermove', this.move);
         this.root.addEventListener('pointerup', this.release);
@@ -38,6 +39,7 @@ export class Html5Touch extends PspControllerContributor {
     }
 
     unregister() {
+        this.root.removeEventListener('touchstart', this.preventSelection);
         this.root.removeEventListener('pointerdown', this.press);
         this.root.removeEventListener('pointermove', this.move);
         this.root.removeEventListener('pointerup', this.release);
@@ -59,6 +61,12 @@ export class Html5Touch extends PspControllerContributor {
         this.pending = this.data.buttons = PspCtrlButtons.none;
         this.updateButtons();
         if (this.stickContact !== undefined) this.resetStick();
+    };
+
+    // Safari can start its selection loupe before selectstart or contextmenu.
+    // Only the pad is pointer-driven. Menu controls still need native taps and scrolling.
+    private preventSelection = (event: TouchEvent) => {
+        if (event.cancelable) event.preventDefault();
     };
 
     private press = (event: PointerEvent) => {

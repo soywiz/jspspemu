@@ -293,6 +293,9 @@ export function checkTouch() {
     touch.register();
     try {
         const start = root.querySelector('[data-psp-button=start]')!;
+        const contact = () => new Event('touchstart', {bubbles: true, cancelable: true});
+        check(!start.dispatchEvent(contact()), 'Block native selection gestures on the virtual pad');
+        check(document.getElementById('game-url')!.dispatchEvent(contact()), 'Keep native touch gestures in text fields');
         for (const type of ['selectstart', 'contextmenu']) {
             const event = () => new Event(type, {bubbles: true, cancelable: true});
             check(!start.dispatchEvent(event()), 'Holding Start must not trigger ' + type);
@@ -333,6 +336,7 @@ export function checkTouch() {
         check(sample() === 0 && touch.data.lx === 128 && touch.data.ly === 128, 'Cancelled inputs must return to neutral');
     } finally {
         touch.unregister();
+        check(root.dispatchEvent(new Event('touchstart', {bubbles: true, cancelable: true})), 'Remove pad gesture handling on stop');
         home.hidden = false;
         root.hidden = true;
         player.classList.remove('has-touch-controls');
