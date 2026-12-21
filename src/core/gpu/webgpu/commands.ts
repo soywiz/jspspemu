@@ -1,6 +1,6 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUShaderStage} from './flags';
 import {GpuStats} from '../gpu_stats';
-import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingEquation, GuBlendingFactor, StencilOperationEnum} from '../gpu_state';
+import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingEquation, GuBlendingFactor, StencilOperationEnum, StencilState} from '../gpu_state';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
@@ -20,6 +20,35 @@ export function expandStencilBits(value: number, bits: number) {
 
 const compare: GPUCompareFunction[] = ['never','always','equal','not-equal','less','less-equal','greater','greater-equal'];
 const operations: GPUStencilOperation[] = ['keep','zero','replace','invert','increment-clamp','decrement-clamp'];
+
+// A 5551 stencil is stored as either 0 or 255. Reserve WebGPU's shared
+// compare/replace reference for 255, so even a conditional INCR sets the
+// entire bit. REPLACE uses the high bit of the original PSP reference.
+const replaceZero: GPUStencilOperation[] = ['keep','zero','zero','invert','replace','zero'];
+const replaceOne: GPUStencilOperation[] = ['keep','zero','replace','invert','replace','zero'];
+
+function stencil5551(stencil: StencilState): GPUStencilFaceState {
+    const ref = stencil.funcRef & stencil.funcMask;
+    const passes = (value: number) => {
+        switch (stencil.func & 7) {
+            case TestFunctionEnum.Always: return true;
+            case TestFunctionEnum.Equal: return ref === value;
+            case TestFunctionEnum.NotEqual: return ref !== value;
+            case TestFunctionEnum.Less: return ref < value;
+            case TestFunctionEnum.LessOrEqual: return ref <= value;
+            case TestFunctionEnum.Greater: return ref > value;
+            case TestFunctionEnum.GreaterOrEqual: return ref >= value;
+            default: return false;
+        }
+    };
+    const zero = passes(0), one = passes(stencil.funcMask);
+    const ops = stencil.funcRef & 0x80 ? replaceOne : replaceZero;
+    return {
+        compare: zero ? (one ? 'always' : 'not-equal') : (one ? 'equal' : 'never'),
+        failOp: ops[stencil.fail], depthFailOp: ops[stencil.zfail], passOp: ops[stencil.zpass],
+    };
+}
+
 // The GE color factors refer to the opposite input.
 const sourceFactors: GPUBlendFactor[] = ['dst','one-minus-dst','src-alpha','one-minus-src-alpha'];
 const destinationFactors: GPUBlendFactor[] = ['src','one-minus-src','src-alpha','one-minus-src-alpha'];
@@ -169,17 +198,18 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
             useStencil && blend?.srcFactor === 'dst-alpha' ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
-        stencil: clearStencil ? {passOp: 'replace'} : useStencil ? {
+        stencil: clearStencil ? {passOp: 'replace'} : !useStencil ? undefined : bits === 1 ? stencil5551(stencil) : {
             compare: compare[stencil.func & 7], failOp: operations[stencil.fail],
             depthFailOp: operations[stencil.zfail], passOp: operations[stencil.zpass],
-        } : undefined,
-        stencilReadMask: useStencil ? stencil.funcMask : 255,
+        },
+        stencilReadMask: useStencil && bits !== 1 ? stencil.funcMask : 255,
         stencilWriteMask: bits && (useStencil || clearStencil) ? ~expandStencilBits(state.data[Op.PMSKA] & 255, bits) & 255 : 0,
     };
 }
 
 export function stencilReference(state: GpuState) {
     const {stencil} = state;
+    if (state.drawPixelFormat === PixelFormat.RGBA_5551 && stencil.enabled) return 255;
     return stencil.func === TestFunctionEnum.Always ?
         expandStencilBits(stencil.funcRef, PixelConverter.framebufferStencilBits(state.drawPixelFormat)) : stencil.funcRef;
 }

@@ -14,7 +14,7 @@ import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Effect} from "../src/core/gpu/webgpu/shaders";
-import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
+import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
@@ -5547,6 +5547,50 @@ describe('gpu', () => {
         state.data[GpuOpCodes.ALPHA] = 0xaa;
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
         assert.equal(blend(), undefined);
+    });
+
+    it('saturates conditional stencil updates to the full 5551 alpha bit', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.STENCILTESTENABLE] = data[GpuOpCodes.ZTESTENABLE] = 1;
+        data[GpuOpCodes.STST] = 0xffff07;
+        data[GpuOpCodes.SOP] = 0x040000; // Increment only on a depth pass.
+        const pipeline = () => pipelineState(state, PrimitiveType.Triangles);
+        assert.equal(pipeline().stencil?.passOp, 'replace');
+        assert.equal(stencilReference(state), 255);
+        assert.equal(pipeline().stencil?.depthFailOp, 'keep');
+        assert.equal(pipeline().stencil?.failOp, 'keep');
+        data[GpuOpCodes.SOP] = 0x020405; // Replace, increment, decrement.
+        data[GpuOpCodes.STST] = 0xff4002;
+        assert.equal(pipeline().stencil?.passOp, 'zero');
+        assert.equal(pipeline().stencil?.depthFailOp, 'replace');
+        assert.equal(pipeline().stencil?.failOp, 'zero');
+        data[GpuOpCodes.PMSKA] = 0x80;
+        assert.equal(pipeline().stencilWriteMask, 0);
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        assert.equal(pipeline().stencil?.depthFailOp, 'increment-clamp');
+        assert.equal(pipeline().stencil?.failOp, 'decrement-clamp');
+    });
+
+    it('compares both possible 5551 stencil values against the masked PSP reference', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        data[GpuOpCodes.SOP] = 0x040202;
+        for (const mask of [0, 0x0f, 0x80, 0xff]) for (const ref of [0, 1, 0x7f, 0x80, 0xff]) {
+            for (let func = 0; func < 8; func++) {
+                data[GpuOpCodes.STST] = (mask << 16) | (ref << 8) | func;
+                const pipeline = pipelineState(state, PrimitiveType.Triangles);
+                for (const stored of [0, 255]) {
+                    const a = ref & mask, b = stored & mask;
+                    const expected = [false, true, a === b, a !== b, a < b, a <= b, a > b, a >= b][func];
+                    const equal = ((stencilReference(state) ^ stored) & pipeline.stencilReadMask) === 0;
+                    const compare = pipeline.stencil!.compare!;
+                    const pass = compare === 'always' || (compare === 'equal' && equal) || (compare === 'not-equal' && !equal);
+                    assert.equal(pass, expected);
+                }
+            }
+        }
     });
 
     it('preserves the mirrored stencil across overlapping triangles blended by destination alpha', () => {

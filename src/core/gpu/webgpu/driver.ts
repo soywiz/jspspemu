@@ -1197,13 +1197,8 @@ export class WebGpuPspDrawDriver {
             pipeline.cullMode = 'none';
         }
         const stencilBits = state.clearing && (state.clearFlags & Clear.Stencil) ? framebufferStencilBits : 0;
-        const stencilStep = framebufferStencilBits < 8 && framebufferStencilBits > 0 ? this.unconditionalStencilStep() : 0;
-        let reference = stencilBits ? this.clearStencilAlpha(input, vs, stride, stencilBits) : stencilReference(state);
-        if (stencilStep && framebufferStencilBits === 1) {
-            reference = stencilStep > 0 ? 255 : 0;
-            pipeline.stencil = {depthFailOp: 'replace', passOp: 'replace'};
-        }
-        const nibble = framebufferStencilBits === 4 ? stencilStep : 0;
+        const reference = stencilBits ? this.clearStencilAlpha(input, vs, stride, stencilBits) : stencilReference(state);
+        const nibble = framebufferStencilBits === 4 ? this.unconditionalStencilStep() : 0;
         const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
         const regions = this.regions(wrap, pageX);
         const groupSprites = throughSprite && !this.preciseBlending && !nibble && !texturePlanes && regions[0]?.left === 0 &&
