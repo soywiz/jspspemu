@@ -10,6 +10,10 @@
 </head>
 <body>
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="psp-cross" viewBox="0 0 32 32"><path d="M7 7l18 18M25 7 7 25"/></symbol>
+    <symbol id="psp-circle" viewBox="0 0 32 32"><circle cx="16" cy="16" r="8.65"/></symbol>
+    <symbol id="psp-square" viewBox="0 0 32 32"><rect x="7.5" y="7.5" width="17" height="17"/></symbol>
+    <symbol id="psp-triangle" viewBox="0 0 32 32"><path d="M16 7.7 25 24H7Z"/></symbol>
     <symbol id="i-exit" viewBox="0 0 32 32"><path d="M17 8V5a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v20a2 2 0 0 0 2 2h11a1 1 0 0 0 1-1v-3M12 16h17m-6-6 6 6-6 6"/></symbol>
     <symbol id="i-volume" viewBox="0 0 32 32"><path d="M3 11h6l7-6v22l-7-6H3zM21 11q5 5 0 10M25 6q10 10 0 20"/></symbol>
     <symbol id="i-psp" viewBox="0 0 32 26"><rect x="1" y="5" width="30" height="16" rx="6"/><path d="M5 13h5m-2.5-2.5v5M13 8h6v10h-6zM23 13h.1m3.3 0h.1m-1.8-1.8h.1m-.1 3.6h.1"/></symbol>
@@ -73,8 +77,8 @@
               </div>
             </div>
             <div class="psp-dialog-controls">
-              <span class="psp-dialog-enter">× Enter</span>
-              <button type="button" data-answer="back">○ Back</button>
+              <span class="psp-dialog-enter"><svg class="psp-mark" aria-hidden="true"><use href="#psp-cross"/></svg><span>Enter</span></span>
+              <button type="button" data-answer="back"><svg class="psp-mark" aria-hidden="true"><use href="#psp-circle"/></svg><span>Back</span></button>
             </div>
           </div>
         </dialog>
@@ -96,10 +100,10 @@
         <div class="touch-side touch-right">
           <button type="button" class="shoulder" data-psp-button="rightTrigger" aria-label="Right trigger">R</button>
           <div class="touch-grid touch-face">
-            <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle"></button>
-            <button type="button" class="west" data-psp-button="square" aria-label="Square">□</button>
-            <button type="button" class="east" data-psp-button="circle" aria-label="Circle">○</button>
-            <button type="button" class="south" data-psp-button="cross" aria-label="Cross"></button>
+            <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle"><svg class="psp-mark" aria-hidden="true"><use href="#psp-triangle"/></svg></button>
+            <button type="button" class="west" data-psp-button="square" aria-label="Square"><svg class="psp-mark" aria-hidden="true"><use href="#psp-square"/></svg></button>
+            <button type="button" class="east" data-psp-button="circle" aria-label="Circle"><svg class="psp-mark" aria-hidden="true"><use href="#psp-circle"/></svg></button>
+            <button type="button" class="south" data-psp-button="cross" aria-label="Cross"><svg class="psp-mark" aria-hidden="true"><use href="#psp-cross"/></svg></button>
           </div>
           <button type="button" class="touch-small" data-psp-button="start">Start</button>
         </div>
@@ -197,8 +201,8 @@
       </div>
       <footer class="legend">
         <span><svg aria-hidden="true"><use href="#i-games"/></svg> <span id="pad-label">Navegar</span></span>
-        <button id="select-action"><b>×</b> Aceptar</button>
-        <button id="back-action"><b>○</b> Atrás</button>
+        <button id="select-action"><svg class="psp-mark" aria-hidden="true"><use href="#psp-cross"/></svg> Aceptar</button>
+        <button id="back-action"><svg class="psp-mark" aria-hidden="true"><use href="#psp-circle"/></svg> Atrás</button>
         <span class="formats">ISO · CSO · CHD · PBP · ELF · PRX · ZIP</span>
       </footer>
     </div>
@@ -297,7 +301,12 @@
     <dl class="key-list">
       <dt>Cruceta</dt><dd><kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd></dd>
       <dt>Stick analógico</dt><dd><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></dd>
-      <dt>△ / □ / × / ○</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
+      <dt class="face-keys">
+        <svg class="psp-mark" role="img" aria-label="Triangle"><use href="#psp-triangle"/></svg>
+        <svg class="psp-mark" role="img" aria-label="Square"><use href="#psp-square"/></svg>
+        <svg class="psp-mark" role="img" aria-label="Cross"><use href="#psp-cross"/></svg>
+        <svg class="psp-mark" role="img" aria-label="Circle"><use href="#psp-circle"/></svg>
+      </dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
       <dt>L / R</dt><dd><kbd>Q</kbd> <kbd>E</kbd></dd>
       <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
       <dt>Guardar estado</dt><dd><kbd>F2</kbd></dd>

@@ -182,7 +182,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .credits a::after { content: '↗'; color: #b6ecff; }
 .legend { bottom: max(3dvh, env(safe-area-inset-bottom)); gap: 2em; font-size: clamp(13px,1.15vw,20px); letter-spacing: .005em; }
 .legend > * { display: flex; align-items: center; gap: .55em; min-height: 40px; }
-.legend b { width: 1.4em; height: 1.4em; display: grid; place-content: center; font-size: 1.2em; border-radius: 50%; background: #0216386b; border: 1px solid #dbf5ffbd; line-height: 1; font-weight: 500; }
+.psp-mark { pointer-events: none; stroke-width: 2.4; stroke-linecap: butt; stroke-linejoin: miter; }
+.legend .psp-mark, .face-keys .psp-mark { width: 1.68em; height: 1.68em; border-radius: 50%; background: #0216386b; border: 1px solid #dbf5ffbd; }
+.face-keys { display: flex; gap: .3em; }
 .legend .formats { margin-left: auto; font-size: .83em; letter-spacing: .06em; color: #b6d8f6; }
 #demos { display: flex; flex-direction: column; gap: 12px; max-width: min(85%, 620px); }
 #demo-search { width: 100%; }
@@ -211,13 +213,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .touch-grid .south { grid-area: 3 / 2; }
 .touch-controls .touch-small { min-width: calc(var(--size) * 1.58); font-size: calc(.3 * var(--size)); text-transform: uppercase; height: calc(.81 * var(--size)); border-radius: 100px; }
 .touch-bottom { display: flex; align-items: center; justify-content: space-between; gap: calc(.25 * var(--size)); width: 100%; }
-.touch-face button { position: relative; font-size: calc(.8 * var(--size)); }
+.touch-face .psp-mark { width: 100%; height: 100%; }
 .touch-right .touch-small { margin-bottom: calc(.5 * var(--size)); }
 .touch-stick { width: calc(1.86 * var(--size)); height: calc(1.86 * var(--size)); flex: none; }
 .touch-stick span { width: 47%; aspect-ratio: 1; border: 1px solid #fff9; border-radius: 50%; background: #d6e5f8ac; pointer-events: none; transform: translate(var(--stick-x, 0), var(--stick-y, 0)); }
-.touch-face .north::before, .touch-face .south::before { content: ''; position: absolute; width: 70%; aspect-ratio: 1; background: currentColor; }
-.touch-face .north::before { clip-path: polygon(50% 4%, 98% 90%, 2% 90%, 50% 4%, 50% 22%, 18% 80%, 82% 80%, 50% 22%); }
-.touch-face .south::before { clip-path: polygon(14% 6%, 50% 42%, 86% 6%, 94% 14%, 58% 50%, 94% 86%, 86% 94%, 50% 58%, 14% 94%, 6% 86%, 42% 50%, 6% 14%); }
 
 @media (orientation:portrait) {
     .has-touch-controls .player-stage { grid-template-rows: auto 1fr; padding-top: max(58px,env(safe-area-inset-top)); background: linear-gradient(180deg,#000 22%,#092448); }
@@ -356,6 +355,7 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     inset-inline: 8%;
     font-size: .73em;
 }
+.psp-dialog-controls > * { display: inline-flex; align-items: center; gap: .2em; }
 .psp-system-dialog button {
     min-width: 3em;
     min-height: 28px;

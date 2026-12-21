@@ -49,6 +49,17 @@ export function checkLauncher() {
     const pad = (index: number) => padCommand({buttons: Array.from({length: 16}, (_, i) => ({pressed: i === index})), axes: [0, 0]} as unknown as Gamepad);
     check(pad(10) === 'home' && pad(0) === 'enter' && pad(13) === 'down' && pad(14) === 'left', 'Gamepad navigation');
     check(!!document.querySelector('#games #choose-file[data-selected]'), 'Local files must be selected on startup');
+    const marks = ['select-action', 'back-action'].map(id => {
+        const face = document.querySelector('#' + id + ' svg');
+        const mark = face?.querySelector('use');
+        if (!face || !mark) throw new Error('Missing PSP button symbol in ' + id);
+        const outer = face.getBoundingClientRect(), inner = mark.getBoundingClientRect();
+        check(inner.width > 0 && Math.abs(outer.left + outer.right - inner.left - inner.right) < 1 &&
+            Math.abs(outer.top + outer.bottom - inner.top - inner.bottom) < 1, 'Center each mark on its button');
+        return inner;
+    });
+    check(Math.abs(marks[0].width - marks[1].width) < 1 && Math.abs(marks[0].height - marks[1].height) < 1,
+        'Cross and circle should have the same visual size');
     // Finish the section's horizontal entrance before measuring vertical navigation.
     for (const animation of document.querySelector('#games')!.getAnimations()) animation.finish();
     const disc = document.querySelector('.disc')!.getBoundingClientRect();
@@ -199,6 +210,10 @@ export function checkTouch() {
     const sample = () => { touch.computeFrame(); return touch.data.buttons; };
     touch.register();
     try {
+        for (const button of root.querySelectorAll<HTMLButtonElement>('.touch-face button')) {
+            const icon = button.querySelector('use');
+            check(icon?.getAttribute('href') === '#psp-' + button.dataset.pspButton, 'Match the icon to the PSP input');
+        }
         send('pointerdown', 1, cross);
         send('pointerup', 1, cross);
         check(sample() === Button.cross, 'A complete tap between frames must reach the PSP');

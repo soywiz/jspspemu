@@ -24,7 +24,9 @@ export async function checkDialogs() {
     const press = (key: string) => dialog.dispatchEvent(new KeyboardEvent('keydown', {key, cancelable: true}));
     const check = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
     const selection = picker();
+    const hints = () => Array.from(dialog.querySelectorAll('.psp-dialog-controls use'), use => use.getAttribute('href')).join();
     try {
+        check(hints() === '#psp-cross,#psp-circle', 'Show cross for confirm and circle for cancel');
         const buttons = dialog.querySelectorAll<HTMLButtonElement>('.psp-save-icons button');
         const center = buttons[1].getBoundingClientRect().top;
         const below = buttons[2].getBoundingClientRect().top;
@@ -49,6 +51,10 @@ export async function checkDialogs() {
         press('ArrowLeft');
         press('Enter');
         check(await question === true && !dialog.open, 'A queued dialog must allow immediate confirmation');
+        const swapped = dialogs.show('Continue?', {yesNo: true, swapButtons: true});
+        check(hints() === '#psp-circle,#psp-cross', 'Swap the symbols with the PSP confirm button');
+        press('d');
+        check(await swapped === true, 'Circle should confirm the swapped dialog');
     } finally {
         dialogs.dismissAll();
     }

@@ -131,8 +131,10 @@ export class SystemDialogs {
         this.decline.textContent = noLabel;
         this.decline.hidden = !yesNo;
         this.back.hidden = canCancel === false;
-        this.enterHint.textContent = `${swapButtons ? '○' : '×'} ${enterLabel}`;
-        this.back.textContent = `${swapButtons ? '×' : '○'} ${backLabel}`;
+        this.enterHint.querySelector('use')!.setAttribute('href', swapButtons ? '#psp-circle' : '#psp-cross');
+        this.back.querySelector('use')!.setAttribute('href', swapButtons ? '#psp-cross' : '#psp-circle');
+        this.enterHint.querySelector('span')!.textContent = enterLabel;
+        this.back.querySelector('span')!.textContent = backLabel;
         this.position();
         this.dialog.showModal();
         if (this.picker) {
