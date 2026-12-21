@@ -1062,8 +1062,10 @@ export class WebGpuPspDrawDriver {
             if (texture.hasClut && drawIndices.length > 4) {
                 params.int('textureBounds', 0);
                 effects |= Effect.AtlasQuads;
-            } else if (!texture.hasClut && !Memory.isVramAddress(spriteMip.address) &&
-                texture.wrapU === WrapMode.Clamp && texture.wrapV === WrapMode.Clamp) {
+            } else if (!sampling?.pixelMapped && !Memory.isVramAddress(spriteMip.address) &&
+                (texture.hasClut || (texture.wrapU === WrapMode.Clamp && texture.wrapV === WrapMode.Clamp))) {
+                // A single paletted strip can scroll a subrectangle with
+                // REPEAT set. panelBounds rejects UVs that actually wrap.
                 const bounds = panelBounds(input, vs, drawIndices, texture);
                 if (bounds) {
                     params.int('textureBounds', bounds.x.lo, bounds.y.lo, bounds.x.hi, bounds.y.hi);

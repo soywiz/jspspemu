@@ -1065,6 +1065,51 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps a scrolling palette strip inside its source rows without disabling repeat', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TPSM] = PixelFormat.PALETTE_T8;
+        data[Op.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        data[Op.TWRAP] = 0;
+        new Uint32Array(state.texture.clut.snapshot.buffer).set([0xff0000ff, 0xff00ff00, 0xffff0000]);
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sb(address + y * 16 + x, y >= 2 && y < 10 ? 1 + (x & 1) : 0);
+        }
+        const strip = (y: number, v: number) => {
+            const vertices = Int16Array.of(
+                0, v + 8, 0, y + 8, 0, 0, v, 0, y, 0,
+                16, v + 8, 16, y + 8, 0, 16, v, 16, y, 0);
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [strip(-4, 2), strip(4, 2), strip(12, 14)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.setFramebufferSize(1920, 1088);
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            assert.ok(((await pixels(driver))(13, 15) & 255) > 0);
+            driver.preciseBlending = false;
+            for (const scale of [1, 2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (const y of [4 * scale - 1, 4 * scale]) {
+                    const sample = color(3 * scale, y);
+                    assert.equal(sample & 255, 0);
+                    if (scale > 1) assert.ok((sample & 0xff00) > 0 && (sample & 0xff0000) > 0);
+                }
+                // The third quad deliberately crosses the texture boundary.
+                assert.equal(color(3 * scale, 13 * scale), 255);
+                assert.equal(color(3 * scale, 17 * scale) & 255, 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps bilinear samples inside direct-color panel corners and one-texel borders', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
