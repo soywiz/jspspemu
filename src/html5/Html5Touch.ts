@@ -114,11 +114,16 @@ export class Html5Touch extends PspControllerContributor {
         if (radius <= 0) return;
         const dx = x - (bounds.left + bounds.width / 2);
         const dy = y - (bounds.top + bounds.height / 2);
-        const distance = Math.max(radius, Math.hypot(dx, dy));
-        this.data.x = dx / distance;
-        this.data.y = dy / distance;
-        this.stick.style.setProperty('--stick-x', `${this.data.x * radius}px`);
-        this.stick.style.setProperty('--stick-y', `${this.data.y * radius}px`);
+        // The cap moves in a circle, but the PSP accepts a square range of axis values.
+        // Scale along the same ray so half travel still gives half throw at any angle.
+        const distance = Math.hypot(dx, dy);
+        const travel = Math.min(1, distance / radius);
+        const gain = distance ? travel / Math.max(Math.abs(dx), Math.abs(dy)) : 0;
+        this.data.x = dx * gain;
+        this.data.y = dy * gain;
+        const visual = radius / Math.max(radius, distance);
+        this.stick.style.setProperty('--stick-x', `${dx * visual}px`);
+        this.stick.style.setProperty('--stick-y', `${dy * visual}px`);
     }
 
     private resetStick() {

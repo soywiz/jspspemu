@@ -21,7 +21,13 @@ html, body, .player, dialog, button, a, .pages section, .game-list {
     touch-action: manipulation;
     touch-action: pan-x pan-y;
 }
-body, button, a { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; user-select: none; }
+body, button, button *, a, .touch-controls, .touch-controls * {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+input, textarea { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
 button, select, input, a { font: inherit; color: inherit; }
 button, a { cursor: pointer; background: none; border: 0; padding: 0; text-decoration: none; }
 button:disabled { opacity: .43; cursor: default; }

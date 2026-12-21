@@ -38,6 +38,13 @@ const stateSlot = element<HTMLSelectElement>('save-state-slot');
 const saveStateButton = element<HTMLButtonElement>('save-state');
 const loadStateButton = element<HTMLButtonElement>('load-state');
 const touchControls = element('touch-buttons');
+for (const name of ['selectstart', 'contextmenu']) {
+    player.addEventListener(name, event => {
+        const target = event.target;
+        const node = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        if (node?.closest('button, .touch-controls')) event.preventDefault();
+    });
+}
 const touchToggle = element<HTMLButtonElement>('toggle-touch');
 const developerPanel = element<HTMLDialogElement>('developer-tools');
 const developerToggle = element<HTMLButtonElement>('show-developer-tools');

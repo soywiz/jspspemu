@@ -292,6 +292,12 @@ export function checkTouch() {
     const sample = () => { touch.computeFrame(); return touch.data.buttons; };
     touch.register();
     try {
+        const start = root.querySelector('[data-psp-button=start]')!;
+        for (const type of ['selectstart', 'contextmenu']) {
+            const event = () => new Event(type, {bubbles: true, cancelable: true});
+            check(!start.dispatchEvent(event()), 'Holding Start must not trigger ' + type);
+            check(document.getElementById('game-url')!.dispatchEvent(event()), 'Keep text editing available');
+        }
         for (const button of root.querySelectorAll<HTMLButtonElement>('.touch-face button')) {
             const icon = button.querySelector('use');
             check(icon?.getAttribute('href') === '#psp-' + button.dataset.pspButton, 'Match the icon to the PSP input');
@@ -304,12 +310,27 @@ export function checkTouch() {
         send('pointerdown', 3, cross);
         send('pointerdown', 4, stick, .9, .5);
         check(sample() === (Button.right | Button.up | Button.cross) && touch.data.lx > 245, 'Diagonal plus action plus analog');
+        const base = root.querySelector<HTMLElement>(stick)!;
+        const width = base.getBoundingClientRect().width;
+        const radius = (width - base.querySelector('span')!.offsetWidth) / 2;
+        for (const x of [-1, 1]) for (const y of [-1, 1]) {
+            const edge = radius / (Math.SQRT2 * width);
+            send('pointermove', 4, stick, .5 + x * edge, .5 + y * edge);
+            check(touch.data.x === x && touch.data.y === y, 'Full throw must reach both PSP axis limits');
+            const offset = (axis: string) => parseFloat(base.style.getPropertyValue('--stick-' + axis));
+            check(Math.abs(Math.hypot(offset('x'), offset('y')) - radius) < .01, 'Thumb stays on the circular rim');
+        }
+        send('pointermove', 4, stick, .5 + radius / width * .4, .5 + radius / width * .3);
+        check(Math.abs(touch.data.x - .5) < .005 && Math.abs(touch.data.y - .375) < .005, 'Half throw keeps direction and walking speed');
+        send('pointermove', 4, stick, .5, .5);
+        check(touch.data.lx === 128 && touch.data.ly === 128, 'Neutral while held');
         send('pointermove', 2, pad, .18, .5);
         send('pointerup', 3, cross);
         check(sample() === Button.left, 'Slide without lifting, release independent action');
         send('pointercancel', 2, pad);
+        send('pointermove', 4, stick, .1, .9);
         send('lostpointercapture', 4, stick);
-        check(sample() === 0 && touch.data.lx === 128, 'Cancelled inputs must return to neutral');
+        check(sample() === 0 && touch.data.lx === 128 && touch.data.ly === 128, 'Cancelled inputs must return to neutral');
     } finally {
         touch.unregister();
         home.hidden = false;
