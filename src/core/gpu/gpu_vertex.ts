@@ -250,6 +250,7 @@ export interface TextureFootprint {
 
 const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
 const identityTransform = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
+const identityProjection = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const unitProjection = [1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0];
 
 export function hasIdentityWorldView(state: GpuState) {
@@ -1037,6 +1038,41 @@ export class OptimizedBatch {
         if (end > 0 && end + 2 < mip.sampledHeight) return Math.ceil(end) + 2;
     }
 
+    // A post-processing strip can cover the viewport with pairs of top and
+    // bottom vertices. With W = 1 and horizontal edges, V varies only with Y.
+    // Short UVs in 3D are unsigned fractions, unlike through-mode texels.
+    private sampledProjectedStripRows(state: GpuState, format: VertexInfo) {
+        const {texture, viewport, worldMatrix: world} = state;
+        const mip = texture.mipmap;
+        if (!this.drawBuffer.renderer?.fastTextureScale || this.indexCount < 4 || this.indexCount > 128 || (this.indexCount & 1) ||
+            format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short || format.hasIndex ||
+            format.hasWeight || format.realMorphingVertexCount !== 1 || mip.textureHeight !== mip.sampledHeight ||
+            texture.pixelFormat !== PixelFormat.RGBA_8888 || texture.wrapV !== WrapMode.Clamp ||
+            texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || texture.offsetV !== 0 ||
+            !identityTransform.every((v, i) => state.viewMatrix[i] === v) ||
+            !identityProjection.every((v, i) => state.projectionMatrix[i] === v) ||
+            world[1] !== 0 || world[3] !== 0 || world[6] !== 0 || world[7] !== 0 || world[10] !== 1 ||
+            !(viewport.height < 0) || !Number.isInteger(viewport.height) || !Number.isInteger(viewport.y - state.offset.y)) return;
+
+        const data = this.drawBuffer.getData();
+        const view = new DataView(data.buffer, data.byteOffset + this.dataLow, this.dataHigh - this.dataLow);
+        let lastX = -Infinity, lastV = 0;
+        for (let i = this.indexLow; i < this.indexHigh; i += 2) {
+            const a = this.drawBuffer.indices[i] * format.size, b = this.drawBuffer.indices[i + 1] * format.size;
+            if (Math.max(a, b) + format.size > view.byteLength) return;
+            const x = format.positionOffset, y = x + 2, v = format.textureOffset + 2;
+            const column = view.getInt16(a + x, true);
+            const bottomV = view.getUint16(b + v, true);
+            if (column <= lastX || column !== view.getInt16(b + x, true) ||
+                view.getInt16(a + y, true) !== 0 || view.getInt16(b + y, true) / 32768 * world[4] !== -2 ||
+                view.getUint16(a + v, true) !== 0 || !bottomV || (lastV && lastV !== bottomV)) return;
+            lastX = column;
+            lastV = bottomV;
+        }
+        const end = lastV / 32768 * texture.scaleV * mip.textureHeight;
+        if (end > 0 && end <= 272) return Math.ceil(end) + 2;
+    }
+
     // Floating-point post-processing draws often reference a complete 512-row
     // display page while sampling just a few rows. Through V is in texels
     // even when TSIZE exceeds the GE's 512 addressable rows. Keep a filter
@@ -1091,6 +1127,9 @@ export class OptimizedBatch {
         }
         if (format.transform2D && !pair && format.position === NumericEnum.Float && format.texture === NumericEnum.Float) {
             return this.sampledFloatRows(texture, format);
+        }
+        if (!format.transform2D && this.primType === PrimitiveType.TriangleStrip) {
+            return this.sampledProjectedStripRows(state, format);
         }
         const quad = pair || (!sprites && this.indexCount === 4);
         // Larger strips use the driver's affine interpolation path.

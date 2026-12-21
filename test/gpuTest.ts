@@ -391,6 +391,64 @@ describe('gpu', () => {
         assert.equal(copy(272, 4.25), undefined);
     });
 
+    it('bounds normalized orthographic strip copies before they reach the eDRAM mirror', () => {
+        const state = new GpuState(), data = state.data;
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.worldMatrix.set([4,0,0, 0,-4,0, 0,0,0, -1,1,1]);
+        state.viewMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        data[GpuOpCodes.VIEWPORTX1] = float24(128);
+        data[GpuOpCodes.VIEWPORTY1] = float24(-64);
+        data[GpuOpCodes.VIEWPORTX2] = data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        data[GpuOpCodes.OFFSETX] = 1920 * 16;
+        data[GpuOpCodes.OFFSETY] = 1984 * 16;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x154000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.TEXSCALEU] = float24(1.875);
+        data[GpuOpCodes.TEXSCALEV] = float24(2);
+        data[GpuOpCodes.VERTEXTYPE] = 0x102;
+        const draw = new OptimizedDrawBuffer(new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE));
+        const vertices = new Uint16Array(50);
+        for (let i = 0; i < 5; i++) {
+            const x = i * 4096;
+            vertices.set([x,0,x,0,32767, x,8704,x,16384,32767], i * 10);
+        }
+        const rows = (scale = 4) => {
+            let result: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { result = end; return undefined; }});
+            draw.reset();
+            draw.addVertices(new Uint8Array(vertices.buffer), 10, vertices.byteLength);
+            draw.createBatch(state, PrimitiveType.TriangleStrip);
+            return result;
+        };
+        assert.equal(rows(), 274);
+        assert.equal(rows(0), undefined);
+        data[GpuOpCodes.TEXSCALEV] = float24(1);
+        assert.equal(rows(), 138);
+        data[GpuOpCodes.TEXSCALEV] = float24(2);
+        vertices[26] = 12000;
+        assert.equal(rows(), undefined);
+        vertices[26] = 8704;
+        vertices[48] = 14000;
+        assert.equal(rows(), undefined);
+        vertices[48] = 16384;
+        state.projectionMatrix[11] = 1;
+        assert.equal(rows(), undefined);
+        state.projectionMatrix[11] = 0;
+        state.worldMatrix[1] = 0.125;
+        assert.equal(rows(), undefined);
+        state.worldMatrix[1] = 0;
+        data[GpuOpCodes.TEXOFFSETV] = float24(0.5);
+        assert.equal(rows(), undefined);
+        data[GpuOpCodes.TEXOFFSETV] = 0;
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(rows(), undefined);
+    });
+
     it('bounds every sprite in a reduced framebuffer copy before capturing neighbouring VRAM', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
