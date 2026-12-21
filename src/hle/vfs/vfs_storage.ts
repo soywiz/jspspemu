@@ -5,6 +5,8 @@ import {MyStorage, indexedDbOpenAsync} from "./indexeddb";
 import {fatAliasFormatter, nextFatAlias, plainFatName} from "./fat_names";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 
+export const memoryStickDirectories = ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA', 'PSP/SAVESTATES'];
+
 export interface StorageRecord {
     name: string;
     content: Uint8Array;
@@ -318,6 +320,21 @@ export class StorageVfs extends Vfs {
         };
         if (this.queued) void this.enqueue(async () => close(), false);
         else close();
+    }
+
+    // Host browsing must not assign FAT aliases. Read one entry at a time
+    // because each IndexedDB record includes the entire file, even for states.
+    async browseAsync(name: string, signal?: AbortSignal) {
+        const db = await this.database();
+        const entries = [];
+        for (const node of this.directoryMembers(await this.paths(db), name)) {
+            if (signal?.aborted) break;
+            const leaf = baseName(node.name);
+            if (!leaf || leaf === '.' || leaf === '..' || leaf.includes('\\')) continue;
+            const record = await this.record(db, node);
+            if (record?.exists) entries.push({...toStat(record), name: leaf});
+        }
+        return entries;
     }
 
     private async enumerate(name: string) {

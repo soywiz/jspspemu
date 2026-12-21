@@ -20,6 +20,8 @@
     <symbol id="i-trash" viewBox="0 0 32 32"><path d="M5 8h22M12 8V4h8v4M8 8l1 20h14l1-20M13 13v10m6-10v10"/></symbol>
     <symbol id="i-install" viewBox="0 0 32 32"><path d="M16 3v15m-6-6 6 6 6-6M7 16H5l-3 7v4h28v-4l-3-7h-2M3 22h8l2 2h6l2-2h8"/></symbol>
     <symbol id="i-url" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13"/><ellipse cx="16" cy="16" rx="6.3" ry="13"/><path d="M3 16h26M6 8.5q10 4 20 0M6 23.5q10-4 20 0"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 32 32"><path d="M3 9V7a2 2 0 0 1 2-2h7l4 4h11a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9Zm0 4h26"/></symbol>
+    <symbol id="i-file" viewBox="0 0 32 32"><path d="M7 3h12l6 6v20H7zM18 3v7h7M12 16h8m-8 5h6"/></symbol>
     <symbol id="i-card" viewBox="0 0 32 32"><path d="M7 3h13l5 5v21H7zM11 4v7h9V4m-5.8 0v7m-2.7 9h9m-9 4h6"/></symbol>
     <symbol id="i-full" viewBox="0 0 32 32"><path d="M4 12V5h7m10 0h7v7m0 8v7h-7m-10 0H4v-7" stroke-width="2.4"/></symbol>
     <symbol id="i-back" viewBox="0 0 32 32"><path d="M15 6 5 16l10 10M5 16h22"/></symbol>
@@ -149,6 +151,7 @@
         </section>
         <section id="settings" aria-label="Configuración" hidden>
           <button type="button" class="entry" id="show-cloud"><svg aria-hidden="true"><use href="#i-dropbox"/></svg><span>Dropbox<small><span id="cloud-state">Memory Stick</span></small></span></button>
+          <button type="button" class="entry" id="show-stick" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-card"/></svg><span>Explorar Memory Stick<small>Ver carpetas y descargar archivos</small></span></button>
           <button type="button" class="entry" id="show-filter"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>Filtro de texturas<small><span id="filter-value"></span></small></span></button>
           <button type="button" class="entry" id="show-scale"><svg aria-hidden="true"><use href="#i-scale"/></svg><span>Escala de renderizado<small><span id="scale-value"></span></small></span></button>
           <button type="button" class="entry" id="show-backend"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Motor de CPU<small id="backend-value"></small></span></button>
@@ -227,6 +230,13 @@
         <button type="submit" class="button primary" id="open-url">Cargar</button>
       </form>
       <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog id="stick" aria-labelledby="stick-heading" aria-describedby="stick-path">
+      <h2 id="stick-heading">Memory Stick</h2>
+      <div id="stick-path" dir="ltr" aria-live="polite"></div>
+      <div id="stick-entries"></div>
+      <p role="status" id="stick-status"></p>
+      <form method="dialog"><button class="button" id="stick-back">Volver</button></form>
     </dialog>
     <dialog id="cloud" aria-labelledby="cloud-heading">
       <h2 id="cloud-heading">Dropbox</h2>

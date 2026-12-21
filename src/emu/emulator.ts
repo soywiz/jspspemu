@@ -48,7 +48,7 @@ import {ModuleManager} from "../hle/manager/module";
 import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
-import {StorageVfs} from "../hle/vfs/vfs_storage";
+import {memoryStickDirectories, StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
 import {MemoryVfs} from "../hle/vfs/vfs_memory";
@@ -412,7 +412,7 @@ export class Emulator {
         } else {
             this.emulatorVfs = new EmulatorVfs(this.context);
             this.ms0Vfs = new MountableVfs().mountVfs('/', new MemoryVfs());
-            this.storageVfs = new StorageVfs(this.storageKey, ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA', 'PSP/SAVESTATES']);
+            this.storageVfs = new StorageVfs(this.storageKey, memoryStickDirectories);
             this.fileManager.mount('host0', new MemoryVfs()).mount('flash0', new UriVfs('data/flash0'));
         }
 

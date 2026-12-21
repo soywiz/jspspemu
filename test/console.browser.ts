@@ -56,6 +56,30 @@ export function checkLauncher() {
     key('Escape');
 }
 
+export async function checkMemoryStick() {
+    const modal = document.querySelector<HTMLDialogElement>('#stick')!;
+    const folder = async (name: string) => {
+        for (let i = 0; i < 80; i++) {
+            const row = Array.from(modal.querySelectorAll('button.folder')).find(b => b.textContent === name);
+            if (row) return row as HTMLButtonElement;
+            await new Promise(resolve => setTimeout(resolve, 16));
+        }
+        throw new Error('Missing Memory Stick folder ' + name);
+    };
+    document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+    document.getElementById('show-stick')!.click();
+    (await folder('PSP')).click();
+    (await folder('SAVEDATA')).click();
+    const back = () => document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'd', bubbles: true, cancelable: true}));
+    back();
+    check(await folder('SAVEDATA') === document.activeElement, 'Back should restore the folder selection');
+    back();
+    check(await folder('PSP') === document.activeElement, 'Back should restore the root selection');
+    back();
+    check(!modal.open, 'Back closes the root');
+    document.querySelector<HTMLButtonElement>('[aria-controls=games]')!.click();
+}
+
 // Use a disposable browser context. Verify actual byte counts and cancellation
 // against the bundled ISO, without touching saves or connecting to Dropbox.
 export async function checkInstall() {

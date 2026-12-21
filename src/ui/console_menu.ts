@@ -79,7 +79,11 @@ export function setupMenu(home: () => void, back: () => void) {
             return true;
         }
         if (modal) {
-            if (key === 'back' || key === 'home') { modal.requestClose ? modal.requestClose() : modal.close(); return true; }
+            if (key === 'back' || key === 'home') {
+                if (modal.requestClose) modal.requestClose();
+                else if (modal.dispatchEvent(new Event('cancel', {cancelable: true}))) modal.close();
+                return true;
+            }
             if (focus instanceof HTMLSelectElement && (key === 'left' || key === 'right')) {
                 const index = focus.selectedIndex + (key === 'left' ? -1 : 1);
                 if (focus.options[index] && !focus.options[index].disabled) {

@@ -11,6 +11,7 @@ import { setupMenu } from './ui/console_menu';
 import { paintWaves } from './ui/waves';
 import { GameLibrary } from './ui/game_library';
 import { setupGamePreview } from './ui/game_preview';
+import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
 
 globalReferenced();
@@ -791,6 +792,7 @@ element('copy-link').addEventListener('click', async () => {
 
 
 showHome(true);
+setupMemoryStick();
 setupDropbox(confirmAction, () => playing || loading, () => menu.select(2));
 const fragment = location.hash.slice(1);
 if (fragment && !new URLSearchParams(fragment).has('access_token')) void load(fragment);

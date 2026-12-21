@@ -552,6 +552,14 @@ dialog:not(.psp-system-dialog, .developer-panel) form[method=dialog]:not(.action
 #choice-buttons, #cloud-actions { width: min(100%, 28em); margin-inline: auto; }
 #choice-buttons [aria-pressed=true]::before { content: '✓'; color: #a9efff; }
 #choice-buttons { max-height: 55dvh; overflow-y: auto; padding: 3px; scrollbar-width: thin; }
+#stick-path { font: .95em/1.5 ui-monospace, monospace; color: #b7eaff; overflow-wrap: anywhere; margin-bottom: .85em; }
+#stick-entries { display: grid; max-height: min(52dvh, 23em); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#stick-entries .button { min-width: 0; width: 100%; gap: .8em; }
+#stick-entries bdi { text-align: start; flex: 1; overflow-wrap: anywhere; }
+#stick-entries small { flex: none; font-variant-numeric: tabular-nums; color: #c4e7ff; }
+#stick-entries svg { color: #ace6ff; }
+#stick-entries svg:last-child { font-size: .82em; }
+#stick-entries .folder svg:last-child { transform: rotate(180deg); }
 #controls-dialog .key-list { text-align: start; }
 @media (max-width:560px) {
     dialog:not(.psp-system-dialog, .developer-panel) { background: #07214bea; }
