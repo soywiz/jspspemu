@@ -8,14 +8,28 @@ const esbuild = require('esbuild');
 test('the console starts on Games, keeps launch actions in order and puts CPU settings in developer tools', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     const games = html.match(/<section id="games"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
-    assert.deepEqual([...games.matchAll(/<button[^>]* id="([^"]+)"/g)].map(match => match[1]).slice(0, 3),
-        ['choose-file', 'install-game', 'show-url']);
+    assert.deepEqual([...games.matchAll(/<button[^>]* id="([^"]+)"/g)].map(match => match[1]).slice(0, 5),
+        ['resume', 'close-game', 'choose-file', 'install-game', 'show-url']);
+    assert.match(games, /id="resume" hidden/);
+    assert.match(games, /id="close-game" hidden/);
     assert.match(games, /id="show-url"[\s\S]*<ul id="installed-games"/);
     assert.doesNotMatch(html, /id="show-library"/);
     assert.match(html, /<section id="settings"[^>]*>(?:(?!<\/section>)[\s\S])*id="show-backend"/);
     assert.match(html, /<dialog[^>]+id="developer-tools"[^>]*>(?:(?!<\/dialog>)[\s\S])*id="cpu-backend"/);
     assert.equal(new Set([...html.matchAll(/data-psp-button="([^"]+)"/g)].map(match => match[1])).size, 12);
     assert.match(html, /data-psp-stick/);
+});
+
+test('launcher provides sound controls, PSP technology credits and library links', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    assert.match(html, /id="toggle-sounds"/);
+    const about = html.match(/<section id="about"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
+    for (const name of ['Web Audio', 'Web Workers', 'WebGPU', 'WebAssembly', 'JavaScript dynarec']) {
+        assert.ok(about.includes(name), name);
+    }
+    for (const library of ['openh264-kmp', 'wasm-audio-decoders', 'swf2es', 'fzstd', 'lzma-wasm', 'carta3', 'jpeg-js']) {
+        assert.ok(about.includes('/' + library + '"'), library);
+    }
 });
 
 test('starts WebGPU at 4× and keeps the software display at native PSP resolution', async () => {

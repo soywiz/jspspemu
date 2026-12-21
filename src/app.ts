@@ -67,6 +67,8 @@ let frameRateTimer: number | undefined;
 
 const launcher = element('launcher');
 const resume = element('resume');
+const closeGame = element<HTMLButtonElement>('close-game');
+const homeTitle = document.title;
 const dialog = (id: string) => element<HTMLDialogElement>(id);
 const states = dialog('state-dialog');
 const library = new GameLibrary();
@@ -93,12 +95,14 @@ function showHome(home: boolean) {
     launcher.hidden = !home;
     screen.inert = home;
     resume.hidden = !playing;
+    closeGame.hidden = !playing;
+    element('resume-title').textContent = game.textContent;
     controller?.setMenuOpen(home);
     updateTouchControls();
     wakeBar();
     if (home) {
         menu.select(0, false);
-        if (playing) resume.focus({preventScroll: true});
+        if (playing) menu.highlight(resume, true);
     } else if (playing) screen.focus({preventScroll: true});
 }
 function focusPlayer() {
@@ -111,6 +115,24 @@ element('back-home').onclick = () => {
     showHome(true);
 };
 resume.onclick = () => showHome(false);
+if (closeGame) closeGame.onclick = async () => {
+    if (!playing || changingState || !await confirmAction('Cerrar juego actual', 'Se perderá el progreso que no hayas guardado.')) return;
+    controller?.stop();
+    currentLaunch = undefined;
+    playing = false;
+    watchFrameRate();
+    game.textContent = '';
+    game.removeAttribute('title');
+    status.hidden = true;
+    share.disabled = true;
+    document.title = homeTitle;
+    document.getElementById('dynamic-favicon')?.remove();
+    history.replaceState(null, '', location.pathname + location.search);
+    updateStateControls();
+    updateDemoButtons();
+    showHome(true);
+    menu.highlight(choose, true);
+};
 player.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') wakeBar(); });
 player.addEventListener('pointerdown', e => { if (!touchControls.contains(e.target as Node)) wakeBar(); });
 function openPlayerDialog(modal: HTMLDialogElement) {
@@ -239,6 +261,7 @@ function updateTouchControls() {
     if (touchControls.hidden) controller?.clearTouchControls();
 }
 function updateStateControls() {
+    closeGame.disabled = changingState;
     saveStateButton.disabled = !playing || loading || changingState;
     stateSlot.disabled = saveStateButton.disabled;
     loadStateButton.disabled = saveStateButton.disabled || !controller?.hasStateInSlot(Number(stateSlot.value));

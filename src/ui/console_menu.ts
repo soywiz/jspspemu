@@ -1,3 +1,5 @@
+import {cue, setupMenuAudio} from './menu_audio';
+
 // The menu uses the same standard gamepad mapping as the PSP input contributor.
 type Command = 'up' | 'down' | 'left' | 'right' | 'enter' | 'back' | 'home' | 'remove';
 
@@ -20,6 +22,7 @@ const keys = new Map<string, Command>([
 
 export function setupMenu(home: () => void, back: () => void) {
     const launcher = document.getElementById('launcher')!;
+    setupMenuAudio(launcher);
     const bar = launcher.querySelector<HTMLElement>('.tabs')!;
     const tabs = Array.from(bar.querySelectorAll('button'));
     const sections = tabs.map(button => document.getElementById(button.getAttribute('aria-controls')!)!);
@@ -56,7 +59,10 @@ export function setupMenu(home: () => void, back: () => void) {
         if (selected) highlight(selected, focus);
     }
     tabs.forEach((tab, i) => {
-        tab.onclick = () => select(i);
+        tab.onclick = () => {
+            if (i !== current) cue();
+            select(i);
+        };
         sections[i].addEventListener('focusin', e => {
             if (e.target instanceof HTMLElement && !e.target.matches('input, .remove-game')) highlight(e.target, false);
         });
@@ -90,7 +96,9 @@ export function setupMenu(home: () => void, back: () => void) {
             const list = items(modal);
             const i = list.indexOf(focus as HTMLElement);
             const step = key === 'up' || key === 'left' ? -1 : 1;
-            list[(i + step + list.length) % list.length]?.focus();
+            const next = list[(i + step + list.length) % list.length];
+            if (next && next !== focus && !launcher.hidden) cue();
+            next?.focus();
             return true;
         }
         if (launcher.hidden) {
@@ -103,6 +111,7 @@ export function setupMenu(home: () => void, back: () => void) {
             if (current && key !== 'home') select(0);
             else back();
         } else if (key === 'left' || key === 'right') {
+            cue();
             select(current + (key === 'left' ? -1 : 1));
         } else if (key === 'enter') {
             (selection.get(scope) ?? items(scope)[0])?.click();
@@ -111,6 +120,7 @@ export function setupMenu(home: () => void, back: () => void) {
             const i = list.indexOf((focus instanceof HTMLInputElement ? focus : selection.get(scope))!);
             const step = key === 'up' ? -1 : 1;
             const next = list[(i + step + list.length) % list.length];
+            if (next && i !== list.indexOf(next)) cue();
             if (next instanceof HTMLInputElement) next.focus();
             else if (next) highlight(next, true);
         }

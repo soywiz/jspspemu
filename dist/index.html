@@ -10,6 +10,8 @@
 </head>
 <body>
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-stop" viewBox="0 0 32 32"><rect x="6" y="6" width="20" height="20" rx="3"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 32 32"><path d="M3 11h6l7-6v22l-7-6H3zM21 11q5 5 0 10M25 6q10 10 0 20"/></symbol>
     <symbol id="i-psp" viewBox="0 0 32 26"><rect x="1" y="5" width="30" height="16" rx="6"/><path d="M5 13h5m-2.5-2.5v5M13 8h6v10h-6zM23 13h.1m3.3 0h.1m-1.8-1.8h.1m-.1 3.6h.1"/></symbol>
     <symbol id="i-games" viewBox="0 0 32 32"><path d="M8 6q-3 .2-4 4L2 20q-.3 5 4 3l5-5h10l5 5q4 2 4-3l-2-10q-1-4-4-4l-5 1h-6z"/><path d="M6.5 12.5h6m-3-3v6m12.8-4.8h.1m-.1 4.1h.1m-2.2-2h.1m4.2 0h.1" stroke-width="2.3"/></symbol>
     <symbol id="i-demos" viewBox="0 0 32 32"><rect x="3" y="1" width="11" height="11" rx="2.4"/><rect x="18" y="1" width="11" height="11" rx="2.4"/><rect x="3" y="16" width="11" height="11" rx="2.4"/><rect x="18" y="16" width="11" height="11" rx="2.4"/></symbol>
@@ -103,7 +105,6 @@
     <header class="system-bar">
       <div class="brand"><svg aria-hidden="true"><use href="#i-psp"/></svg>jspspemu</div>
       <button id="home-button" class="pill" aria-label="Abrir menú" title="Menú (Esc)"><svg aria-hidden="true"><use href="#i-menu"/></svg><span>Menú</span></button>
-      <button id="resume" class="pill" hidden><svg aria-hidden="true"><use href="#i-play"/></svg>Volver al juego</button>
       <span id="player-game"></span>
       <time id="clock"></time>
       <span id="frame-rate" hidden></span>
@@ -123,6 +124,8 @@
       </nav>
       <div class="pages">
         <section id="games" aria-label="Juegos">
+          <button type="button" class="entry" id="resume" hidden><svg aria-hidden="true"><use href="#i-play"/></svg><span>Volver al juego<small id="resume-title"></small></span></button>
+          <button type="button" class="entry" id="close-game" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg><span>Cerrar juego actual</span></button>
           <button type="button" class="entry" id="choose-file"><span class="disc" aria-hidden="true"></span><span>Cargar juego<small>Abrir un archivo de este dispositivo</small></span></button>
           <button type="button" class="entry" id="install-game"><svg aria-hidden="true"><use href="#i-install"/></svg><span>Instalar juego<small>Guardar una copia en este navegador</small></span></button>
           <button type="button" class="entry" id="show-url"><svg aria-hidden="true"><use href="#i-url"/></svg><span>Cargar desde URL<small>Jugar en streaming</small></span></button>
@@ -149,15 +152,41 @@
           <button type="button" class="entry" id="show-filter"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>Filtro de texturas<small><span id="filter-value"></span></small></span></button>
           <button type="button" class="entry" id="show-scale"><svg aria-hidden="true"><use href="#i-scale"/></svg><span>Escala de renderizado<small><span id="scale-value"></span></small></span></button>
           <button type="button" class="entry" id="show-backend"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Motor de CPU<small id="backend-value"></small></span></button>
+          <button type="button" class="entry" id="toggle-sounds"><svg aria-hidden="true"><use href="#i-volume"/></svg><span>Sonidos del menú<small id="sound-state"></small></span></button>
           <button type="button" class="entry" id="toggle-touch"><svg aria-hidden="true"><use href="#i-touch"/></svg><span>Controles táctiles<small><span id="touch-state"></span></small></span></button>
           <button type="button" class="entry" id="show-controls"><svg aria-hidden="true"><use href="#i-games"/></svg><span>Asignación de botones</span></button>
           <button type="button" class="entry" id="show-developer-tools"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Herramientas de desarrollo</span></button>
         </section>
         <section id="about" aria-label="Acerca de" hidden>
           <h1>jspspemu</h1>
-          <p>Emulador de PSP de código abierto creado por soywiz y la comunidad. Funciona en el navegador con TypeScript y WebGPU.</p>
-          <p>Compatible con ISO, CSO, CHD, PBP, ELF, PRX y ZIP.</p>
-          <a class="entry" href="https://github.com/soywiz/jspspemu" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-urlLink"/></svg>Proyecto en GitHub</a>
+          <p>Emulador de PSP de código abierto creado por soywiz y la comunidad.</p>
+          <a class="source" href="https://github.com/soywiz/jspspemu" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-urlLink"/></svg>Proyecto en GitHub</a>
+          <h2>Tecnologías</h2>
+          <dl>
+            <dt>CPU</dt><dd>JavaScript dynarec · WebAssembly · Intérprete</dd>
+            <dt>Gráficos y sonido</dt><dd>WebGPU · OffscreenCanvas · Web Audio</dd>
+            <dt>Ejecución</dt><dd>Web Workers · SharedArrayBuffer · Atomics</dd>
+            <dt>Almacenamiento</dt><dd>IndexedDB · OPFS</dd>
+            <dt>Formatos</dt><dd>ISO · CSO · CHD · PBP · ELF · PRX · ZIP</dd>
+          </dl>
+          <h2>Bibliotecas y herramientas</h2>
+          <div class="credits">
+            <a href="https://github.com/Enaium/openh264-kmp" target="_blank" rel="noopener noreferrer">OpenH264</a>
+            <a href="https://github.com/aynik/carta3" target="_blank" rel="noopener noreferrer">carta3</a>
+            <a href="https://github.com/swf2es/swf2es" target="_blank" rel="noopener noreferrer">swf2es</a>
+            <a href="https://github.com/stacksjs/ts-audio" target="_blank" rel="noopener noreferrer">ts-audio</a>
+            <a href="https://github.com/eshaz/wasm-audio-decoders" target="_blank" rel="noopener noreferrer">wasm-audio-decoders</a>
+            <a href="https://github.com/eugeneware/jpeg-js" target="_blank" rel="noopener noreferrer">jpeg-js</a>
+            <a href="https://github.com/101arrowz/fzstd" target="_blank" rel="noopener noreferrer">fzstd</a>
+            <a href="https://github.com/Wu-Yijun/lzma-wasm" target="_blank" rel="noopener noreferrer">lzma-wasm</a>
+            <a href="https://github.com/microsoft/TypeScript" target="_blank" rel="noopener noreferrer">TypeScript</a>
+            <a href="https://github.com/evanw/esbuild" target="_blank" rel="noopener noreferrer">esbuild</a>
+          </div>
+          <h2>Fuentes y referencias</h2>
+          <div class="credits">
+            <a href="https://github.com/hrydgard/ppsspp" target="_blank" rel="noopener noreferrer">PPSSPP</a>
+            <a href="https://github.com/jpcsp/jpcsp" target="_blank" rel="noopener noreferrer">Jpcsp</a>
+          </div>
         </section>
       </div>
       <footer class="legend">
@@ -200,7 +229,7 @@
     <dialog id="cloud" aria-labelledby="cloud-heading">
       <h2 id="cloud-heading">Dropbox</h2>
       <p>Guarda en Dropbox las partidas y los estados de la Memory Stick. Los juegos se quedan en este dispositivo.</p>
-      <button class="button primary" id="cloud-login">Iniciar sesión en Dropbox</button>
+      <button class="button primary" id="cloud-login">Iniciar sesión para guardar partidas</button>
       <div id="cloud-actions" hidden>
         <button class="button primary" id="cloud-backup">Guardar en Dropbox</button>
         <button class="button secondary" id="cloud-restore">Recuperar copia</button>

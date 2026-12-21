@@ -134,10 +134,20 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 #settings .entry > svg { height: clamp(23px,3.8vmin,46px); }
 #settings .entry small { font-size: .73em; margin-top: .18em; }
 #settings .entry[data-selected] svg { filter: drop-shadow(0 0 7px #93faff); transform: scale(1.18); }
-#about { font-size: clamp(16px,1.35vw,24px); line-height: 1.6; max-width: 36em; text-shadow: 0 2px 5px #003063; }
-#about h1 { margin: 0; font-size: 2.2em; letter-spacing: -.06em; }
-#about .entry { font-size: 1.1em; gap: .6em; }
-#about svg { width: 1.3em; height: 1.3em; }
+#resume-title { overflow-wrap: anywhere; }
+#about { font-size: clamp(15px,1.22vw,22px); line-height: 1.45; max-width: 46em; padding-right: 1em; text-shadow: 0 2px 5px #003063; }
+#about h1 { margin: 0; font-size: 2em; letter-spacing: -.06em; }
+#about p { margin: .25em 0; }
+#about h2 { margin: 1em 0 .4em; font-weight: 600; font-size: 1.18em; }
+#about dl { display: grid; grid-template-columns: auto 1fr; gap: .24em 1.35em; margin: 0; }
+#about dt { color: #b6ecff; }
+#about dd { margin: 0; }
+#about a { display: inline-flex; gap: .45em; align-items: center; padding: .32em .6em; border-radius: .45em; }
+#about a:is(:hover, [data-selected]) { background: #d7efff38; box-shadow: inset 0 0 0 1px #bdefff80; }
+#about svg { width: 1.14em; height: 1.14em; }
+.credits { display: flex; flex-wrap: wrap; gap: .2em; padding-bottom: .45em; }
+.credits a { background: #002f6866; }
+.credits a::after { content: '↗'; color: #b6ecff; }
 .legend { bottom: max(3dvh, env(safe-area-inset-bottom)); gap: 2em; font-size: clamp(13px,1.15vw,20px); letter-spacing: .005em; }
 .legend > * { display: flex; align-items: center; gap: .55em; min-height: 40px; }
 .legend b { width: 1.4em; height: 1.4em; display: grid; place-content: center; font-size: 1.2em; border-radius: 50%; background: #0216386b; border: 1px solid #dbf5ffbd; line-height: 1; font-weight: 500; }
@@ -194,8 +204,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     .legend { gap: 1.2em; }
     .legend .formats, .pill span { display: none; }
     .pill { min-width: 40px; min-height: 40px; padding: 8px; }
-    .home:has(#resume:not([hidden])) #clock { display: none; }
-    #resume { margin-left: auto; font-size: 12px; }
+    #about dl { grid-template-columns: 1fr; }
+    #about dt { margin-top: .5em; }
     #demos { max-width: 100%; }
     #settings .entry { min-height: max(54px,8.35dvh); }
     .playing #player-game { font-size: 0; }

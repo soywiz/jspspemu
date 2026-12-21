@@ -143,7 +143,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         const connected = !!accessToken();
         button('login').hidden = connected;
         document.getElementById('cloud-actions')!.hidden = !connected;
-        document.getElementById('cloud-state')!.textContent = connected ? 'Sesión iniciada' : 'Partidas y estados';
+        document.getElementById('cloud-state')!.textContent = connected ? 'Sesión iniciada para guardar partidas y estados' : 'Inicia sesión para guardar partidas y estados';
     }
     async function run(action: (progress: Progress) => Promise<void>) {
         const buttons = dialog.querySelectorAll('button');
@@ -170,7 +170,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         if (await confirmAction('Guardar en Dropbox', 'Se actualizará la copia de tus partidas y estados en Dropbox.')) await run(backup);
     };
     button('restore').onclick = async () => {
-        if (busy()) return progress('Recarga el emulador sin ningún juego abierto antes de recuperar la copia.');
+        if (busy()) return progress('Cierra el juego actual antes de recuperar la copia.');
         if (await confirmAction('Recuperar copia', 'Los archivos locales del mismo nombre se sobrescribirán.')) await run(restore);
     };
     refresh();
