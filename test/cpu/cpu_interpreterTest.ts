@@ -165,6 +165,35 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr_i[0], 0);
     });
 
+    it('executes unprefixed fast scalar arithmetic directly, including aliased high registers', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const run = (fast: boolean) => {
+            state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
+            const results: number[] = [];
+            const values = [1.25, -2, 0.5, 0, -0, 2 ** -126, -(2 ** -130), Infinity, -Infinity, NaN];
+            for (const a of values) for (const b of values) {
+                for (const dest of [0x65, 0x3e]) for (const op of ['add', 'sub', 'mul', 'scale']) {
+                    state.vfpr[0x65] = a;
+                    state.vfpr[0x3e] = b;
+                    if (op === 'mul' || op === 'scale') state.vfpuMultiply(dest, 0x65, 0x3e, VectorSize.Single, op === 'scale');
+                    else state.vfpuAddSubtract(dest, 0x65, 0x3e, VectorSize.Single, op === 'sub');
+                    results.push(state.vfpr_i[dest]);
+                }
+            }
+            return results.join();
+        };
+        const expected = run(false);
+        Object_definePropertyTemporarilly(state, 'directTargetSwizzle', {
+            configurable: true, value: () => { throw new Error('Unprefixed scalars do not need a vector swizzle'); },
+        }, () => assert.equal(run(true), expected));
+        state.setVpfxd(0x100);
+        state.vfpr[0x65] = 3;
+        state.vfpuMultiply(0x65, 0x65, 0x65, VectorSize.Single, false);
+        assert.equal(state.vfpr[0x65], 3);
+        state.vfpuAddSubtract(0x65, 0x65, 0x65, VectorSize.Single, false);
+        assert.equal(state.vfpr[0x65], 6);
+    });
+
     it('reads valid T swizzles directly in fast arithmetic before writing overlapping lanes', () => {
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
         const run = (fast: boolean, mask: number, op: string, size: VectorSize) => {

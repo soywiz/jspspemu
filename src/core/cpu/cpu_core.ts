@@ -289,6 +289,11 @@ function dotOperand(value: number) {
     return Math.abs(value) < minNormalFloat ? 0 : value;
 }
 
+function arithmeticOperand(value: number) {
+    // Arithmetic retains the sign when flushing a subnormal to zero.
+    return Math.abs(value) < minNormalFloat ? value * 0 : value;
+}
+
 const initialVfpuControl = [
     0xe4, 0xe4, 0, 0x3f, 0, 0, 0, 0x7772ceab,
     0x3f800001, 0x3f800002, 0x3f800004, 0x3f800008, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
@@ -2047,6 +2052,13 @@ export class CpuState extends Instruction {
     }
 
     vfpuMultiply(destination: number, source: number, target: number, size: VectorSize, scalar: boolean) {
+        if (size === VectorSize.Single && this.fastVfpuWithoutPrefixes) {
+            // A scalar register number is already its lane index. Read both before writing either alias.
+            const s = source & 127, t = target & 127;
+            const product = arithmeticOperand(this.vfpr[s]) * arithmeticOperand(this.vfpr[t]);
+            this.vfpr_i[destination & 127] = vfpuArithmeticBits(product, (this.vfpr_i[s] ^ this.vfpr_i[t]) & 0x80000000);
+            return;
+        }
         const targetSize = scalar ? VectorSize.Single : size;
         const swizzle = this.directTargetSwizzle(targetSize);
         if (this.config.vfpuPrecision === 'fast' && !this.vpfxs.enabled && swizzle >= 0) {
@@ -2055,8 +2067,7 @@ export class CpuState extends Instruction {
             const floats = this.vfpr, bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
             for (let i = 0; i < size; i++) {
                 const s = left[i], t = right[scalar ? 0 : (swizzle >>> (i * 2)) & 3];
-                const a = floats[s], b = floats[t];
-                const product = (Math.abs(a) < 2 ** -126 ? a * 0 : a) * (Math.abs(b) < 2 ** -126 ? b * 0 : b);
+                const product = arithmeticOperand(floats[s]) * arithmeticOperand(floats[t]);
                 result[i] = vfpuArithmeticBits(product, (bits[s] ^ bits[t]) & 0x80000000);
             }
             this.vpfxd.storeTransformedValues(bits, out, result, true);
@@ -2077,6 +2088,11 @@ export class CpuState extends Instruction {
     }
 
     vfpuAddSubtract(destination: number, source: number, target: number, size: VectorSize, subtract: boolean) {
+        if (size === VectorSize.Single && this.fastVfpuWithoutPrefixes) {
+            const a = arithmeticOperand(this.vfpr[source & 127]), b = arithmeticOperand(this.vfpr[target & 127]);
+            this.vfpr_i[destination & 127] = vfpuArithmeticBits(subtract ? a - b : a + b);
+            return;
+        }
         const left = CpuState.vfpuScratchLeft, right = CpuState.vfpuScratchRight;
         const out = getVectorRegs(destination, size);
         const swizzle = this.directTargetSwizzle(size);
@@ -2086,8 +2102,7 @@ export class CpuState extends Instruction {
             // Read all lanes before writing because the three register views can overlap.
             for (let lane = 0; lane < size; lane++) {
                 const s = values[sourceRegs[lane]], t = values[targetRegs[(swizzle >>> (lane * 2)) & 3]];
-                const a = Math.abs(s) < 2 ** -126 ? s * 0 : s;
-                const b = Math.abs(t) < 2 ** -126 ? t * 0 : t;
+                const a = arithmeticOperand(s), b = arithmeticOperand(t);
                 const result = subtract ? a - b : a + b;
                 left[lane] = Math.abs(result) < 2 ** -126 ? result * 0 : result;
             }
