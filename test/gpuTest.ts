@@ -3579,6 +3579,38 @@ describe('gpu', () => {
         }
     });
 
+    it('resolves consecutive depth reads from a small effect with a single canvas read', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0x158000, width = 64;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: width, depthOffset: offset, endDepthRow: width,
+            depthWrites: new Map(), decodeDepth: [], capacity: 272,
+        });
+        const buffer = {size: drawWidth * 272 * snapshotBytesPerPixel} as GPUBuffer;
+        const reads: string[] = [];
+        const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+            available: [buffer], buffers: new Map(), rowData: new Uint32Array(4), canvas: {width: drawWidth, height: 544},
+            readRegion(_buffer: GPUBuffer, x: number, y: number, w: number, h: number) {
+                reads.push([x,y,w,h].join());
+                const words = new Uint32Array(w * h);
+                for (let i = 0; i < words.length; i++) words[i] = 0xff000000 | ((i % (width * width)) + 1) << 8;
+                return new Uint8ClampedArray(words.buffer);
+            },
+        });
+        const {snapshot} = pool.capture(buffer.size, {firstColorRow: 0, colorRows: width, depthRows: width,
+            stencil: true, columns: width})!;
+        frame.storeDepth(offset, width, snapshot);
+        snapshot.release();
+        assert.equal(reads.length, 0);
+        const mirror = base + Memory.EDRAM_SIZE * 3 + offset;
+        for (const i of [0, 1, 16, 63, 64, 4095]) {
+            const address = memory.mapVramAddress(mirror + i * 2);
+            memory.readVramRange(address, 2);
+            assert.equal(memory.lhu(address), i + 1);
+        }
+        assert.equal(reads.join(), '0,0,64,128');
+    });
+
     it('reads narrow effects at their real width and restores color, stencil and mirrored depth at the GE pitch', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const width = 64, height = 272, offset = 0x158000;

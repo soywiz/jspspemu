@@ -153,7 +153,11 @@ export class LazyFramebufferReadback {
             if (this.buffers.size === 16) return undefined;
             buffer = this.allocate(size);
         }
-        const probe = rows.depthRows ? (x: number, y: number) => {
+        // Small effects are often sampled in runs. One probe followed by a
+        // bulk read waits on the GPU twice. Resolve these on first access,
+        // bounding both the canvas read and the pitched CPU allocation.
+        const small = rows.columns <= 64 && rows.depthRows <= 64 && rows.firstColorRow + rows.colorRows <= 64;
+        const probe = rows.depthRows && !small ? (x: number, y: number) => {
             if (x >= rows.columns || y >= rows.depthRows || y >= this.canvas.height) return;
             // With no color rows the depth plane starts at Y=0. The shader
             // indexes by fragment position, so only rasterize the requested pixel.
