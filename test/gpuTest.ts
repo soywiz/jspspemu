@@ -3075,6 +3075,58 @@ describe('gpu', () => {
         source.release();
     });
 
+    it('keeps upright nearest through strips on the GPU without reading a wrapped eDRAM page', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x154000;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {},
+        });
+        const pixels = Uint32Array.from({length: drawWidth * 272}, (_, i) => i + 1);
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: drawWidth, width: drawWidth, rows: 272, format: PixelFormat.RGBA_8888, bytes: 4},
+            snapshot, 0, 272);
+        snapshot.release();
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const vertices = new Uint16Array(90);
+        for (let x = 0; x <= 512; x += 64) {
+            vertices.set([x,0,x,0,65270, x,272,x,272,65270], x / 64 * 10);
+        }
+        const draw = new OptimizedDrawBuffer(memory);
+        const strip = (scale = 4) => {
+            draw.setRenderer({fastTextureScale: scale, captureTexture: frame.captureTexture.bind(frame)});
+            draw.reset();
+            draw.addVertices(new Uint8Array(vertices.buffer), 18, vertices.byteLength);
+            return draw.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const batch = strip();
+        assert.equal(downloads, 0);
+        const source = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(source);
+        assert.equal(source['capturedRows'], 272);
+        assert.equal(source['wrapLast'], false);
+        const saved = new Uint32Array(source.read().buffer);
+        assert.equal(saved.length, 512 * 512);
+        assert.equal(pixels.findIndex((value, i) => value !== saved[i]), -1);
+        assert.equal(downloads, 1);
+        releaseResidentTexture(batch);
+        assert.equal(getResidentTexture(strip(0)), undefined);
+        data[GpuOpCodes.TFLT] = 0x101;
+        assert.equal(getResidentTexture(strip()), undefined);
+        data[GpuOpCodes.TFLT] = 0;
+        vertices[46] = 273;
+        assert.equal(getResidentTexture(strip()), undefined);
+        vertices[46] = 272;
+        vertices[43] = 1;
+        assert.equal(getResidentTexture(strip()), undefined);
+    });
+
     it('keeps nearest CLUT32 sprite copies on the GPU when only the sampled rows are resident', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x44000;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);

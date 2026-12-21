@@ -1517,6 +1517,46 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('samples the first and last texels of a shortened repeat strip at 4x', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0x154000;
+        data[Op.VERTEXTYPE] = 0x800102;
+        data[Op.TEXADDR0] = address & 0xffffff;
+        data[Op.TEXBUFWIDTH0] = 0x040200;
+        data[Op.TSIZE0] = 0x0909;
+        data[Op.TFLT] = data[Op.TWRAP] = 0;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false);
+        try {
+            driver.preciseBlending = false;
+            const frame = driver['frame'];
+            const packed = driver['device'].createBuffer({size: 512 * 272 * 4, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const words = new Uint32Array(packed.getMappedRange());
+            for (let i = 0; i < words.length; i++) words[i] = 0xff000001 + i;
+            packed.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => packed.destroy(), packed);
+            frame['storeColor']({address, stride: 512, width: 512, rows: 272, format: PixelFormat.RGBA_8888, bytes: 4},
+                snapshot, 0, 272);
+            snapshot.release();
+            buffer.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+            const vertices = new Uint16Array(90);
+            for (let x = 0; x <= 512; x += 64) {
+                vertices.set([x,0,x,0,65270, x,272,x,272,65270], x / 64 * 10);
+            }
+            buffer.addVertices(new Uint8Array(vertices.buffer), 18, vertices.byteLength);
+            const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
+            releaseResidentTexture(batch);
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver, 1088);
+            for (let y = 0; y < 1088; y++) {
+                for (const x of [0, 3, 4, 191]) assert.equal(color(x, y), 1 + (y >> 2) * 512 + (x >> 2));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps 1:1 texel centers when a wrapping sprite texture stays on the GPU', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

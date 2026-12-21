@@ -237,7 +237,7 @@ export interface ResidentTextureSource {
 }
 
 interface BatchRenderer extends TransferRenderer {
-    captureTexture(texture: TextureState, endRow?: number): ResidentTextureSource | undefined;
+    captureTexture(texture: TextureState, endRow?: number, skipWrappedRow?: boolean): ResidentTextureSource | undefined;
     readonly fastMeshBatching?: boolean;
     readonly enableBilinear?: boolean;
     readonly fastTextureScale?: number;
@@ -880,7 +880,11 @@ export class OptimizedBatch {
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();
             const mipmap = state.texture.mipmaps[0];
-            const resident = batchRenderers.get(drawBuffer)?.captureTexture(state.texture, footprint?.endRow ?? this.sampledTextureRows(state));
+            const renderer = batchRenderers.get(drawBuffer);
+            const copyRows = primType === PrimitiveType.TriangleStrip && !footprint && renderer?.fastTextureScale
+                ? this.nearestStripRows(state, renderer.fastTextureScale) : undefined;
+            const resident = renderer?.captureTexture(state.texture,
+                footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state), copyRows !== undefined);
             if (resident) residentTextures.set(this, resident);
             else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ?? this.textureBytes(state));
 			if (state.texture.mipmapMaxLevel) {
@@ -1036,6 +1040,37 @@ export class OptimizedBatch {
         const height = Math.round(span[1] * viewport.height + center) - Math.round(span[0] * viewport.height + center);
         if (height > 0 && end > 0 && end <= v && end - v * span[2] >= 1.25 * height * scale) return Math.ceil(v);
         if (end > 0 && end + 2 < mip.sampledHeight) return Math.ceil(end) + 2;
+    }
+
+    // Through-mode copies carry texel coordinates. For upright, pixel-aligned
+    // 1:1 columns the nearest sample at each pixel center is inside [0, height).
+    // Repeat mode therefore needs neither the wrapped row nor a filter margin.
+    private nearestStripRows(state: GpuState, scale: number) {
+        const {texture, vertex} = state, mip = texture.mipmap;
+        if (!vertex.transform2D || scale > 4 || !Memory.isVramAddress(mip.address) ||
+            texture.pixelFormat !== PixelFormat.RGBA_8888 || texture.mipmapMaxLevel || texture.swizzled ||
+            texture.wrapV !== WrapMode.Repeat || texture.filterMinification || texture.filterMagnification ||
+            mip.sampledHeight <= 272 || mip.sampledHeight !== mip.textureHeight ||
+            this.indexCount < 4 || this.indexCount > 128 || (this.indexCount & 1)) return;
+        const format = new VertexInfo().setState(state);
+        if (format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
+            format.hasIndex || format.hasWeight || format.realMorphingVertexCount !== 1) return;
+        const data = this.drawBuffer.getData();
+        const view = new DataView(data.buffer, data.byteOffset + this.dataLow, this.dataHigh - this.dataLow);
+        let lastX = -1, height = 0;
+        for (let i = this.indexLow; i < this.indexHigh; i += 2) {
+            const a = this.drawBuffer.indices[i] * format.size, b = this.drawBuffer.indices[i + 1] * format.size;
+            if (Math.max(a, b) + format.size > view.byteLength) return;
+            const x = format.positionOffset, y = x + 2, u = format.textureOffset, v = u + 2;
+            const column = view.getInt16(a + x, true), bottom = view.getInt16(b + y, true);
+            if (column <= lastX || column > mip.sampledWidth || view.getInt16(b + x, true) !== column ||
+                view.getUint16(a + u, true) !== column || view.getUint16(b + u, true) !== column ||
+                view.getInt16(a + y, true) !== 0 || view.getUint16(a + v, true) !== 0 ||
+                bottom <= 0 || bottom > 272 || (height && height !== bottom) || view.getUint16(b + v, true) !== bottom) return;
+            height = bottom;
+            lastX = column;
+        }
+        return height;
     }
 
     // A post-processing strip can cover the viewport with pairs of top and

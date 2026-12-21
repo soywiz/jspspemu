@@ -1020,7 +1020,7 @@ export class Framebuffer {
         return page.attachment.view as GPUTextureView;
     }
 
-    captureTexture(texture: TextureState, endRow?: number) {
+    captureTexture(texture: TextureState, endRow?: number, skipWrappedRow = false) {
         const format = texture.pixelFormat;
         const mip = texture.mipmap;
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
@@ -1035,7 +1035,7 @@ export class Framebuffer {
         const capturedRows = endRow ?? height;
         const bytes = PixelConverter.getSizeInBytes(format, 1);
         const endAddress = address + ((capturedRows - 1) * stride + width) * bytes;
-        const wrapLast = capturedRows < height && texture.wrapV === WrapMode.Repeat;
+        const wrapLast = !skipWrappedRow && capturedRows < height && texture.wrapV === WrapMode.Repeat;
         if (!width || (address & (bytes - 1)) || endAddress > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
         const ranges: SnapshotRows[] = [];
         for (const write of this.colorWrites.values()) {
