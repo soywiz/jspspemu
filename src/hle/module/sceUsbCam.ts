@@ -1,0 +1,222 @@
+import type {CameraFormat} from '../../core/camera';
+import type {EmulatorContext} from '../../emu/context';
+import {AcceptCallbacks} from '../../global/utils';
+import type {Thread} from '../manager/thread';
+import {I32, nativeFunction, STRING, THREAD, U32} from '../utils';
+
+const cameraProduct = 0x282;
+
+export class sceUsb {
+    private drivers = new Set<string>();
+    private product = 0;
+
+    constructor(private context: EmulatorContext) {}
+
+    @nativeFunction(0xAE5DE6AF, 150)
+    @I32 sceUsbStart(@STRING driver: string, @U32 size: number, @U32 args: number) {
+        this.drivers.add(driver);
+        return 0;
+    }
+
+    @nativeFunction(0xC2464FA0, 150)
+    @I32 sceUsbStop(@STRING driver: string, @U32 size: number, @U32 args: number) {
+        this.drivers.delete(driver);
+        if (!this.drivers.size || driver === 'USBCamDriver' || driver === 'USBBusDriver') {
+            this.sceUsbDeactivate(this.product);
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x586DB82C, 150)
+    @I32 sceUsbActivate(@U32 product: number) {
+        if (this.product && this.product !== product) this.sceUsbDeactivate(this.product);
+        this.product = product;
+        if (product === cameraProduct) {
+            this.context.moduleManager.getByName('sceUsbCam').getInstance(sceUsbCam)!.activate();
+        }
+        return 0;
+    }
+
+    @nativeFunction(0xC572A9C8, 150)
+    @I32 sceUsbDeactivate(@U32 product: number) {
+        if (this.product === product) {
+            if (product === cameraProduct) this.context.usbCam?.deactivate();
+            this.product = 0;
+        }
+        return 0;
+    }
+
+    @nativeFunction(0xC21645A4, 150)
+    @I32 sceUsbGetState() {
+        if (!this.drivers.size) return 0x80243007;
+        const connected = this.product === cameraProduct && this.context.camera?.connected;
+        return 2 | (connected ? 0x20 : 0x10) | (this.product ? 0x200 : 0x100);
+    }
+}
+
+const resolutions = [[160, 120], [176, 144], [320, 240], [352, 288], [640, 480], [1024, 768], [1280, 960], [480, 272], [360, 272]];
+const frameRates = [3.75, 5, 7.5, 10, 15, 20, 30, 60];
+const notSetup = 0x80243901;
+const invalidSize = 0x80243903;
+const invalidAddress = 0x80243904;
+const outOfRange = 0x80243905;
+const invalidPointer = 0x80243907;
+const busy = 0x80243909;
+const tooSmall = 0x8024390A;
+const notPending = 0x8024390C;
+const noFrame = 0x8024390E;
+
+export class sceUsbCam {
+    private active = false;
+    private streaming = false;
+    private format?: CameraFormat;
+    private videoRead?: {address: number, size: number};
+    private videoLength = 0;
+    private micFrequency = 44100;
+    private micStarted = false;
+    private micDue = 0;
+    private micLength = 0;
+
+    constructor(private context: EmulatorContext) { context.usbCam = this; }
+
+    activate() {
+        this.active = true;
+        this.restoreCamera();
+    }
+
+    deactivate() {
+        this.active = false;
+        this.sceUsbCamStopVideo();
+        this.sceUsbCamStopMic();
+    }
+
+    restoreCamera() {
+        if (this.active || this.streaming) this.context.camera?.offer(this.streaming ? this.format : undefined);
+    }
+
+    private valid(address: number, size: number) {
+        const memory = this.context.memory;
+        return size > 0 && memory.isValidAddress(address) && size <= memory.availableAfterAddress(address) &&
+            memory.isValidAddress(address + size - 1);
+    }
+
+    @nativeFunction(0x17F7B2FB, 271)
+    @I32 sceUsbCamSetupVideo(@U32 param: number, @U32 work: number, @I32 workSize: number) {
+        if (!this.valid(param, 48)) return invalidAddress;
+        const memory = this.context.memory;
+        const resolution = resolutions[memory.lwu(param + 4)];
+        const fps = frameRates[memory.lwu(param + 8)];
+        if (!resolution || !fps) return outOfRange;
+        const [width, height] = resolution;
+        const maxBytes = memory.lwu(param + 36);
+        this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3)};
+        if (this.streaming) this.restoreCamera();
+        return 0;
+    }
+
+    @nativeFunction(0x574A8C3F, 271)
+    @I32 sceUsbCamStartVideo() {
+        if (!this.format) return notSetup;
+        this.streaming = true;
+        this.restoreCamera();
+        return 0;
+    }
+
+    @nativeFunction(0x6CF32CB9, 271)
+    @I32 sceUsbCamStopVideo() {
+        this.streaming = false;
+        this.videoLength = 0;
+        this.context.camera?.close();
+        return 0;
+    }
+
+    @nativeFunction(0xF93C4669, 271)
+    @I32 sceUsbCamAutoImageReverseSW(@I32 enabled: number) {
+        // The host supplies an upright image from a fixed, outward-facing lens.
+        return 0;
+    }
+
+    @nativeFunction(0x4C34F553, 271)
+    @I32 sceUsbCamGetLensDirection() { return 0; }
+
+    @nativeFunction(0x99D86281, 271)
+    @I32 sceUsbCamReadVideoFrame(@U32 address: number, @U32 size: number) {
+        if (!address) return invalidPointer;
+        if (!this.streaming) return notPending;
+        if (this.videoRead) return busy;
+        if (!size) return invalidSize;
+        if (!this.valid(address, size)) return invalidAddress;
+        this.videoRead = {address, size};
+        return 0;
+    }
+
+    @nativeFunction(0x41E73E95, 271)
+    @I32 sceUsbCamPollReadVideoFrameEnd() {
+        if (!this.videoRead) return notPending;
+        const frame = this.context.camera?.frame;
+        if (this.streaming && !frame) return noFrame;
+        const {address, size} = this.videoRead;
+        this.videoRead = undefined;
+        this.videoLength = 0;
+        if (!frame || !this.streaming) return 0;
+        this.context.memory.getPointerU8Array(address, size).set(frame.subarray(0, size));
+        if (frame.length > size) return tooSmall;
+        this.videoLength = frame.length;
+        return this.videoLength;
+    }
+
+    @nativeFunction(0xDF9D0C92, 271)
+    @I32 sceUsbCamGetReadVideoFrameSize() { return this.videoLength; }
+
+    @nativeFunction(0x03ED7A82, 271)
+    @I32 sceUsbCamSetupMic(@U32 param: number, @U32 work: number, @I32 workSize: number) {
+        if (!this.valid(param, 20)) return invalidAddress;
+        const frequency = this.context.memory.lwu(param + 16);
+        if (![44100, 22050, 11025].includes(frequency)) return 0x8024390B;
+        this.micFrequency = frequency;
+        return 0;
+    }
+
+    @nativeFunction(0x82A64030, 271)
+    @I32 sceUsbCamStartMic() {
+        this.micStarted = true;
+        return 0;
+    }
+
+    @nativeFunction(0x5145868A, 271)
+    @I32 sceUsbCamStopMic() {
+        this.micStarted = false;
+        this.micLength = this.micDue = 0;
+        return 0;
+    }
+
+    @nativeFunction(0x3DC0088E, 271)
+    @I32 sceUsbCamReadMic(@U32 address: number, @U32 size: number) {
+        if (!this.micStarted) return notSetup;
+        if (!size || (size & 1)) return invalidSize;
+        if (!this.valid(address, size)) return invalidAddress;
+        const now = this.context.threadManager.clock.microseconds;
+        if (now < this.micDue) return busy;
+        // The camera is video-only. Follow sceAudio's disconnected microphone convention.
+        this.context.memory.memset(address, 0, size);
+        this.micLength = size;
+        this.micDue = now + Math.ceil(size * 500000 / this.micFrequency);
+        return 0;
+    }
+
+    @nativeFunction(0x5778B452, 271)
+    @I32 sceUsbCamGetMicDataLength() {
+        return this.context.threadManager.clock.microseconds >= this.micDue ? this.micLength : 0;
+    }
+
+    @nativeFunction(0xF8847F60, 271)
+    @I32 sceUsbCamPollReadMicEnd() {
+        return this.sceUsbCamGetMicDataLength();
+    }
+
+    @nativeFunction(0xB048A67D, 271)
+    @I32 sceUsbCamWaitReadMicEnd(@THREAD thread: Thread) {
+        const wait = this.micDue - this.context.threadManager.clock.microseconds;
+        return wait > 0 ? thread.delay(wait, AcceptCallbacks.NO, this.micLength) : this.micLength;
+    }
+}

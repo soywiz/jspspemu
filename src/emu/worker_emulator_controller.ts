@@ -1,3 +1,4 @@
+import type {CameraInput, CameraRequest} from '../core/camera';
 import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
 import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {SceCtrlData} from '../core/controller';
@@ -29,6 +30,7 @@ interface PlayerSession {
     input: WorkerInput;
     mailbox: GeListMailbox;
     audio: Set<number>;
+    cameraFramePending?: boolean;
     dialogs: Map<number, AbortController>;
     cpuReplies: Map<number, Reply<CpuResult>>;
     geReplies: Map<number, Reply<GpuWorkerReply>>;
@@ -66,6 +68,18 @@ export class WorkerEmulatorController implements DebugRenderer {
     private geReady = false;
     private savedSlots = new Set<number>();
     onStateSlotsChanged?: () => void;
+    onCameraRequest?: (request?: CameraRequest) => void;
+    sendCamera(input: CameraInput) {
+        const session = this.session;
+        if (!session) return;
+        // Bound camera work when the emulated CPU stalls. Disconnects always pass through.
+        if (input.jpeg) {
+            if (session.cameraFramePending) return;
+            session.cameraFramePending = true;
+        }
+        const message: EmulatorWorkerRequest = {kind: 'cameraInput', input};
+        session.cpu.postMessage(message, input.jpeg ? [input.jpeg.buffer as ArrayBuffer] : []);
+    }
     private inputBlocked = false;
     private menuOpen = false;
     private frame = 0;
@@ -110,6 +124,8 @@ export class WorkerEmulatorController implements DebugRenderer {
     private receive(session: PlayerSession, message: EmulatorWorkerReply) {
         if (this.session !== session) return;
         switch (message.kind) {
+            case 'cameraRequest': this.onCameraRequest?.(message.request); break;
+            case 'cameraFrameReceived': session.cameraFramePending = false; break;
             case 'stateSlots':
                 this.savedSlots = new Set(message.slots);
                 this.onStateSlotsChanged?.();
@@ -234,6 +250,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         const session = this.session;
         if (!session) return;
         this.session = undefined;
+        this.onCameraRequest?.();
         this.geReady = false;
         session.cpu.terminate();
         session.ge.terminate();

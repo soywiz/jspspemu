@@ -65,6 +65,7 @@ class WorkerRuntime {
         emulator.dismissSystemMessages = () => this.dismissDialogs();
         EmulatorUI.showError = message => this.showDialog(message);
         emulator.onPic0.add(data => reply({kind: 'gameIcon', data}, [data.buffer as ArrayBuffer]));
+        emulator.camera.onRequest = request => reply({kind: 'cameraRequest', request});
         emulator.onRuntimeStarted = () => this.startGraphics();
         emulator.onStateSlotsChanged = () => reply({kind: 'stateSlots', slots: saveStateSlots.filter(slot => emulator.hasStateInSlot(slot))});
         emulator.captureDisplayFrame = () => this.displayFrame;
@@ -214,6 +215,10 @@ class WorkerRuntime {
                 break;
             case 'dialogDone': this.dialogs.get(request.token)?.(request.answer); break;
             case 'battery': Object.assign(this.emulator.battery, request.info); break;
+            case 'cameraInput':
+                this.emulator.camera.receive(request.input);
+                if (request.input.jpeg) reply({kind: 'cameraFrameReceived'});
+                break;
             case 'language': this.emulator.config.language = request.language; break;
             case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
             case 'dataCache':

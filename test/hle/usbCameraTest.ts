@@ -1,0 +1,144 @@
+import {Emulator} from '../../src/emu/emulator';
+import {sceUsb, sceUsbCam} from '../../src/hle/module/sceUsbCam';
+import {assert, describe, it} from '../@microtest';
+
+function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) => void) {
+    const emulator = new Emulator();
+    emulator.start();
+    try {
+        const modules = emulator.context.moduleManager;
+        const usb = modules.getByName('sceUsb').getInstance(sceUsb)!;
+        const cam = modules.getByName('sceUsbCam').getInstance(sceUsbCam)!;
+        test(emulator, usb, cam);
+    } finally {
+        emulator.stop();
+    }
+}
+
+describe('USB camera', () => {
+    it('links the PSP camera video and audio imports even without a host device', () => {
+        withCamera(emulator => {
+            const modules = emulator.context.moduleManager;
+            const usb = modules.getByName('sceUsb');
+            for (const nid of [0x586DB82C, 0xAE5DE6AF, 0xC21645A4, 0xC2464FA0, 0xC572A9C8]) assert.ok(usb.getByNid(nid));
+            const cam = modules.getByName('sceUsbCam');
+            for (const nid of [0x03ED7A82, 0x17F7B2FB, 0x3DC0088E, 0x41E73E95, 0x5145868A, 0x574A8C3F, 0x5778B452,
+                0x6CF32CB9, 0x82A64030, 0x99D86281, 0xB048A67D, 0xF8847F60, 0xF93C4669]) assert.ok(cam.getByNid(nid));
+        });
+    });
+
+    it('offers video only for the camera and reports the actual connection across restarts', () => withCamera((emulator, usb, cam) => {
+        const port = emulator.camera;
+        let token = 0;
+        port.onRequest = request => token = request?.token ?? 0;
+        assert.equal(usb.sceUsbGetState(), 0x80243007);
+        usb.sceUsbStart('USBBusDriver', 0, 0);
+        usb.sceUsbStart('USBCamDriver', 0, 0);
+        usb.sceUsbActivate(0x1C8);
+        assert.equal(token, 0);
+        usb.sceUsbActivate(0x282);
+        const old = token;
+        assert.ok(old > 0);
+        assert.equal(usb.sceUsbGetState(), 0x212);
+        port.receive({token, connected: true});
+        assert.equal(usb.sceUsbGetState(), 0x222);
+        usb.sceUsbDeactivate(0x282);
+        assert.equal(token, 0);
+        assert.equal(usb.sceUsbGetState(), 0x112);
+        usb.sceUsbActivate(0x282);
+        port.receive({token: old, connected: true});
+        assert.equal(usb.sceUsbGetState(), 0x212);
+        assert.equal(cam.sceUsbCamStartVideo(), 0x80243901);
+        usb.sceUsbStop('USBCamDriver', 0, 0);
+        assert.equal(token, 0);
+    }));
+
+    it('preserves pending reads and writes only the camera buffer even when a frame is too large', () => withCamera((emulator, usb, cam) => {
+        const memory = emulator.context.memory, port = emulator.camera;
+        const params = 0x08810000, dest = params + 128;
+        let token = 0;
+        port.onRequest = request => {
+            token = request?.token ?? 0;
+            if (request?.format) {
+                const {width, height, fps, maxBytes} = request.format;
+                assert.equal([width, height, fps, maxBytes].join(), '480,272,30,32768');
+            }
+        };
+        usb.sceUsbActivate(0x282);
+        memory.getPointerU32Array(params, 48).set([48, 7, 6, 0, 128, 128, 64, 0, 0, 32768, 0, 0]);
+        assert.equal(cam.sceUsbCamSetupVideo(params, 0, 0), 0);
+        assert.equal(cam.sceUsbCamStartVideo(), 0);
+        memory.memset(dest - 1, 16, 10);
+        assert.equal(cam.sceUsbCamReadVideoFrame(0, 32), 0x80243907);
+        assert.equal(cam.sceUsbCamReadVideoFrame(0x09FFFFFC, 32), 0x80243904);
+        assert.equal(cam.sceUsbCamReadVideoFrame(dest, 8), 0);
+        assert.equal(cam.sceUsbCamReadVideoFrame(dest + 4, 8), 0x80243909);
+        assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 0x8024390E);
+        port.receive({token, connected: true, jpeg: new Uint8Array([255, 216, 255, 217])});
+        assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 4);
+        assert.equal(cam.sceUsbCamGetReadVideoFrameSize(), 4);
+        assert.equal(memory.getPointerU8Array(dest - 1, 6).join(), '16,255,216,255,217,16');
+        assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 0x8024390C);
+        assert.equal(cam.sceUsbCamReadVideoFrame(dest + 4, 2), 0);
+        assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 0x8024390A);
+        assert.equal(memory.lbu(dest + 6), 16);
+        assert.equal(cam.sceUsbCamGetReadVideoFrameSize(), 0);
+        cam.sceUsbCamReadVideoFrame(dest, 8);
+        cam.sceUsbCamStopVideo();
+        assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 0);
+        assert.equal(port.frame, undefined);
+        assert.equal(token, 0);
+    }));
+
+    it('clocks silent camera microphone reads in guest time with no host capture', () => withCamera((emulator, usb, cam) => {
+        const context = emulator.context, memory = context.memory, params = 0x08810000, dest = params + 128;
+        memory.sw(params + 16, 11025);
+        assert.equal(cam.sceUsbCamSetupMic(params, 0, 0), 0);
+        cam.sceUsbCamStartMic();
+        memory.memset(dest, 0xcc, 884);
+        assert.equal(cam.sceUsbCamReadMic(dest, 882), 0);
+        assert.equal(cam.sceUsbCamReadMic(dest, 882), 0x80243909);
+        assert.equal(memory.lbu(dest + 881), 0);
+        assert.equal(memory.lbu(dest + 882), 0xcc);
+        context.threadManager.clock.advanceMicroseconds(39999);
+        assert.equal(cam.sceUsbCamPollReadMicEnd(), 0);
+        context.threadManager.clock.advanceMicroseconds(1);
+        assert.equal(cam.sceUsbCamPollReadMicEnd(), 882);
+        cam.sceUsbCamStopMic();
+        assert.equal(cam.sceUsbCamGetMicDataLength(), 0);
+    }));
+
+    it('restores a pending video read without restoring permission or accepting old host frames', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const context = emulator.context;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const usb = context.moduleManager.getByName('sceUsb').getInstance(sceUsb)!;
+            let token = 0;
+            emulator.camera.onRequest = request => token = request?.token ?? 0;
+            usb.sceUsbStart('USBCamDriver', 0, 0);
+            usb.sceUsbActivate(0x282);
+            const cam = context.usbCam!;
+            const params = 0x08810000;
+            context.memory.getPointerU32Array(params, 48).set([48, 2, 6, 0, 0, 0, 0, 0, 0, 32768, 0, 0]);
+            cam.sceUsbCamSetupVideo(params, 0, 0);
+            cam.sceUsbCamStartVideo();
+            const old = token;
+            const jpeg = new Uint8Array([255, 216, 255, 217]);
+            emulator.camera.receive({token, connected: true, jpeg});
+            cam.sceUsbCamReadVideoFrame(params + 128, 16);
+            await emulator.saveState();
+            assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), jpeg.length);
+            await emulator.loadState();
+            assert.ok(token > old);
+            emulator.camera.receive({token: old, connected: true, jpeg});
+            assert.equal(usb.sceUsbGetState(), 0x212);
+            assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 0x8024390E);
+            emulator.camera.receive({token, connected: true, jpeg});
+            assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), jpeg.length);
+        } finally {
+            emulator.stop();
+        }
+    });
+});

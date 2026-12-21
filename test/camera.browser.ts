@@ -1,0 +1,66 @@
+// Bundle with --global-name=CameraTest and run checkCamera on a secure test origin.
+import {Html5Camera} from '../src/html5/Html5Camera';
+import type {CameraInput} from '../src/core/camera';
+
+function check(value: unknown, message: string) {
+    if (!value) throw new Error(message);
+}
+
+export async function checkCamera() {
+    const devices = navigator.mediaDevices;
+    const original = Object.getOwnPropertyDescriptor(devices, 'getUserMedia');
+    const source = document.createElement('canvas');
+    source.width = 640;
+    source.height = 480;
+    const ctx = source.getContext('2d')!;
+    const paint = () => {
+        ctx.fillStyle = '#cc3311';
+        ctx.fillRect(0, 0, 640, 480);
+        ctx.fillStyle = '#00aa88';
+        ctx.fillRect(260, 100, 120, 280);
+    };
+    let failed = 0, calls = 0;
+    const frames: CameraInput[] = [];
+    const streams: MediaStream[] = [];
+    const camera = new Html5Camera(input => frames.push(input), () => {}, () => failed++);
+    const format = {width: 480, height: 272, fps: 30, maxBytes: 32768};
+    const timer = window.setInterval(paint, 31);
+    const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    try {
+        Object.defineProperty(devices, 'getUserMedia', {configurable: true, value: async (constraints: MediaStreamConstraints) => {
+            calls++;
+            check(!!constraints.video && constraints.audio === false, 'Only video should be requested');
+            if (calls === 1) throw new DOMException('Denied', 'NotAllowedError');
+            const stream = source.captureStream(30);
+            streams.push(stream);
+            return stream;
+        }});
+        camera.configure({token: 1});
+        check(calls === 0, 'Offering a camera cannot start capture');
+        await camera.toggle();
+        check(failed === 1 && !camera.active, 'Permission denial must allow a retry');
+
+        const opening = camera.toggle();
+        camera.stop();
+        await opening;
+        check(!streams[0].active, 'Cancel must stop a late permission grant');
+        camera.configure({token: 2, format});
+        await camera.toggle();
+        for (let i = 0; i < 50 && !frames.some(frame => frame.jpeg); i++) await delay(40);
+        const first = frames.find(frame => frame.jpeg);
+        check(first?.token === 2 && first.jpeg && first.jpeg.length <= format.maxBytes, 'JPEG budget and request token');
+        const bitmap = await createImageBitmap(new Blob([first!.jpeg! as Uint8Array<ArrayBuffer>]));
+        check(bitmap.width === format.width && bitmap.height === format.height, 'Requested PSP dimensions');
+        bitmap.close();
+        camera.configure();
+        const count = frames.length;
+        await delay(100);
+        check(!camera.active && !streams[1].active && frames.length === count, 'Closing a game must stop frame delivery');
+    } finally {
+        clearInterval(timer);
+        camera.stop();
+        for (const stream of streams) for (const track of stream.getTracks()) track.stop();
+        if (original) Object.defineProperty(devices, 'getUserMedia', original);
+        else Reflect.deleteProperty(devices, 'getUserMedia');
+    }
+}

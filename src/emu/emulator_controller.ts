@@ -1,4 +1,5 @@
 import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
+import type {CameraInput, CameraRequest} from '../core/camera';
 import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
 import { CpuBackend } from '../core/cpu/cpu_core';
 import type { DisplayFrameBuffer } from '../core/display';
@@ -158,6 +159,9 @@ export class EmulatorController {
         this.debugOverlay.setGameActive(true);
         return this.emulator.context.gameTitle;
     }
+
+    set onCameraRequest(callback: (request?: CameraRequest) => void) { this.emulator.camera.onRequest = callback; }
+    sendCamera(input: CameraInput) { this.emulator.camera.receive(input); }
 
     stop() {
         this.debugOverlay.setGameActive(false);

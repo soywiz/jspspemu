@@ -14,6 +14,7 @@ import {getMemoryInstance, Memory} from "../core/memory";
 import {PspRtc} from "../core/rtc";
 import {InterruptManager} from "../core/interrupt";
 import {PspAudio} from "../core/audio";
+import {CameraPort} from "../core/camera";
 import {type DisplayCanvas, PspDisplay} from "../core/display";
 import {Battery} from "../core/battery";
 import {PspController} from "../core/controller";
@@ -85,6 +86,7 @@ export class Emulator {
     // @ts-ignore
 	fileManager: FileManager;
 	audio: PspAudio = new PspAudio();
+    readonly camera = new CameraPort();
     // @ts-ignore
 	canvas: DisplayCanvas;
     // @ts-ignore
@@ -156,6 +158,7 @@ export class Emulator {
             invalidateAll: this.memory.invalidateDataAll, invalidateRange: this.memory.invalidateDataRange,
             inputs: this.controller.hostInputContributors,
             moduleInitialized: this.moduleManager.onModuleInitialized,
+            camera: this.camera,
         };
     }
 
@@ -235,6 +238,9 @@ export class Emulator {
                     this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     checkpoint.restore();
+                    this.camera.close();
+                    context.camera = this.camera;
+                    context.usbCam?.restoreCamera();
                     if (context.symbolLookup instanceof PspElfLoader) context.symbolLookup.restoreGuestLinkTargets();
                     this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
                     this.dismissSystemMessages?.();
@@ -334,6 +340,7 @@ export class Emulator {
     }
 
     stop() {
+        this.camera.close();
         this.dismissSystemMessages?.();
         this.savedStates.clear();
         this.persistentState = undefined;
@@ -371,6 +378,7 @@ export class Emulator {
         this.memory.reset()
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
+        this.context.camera = this.camera;
         this.context.showSystemMessage = this.showSystemMessage;
         this.context.loadExec = (path, args) => this.replaceExecutable(path, args);
         if (previous) {

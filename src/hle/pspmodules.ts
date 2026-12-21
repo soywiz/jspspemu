@@ -21,6 +21,7 @@ import * as sceParseHttp from './module/sceParseHttp';
 import * as sceParseUri from './module/sceParseUri';
 import * as sceImpose from './module/sceImpose';
 import * as sceJpeg from './module/sceJpeg';
+import * as sceUsbCam from './module/sceUsbCam';
 import * as sceLibFont from './module/sceLibFont';
 import * as sceMp3 from './module/sceMp3';
 import * as sceMpeg from './module/sceMpeg';
@@ -103,6 +104,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceParseUri);
 	manager.registerModule(sceImpose);
 	manager.registerModule(sceJpeg);
+    manager.registerModule(sceUsbCam);
 	manager.registerModule(sceLibFont);
 	manager.registerModule(sceMp3);
 	manager.registerModule(sceMpeg);

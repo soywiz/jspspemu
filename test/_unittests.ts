@@ -26,6 +26,7 @@ import './hle/vfsTest';
 import './hle/savedataTest';
 import './hle/threadTest';
 import './hle/umdTest';
+import './hle/usbCameraTest';
 import './hle/openPSIDTest';
 import './util/utilsTest';
 import './testasm';

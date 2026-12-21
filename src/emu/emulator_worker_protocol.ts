@@ -1,4 +1,5 @@
 import type {BatteryInfo} from '../core/battery';
+import type {CameraInput, CameraRequest} from '../core/camera';
 import type {PspCtrlButtons, SceCtrlData} from '../core/controller';
 import type {CpuBackend, CpuConfig} from '../core/cpu/cpu_core';
 import type {PspLanguages} from '../hle/structs';
@@ -11,11 +12,14 @@ export type EmulatorWorkerRequest =
     {kind: 'audioDone'; token: number} |
     {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
     {kind: 'battery'; info: BatteryInfo} |
+    {kind: 'cameraInput'; input: CameraInput} |
     {kind: 'dataCache'; enabled: boolean} |
     {kind: 'language'; language: PspLanguages} |
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 
 export type EmulatorWorkerReply =
+    {kind: 'cameraRequest'; request?: CameraRequest} |
+    {kind: 'cameraFrameReceived'} |
     {kind: 'stateSlots'; slots: number[]} |
     {kind: 'result'; id: number; slots: number[]; title?: string; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |

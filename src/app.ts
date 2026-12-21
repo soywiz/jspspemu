@@ -15,6 +15,7 @@ import { setupGamePreview } from './ui/game_preview';
 import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
 import { setupPresentation } from './ui/presentation';
+import { Html5Camera } from './html5/Html5Camera';
 
 globalReferenced();
 
@@ -76,7 +77,24 @@ const homeTitle = document.title;
 const dialog = (id: string) => element<HTMLDialogElement>(id);
 const states = dialog('state-dialog');
 const library = new GameLibrary();
+const cameraButton = element<HTMLButtonElement>('usb-camera');
+const camera = new Html5Camera(input => controller?.sendCamera(input), updateCamera,
+    () => notice(t('No se pudo abrir la cámara. Comprueba los permisos del navegador.'), true));
+function updateCamera() {
+    cameraButton.hidden = !camera.available;
+    const label = t(camera.active ? 'Desconectar cámara' : 'Conectar cámara');
+    cameraButton.title = label;
+    cameraButton.setAttribute('aria-label', label);
+    cameraButton.setAttribute('aria-pressed', String(camera.active));
+    cameraButton.querySelector('span')!.textContent = label;
+}
+cameraButton.addEventListener('click', event => {
+    if (!event.isTrusted || !playing || !launcher.hidden) return;
+    void camera.toggle();
+    focusPlayer();
+});
 setupLanguage(player, language => {
+    updateCamera();
     controller?.setLanguage(language);
     syncSettings();
     updateStateControls();
@@ -115,6 +133,7 @@ function wakeBar() {
     if (playing && launcher.hidden) idleTimer = window.setTimeout(() => player.classList.add('idle'), 2700);
 }
 function showHome(home: boolean) {
+    if (home) camera.stop();
     player.classList.toggle('home', home);
     player.classList.toggle('playing', playing && !home);
     launcher.hidden = !home;
@@ -271,6 +290,7 @@ async function initializeController() {
         initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
+        controller.onCameraRequest = request => camera.configure(request);
         attachPresentation(controller);
         controller.onStateSlotsChanged = updateStateControls;
         return controller;
