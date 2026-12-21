@@ -228,6 +228,47 @@ describe('thread polling', () => {
         }
     });
 
+    it('links the compact thread run status and accounts for guest execution across slices', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const module = new ThreadModule(emulator.context);
+            assert.ok(emulator.context.moduleManager.getByName('ThreadManForUser').getByNid(0xFFC36A14));
+            const thread = manager.create('runner', 0, 0x20);
+            thread.id = manager.threadUids.allocate(thread);
+            thread.start();
+            thread.wakeup();
+            thread.priority = 0x25;
+            thread.kernelEntry = () => manager.clock.advanceMicroseconds(34);
+            thread.runStep();
+            manager.clock.advanceMicroseconds(500);
+            thread.runStep();
+
+            const output = Stream.fromSize(52);
+            output.writeByteRepeated(0xcc);
+            output.position = 4;
+            assert.equal(module.sceKernelReferThreadRunStatus(0, output), 0);
+            assert.equal(output.position, 48);
+            assert.equal(output.get(3), 0xcc);
+            assert.equal(output.get(48), 0xcc);
+            const info = output.sliceFrom(4);
+            for (const word of [44, 1, 0x25, 0, 0, 1, 68, 0, 0, 0, 0]) assert.equal(info.readUInt32(), word);
+
+            const full = Stream.fromSize(104);
+            full.slice().writeUInt32(104);
+            assert.equal(module.sceKernelReferThreadStatus(thread.id, full), 0);
+            assert.equal(full.sliceFrom(84).readInt64().number, 68);
+            assert.equal(module.sceKernelReferThreadRunStatus(-1, null), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD);
+            assert.equal(module.sceKernelReferThreadRunStatus(thread.id, null), -1);
+            const short = Stream.fromSize(43);
+            assert.equal(module.sceKernelReferThreadRunStatus(thread.id, short), -1);
+            assert.equal(short.position, 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('charges status queries even for zero length, invalid threads and oversized requests', () => {
         const emulator = new Emulator();
         emulator.start();

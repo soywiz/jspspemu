@@ -854,6 +854,13 @@ describe('save states', () => {
                 assert.equal(new ThreadManForUser(context).sceKernelReferThreadStatus(thread.id, status.sliceFrom(0)), 0);
                 assert.equal(status.sliceFrom(0x44).readUInt32(), 3);
                 assert.equal(status.sliceFrom(0x48).readUInt32(), semaphore);
+                const run = Stream.fromSize(44);
+                assert.equal(new ThreadManForUser(context).sceKernelReferThreadRunStatus(thread.id, run), 0);
+                assert.equal(run.sliceFrom(4).readUInt32(), 4);
+                assert.equal(run.sliceFrom(12).readUInt32(), 3);
+                assert.equal(run.sliceFrom(16).readUInt32(), semaphore);
+                assert.equal(run.sliceFrom(40).readUInt32(), 1);
+                assert.equal(status.sliceFrom(100).readUInt32(), 1);
             }
         } finally {
             emulator.stop();

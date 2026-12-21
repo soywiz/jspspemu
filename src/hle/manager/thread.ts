@@ -148,6 +148,8 @@ export class Thread {
     running: boolean = false;
     suspended = false;
     hasWaited = false;
+    runMicroseconds = 0;
+    releaseCount = 0;
     hasArmedDelay = false;
     private waitTimeoutPhase = 0;
 	stackPartition: MemoryPartition;
@@ -344,6 +346,7 @@ export class Thread {
 
 		this.waitingPromise = promise;
 		this.hasWaited = true;
+        this.releaseCount = (this.releaseCount ?? 0) + 1;
 
 		this.suspend();
 
@@ -528,6 +531,8 @@ export class Thread {
 
         this.exitStatus = SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_DORMANT;
         this.hasWaited = false;
+        this.runMicroseconds = 0;
+        this.releaseCount = 0;
         this.hasArmedDelay = false;
         this.waitTimeoutPhase = 0;
         this.state.resetThreadRegisters();
@@ -605,6 +610,18 @@ export class Thread {
         }
 		this.manager.current = this;
 		this.preemptionCount++;
+        // Count guest work only. A syscall ending the slice can unwind via CpuBreakException.
+        const clock = this.manager.clock;
+        const start = clock.microseconds;
+        try {
+            this.runSlice();
+        } finally {
+            // Snapshots made before run accounting have no counters.
+            this.runMicroseconds = (this.runMicroseconds ?? 0) + (clock.microseconds - start);
+        }
+    }
+
+    private runSlice() {
         const work = this.busyWork;
         if (work) {
             // Keep the caller ready at its current priority while timers can wake better threads.

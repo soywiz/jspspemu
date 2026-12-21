@@ -455,6 +455,18 @@ export class ThreadManForUser {
         return current.rescheduleAfterWake(!thread.suspended && thread.priority < current.priority);
     }
 
+    @nativeFunction(0xFFC36A14, 150)
+    @I32 sceKernelReferThreadRunStatus(@I32 threadId: number, @PTR output: Stream | null) {
+        const thread = this.getThreadById(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!output || output.available < THREAD_RUN_STATUS_SIZE) return -1;
+        output.writeUInt32(THREAD_RUN_STATUS_SIZE);
+        output.writeUInt32(thread.status);
+        writeThreadWaitFields(output, thread);
+        writeThreadCounters(output, thread);
+        return 0;
+    }
+
 	@nativeFunction(0x17C1684E, 150)
     @I32 sceKernelReferThreadStatus(@I32 threadId: number, @PTR output: Stream | null) {
         const clock = this.context.threadManager.clock;
@@ -483,7 +495,7 @@ export class ThreadManForUser {
         const target = copySize >= THREAD_STATUS_FIELDS_SIZE ? output : Stream.fromSize(THREAD_STATUS_FIELDS_SIZE);
         writeThreadStatusFields(target, thread, infoSize);
         if (target === output) {
-            // Untracked run clocks, preemption/release counters and the SDK extension.
+            // The newer SDK appends an extra word after the counters.
             output.writeByteRepeated(0, copySize - THREAD_STATUS_FIELDS_SIZE);
         } else {
             target.position = 0;
@@ -541,7 +553,8 @@ export class ThreadManForUser {
 	}
 }
 
-const THREAD_STATUS_FIELDS_SIZE = 84; // SceKernelThreadInfo through exitStatus
+const THREAD_RUN_STATUS_SIZE = 44;
+const THREAD_STATUS_FIELDS_SIZE = 104;
 
 function writeThreadStatusFields(output: Stream, thread: Thread, infoSize: number) {
     output.writeUInt32(infoSize);
@@ -555,10 +568,25 @@ function writeThreadStatusFields(output: Stream, thread: Thread, infoSize: numbe
     output.writeInt32(thread.stackPartition.size);
     output.writeUInt32(thread.state.GP);
     output.writeInt32(thread.initialPriority);
+    writeThreadWaitFields(output, thread);
+    output.writeInt32(thread.exitStatus);
+    writeThreadCounters(output, thread);
+}
+
+function writeThreadWaitFields(output: Stream, thread: Thread) {
     output.writeInt32(thread.priority);
     output.writeUInt32(thread.waitType);
     output.writeInt32(thread.waitId);
     output.writeInt32(thread.pendingWakeups);
-    output.writeInt32(thread.exitStatus);
+}
+
+function writeThreadCounters(output: Stream, thread: Thread) {
+    const us = Math.floor(thread.runMicroseconds ?? 0);
+    output.writeUInt32(us);
+    output.writeUInt32(Math.floor(us / 0x100000000));
+    // A JS execution slice may end without a PSP interrupt or thread preemption.
+    output.writeUInt32(0);
+    output.writeUInt32(0);
+    output.writeUInt32(thread.releaseCount ?? 0);
 }
 
