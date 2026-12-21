@@ -126,6 +126,13 @@ test('the console starts on Games, keeps launch actions in order and puts CPU se
     assert.match(html, /data-psp-stick/);
 });
 
+test('confirmation actions put Cancel first in visual and controller order', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    const dialog = html.match(/<dialog id="confirm-action"[^>]*>([\s\S]*?)<\/dialog>/)[1];
+    assert.deepEqual([...dialog.matchAll(/<button id="([^"]+)"/g)].map(m => m[1]), ['confirm-no', 'confirm-yes']);
+    assert.match(dialog, /id="confirm-no"[^>]*autofocus/);
+});
+
 test('opening save states focuses Back before a mobile slot picker can open', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     const dialog = html.match(/<dialog id="state-dialog"[^>]*>([\s\S]*?)<\/dialog>/)[1];
