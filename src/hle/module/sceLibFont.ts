@@ -428,7 +428,7 @@ export class sceLibFont {
 		thread.suspendUntilDone(new WaitingThreadInfo('sceFont file callback', file, promise, AcceptCallbacks.NO, Compensate.NO, () => {
 			release();
 			onCancel?.();
-		}));
+		}).asInternal());
 		const finish = (status: number, value?: T) => {
 			release();
 			callback(status, value, complete);
@@ -529,7 +529,7 @@ export class sceLibFont {
 		return new WaitingThreadInfo('sceFontOpen', library, promise, AcceptCallbacks.NO, Compensate.NO, () => {
 			cancelled = true;
 			library.reserved.delete(slot.handle);
-		});
+		}).asInternal();
 	}
 
 	@nativeFunction(0xA834319D, 150)

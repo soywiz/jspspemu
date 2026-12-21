@@ -739,6 +739,14 @@ export enum AcceptCallbacks { NO = 0, YES = 1 }
 export enum Compensate { NO = 0, YES = 1 }
 
 export class WaitingThreadInfo<T> {
+    // Internal syscall work can be cancelled on thread teardown, but a guest
+    // sceKernelReleaseWaitThread must leave its result and timer intact.
+    internal?: boolean;
+    asInternal() {
+        this.internal = true;
+        return this;
+    }
+
 	public constructor(public name: string, public object: any, public promise: PromiseFast<T> | Promise<T>, public callbacks: AcceptCallbacks,
                        public compensate: Compensate = Compensate.YES, public cancel?: () => void,
                        public pause?: () => void, public resume?: () => void) {

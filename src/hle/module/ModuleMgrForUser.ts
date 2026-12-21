@@ -158,7 +158,7 @@ export class ModuleMgrForUser {
 				if (!read.cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
 			});
 		});
-		return new WaitingThreadInfo(name, source, promise, AcceptCallbacks.NO, Compensate.NO, ModuleMgrForUser.cancelModuleRead(read));
+		return new WaitingThreadInfo(name, source, promise, AcceptCallbacks.NO, Compensate.NO, ModuleMgrForUser.cancelModuleRead(read)).asInternal();
 	}
 
 	private async readModuleFile(path: string) {
@@ -317,7 +317,7 @@ export class ModuleMgrForUser {
 		});
 		worker.start();
 		const syscall = starting ? 'sceKernelStartModule' : unloading ? 'sceKernelStopUnloadSelfModule' : 'sceKernelStopModule';
-		return new WaitingThreadInfo(syscall, worker, promise, AcceptCallbacks.NO, Compensate.NO);
+		return new WaitingThreadInfo(syscall, worker, promise, AcceptCallbacks.NO, Compensate.NO).asInternal();
 	}
 
 	private finishModuleEntry(starting: boolean, unloading: boolean, id: number, module: PspElfLoader, status: number, caller: Thread) {

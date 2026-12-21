@@ -134,7 +134,7 @@ export class ThreadManForUser {
             }
         }
         clock.advance(2000);
-        return thread.delay(Math.max(210, delayInMicroseconds + 6), acceptCallbacks);
+        return thread.delayThread(Math.max(210, delayInMicroseconds + 6), acceptCallbacks);
 	}
 
 	@nativeFunction(0xCEADEB47, 150)

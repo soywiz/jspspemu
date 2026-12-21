@@ -1,6 +1,6 @@
 import {Emulator} from "../../src/emu/emulator";
 import {Stream} from "../../src/global/stream";
-import {CpuBreakException, LoggerLevel, loggerPolicies} from "../../src/global/utils";
+import {AcceptCallbacks, CpuBreakException, LoggerLevel, loggerPolicies} from "../../src/global/utils";
 import {InterruptHandler, PspInterrupts} from "../../src/core/interrupt";
 import {sceRtc} from "../../src/hle/module/sceRtc";
 import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
@@ -80,6 +80,39 @@ describe('thread logging', () => {
             loggerPolicies.minLogLevel = originalLevel;
             console.info = originalInfo;
             console.debug = originalDebug;
+            emulator.stop();
+        }
+    });
+});
+
+describe('thread wait release', () => {
+    it('preserves a delayed HLE result while allowing a real kernel delay to be released', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const module = new ThreadModule(emulator.context);
+            const caller = manager.create('interrupt', 0, 0x10);
+            const target = manager.create('main', 0, 0x20);
+            target.id = manager.threadUids.allocate(target);
+            target.start();
+            manager.current = caller;
+            const handle = 0x08f60060;
+            target.suspendUntilDone(target.delay(30000, AcceptCallbacks.NO, handle));
+            for (let i = 0; i < 2; i++) {
+                assert.equal(module.sceKernelReleaseWaitThread(caller, target.id), SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_WAIT);
+                assert.ok(!target.running);
+                manager.clock.advanceMicroseconds(16000);
+                while (manager.clock.runDue()) {}
+            }
+            assert.ok(target.running);
+            assert.equal(target.state.V0, handle);
+            const delay = module.sceKernelDelayThread(target, 30000);
+            if (typeof delay === 'number') throw new Error('Expected a pending guest delay');
+            target.suspendUntilDone(delay);
+            assert.equal(module.sceKernelReleaseWaitThread(caller, target.id), 0);
+            assert.equal(target.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
+        } finally {
             emulator.stop();
         }
     });

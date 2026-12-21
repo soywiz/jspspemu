@@ -263,14 +263,23 @@ export class Thread {
         return previous;
     }
 
-	delay(microseconds: number, callbacks: AcceptCallbacks): WaitingThreadInfo<number>;
-	delay<T extends number | Integer64>(microseconds: number, callbacks: AcceptCallbacks, result: T): WaitingThreadInfo<T>;
-	delay(microseconds: number, callbacks: AcceptCallbacks, result: number | Integer64 = 0) {
+    delayThread(microseconds: number, callbacks: AcceptCallbacks) {
+        return this.scheduleDelay('sceKernelDelayThread', microseconds, callbacks, 0);
+    }
+
+    delay(microseconds: number, callbacks: AcceptCallbacks): WaitingThreadInfo<number>;
+    delay<T extends number | Integer64>(microseconds: number, callbacks: AcceptCallbacks, result: T): WaitingThreadInfo<T>;
+    delay(microseconds: number, callbacks: AcceptCallbacks, result: number | Integer64 = 0) {
+        return this.scheduleDelay('HLE delay', microseconds, callbacks, result).asInternal();
+    }
+
+    private scheduleDelay<T extends number | Integer64>(name: string, microseconds: number, callbacks: AcceptCallbacks, result: T): WaitingThreadInfo<T>;
+    private scheduleDelay(name: string, microseconds: number, callbacks: AcceptCallbacks, result: number | Integer64) {
         const delay = Math.max(microseconds, 200) + 10;
         let resolve!: (value: number | Integer64) => void;
         const promise = new PromiseFast<number | Integer64>(finish => { resolve = finish; });
         const cancel = this.manager.clock.schedule(delay, Thread.finishDelay({thread: this, promise, resolve, result}));
-        return new WaitingThreadInfo('sceKernelDelayThread', this, promise, callbacks, Compensate.NO, cancel);
+        return new WaitingThreadInfo(name, this, promise, callbacks, Compensate.NO, cancel);
     }
 
 	accumulatedMicroseconds = 0;
@@ -376,7 +385,7 @@ export class Thread {
 
     releaseWait() {
         const promise = this.waitingPromise;
-        if (!promise || !this.info) return false;
+        if (!promise || !this.info || this.info.internal) return false;
         this.info.cancel?.();
         this.completeWait(promise, SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
         return true;
