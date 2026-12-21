@@ -294,12 +294,13 @@ export class IoFileMgrForUser {
         if (!filename) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
         const files = this.context.fileManager;
         const uri = files.cwd.append(new Uri(filename));
+        let device;
         try {
-            files.getDevice(uri.device);
+            device = files.getDevice(uri.device);
         } catch (error) {
             return this.pathError(error);
         }
-        const file = new HleFile(new VfsEntry(), flags, uri.device.toLowerCase());
+        const file = new HleFile(new VfsEntry(), flags, device.name);
         const id = this.asyncIo.register(file);
         const operation = IoFileMgrForUser.openAsyncOperation({module: this, path: uri.path, flags, mode, thread, file, id});
         const result = this.asyncIo.start(id, file, thread, 500, operation, false, id);

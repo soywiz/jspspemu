@@ -107,25 +107,31 @@ export class FileManager {
 
 	getDevice(name: string) {
 		name = name.replace(/:\/*$/, '').toLowerCase();
-        const device = this.devices[name];
+        // The raw UMD driver accepts an omitted unit or a decimal unit with leading zeroes.
+        let device = this.devices[name];
+        if (!device && /^umd0*[01]?$/.test(name)) {
+            device = this.devices[name.endsWith('1') ? 'umd1' : 'umd0'];
+        }
         if (!device) throw new VfsError(SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE, sprintf("Can't find device '%s'", name));
 		return device;
 	}
 
     openImmediate(name: string, flags: FileOpenFlags, mode: FileMode): HleFile | undefined {
         const uri = this.cwd.append(new Uri(name));
-        const entry = this.getDevice(uri.device).vfs.openImmediate(uri.pathWithoutDevice, flags, mode);
-        if (entry) return new HleFile(entry, flags, uri.device.toLowerCase());
+        const device = this.getDevice(uri.device);
+        const entry = device.vfs.openImmediate(uri.pathWithoutDevice, flags, mode);
+        if (entry) return new HleFile(entry, flags, device.name);
     }
 
 	openAsync(name: string, flags: FileOpenFlags, mode: FileMode) {
         const uri = this.cwd.append(new Uri(name));
-        return this.getDevice(uri.device).openAsync(uri, flags, mode).thenFast(entry => {
+        const device = this.getDevice(uri.device);
+        return device.openAsync(uri, flags, mode).thenFast(entry => {
             if (entry.isDirectory) {
                 entry.close();
                 throw new VfsError(SceKernelErrors.ERROR_ERRNO_NO_PERM, name);
             }
-            return new HleFile(entry, flags, uri.device.toLowerCase());
+            return new HleFile(entry, flags, device.name);
         });
 	}
 

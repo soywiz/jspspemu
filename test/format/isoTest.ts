@@ -104,6 +104,35 @@ describe('iso', () => {
         }
     });
 
+    it('opens zero-padded and unnumbered UMD devices asynchronously in sectors', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const open = (path: string) => io.sceIoOpenAsync(path, FileOpenFlags.Read, 0, thread);
+            for (const path of ['umd0000:', 'UMD01:', 'umd:']) {
+                const id = open(path);
+                assert.ok(io.hasFileById(id), path);
+                assert.equal(await collectIoResult(io, thread, id), id);
+                assert.equal(io.getFileById(id).onUmd, true);
+                assert.equal(io.sceIoLseek32Async(id, 16, SeekAnchor.Set, thread), 0);
+                assert.equal(await collectIoResult(io, thread, id), 16);
+                const buffer = thread.stackPartition.low;
+                assert.equal(io.sceIoReadAsync(thread, id, buffer, 1), 0);
+                assert.equal(await collectIoResult(io, thread, id), 1);
+                assert.equal(emulator.memory.getPointerStream(buffer + 1, 5)!.readString(5), 'CD001');
+                assert.equal(io.sceIoClose(id, thread), 0);
+            }
+            assert.equal(open('umd002:'), SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE);
+            assert.equal(open('umd0x:'), SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('paces cached asynchronous UMD reads in bytes even when the caller uses sectors', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();
