@@ -68,6 +68,18 @@ export interface DisplayRows {
 
 type VramAccess = (start: number, size: number, writing: boolean, rows?: DisplayRows) => void;
 
+// Dirty ranges are sorted and disjoint. Both endpoints increase, so only
+// the first range reaching the requested byte can contain it.
+function firstVramRangeEndingAtLeast(ranges: VramRange[], end: number, high = ranges.length) {
+    let low = 0;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (ranges[middle].end < end) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
 function mergeVramRange(ranges: VramRange[], start: number, end: number, hint = 0) {
     // Consecutive command words often extend a list below other dirty regions.
     // Recheck both ends because a flush can split or replace the ranges.
@@ -82,13 +94,7 @@ function mergeVramRange(ranges: VramRange[], start: number, end: number, hint = 
     const tail = 8;
     let first = ranges.length;
     if (first >= tail && ranges[first - tail].end >= start) {
-        let low = 0;
-        first -= tail;
-        while (low < first) {
-            const middle = (low + first) >>> 1;
-            if (ranges[middle].end < start) low = middle + 1;
-            else first = middle;
-        }
+        first = firstVramRangeEndingAtLeast(ranges, start, first - tail);
     } else {
         while (first > 0 && ranges[first - 1].end >= start) first--;
     }
@@ -307,11 +313,16 @@ export abstract class Memory {
     }
 
     hasCpuVramWrites(start: number, size: number) {
-        return this.cpuVramWrites.some(range => range.start < start + size && range.end > start);
+        const ranges = this.cpuVramWrites, end = start + size;
+        if (!ranges.length || ranges[0].start >= end || ranges[ranges.length - 1].end <= start) return false;
+        // Framebuffer queries run per draw. Touching the boundary is not an overlap.
+        return ranges[firstVramRangeEndingAtLeast(ranges, start + 1)].start < end;
     }
 
     cpuVramWritesCover(start: number, size: number) {
-        return this.cpuVramWrites.some(range => range.start <= start && range.end >= start + size);
+        const ranges = this.cpuVramWrites;
+        const index = firstVramRangeEndingAtLeast(ranges, start + size);
+        return index < ranges.length && ranges[index].start <= start;
     }
 
     takeCpuVramWriteRanges() {

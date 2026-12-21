@@ -66,6 +66,33 @@ describe('memory', function () {
         assert.equal(spans.length, 512);
     });
 
+    it('checks a framebuffer between fragmented CPU writes without visiting every range', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        for (let i = 0; i < 4096; i++) memory.markVramWrite(base + i * 32, 15);
+        let probes = 0;
+        memory['cpuVramWrites'] = new Proxy(memory['cpuVramWrites'], {
+            get(target, key, receiver) {
+                if (key !== 'length') probes++;
+                return Reflect.get(target, key, receiver);
+            }
+        });
+        const middle = base + 2048 * 32;
+        assert.equal(memory.takeCpuVramWrites(middle + 15, 17), undefined);
+        assert.ok(!memory.hasCpuVramWrites(base + 4096 * 32, 1024));
+        assert.ok(memory.hasCpuVramWrites(middle + 15, 18));
+        assert.ok(memory.cpuVramWritesCover(middle, 15));
+        assert.ok(!memory.cpuVramWritesCover(middle + 14, 19));
+        assert.ok(probes < 100, `Looked up ${probes} intervals`);
+        const dirty = memory.takeCpuVramWrites(middle + 14, 19, 32)!;
+        assert.equal(dirty.start, middle + 14);
+        assert.equal(dirty.end, middle + 33);
+        assert.equal(dirty.rowBytes, 0);
+        assert.ok(!memory.hasCpuVramWrites(middle + 14, 19));
+        assert.ok(memory.cpuVramWritesCover(middle, 14));
+        assert.ok(memory.cpuVramWritesCover(middle + 33, 14));
+    });
+
     it('extends consecutive VRAM stores up to a gap and merges ranges only when they touch', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;
