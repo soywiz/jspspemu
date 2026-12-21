@@ -5,6 +5,20 @@ const { readFile } = require('node:fs/promises');
 const { test } = require('node:test');
 const esbuild = require('esbuild');
 
+test('Cloudflare builds version the launcher CSS and JS together without changing local URLs', async () => {
+    const {versionPlayer} = require('../utils/version_player');
+    const html = await readFile('dist/index.html', 'utf8');
+    assert.equal(versionPlayer(html, undefined), html);
+    const revision = 'ab12'.repeat(10);
+    const published = versionPlayer(html, revision);
+    assert.ok(published.includes(`href="app.css?v=${revision}"`));
+    assert.ok(published.includes(`src="app.js?v=${revision}"`));
+    assert.equal(versionPlayer(published, revision), published);
+    const next = 'fedc'.repeat(10);
+    assert.equal(versionPlayer(published, next), versionPlayer(html, next));
+    assert.throws(() => versionPlayer(html.replace('app.css', 'missing.css'), next));
+});
+
 test('the console starts on Games, keeps launch actions in order and puts CPU settings in developer tools', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     const games = html.match(/<section id="games"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';

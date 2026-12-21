@@ -1,8 +1,17 @@
 const fs = require('fs');
 const path = require('path');
+const {versionPlayer} = require('./version_player');
 
 const root = path.join(__dirname, '..');
 const dist = path.join(root, 'dist');
+
+// Only rewrite the tracked HTML in the Cloudflare Pages build checkout.
+// The custom domain can cache JS and CSS longer than the HTML entry point.
+if (process.env.CF_PAGES_COMMIT_SHA) {
+    const index = path.join(dist, 'index.html');
+    const html = fs.readFileSync(index, 'utf8');
+    fs.writeFileSync(index, versionPlayer(html, process.env.CF_PAGES_COMMIT_SHA));
+}
 
 function removeSymlink(destination) {
     try {

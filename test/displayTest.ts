@@ -4,7 +4,7 @@ import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
 import {GeListMailbox} from '../src/emu/ge_list_protocol';
-import {selectPlayerExecution} from '../src/emu/player_execution';
+import {playerAssetUrl, selectPlayerExecution} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
@@ -14,6 +14,15 @@ import {sceDisplay} from '../src/hle/module/sceDisplay';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
+    it('uses the launcher revision for both workers without forwarding page or script parameters', () => {
+        const base = 'https://example.org/psp/';
+        const page = base + '?cpu=javascript&v=page#samples/lights.pbp';
+        for (const asset of ['emulator_worker.js', 'gpu_worker.js', 'samples/index.json']) {
+            assert.equal(playerAssetUrl(asset, page, base + 'app.js?v=abcd&debug=1').href, base + asset + '?v=abcd');
+            assert.equal(playerAssetUrl(asset, page, base + 'app.js').href, base + asset);
+        }
+    });
+
     it('counts changed software frames separately from GE presentations, ignoring pitch padding and repeats', () => {
         const memory = new TestMemory(0x14000);
         const cpu = GeListMailbox.create();

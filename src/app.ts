@@ -3,7 +3,7 @@ import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
 import { WorkerEmulatorController } from './emu/worker_emulator_controller';
-import { selectPlayerExecution } from './emu/player_execution';
+import { playerAssetUrl, selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
@@ -232,7 +232,7 @@ function filterDemos() {
 
 async function loadSampleCatalog() {
     try {
-        const response = await fetch('samples/index.json');
+        const response = await fetch(playerAssetUrl('samples/index.json'));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const samples: string[] = await response.json();
         const template = element<HTMLTemplateElement>('demo-row');

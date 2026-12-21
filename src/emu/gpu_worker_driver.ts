@@ -7,6 +7,7 @@ import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
 import {Memory} from '../core/memory';
 import {PixelConverter, PixelFormat} from '../core/pixelformat';
 import {Signal0} from '../global/utils';
+import {playerAssetUrl} from './player_execution';
 import {GeResult, GeWorkerMemory, GpuWorkerControl, GpuWorkerReply, GpuWorkerSettings, gpuWorkerSettings,
     supportsGeWorker} from './gpu_worker_protocol';
 
@@ -25,7 +26,7 @@ export class WorkerPspDrawDriver {
     drawRatio = 1;
 
     private readonly shared = GeWorkerMemory.create();
-    private readonly worker = new Worker(new URL('gpu_worker.js', document.baseURI));
+    private readonly worker = new Worker(playerAssetUrl('gpu_worker.js'));
     private readonly replies = new Map<number, {resolve: (reply: GpuWorkerReply) => void; reject: (error: Error) => void}>();
     private sequence = 0;
     private requestId = 0;

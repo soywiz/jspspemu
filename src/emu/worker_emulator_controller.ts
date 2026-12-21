@@ -19,6 +19,7 @@ import {EmulatorUI, SystemDialogs} from '../ui/emulator_ui';
 import {DebugOverlay, type DebugRenderer} from './emulator_overlay';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListMailbox} from './ge_list_protocol';
+import {playerAssetUrl} from './player_execution';
 import {type GpuWorkerControl, type GpuWorkerReply} from './gpu_worker_protocol';
 
 type CpuResult = Extract<EmulatorWorkerReply, {kind: 'result'}>;
@@ -204,8 +205,8 @@ export class WorkerEmulatorController implements DebugRenderer {
 
     async load(source: string | File, backend: CpuBackend) {
         this.stop();
-        const cpu = new Worker(new URL('emulator_worker.js', document.baseURI));
-        const ge = new Worker(new URL('gpu_worker.js', document.baseURI));
+        const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
+        const ge = new Worker(playerAssetUrl('gpu_worker.js'));
         const session: PlayerSession = {
             cpu, ge, input: WorkerInput.create(), mailbox: GeListMailbox.create(),
             audio: new Set(), dialogs: new Map(), cpuReplies: new Map(), geReplies: new Map(),
