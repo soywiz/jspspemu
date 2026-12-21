@@ -2,6 +2,7 @@ import type {DisplayFrameBuffer} from '../core/display';
 import type {IdleGeState, PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
 import {SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
+import {PspInterrupts} from '../core/interrupt';
 import {type DisplayRows, Memory} from '../core/memory';
 import type {Stream} from '../global/stream';
 import {PromiseFast} from '../global/utils';
@@ -19,6 +20,7 @@ export class GeListClient implements GeInterface {
     private readableEnd = 0;
     private work = 0;
     private flushed = 0;
+    private vblankSubmission = 0;
     private stallList?: number;
     private stallTranslation = 0;
     private readonly hostWaits = new WeakMap<PromiseFast<number>, PromiseFast<void>>();
@@ -213,7 +215,12 @@ export class GeListClient implements GeInterface {
         this.mailbox.enqueuePending = true;
         try {
             const id = this.command({kind: 'enqueue', start, stall, callback, head, sdk, bytes});
-            if (id >= 0) this.work++;
+            if (id >= 0) {
+                this.work++;
+                if (!head && !stall && this.gpu.interrupts.currentInterrupt === PspInterrupts.PSP_VBLANK_INT) {
+                    this.vblankSubmission = this.work;
+                }
+            }
             return id;
         } finally {
             this.mailbox.enqueuePending = false;
@@ -255,10 +262,12 @@ export class GeListClient implements GeInterface {
         if (mode === SyncType.Peek) return this.command({kind: 'drawPeek'});
         if (mode !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
         const submitted = this.work;
-        // The last stall address can be past FINISH. Only the worker knows
-        // whether it needs guest code to proceed. Until waitNeedsGuest, a
-        // guest alarm must not release the caller while the host is drawing.
-        const waiting = this.wait({kind: 'drawSync', mode}, true);
+        // A complete list queued by the vblank interrupt can span the next
+        // refresh. Suspend the caller until FINISH, but let audio, streaming
+        // and the next vblank run while the GE worker draws. For CPU-built
+        // lists keep the host pause until the worker reports a real stall.
+        const fromVblank = submitted === this.vblankSubmission && submitted === this.flushed + 1;
+        const waiting = this.wait({kind: 'drawSync', mode}, !fromVblank);
         waiting.thenFast(value => {
             if (value === 0 && this.work === submitted) this.flushed = submitted;
         });
@@ -306,7 +315,7 @@ export class GeListClient implements GeInterface {
     async reset(gpu: PspGpu) {
         this.gpu.interrupts.setExternalSource();
         this.waiters.clear();
-        this.work = this.flushed = 0;
+        this.work = this.flushed = this.vblankSubmission = 0;
         await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence});
         this.gpu = gpu;
         gpu.interrupts.setExternalSource(() => this.takeInterrupt());

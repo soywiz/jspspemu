@@ -180,7 +180,10 @@ export class GeListProcessor {
                     this.updateVram(request.vram);
                     this.display.setFrameBuffer(request.frame, false);
                     this.display.vblank.dispatch(++this.display.vblankCount);
-                    this.present(request.frame);
+                    // A vblank can land between render passes of the same
+                    // draw sync. Keep the last complete image on screen.
+                    // A list waiting for guest work has left drawWaits.
+                    if (!this.drawWaits.size || this.gpu.isIdle) this.present(request.frame);
                     break;
                 case 'finishWrites':
                     this.updateVram(request.vram);

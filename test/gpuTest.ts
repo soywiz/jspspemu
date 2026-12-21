@@ -26,7 +26,7 @@ import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer, copyVramStrip} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay, PspDisplay} from "../src/core/display";
-import {InterruptManager} from "../src/core/interrupt";
+import {InterruptManager, PspInterrupts} from "../src/core/interrupt";
 import {Stream} from "../src/global/stream";
 import {ArrayBufferUtils, Microtask, UidCollection} from "../src/global/utils";
 import {PixelConverter, PixelFormat} from "../src/core/pixelformat";
@@ -1131,6 +1131,88 @@ describe('gpu', () => {
             }
         } finally {
             client.close();
+            processor.close();
+        }
+    });
+
+    it('lets the PSP scheduler run while a frame submitted by a vblank handler draws remotely', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const interrupts = new InterruptManager();
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), interrupts, new GpuStats());
+        let sequence = 0;
+        const port = {
+            onmessage: null as MessagePort['onmessage'], onmessageerror: null,
+            postMessage(request: GeListRequest) {
+                if (request.kind === 'command') mailbox.publish(request.sequence, 0);
+                if (request.kind === 'wait') sequence = request.sequence;
+            },
+            close() {},
+        };
+        const client = new GeListClient(port, mailbox, gpu, memory, error => { throw error; });
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const submit = (stall = 0) => client.listEnqueue(start, stall, -1, null);
+        const vblank = interrupts.get(PspInterrupts.PSP_VBLANK_INT).get(0);
+        vblank.enabled = true;
+        vblank.onEnter = () => submit();
+        const sync = async (hostOnly: boolean) => {
+            const result = client.drawSync(SyncType.WaitForCompletion);
+            assert.equal(client.isHostOnlyDraw(result), hostOnly);
+            if (typeof result === 'number') throw new Error('Expected the worker reply');
+            assert.ok(!result.settled);
+            port.onmessage!.call(port as unknown as MessagePort, new MessageEvent('message',
+                {data: {kind: 'waitDone', sequence, result: 0}}));
+            assert.equal(await result, 0);
+        };
+        try {
+            interrupts.enqueue(vblank);
+            assert.equal(client.drawSync(SyncType.Peek), 0);
+            await sync(false);
+            await sync(true);
+            // A regular submission immediately after vblank still belongs to the calling thread.
+            submit();
+            await sync(true);
+            interrupts.enqueue(vblank);
+            submit();
+            await sync(true);
+            vblank.onEnter = () => submit(start);
+            interrupts.enqueue(vblank);
+            assert.equal(client.updateStallAddr(0, 0), 0);
+            await sync(true);
+        } finally {
+            client.close();
+        }
+    });
+
+    it('keeps scanout on the last completed frame if vblank overtakes a remote draw sync', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const shown: number[] = [];
+        const replies: GeListReply[] = [];
+        const processor = new GeListProcessor(memory, new GpuStats(), mailbox, data => replies.push(data),
+            async () => {}, frame => shown.push(frame.address));
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const frame = new DummyPspDisplay().getFrameBuffer(false);
+        const start = Memory.MAIN_OFFSET + 0x100;
+        memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        try {
+            processor.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: 0, callback: -1,
+                head: false, sdk: 0, bytes: 0}, vram});
+            assert.ok(mailbox.wait(1) >= 0);
+            const gpu = processor.gpu;
+            gpu.queueBatch(gpu.drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles));
+            processor.handle({kind: 'wait', sequence: 2, wait: {kind: 'drawSync', mode: SyncType.WaitForCompletion}, vram});
+            assert.ok(gpu.renderPending);
+            processor.handle({kind: 'vblank', frame, vram});
+            assert.equal(shown.length, 0);
+            await Promise.resolve();
+            await Promise.resolve();
+            Microtask.execute();
+            assert.equal(replies[0]?.kind, 'waitDone');
+            processor.handle({kind: 'vblank', frame, vram});
+            assert.equal(shown.join(), String(frame.address));
+        } finally {
             processor.close();
         }
     });

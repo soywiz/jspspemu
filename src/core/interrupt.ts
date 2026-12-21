@@ -56,6 +56,7 @@ export class InterruptManager {
 	event = new Signal0();
 	queue = <InterruptHandler[]>[];
     private activeHandler?: InterruptHandler;
+    get currentInterrupt() { return this.activeHandler?.interrupt; }
     private interruptPending = false;
     interruptSequence = 0;
     stateForInterrupt?: () => CpuState;
