@@ -72,12 +72,12 @@ type Progress = (text: string) => void;
 
 async function backup(progress: Progress) {
     const db = await storage();
-    const keys = await db.keysAsync();
+    const keys = (await db.keysAsync()).filter(isSavePath);
     const files: Entry[] = [];
     const uploaded = new Set<string>();
     for (const key of keys) {
         const record: StorageRecord = await db.getAsync(key);
-        if (!record?.exists) continue;
+        if (!record?.exists || !isSavePath(record.name)) continue;
         progress('Guardando ' + (files.length + 1) + ' de ' + keys.length + '…');
         const {content, date, created, ...metadata} = record;
         const blocks: string[] = [];
@@ -90,15 +90,18 @@ async function backup(progress: Progress) {
         }
         files.push({...metadata, key, date: date.toISOString(), created: created?.toISOString(), blocks, size: content.length});
     }
-    if (!files.length) throw new Error('La Memory Stick está vacía.');
+    if (!files.some(file => !file.directory)) throw new Error('No hay partidas ni estados que guardar.');
     // Commit the index last so a failed upload leaves the previous backup readable.
     await transfer(indexPath, new TextEncoder().encode(JSON.stringify({version: 1, files})));
-    progress('Memory Stick guardada en Dropbox.');
+    progress('Copia guardada en Dropbox.');
 }
 
 function validName(name: string) {
     return typeof name === 'string' && name.length > 0 && !/[\\:\0]/.test(name) &&
         name.split('/').every(part => !!part && part !== '.' && part !== '..');
+}
+export function isSavePath(path: string) {
+    return validName(path) && /^PSP\/(SAVEDATA|SAVESTATES)\//i.test(path);
 }
 async function restore(progress: Progress) {
     const index = await (await transfer(indexPath)).json();
@@ -106,7 +109,9 @@ async function restore(progress: Progress) {
     const files = new Map<string, StorageRecord>();
     for (const file of index.files as Entry[]) {
         const {key, name, size, date, created, directory, shortName, readOnly, blocks} = file;
-        if (!validName(key) || !validName(name) || files.has(key) || !Number.isFinite(Date.parse(date)) ||
+        // Older backups could contain other Memory Stick folders. Leave these local.
+        if (!isSavePath(key) || !isSavePath(name)) continue;
+        if (files.has(key) || !Number.isFinite(Date.parse(date)) ||
             (created !== undefined && !Number.isFinite(Date.parse(created))) ||
             (shortName !== undefined && (!validName(shortName) || shortName.includes('/'))) ||
             !Number.isSafeInteger(size) || size < 0 || !Array.isArray(blocks) || blocks.length !== Math.ceil(size / chunkSize)) {
@@ -125,6 +130,7 @@ async function restore(progress: Progress) {
             directory: !!directory, readOnly: !!readOnly, shortName, exists: true});
     }
     // Only touch local files once the entire backup has been checked.
+    if (!files.size) throw new Error('La copia no contiene partidas ni estados.');
     await (await storage()).replaceAsync(Array.from(files), []);
     progress('Copia recuperada en este navegador.');
 }
@@ -137,7 +143,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         const connected = !!accessToken();
         button('login').hidden = connected;
         document.getElementById('cloud-actions')!.hidden = !connected;
-        document.getElementById('cloud-state')!.textContent = connected ? 'Sesión iniciada' : 'Memory Stick';
+        document.getElementById('cloud-state')!.textContent = connected ? 'Sesión iniciada' : 'Partidas y estados';
     }
     async function run(action: (progress: Progress) => Promise<void>) {
         const buttons = dialog.querySelectorAll('button');
@@ -161,7 +167,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     };
     button('logout').onclick = () => { sessionStorage.removeItem(session); refresh(); progress('Sesión cerrada.'); };
     button('backup').onclick = async () => {
-        if (await confirmAction('Guardar en Dropbox', 'Se actualizará la copia de la Memory Stick en Dropbox.')) await run(backup);
+        if (await confirmAction('Guardar en Dropbox', 'Se actualizará la copia de tus partidas y estados en Dropbox.')) await run(backup);
     };
     button('restore').onclick = async () => {
         if (busy()) return progress('Recarga el emulador sin ningún juego abierto antes de recuperar la copia.');
