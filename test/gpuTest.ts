@@ -1086,6 +1086,45 @@ describe('gpu', () => {
         }
     });
 
+    it('only yields a remote draw to guest threads if the list still needs a stall update', async () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const port = {
+            onmessage: null as MessagePort['onmessage'],
+            onmessageerror: null,
+            postMessage: (request: GeListRequest) => processor.handle(request),
+            close: () => {},
+        };
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data}));
+        }, async () => {}, () => {});
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const start = Memory.MAIN_OFFSET + 0x100;
+        cpu.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        cpu.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        try {
+            for (const stalled of [false, true]) {
+                const id = client.listEnqueue(start, start, -1, null, false, 0x02000000);
+                assert.ok(id >= 0);
+                if (!stalled) assert.equal(client.updateStallAddr(id, start + 8), 0);
+                const draw = client.drawSync(SyncType.WaitForCompletion);
+                assert.ok(client.isHostOnlyDraw(draw));
+                if (typeof draw === 'number') throw new Error('Expected the worker reply');
+                let needsGuest = false;
+                client.whenHostWaitNeedsGuest(draw)!.thenFast(() => { needsGuest = true; });
+                Microtask.execute();
+                assert.equal(needsGuest, stalled);
+                if (stalled) assert.equal(client.updateStallAddr(id, start + 8), 0);
+                assert.equal(await draw, 0);
+            }
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
     it('handles a GE completion callback while the CPU is waiting for the host', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

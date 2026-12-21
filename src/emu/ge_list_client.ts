@@ -1,6 +1,6 @@
 import type {DisplayFrameBuffer} from '../core/display';
 import type {IdleGeState, PspGpu, PspGpuCallback} from '../core/gpu/gpu_core';
-import {DisplayListStatus, SyncType} from '../core/gpu/gpu_state';
+import {SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
 import {type DisplayRows, Memory} from '../core/memory';
 import type {Stream} from '../global/stream';
@@ -21,7 +21,6 @@ export class GeListClient implements GeInterface {
     private flushed = 0;
     private stallList?: number;
     private stallTranslation = 0;
-    private readonly commandsThatMayStall = new Set<number>();
     private readonly hostWaits = new WeakMap<PromiseFast<number>, PromiseFast<void>>();
     private readonly waiters = new Map<number, {resolve: (value: number) => void; reject: (error: Error) => void; needsGuest?: () => void}>();
     private readonly snapshots = new Map<number, {resolve: (state: IdleGeState | undefined) => void; reject: (error: Error) => void}>();
@@ -214,10 +213,7 @@ export class GeListClient implements GeInterface {
         this.mailbox.enqueuePending = true;
         try {
             const id = this.command({kind: 'enqueue', start, stall, callback, head, sdk, bytes});
-            if (id >= 0) {
-                this.work++;
-                if (stall || head) this.commandsThatMayStall.add(id);
-            }
+            if (id >= 0) this.work++;
             return id;
         } finally {
             this.mailbox.enqueuePending = false;
@@ -226,28 +222,12 @@ export class GeListClient implements GeInterface {
 
     updateStallAddr(id: number, address: number) {
         const status = this.command({kind: 'stall', id, address});
-        if (status === 0) {
-            this.work++;
-            if (address) this.commandsThatMayStall.add(id);
-        }
+        if (status === 0) this.work++;
         return status;
     }
 
-    dequeueList(id: number) {
-        const status = this.command({kind: 'dequeue', id});
-        if (status === 0) this.commandsThatMayStall.delete(id);
-        return status;
-    }
-
-    breakLists(mode: number) {
-        const status = this.command({kind: 'break', mode});
-        if (status >= 0) {
-            if (mode === 1) this.commandsThatMayStall.clear();
-            else this.commandsThatMayStall.add(status);
-        }
-        return status;
-    }
-
+    dequeueList(id: number) { return this.command({kind: 'dequeue', id}); }
+    breakLists(mode: number) { return this.command({kind: 'break', mode}); }
     continueList(sdk: number) {
         const status = this.command({kind: 'continue', sdk});
         if (status === 0) this.work++;
@@ -266,27 +246,21 @@ export class GeListClient implements GeInterface {
 
     listSync(id: number, mode: SyncType, waitError = 0) {
         if (mode !== SyncType.WaitForCompletion || waitError !== 0) {
-            const status = this.command({kind: 'listStatus', id, mode, waitError});
-            if (mode === SyncType.Peek && status === DisplayListStatus.Completed) this.commandsThatMayStall.delete(id);
-            return status;
+            return this.command({kind: 'listStatus', id, mode, waitError});
         }
-        const waiting = this.wait({kind: 'listSync', id, mode, waitError});
-        if (mode === SyncType.WaitForCompletion && waitError === 0) waiting.thenFast(value => {
-            if (value === 0) this.commandsThatMayStall.delete(id);
-        });
-        return waiting;
+        return this.wait({kind: 'listSync', id, mode, waitError});
     }
 
     drawSync(mode: SyncType) {
         if (mode === SyncType.Peek) return this.command({kind: 'drawPeek'});
         if (mode !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
         const submitted = this.work;
-        const waiting = this.wait({kind: 'drawSync', mode}, this.commandsThatMayStall.size === 0);
+        // The last stall address can be past FINISH. Only the worker knows
+        // whether it needs guest code to proceed. Until waitNeedsGuest, a
+        // guest alarm must not release the caller while the host is drawing.
+        const waiting = this.wait({kind: 'drawSync', mode}, true);
         waiting.thenFast(value => {
-            if (value === 0 && this.work === submitted) {
-                this.commandsThatMayStall.clear();
-                this.flushed = submitted;
-            }
+            if (value === 0 && this.work === submitted) this.flushed = submitted;
         });
         return waiting;
     }
@@ -332,7 +306,6 @@ export class GeListClient implements GeInterface {
     async reset(gpu: PspGpu) {
         this.gpu.interrupts.setExternalSource();
         this.waiters.clear();
-        this.commandsThatMayStall.clear();
         this.work = this.flushed = 0;
         await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence});
         this.gpu = gpu;
