@@ -111,10 +111,10 @@ export class ModuleManager {
 
     registerGuestModule(module: PspElfLoader) {
         const id = this.guestModules.allocate(module);
-        module.linkGuestFunctions();
-        if (module.hasGuestFunctionExports) {
+        module.linkGuestImports();
+        if (module.hasGuestExports) {
             for (const [otherId, other] of this.guestModules.entries()) {
-                if (otherId !== id) other.linkGuestFunctions();
+                if (otherId !== id) other.linkGuestImports();
             }
         }
         return id;
@@ -125,8 +125,8 @@ export class ModuleManager {
     unregisterGuestModule(id: number) {
         const module = this.guestModules.get(id);
         this.guestModules.remove(id);
-        if (module?.hasGuestFunctionExports) {
-            for (const [, other] of this.guestModules.entries()) other.linkGuestFunctions();
+        if (module?.hasGuestExports) {
+            for (const [, other] of this.guestModules.entries()) other.linkGuestImports();
         }
     }
 
@@ -139,6 +139,13 @@ export class ModuleManager {
     findGuestFunction(library: string, nid: number) {
         for (const [, module] of this.guestModules.entries()) {
             const target = module.getGuestFunction(library, nid);
+            if (target !== undefined) return target;
+        }
+    }
+
+    findGuestVariable(library: string, nid: number) {
+        for (const [, module] of this.guestModules.entries()) {
+            const target = module.getGuestVariable(library, nid);
             if (target !== undefined) return target;
         }
     }

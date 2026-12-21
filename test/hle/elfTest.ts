@@ -116,6 +116,22 @@ describe('elf', () => {
         }
     });
 
+    function guestImage(address: number) {
+        const image = Stream.fromSize(0x200);
+        image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+        image.position = 16;
+        image.writeUInt16(ElfType.Executable).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1)
+            .writeUInt32(address + 0xe0).writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
+            .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1);
+        image.position = ElfHeader.struct.length;
+        ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+            type: ElfProgramHeaderType.Load, offset: 0x100, virtualAddress: address, psysicalAddress: 0x100,
+            fileSize: 0x100, memorySize: 0x100,
+        }));
+        image.sliceFrom(0x180).writeStringz('guesttest');
+        return image;
+    }
+
     it('relinks guest function stubs on load and unload, including after switching save states', async () => {
         const emulator = new Emulator();
         emulator.start();
@@ -124,18 +140,7 @@ describe('elf', () => {
             const thread = threadManager.create('Module link test', 0x08810000, 0x20);
             const nid = 0x51e3902d;
             const load = (address: number, exports: boolean) => {
-                const image = Stream.fromSize(0x200);
-                image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
-                image.position = 16;
-                image.writeUInt16(ElfType.Executable).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1)
-                    .writeUInt32(address + 0xe0).writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
-                    .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(1);
-                image.position = ElfHeader.struct.length;
-                ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
-                    type: ElfProgramHeaderType.Load, offset: 0x100, virtualAddress: address, psysicalAddress: 0x100,
-                    fileSize: 0x100, memorySize: 0x100,
-                }));
-                image.sliceFrom(0x180).writeStringz('guesttest');
+                const image = guestImage(address);
                 if (exports) {
                     image.sliceFrom(0x124).writeUInt32(address + 0x40).writeUInt32(address + 0x40 + ElfPspModuleExport.struct.length);
                     ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
@@ -182,6 +187,103 @@ describe('elf', () => {
             assert.equal(memory.readUInt32(stub + 4), fallback);
             load(exporter + 0x1000, true);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0x10e0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    function variableImporter(address: number) {
+        const image = guestImage(address);
+        image.sliceFrom(0x12c).writeUInt32(address + 0x40).writeUInt32(address + 0x58);
+        ElfPspModuleImport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleImport(), {
+            nameOffset: address + 0x80, entrySize: 6, variableCount: 1,
+        }));
+        image.sliceFrom(0x154).writeUInt32(address + 0xa0);
+        image.sliceFrom(0x1a0).writeUInt32(address + 0xa8).writeUInt32(0x51e3902d);
+        const refs = image.sliceFrom(0x1a8);
+        for (const [type, offset] of [[ElfRelocType.MipsHi16, 0xc0], [ElfRelocType.MipsHi16, 0xc4],
+            [ElfRelocType.MipsLo16, 0xc8], [ElfRelocType.Mips32, 0xcc]]) {
+            refs.writeUInt32((type << 26) | ((address + offset) >>> 2));
+        }
+        image.sliceFrom(0x1c0).writeUInt32(0x3c020000).writeUInt32(0x3c030001).writeUInt32(0x8c51fff0).writeUInt32(12);
+        return image;
+    }
+
+    it('relocates PRX variable references in either load order and across save states', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
+            const thread = threadManager.create('Variable link test', 0x08810000, 0x20);
+            const load = (image: Stream) => new PspElfLoader(memory, memoryManager, moduleManager, thread.state.syscallManager)
+                .load(image.sliceFrom(0));
+            const provide = (address: number, extended: boolean) => {
+                const image = guestImage(address);
+                image.sliceFrom(0x124).writeUInt32(address + 0x40).writeUInt32(address + (extended ? 0x54 : 0x50));
+                ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
+                    nameOffset: address + 0x80, entrySize: extended ? 5 : 4, functionCount: extended ? 1 : 0,
+                    variableCount: extended ? 0 : 1, exports: address + 0xa0,
+                }));
+                const table = image.sliceFrom(0x1a0);
+                if (extended) {
+                    image.sliceFrom(0x150).writeUInt16(1);
+                    table.writeUInt32(0xabcd1234).writeUInt32(0x51e3902d).writeUInt32(address + 0xd0);
+                } else {
+                    table.writeUInt32(0x51e3902d);
+                }
+                table.writeUInt32(address + 0xe0);
+                return load(image);
+            };
+            const base = 0x08860000;
+            emulator.context.symbolLookup = moduleManager.getGuestModule(load(variableImporter(base)))!;
+            await emulator.saveState(1);
+            const id = provide(0x08888000, true);
+            assert.equal(memory.readUInt32(base + 0xc0), 0x3c020889);
+            assert.equal(memory.readUInt32(base + 0xc4), 0x3c03088a);
+            assert.equal(memory.readUInt32(base + 0xc8), 0x8c5180d0);
+            assert.equal(memory.readUInt32(base + 0xcc), 0x088880ec);
+            assert.equal(moduleManager.findGuestFunction('guesttest', 0xabcd1234), 0x088880d0);
+            assert.equal(moduleManager.findGuestFunction('guesttest', 0x51e3902d), undefined);
+            await emulator.saveState(2);
+            await emulator.loadState(1);
+            provide(0x08888000, true);
+            assert.equal(memory.readUInt32(base + 0xcc), 0x088880ec);
+            moduleManager.unregisterGuestModule(id);
+            await emulator.loadState(2);
+            moduleManager.unregisterGuestModule(id);
+            assert.equal(memory.readUInt32(base + 0xc0), 0x3c020000);
+            assert.equal(memory.readUInt32(base + 0xc8), 0x8c51fff0);
+            assert.equal(memory.readUInt32(base + 0xcc), 12);
+            const second = provide(0x08897f20, false);
+            load(variableImporter(base + 0x1000));
+            // The -16 addend keeps the signed low half just below the carry boundary.
+            assert.equal(memory.readUInt32(base + 0xc0), 0x3c020889);
+            assert.equal(memory.readUInt32(base + 0xc8), 0x8c517ff0);
+            assert.equal(memory.readUInt32(base + 0x10cc), 0x0889800c);
+            memory.writeInt32(base + 0xcc, 0x1234);
+            moduleManager.unregisterGuestModule(second);
+            assert.equal(memory.readUInt32(base + 0xcc), 0x1234);
+            assert.equal(memory.readUInt32(base + 0x10cc), 12);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('rejects unterminated and out-of-module PRX variable references before patching memory', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
+            const thread = threadManager.create('Variable validation test', 0x08810000, 0x20);
+            const base = 0x08860000;
+            for (const target of [base + 0xc0, base + 0x100]) {
+                const image = variableImporter(base);
+                image.sliceFrom(0x1a0).writeUInt32(base + 0xfc);
+                image.sliceFrom(0x1fc).writeUInt32((ElfRelocType.Mips32 << 26) | (target >>> 2));
+                const loader = new PspElfLoader(memory, memoryManager, moduleManager, thread.state.syscallManager);
+                const error = await assert.catchExceptionAsync(() => loader.load(image.sliceFrom(0)));
+                assert.ok(error.message.includes('PSP variable'));
+            }
         } finally {
             emulator.stop();
         }

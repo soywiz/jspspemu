@@ -90,6 +90,27 @@ interface GuestFunctionImport {
     fallback: number;
     target: number;
 }
+
+interface VariableReference {
+    address: number;
+    type: ElfRelocType;
+    original: number;
+    signedLow: number;
+}
+
+interface GuestVariableImport {
+    library: string;
+    nid: number;
+    references: VariableReference[];
+    target: number;
+}
+
+function relocateVariable(ref: VariableReference, target: number) {
+    if (ref.type === ElfRelocType.Mips32) return (ref.original + target) >>> 0;
+    // The low instruction adds a signed immediate. Carry into LUI when bit 15 is set.
+    const offset = ref.type === ElfRelocType.MipsHi16 ? (target + ref.signedLow + 0x8000) >>> 16 : target;
+    return ((ref.original & 0xffff0000) | ((ref.original + offset) & 0xffff)) >>> 0;
+}
 	
 class InstructionReader {
 	constructor(private memory: Memory) {
@@ -119,6 +140,8 @@ export class PspElfLoader implements ISymbolLookup {
     private readonly systemExports = new Map<number, number>();
     private readonly guestFunctionExports = new Map<string, Map<number, number>>();
     private readonly guestFunctionImports: GuestFunctionImport[] = [];
+    private readonly guestVariableExports = new Map<string, Map<number, number>>();
+    private readonly guestVariableImports: GuestVariableImport[] = [];
     state = PspModuleState.Loaded;
 
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
@@ -219,6 +242,8 @@ export class PspElfLoader implements ISymbolLookup {
             const entry = ElfPspModuleExport.struct.read(this.memory.getPointerStream(address, headerSize)!);
             const size = entry.entrySize * 4;
             if (size < headerSize || address + size > exportsEnd) throw new Error('Invalid PSP export size');
+            // Five-word export entries extend the original byte count to 16 bits.
+            if (size > headerSize) entry.variableCount = Math.max(entry.variableCount, this.memory.readUInt16(address + headerSize));
             address += size;
             const system = (entry.flags & 0x8000) !== 0;
             const libraryName = !system && entry.nameOffset && this.containsRange(entry.nameOffset, 1)
@@ -227,24 +252,30 @@ export class PspElfLoader implements ISymbolLookup {
             const count = entry.functionCount + entry.variableCount;
             if (!count) continue;
             if (!this.containsRange(entry.exports, count * 8)) throw new Error('Invalid PSP export table');
-            let functions = libraryName ? this.guestFunctionExports.get(libraryName) : undefined;
-            if (libraryName && entry.functionCount && !functions) {
-                functions = new Map();
-                this.guestFunctionExports.set(libraryName, functions);
-            }
-            for (let index = 0; index < (system ? count : entry.functionCount); index++) {
+            for (let index = 0; index < count; index++) {
                 const nid = this.memory.readUInt32(entry.exports + index * 4);
                 const value = this.memory.readUInt32(entry.exports + (count + index) * 4);
                 if (system) this.systemExports.set(nid, value);
-                else if (functions && (value & 3) === 0 && this.containsRange(value, 4)) functions.set(nid, value);
+                else if (libraryName) {
+                    const variable = index >= entry.functionCount;
+                    if (!this.containsRange(value, variable ? 1 : 4) || (!variable && (value & 3))) continue;
+                    const table = variable ? this.guestVariableExports : this.guestFunctionExports;
+                    let exports = table.get(libraryName);
+                    if (!exports) table.set(libraryName, exports = new Map());
+                    exports.set(nid, value);
+                }
             }
         }
     }
 
-    get hasGuestFunctionExports() { return !!this.guestFunctionExports?.size; }
+    get hasGuestExports() { return !!this.guestFunctionExports?.size || !!this.guestVariableExports?.size; }
 
     getGuestFunction(library: string, nid: number) {
         return this.guestFunctionExports?.get(library)?.get(nid);
+    }
+
+    getGuestVariable(library: string, nid: number) {
+        return this.guestVariableExports?.get(library)?.get(nid);
     }
 
     restoreGuestLinkTargets() {
@@ -253,9 +284,12 @@ export class PspElfLoader implements ISymbolLookup {
         for (const stub of this.guestFunctionImports) {
             stub.target = this.moduleManager.findGuestFunction(stub.library, stub.nid) ?? 0;
         }
+        for (const stub of this.guestVariableImports ?? []) {
+            stub.target = this.moduleManager.findGuestVariable(stub.library, stub.nid) ?? 0;
+        }
     }
 
-    linkGuestFunctions() {
+    linkGuestImports() {
         let low = Infinity;
         let high = 0;
         for (const stub of this.guestFunctionImports ?? []) {
@@ -271,6 +305,18 @@ export class PspElfLoader implements ISymbolLookup {
             stub.target = target;
             low = Math.min(low, stub.address);
             high = Math.max(high, stub.address + 8);
+        }
+        for (const stub of this.guestVariableImports ?? []) {
+            const target = this.moduleManager.findGuestVariable(stub.library, stub.nid) ?? 0;
+            if (stub.target === target) continue;
+            for (const ref of stub.references) {
+                // Rebase from the original addend, preserving any subsequent guest edits.
+                if (this.memory.readUInt32(ref.address) !== relocateVariable(ref, stub.target)) continue;
+                this.memory.writeInt32(ref.address, relocateVariable(ref, target));
+                low = Math.min(low, ref.address);
+                high = Math.max(high, ref.address + 4);
+            }
+            stub.target = target;
         }
         if (high > low) this.moduleManager.context.threadManager?.invalidateGuestCode(low, high);
     }
@@ -581,11 +627,11 @@ export class PspElfLoader implements ISymbolLookup {
             const entry = ElfPspModuleImport.struct.read(importsStream);
             const size = entry.entrySize * 4;
             if (size < headerSize || start + size > importsBytesSize) throw new Error('Invalid PSP import size');
-            // Some libraries have an extra word for the variable stub table.
+            const variableTable = size > headerSize ? importsStream.readUInt32() : 0;
             importsStream.position = start + size;
             entry.name = this.memory.readStringz(entry.nameOffset)!;
             const imported = this.updateModuleFunctions(entry);
-            this.updateModuleVars(entry);
+            if (variableTable && entry.variableCount) this.updateModuleVars(entry, variableTable);
             console.info('Imported: ', imported.name, imported.registeredNativeFunctions.map(i => i.name));
         }
     }
@@ -626,7 +672,38 @@ export class PspElfLoader implements ISymbolLookup {
         return {name: moduleImport.name, registeredNativeFunctions};
     }
 
-    private updateModuleVars(moduleImport: ElfPspModuleImport) {
+    private updateModuleVars(entry: ElfPspModuleImport, table: number) {
+        if ((table & 3) || !this.containsRange(table, entry.variableCount * 8)) throw new Error('Invalid PSP variable table');
+        for (let i = 0; i < entry.variableCount; i++) {
+            let cursor = this.memory.readUInt32(table + i * 8);
+            const nid = this.memory.readUInt32(table + i * 8 + 4);
+            const references: VariableReference[] = [];
+            const pendingHigh: VariableReference[] = [];
+            // Each VStub holds a zero-terminated list of packed type / word-address pairs.
+            for (;; cursor += 4) {
+                if ((cursor & 3) || !this.containsRange(cursor, 4)) throw new Error('Invalid PSP variable relocation list');
+                const word = this.memory.readUInt32(cursor);
+                if (!word) break;
+                const type = word >>> 26;
+                const address = (word & 0x03ffffff) << 2;
+                if (!this.containsRange(address, 4)) throw new Error('Invalid PSP variable relocation address');
+                const original = this.memory.readUInt32(address);
+                const ref = {address, type, original, signedLow: 0};
+                if (type === ElfRelocType.MipsHi16) {
+                    pendingHigh.push(ref);
+                    continue;
+                }
+                if (type === ElfRelocType.MipsLo16) {
+                    for (const high of pendingHigh) {
+                        high.signedLow = (original << 16) >> 16;
+                        references.push(high);
+                    }
+                    pendingHigh.length = 0;
+                } else if (type !== ElfRelocType.Mips32) continue;
+                references.push(ref);
+            }
+            if (references.length) this.guestVariableImports.push({library: entry.name, nid, references, target: 0});
+        }
     }
 }
 
