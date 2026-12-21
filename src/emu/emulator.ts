@@ -130,7 +130,7 @@ export class Emulator {
 		this.memory = memory;
 	}
 
-    private readonly savedStates = new Map<number, {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
+    private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
     private persistentState?: {game: string, bindings: StateBindings, available: Set<number>};
     captureDisplayFrame?: () => DisplayFrameState | undefined;
@@ -175,12 +175,21 @@ export class Emulator {
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
                     const frame = this.captureDisplayFrame?.();
-                    const state = new SaveState(this.context, Object.values(this.stateReferences()));
-                    this.savedStates.set(slot, {state, time, vblankEnd, frame});
-                    captured = true;
-                    if (persistent) {
-                        data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
-                            this.moduleManager.initializedModules);
+                    try {
+                        if (persistent) {
+                            data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
+                                this.moduleManager.initializedModules);
+                        }
+                    } finally {
+                        // Keep a fallback until the card write commits. Reuse the encoded bytes unless
+                        // restoring them would need to reopen files on a potentially unavailable card.
+                        if (data && !storage.getOpenFileEntries().length) {
+                            this.savedStates.set(slot, data);
+                        } else {
+                            const state = new SaveState(this.context, Object.values(this.stateReferences()));
+                            this.savedStates.set(slot, {state, time, vblankEnd, frame});
+                        }
+                        captured = true;
                     }
                 }, this.prepareDisplaySave);
                 if (persistent && data) {
@@ -202,12 +211,13 @@ export class Emulator {
         this.checkStateSlot(slot);
         await this.runStateOperation(async () => {
             const context = this.context;
-            const saved = this.savedStates.get(slot);
+            const snapshot = this.savedStates.get(slot);
+            const saved = snapshot instanceof ArrayBuffer ? undefined : snapshot;
             const persistent = this.persistentState;
             const storage = this.storageVfs;
-            if (!saved && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
-            let data: ArrayBuffer | undefined;
-            if (!saved && persistent) {
+            if (!snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
+            let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
+            if (!snapshot && persistent) {
                 try { data = await storage.readAllAsync(this.stateFile(persistent.game, slot)); }
                 catch (error) {
                     if (error instanceof FileNotFoundError) persistent.available.delete(slot);

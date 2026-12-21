@@ -6,13 +6,14 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 import {SaveState} from "../src/emu/save_state";
 import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
-import {registerStateCallback} from "../src/global/state_callback";
+import {registerStateCallback, restoreStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
+import {FileOpenFlags} from "../src/hle/vfs/vfs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {assert, describe, it} from "./@microtest";
 
@@ -674,6 +675,77 @@ describe('save states', () => {
             await emulator.loadState();
             assert.equal(memory.lw(alias), 0);
             assert.equal(memory.lw(address), 11);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('captures persistent state once and keeps the new snapshot if the card write fails', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const context = emulator.context;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const bindings = new StateBindings(context, emulator['stateReferences']());
+            emulator['persistentState'] = {game: 'capture', bindings, available: new Set()};
+            const storage = emulator['storageVfs'];
+            const address = 0x08001000;
+            let visits = 0;
+            const callback = restoreStateCallback('test.saveState.add', () => {
+                visits++;
+                return {value: 0};
+            });
+            Object.assign(context, {callback});
+            emulator.memory.sb(address, 17);
+            storage.replaceFilesAsync = async () => {
+                // The guest can run again before IndexedDB rejects the write.
+                emulator.memory.sb(address, 42);
+                throw new Error('card full');
+            };
+            const error = await assert.catchExceptionAsync(() => emulator.saveState(3));
+            assert.ok(String(error).includes('session only'));
+            assert.equal(visits, 1);
+            assert.equal(emulator.memory.lbu(address), 42);
+            assert.ok(emulator.hasStateInSlot(3));
+            await emulator.loadState(3);
+            assert.equal(emulator.memory.lbu(address), 17);
+            emulator.memory.sb(address, 93);
+            await emulator.loadState(3);
+            assert.equal(emulator.memory.lbu(address), 17);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('keeps a live fallback when encoding fails or an open card file would need to be reopened', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const context = emulator.context;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const bindings = new StateBindings(context, emulator['stateReferences']());
+            emulator['persistentState'] = {game: 'fallback', bindings, available: new Set()};
+            const storage = emulator['storageVfs'];
+            const file = await storage.openPromiseAsync('live.dat', FileOpenFlags.Create | FileOpenFlags.Write, 0);
+            const root = Object.assign(context, {file, callback: undefined as (() => number) | undefined});
+            let writes = 0;
+            storage.replaceFilesAsync = async () => { writes++; throw new Error('card offline'); };
+            const unavailable = await assert.catchExceptionAsync(() => emulator.saveState());
+            assert.ok(String(unavailable).includes('session only'));
+            assert.equal(writes, 1);
+            storage.openPromiseAsync = async () => { throw new Error('cannot reopen file'); };
+            await emulator.loadState();
+            assert.equal(root.file, file);
+            file.close();
+            Reflect.deleteProperty(root, 'file');
+
+            root.callback = () => 37;
+            const unsupported = await assert.catchExceptionAsync(() => emulator.saveState());
+            assert.ok(String(unsupported).includes('session only'));
+            assert.equal(writes, 1);
+            root.callback = () => 99;
+            await emulator.loadState();
+            assert.equal(root.callback(), 37);
         } finally {
             emulator.stop();
         }
