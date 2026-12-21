@@ -132,6 +132,34 @@ describe('MPEG ring buffer', () => {
         }
     });
 
+    it('keeps a pending video access unit alive when an alarm tries to release the caller', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager} = emulator.context;
+            const handle = 0x08810000, au = handle + 64;
+            const thread = threadManager.create('Movie reader', handle, 0x20);
+            const mpeg = new sceMpeg(emulator.context);
+            threadManager.dispatchEnabled = false;
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, 512, 0, 0, thread), 0);
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            const track = mpeg['getMpeg'](handle)!.streams.get(video)!;
+            threadManager.dispatchEnabled = true;
+            const wait = mpeg.sceMpegGetAvcAu(handle, video, au, null, thread);
+            if (typeof wait === 'number') throw new Error('Expected a pending video access unit');
+            thread.suspendUntilDone(wait);
+            assert.equal(thread.releaseWait(), false);
+            track.next = {bytes: new Uint8Array([1, 2, 3]), endOffset: 3, endsPacket: true};
+            threadManager.clock.advanceMicroseconds(500);
+            while (threadManager.clock.runDue()) {}
+            Microtask.execute();
+            assert.equal(thread.state.V0, 0);
+            assert.equal(memory.readUInt32(au + 20), 3);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('completes a warm AVC decode at the guest deadline while another PSP thread stays busy', () => {
         const emulator = new Emulator();
         emulator.start();
@@ -171,6 +199,8 @@ describe('MPEG ring buffer', () => {
             const root = {clock, wait: undefined as ReturnType<typeof decode> | undefined};
             const bindings = new StateBindings(root, {thread, mpeg, session, ram: memory.getPointerU8Array(handle, 4)!.buffer});
             const wait = root.wait = decode();
+            thread.suspendUntilDone(wait);
+            assert.equal(thread.releaseWait(), false);
             tick(3009);
             assert.equal(memory.readInt32(output + 4), 0);
             clock.leaveIdle();

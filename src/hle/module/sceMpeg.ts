@@ -439,7 +439,8 @@ export class sceMpeg {
 		const wait = thread.delay(100, AcceptCallbacks.NO);
 		const state = {mpeg, track, address: auAddr, au, attributes, cancelled: false, cancelWait: wait.cancel};
 		const result = PromiseFast.ensure(wait.promise).thenFast(sceMpeg.completeAu(state));
-		return new WaitingThreadInfo('sceMpegGetAu', mpeg, result, AcceptCallbacks.NO, Compensate.NO, sceMpeg.cancelAu(state));
+		// Keep the internal delay protected while the demuxer finishes the caller's AU.
+		return new WaitingThreadInfo('sceMpegGetAu', mpeg, result, AcceptCallbacks.NO, Compensate.NO, sceMpeg.cancelAu(state)).asInternal();
 	}
 
 	@nativeFunction(0x0E3C2E9D, 150)
@@ -558,7 +559,7 @@ export class sceMpeg {
 			}, () => SceKernelErrors.ERROR_MPEG_NO_DATA);
 		}
 		return new WaitingThreadInfo(ycbcr ? 'sceMpegAvcDecodeYCbCr' : 'sceMpegAvcDecode', mpeg, result,
-			AcceptCallbacks.NO, Compensate.NO, sceMpeg.cancelAvc(state));
+			AcceptCallbacks.NO, Compensate.NO, sceMpeg.cancelAvc(state)).asInternal();
 	}
 
 	@nativeFunction(0x0F6C18D7, 150)
