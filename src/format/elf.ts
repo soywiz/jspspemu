@@ -244,5 +244,11 @@ export class ElfLoader {
 	}
 
 	get isPrx() { return (this.header.type & ElfType.Prx) != 0; }
-	get needsRelocation() { return this.isPrx || (this.header.entryPoint < Memory.MAIN_OFFSET); }
+	get needsRelocation() {
+		if (this.isPrx) return true;
+		// ET_EXEC may use module_start instead of e_entry. In that case the
+		// load address distinguishes a fixed image from a relative SDK ELF.
+		const address = this.header.entryPoint || this.programHeaders.find(p => p.type === ElfProgramHeaderType.Load)?.virtualAddress;
+		return (address ?? 0) < Memory.MAIN_OFFSET;
+	}
 }

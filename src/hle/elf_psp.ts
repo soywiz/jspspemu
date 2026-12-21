@@ -155,6 +155,7 @@ export class PspElfLoader implements ISymbolLookup {
 			this.relocateFromHeaders();
 			this.readModuleInfo();
 			this.readExports();
+			if (this.moduleInfo.pc === 0) this.moduleInfo.pc = this.getLifecycleEntry(true);
 			this.updateModuleImports();
 			this.elfDwarfLoader = new ElfDwarfLoader();
 			this.elfDwarfLoader.parseElfLoader(this.elfLoader);

@@ -317,6 +317,28 @@ describe('elf', () => {
         assert.equal(restored.root.module!.textSize, module.textSize);
     });
 
+    it('boots a fixed ELF with a zero entry at its exported module_start', async () => {
+        // The first segment starts 64 bytes above the root argument block.
+        const address = 0x08804040;
+        const image = guestImage(address);
+        image.sliceFrom(24).writeUInt32(0);
+        image.sliceFrom(0x124).writeUInt32(address + 0x40).writeUInt32(address + 0x50);
+        ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
+            flags: 0x8000, entrySize: 4, functionCount: 1, exports: address + 0xa0,
+        }));
+        image.sliceFrom(0x1a0).writeUInt32(ElfPspModuleNids.MODULE_START).writeUInt32(address + 0xe0);
+        image.sliceFrom(0x1e0).writeUInt32(0x1000ffff);
+        const emulator = new Emulator();
+        try {
+            await emulator.loadAndExecuteAsync(new MemoryAsyncStream(image.toArrayBuffer()), 'fixed.elf');
+            const thread = emulator.context.threadManager.threads.elements.find(thread => thread.name === 'main');
+            assert.equal(thread?.entryPoint, address + 0xe0);
+            assert.equal(emulator.context.memory.readUInt32(address + 0xe0), 0x1000ffff);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('uses the executable startup thread stack size when booting', async () => {
         const address = 0x08810000;
         const entry = address + 0x40;
