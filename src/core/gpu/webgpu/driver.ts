@@ -1235,13 +1235,12 @@ export class WebGpuPspDrawDriver {
     private regions(wrap: boolean, pageX?: number) {
         const {frame, state} = this;
         const scissor = state.clipPlane;
-        const enabled = scissor.scissorEnabled;
         const origin = pageX ?? 0;
         const limit = pageX === undefined ? drawWidth : lcdWidth;
-        const left = enabled ? Math.max(0, scissor.left - origin) : 0, top = enabled ? scissor.top : 0;
-        const right = enabled ? Math.min(limit, scissor.right + 1 - origin) : limit;
+        const left = Math.max(0, scissor.left - origin), top = scissor.top;
+        const right = Math.min(limit, scissor.drawRight + 1 - origin);
         const rows = Math.max(drawHeight, frame.rows);
-        const bottom = enabled ? Math.min(rows, scissor.bottom + 1) : rows;
+        const bottom = Math.min(rows, scissor.drawBottom + 1);
         const stride = wrap ? frame.colorStride : drawWidth;
         const regions = [];
         for (let row = Math.floor(left / stride); row * stride < right; row++) {

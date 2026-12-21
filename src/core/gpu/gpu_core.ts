@@ -4,7 +4,7 @@ import { GpuStats } from './gpu_stats';
 import { Memory } from '../memory';
 import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
-import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType } from './gpu_state';
+import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
 import { copyGeTransfer, copyVramStrip, geUploadRange } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
@@ -1533,12 +1533,11 @@ export class PspGpu implements Component {
 		if (stride && format <= PixelFormat.RGBA_8888) {
 			const address = base + (data[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16));
 			// Narrow sprites can wrap past the framebuffer pitch and touch later rows.
-			const scissored = (data[Op.SCISSOR1] || data[Op.SCISSOR2] || (data[Op.CLIPENABLE] & 1)) &&
-				(primitive !== PrimitiveType.Sprites || stride >= 512);
+			const scissored = primitive !== PrimitiveType.Sprites || stride >= 512;
 			const top = scissored ? (data[Op.SCISSOR1] >>> 10) & 1023 : 0;
-			const bottom = scissored ? Math.min(272, ((data[Op.SCISSOR2] >>> 10) & 1023) + 1) : 272;
+			const bottom = scissored ? Math.min(272, drawingEnd(data, 10) + 1) : 272;
 			const pitch = PixelConverter.getSizeInBytes(format, stride);
-			const right = scissored ? (data[Op.SCISSOR2] & 1023) + 1 : stride;
+			const right = scissored ? Math.min(stride, drawingEnd(data, 0) + 1) : stride;
 			this.trackRenderTarget(address + top * pitch, Math.min(limit, address + bottom * pitch),
 				pitch, PixelConverter.getSizeInBytes(format, right));
 		}

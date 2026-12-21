@@ -1199,7 +1199,7 @@ export class Framebuffer {
             // Cover the union of the draws in this submission, up to the inclusive scissor.
             const scissor = state.clipPlane;
             const rows = Math.max(drawHeight, this.rows);
-            const end = scissor.scissorEnabled ? Math.min(rows, scissor.bottom + 1) : rows;
+            const end = Math.min(rows, scissor.drawBottom + 1);
             this.endDepthRow = Math.max(this.endDepthRow, end);
         }
         const target = this.target;

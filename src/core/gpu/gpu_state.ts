@@ -716,6 +716,14 @@ export class Rectangle {
 	get height() { return this.bottom - this.top; }
 }
 
+// REGION2 and SCISSOR2 are inclusive. A wide scissor must not expose
+// padding beyond the drawing region. Keep an unset register unbounded.
+export function drawingEnd(data: Uint32Array, shift: 0 | 10) {
+    const region = data[Op.REGION2];
+    const scissor = data[Op.SCISSOR1] || data[Op.SCISSOR2] || (data[Op.CLIPENABLE] & 1);
+    return Math.min(region ? param10(region, shift) : 1023, scissor ? param10(data[Op.SCISSOR2], shift) : 1023);
+}
+
 export class ClipPlane {
 	constructor(private data: Uint32Array) { }
 	
@@ -726,6 +734,8 @@ export class ClipPlane {
 	get top() { return param10(this.data[Op.SCISSOR1], 10); }
 	get right() { return param10(this.data[Op.SCISSOR2], 0); }
 	get bottom() { return param10(this.data[Op.SCISSOR2], 10); }
+	get drawRight() { return drawingEnd(this.data, 0); }
+	get drawBottom() { return drawingEnd(this.data, 10); }
 }
 
 export class SkinningState {

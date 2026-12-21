@@ -42,8 +42,8 @@ function reduceVramStrip(memory: Memory, state: GpuState, format: VertexInfo, sc
     const screenY = (i: number) => Math.round(corners[i + 1] * height + y - offset.y);
     const rows = screenY(next);
     if (screenX(0) !== 0 || screenY(0) !== 0 || screenX(next) !== 16 || !(rows > 0 && rows <= 128) ||
-        Math.abs(corners[next + 2]) > 1 || clipPlane.left || clipPlane.top || clipPlane.right < 15 ||
-        clipPlane.bottom < rows - 1 || dst + (rows - 1) * 1024 + 64 > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+        Math.abs(corners[next + 2]) > 1 || clipPlane.left || clipPlane.top || clipPlane.drawRight < 15 ||
+        clipPlane.drawBottom < rows - 1 || dst + (rows - 1) * 1024 + 64 > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
 
     // Projected short UVs have 15 fractional bits. Match the four-bit GE
     // filter weights and keep both taps inside the texture without wrapping.
@@ -125,11 +125,11 @@ export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInf
     const vertices = stripVertices(memory, state.vertexAddress);
     if (!vertices) return;
     const [u,v,x,y,,u2,v2,x2,y2] = new Uint16Array(vertices.buffer);
-    const scissor = data[Op.SCISSOR2];
+    const scissor = state.clipPlane;
     if (y || v || y2 !== height || v2 !== height || (scratch ? x : u) !== 0 ||
         (x2 - x) * bytes !== stripBytes || u2 - u !== (indexed ? 16 : x2 - x) ||
         x2 > frameBuffer.width || u2 > mip.sampledWidth || (data[Op.SCISSOR1] & 0xffffff) ||
-        (scissor & 1023) < x2 - 1 || ((scissor >>> 10) & 1023) < y2 - 1) return;
+        scissor.drawRight < x2 - 1 || scissor.drawBottom < y2 - 1) return;
 
     const source = mip.address + u * bytes, destination = base + x * bytes;
     const srcPitch = mip.rowStride * bytes, srcSize = (height - 1) * srcPitch + (u2 - u) * bytes;

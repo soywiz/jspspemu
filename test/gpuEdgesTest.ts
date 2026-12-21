@@ -83,6 +83,36 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('clips a wide scissor at both inclusive drawing region ends before a full page download', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;
+        const pixel = (x: number, y: number) => address + (y * 512 + x) * 2;
+        memory.sw(pixel(480, 231), 0xff242b36);
+        memory.sh(pixel(479, 232), 0x1234);
+        data[Op.PSM] = PixelFormat.RGBA_5551;
+        data[Op.SCISSOR1] = 448;
+        data[Op.SCISSOR2] = 511 | (271 << 10);
+        data[Op.REGION2] = 479 | (231 << 10);
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.MATERIALAMBIENT] = 0xff;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7);
+        const strip = Float32Array.of(432,216,0, 496,216,0, 432,256,0, 496,256,0);
+        buffer.addVertices(new Uint8Array(strip.buffer), 4, strip.byteLength);
+        const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
+        try {
+            driver.preciseBlending = false;
+            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+            memory.flushVramWrites();
+            assert.equal(memory.lhu(pixel(447, 231)), 0);
+            assert.equal(memory.lhu(pixel(479, 231)) & 0x7fff, 0x1f);
+            assert.equal(memory.lwu(pixel(480, 231)), 0xff242b36);
+            assert.equal(memory.lhu(pixel(479, 232)), 0x1234);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps palettes in LCD row padding independent until a draw reaches column 480', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;

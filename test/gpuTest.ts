@@ -3805,6 +3805,10 @@ describe('gpu', () => {
             data[GpuOpCodes.TRXSIZE] = 7;
             assert.equal(gpu.transferNeedsBarrier(data, 1), true);
             data[GpuOpCodes.SCISSOR2] = (18 << 10) | 487;
+            data[GpuOpCodes.REGION2] = (271 << 10) | 479;
+            gpu.trackRenderTargets(data, PrimitiveType.Sprites);
+            assert.equal(gpu.readsRenderTarget(palette, 8 * bytes), false);
+            data[GpuOpCodes.REGION2] = (271 << 10) | 511;
             gpu.trackRenderTargets(data, PrimitiveType.Sprites);
             assert.equal(gpu.readsRenderTarget(palette, 8 * bytes), true);
             assert.equal(gpu.readsRenderTarget(palette + 8 * bytes, 24 * bytes), false);
