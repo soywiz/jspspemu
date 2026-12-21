@@ -851,6 +851,47 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('restores the inclusive scissor edge before a second RGB565 draw expands to it', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false, {} as LazyFramebufferReadback);
+        try {
+            const plane = drawWidth * frame.capacity;
+            const buffer = device.createBuffer({size: plane * snapshotBytesPerPixel,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const words = new Uint16Array(buffer.getMappedRange(), plane * 8, plane);
+            for (let i = 0; i < words.length; i++) words[i] = i * 19;
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            frame['storeColor']({address: Memory.DEFAULT_FRAME_ADDRESS, width: 256, stride: 256, rows: 160,
+                format: PixelFormat.RGBA_5551, bytes: 2, size: 256 * 160 * 2, truncated: false}, snapshot, 0, 160);
+            snapshot.release();
+            const state = new GpuState(), data = state.data;
+            data[GpuOpCodes.FRAMEBUFPTR] = 0x8000;
+            data[GpuOpCodes.FRAMEBUFWIDTH] = 128;
+            data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+            data[GpuOpCodes.SCISSOR2] = 127 | (128 << 10);
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            frame.ensureColorRows(0, 256, encoder);
+            frame.ensureColorRows(0, 258);
+            const read = device.createBuffer({size: 1024, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+            encoder.copyTextureToBuffer({texture: frame.color, origin: [0, 257]}, {buffer: read}, [256, 1]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const actual = new Uint32Array(read.getMappedRange());
+            assert.equal(actual.findIndex((value, i) => value !== (PixelConverter.unpackToRGBA(
+                PixelFormat.RGBA_5650, ((128 * drawWidth + (i >> 1)) * 19) & 0xffff) >>> 0)), -1);
+            read.unmap();
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('combines CPU words and narrow RGB565 rows at 2x without downloading the old surface', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

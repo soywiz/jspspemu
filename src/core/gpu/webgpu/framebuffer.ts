@@ -979,13 +979,11 @@ export class Framebuffer {
             if (first >= end || x + width > target.width) continue;
             if (target.format !== format) {
                 // Only convert a complete view with a single, intact owner.
-                const pipeline = this.decode16[format];
-                if (!pipeline || first !== 0 || end !== capturedRows || wrapLast ||
+                if (first !== 0 || end !== capturedRows || wrapLast ||
                     !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
-                const {snapshot, endRow} = write;
-                ranges.push({snapshot, offset: y * drawWidth + x, first, end, x: 0, width,
-                    reinterpret: {format: target.format, decode: encoder =>
-                        this.decodePackedRows(encoder, snapshot, endRow, pipeline, Math.ceil(target.width / 2))}});
+                const reinterpret = this.reinterpretColor(write, format);
+                if (!reinterpret) continue;
+                ranges.push({snapshot: write.snapshot, offset: y * drawWidth + x, first, end, x: 0, width, reinterpret});
             } else if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
                 const offset = (y + first) * drawWidth + x;
                 ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
@@ -1046,6 +1044,13 @@ export class Framebuffer {
             capturedRows, wrapLast);
     }
 
+    private reinterpretColor({target, snapshot, endRow}: ColorWrite, format: PixelFormat) {
+        const pipeline = this.decode16[format];
+        if (!pipeline) return;
+        return {format: target.format, decode: (encoder: GPUCommandEncoder) =>
+            this.decodePackedRows(encoder, snapshot, endRow, pipeline, Math.ceil(target.width / 2))};
+    }
+
     // A texture can span differently pitched color passes and the surviving parts of a
     // translated depth bank. Split at both guest and source row boundaries.
     private captureBackingRows(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
@@ -1063,16 +1068,20 @@ export class Framebuffer {
                 parts.push(part);
             }
         };
-        if (stride === width) for (const {target, snapshot, pending} of this.colorWrites.values()) {
+        if (stride === width) for (const write of this.colorWrites.values()) {
+            const {target, snapshot, pending} = write;
             if (target.width !== target.stride || (target.bytes === bytes && target.stride === width) ||
-                (target.format !== format && format !== PixelFormat.RGBA_8888) ||
                 pending.end <= address || pending.start >= limit) continue;
             const rowBytes = target.stride * target.bytes, rows = pitch / rowBytes;
             if (pitch < rowBytes) {
                 // Several texture rows fit inside one older render target row.
                 // Stop each copy at the snapshot's padding and leave partially
                 // overwritten rows to the ordinary memory path.
-                if (target.format !== format || rowBytes % pitch || (address - target.address) % pitch || width % 64) continue;
+                if (target.bytes !== bytes || rowBytes % pitch || (address - target.address) % pitch || width % 64) continue;
+                // A 16-bit effect can supply the tail of a narrower texture
+                // in another format. Decode its native words once per snapshot.
+                const reinterpret = target.format !== format ? this.reinterpretColor(write, format) : undefined;
+                if (target.format !== format && !reinterpret) continue;
                 for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
                     let first = Math.ceil((range.start - address) / pitch);
                     const stop = Math.floor((range.end - address) / pitch);
@@ -1081,13 +1090,14 @@ export class Framebuffer {
                         const column = pixel % target.stride;
                         const offset = Math.floor(pixel / target.stride) * drawWidth + column;
                         const end = Math.min(stop, first + (target.stride - column) / width);
-                        add({snapshot, offset, first, end, sourceStride: width, x: 0, width});
+                        add({snapshot, offset, first, end, sourceStride: width, x: 0, width, reinterpret});
                         first = end;
                     }
                 }
                 continue;
             }
-            if (!Number.isInteger(rows) || rows > 16 || (address - target.address) % bytes) continue;
+            if ((target.format !== format && format !== PixelFormat.RGBA_8888) ||
+                !Number.isInteger(rows) || rows > 16 || (address - target.address) % bytes) continue;
             const packed16 = target.bytes === bytes ? undefined : {base: drawWidth * this.capacity * 8, format: target.format};
             const stripWidth = rowBytes / bytes;
             if (!Number.isInteger(stripWidth)) continue;
@@ -1321,7 +1331,10 @@ export class Framebuffer {
             const scissor = state.clipPlane;
             const first = Math.min(target.rows, scissor.top), end = Math.min(target.rows, scissor.bottom + 1);
             const valid = this.validColorRows;
-            if (changed && valid && first < end && end - first <= 96 && (first < valid.first || end > valid.end) &&
+            // Restore small effects up to half the LCD height, including the
+            // scissor edge that later draws may touch inside the same pass.
+            const small = end - first <= drawHeight / 2 && (end - first) * target.width <= 96 * drawWidth;
+            if (changed && valid && first < end && small && (first < valid.first || end > valid.end) &&
                 scissor.scissorEnabled &&
                 this.restoreColorFromSnapshots(target, encoder, first, end)) this.validColorRows = {first, end};
             return;

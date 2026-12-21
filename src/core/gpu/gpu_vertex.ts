@@ -953,6 +953,15 @@ export class OptimizedBatch {
             const v = view.getUint16(uv + stride + 2, true);
             const top = view.getInt16(pos + 2, true), first = view.getUint16(uv + 2, true);
             if (x < 0 || right > 1024 || width <= 0 || height <= 0 || v >= mip.sampledHeight) return;
+            // Screen reductions can flip V and round adjacent tile widths
+            // differently. Both endpoints still bound the vertical samples.
+            const bottom = Math.max(first, v);
+            if (texture.pixelFormat === PixelFormat.RGBA_8888 && right <= 512 && !top &&
+                (!first || !v) && bottom <= 272 && bottom > height) {
+                const inside = bottom >= height * scale && MathUtils.isPowerOfTwo(width) && MathUtils.isPowerOfTwo(height);
+                last = Math.max(last, inside ? bottom : Math.min(mip.sampledHeight, bottom + 2));
+                continue;
+            }
             if (!repeat && texture.pixelFormat === PixelFormat.RGBA_8888 && texture.wrapV === WrapMode.Clamp) {
                 // An upright tiled upscale can start below the first row.
                 // Include both the endpoint and a bilinear neighbour.

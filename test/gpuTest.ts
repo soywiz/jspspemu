@@ -502,6 +502,14 @@ describe('gpu', () => {
         data[GpuOpCodes.TWRAP] = 0x101;
         data[GpuOpCodes.TFLT] = 0;
         assert.equal(rows([0,0,480,0,0, 32,272,512,272,0, 32,0,512,0,0, 64,272,544,272,0]), 272);
+        const reduced = [0,0,0,0,0, 32,272,17,152,0, 32,0,17,0,0, 64,272,34,152,0];
+        data[GpuOpCodes.TFLT] = 0x101;
+        assert.equal(rows(reduced, false, 4), 274);
+        data[GpuOpCodes.TWRAP] = 0;
+        const flipped = [0,272,0,0,0, 32,0,4,64,0, 32,272,4,0,0, 64,0,9,64,0];
+        assert.equal(rows(flipped, false, 4), 274);
+        assert.equal(rows(flipped, false, 0), undefined);
+        assert.equal(rows([...flipped, 64,512,9,0,0, 96,0,13,64,0]), undefined);
     });
 
     it('keeps a through quad of two triangles inside its framebuffer despite a wrapping texture extent', () => {
@@ -2678,6 +2686,33 @@ describe('gpu', () => {
             const width = i < 34 * 64 ? 64 : 256;
             return pixel === gpu[i] && pixel === width * 100000 + Math.floor(i / width) * drawWidth + i % width;
         }));
+        texture.release();
+    });
+
+    it('reinterprets the tail of a narrow 565 texture from wider 5551 rows', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), decode16: [{}],
+        });
+        let downloads = 0;
+        for (const [offset, width, rows, format] of [[0, 64, 64, PixelFormat.RGBA_5650],
+            [8192, 256, 48, PixelFormat.RGBA_5551]]) {
+            const pixels = Uint32Array.from({length: drawWidth * rows}, (_, i) =>
+                PixelConverter.unpackToRGBA(format, i * 19 & 0xffff));
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address: base + offset, stride: width, width, rows, format, bytes: 2}, snapshot, 0, rows);
+            snapshot.release();
+        }
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 64;
+        state.data[GpuOpCodes.TSIZE0] = 0x0806;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        const texture = frame.captureTexture(state.texture)!;
+        assert.equal(downloads, 0);
+        const raw: Uint8Array = texture.read();
+        assert.equal(downloads, 2);
+        const ram = memory.readBytes(base, raw.length);
+        assert.equal(raw.findIndex((byte, i) => byte !== ram[i]), -1);
         texture.release();
     });
 
