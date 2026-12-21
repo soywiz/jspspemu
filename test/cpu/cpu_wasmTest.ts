@@ -85,7 +85,7 @@ describe('shared worker CPU blocks', () => {
         code.execute(state);
         const blocks = state.icache.blocks!;
         await blocks.flush();
-        for (const mode of [1, 2, 3, 0, 1]) {
+        for (const mode of [1, 2, 3, 0, 0x01000001, 0x81, 0xe00, 0]) {
             reset(mode);
             code.execute(state);
             const expected = result();
@@ -93,10 +93,34 @@ describe('shared worker CPU blocks', () => {
             assert.equal(blocks.execute(state, 6), true);
             assert.equal(result(), expected);
         }
-        for (const mode of [0x01000001, 0x81]) {
-            reset(mode);
-            assert.equal(blocks.execute(state, 6), false);
-            assert.equal(state.getGPR(1), 0);
+    });
+
+    it('keeps scalar flush and exception flags in linked blocks with nearest rounding', async () => {
+        const {state} = setup([
+            0x46020902, // mul.s f4, f1, f2
+            0x03e00008, // jr ra
+            0x46031143, // div.s f5, f2, f3 in the delay slot
+        ]);
+        state.fpr[1] = -(2 ** -126);
+        state.fpr[2] = 0.5;
+        state.fpr[3] = 0;
+        const code = state.getFunction(entry);
+        code.execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const control of [0x01000000, 0xe00, 0x01000e00, 0]) {
+            state.setPC(entry);
+            state.fcr31 = control;
+            code.execute(state);
+            const expected = state.fcr31;
+            state.setPC(entry);
+            state.fcr31 = control;
+            state.fpr.fill(1, 4, 6);
+            assert.ok(blocks.execute(state, 3));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.fpr_i[4] >>> 0, control & 0x01000000 ? 0x80000000 : 0x80400000);
+            assert.equal(state.fpr[5], Infinity);
+            assert.equal(state.fcr31, expected);
         }
     });
 

@@ -8,8 +8,8 @@ import {branchComparisons, constant, field, immediateBinary, immediateShift, Op,
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
 // final padding, outside all guest views, cache data and persistent saves.
 const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
-const roundingMode = remaining + 1;
-const vfpuBase = roundingMode + 1;
+const useScalarHelper = remaining + 1;
+const vfpuBase = useScalarHelper + 1;
 const scratchWords = vfpuBase + 128;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -222,10 +222,10 @@ class BlockEmitter {
             return this.write(rd, [...this.read(rt), ...this.read(rs), immediateShift[op.slice(0, 3)]]);
         }
         if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
-        // Wasm f32 always rounds to nearest. CTC1 ends a block, so the mode
-        // sampled on entry is valid across linked blocks and their delay slots.
+        // Native f32 cannot honor directed rounding, flush or exception enables.
+        // CTC1 ends a block, so the choice holds across links and delay slots.
         if (floats[op]) return [
-            ...this.read(roundingMode), Op.If, voidType,
+            ...this.read(useScalarHelper), Op.If, voidType,
             ...transfer(Transfer.ScalarArithmetic, floats[op], constant(di.instruction.IDATA)),
             Op.Else,
             ...this.write(fd + 32, [
@@ -626,7 +626,7 @@ export class WasmBlockCache {
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
-        r[roundingMode] = state.fcr31_rm;
+        r[useScalarHelper] = +!state.fastScalar;
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         // JS arithmetic helpers and native transfers must see the same lanes.
         // Restore the thread's own views before returning to the scheduler.
