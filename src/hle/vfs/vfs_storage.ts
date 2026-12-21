@@ -3,7 +3,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {FileNotFoundError, VfsError} from "./errors";
 import {MyStorage, indexedDbOpenAsync, type PendingSave} from "./indexeddb";
 import {fatAliasFormatter, nextFatAlias, plainFatName} from "./fat_names";
-import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
+import {FileMode, FileOpenFlags, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 
 export const memoryStickDirectories = ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA', 'PSP/SAVESTATES'];
 
@@ -100,7 +100,7 @@ export class StorageVfs extends Vfs {
         return this.openFile(file);
     }
 
-    private async paths(db: MyStorage, directories: string | string[], recursive = false) {
+    private async paths(db: MyStorage, directories: string | string[], recursive = false, lookup?: string) {
         const paths = new Map<string, StoragePath>();
         for (const name of ['', ...this.directories]) paths.set(name.toLowerCase(), {name});
         const add = (key: string, remote?: SaveInfo, pending?: PendingSave) => {
@@ -120,6 +120,9 @@ export class StorageVfs extends Vfs {
         if (!this.mirror) return paths;
         const changes = owner ? await db.pendingAsync(owner) : [];
         const hidden = new Set(changes.map(change => change.path));
+        // An exact lookup can use the uncommitted version immediately. Actual
+        // directory enumerations still include files added on another device.
+        if (lookup && changes.some(change => !change.deleted && change.path === lookup.toLowerCase())) directories = [];
         for (let folder of new Set(typeof directories === 'string' ? [directories] : directories)) {
             folder = folder.replace(/^\/+|\/+$/g, '');
             if (!isMirrorFolder(folder)) continue;
@@ -144,13 +147,13 @@ export class StorageVfs extends Vfs {
         return paths;
     }
 
-    private async commit(db: MyStorage, added: [string, StorageRecord][], removed: string[]) {
+    private async commit(db: MyStorage, added: [string, StorageRecord][], removed: string[], uploadOwner?: string) {
         const mirror = this.mirror;
         if (!mirror) return db.replaceAsync(added, removed);
         const saves = added.filter(([key, record]) => isMirrorPath(key) && isMirrorPath(record.name));
         const deleted = removed.filter(isMirrorPath);
         if (!saves.length && !deleted.length) return db.replaceAsync(added, removed);
-        const owner = await mirror.uploadOwner?.();
+        const owner = uploadOwner ?? await mirror.uploadOwner?.();
         if (!owner) {
             await db.replaceAsync(added, removed);
             return mirror.replace(saves.map(([, record]) => record), deleted);
@@ -196,7 +199,8 @@ export class StorageVfs extends Vfs {
         if (!this.mirror) return super.getStatPromiseAsync(path);
         return this.enqueue(async () => {
             const db = await this.database();
-            const node = await this.resolvePath(db, await this.paths(db, parentPath(path)), path.replace(/^\/+|\/+$/g, ''));
+            const name = path.replace(/^\/+|\/+$/g, '');
+            const node = await this.resolvePath(db, await this.paths(db, parentPath(name), false, name), name);
             if (!node) throw missing(path);
             return toStat(await this.info(db, node));
         }, false);
@@ -303,6 +307,36 @@ export class StorageVfs extends Vfs {
         return candidates.find(candidate => !taken.has(candidate))!;
     }
 
+    async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]) {
+        const directory = path.replace(/^\/+|\/+$/g, '');
+        // Complete game saves supply their own bytes. Only FAT aliases need
+        // a remote directory listing to determine the real destination.
+        if (!this.mirror?.uploadOwner || !/^PSP\/SAVEDATA\/[^/~]+$/i.test(directory) || !isSavePath(directory) ||
+            files.some(({name}) => /[~/]/.test(name) || !isSavePath(joinPath(directory, name)))) {
+            return super.writeDirectoryAsync(path, files);
+        }
+        const owner = await this.mirror.uploadOwner();
+        if (!owner) return super.writeDirectoryAsync(path, files);
+        await this.enqueue(async () => {
+            const db = await this.database();
+            const records = new Map<string, StorageRecord>();
+            records.set(directory.toLowerCase(), makeRecord(directory, true));
+            for (const {name, data} of files) {
+                const key = joinPath(directory, name);
+                records.set(key.toLowerCase(), {...makeRecord(key), content: new Uint8Array(data)});
+            }
+            // Stage the directory, data, optional icon and SFO in one IndexedDB
+            // transaction. The uploader checks remote revisions in the background.
+            await this.commit(db, Array.from(records.values(), record => [record.name, record]), [], owner);
+            for (const [key, file] of this.files) {
+                const record = records.get(key.toLowerCase());
+                if (!record) continue;
+                file.record = record;
+                file.pendingEmpty = false;
+            }
+        });
+    }
+
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
         await this.enqueue(async () => {
             const db = await this.database();
@@ -310,7 +344,14 @@ export class StorageVfs extends Vfs {
             // bytes. Stage it immediately, then check the revision on upload.
             const folders = files.filter(({path, data, previous}) => !this.mirror?.uploadOwner ||
                 previous !== undefined || data === null || !/^PSP\/SAVESTATES\/[^/~]+\.state$/i.test(path));
-            const paths = await this.paths(db, folders.map(file => parentPath(file.path)));
+            // MAKEDATA can be followed by WRITE calls for additional files.
+            // A pending SFO supplies the local version to compare and its
+            // parent, even if the new payload does not exist in Dropbox yet.
+            const sfo = folders.find(file => file.previous && /^\/?PSP\/SAVEDATA\/[^/~]+\/PARAM\.SFO$/i.test(file.path));
+            const local = sfo && folders.every(file => file.data && !file.path.includes('~') &&
+                parentPath(file.path) === parentPath(sfo.path) && (file === sfo || !file.previous));
+            const paths = await this.paths(db, folders.map(file => parentPath(file.path)), false,
+                local ? sfo.path.replace(/^\//, '') : undefined);
             const replacements = new Map<string, StorageRecord>();
             const removals: string[] = [];
             const names = new Set<string>();
@@ -358,8 +399,8 @@ export class StorageVfs extends Vfs {
     async openPromiseAsync(path: string, flags: FileOpenFlags, _mode: FileMode) {
         return this.enqueue(async () => {
             const db = await this.database();
-            const paths = await this.paths(db, parentPath(path));
             const name = path.replace(/^\/+|\/+$/g, '');
+            const paths = await this.paths(db, parentPath(name), false, name);
             let node = await this.resolvePath(db, paths, name);
             const directoryRequested = !!(flags & FileOpenFlags._InternalDirOpen);
             const created = !node;

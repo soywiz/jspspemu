@@ -263,6 +263,28 @@ describe('Background save uploads', () => {
         assert.equal(new Uint8Array(await desktop.card.readAllAsync(file))[0], 7);
     });
 
+    it('keeps the entire game save readable locally until Dropbox accepts its SFO', async () => {
+        const cloud = dropbox();
+        const {card, db, owner, uploads} = connected(new DropboxSaves(async (method, args, body) => {
+            if (method === 'upload' && args.path === '/' + dir + '/PARAM.SFO') throw new Error('offline');
+            return cloud.transfer(method, args, body);
+        }));
+        const save = (byte: number) => card.writeDirectoryAsync(dir, [
+            {name: 'DATA.BIN', data: data(byte)}, {name: 'PARAM.SFO', data: data(byte + 1)}
+        ]);
+        await save(1);
+        await assert.catchExceptionAsync(() => uploads.flush());
+        assert.equal(cloud.uploads.join(), '/' + file);
+        assert.ok((await card.getStatAsync(dir)).isDirectory);
+        assert.equal(new Uint8Array(await card.readAllAsync(file))[0], 1);
+        assert.equal(cloud.downloads.length + cloud.lists.length, 0);
+        await save(3);
+        await new SaveUploads(owner, db, cloud.open()).flush();
+        assert.equal((await (await db).pendingAsync(owner)).length, 0);
+        assert.equal(cloud.files.get('/' + file)![0], 3);
+        assert.equal(cloud.files.get('/' + dir + '/PARAM.SFO')![0], 4);
+    });
+
     it('can read, overwrite and delete a slot while the first upload is stalled', async () => {
         const cloud = dropbox();
         await cloud.open().replace([record(slot, 3)], []);

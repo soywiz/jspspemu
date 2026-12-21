@@ -16,7 +16,7 @@ import {memoryStickClusterBytes} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
-import {FileOpenFlags, VfsFileReplacement} from "../vfs/vfs";
+import {FileOpenFlags, VfsDirectoryFile, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {ButtonPreference, PspLanguages, ScePspDateTime} from "../structs";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
@@ -459,10 +459,9 @@ export class sceUtility {
         }
     }
 
-    private async writeSavedata(params: SceUtilitySavedataParam, directory: string) {
+    private async writeSavedata(params: SceUtilitySavedataParam, directory: string, written?: VfsDirectoryFile[]) {
         const {fileManager: files, memory} = this.context;
         const fileName = params.fileName;
-        const filePath = directory + '/' + fileName;
         const size = params.dataSize;
         const icon = params.icon0FileData;
         const secure = params.mode !== PspUtilitySavedataMode.MakeData;
@@ -483,14 +482,12 @@ export class sceUtility {
                 const psf = Psf.fromStream(Stream.fromArrayBuffer(sfo));
                 signSavedataSfo(new Uint8Array(sfo), psf.entriesByName.SAVEDATA_PARAMS, crypto.mode);
             }
-            try {
-                await files.mkdirAsync(directory);
-            } catch (error) {
-                if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
-            }
-            if (fileName.length !== 0) await this.writeSaveFile(filePath, data);
-            if (preview) await this.writeSaveFile(directory + '/ICON0.PNG', preview);
-            await this.writeSaveFile(directory + '/PARAM.SFO', sfo);
+            const entries: VfsDirectoryFile[] = [];
+            if (fileName.length !== 0) entries.push({name: fileName, data});
+            if (preview) entries.push({name: 'ICON0.PNG', data: preview});
+            entries.push({name: 'PARAM.SFO', data: sfo});
+            await files.writeDirectoryAsync(directory, entries);
+            written?.push(...entries);
             return 0;
         } catch {
             return SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR;
@@ -643,6 +640,7 @@ export class sceUtility {
             }
         }
         const entries: SavedataPreview[] = [];
+        const sizes = new Map<string, Map<string, number>>();
         for (const candidate of candidates) {
             // Each <> in the game's list picks one directory that has not already been used.
             const match = candidate === '<>' ? saves.values().next().value : saves.get(prefix + candidate.toUpperCase());
@@ -655,7 +653,9 @@ export class sceUtility {
             saves.delete(match.toUpperCase());
             const name = match.slice(prefix.length);
             if (showSystemMessage || saving) {
-                entries.push(await this.savedataPreview(savedataPath + match, name));
+                const fileSizes = new Map<string, number>();
+                entries.push(await this.savedataPreview(savedataPath + match, name, fileSizes));
+                sizes.set(name, fileSizes);
             } else {
                 const result = await this.loadSavedata(params, savedataPath + match, params.fileName);
                 if (result === 0) params.saveName = name;
@@ -663,9 +663,9 @@ export class sceUtility {
             }
         }
         let selected = this.savedataFocus(params, entries);
-        const write = (entry: SavedataPreview) => {
+        const write = (entry: SavedataPreview, written?: VfsDirectoryFile[]) => {
             params.saveName = entry.name;
-            return this.writeSavedata(params, savedataPath + params.gameName + entry.name);
+            return this.writeSavedata(params, savedataPath + params.gameName + entry.name, written);
         };
         if (!showSystemMessage) {
             if (!saving) return SceKernelErrors.ERROR_SAVEDATA_LOAD_NO_DATA;
@@ -695,8 +695,21 @@ export class sceUtility {
                     if (confirm === undefined) return;
                     if (confirm !== true) continue;
                 }
-                const result = await write(entry);
-                if (result === 0) entries[selected] = await this.savedataPreview(savedataPath + params.gameName + entry.name, entry.name);
+                const written: VfsDirectoryFile[] = [];
+                const result = await write(entry, written);
+                if (result === 0) {
+                    // The picker already knows the untouched files. Re-reading
+                    // the folder here would block confirmation on a cloud list.
+                    const fileSizes = sizes.get(entry.name) ?? new Map<string, number>();
+                    const saved = {...entry, empty: false, modified: Date.now()};
+                    for (const {name, data} of written) {
+                        fileSizes.set(name.toUpperCase(), data.byteLength);
+                        if (name.toUpperCase() === 'ICON0.PNG') saved.icon = data.byteLength <= 1024 * 1024 ? new Uint8Array(data) : undefined;
+                        if (name === 'PARAM.SFO') this.readPreviewFields(saved, data);
+                    }
+                    saved.size = Array.from(fileSizes.values()).reduce((sum, size) => sum + size, 0);
+                    entries[selected] = saved;
+                }
                 if (await show(result === 0 ? 'saved' : 'failed') === undefined) return;
                 return result;
             }
@@ -710,21 +723,26 @@ export class sceUtility {
         }
     }
 
-    private async savedataPreview(directory: string, name: string): Promise<SavedataPreview> {
+    private readPreviewFields(preview: SavedataPreview, sfo: ArrayBuffer) {
+        const fields = Psf.fromStream(Stream.fromArrayBuffer(sfo)).entriesByName;
+        const text = (key: string) => typeof fields[key] === 'string' ? fields[key] : '';
+        preview.title = text('TITLE');
+        preview.saveTitle = text('SAVEDATA_TITLE');
+        preview.detail = text('SAVEDATA_DETAIL');
+        preview.broken = false;
+    }
+
+    private async savedataPreview(directory: string, name: string, sizes: Map<string, number>): Promise<SavedataPreview> {
         const preview: SavedataPreview = {name, title: '', saveTitle: '', detail: '', modified: 0, size: 0, broken: true};
         const listing = await this.context.fileManager.openDirectoryAsync(directory).catch(() => undefined);
         const files = listing?.childs.filter(file => !file.isDirectory) ?? [];
+        for (const file of files) if (file.name) sizes.set(file.name.toUpperCase(), file.size);
         const sfo = files.find(file => file.name?.toUpperCase() === 'PARAM.SFO');
         preview.size = files.reduce((total, file) => total + file.size, 0);
         preview.modified = (sfo ?? files[0])?.timeLastModification.getTime() ?? 0;
         if (sfo && sfo.size <= 1024 * 1024) {
             try {
-                const fields = Psf.fromStream(Stream.fromArrayBuffer(await this.readSaveFile(directory + '/PARAM.SFO'))).entriesByName;
-                const text = (key: string) => typeof fields[key] === 'string' ? fields[key] : '';
-                preview.title = text('TITLE');
-                preview.saveTitle = text('SAVEDATA_TITLE');
-                preview.detail = text('SAVEDATA_DETAIL');
-                preview.broken = false;
+                this.readPreviewFields(preview, await this.readSaveFile(directory + '/PARAM.SFO'));
             } catch { /* Leave damaged entries visible and selectable. */ }
         }
         const icon = files.find(file => file.name?.toUpperCase() === 'ICON0.PNG');
@@ -1000,12 +1018,6 @@ export class sceUtility {
             SAVEDATA_TITLE: {value: params.sfoParam.savedataTitle, encodedText: true, capacity: 128},
             TITLE: {value: params.sfoParam.title, encodedText: true, capacity: 128},
         });
-    }
-
-    private async writeSaveFile(path: string, data: ArrayBuffer) {
-        const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Create | FileOpenFlags.Write, 0o777);
-        try { await file.entry.writeAllAsync(data); }
-        finally { file.close(); }
     }
 
     private async readSaveFile(path: string, limit = Infinity) {

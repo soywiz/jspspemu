@@ -11,7 +11,7 @@ import {sceUtility} from "../../src/hle/module/sceUtility";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {ButtonPreference} from "../../src/hle/structs";
 import {MemoryStickVfs} from "../../src/hle/vfs/vfs_ms";
-import {StorageVfs} from "../../src/hle/vfs/vfs_storage";
+import {StorageVfs, type SaveMirror} from "../../src/hle/vfs/vfs_storage";
 import {assert, describe, it} from "../@microtest";
 
 describe('PSP message dialogs', () => {
@@ -220,11 +220,11 @@ describe('savedata updates', () => {
     });
 });
 
-function savedataFixture(id: string) {
+function savedataFixture(id: string, mirror?: SaveMirror) {
     const context = new EmulatorContext();
     context.config = new Config();
     context.memory = new TestMemory(0x20000);
-    const storage = new StorageVfs(id, ['PSP', 'PSP/SAVEDATA']);
+    const storage = new StorageVfs(id, ['PSP', 'PSP/SAVEDATA'], mirror);
     context.fileManager = new FileManager().mount('ms0', new MemoryStickVfs([storage], context.callbackManager, context.memory));
     const clock = new KernelClock(() => {});
     const manager = {clock, dispatchEnabled: true} as Thread['manager'];
@@ -255,6 +255,46 @@ function savedataFixture(id: string) {
 }
 
 describe('savedata writes', () => {
+    it('saves and reloads a complete game slot locally while Dropbox is unreachable', async () => {
+        let queued = 0, requests = 0;
+        const offline = async () => { requests++; throw new Error('No network'); };
+        const {context, storage, request, run} = savedataFixture('offline-save', {
+            uploadOwner: async () => 'phone', queued: () => queued++, list: offline, read: offline, replace: offline,
+        });
+        const db = await storage['database']();
+        const save = request(1, 'ABC');
+        save.sliceFrom(0x584).writeUInt32(0x10100).writeUInt32(64).writeUInt32(4);
+        context.memory.getPointerStream(0x10100, 4)!.writeUInt32(0x474e5089);
+        assert.equal(await run(save), 0);
+        const changes = await db.pendingAsync('phone');
+        assert.equal(changes.length, 4);
+        assert.equal(new Set(changes.map(c => c.stamp)).size, 1);
+        assert.equal(queued, 1);
+        // A second save can omit the icon and supersede the first payload.
+        context.memory.getPointerStream(0x10000, 1)!.writeUInt8(42);
+        assert.equal(await run(request(3, 'ABC')), 0);
+        assert.equal(queued, 2);
+        context.memory.getPointerStream(0x10000, 1)!.writeUInt8(0);
+        const load = request(0, 'ABC');
+        load.sliceFrom(0x584).writeUInt32(0x10200).writeUInt32(64);
+        assert.equal(await run(load), 0);
+        assert.equal(context.memory.getPointerStream(0x10000, 1)!.readUInt8(), 42);
+        assert.equal(context.memory.getPointerStream(0x10200, 4)!.readUInt32(), 0x474e5089);
+        assert.equal(requests, 0);
+
+        // Some games follow MAKEDATA with multiple writes to the same slot.
+        const extra = request(17, 'ABC');
+        extra.sliceFrom(0x64).writeStringz('EXTRA.BIN');
+        assert.equal(await run(extra), 0);
+        assert.equal(queued, 3);
+        assert.equal(requests, 0);
+
+        db.replaceAsync = async () => { throw new Error('Disk full'); };
+        assert.equal(await run(request(1, 'ABC')), SceKernelErrors.ERROR_SAVEDATA_SAVE_ACCESS_ERROR);
+        assert.equal(queued, 3);
+        assert.equal(await run(request(0, 'ABC')), 0);
+    });
+
     it('reports the PSP bind status only after a successful load', async () => {
         const {request, run} = savedataFixture('savedata-bind');
         const save = request(1, 'ABC');
@@ -354,8 +394,8 @@ describe('savedata writes', () => {
 });
 
 describe('Memory Stick save and load dialogs', () => {
-    function picker(id: string) {
-        const fixture = savedataFixture(id);
+    function picker(id: string, mirror?: SaveMirror) {
+        const fixture = savedataFixture(id, mirror);
         const {context, request, thread, start, run} = fixture;
         const params = request(4, 'A');
         params.sliceFrom(4).writeUInt32(3).writeUInt32(ButtonPreference.JAP);
@@ -404,6 +444,32 @@ describe('Memory Stick save and load dialogs', () => {
                 await waitForDialogOrResult(previous);
             }};
     }
+
+    it('shows the saved preview without another cloud request after selecting a slot', async () => {
+        let requests = 0;
+        const p = picker('picker-offline', {
+            uploadOwner: async () => 'phone',
+            list: async () => { requests++; return []; },
+            read: async () => { requests++; return undefined; },
+            replace: async () => { throw new Error('Unexpected synchronous upload'); },
+        });
+        p.params.sliceFrom(0x30).writeUInt32(5);
+        p.params.sliceFrom(0x100).writeStringz('Progress');
+        p.params.sliceFrom(0x584).writeUInt32(0x10100).writeUInt32(64).writeUInt32(4);
+        p.context.memory.getPointerStream(0x10100, 4)!.writeUInt32(0x474e5089);
+        await p.open();
+        assert.ok(requests > 0);
+        requests = 0;
+        await p.respond('B');
+        assert.equal(requests, 0);
+        const saved = p.dialogs[1].savedata!;
+        assert.equal(saved.phase, 'saved');
+        assert.equal(saved.entries[0].saveTitle, 'Progress');
+        assert.equal(saved.entries[0].icon?.length, 4);
+        assert.ok(saved.entries[0].size > 4);
+        await p.respond(null);
+        assert.equal(p.result(), 0);
+    });
 
     it('saves to a numbered list slot and returns its name for subsequent loads', async () => {
         const p = picker('picker-numbered');

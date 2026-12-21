@@ -1,7 +1,7 @@
 ﻿import {Stream} from "../../global/stream";
 import {Struct, StructClass, StructUInt32, UInt32} from "../../global/struct";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {FileMode, FileOpenFlags, ProxyVfs, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
+import {FileMode, FileOpenFlags, ProxyVfs, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 import {CallbackManager} from "../manager/callback";
 import {Memory} from "../../core/memory";
 import {PromiseFast} from "../../global/utils";
@@ -30,6 +30,14 @@ export class MemoryStickVfs extends ProxyVfs {
         return flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)
             ? this.parentVfsList[0].openPromiseAsync(path, flags, mode)
             : super.openPromiseAsync(path, flags, mode);
+    }
+
+    async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]) {
+        if (!this.isInserted()) throw this.removedError();
+        if (/[?*]/.test(path) || files.some(file => /[?*]/.test(file.name))) {
+            throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
+        }
+        await this.parentVfsList[0].writeDirectoryAsync(path, files);
     }
 
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {

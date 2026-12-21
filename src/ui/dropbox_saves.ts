@@ -150,6 +150,14 @@ export class SaveUploads {
             const pending = await db.pendingAsync(this.owner);
             if (!pending.length) return;
             pending.sort((a, b) => order(a) - order(b) || (a.deleted ? b.key.length - a.key.length : a.key.length - b.key.length));
+            // Keep each local save readable as a unit if the connection drops
+            // between uploading the data and publishing its PARAM.SFO.
+            const saves = new Map<string, PendingSave[]>();
+            for (const change of pending) {
+                if (!change.deleted && /^psp\/savedata\/[^/]+\/param\.sfo$/.test(change.path)) {
+                    saves.set(parent(change.path), []);
+                }
+            }
             for (const change of pending) {
                 if (!isMirrorPath(change.key) || change.key.toLowerCase() !== change.path) throw invalid();
                 const record: StorageRecord | undefined = change.deleted ? undefined : await db.getAsync(change.key, change);
@@ -159,7 +167,12 @@ export class SaveUploads {
                 }
                 if (record && (!record.exists || record.name.toLowerCase() !== change.path)) throw invalid();
                 await this.remote.write(change.key, record, change.queuedAt);
-                await db.acknowledgeAsync([change]);
+                const save = change.deleted ? undefined : saves.get(change.path) ?? saves.get(parent(change.path));
+                if (save) {
+                    save.push(change);
+                    if (!change.path.endsWith('/param.sfo')) continue;
+                }
+                await db.acknowledgeAsync(save ?? [change]);
             }
         }
     }

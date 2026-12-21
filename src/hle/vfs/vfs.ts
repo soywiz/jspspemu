@@ -9,6 +9,11 @@ export interface VfsFileReplacement {
     previous?: Uint8Array;
 }
 
+export interface VfsDirectoryFile {
+    name: string;
+    data: ArrayBuffer;
+}
+
 export class Vfs {
 	devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
 		console.error('VfsMustOverride devctlAsync', this);
@@ -40,6 +45,20 @@ export class Vfs {
 
     async replaceFilesAsync(_files: readonly VfsFileReplacement[]): Promise<void> {
         throw new VfsError(SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED, 'Atomic file replacement');
+    }
+
+    // Create the directory if needed and write only the supplied files.
+    async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]): Promise<void> {
+        try {
+            await this.mkdirAsync(path);
+        } catch (error) {
+            if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
+        }
+        for (const {name, data} of files) {
+            const entry = await this.openAsync(path + '/' + name, FileOpenFlags.Create | FileOpenFlags.Write, 0o777);
+            try { await entry.writeAllAsync(data); }
+            finally { entry.close(); }
+        }
     }
 	
 	deleteAsync(path: string): PromiseFast<void> {

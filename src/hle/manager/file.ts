@@ -1,7 +1,7 @@
 ﻿import "../../global/utils"
 import {Stream} from "../../global/stream";
 import {PromiseFast, sprintf, StringDictionary} from "../../global/utils";
-import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "../vfs/vfs";
+import {FileMode, FileOpenFlags, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {SceKernelErrors} from "../SceKernelErrors";
 
@@ -163,6 +163,14 @@ export class FileManager {
     async mkdirAsync(path: string) {
         const uri = this.cwd.append(new Uri(path));
         return await this.getDevice(uri.device).vfs.mkdirAsync(uri.pathWithoutDevice);
+    }
+
+    async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]) {
+        const uri = this.cwd.append(new Uri(path));
+        if (files.some(({name}) => !name || name === '.' || name === '..' || /[\\/:\0]/.test(name))) {
+            throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
+        }
+        await this.getDevice(uri.device).vfs.writeDirectoryAsync(uri.pathWithoutDevice, files);
     }
 
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
