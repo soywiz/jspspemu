@@ -237,6 +237,13 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         }
     }
 
+    coversDisplay(snapshot: FramebufferSnapshot) {
+        const row = this.snapshots[0];
+        return this.snapshots.length === 1 && row.snapshot === snapshot && !row.offset && !row.first && !row.x &&
+            row.width === drawWidth && row.end === drawHeight && this.capturedRows === drawHeight && !this.wrapLast &&
+            this.stride === drawWidth && this.format === PixelFormat.RGBA_8888 && !row.packed16 && !row.depth && !row.sourceStride;
+    }
+
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
         const size = [this.width, this.wrapLast ? this.height : this.capturedRows];
         const palette = this.snapshots[0].clut;
@@ -1000,6 +1007,17 @@ export class Framebuffer {
         }
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
             this.memory, address, undefined, capturedRows, wrapLast);
+    }
+
+    // A queued batch owns a native snapshot. Use the higher-resolution
+    // attachment only while it still represents that exact snapshot.
+    displayCopyView(address: number, texture: ResidentFramebufferTexture) {
+        const page = this.surfaces.get(this.memory.mapVramAddress(address));
+        const write = page?.write;
+        if (!page || page === this.surface || !page.scanoutValid || !write ||
+            write.target.format !== PixelFormat.RGBA_8888 || write.target.stride !== drawWidth ||
+            !texture.coversDisplay(write.snapshot) || !this.memory.hasPendingVramWrite(write.start, write.pending)) return;
+        return page.attachment.view as GPUTextureView;
     }
 
     captureTexture(texture: TextureState, endRow?: number) {

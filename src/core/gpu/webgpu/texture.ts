@@ -182,7 +182,7 @@ export class TextureHandler {
     }
 
     bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer,
-                resident?: GPUTextureView, factor = 0) {
+                resident?: GPUTextureView, factor = 0, residentScale = 1) {
         const textureState = state.texture;
         const mipmap = textureState.mipmap;
 
@@ -196,7 +196,7 @@ export class TextureHandler {
         const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame) : undefined;
         if (scaled) params.int('mipRects', 0, mipmap.sampledHeight * factor, mipmap.sampledWidth, mipmap.sampledHeight);
         else if (texture) params.setMipRects(texture.mipRects);
-        else params.int('mipRects', 0, 0, mipmap.sampledWidth, mipmap.sampledHeight);
+        else params.int('mipRects', 0, 0, mipmap.sampledWidth * residentScale, mipmap.sampledHeight * residentScale);
         // Generated UVs are normalized to TSIZE. Direct and through UVs already
         // account for narrow rows in the vertex transform. Keep the atlas bounds
         // tied to the stored pixels in both cases.
@@ -206,7 +206,8 @@ export class TextureHandler {
         for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
             const mip = textureState.mipmaps[level];
             const width = generated ? mip.textureWidth : Math.min(mip.textureWidth, mip.rowStride);
-            params.float('mipScales', width, mip.textureHeight, textureState.slopeLevel, scaled ? factor : 0, level);
+            params.float('mipScales', width * residentScale, mip.textureHeight * residentScale,
+                textureState.slopeLevel, scaled ? factor : 0, level);
         }
         return scaled ?? resident ?? texture!.view;
     }

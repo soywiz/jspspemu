@@ -1469,6 +1469,54 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps subpixels in a tiled LCD copy only while the original render target is intact', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
+        try {
+            driver.preciseBlending = false;
+            const frame = driver['frame'], device = driver['device'];
+            data[Op.FRAMEBUFPTR] = address & 0xffffff;
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            device.queue.submit([encoder.finish()]);
+            const packed = device.createBuffer({size: 512 * 272 * 4, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            new Uint32Array(packed.getMappedRange()).fill(0xff00ff00);
+            packed.unmap();
+            const snapshot = new FramebufferSnapshot(() => new Uint32Array(512 * 272).fill(0xff00ff00),
+                () => packed.destroy(), packed);
+            // Two subpixels at 2×, only the second color survives the native resolve.
+            device.queue.writeTexture({texture: frame.color}, Uint32Array.of(0xff0000ff, 0xff00ff00), {}, [2, 1]);
+            frame.markColorRows(0, frame.height);
+            frame['storeSnapshot'](snapshot);
+            data[Op.FRAMEBUFPTR] = 0;
+            data[Op.VERTEXTYPE] = 0x800102;
+            data[Op.TEXADDR0] = address & 0xffffff;
+            data[Op.TEXBUFWIDTH0] = 0x040200;
+            data[Op.TSIZE0] = 0x0909;
+            data[Op.TWRAP] = 0x101;
+            data[Op.TFLT] = 0;
+            data[Op.TFUNC] = 1;
+            data[Op.PSM] = PixelFormat.RGBA_5551;
+            buffer.setRenderer({fastTextureScale: 2, captureTexture: frame.captureTexture.bind(frame)});
+            const vertices = Int16Array.of(0,0,0,0,0, 120,272,120,272,0, 120,0,120,0,0, 480,272,480,272,0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+            const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
+            releaseResidentTexture(batch);
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            assert.equal(color(0, 0), 0x0000ff);
+            assert.equal(color(1, 0), 0x00ff00);
+            // A later CPU write invalidates the live view. Replay the queued native data.
+            memory.sw(address, 0xffffffff);
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal((await pixels(driver))(0, 0), 0x00ff00);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps 1:1 texel centers when a wrapping sprite texture stays on the GPU', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

@@ -2,7 +2,7 @@ import {GPUTextureUsage} from './flags';
 import "../../../emu/global";
 import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
-    TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState, WrapMode} from '../gpu_state';
+    TextureEffect, TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import type {VramTransfer} from '../gpu_transfer';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
@@ -253,6 +253,26 @@ export function clipProjectedSpriteRows(rect: Rect, vertices: ArrayBufferView, s
     const y = Math.max(rect.y, Math.floor(Math.min(a, b)) - 1);
     const end = Math.min(rect.y + rect.height, Math.ceil(Math.max(a, b)) + 1);
     return {...rect, y, height: Math.max(0, end - y)};
+}
+
+// Adjacent upright sprites copy a complete LCD page, with identical
+// screen and texture coordinates at both endpoints of every slice.
+function copiesDisplay(input: Uint8Array, format: VertexInfo) {
+    const stride = format.size;
+    if (format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
+        input.byteLength % (4 * stride)) return false;
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    let left = 0;
+    for (let base = 0; base < input.byteLength; base += 4 * stride) {
+        const pos = base + format.positionOffset, uv = base + format.textureOffset;
+        const right = view.getInt16(pos + stride, true);
+        if (right <= left || view.getInt16(pos, true) !== left || view.getInt16(pos + 2, true) !== 0 ||
+            view.getInt16(pos + stride + 2, true) !== drawHeight || view.getUint16(uv, true) !== left ||
+            view.getUint16(uv + 2, true) !== 0 || view.getUint16(uv + stride, true) !== right ||
+            view.getUint16(uv + stride + 2, true) !== drawHeight) return false;
+        left = right;
+    }
+    return left === lcdWidth || left === drawWidth;
 }
 
 // The GE can blit two LCD pages next to each other on a wide pitch.
@@ -1134,8 +1154,13 @@ export class WebGpuPspDrawDriver {
             }
         }
         const factor = (effects & Effect.Magnify) && this.textureScaling === 'xbrz' ? (this.visibleWidth > 960 ? 4 : 2) : 0;
+        const displayCopy = resident && spriteTexturePlane && !this.preciseBlending && this.frame.ratio > 1 &&
+            !blending && !feedback && !depth && !state.stencil.enabled && !state.alphaTest.enabled && !state.colorTest.enabled &&
+            !texture.hasAlpha && (texture.effect === TextureEffect.Decal || texture.effect === TextureEffect.Replace) &&
+            !texture.filterMinification && !texture.filterMagnification && !(effects & Effect.ScaledSprite) &&
+            copiesDisplay(input, vs) ? this.frame.displayCopyView(spriteMip.address, resident) : undefined;
         const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped, data, batch,
-            resident && this.commands.residentTexture(resident), factor) : undefined;
+            displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
             new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
         const geometry = this.commands.load(vertices, elements, biases ?? merged?.uv ?? planes, image);
