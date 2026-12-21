@@ -17,6 +17,9 @@ export function checkLauncher() {
     check(!!document.querySelector('#games #choose-file[data-selected]'), 'Local files must be selected on startup');
     // Finish the section's horizontal entrance before measuring vertical navigation.
     for (const animation of document.querySelector('#games')!.getAnimations()) animation.finish();
+    const disc = document.querySelector('.disc')!.getBoundingClientRect();
+    const games = document.getElementById('games')!.getBoundingClientRect();
+    check(disc.x - games.x >= 20 && disc.y - games.y >= 18, 'The Games scrollport must leave room for the disc glow');
     const centers = () => Array.from(document.querySelectorAll('#games > .entry > :first-child'), icon => {
         const r = icon.getBoundingClientRect();
         return [r.left + r.width / 2, r.top + r.height / 2];
@@ -36,6 +39,12 @@ export function checkLauncher() {
     check(aligned(), 'Menu icons must stay centered during the transition');
     for (const change of changes) change.finish();
     check(aligned(), 'Selection must not move the surrounding rows');
+    const install = document.getElementById('install') as HTMLDialogElement;
+    document.getElementById('install-game')!.click();
+    check(document.activeElement?.id === 'choose-install', 'Give the first install action focus');
+    key('ArrowRight');
+    check(document.activeElement?.id === 'install-url', 'Move to URL installation with the directional controls');
+    install.close();
     key('ArrowRight');
     check(!!document.querySelector('#demos:not([hidden]) .demo[data-selected]'), 'Keyboard enters the demo list');
     key('ArrowRight');

@@ -203,12 +203,14 @@
     <p class="drop-message" id="drop-message" hidden>Suelta el archivo para jugar</p>
     <output id="player-status" role="status" hidden></output>
 
-    <dialog id="install" aria-labelledby="install-heading">
+    <dialog id="install" aria-labelledby="install-heading" aria-describedby="install-help">
       <h2 id="install-heading">Instalar juego</h2>
       <div id="install-options">
-        <p>Guarda el juego en este navegador para abrirlo sin volver a elegir el archivo. Los juegos no se envían a Dropbox.</p>
-        <button class="button primary" id="choose-install">Elegir archivo</button>
-        <button class="button secondary" id="install-url">Instalar desde URL</button>
+        <p id="install-help">El juego se guardará solo en este navegador.</p>
+        <div class="actions">
+          <button class="button" id="choose-install"><svg aria-hidden="true"><use href="#i-install"/></svg>Elegir archivo</button>
+          <button class="button" id="install-url"><svg aria-hidden="true"><use href="#i-url"/></svg>Instalar desde URL</button>
+        </div>
       </div>
       <div id="install-transfer" hidden>
         <div id="install-name"></div>
@@ -250,10 +252,13 @@
       <div id="choice-buttons"></div>
       <form method="dialog"><button class="button secondary">Volver</button></form>
     </dialog>
-    <dialog id="confirm-action" aria-labelledby="confirm-action-heading">
+    <dialog id="confirm-action" aria-labelledby="confirm-action-heading" aria-describedby="confirm-text">
       <h2 id="confirm-action-heading">Confirmar</h2>
-      <p id="confirm-text"></p><button id="confirm-yes" class="button primary">Aceptar</button>
-      <form method="dialog"><button class="button secondary">Volver</button></form>
+      <p id="confirm-text"></p>
+      <form class="actions" method="dialog">
+        <button id="confirm-yes" type="button" class="button">Aceptar</button>
+        <button id="confirm-no" class="button" autofocus>Cancelar</button>
+      </form>
     </dialog>
     <dialog class="developer-panel" id="developer-tools" aria-labelledby="developer-title">
       <h2 id="developer-title">Herramientas de desarrollo</h2>

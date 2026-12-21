@@ -434,7 +434,7 @@ function confirmAction(title: string, text: string) {
         modal.returnValue = '';
         element('confirm-yes').onclick = () => modal.close('ok');
         modal.showModal();
-        modal.querySelector<HTMLButtonElement>('form button')?.focus();
+        element('confirm-no').focus();
     });
 }
 

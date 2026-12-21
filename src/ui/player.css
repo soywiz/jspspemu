@@ -109,6 +109,14 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 }
 .pages { position: absolute; inset: 36.5% var(--edge) 12% calc(var(--start) - var(--icon) * .66); }
 .pages section { height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #b7e9ff55 transparent; padding-left: calc(var(--icon) * .16); }
+/* Give the scrollport enough bleed for the selected disc and icon glow. */
+.pages #games {
+    --halo: min(32px, 4dvh, 6vw);
+    margin: calc(-1 * var(--halo)) 0 0 calc(-1 * var(--halo));
+    padding: var(--halo) 0 0 calc(var(--icon) * .16 + var(--halo));
+    scroll-padding-top: var(--halo);
+    height: calc(100% + var(--halo));
+}
 .entry { display: flex; align-items: center; gap: calc(.42 * var(--icon)); min-height: max(12dvh, var(--icon) + 16px, clamp(68px, 5.25vw + 16px, 114px)); padding: 8px 0; text-align: left;
     font-size: clamp(19px, 2vw, 38px); line-height: 1.13; font-weight: 410; letter-spacing: -.022em;
     color: #e7f6ffe0; transition: color .18s, text-shadow .18s, font-size .22s, font-weight .22s; text-shadow: 0 2px 6px #00133db0; }
@@ -493,17 +501,51 @@ kbd { display: inline-block; padding: 2px 5px; border: 1px solid #40414c; border
 #share-status { min-height: 1.2em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-dialog:not(.psp-system-dialog) {
-    background: linear-gradient(155deg,#143f70fa,#061c36fc); border-color: #9cceff47; max-width: calc(100vw - 24px);
-    max-height: calc(100dvh - 28px); overflow: auto; box-shadow: 0 14px 60px #0006;
+dialog.developer-panel { max-width: calc(100vw - 24px); overflow: auto; }
+dialog:not(.psp-system-dialog, .developer-panel) {
+    --gutter: max(6vw, (100vw - 650px) / 2);
+    width: 100%; max-width: none; max-height: 94dvh; padding: clamp(18px, 4dvh, 44px) var(--gutter);
+    text-align: center; border: 0; border-radius: 0; overflow: auto;
+    color: white; text-shadow: 0 2px 6px #00113799; font-size: clamp(16px,1.5vw,22px);
+    background: linear-gradient(90deg, #04194080, #061f49ee 32% 68%, #04194080);
+    border-block: 1px solid #d5f3ffa8; box-shadow: 0 8px 40px #00133842;
 }
-dialog:not(.psp-system-dialog) h2 { font-weight: 550; }
-dialog:not(.psp-system-dialog) p { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
-dialog:not(.psp-system-dialog) .button { padding: 12px 16px; font-size: 15px; margin: 3px 0; }
-dialog:not(.psp-system-dialog) .secondary { background: #ffffff10; }
-dialog:not(.psp-system-dialog) .button:hover { background: #3987c4; color: white; }
-dialog:not(.psp-system-dialog) form { margin-top: 14px; }
-dialog::backdrop { backdrop-filter: blur(7px); }
+dialog:not(.psp-system-dialog, .developer-panel)::backdrop { background: #04153380; backdrop-filter: blur(2px); }
+/* Keep only the top dialog visible when returning from a nested choice. */
+:is(#install:has(~ #url-dialog:modal), #cloud:has(~ #confirm-action:modal)) { visibility: hidden; }
+:is(#install:has(~ #url-dialog:modal), #cloud:has(~ #confirm-action:modal))::backdrop { background: transparent; backdrop-filter: none; }
+@media (prefers-reduced-motion:no-preference) {
+    @keyframes menu-in { from { opacity: 0; transform: scaleY(.95); } }
+    dialog[open]:not(.psp-system-dialog, .developer-panel) { animation: menu-in .17s ease-out; }
+}
+dialog:not(.psp-system-dialog, .developer-panel) h2 { font-size: 1.55em; letter-spacing: -.025em; font-weight: 550; margin-bottom: .4em; }
+dialog:not(.psp-system-dialog, .developer-panel) p { color: #e4f4ff; margin: .55em 0 1.3em; font-size: 1em; line-height: 1.45; overflow-wrap: anywhere; }
+dialog:not(.psp-system-dialog, .developer-panel) p:empty { display: none; }
+dialog:not(.psp-system-dialog, .developer-panel) .button {
+    border: 1px solid transparent; background: transparent; color: #eff8ff; margin: 0;
+    min-height: 46px; padding: .65em .95em; border-radius: 7px; font-size: 1em; font-weight: 500;
+}
+dialog:not(.psp-system-dialog, .developer-panel) .button:hover { background: #d7efff22; }
+dialog:not(.psp-system-dialog, .developer-panel) .button:focus {
+    background: linear-gradient(90deg,#c8eaff29,#def6ff52,#c8eaff29); color: white;
+    outline: 2px solid #d2f6ff; outline-offset: -2px; box-shadow: 0 0 18px #65d8ff50;
+}
+dialog:not(.psp-system-dialog, .developer-panel) form { margin-top: 1em; justify-content: center; align-items: center; }
+dialog .actions { display: flex; justify-content: center; gap: .75em; }
+dialog .actions button { flex: 1; max-width: 15em; }
+#confirm-action .button { max-width: 10em; }
+dialog:not(.psp-system-dialog, .developer-panel) form[method=dialog]:not(.actions) button::before {
+    content: ''; width: .87em; height: .87em; border: 2px solid; border-radius: 50%;
+}
+#choice-buttons, #cloud-actions { width: min(100%, 28em); margin-inline: auto; }
+#choice-buttons [aria-pressed=true]::before { content: '✓'; color: #a9efff; }
+#choice-buttons { max-height: 55dvh; overflow-y: auto; padding: 3px; scrollbar-width: thin; }
+#controls-dialog .key-list { text-align: start; }
+@media (max-width:560px) {
+    dialog:not(.psp-system-dialog, .developer-panel) { background: #07214bea; }
+    #install .actions, #url-form, .share-field { flex-direction: column; align-items: stretch; }
+    #install .actions button { max-width: none; }
+}
 dialog #game-url, .share-field input { flex: 1; }
 .share-field { display: flex; gap: 6px; align-items: center; }
 #choice-buttons, #cloud-actions { display: grid; }
