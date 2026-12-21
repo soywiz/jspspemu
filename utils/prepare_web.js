@@ -49,6 +49,7 @@ function listExecutables(directory, prefix = '') {
 }
 
 const samples = path.join(root, 'data', 'samples');
+copyAsset(path.join(root, 'src', 'ui', 'favicon.svg'), path.join(dist, 'favicon.svg'));
 const outputSamples = path.join(dist, 'samples');
 copyAsset(samples, outputSamples);
 const catalog = listExecutables(samples).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));

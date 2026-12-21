@@ -12,11 +12,18 @@ test('Cloudflare builds version the launcher CSS and JS together without changin
     const revision = 'ab12'.repeat(10);
     const published = versionPlayer(html, revision);
     assert.ok(published.includes(`href="app.css?v=${revision}"`));
+    assert.ok(published.includes(`href="favicon.svg?v=${revision}"`));
     assert.ok(published.includes(`src="app.js?v=${revision}"`));
     assert.equal(versionPlayer(published, revision), published);
     const next = 'fedc'.repeat(10);
     assert.equal(versionPlayer(published, next), versionPlayer(html, next));
     assert.throws(() => versionPlayer(html.replace('app.css', 'missing.css'), next));
+});
+
+test('the launcher has a scalable local tab icon before any game provides its own', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="favicon\.svg"/);
+    assert.match(await readFile('src/ui/favicon.svg', 'utf8'), /viewBox="0 0 64 64"/);
 });
 
 test('the console starts on Games, keeps launch actions in order and puts CPU settings in developer tools', async () => {
