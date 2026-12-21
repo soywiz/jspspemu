@@ -3824,7 +3824,7 @@ describe('gpu', () => {
         snapshot.release();
     });
 
-    it('can retain a full set of overlapping effects and recycles the bounded snapshot pool', () => {
+    it('recycles overlapping effect snapshots within the buffer count and byte limits', () => {
         const buffers = new Map<GPUBuffer, GPUBindGroup>();
         let destroyed = 0;
         const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
@@ -3835,21 +3835,38 @@ describe('gpu', () => {
             },
         });
         const rows = {firstColorRow: 2, colorRows: 59, depthRows: 0, stencil: false, columns: drawWidth};
-        const effects = Array.from({length: 16}, () => pool.capture(1024, rows));
+        const page = drawWidth * 272 * snapshotBytesPerPixel;
+        const full = drawWidth * 512 * snapshotBytesPerPixel;
+        // A series of shrinking TRXKICK patches can retain an earlier
+        // framebuffer per row while the next post-processing pass starts.
+        const effects = Array.from({length: 24}, () => pool.capture(page, rows));
         assert.ok(effects.every(Boolean));
-        assert.equal(pool.capture(1024, rows), undefined);
+        assert.equal(pool.capture(page, rows), undefined);
         const last = effects.pop()!;
         last.snapshot.release();
-        const next = pool.capture(1024, rows)!;
+        const next = pool.capture(page, rows)!;
         assert.equal(next.buffer, last.buffer);
         next.snapshot.release();
-        const larger = pool.capture(2048, rows)!;
-        assert.equal(larger.buffer.size, 2048);
+        const larger = pool.capture(full, rows)!;
+        assert.equal(larger.buffer.size, full);
         assert.equal(destroyed, 1);
-        assert.equal(buffers.size, 16);
+        assert.equal(buffers.size, 24);
         assert.ok(!buffers.has(last.buffer));
-        larger.snapshot.release();
         effects.forEach(effect => effect!.snapshot.release());
+        // Mixing capacities must still respect the original worst-case
+        // allocation of 16 full-height buffers, even below the count limit.
+        const tall = [larger];
+        for (let i = 1; i < 16; i++) tall.push(pool.capture(full, rows)!);
+        assert.ok(tall.every(Boolean));
+        assert.equal(pool.capture(full, rows), undefined);
+        assert.equal(buffers.size, 16);
+        tall.pop()!.snapshot.release();
+        const short = pool.capture(page, rows)!;
+        // Two 272-row replacements would exceed the last 512-row slot.
+        assert.equal(pool.capture(page, rows), undefined);
+        assert.equal(buffers.size, 16);
+        short.snapshot.release();
+        tall.forEach(effect => effect.snapshot.release());
     });
 
     it('assembles overlapping RGB565 strips on the GPU and saves the newest pixels', () => {

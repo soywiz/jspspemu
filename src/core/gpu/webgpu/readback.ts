@@ -140,17 +140,22 @@ export class LazyFramebufferReadback {
 
     capture(size: number, rows: FramebufferReadbackRows) {
         let buffer = this.available.pop();
-        // Outstanding snapshots retain the layout they were packed with.
-        if (buffer && buffer.size !== size) {
+        // Retire idle buffers from the old layout before counting bytes.
+        // Outstanding snapshots keep their original layout until released.
+        while (buffer && buffer.size !== size) {
             this.buffers.delete(buffer);
             buffer.destroy();
             this.stats.webgpuBufferCount--;
-            buffer = undefined;
+            buffer = this.available.pop();
         }
         if (!buffer) {
-            // A strip effect can keep 14 independent versions alive until the
-            // next texture lookup. Bound the on-demand pool to 16 snapshots.
-            if (this.buffers.size === 16) return undefined;
+            // TRXKICK can pin up to 16 earlier snapshots alongside the
+            // active color, depth and effect targets. Allow smaller pages
+            // to share the original budget of 16 full 512×512 snapshots.
+            if (this.buffers.size >= 24) return undefined;
+            let bytes = size;
+            for (const live of this.buffers.keys()) bytes += live.size;
+            if (bytes > 16 * 512 * 512 * snapshotBytesPerPixel) return undefined;
             buffer = this.allocate(size);
         }
         // Small effects are often sampled in runs. One probe followed by a
