@@ -27,13 +27,13 @@ test('the installed player opens the launcher standalone with full-size icons', 
     const html = await readFile('dist/index.html', 'utf8');
     assert.match(html, /rel="manifest" href="manifest\.webmanifest"/);
     assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
-    assert.match(html, /name="apple-mobile-web-app-title" content="jspspemu"/);
-    assert.match(html, /<title>jspspemu<\/title>/);
+    assert.match(html, /name="apple-mobile-web-app-title" content="JSPspEmu"/);
+    assert.match(html, /<title>JSPspEmu<\/title>/);
     assert.match(html, /rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon\.png"/);
     const manifest = JSON.parse(await readFile('src/ui/pwa/manifest.webmanifest', 'utf8'));
     assert.equal(manifest.display, 'standalone');
-    assert.equal(manifest.name, 'jspspemu');
-    assert.equal(manifest.short_name, 'jspspemu');
+    assert.equal(manifest.name, 'JSPspEmu');
+    assert.equal(manifest.short_name, 'JSPspEmu');
     for (const key of ['scope', 'id', 'start_url']) assert.equal(manifest[key], './');
     for (const size of [180, 192, 512]) {
         const icon = size === 180 ? 'apple-touch-icon.png' :
@@ -145,7 +145,11 @@ test('launcher provides sound controls, PSP technology credits and library links
     assert.match(html, /id="toggle-sounds"/);
     assert.ok(html.includes('id="show-artwork-filter"'));
     const about = html.match(/<section id="about"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
-    assert.ok(html.includes('id="build-version"'));
+    const footer = html.match(/<footer class="legend">([\s\S]*?)<\/footer>/)[1];
+    assert.match(footer, /id="build-version"/);
+    assert.doesNotMatch(footer, /ISO · CSO/);
+    assert.match(about, /ISO · CSO/);
+    assert.match(html, /class="brand">[^\n]*JSPspEmu<\/div>/);
     assert.ok(about.includes('id="refresh-player"'));
     for (const name of ['Web Audio', 'Web Workers', 'WebGPU', 'WebAssembly', 'JavaScript dynarec']) {
         assert.ok(about.includes(name), name);
@@ -177,8 +181,9 @@ test('serves the player and both workers with isolation on esbuild’s preferred
     const probe = await esbuild.context({ stdin: { contents: '' } });
     const { port } = await probe.serve({ host: '127.0.0.1' }).finally(() => probe.dispose());
     const address = `http://127.0.0.1:${port}/`;
+    const revision = 'ab79'.repeat(10);
     const server = spawn(process.execPath, ['utils/serve_isolated_web.js'], {
-        env: { ...process.env, PORT: String(port) },
+        env: { ...process.env, PORT: String(port), CF_PAGES_COMMIT_SHA: revision },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     const stopped = once(server, 'close');
@@ -190,6 +195,9 @@ test('serves the player and both workers with isolation on esbuild’s preferred
             stopped.then(([code]) => { throw new Error(`The development server exited with code ${code}. ${errors}`); }),
         ]);
         assert.equal(String(output).trim(), address);
+        const bundle = await (await fetch(new URL('app.js', address))).text();
+        assert.ok(bundle.includes(revision));
+        assert.match(bundle, /date: "\d{4}-\d{2}-\d{2}"/);
         for (const path of ['', 'emulator_worker.js', 'gpu_worker.js']) {
             const response = await fetch(new URL(path, address), { method: 'HEAD', signal: AbortSignal.timeout(10000) });
             assert.equal(response.status, 200);

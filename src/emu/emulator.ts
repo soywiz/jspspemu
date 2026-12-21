@@ -624,7 +624,7 @@ export class Emulator {
                 const replacing = guestArguments !== undefined;
 
                 if (typeof document != 'undefined') {
-                    document.title = this.gameTitle ? `${this.gameTitle} - jspspemu` : 'jspspemu';
+                    document.title = this.gameTitle ? `${this.gameTitle} - JSPspEmu` : 'JSPspEmu';
                 }
 
                 const mountableVfs = this.ms0Vfs

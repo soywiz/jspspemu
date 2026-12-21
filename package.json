@@ -1,6 +1,6 @@
 {
   "scripts": {
-    "build": "tsc && node utils/prepare_web.js && esbuild src/app.ts src/emu/gpu_worker.ts src/emu/emulator_worker.ts --log-level=silent --bundle --platform=browser --sourcemap=external --outdir=dist --entry-names=[name]",
+    "build": "tsc && node utils/prepare_web.js && node utils/build_web.js",
     "serve": "node utils/prepare_web.js && node utils/serve_isolated_web.js",
     "serve:isolated": "npm run serve",
     "check_typescript": "npx tsc",

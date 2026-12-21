@@ -251,7 +251,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 language: this.language, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);
             this.overlay.setGameActive(true);
-            if (result.title) document.title = `${result.title} - jspspemu`;
+            if (result.title) document.title = `${result.title} - JSPspEmu`;
             return result.title;
         } catch (error) {
             if (session === this.session) this.stop();

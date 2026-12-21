@@ -32,9 +32,12 @@ function element<T extends HTMLElement = HTMLElement>(id: string) {
 }
 
 const player = element('canvas_container');
-const revision = playerAssetUrl('app.js').searchParams.get('v');
-element('build-version').textContent = revision ? '#' + revision.slice(0, 8) : 'dev';
-element('build-version').title = revision || 'dev';
+declare const PLAYER_BUILD: {revision: string, date: string};
+const build = typeof PLAYER_BUILD === 'undefined' ? {revision: playerAssetUrl('app.js').searchParams.get('v') || 'dev', date: ''} : PLAYER_BUILD;
+const version = element('build-version');
+version.title = build.revision;
+version.querySelector('span')!.textContent = build.revision === 'dev' ? 'dev' : '#' + build.revision.slice(0, 8);
+version.querySelector('time')!.textContent = build.date;
 const screen = element('player-screen');
 const message = element('screen-message');
 const dropMessage = element('drop-message');
