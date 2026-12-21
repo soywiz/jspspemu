@@ -6,7 +6,7 @@ import {copyGeTransfer} from '../src/core/gpu/gpu_transfer';
 import {GpuState} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {MathFloat} from '../src/global/math';
-import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
+import {GPUBufferUsage, GPUMapMode, GPUTextureUsage} from '../src/core/gpu/webgpu/flags';
 import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
@@ -631,6 +631,60 @@ describe('WebGPU framebuffer restore', () => {
                 read.destroy();
                 source.release();
             }
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
+    it('uploads shifted color strips and depth tails into a 96-wide texture without rounding its pitch', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const base = Memory.DEFAULT_FRAME_ADDRESS, width = 96, height = 64, format = PixelFormat.RGBA_5551;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE), stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
+        try {
+            const count = drawWidth * 32;
+            const pixels = Uint32Array.from({length: 2 * count}, (_, i) =>
+                i < count ? ((i + (i >>> 9)) % 3 ? 0xff00ff00 : 0xffff0000) : (i * 13 + 19) & 0xffff);
+            const buffer = device.createBuffer({size: count * snapshotBytesPerPixel, mappedAtCreation: true,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            new Uint32Array(buffer.getMappedRange()).set(pixels);
+            buffer.unmap();
+            let reads = 0;
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, () => buffer.destroy(), buffer);
+            frame['depthStride'] = drawWidth;
+            frame['depthOffset'] = 0;
+            frame['endDepthRow'] = 32;
+            frame['storeDepth'](0, drawWidth, snapshot);
+            for (const [offset, stride, rows] of [[0, width, 32], [0x2000, 48, 16]]) {
+                frame['storeColor']({address: base + offset, width: stride, stride, rows, format,
+                    bytes: 2, size: stride * rows * 2, truncated: false}, snapshot, 0, rows);
+            }
+            snapshot.release();
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = 0x0607;
+            state.data[GpuOpCodes.TPSM] = format;
+            const encoder = device.createCommandEncoder();
+            const source = frame.captureTexture(state.texture)!;
+            // Make only the test destination readable for the pixel comparison.
+            const viewDevice = {createTexture: (desc: GPUTextureDescriptor) =>
+                device.createTexture({...desc, usage: desc.usage | GPUTextureUsage.COPY_SRC})};
+            source.upload(viewDevice as GPUDevice, encoder, stats);
+            assert.equal(reads, 0);
+            const pitch = 128;
+            const read = device.createBuffer({size: pitch * height * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: pitch * 4}, [width, height]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const actual = new Uint32Array(read.getMappedRange());
+            const expected = PixelConverter.decode(format, memory.readBytes(base, width * height * 2), new Uint32Array(width * height));
+            assert.equal(expected.findIndex((v, i) => v !== actual[Math.floor(i / width) * pitch + i % width]), -1);
+            read.destroy();
+            source.release();
+            memory.reset();
         } finally {
             frame.dispose();
             device.destroy();

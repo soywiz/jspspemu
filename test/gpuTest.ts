@@ -2534,6 +2534,54 @@ describe('gpu', () => {
         changed.release();
     });
 
+    it('keeps a depth bank under nested 5551 passes when the texture pitch cuts across both surfaces', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, rows = 272, format = PixelFormat.RGBA_5551;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: 512, depthOffset: 0, endDepthRow: rows,
+            depthWrites: new Map(), colorWrites: new Map(), decodeDepth: [], capacity: rows, restoreRGBA: {},
+        });
+        let reads = 0;
+        const make = (seed: number) => new FramebufferSnapshot(() => {
+            reads++;
+            return Uint32Array.from({length: 512 * rows * 2}, (_, i) =>
+                i < 512 * rows ? Math.imul(i + seed, 0x13579bdf) : (i * 13 + seed) & 0xffff);
+        }, undefined, {} as GPUBuffer);
+        const depth = make(19);
+        frame.storeDepth(0, 512, depth);
+        depth.release();
+        const draw = (offset: number, width: number, count: number) => {
+            const image = make(count);
+            frame.storeColor({address: address + offset, stride: width, width, rows, format, bytes: 2}, image, 0, count);
+            image.release();
+        };
+        const capture = (offset: number, width: number, size: number) => {
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXADDR0] = offset;
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = size;
+            state.data[GpuOpCodes.TPSM] = format;
+            return frame.captureTexture(state.texture)!;
+        };
+        draw(0, 192, 96);
+        const scene = capture(0, 192, 0x0708);
+        assert.equal(reads, 0);
+        draw(0xa000, 96, 48);
+        const blur = capture(0xa000, 96, 0x0607);
+        assert.equal(reads, 0);
+        // The small target starts at column 128 of row 106. Preserve the
+        // depth prefix, the two full source rows per line and the split ends.
+        const combined = capture(0, 192, 0x0708);
+        assert.equal(reads, 0);
+        const original: Uint8Array = scene.read(), narrow: Uint8Array = blur.read(), mixed: Uint8Array = combined.read();
+        const actual = memory.readBytes(address, 0xd000);
+        assert.equal(mixed.findIndex((v, i) => v !== actual[i]), -1);
+        assert.equal(narrow.findIndex((v, i) => v !== actual[i + 0xa000]), -1);
+        assert.ok(original.every((v, i) => i >= 0xa000 || v === mixed[i]));
+        assert.ok(original.some((v, i) => i >= 0xa000 && v !== mixed[i]));
+        for (const texture of [scene, blur, combined]) texture.release();
+    });
+
     it('replaces translated depth without reading older surfaces or discarding gaps between banks', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);

@@ -264,6 +264,14 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             const bytes = packed16 ? 2 : 4;
             const bytesPerRow = depth ? this.stride * 4 : drawWidth * bytes * (rowStep ?? (decodeWords ? 2 : 1));
             const byteOffset = (packed16?.base ?? 0) + offset * bytes;
+            if (depth && bytesPerRow % 256) {
+                // A single row needs no WebGPU pitch alignment.
+                for (let y = first; y < end; y++) {
+                    encoder.copyBufferToTexture({buffer, offset: byteOffset + (y - first) * bytesPerRow},
+                        {texture: this.texture, origin: [x, y]}, [width, 1]);
+                }
+                continue;
+            }
             encoder.copyBufferToTexture({buffer, offset: byteOffset, bytesPerRow},
                 {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
@@ -1015,25 +1023,8 @@ export class Framebuffer {
         }
         // A texture may include padding above a scissored draw or cross into the
         // next framebuffer. Only fetch the rows that have no matching GPU source.
-        if (stride === width) this.captureNarrowRows(ranges, address, format, bytes, width, capturedRows);
+        this.captureBackingRows(ranges, address, stride, format, bytes, width, capturedRows);
         ranges.sort((a, b) => a.first - b.first);
-        if (this.decodeDepth && width <= stride && stride % 64 === 0) {
-            // A color pass can replace the head of a depth plane. Keep the
-            // intact rows resident, leaving split rows for captureGap.
-            const pitch = stride * bytes;
-            for (const [pending, depth] of this.depthWrites) {
-                if ((pending.start - address) % pitch || (pending.end - pending.start) % pitch) continue;
-                for (const range of this.memory.pendingVramRanges(pending, address, address + capturedRows * pitch)) {
-                    const first = Math.ceil((range.start - address) / pitch);
-                    const end = Math.floor((range.end - address) / pitch);
-                    if (first >= end) continue;
-                    ranges.push({snapshot: depth.snapshot, offset: (address - depth.base) / bytes + first * stride,
-                        first, end, x: 0, width, depth: {stride: depth.stride, translation: depth.translation,
-                            decode: encoder => this.decodeDepthRows(encoder, depth, format)}});
-                }
-            }
-            if (this.depthWrites.size) ranges.sort((a, b) => a.first - b.first);
-        }
         if (this.decode565 && format === PixelFormat.RGBA_5650 && stride === drawWidth * 2) {
             this.capturePackedRows(ranges, address, width, capturedRows);
         }
@@ -1042,50 +1033,75 @@ export class Framebuffer {
             capturedRows, wrapLast);
     }
 
-    // A wide texture row can span several narrow rows in guest memory.
-    // Matching formats use expanded pixels. Only 16-bit surfaces reinterpreted
-    // as RGBA8888 need the native words after the color and depth planes.
-    private captureNarrowRows(ranges: SnapshotRows[], address: number, format: PixelFormat, bytes: number,
-                              width: number, height: number) {
-        const pitch = width * bytes, limit = address + height * pitch;
+    // A texture can span narrower color passes and the surviving parts of a
+    // translated depth bank. Split at both guest and source row boundaries.
+    private captureBackingRows(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
+                               bytes: number, width: number, height: number) {
+        const pitch = stride * bytes, limit = address + height * pitch;
         let splitRows: Map<number, SnapshotRows[]> | undefined;
-        for (const {target, snapshot, pending} of this.colorWrites.values()) {
+        const add = (part: SnapshotRows) => {
+            // Multi-row strips always come from a run of complete rows.
+            if ((part.x === 0 && part.width === width) || part.end > part.first + 1) {
+                ranges.push(part);
+            } else {
+                splitRows ??= new Map();
+                let parts = splitRows.get(part.first);
+                if (!parts) splitRows.set(part.first, parts = []);
+                parts.push(part);
+            }
+        };
+        if (stride === width) for (const {target, snapshot, pending} of this.colorWrites.values()) {
             if (target.width !== target.stride || (target.bytes === bytes && target.stride === width) ||
                 (target.format !== format && format !== PixelFormat.RGBA_8888) ||
                 pending.end <= address || pending.start >= limit) continue;
             const rowBytes = target.stride * target.bytes, rows = pitch / rowBytes;
-            // A 512-pixel RGBA8888 row contains sixteen 64-pixel 16-bit strips.
-            if (!Number.isInteger(rows) || rows > 16 || (address - target.address) % rowBytes) continue;
+            if (!Number.isInteger(rows) || rows > 16 || (address - target.address) % bytes) continue;
             const packed16 = target.bytes === bytes ? undefined : {base: drawWidth * this.capacity * 8, format: target.format};
             const stripWidth = rowBytes / bytes;
             if (!Number.isInteger(stripWidth)) continue;
             for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
-                const left = Math.ceil((range.start - address) / rowBytes);
-                const right = Math.floor((range.end - address) / rowBytes);
-                for (let i = left; i < right;) {
-                    const first = Math.floor(i / rows), end = Math.floor(right / rows);
-                    const y = (address - target.address) / rowBytes + i;
-                    if (i % rows === 0 && first < end) {
-                        // Batch all complete rows owned by this pass.
-                        for (let j = 0; j < rows; j++) {
-                            ranges.push({snapshot, rowStep: rows, packed16, offset: (y + j) * drawWidth, first, end,
-                                x: j * stripWidth, width: stripWidth});
-                        }
-                        i = end * rows;
-                        continue;
+                let left = Math.ceil((range.start - address) / bytes);
+                const right = Math.floor((range.end - address) / bytes);
+                while (left < right) {
+                    const first = Math.floor(left / width);
+                    // All complete rows use the same strips. A shifted pass
+                    // can put the tail and head of a source row at opposite edges.
+                    const end = left % width ? first + 1 : Math.max(first + 1, Math.floor(right / width));
+                    const stop = Math.min(right, (first + 1) * width);
+                    for (let i = left; i < stop;) {
+                        const pixel = (address - target.address) / bytes + i;
+                        const column = pixel % stripWidth;
+                        const offset = Math.floor(pixel / stripWidth) * drawWidth + column * bytes / target.bytes;
+                        const count = Math.min(stop - i, stripWidth - column);
+                        add({snapshot, packed16, offset, first, end, rowStep: rows, x: i % width, width: count});
+                        i += count;
                     }
-                    // A boundary row may span several passes.
-                    splitRows ??= new Map();
-                    let parts = splitRows.get(first);
-                    if (!parts) splitRows.set(first, parts = []);
-                    parts.push({snapshot, packed16, offset: y * drawWidth, first, end: first + 1,
-                        x: (i % rows) * stripWidth, width: stripWidth});
-                    i++;
+                    left = end * width;
                 }
             }
         }
-        // The surviving ranges do not overlap. Leave incomplete rows to
-        // captureGap so a CPU write or an unsupported surface always wins.
+        if (this.decodeDepth && width <= stride) for (const [pending, depth] of this.depthWrites) {
+            if (pending.end <= address || pending.start >= limit || (address - depth.base) % bytes) continue;
+            const source = {stride: depth.stride, translation: depth.translation,
+                decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, format)};
+            for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
+                const left = Math.ceil((range.start - address) / bytes);
+                const right = Math.floor((range.end - address) / bytes);
+                for (let i = left; i < right;) {
+                    const first = Math.floor(i / stride), x = i % stride;
+                    const end = x ? first + 1 : Math.max(first + 1, Math.floor((right - width) / stride) + 1);
+                    const count = Math.min(width - x, right - i);
+                    // Bound the individual copies needed for unaligned pitches.
+                    if (count > 0 && (stride % 64 === 0 || end - first <= 32)) {
+                        add({snapshot: depth.snapshot, depth: source, offset: (address - depth.base) / bytes + i,
+                            first, end, x, width: count});
+                    }
+                    i = end * stride;
+                }
+            }
+        }
+        // Ownership ranges are disjoint. A CPU write or an unsupported
+        // surface anywhere in a split row leaves that row to captureGap.
         if (splitRows) for (const parts of splitRows.values()) {
             if (parts.reduce((sum, part) => sum + part.width, 0) === width) ranges.push(...parts);
         }
