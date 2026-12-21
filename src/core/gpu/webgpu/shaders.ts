@@ -252,6 +252,8 @@ fn spriteCorner(base: u32) -> vec4f {
 // A joined strip can contain both orientations, mirrored tiles and arbitrary
 // triangles. Require both screen and texture coordinates to form a rectangle.
 fn atlasBounds(id: u32) -> vec4f {
+    // A continuous panel has one shared rectangle across all its strips.
+    if (p.textureBounds.z > 0) { return vec4f(p.textureBounds) + vec4f(0.5,0.5,-0.5,-0.5); }
     let first = vertexAddress(id & ~3u);
     let a = spriteCorner(first);
     let b = spriteCorner(first + p.geometry.y);

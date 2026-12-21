@@ -1065,6 +1065,71 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps bilinear samples inside direct-color panel corners and one-texel borders', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7) | NumericEnum.Short;
+        data[Op.TWRAP] = 0x101;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        // An alternating pattern exposes nearest filtering inside the tile.
+        for (let y = 2; y < 10; y++) for (let x = 3; x < 10; x += 2) {
+            memory.sw((address + (y * 16 + x) * 4) | 0x40000000, 0xffff0000);
+        }
+        const quad = (left: number, right: number, top: number, bottom: number, u0 = 2, u1 = 10, v0 = 2, v1 = 10) => {
+            const vertices = new DataView(new ArrayBuffer(4 * 16));
+            const points = [[left, bottom, u0, v1], [left, top, u0, v0], [right, bottom, u1, v1], [right, top, u1, v0]];
+            points.forEach(([x, y, u, v], i) => {
+                vertices.setUint16(i * 16, u, true);
+                vertices.setUint16(i * 16 + 2, v, true);
+                vertices.setFloat32(i * 16 + 4, x, true);
+                vertices.setFloat32(i * 16 + 8, y, true);
+            });
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+        };
+        const finish = () => buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        quad(2, 6, 2, 10, 2, 6);
+        buffer.joinTriangleStrip();
+        quad(6, 10, 2, 10, 6, 10);
+        const batches = [finish()];
+        quad(18.000015, 10, 2, 10);
+        batches.push(finish());
+        quad(20, 36, 2, 10);
+        batches.push(finish());
+        data[Op.TSIZE0] = 4;
+        data[Op.TEXADDR0] += 2 * 16 * 4;
+        quad(2, 10, 10, 18, 2, 10, 0, 1);
+        batches.push(finish());
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.setFramebufferSize(1920, 1088);
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            const reference = await pixels(driver);
+            assert.ok((reference(39, 19) & 255) > 0);
+            driver.preciseBlending = false;
+            for (const scale of [1, 2, 3, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let y = 2 * scale; y < 18 * scale; y++) {
+                    for (let x = 2 * scale; x < (y < 10 * scale ? 18 : 10) * scale; x++) {
+                        assert.equal(color(x, y) & 255, 0);
+                    }
+                }
+                if (scale > 1) {
+                    // The connector at x=6 is inside one image.
+                    const inside = color(6 * scale, 5 * scale);
+                    assert.ok((inside & 0xff00) > 0 && (inside & 0xff0000) > 0);
+                }
+                // A genuinely stretched source region still interpolates at its edges.
+                assert.ok((color(20 * scale, 5 * scale) & 255) > 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps wrapped VRAM slices separate when scaling a through-mode strip', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

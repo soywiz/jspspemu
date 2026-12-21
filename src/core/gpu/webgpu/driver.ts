@@ -110,13 +110,45 @@ function drawThroughStrip(input: Uint8Array, format: VertexInfo, elements: Uint3
 
 // joinTriangleStrip joins independent runs with the last and next vertex.
 // Only this layout lets the vertex shader address each quartet by vertex ID.
-function joinedQuadStrips(indices: Uint32Array) {
-    if (indices.length < 10 || (indices.length + 2) % 6 !== 0) return false;
+function quadStrips(indices: Uint32Array) {
+    if (indices.length < 4 || (indices.length + 2) % 6 !== 0) return false;
     for (let i = 0, v = 0; i < indices.length; i += 6, v += 4) {
         if (indices[i] !== v || indices[i + 1] !== v + 1 || indices[i + 2] !== v + 2 || indices[i + 3] !== v + 3) return false;
         if (i && (indices[i - 2] !== v - 1 || indices[i - 1] !== v)) return false;
     }
     return true;
+}
+
+// A panel edge can be split into several strips. Clamp only its exterior
+// so that bilinear filtering still crosses continuous interior joins.
+function panelBounds(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
+    const {sampledWidth: width, sampledHeight: height} = texture.mipmap;
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    const last = indices[indices.length - 1] * format.size;
+    if (last + format.size > input.byteLength) return;
+    const axis = (component: number, size: number) => {
+        const pos = (base: number) => Math.trunc(readVertexComponent(view,
+            base + format.positionOffset + component * format.positionSize, format.position) * 16) / 16;
+        const uv = (base: number) => readVertexComponent(view,
+            base + format.textureOffset + component * format.textureSize, format.texture, true);
+        const start = pos(0), end = pos(last), from = uv(0), to = uv(last);
+        const lo = Math.min(from, to), hi = Math.max(from, to);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start === end ||
+            !Number.isInteger(lo) || !Number.isInteger(hi) || lo < 0 || hi > size || lo === hi) return;
+        // Corners map 1:1. A one-texel border may stretch across the other axis.
+        const step = (end - start) / (to - from);
+        if (size !== 1 && Math.abs(step) !== 1) return;
+        for (let base = format.size; base < last; base += format.size) {
+            const t = uv(base);
+            if (t < lo || t > hi || !Number.isInteger(t) || pos(base) !== start + (t - from) * step) return;
+        }
+        return {lo, hi};
+    };
+    const x = axis(0, width);
+    if (!x) return;
+    const y = axis(1, height);
+    if (!y || (x.hi - x.lo === width && y.hi - y.lo === height)) return;
+    return {x, y};
 }
 
 function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
@@ -1023,10 +1055,21 @@ export class WebGpuPspDrawDriver {
         if (plane) effects |= Effect.ColorPlane;
         if (texturePlanes) effects |= Effect.TexturePlane;
         if (vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip && directTexture &&
-            this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear && texture.hasClut &&
+            this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear &&
             !texture.mipmapMaxLevel && !batch.immediate && !vs.hasIndex && !morph &&
-            vs.texture !== NumericEnum.Byte && vs.position !== NumericEnum.Byte && joinedQuadStrips(drawIndices)) {
-            effects |= Effect.AtlasQuads;
+            vs.texture !== NumericEnum.Byte && vs.position !== NumericEnum.Byte &&
+            quadStrips(drawIndices)) {
+            if (texture.hasClut && drawIndices.length > 4) {
+                params.int('textureBounds', 0);
+                effects |= Effect.AtlasQuads;
+            } else if (!texture.hasClut && !Memory.isVramAddress(spriteMip.address) &&
+                texture.wrapU === WrapMode.Clamp && texture.wrapV === WrapMode.Clamp) {
+                const bounds = panelBounds(input, vs, drawIndices, texture);
+                if (bounds) {
+                    params.int('textureBounds', bounds.x.lo, bounds.y.lo, bounds.x.hi, bounds.y.hi);
+                    effects |= Effect.AtlasQuads;
+                }
+            }
         }
         if (spriteTexturePlane) effects |= Effect.SpritePlane;
         if (spriteTexturePlane && this.frame.ratio > 1 && !texture.mipmapMaxLevel && vs.texture !== NumericEnum.Byte) {
