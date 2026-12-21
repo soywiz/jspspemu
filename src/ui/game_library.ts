@@ -1,38 +1,86 @@
-// Store the browser's File object directly. Reading a disc later still uses
-// the normal File.slice path, even when it is larger than guest memory.
+import {GameInfo, readGameInfo} from '../format/game_info';
+import {FileAsyncStream} from '../global/stream';
+
+// Keep the File separate from the small library entries. Listing a cached title
+// never has to open its disc, and boot can continue to read the disc in slices.
 export class GameLibrary {
     private db?: Promise<IDBDatabase>;
 
-    private async request<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>) {
+    private async request<T>(mode: IDBTransactionMode, operation: (games: IDBObjectStore, info: IDBObjectStore) => IDBRequest<T>) {
         const db = await (this.db ??= new Promise<IDBDatabase>((resolve, reject) => {
-            const open = indexedDB.open('jspspemu.games', 1);
-            open.onupgradeneeded = () => open.result.createObjectStore('games');
+            const open = indexedDB.open('jspspemu.games', 2);
+            open.onupgradeneeded = event => {
+                if (!event.oldVersion) open.result.createObjectStore('games');
+                open.result.createObjectStore('info');
+            };
             open.onerror = () => reject(open.error);
-            open.onsuccess = () => resolve(open.result);
+            let blocked = false;
+            open.onblocked = () => {
+                blocked = true;
+                reject(new Error('Cierra las otras pestañas del emulador y recarga para actualizar la biblioteca.'));
+            };
+            open.onsuccess = () => {
+                const db = open.result;
+                if (blocked) { db.close(); this.db = undefined; return; }
+                db.onversionchange = () => { db.close(); this.db = undefined; };
+                resolve(db);
+            };
         }));
         return new Promise<T>((resolve, reject) => {
-            const transaction = db.transaction('games', mode);
-            const request = operation(transaction.objectStore('games'));
-            transaction.oncomplete = () => resolve(request.result);
-            transaction.onabort = () => reject(transaction.error ?? new Error('No se pudo acceder a la biblioteca.'));
+            const tx = db.transaction(['games', 'info'], mode);
+            const request = operation(tx.objectStore('games'), tx.objectStore('info'));
+            tx.oncomplete = () => resolve(request.result);
+            tx.onabort = () => reject(tx.error ?? new Error('No se pudo acceder a la biblioteca.'));
         });
     }
 
     async names() {
-        return (await this.request('readonly', store => store.getAllKeys())).map(String);
+        return (await this.request('readonly', games => games.getAllKeys())).map(String);
     }
+
+    private scan(file: File): Promise<GameInfo> {
+        // A missing or malformed optional resource shouldn't stop the user from playing.
+        return readGameInfo(new FileAsyncStream(file)).catch(() => ({}));
+    }
+
+    async info(name: string): Promise<GameInfo> {
+        const cached = await this.request('readonly', (_, info) => info.get(name));
+        if (cached) return cached;
+        // Backfill older installs once, including entries without any PSP metadata.
+        const file = await this.open(name);
+        const result = await this.scan(file);
+        await this.request('readwrite', (games, info) => {
+            const current = games.getKey(name);
+            const existing = info.getKey(name);
+            existing.onsuccess = () => {
+                // A delete or reinstall from another tab may have completed during the scan.
+                if (current.result !== undefined && existing.result === undefined) info.put(result, name);
+            };
+            return current;
+        });
+        return result;
+    }
+
     async install(file: File) {
         if (!file.size || !/\.(iso|cso|chd|pbp|elf|prx|zip)$/i.test(file.name)) {
             throw new Error('Elige un archivo ISO, CSO, CHD, PBP, ELF, PRX o ZIP con contenido.');
         }
-        await this.request('readwrite', store => store.add(file, file.name));
+        const metadata = await this.scan(file);
+        await this.request('readwrite', (games, info) => {
+            const insert = games.add(file, file.name);
+            info.put(metadata, file.name);
+            return insert;
+        });
     }
     async open(name: string): Promise<File> {
-        const file = await this.request('readonly', store => store.get(name));
+        const file = await this.request('readonly', games => games.get(name));
         if (!(file instanceof File)) throw new Error('El juego ya no está instalado.');
         return file;
     }
     async remove(name: string) {
-        await this.request('readwrite', store => store.delete(name));
+        await this.request('readwrite', (games, info) => {
+            info.delete(name);
+            return games.delete(name);
+        });
     }
 }

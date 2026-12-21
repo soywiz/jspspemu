@@ -482,6 +482,9 @@ dialog #game-url, .share-field input { flex: 1; }
 #installed-games { list-style: none; margin: 0; padding: 0; max-width: 760px; }
 #installed-games li { display: flex; align-items: center; gap: 12px; }
 #installed-games .entry { flex: 1; min-width: 0; }
+#installed-games img { width: var(--icon); aspect-ratio: 144 / 80; object-fit: contain; flex: none;
+    border-radius: 6%; box-shadow: 0 2px 6px #00123388; transition: transform .18s; }
+#installed-games .entry[data-selected] img { transform: scale(1.23); box-shadow: 0 0 10px #d8f8ff66; }
 .game-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #installed-games .entry[data-selected] .game-name { white-space: normal; overflow-wrap: anywhere; font-size: .77em; }
 .remove-game { flex: none; opacity: .7; width: 44px; height: 44px; border-radius: 50%; }

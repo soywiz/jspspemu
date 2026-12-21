@@ -1,7 +1,8 @@
 ﻿
 
 import {downloadFileAsync} from "../../src/global/async";
-import {Stream} from "../../src/global/stream";
+import {MemoryAsyncStream, Stream} from "../../src/global/stream";
+import {readGameInfo} from "../../src/format/game_info";
 import {Pbp} from "../../src/format/pbp";
 import {assert, before, after, it, describe} from "../@microtest";
 
@@ -13,6 +14,36 @@ describe('pbp', () => {
 	before(async () => {
         rtctestPbpArrayBuffer = await downloadFileAsync('data/samples/rtctest.pbp');
 	});
+
+    it('extracts the library title and PNG without reading the executable', async () => {
+        const data = await downloadFileAsync('data/samples/cavestory/EBOOT.PBP');
+        const endOfIcon = new DataView(data).getUint32(16, true);
+        const source = new MemoryAsyncStream(data);
+        const read = source.readChunkPromiseAsync.bind(source);
+        let last = 0;
+        source.readChunkPromiseAsync = (start, count) => {
+            last = Math.max(last, start + count);
+            return read(start, count);
+        };
+        const info = await readGameInfo(source);
+        assert.equal(info.title, 'Cave Story');
+        assert.equal(last, endOfIcon);
+        assert.equal(new Uint8Array(info.icon!).slice(0, 4).join(','), '137,80,78,71');
+    });
+
+    it('reads disc titles from ISO and CSO without an icon and tolerates bad PBP offsets', async () => {
+        for (const ext of ['iso', 'cso']) {
+            const image = await downloadFileAsync('data/samples/cube.' + ext);
+            const info = await readGameInfo(new MemoryAsyncStream(image));
+            assert.equal(info.title, 'Cube sample');
+            assert.equal(info.icon, undefined);
+        }
+        const bad = rtctestPbpArrayBuffer.slice(0);
+        new DataView(bad).setUint32(16, 0x7fffffff, true);
+        const info = await readGameInfo(new MemoryAsyncStream(bad));
+        assert.ok(!!info.title);
+        assert.equal(info.icon, undefined);
+    });
 
 	it('should load fine', async () => {
         const pbp = new Pbp();

@@ -423,6 +423,7 @@ async function refreshLibrary(focusName?: string) {
     try {
         const games = await library.names();
         list.replaceChildren();
+        const rows = new Map<string, HTMLButtonElement>();
         for (const name of games) {
             const row = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
             const launch = row.querySelector('button')!;
@@ -444,7 +445,26 @@ async function refreshLibrary(focusName?: string) {
                 } catch (error) { notice(explain(error), true); }
             };
             list.append(row);
+            rows.set(name, launch);
             if (focusName === name) menu.highlight(launch, true);
+        }
+        // Make the whole list navigable while older installs are indexed.
+        for (const [name, launch] of rows) {
+            if (!list.contains(launch)) continue;
+            const info = await library.info(name).catch(() => undefined);
+            if (!info) continue;
+            const {title, icon} = info;
+            if (title) launch.querySelector('.game-name')!.textContent = title;
+            if (icon) {
+                const image = new Image();
+                image.alt = '';
+                image.onload = () => {
+                    URL.revokeObjectURL(image.src);
+                    launch.querySelector('svg')?.replaceWith(image);
+                };
+                image.onerror = () => URL.revokeObjectURL(image.src);
+                image.src = URL.createObjectURL(new Blob([icon], {type: 'image/png'}));
+            }
         }
     } catch (error) {
         notice('Biblioteca no disponible. ' + explain(error), true);

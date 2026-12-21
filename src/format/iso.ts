@@ -212,9 +212,8 @@ export class Iso extends BaseAsyncStream {
     get childrenByPath(): StringDictionary<IIsoNode> { return this._childrenByPath; }
     get children(): IIsoNode[]{ return this._children.slice(0); }
 
-    static fromStreamAsync(asyncStream: AsyncStream) {
-        return new Iso().loadAsync(asyncStream);
-        //return new Iso().loadAsync(asyncStream);
+    static fromStreamAsync(asyncStream: AsyncStream, descend?: (path: string) => boolean) {
+        return new Iso().loadAsync(asyncStream, descend);
 	}
 
 	get(path: string): IIsoNode {
@@ -249,7 +248,7 @@ export class Iso extends BaseAsyncStream {
 		return this.asyncStream.readChunkPromiseAsync(offset, count);
 	}
 
-    async loadAsync(asyncStream: AsyncStream) {
+    async loadAsync(asyncStream: AsyncStream, descend?: (path: string) => boolean) {
 		this.asyncStream = asyncStream;
 		this.date = asyncStream.date;
 
@@ -266,12 +265,12 @@ export class Iso extends BaseAsyncStream {
         this._childrenByPath = {};
         this._root = new IsoNode(this, pvd.directoryRecord);
 
-        await this.processDirectoryRecordAsync(this._root)
+        await this.processDirectoryRecordAsync(this._root, descend)
 
         return this
     }
 
-    private async processDirectoryRecordAsync(parentIsoNode: IsoNode) {
+    private async processDirectoryRecordAsync(parentIsoNode: IsoNode, descend?: (path: string) => boolean) {
         const directoryStart = parentIsoNode.directoryRecord.extent * SECTOR_SIZE;
         const directoryLength = parentIsoNode.directoryRecord.size;
 
@@ -318,8 +317,8 @@ export class Iso extends BaseAsyncStream {
         }
 
         for (const child of parentIsoNode.childs) {
-            if (child.isDirectory) {
-                await this.processDirectoryRecordAsync(child)
+            if (child.isDirectory && (!descend || descend(child.path))) {
+                await this.processDirectoryRecordAsync(child, descend)
             }
         }
     }
