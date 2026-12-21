@@ -570,7 +570,11 @@ export class TextureState {
 	get filterMagnification() { return <TextureFilter>param8(this.data[Op.TFLT], 8); }
 	get enabled() { return bool1(this.data[Op.TEXTUREMAPENABLE]); }
 	
-	get textureMapMode() { return <TextureMapMode>param8(this.data[Op.TMAP], 0); }
+	get textureMapMode(): TextureMapMode {
+		// Like PPSSPP, apply the normal UV scale and offset for the reserved fourth mode.
+		const mode = param2(this.data[Op.TMAP], 0);
+		return mode === 3 ? TextureMapMode.GU_TEXTURE_COORDS : mode;
+	}
 	get textureProjectionMapMode() { return <TextureProjectionMapMode>param2(this.data[Op.TMAP], 8); }
 
 	get tmode() { return this.data[Op.TMODE]; }

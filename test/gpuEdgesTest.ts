@@ -4,7 +4,7 @@ import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
 import {GpuState, NumericEnum, PrimitiveType, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
-import {maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
+import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot} from '../src/core/gpu/webgpu/readback';
 import {WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
@@ -430,6 +430,10 @@ describe('WebGPU scaled edges', () => {
                 assert.equal(driver['carriedTexcoord'].join(), '0.5,0.25');
                 assert.equal(draws, expectedDraws);
             };
+            await check(false, 1);
+            await check(true, 3);
+            // Mode 3 with unrelated bits set must also use each strip's scale and offset.
+            for (const batch of transfer.batches) batchState(transfer.buffer, batch)[Op.TMAP] = 0x961c33;
             await check(false, 1);
             await check(true, 3);
         } finally {

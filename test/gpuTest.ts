@@ -5382,6 +5382,20 @@ describe('gpu', () => {
         assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, indices, true).join(), '2,0,1,5,3,4,6,5,4');
     });
 
+    it('decodes the two TMAP mode bits and treats mode 3 as direct UVs', () => {
+        const state = new GpuState();
+        const modes = [TextureMapMode.GU_TEXTURE_COORDS, TextureMapMode.GU_TEXTURE_MATRIX,
+            TextureMapMode.GU_ENVIRONMENT_MAP, TextureMapMode.GU_TEXTURE_COORDS];
+        for (const flags of [0, 0x3fc, 0x961c30, 0x5a90c0]) {
+            modes.forEach((mode, bits) => {
+                state.data[GpuOpCodes.TMAP] = flags | bits;
+                assert.equal(state.texture.textureMapMode, mode);
+                assert.equal(state.texture.textureProjectionMapMode, (flags >>> 8) & 3);
+                assert.equal(state.data[GpuOpCodes.TMAP], flags | bits);
+            });
+        }
+    });
+
     it('scales generated coordinates by the declared texture size while keeping narrow rows bounded', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 196;
