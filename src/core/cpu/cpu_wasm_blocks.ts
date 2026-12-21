@@ -2,7 +2,7 @@ import {BitUtils} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import {type CpuState, type FunctionInfo, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
-import {getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits, VfpuMathOperation, VfpuPackOperation} from './cpu_vfpu';
+import {getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits, VfpuMathOperation} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
@@ -47,6 +47,10 @@ function packColors(state: CpuState, i: Instruction) {
     state.vfpuPackColors(i.VD, i.VS, i.ONE_TWO, (i.IDATA >>> 16) & 3);
 }
 
+function packedConvert(state: CpuState, i: Instruction) {
+    state.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, (i.IDATA >>> 16) & 31);
+}
+
 const vectors = {
     vsin: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Sine),
     vcos: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Cosine),
@@ -70,13 +74,12 @@ const vectors = {
     vfad: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, false),
     vavg: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, true),
     vslt: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.LessThan),
-    vh2f: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.HalfToFloat),
     vpfxs: (s, i) => s.setVpfxs(i.IDATA),
     vpfxt: (s, i) => s.setVpfxt(i.IDATA),
     vpfxd: (s, i) => s.setVpfxd(i.IDATA),
-    vs2i: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.SignedShortToInt),
-    vi2c: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.IntToSignedByte),
-    vi2uc: (s, i) => s.vfpuPackedConvert(i.VD, i.VS, i.ONE_TWO, VfpuPackOperation.IntToUnsignedByte),
+    vf2h: packedConvert, vh2f: packedConvert,
+    vuc2i: packedConvert, vc2i: packedConvert, vus2i: packedConvert, vs2i: packedConvert,
+    vi2uc: packedConvert, vi2c: packedConvert, vi2us: packedConvert, vi2s: packedConvert,
     'vt4444.q': packColors,
     'vt5551.q': packColors,
     'vt5650.q': packColors,
