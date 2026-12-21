@@ -29,10 +29,18 @@ function equalWords(a: Uint32Array, b: Uint32Array) {
 }
 
 export class GeClipCache {
-    private entries: (ClipCacheEntry | undefined)[] = [];
+    // A scene can be followed by dozens of short transfers before the next
+    // frame. Keep those transfers from truncating the scene's per-slot cache.
+    // The split only controls eviction. Every hit still checks the full input.
+    private readonly small: (ClipCacheEntry | undefined)[] = [];
+    private readonly large: (ClipCacheEntry | undefined)[] = [];
+    private entries = this.large;
 
-    begin(count: number) { this.entries.length = count; }
-    clear() { this.entries.length = 0; }
+    begin(count: number) {
+        this.entries = count < 16 ? this.small : this.large;
+        this.entries.length = count;
+    }
+    clear() { this.small.length = this.large.length = 0; }
     forget(slot: number) { this.entries[slot] = undefined; }
 
     clip(slot: number, state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,

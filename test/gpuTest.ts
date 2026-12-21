@@ -1792,6 +1792,33 @@ describe('gpu', () => {
         }
     });
 
+    it('keeps mesh clipping across interleaved small GE transfers and discards both histories on clear', () => {
+        const cache = new GeClipCache();
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const vertices = new Uint8Array(Float32Array.of(2, 0, 0, 2, 0.5, 0, 2.5, 0, 0).buffer);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        const draw = (count: number, slot: number, input = vertices) => {
+            cache.begin(count);
+            return cache.clip(slot, state, matrix, format, input.slice(), PrimitiveType.Triangles, Uint32Array.of(0, 1, 2), false);
+        };
+        const scene = draw(120, 45);
+        const overlay = draw(5, 1);
+        assert.ok(scene && overlay);
+        cache.begin(1);
+        cache.forget(0);
+        assert.equal(draw(121, 45), scene);
+        const changed = vertices.slice();
+        new Float32Array(changed.buffer)[1] = 0.25;
+        const updated = draw(120, 45, changed);
+        assert.ok(updated !== scene);
+        const latest = draw(5, 1);
+        cache.clear();
+        assert.ok(draw(120, 45, changed) !== updated);
+        assert.ok(draw(5, 1) !== latest);
+    });
+
     it('reuses clipped primitives only while their source data and transform still match', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
