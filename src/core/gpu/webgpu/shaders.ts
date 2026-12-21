@@ -22,7 +22,8 @@ ${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
 @group(1) @binding(1) var previousColor: texture_2d<f32>;
 @group(1) @binding(2) var previousStencil: texture_2d<u32>;
 
-fn has(flag: u32) -> bool { return (p.geometry.w & flag) != 0u; }
+override effectMask: u32 = 0xffffffffu;
+fn has(flag: u32) -> bool { return (p.geometry.w & effectMask & flag) != 0u; }
 
 struct Varyings {
     @builtin(position) position: vec4f,

@@ -6,7 +6,7 @@ import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {depthFormat, Framebuffer, ResidentFramebufferTexture} from './framebuffer';
 import {DrawParameters} from './parameters';
-import {geShader} from './shaders';
+import {Effect, geShader} from './shaders';
 import type {XbrzScaler} from './xbrz';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
@@ -137,6 +137,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
 export interface PipelineState {
     topology: GPUPrimitiveTopology;
     expandLines?: boolean;
+    texturedMesh?: boolean;
     cullMode: GPUCullMode;
     blend?: GPUBlendComponent;
     writeMask: number;
@@ -147,7 +148,12 @@ export interface PipelineState {
     stencilWriteMask: number;
 }
 
-export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?: GPUBlendComponent): PipelineState {
+// One shared specialization lets the shader compiler remove the sprite,
+// texture-plane and feedback paths without compiling every combination.
+const meshRequired = Effect.Triangle | Effect.Textured;
+const meshEffects = meshRequired | Effect.Lighting | Effect.Fog | Effect.Depth | Effect.ClampDepth | Effect.CullStrip | Effect.Magnify;
+
+export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?: GPUBlendComponent, effects = 0): PipelineState {
     const {clearing, clearFlags, culling, depthTest, stencil} = state;
     const cull = !clearing && culling.enabled && primitive !== PrimitiveType.Sprites;
     const bits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
@@ -157,6 +163,7 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
     const useStencil = !clearing && stencil.enabled;
     return {
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
+        texturedMesh: (effects & meshRequired) === meshRequired && !(effects & ~meshEffects),
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
             useStencil && blend?.srcFactor === 'dst-alpha' ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
@@ -186,10 +193,10 @@ function pipelineKey(state: PipelineState) {
         return JSON.stringify(state);
     }
     // Opaque and source-alpha meshes only vary in the four color mask
-    // bits, depth write, blend enable, two cull bits and three compare bits.
+    // bits, depth write, blend enable, two cull bits, three compare bits and shader variant.
     const cull = cullMode === 'front' ? 1 : cullMode === 'back' ? 2 : 0;
     return state.writeMask | (Number(state.depthWriteEnabled) << 4) | (Number(!!blend) << 5) |
-        (cull << 6) | (compare.indexOf(state.depthCompare) << 8);
+        (cull << 6) | (compare.indexOf(state.depthCompare) << 8) | (Number(!!state.texturedMesh) << 11);
 }
 
 export class Commands {
@@ -271,10 +278,11 @@ export class Commands {
         const key = pipelineKey(state);
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
-            const {topology, cullMode, blend, writeMask, stencil, ...depth} = state;
+            const {topology, cullMode, blend, writeMask, stencil, texturedMesh, ...depth} = state;
+            const constants = texturedMesh ? {effectMask: meshEffects} : undefined;
             pipeline = this.device.createRenderPipeline({
-                layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain'},
-                fragment: {module: this.module, entryPoint: 'fragmentMain', targets: [{
+                layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
+                fragment: {module: this.module, entryPoint: 'fragmentMain', constants, targets: [{
                     format: 'rgba8unorm', writeMask, blend: blend && {color: blend, alpha: {}},
                 }]},
                 primitive: {topology, cullMode},

@@ -435,6 +435,54 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('matches the full shader on a 4x filtered mesh including its xBRZ edges', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.SHADEMODE] = 1;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.CLIPENABLE] = 1;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(24);
+        data[Op.VIEWPORTY1] = data[Op.VIEWPORTY2] = float24(12);
+        data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        const count = maxTexturePlaneTriangles + 3;
+        const vertices = new Float32Array(count * 5);
+        for (let i = 0; i < count; i++) {
+            const corner = Math.min(i, 3), x = corner & 1, y = corner >> 1;
+            vertices.set([x, y, x * 2 - 1, y * 2 - 1, 0], i * 5);
+        }
+        buffer.addVertices(new Uint8Array(vertices.buffer), count, vertices.byteLength);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.TriangleStrip)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = false;
+            driver.textureScaling = 'xbrz';
+            driver.setFramebufferSize(1920, 1088);
+            const commands = driver['commands'];
+            const draw = commands.draw.bind(commands);
+            let specialize = true, draws = 0;
+            commands.draw = (pipeline, ...args) => {
+                assert.ok(pipeline.texturedMesh);
+                draws++;
+                draw({...pipeline, texturedMesh: specialize}, ...args);
+            };
+            await driver.drawBatchesTransfer(transfer);
+            const fast = await pixels(driver);
+            assert.equal(fast(48, 24), 0x00ff00);
+            assert.equal(fast(160, 24), 0x0000ff);
+            specialize = false;
+            await driver.drawBatchesTransfer(transfer);
+            const full = await pixels(driver);
+            assert.equal(draws, 2);
+            for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(fast(x, y), full(x, y));
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('draws adjacent 3D strips with their own UV scales and offsets in one fast draw', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

@@ -13,6 +13,7 @@ import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
+import {Effect} from "../src/core/gpu/webgpu/shaders";
 import {Commands, nativeColorBlend, pipelineState, PipelineState} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
@@ -1473,6 +1474,30 @@ describe('gpu', () => {
         state.topology = 'line-list';
         distinct.add(pipeline());
         assert.equal(distinct.size, 112);
+    });
+
+    it('specializes textured meshes without sharing pipelines with unsupported GE effects', () => {
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            pipelines: new Map(), device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},
+        });
+        const state = new GpuState();
+        const mesh = Effect.Triangle | Effect.Textured | Effect.Depth | Effect.CullStrip | Effect.Magnify;
+        const alpha: GPUBlendComponent = {operation: 'add', srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha'};
+        for (const blend of [alpha, {...alpha, dstFactor: 'one'} as GPUBlendComponent]) {
+            const pipeline = (effects: number) => commands['pipeline'](
+                pipelineState(state, PrimitiveType.TriangleStrip, blend, effects)) as unknown as GPURenderPipelineDescriptor;
+            const full = pipeline(0);
+            const fast = pipeline(mesh);
+            assert.notEqual(fast, full);
+            assert.equal(pipeline(mesh | Effect.Lighting | Effect.Fog), fast);
+            const mask = fast.fragment!.constants!.effectMask;
+            assert.equal(mask & mesh, mesh);
+            assert.equal(mask, fast.vertex.constants!.effectMask);
+            for (const bit of [Effect.TexturePlane, Effect.Through, Effect.Feedback, Effect.StripUV, Effect.Dither]) {
+                assert.equal(mask & bit, 0);
+                assert.equal(pipeline(mesh | bit), full);
+            }
+        }
     });
 
     it('uploads each geometry range once across uniform wraps and starts over on a new list', () => {

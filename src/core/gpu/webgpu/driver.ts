@@ -1190,7 +1190,7 @@ export class WebGpuPspDrawDriver {
             }
         }
         this.vertexEffects(vs, effects);
-        const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component);
+        const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component, this.preciseBlending ? 0 : effects);
         if (expandLines) {
             pipeline.expandLines = true;
             pipeline.topology = 'triangle-list';
