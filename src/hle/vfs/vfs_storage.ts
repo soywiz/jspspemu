@@ -5,7 +5,7 @@ import {MyStorage, indexedDbOpenAsync} from "./indexeddb";
 import {fatAliasFormatter, nextFatAlias, plainFatName} from "./fat_names";
 import {FileMode, FileOpenFlags, Vfs, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 
-interface StorageRecord {
+export interface StorageRecord {
     name: string;
     content: Uint8Array;
     date: Date;

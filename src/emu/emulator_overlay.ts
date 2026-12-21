@@ -3,8 +3,6 @@ import type { WorkerPspDrawDriver } from './gpu_worker_driver';
 import type { CpuConfig } from '../core/cpu/cpu_core';
 import { GpuStats } from '../core/gpu/gpu_stats';
 import { numberToFileSize, numberToSeparator } from '../global/utils';
-import { dropboxClient } from '../hle/vfs/vfs_dropbox';
-import { EmulatorUI } from '../ui/emulator_ui';
 
 type CounterKey = Exclude<keyof GpuStats, 'onStats' | 'updateAndReset'>;
 export type DebugRenderer = Pick<WebGpuPspDrawDriver | WorkerPspDrawDriver, 'stats' | 'onDraw' | 'drawRatio' |
@@ -83,10 +81,14 @@ export class DebugOverlay {
         this.addField('Draw batches', batchSlider);
 
         const resolution = document.createElement('select');
+        resolution.id = 'render-scale';
         for (const scale of [1, 2, 3, 4]) resolution.add(new Option(`${scale}×`, String(scale)));
+        const preferred = Number(localStorage.getItem('jspspemu.renderScale'));
+        if ([1, 2, 3, 4].includes(preferred)) driver.setFramebufferSize(480 * preferred, 272 * preferred);
         resolution.value = String(driver.getFramebufferSize().width / 480);
         resolution.addEventListener('change', () => {
             const scale = Number(resolution.value);
+            localStorage.setItem('jspspemu.renderScale', resolution.value);
             driver.setFramebufferSize(480 * scale, 272 * scale);
             driver.redrawLastTransfer();
         });
@@ -124,6 +126,7 @@ export class DebugOverlay {
         this.addRenderToggle('Skinning', 'enableSkinning');
         this.addRenderToggle('Bilinear filtering', 'enableBilinear');
         const scaling = document.createElement('select');
+        scaling.id = 'texture-scaling';
         scaling.add(new Option('Off', 'off'));
         scaling.add(new Option('Bicubic', 'bicubic'));
         scaling.add(new Option('xBRZ', 'xbrz'));
@@ -143,9 +146,6 @@ export class DebugOverlay {
         if (driver.supportsLazyReadback) this.addRenderToggle('Lazy framebuffer readback', 'enableLazyReadback');
         this.freezeButton = this.addButton('Freeze frame', () => this.setFrozen(this.freezeButton.getAttribute('aria-pressed') !== 'true'));
         this.dumpButton = this.addButton('Dump frame commands', dumpCommands);
-        this.addButton('Dropbox login', () => {
-            void dropboxClient.initOnceAsync().catch(error => EmulatorUI.openMessageAsync(String(error)));
-        });
         this.setGameActive(false);
     }
 

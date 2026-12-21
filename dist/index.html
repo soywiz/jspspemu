@@ -1,138 +1,227 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content, viewport-fit=cover">
-  <meta name="theme-color" content="#101114">
+  <meta name="theme-color" content="#043b81">
   <title>jspspemu — PSP Emulator</title>
   <link rel="stylesheet" href="app.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="shell topbar-inner">
-      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>jspspemu</a>
-      <button type="button" class="button primary header-fullscreen" id="header-fullscreen" aria-label="Enter fullscreen" aria-pressed="false"><span class="fullscreen-icon" aria-hidden="true"></span><span id="header-fullscreen-label">Full screen</span></button>
-      <nav class="header-actions" aria-label="Emulator tools">
-        <button class="button quiet" type="button" id="show-controls">Controls</button>
-        <button class="button quiet" type="button" id="show-developer-tools" aria-controls="developer-tools" aria-expanded="false"><span class="code-icon" aria-hidden="true">&lt;/&gt;</span> Developer tools</button>
-      </nav>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-psp" viewBox="0 0 32 26"><rect x="1" y="5" width="30" height="16" rx="6"/><path d="M5 13h5m-2.5-2.5v5M13 8h6v10h-6zM23 13h.1m3.3 0h.1m-1.8-1.8h.1m-.1 3.6h.1"/></symbol>
+    <symbol id="i-games" viewBox="0 0 32 32"><path d="M8 6q-3 .2-4 4L2 20q-.3 5 4 3l5-5h10l5 5q4 2 4-3l-2-10q-1-4-4-4l-5 1h-6z"/><path d="M6.5 12.5h6m-3-3v6m12.8-4.8h.1m-.1 4.1h.1m-2.2-2h.1m4.2 0h.1" stroke-width="2.3"/></symbol>
+    <symbol id="i-demos" viewBox="0 0 32 32"><rect x="3" y="1" width="11" height="11" rx="2.4"/><rect x="18" y="1" width="11" height="11" rx="2.4"/><rect x="3" y="16" width="11" height="11" rx="2.4"/><rect x="18" y="16" width="11" height="11" rx="2.4"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 32 32"><path d="m13 2-.8 3-2.5 1.1L7 4.6 3.8 8l1.5 2.8-1 2.2-3 .8v4.4l3 .8 1 2.2L3.8 24 7 27.4l2.7-1.5 2.5 1.1.8 3h6l.8-3 2.5-1.1 2.7 1.5 3.2-3.4-1.5-2.8 1-2.2 3-.8v-4.4l-3-.8-1-2.2L28.2 8 25 4.6l-2.7 1.5L19.8 5 19 2z"/><circle cx="16" cy="16" r="5.4"/></symbol>
+    <symbol id="i-info" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13"/><path d="M16 14v9M16 9v.3" stroke-width="3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 32 32"><path d="M5 8h22M12 8V4h8v4M8 8l1 20h14l1-20M13 13v10m6-10v10"/></symbol>
+    <symbol id="i-install" viewBox="0 0 32 32"><path d="M16 3v15m-6-6 6 6 6-6M7 16H5l-3 7v4h28v-4l-3-7h-2M3 22h8l2 2h6l2-2h8"/></symbol>
+    <symbol id="i-url" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13"/><ellipse cx="16" cy="16" rx="6.3" ry="13"/><path d="M3 16h26M6 8.5q10 4 20 0M6 23.5q10-4 20 0"/></symbol>
+    <symbol id="i-card" viewBox="0 0 32 32"><path d="M7 3h13l5 5v21H7zM11 4v7h9V4m-5.8 0v7m-2.7 9h9m-9 4h6"/></symbol>
+    <symbol id="i-full" viewBox="0 0 32 32"><path d="M4 12V5h7m10 0h7v7m0 8v7h-7m-10 0H4v-7" stroke-width="2.4"/></symbol>
+    <symbol id="i-back" viewBox="0 0 32 32"><path d="M15 6 5 16l10 10M5 16h22"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 32 32"><path d="M4 8h24M4 16h24M4 24h24"/></symbol>
+    <symbol id="i-play" viewBox="0 0 32 32"><path d="M9 5v22l17-11z" fill="currentColor"/></symbol>
+    <symbol id="i-dropbox" viewBox="0 0 32 32"><path d="m1 9 7.5-5 7.5 5-7.5 5zm15 0 7.5-5L31 9l-7.5 5zM1 19l7.5-5 7.5 5-7.5 5zm15 0 7.5-5 7.5 5-7.5 5zm-7.5 6 7.5-5 7.5 5-7.5 5z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-scale" viewBox="0 0 32 32"><rect x="2" y="5" width="28" height="20" rx="3"/><path d="M11 29h10M10 19l12-9m-6 0h6v5"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 32 32"><path d="m16 3 14 7-14 7-14-7zM2 16l14 7 14-7M2 22l14 7 14-7"/></symbol>
+    <symbol id="i-code" viewBox="0 0 32 32"><path d="m10 8-8 8 8 8M22 8l8 8-8 8M19 4l-6 24"/></symbol>
+    <symbol id="i-touch" viewBox="0 0 32 32"><path d="M9 17V6a3 3 0 0 1 6 0v8-3q4-3 5 2 4-2 5 2 5-1 4 5l-3 9H12L3 18q-1-6 6-1z"/></symbol>
+    <symbol id="i-share" viewBox="0 0 32 32"><circle cx="7" cy="16" r="4"/><circle cx="25" cy="6" r="4"/><circle cx="25" cy="26" r="4"/><path d="M11 14 21 8m-10 10 10 6"/></symbol>
+    <symbol id="i-save" viewBox="0 0 32 32"><path d="M4 4h19l5 5v19H4zm6 0v9h11V4m-11 24V18h12v10"/></symbol>
+    <symbol id="i-urlLink" viewBox="0 0 32 32"><path d="M14 7H5v20h20v-9M17 4h11v11m0-11L13 19"/></symbol>
+  </svg>
+  <main id="canvas_container" class="player home">
+    <div class="player-stage">
+      <div class="screen" id="player-screen" tabindex="0" aria-label="Pantalla de PSP">
+        <canvas id="canvas" width="480" height="272"></canvas>
+        <canvas id="webgpu_canvas" width="1920" height="1088"></canvas>
+        <dialog class="psp-system-dialog" id="psp-system-dialog" aria-label="PSP message" aria-describedby="psp-dialog-message">
+          <div class="psp-dialog-layout">
+            <section class="psp-save-view" hidden>
+              <header>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M5 2h11l3 3v17H5zM8 3v6h8V3M10 3v4m4-4v4M8 14h8m-8 3h6"/>
+                </svg>
+                <span class="psp-save-heading"></span>
+                <span class="psp-save-count"></span>
+              </header>
+              <div class="psp-save-icons"></div>
+              <div class="psp-save-info" aria-live="polite">
+                <div class="psp-save-title"></div>
+                <div class="psp-save-stats"></div>
+                <div class="psp-save-name"></div>
+                <div class="psp-save-detail"></div>
+              </div>
+              <div class="psp-save-notice" role="status"></div>
+            </section>
+            <div class="psp-dialog-panel">
+              <p class="psp-dialog-message" id="psp-dialog-message"></p>
+              <div class="psp-keyboard" hidden>
+                <input type="text" aria-label="PSP text" aria-describedby="psp-dialog-message" autocomplete="off" spellcheck="false">
+                <div class="psp-keys"></div>
+              </div>
+              <div class="psp-dialog-choices">
+                <button type="button" data-answer="yes">OK</button>
+                <button type="button" data-answer="no" hidden>No</button>
+              </div>
+            </div>
+            <div class="psp-dialog-controls">
+              <span class="psp-dialog-enter">× Enter</span>
+              <button type="button" data-answer="back">○ Back</button>
+            </div>
+          </div>
+        </dialog>
+      </div>
+      <div id="touch-buttons" class="touch-controls" aria-label="On-screen PSP controls" hidden>
+        <div class="touch-side touch-left">
+          <button type="button" class="shoulder" data-psp-button="leftTrigger" aria-label="Left trigger">L</button>
+          <div class="touch-grid">
+            <button type="button" class="north" data-psp-button="up" aria-label="Up">↑</button>
+            <button type="button" class="west" data-psp-button="left" aria-label="Left">←</button>
+            <button type="button" class="east" data-psp-button="right" aria-label="Right">→</button>
+            <button type="button" class="south" data-psp-button="down" aria-label="Down">↓</button>
+          </div>
+          <div class="touch-bottom">
+            <div class="touch-stick" data-psp-stick role="img" aria-label="Analog stick"><span></span></div>
+            <button type="button" class="touch-small" data-psp-button="select">Select</button>
+          </div>
+        </div>
+        <div class="touch-side touch-right">
+          <button type="button" class="shoulder" data-psp-button="rightTrigger" aria-label="Right trigger">R</button>
+          <div class="touch-grid touch-face">
+            <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle"></button>
+            <button type="button" class="west" data-psp-button="square" aria-label="Square">□</button>
+            <button type="button" class="east" data-psp-button="circle" aria-label="Circle">○</button>
+            <button type="button" class="south" data-psp-button="cross" aria-label="Cross"></button>
+          </div>
+          <button type="button" class="touch-small" data-psp-button="start">Start</button>
+        </div>
+      </div>
     </div>
-  </header>
-
-  <main class="shell">
-    <div class="workspace">
-      <section id="canvas_container" class="player card" aria-labelledby="display-title">
-        <div class="player-toolbar">
-          <h2 id="display-title">Display</h2>
-          <div class="player-actions">
-            <span class="frame-rate" id="frame-rate" title="New WebGPU frames presented per second" hidden></span>
-            <span class="status" id="player-status" role="status" data-state="idle">Ready</span>
-            <div class="state-actions" role="group" aria-label="Save states">
-              <select class="button secondary small" id="save-state-slot" aria-label="Save state slot" disabled></select>
-              <button type="button" class="button secondary small" id="save-state" aria-keyshortcuts="F2" disabled>Save state <kbd aria-hidden="true">F2</kbd></button>
-              <button type="button" class="button secondary small" id="load-state" aria-keyshortcuts="F3" disabled>Load state <kbd aria-hidden="true">F3</kbd></button>
-            </div>
-            <button type="button" class="button secondary" id="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen"><span class="fullscreen-icon" aria-hidden="true"></span><span id="fullscreen-label">Full screen</span></button>
-          </div>
-        </div>
-        <div class="player-stage">
-          <div class="screen" id="player-screen" tabindex="0" aria-label="PSP game screen">
-            <canvas id="canvas" width="480" height="272"></canvas>
-            <canvas id="webgpu_canvas" width="1920" height="1088"></canvas>
-            <div class="screen-message" id="screen-message">
-              <div class="screen-emblem" aria-hidden="true"><span></span></div>
-              <p class="screen-title" id="screen-title">No game loaded</p>
-              <p class="screen-description" id="screen-description">Drop a PSP file here or choose one to get started.</p>
-            </div>
-            <p class="drop-message" id="drop-message" hidden>Drop to open this file</p>
-            <dialog class="psp-system-dialog" id="psp-system-dialog" aria-label="PSP message" aria-describedby="psp-dialog-message">
-              <div class="psp-dialog-layout">
-                <section class="psp-save-view" hidden>
-                  <header>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                      <path d="M5 2h11l3 3v17H5zM8 3v6h8V3M10 3v4m4-4v4M8 14h8m-8 3h6"/>
-                    </svg>
-                    <span class="psp-save-heading"></span>
-                    <span class="psp-save-count"></span>
-                  </header>
-                  <div class="psp-save-icons"></div>
-                  <div class="psp-save-info" aria-live="polite">
-                    <div class="psp-save-title"></div>
-                    <div class="psp-save-stats"></div>
-                    <div class="psp-save-name"></div>
-                    <div class="psp-save-detail"></div>
-                  </div>
-                  <div class="psp-save-notice" role="status"></div>
-                </section>
-                <div class="psp-dialog-panel">
-                  <p class="psp-dialog-message" id="psp-dialog-message"></p>
-                  <div class="psp-keyboard" hidden>
-                    <input type="text" aria-label="PSP text" aria-describedby="psp-dialog-message" autocomplete="off" spellcheck="false">
-                    <div class="psp-keys"></div>
-                  </div>
-                  <div class="psp-dialog-choices">
-                    <button type="button" data-answer="yes">OK</button>
-                    <button type="button" data-answer="no" hidden>No</button>
-                  </div>
-                </div>
-                <div class="psp-dialog-controls">
-                  <span class="psp-dialog-enter">× Enter</span>
-                  <button type="button" data-answer="back">○ Back</button>
-                </div>
-              </div>
-            </dialog>
-          </div>
-          <div id="touch-buttons" class="touch-controls" aria-label="On-screen PSP controls" hidden>
-            <div class="touch-side touch-left">
-              <button type="button" class="shoulder" data-psp-button="leftTrigger" aria-label="Left trigger">L</button>
-              <div class="touch-grid">
-                <button type="button" class="north" data-psp-button="up" aria-label="Up">↑</button>
-                <button type="button" class="west" data-psp-button="left" aria-label="Left">←</button>
-                <button type="button" class="east" data-psp-button="right" aria-label="Right">→</button>
-                <button type="button" class="south" data-psp-button="down" aria-label="Down">↓</button>
-              </div>
-              <div class="touch-bottom">
-                <div class="touch-stick" data-psp-stick role="img" aria-label="Analog stick"><span></span></div>
-                <button type="button" class="touch-small" data-psp-button="select">Select</button>
-              </div>
-            </div>
-            <div class="touch-side touch-right">
-              <button type="button" class="shoulder" data-psp-button="rightTrigger" aria-label="Right trigger">R</button>
-              <div class="touch-grid touch-face">
-                <button type="button" class="north" data-psp-button="triangle" aria-label="Triangle"></button>
-                <button type="button" class="west" data-psp-button="square" aria-label="Square">□</button>
-                <button type="button" class="east" data-psp-button="circle" aria-label="Circle">○</button>
-                <button type="button" class="south" data-psp-button="cross" aria-label="Cross"></button>
-              </div>
-              <button type="button" class="touch-small" data-psp-button="start">Start</button>
-            </div>
-          </div>
-        </div>
-        <div class="player-footer">
-          <span id="player-game" class="player-game">480 × 272</span>
-          <div class="player-actions">
-            <button type="button" id="toggle-touch" class="button quiet small" aria-controls="touch-buttons" aria-pressed="false" disabled>Touch controls</button>
-            <button type="button" id="show-share" class="button quiet small" title="Load a game from a URL or select a demo to share it" disabled>Share</button>
-          </div>
-        </div>
-      </section>
-
-      <aside class="sidebar" aria-label="Game library">
-        <section class="card sidebar-card load-card" aria-labelledby="load-title">
-          <h2 id="load-title">Load a game</h2>
-          <button type="button" id="choose-file" class="button primary"><span class="folder-icon" aria-hidden="true"></span> Choose file</button>
+    <header class="system-bar">
+      <div class="brand"><svg aria-hidden="true"><use href="#i-psp"/></svg>jspspemu</div>
+      <button id="home-button" class="pill" aria-label="Abrir menú" title="Menú (Esc)"><svg aria-hidden="true"><use href="#i-menu"/></svg><span>Menú</span></button>
+      <button id="resume" class="pill" hidden><svg aria-hidden="true"><use href="#i-play"/></svg>Volver al juego</button>
+      <span id="player-game"></span>
+      <time id="clock"></time>
+      <span id="frame-rate" hidden></span>
+      <button class="pill" id="show-states" aria-label="Estados de guardado" title="Estados de guardado"><svg aria-hidden="true"><use href="#i-save"/></svg></button>
+      <button class="pill" id="show-share" aria-label="Compartir" title="Compartir" disabled><svg aria-hidden="true"><use href="#i-share"/></svg></button>
+      <button class="pill" id="fullscreen" aria-label="Pantalla completa"><svg aria-hidden="true"><use href="#i-full"/></svg><span id="fullscreen-label">Pantalla completa</span></button>
+    </header>
+    <div class="launcher" id="launcher">
+      <div class="wallpaper" aria-hidden="true">
+        <svg viewBox="0 0 1600 900" preserveAspectRatio="none" id="waves"></svg>
+      </div>
+      <nav class="tabs" aria-label="Menú principal">
+        <button aria-controls="games" aria-pressed="true"><svg aria-hidden="true"><use href="#i-games"/></svg>Juegos</button>
+        <button aria-controls="demos" aria-pressed="false"><svg aria-hidden="true"><use href="#i-demos"/></svg>Demos</button>
+        <button aria-controls="settings" aria-pressed="false"><svg aria-hidden="true"><use href="#i-gear"/></svg>Configuración</button>
+        <button aria-controls="about" aria-pressed="false"><svg aria-hidden="true"><use href="#i-info"/></svg>Acerca de</button>
+      </nav>
+      <div class="pages">
+        <section id="games" aria-label="Juegos">
+          <button type="button" class="entry" id="choose-file"><span class="disc" aria-hidden="true"></span><span>Cargar juego<small>Abrir un archivo de este dispositivo</small></span></button>
+          <button type="button" class="entry" id="install-game"><svg aria-hidden="true"><use href="#i-install"/></svg><span>Instalar juego<small>Guardar una copia en este navegador</small></span></button>
+          <button type="button" class="entry" id="show-url"><svg aria-hidden="true"><use href="#i-url"/></svg><span>Cargar desde URL<small>Jugar en streaming</small></span></button>
+          <ul id="installed-games" aria-label="Juegos instalados"></ul>
+          <template id="installed-row">
+            <li>
+              <button type="button" class="entry"><svg aria-hidden="true"><use href="#i-card"/></svg><span class="game-name"></span></button>
+              <button type="button" class="remove-game"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
+            </li>
+          </template>
           <input type="file" id="load_file" accept=".iso,.cso,.chd,.pbp,.elf,.prx,.zip" hidden>
-          <p class="formats">ISO, CSO, CHD, PBP, ELF, PRX or ZIP</p>
-          <details class="url-details">
-            <summary><span class="link-icon" aria-hidden="true"></span> Open from URL</summary>
-            <form id="url-form" class="url-form">
-              <label for="game-url" class="sr-only">Game URL</label>
-              <input id="game-url" type="url" inputmode="url" placeholder="https://…/game.iso" spellcheck="false" required>
-              <button type="submit" class="button secondary" id="open-url">Open</button>
-            </form>
-          </details>
-          <label class="backend-field" for="cpu-backend">
+          <input type="file" id="install-file" accept=".iso,.cso,.chd,.pbp,.elf,.prx,.zip" hidden>
+        </section>
+        <section id="demos" aria-label="Demos" hidden>
+          <input id="demo-search" type="search" placeholder="Buscar demos…" aria-label="Buscar demos" autocomplete="off" spellcheck="false" aria-controls="demo-list" disabled>
+          <p id="demo-status" role="status">Cargando demos…</p>
+          <ul id="demo-list" class="game-list" hidden></ul>
+          <template id="demo-row">
+            <li><button type="button" class="demo"><svg aria-hidden="true"><use href="#i-play"/></svg><span class="demo-name"></span></button></li>
+          </template>
+        </section>
+        <section id="settings" aria-label="Configuración" hidden>
+          <button type="button" class="entry" id="show-cloud"><svg aria-hidden="true"><use href="#i-dropbox"/></svg><span>Dropbox<small><span id="cloud-state">Memory Stick</span></small></span></button>
+          <button type="button" class="entry" id="show-filter"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>Filtro de texturas<small><span id="filter-value"></span></small></span></button>
+          <button type="button" class="entry" id="show-scale"><svg aria-hidden="true"><use href="#i-scale"/></svg><span>Escala de renderizado<small><span id="scale-value"></span></small></span></button>
+          <button type="button" class="entry" id="show-backend"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Motor de CPU<small id="backend-value"></small></span></button>
+          <button type="button" class="entry" id="toggle-touch"><svg aria-hidden="true"><use href="#i-touch"/></svg><span>Controles táctiles<small><span id="touch-state"></span></small></span></button>
+          <button type="button" class="entry" id="show-controls"><svg aria-hidden="true"><use href="#i-games"/></svg><span>Asignación de botones</span></button>
+          <button type="button" class="entry" id="show-developer-tools"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Herramientas de desarrollo</span></button>
+        </section>
+        <section id="about" aria-label="Acerca de" hidden>
+          <h1>jspspemu</h1>
+          <p>Emulador de PSP de código abierto creado por soywiz y la comunidad. Funciona en el navegador con TypeScript y WebGPU.</p>
+          <p>Compatible con ISO, CSO, CHD, PBP, ELF, PRX y ZIP.</p>
+          <a class="entry" href="https://github.com/soywiz/jspspemu" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-urlLink"/></svg>Proyecto en GitHub</a>
+        </section>
+      </div>
+      <footer class="legend">
+        <span><svg aria-hidden="true"><use href="#i-games"/></svg> <span id="pad-label">Navegar</span></span>
+        <button id="select-action"><b>×</b> Aceptar</button>
+        <button id="back-action"><b>○</b> Atrás</button>
+        <span class="formats">ISO · CSO · CHD · PBP · ELF · PRX · ZIP</span>
+      </footer>
+    </div>
+    <div class="screen-message" id="screen-message" hidden>
+      <p id="screen-title"></p><p id="screen-description"></p>
+      <button id="back-home" class="button secondary">Volver al menú</button>
+    </div>
+    <p class="drop-message" id="drop-message" hidden>Suelta el archivo para jugar</p>
+    <output id="player-status" role="status" hidden></output>
+
+    <dialog id="install" aria-labelledby="install-heading">
+      <h2 id="install-heading">Instalar juego</h2>
+      <p>Guarda el juego en este navegador para abrirlo sin volver a elegir el archivo. Los juegos no se envían a Dropbox.</p>
+      <button class="button primary" id="choose-install">Elegir archivo</button>
+      <button class="button secondary" id="install-url">Instalar desde URL</button>
+      <p id="install-status" role="status"></p>
+      <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog id="url-dialog" aria-labelledby="url-dialog-heading">
+      <h2 id="url-dialog-heading">Cargar desde URL</h2>
+      <p id="url-hint"></p>
+      <form id="url-form"><input id="game-url" type="url" aria-label="URL del juego" inputmode="url" placeholder="https://…/juego.iso" spellcheck="false" required>
+        <button type="submit" class="button primary" id="open-url">Cargar</button>
+      </form>
+      <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog id="cloud" aria-labelledby="cloud-heading">
+      <h2 id="cloud-heading">Dropbox</h2>
+      <p>Copia la Memory Stick, incluidas las partidas y los estados de guardado, en tu Dropbox.</p>
+      <button class="button primary" id="cloud-login">Iniciar sesión en Dropbox</button>
+      <div id="cloud-actions" hidden>
+        <button class="button primary" id="cloud-backup">Guardar en Dropbox</button>
+        <button class="button secondary" id="cloud-restore">Recuperar copia</button>
+        <button class="button quiet" id="cloud-logout">Cerrar sesión</button>
+      </div>
+      <p role="status" id="cloud-status"></p>
+      <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog id="state-dialog" aria-labelledby="state-dialog-heading">
+      <h2 id="state-dialog-heading">Estados de guardado</h2>
+      <select class="button secondary" id="save-state-slot" aria-label="Ranura de guardado" disabled></select>
+      <button type="button" class="button secondary" id="save-state" aria-keyshortcuts="F2" disabled>Guardar <kbd>F2</kbd></button>
+      <button type="button" class="button secondary" id="load-state" aria-keyshortcuts="F3" disabled>Cargar <kbd>F3</kbd></button>
+      <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog id="choice" aria-labelledby="choice-heading">
+      <h2 id="choice-heading">Opciones</h2>
+      <div id="choice-buttons"></div>
+      <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog id="confirm-action" aria-labelledby="confirm-action-heading">
+      <h2 id="confirm-action-heading">Confirmar</h2>
+      <p id="confirm-text"></p><button id="confirm-yes" class="button primary">Aceptar</button>
+      <form method="dialog"><button class="button secondary">Volver</button></form>
+    </dialog>
+    <dialog class="developer-panel" id="developer-tools" aria-labelledby="developer-title">
+      <h2 id="developer-title">Herramientas de desarrollo</h2>
+      <label class="backend-field" for="cpu-backend">
             <span>CPU backend</span>
             <select id="cpu-backend">
               <option value="javascript">JavaScript dynarec</option>
@@ -140,38 +229,17 @@
               <option value="wasm">WebAssembly (experimental)</option>
             </select>
           </label>
-        </section>
-
-        <section class="card sidebar-card demos" aria-labelledby="demos-title">
-          <h2 id="demos-title">Try a demo</h2>
-          <label for="demo-search" class="sr-only">Search demos</label>
-          <input id="demo-search" type="search" placeholder="Search demos…" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-controls="demo-list" aria-describedby="demo-help" disabled>
-          <p id="demo-help" class="demo-hint">Tap a demo to play. Use ↑ / ↓ and Enter with a keyboard.</p>
-          <p id="demo-status" class="demo-message" role="status">Loading demos…</p>
-          <p id="demo-selection" class="sr-only" role="status"></p>
-          <ul id="demo-list" class="demo-list" aria-labelledby="demos-title" role="list" hidden></ul>
-          <template id="demo-row">
-            <li><button type="button" class="demo"><span class="demo-icon" aria-hidden="true"></span><span class="demo-name"></span><span class="demo-play" aria-hidden="true"></span></button></li>
-          </template>
-        </section>
-      </aside>
-    </div>
-
-  </main>
-
-  <dialog class="developer-panel" id="developer-tools" aria-labelledby="developer-title">
-    <h2 id="developer-title">Developer tools</h2>
-    <div class="worker-settings">
+      <div class="worker-settings">
       <label><input id="use-workers" type="checkbox" aria-describedby="worker-status"> Use workers when available</label>
       <p id="worker-status"></p>
       <button id="reload-for-workers" type="button" class="button secondary" hidden>Reload player to apply</button>
     </div>
     <div id="debug-overlay"></div>
-    <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+    <form method="dialog"><button type="submit" class="button secondary">Volver</button></form>
   </dialog>
 
   <dialog id="controls-dialog" aria-labelledby="controls-title">
-    <h2 id="controls-title">Controls</h2>
+    <h2 id="controls-title">Controles</h2>
     <dl class="key-list">
       <dt>Directional pad</dt><dd><kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd></dd>
       <dt>Analog stick</dt><dd><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></dd>
@@ -181,19 +249,20 @@
       <dt>Save state</dt><dd><kbd>F2</kbd></dd>
       <dt>Load state</dt><dd><kbd>F3</kbd></dd>
     </dl>
-    <p>You can also connect a gamepad or enable Touch controls below the display.</p>
-    <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Source on GitHub</a><button type="submit" class="button secondary">Close</button></form>
+    <p>Pulsa Esc o L3 para abrir el menú durante el juego.</p>
+    <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Source on GitHub</a><button type="submit" class="button secondary">Volver</button></form>
   </dialog>
 
   <dialog id="share-dialog" aria-labelledby="share-title">
-    <h2 id="share-title">Share this game</h2>
-    <label for="share-link">Game link</label>
+    <h2 id="share-title">Compartir juego</h2>
+    <label for="share-link">Enlace del juego</label>
     <div class="share-field">
       <input id="share-link" type="text" spellcheck="false" readonly>
-      <button type="button" id="copy-link" class="button primary">Copy link</button>
+      <button type="button" id="copy-link" class="button primary">Copiar enlace</button>
     </div>
     <p id="share-status" role="status"></p>
-    <form method="dialog"><button type="submit" class="button secondary">Close</button></form>
+    <form method="dialog"><button type="submit" class="button secondary">Volver</button></form>
   </dialog>
+  </main>
 </body>
 </html>

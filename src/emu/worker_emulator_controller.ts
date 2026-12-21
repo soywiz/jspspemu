@@ -62,6 +62,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private savedSlots = new Set<number>();
     onStateSlotsChanged?: () => void;
     private inputBlocked = false;
+    private menuOpen = false;
     private frame = 0;
     private statsTimer?: number;
 
@@ -160,7 +161,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private sampleInput = () => {
         if (!this.session) return;
         this.input.reset();
-        if (!this.inputBlocked) {
+        if (!this.inputBlocked && !this.menuOpen) {
             for (const source of [this.keyboard, this.gamepad, this.touch]) {
                 source.computeFrame();
                 this.input.setToMerge(this.input, source.data);
@@ -258,6 +259,10 @@ export class WorkerEmulatorController implements DebugRenderer {
     }
 
     clearTouchControls() { this.touch.clear(); }
+    setMenuOpen(open: boolean) {
+        this.menuOpen = open;
+        if (open) this.session?.input.publish(0, 128, 128);
+    }
     get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
 

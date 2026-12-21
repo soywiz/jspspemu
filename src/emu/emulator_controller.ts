@@ -24,7 +24,11 @@ export class EmulatorController {
         const emulator = new Emulator();
         const driver = worker ? await WorkerPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory) :
             await WebGpuPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory);
-        const dialogs = new SystemDialogs(systemDialog, screen, active => emulator.controller?.setHostInputBlocked(active));
+        const controller = new EmulatorController(emulator, driver, canvas, webgpuCanvas, touchControls, debugTools);
+        const dialogs = new SystemDialogs(systemDialog, screen, active => {
+            controller.dialogOpen = active;
+            emulator.controller?.setHostInputBlocked(active || controller.menuOpen);
+        });
         const showMessage = (message: string, options?: SystemMessageOptions) => dialogs.show(message, {
             language: emulator.config.language,
             swapButtons: emulator.config.buttonPreference === ButtonPreference.JAP,
@@ -33,10 +37,12 @@ export class EmulatorController {
         emulator.showSystemMessage = showMessage;
         emulator.dismissSystemMessages = () => dialogs.dismissAll();
         EmulatorUI.showError = showMessage;
-        return new EmulatorController(emulator, driver, canvas, webgpuCanvas, touchControls, debugTools);
+        return controller;
     }
 
     private touch: Html5Touch;
+    private menuOpen = false;
+    private dialogOpen = false;
     private debugOverlay: DebugOverlay;
     private canvasFrames = 0;
 
@@ -164,6 +170,11 @@ export class EmulatorController {
 
     clearTouchControls() {
         this.touch.clear();
+    }
+
+    setMenuOpen(open: boolean) {
+        this.menuOpen = open;
+        this.emulator.controller?.setHostInputBlocked(open || this.dialogOpen);
     }
 
     get hasSavedState() { return this.emulator.hasSavedState; }

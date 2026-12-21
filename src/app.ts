@@ -7,6 +7,11 @@ import { selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
+import { setupMenu } from './ui/console_menu';
+import { paintWaves } from './ui/waves';
+import { GameLibrary } from './ui/game_library';
+import { setupDropbox } from './ui/cloud';
+
 globalReferenced();
 
 function element<T extends HTMLElement = HTMLElement>(id: string) {
@@ -23,7 +28,6 @@ const status = element('player-status');
 const frameRate = element('frame-rate');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
-const headerFullscreen = element<HTMLButtonElement>('header-fullscreen');
 const stateSlot = element<HTMLSelectElement>('save-state-slot');
 const saveStateButton = element<HTMLButtonElement>('save-state');
 const loadStateButton = element<HTMLButtonElement>('load-state');
@@ -42,7 +46,6 @@ const backend = element<HTMLSelectElement>('cpu-backend');
 const demoSearch = element<HTMLInputElement>('demo-search');
 const demoList = element<HTMLUListElement>('demo-list');
 const demoStatus = element('demo-status');
-const demoSelection = element('demo-selection');
 const share = element<HTMLButtonElement>('show-share');
 const shareDialog = element<HTMLDialogElement>('share-dialog');
 const shareLink = element<HTMLInputElement>('share-link');
@@ -50,7 +53,8 @@ const shareStatus = element('share-status');
 
 for (const slot of saveStateSlots) stateSlot.add(new Option(`Slot ${slot}`, String(slot)));
 
-let touchEnabled = matchMedia('(pointer: coarse)').matches;
+const touchPreference = localStorage.getItem('jspspemu.touch');
+let touchEnabled = touchPreference === null ? matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0 : touchPreference === 'on';
 let loading = false;
 let playing = false;
 type PlayerController = EmulatorController | WorkerEmulatorController;
@@ -59,6 +63,73 @@ let currentLaunch: string | File | undefined;
 let launchSequence = 0;
 let changingState = false;
 let frameRateTimer: number | undefined;
+
+
+const launcher = element('launcher');
+const resume = element('resume');
+const dialog = (id: string) => element<HTMLDialogElement>(id);
+const states = dialog('state-dialog');
+const library = new GameLibrary();
+const menu = setupMenu(() => { if (playing) showHome(true); }, () => {
+    if (playing) showHome(false);
+    else menu.select(0);
+});
+paintWaves(document.querySelector('#waves')!);
+function clock() {
+    element('clock').textContent = new Date().toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'});
+}
+clock();
+setInterval(clock, 10000);
+
+let idleTimer: number;
+function wakeBar() {
+    player.classList.remove('idle');
+    clearTimeout(idleTimer);
+    if (playing && launcher.hidden) idleTimer = window.setTimeout(() => player.classList.add('idle'), 2700);
+}
+function showHome(home: boolean) {
+    player.classList.toggle('home', home);
+    player.classList.toggle('playing', playing && !home);
+    launcher.hidden = !home;
+    screen.inert = home;
+    resume.hidden = !playing;
+    controller?.setMenuOpen(home);
+    updateTouchControls();
+    wakeBar();
+    if (home) {
+        menu.select(0, false);
+        if (playing) resume.focus({preventScroll: true});
+    } else if (playing) screen.focus({preventScroll: true});
+}
+function focusPlayer() {
+    if (playing && launcher.hidden) screen.focus({preventScroll: true});
+}
+element('home-button').onclick = () => showHome(true);
+element('back-home').onclick = () => {
+    message.hidden = true;
+    history.replaceState(null, '', location.pathname + location.search);
+    showHome(true);
+};
+resume.onclick = () => showHome(false);
+player.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') wakeBar(); });
+player.addEventListener('pointerdown', e => { if (!touchControls.contains(e.target as Node)) wakeBar(); });
+function openPlayerDialog(modal: HTMLDialogElement) {
+    controller?.setMenuOpen(true);
+    controller?.clearTouchControls();
+    modal.showModal();
+}
+element('show-states').onclick = () => openPlayerDialog(states);
+for (const modal of [states, shareDialog]) {
+    modal.onclose = () => { controller?.setMenuOpen(!launcher.hidden); focusPlayer(); wakeBar(); };
+}
+function notice(text: string, error = false) {
+    status.dataset.state = error ? 'error' : 'ok';
+    status.textContent = text;
+    status.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => status.hidden = true, error ? 6400 : 2700);
+}
+let noticeTimer: number;
 
 type Demo = { name: string, url: string, row: HTMLLIElement, button: HTMLButtonElement };
 let demos: Demo[] = [];
@@ -76,7 +147,7 @@ function highlightDemo(demo?: Demo) {
     highlightedDemo?.button.removeAttribute('data-highlighted');
     highlightedDemo = demo;
     demo?.button.setAttribute('data-highlighted', '');
-    demoSelection.textContent = demo?.name ?? '';
+    if (demo && !element('demos').hidden) menu.highlight(demo.button, false);
 }
 
 function filterDemos() {
@@ -88,7 +159,7 @@ function filterDemos() {
     });
     demoList.hidden = visibleDemos.length === 0;
     demoStatus.hidden = !demoList.hidden;
-    demoStatus.textContent = demos.length ? 'No demos match your search.' : 'No demos available.';
+    demoStatus.textContent = demos.length ? 'No hay coincidencias.' : 'No hay demos disponibles.';
     demoList.scrollTop = 0;
     highlightDemo(visibleDemos[0]);
 }
@@ -104,6 +175,7 @@ async function loadSampleCatalog() {
             const row = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
             const button = row.querySelector('button')!;
             row.querySelector('.demo-name')!.textContent = name;
+            button.addEventListener('focus', () => highlightDemo(demos.find(d => d.button === button)));
             button.addEventListener('click', () => void load(url));
             return { name, url, row, button };
         });
@@ -112,7 +184,7 @@ async function loadSampleCatalog() {
         updateDemoButtons();
         filterDemos();
     } catch (error) {
-        demoStatus.textContent = 'Could not load the demo list.';
+        demoStatus.textContent = 'No se pudo cargar el catálogo.';
         console.error(error);
     }
 }
@@ -160,20 +232,19 @@ async function initializeController() {
 }
 
 function updateTouchControls() {
-    touchControls.hidden = !playing || !touchEnabled;
+    touchControls.hidden = !playing || !launcher.hidden || !touchEnabled;
     player.classList.toggle('has-touch-controls', !touchControls.hidden);
-    touchToggle.disabled = !playing;
-    touchToggle.setAttribute('aria-pressed', String(!touchControls.hidden));
+    touchToggle.setAttribute('aria-pressed', String(touchEnabled));
+    element('touch-state').textContent = touchEnabled ? 'Activados' : 'Desactivados';
     if (touchControls.hidden) controller?.clearTouchControls();
 }
-
 function updateStateControls() {
     saveStateButton.disabled = !playing || loading || changingState;
     stateSlot.disabled = saveStateButton.disabled;
     loadStateButton.disabled = saveStateButton.disabled || !controller?.hasStateInSlot(Number(stateSlot.value));
     for (const option of stateSlot.options) {
         const saved = playing && controller?.hasStateInSlot(Number(option.value));
-        option.textContent = `Slot ${option.value}${saved ? ' (saved)' : ''}`;
+        option.textContent = `Slot ${option.value}${saved ? ' · guardado' : ''}`;
     }
 }
 
@@ -183,32 +254,22 @@ async function changeState(saving: boolean) {
     const slot = Number(stateSlot.value);
     changingState = true;
     updateStateControls();
-    status.dataset.state = 'loading';
-    status.textContent = saving ? 'Saving state…' : 'Loading state…';
+    states.close();
+    notice(saving ? 'Guardando…' : 'Cargando…');
     try {
         if (saving) await controller.saveState(slot);
         else await controller.loadState(slot);
         if (launch === launchSequence) {
-            status.dataset.state = 'playing';
-            status.textContent = saving ? `State saved to slot ${slot}` : `State loaded from slot ${slot}`;
+            notice((saving ? "Estado guardado en la ranura " : "Estado cargado de la ranura ") + slot);
         }
     } catch (error) {
         if (launch === launchSequence) {
-            status.dataset.state = 'state-error';
-            status.textContent = error instanceof Error ? error.message : String(error);
+            notice(error instanceof Error ? error.message : String(error), true);
         }
     } finally {
         changingState = false;
         updateStateControls();
     }
-}
-
-function setStatus(state: string, label: string, title: string, details: string) {
-    status.dataset.state = state;
-    status.textContent = label;
-    screenTitle.textContent = title;
-    description.textContent = details;
-    message.hidden = state === 'playing';
 }
 
 function watchFrameRate(emulator?: PlayerController) {
@@ -246,7 +307,7 @@ function urlGameName(url: URL) {
 function webUrl(value: string) {
     const url = new URL(value, document.baseURI);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error('Enter an HTTP or HTTPS game URL.');
+        throw new Error('Escribe una dirección HTTP o HTTPS.');
     }
     return url;
 }
@@ -263,9 +324,14 @@ async function load(source: string | File) {
     updateDemoButtons();
     updateTouchControls();
     updateStateControls();
-    game.textContent = '480 × 272';
+    game.textContent = '';
     game.removeAttribute('title');
-    setStatus('loading', 'Loading', 'Loading game…', '');
+    showHome(false);
+    message.hidden = false;
+    status.hidden = true;
+    screenTitle.textContent = 'Cargando juego…';
+    description.textContent = '';
+    element('back-home').hidden = true;
 
     try {
         const url = typeof source === 'string' ? webUrl(source) : undefined;
@@ -282,15 +348,18 @@ async function load(source: string | File) {
         permalink.hash = typeof source === 'string' ? source : '';
         history.replaceState(null, '', permalink.href);
         share.disabled = !url;
-        setStatus('playing', 'Running', '', '');
-        screen.focus({ preventScroll: true });
+        message.hidden = true;
+        showHome(false);
     } catch (error) {
         controller?.stop();
         playing = false;
         currentLaunch = undefined;
         console.error(error);
         const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Check the file or use a server that allows cross-origin requests.';
-        setStatus('error', 'Load failed', 'Could not load the game', detail);
+        screenTitle.textContent = 'No se pudo cargar el juego';
+        description.textContent = detail;
+        element('back-home').hidden = false;
+        element('back-home').focus();
     } finally {
         loading = false;
         updateDemoButtons();
@@ -304,7 +373,7 @@ stateSlot.addEventListener('change', updateStateControls);
 saveStateButton.addEventListener('click', () => void changeState(true));
 loadStateButton.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
-    if (!playing || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!playing || !launcher.hidden || document.querySelector('dialog:modal') || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.target instanceof HTMLElement && event.target !== stateSlot &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
     if (event.key !== 'F2' && event.key !== 'F3') return;
@@ -318,10 +387,121 @@ fileInput.addEventListener('change', () => {
     fileInput.value = '';
     if (file) void load(file);
 });
-element<HTMLFormElement>('url-form').addEventListener('submit', event => {
+const urlDialog = dialog('url-dialog');
+const installDialog = dialog('install');
+const installFile = element<HTMLInputElement>('install-file');
+let installing = false;
+let download: AbortController | undefined;
+function showUrl(install: boolean) {
+    installing = install;
+    element('url-dialog-heading').textContent = install ? 'Instalar desde URL' : 'Cargar desde URL';
+    element('url-hint').textContent = install ? 'Descarga el juego completo en este navegador.' :
+        'Para jugar en streaming, el servidor debe permitir solicitudes por rangos y acceso desde este sitio.';
+    openUrl.textContent = install ? 'Instalar' : 'Cargar';
+    urlDialog.showModal();
+    urlInput.focus();
+}
+
+function confirmAction(title: string, text: string) {
+    const modal = dialog('confirm-action');
+    element('confirm-action-heading').textContent = title;
+    element('confirm-text').textContent = text;
+    return new Promise<boolean>(resolve => {
+        modal.onclose = () => resolve(modal.returnValue === 'ok');
+        modal.returnValue = '';
+        element('confirm-yes').onclick = () => modal.close('ok');
+        modal.showModal();
+        modal.querySelector<HTMLButtonElement>('form button')?.focus();
+    });
+}
+
+const explain = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+async function refreshLibrary(focusName?: string) {
+    const list = element('installed-games');
+    const template = element<HTMLTemplateElement>('installed-row');
+    try {
+        const games = await library.names();
+        list.replaceChildren();
+        for (const name of games) {
+            const row = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
+            const launch = row.querySelector('button')!;
+            launch.title = name;
+            row.querySelector('.game-name')!.textContent = name;
+            launch.onclick = async () => {
+                try { await load(await library.open(name)); }
+                catch (error) { notice(explain(error), true); }
+            };
+            const remove = row.querySelector<HTMLButtonElement>('.remove-game')!;
+            remove.setAttribute('aria-label', 'Eliminar ' + name);
+            remove.onclick = async () => {
+                if (!await confirmAction('Eliminar juego', 'Se borrará la copia local de ' + name + '. Conservarás tus partidas.')) return;
+                try {
+                    await library.remove(name);
+                    const next = row.nextElementSibling ?? row.previousElementSibling;
+                    row.remove();
+                    menu.highlight(next?.querySelector('button') ?? element('show-url'), true);
+                } catch (error) { notice(explain(error), true); }
+            };
+            list.append(row);
+            if (focusName === name) menu.highlight(launch, true);
+        }
+    } catch (error) {
+        notice('Biblioteca no disponible. ' + explain(error), true);
+    }
+}
+
+async function install(source: File | URL) {
+    if (download) return;
+    const token = download = new AbortController();
+    const info = element('install-status');
+    info.textContent = source instanceof URL ? 'Descargando…' : 'Instalando…';
+    const options = [element<HTMLButtonElement>('choose-install'), element<HTMLButtonElement>('install-url')];
+    options.forEach(button => button.disabled = true);
+    try {
+        let file: File;
+        if (source instanceof URL) {
+            const response = await fetch(source, {signal: token.signal});
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const blob = await response.blob();
+            file = new File([blob], urlGameName(source));
+        } else file = source;
+        if (token.signal.aborted) return;
+        info.textContent = 'Instalando ' + file.name + '…';
+        await library.install(file);
+        if (!token.signal.aborted) installDialog.close();
+        await refreshLibrary(token.signal.aborted ? undefined : file.name);
+    } catch (error) {
+        if (!token.signal.aborted) info.textContent = error instanceof DOMException && error.name === 'ConstraintError' ?
+            'Ya hay un juego instalado con ese nombre.' : explain(error);
+    } finally {
+        options.forEach(button => button.disabled = false);
+        download = undefined;
+    }
+}
+element('show-url').onclick = () => showUrl(false);
+element('install-game').onclick = () => {
+    element('install-status').textContent = '';
+    installDialog.showModal();
+};
+installDialog.onclose = () => download?.abort();
+element('choose-install').onclick = () => installFile.click();
+element('install-url').onclick = () => showUrl(true);
+installFile.onchange = () => {
+    const file = installFile.files?.[0];
+    installFile.value = '';
+    if (file) void install(file);
+};
+element<HTMLFormElement>('url-form').onsubmit = event => {
     event.preventDefault();
-    void load(urlInput.value.trim());
-});
+    try {
+        const url = webUrl(urlInput.value.trim());
+        urlDialog.close();
+        if (installing) void install(url);
+        else void load(url.href);
+    } catch (error) { element('url-hint').textContent = explain(error); }
+};
+void refreshLibrary();
 demoSearch.addEventListener('input', filterDemos);
 demoSearch.addEventListener('keydown', event => {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !highlightedDemo) return;
@@ -342,18 +522,71 @@ demoSearch.addEventListener('keydown', event => {
     }
 });
 void loadSampleCatalog();
-backend.addEventListener('change', () => {
+let activeBackend = backend.value;
+backend.addEventListener('change', async () => {
+    if (backend.value === activeBackend) return;
+    if (playing && !await confirmAction('Reiniciar juego', 'Cambiar el motor reiniciará el juego actual.')) {
+        backend.value = activeBackend;
+        return;
+    }
+    activeBackend = backend.value;
     localStorage.setItem('jspspemu.cpuBackend', backend.value);
-    if (currentLaunch) void load(currentLaunch);
+    syncSettings();
+    if (currentLaunch) {
+        developerPanel.close();
+        void load(currentLaunch);
+    }
 });
 
-screen.addEventListener('dragover', event => {
+
+function syncSettings() {
+    const filter = localStorage.getItem('jspspemu.textureScaling');
+    element('filter-value').textContent = filter === 'off' ? 'Desactivado' : filter === 'bicubic' ? 'Bicúbico' : 'xBRZ';
+    element('scale-value').textContent = (localStorage.getItem('jspspemu.renderScale') ?? '4') + '×';
+    element('backend-value').textContent = backend.selectedOptions[0].text;
+}
+
+function bindChoice(button: string, label: string, id: string, key?: string, fallback?: string) {
+    element(button).onclick = async () => {
+        const modal = dialog('choice');
+        const choices = element('choice-buttons');
+        element('choice-heading').textContent = label;
+        choices.replaceChildren();
+        const select = element<HTMLSelectElement>(id);
+        const values = select ? Array.from(select.options) : id === 'render-scale' ?
+            ['1', '2', '3', '4'].map(n => new Option(n + '×', n)) :
+            [new Option('Desactivado', 'off'), new Option('Bicúbico', 'bicubic'), new Option('xBRZ', 'xbrz')];
+        for (const option of values) {
+            const item = document.createElement('button');
+            item.className = 'button secondary';
+            item.disabled = option.disabled;
+            item.textContent = option.text;
+            item.setAttribute('aria-pressed', String(option.value === (select?.value ?? localStorage.getItem(key!) ?? fallback)));
+            item.onclick = async () => {
+                modal.close();
+                if (select && select.value !== option.value) {
+                    select.value = option.value;
+                    select.dispatchEvent(new Event('change'));
+                } else if (!select && key) localStorage.setItem(key, option.value);
+                syncSettings();
+            };
+            choices.append(item);
+        }
+        modal.showModal();
+        choices.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus();
+    };
+}
+bindChoice('show-scale', 'Escala de renderizado', 'render-scale', 'jspspemu.renderScale', '4');
+bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
+bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
+syncSettings();
+player.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;
     event.dataTransfer.dropEffect = 'copy';
     setDragging(true);
 });
-screen.addEventListener('dragleave', event => {
-    if (!screen.contains(event.relatedTarget as Node | null)) setDragging(false);
+player.addEventListener('dragleave', event => {
+    if (!player.contains(event.relatedTarget as Node | null)) setDragging(false);
 });
 document.addEventListener('dragover', event => {
     if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
@@ -361,7 +594,7 @@ document.addEventListener('dragover', event => {
 document.addEventListener('drop', event => {
     setDragging(false);
     const file = event.dataTransfer?.files[0];
-    if (file) {
+    if (file && !document.querySelector('dialog:modal')) {
         event.preventDefault();
         void load(file);
     }
@@ -369,8 +602,8 @@ document.addEventListener('drop', event => {
 
 touchToggle.addEventListener('click', () => {
     touchEnabled = !touchEnabled;
+    localStorage.setItem('jspspemu.touch', touchEnabled ? 'on' : 'off');
     updateTouchControls();
-    screen.focus({ preventScroll: true });
 });
 
 // Keep a usable expanded player on browsers without element fullscreen (e.g. iPhone).
@@ -391,14 +624,11 @@ function nativeFullscreenElement() {
 
 function updateFullscreen() {
     const active = expanded || !!nativeFullscreenElement();
-    const label = active ? 'Exit fullscreen' : 'Enter fullscreen';
-    for (const button of [fullscreen, headerFullscreen]) {
-        button.setAttribute('aria-label', label);
-        button.setAttribute('aria-pressed', String(active));
-        button.title = label;
-    }
-    element('fullscreen-label').textContent = active ? 'Exit full screen' : 'Full screen';
-    element('header-fullscreen-label').textContent = active ? 'Exit full screen' : 'Full screen';
+    const label = active ? 'Salir de pantalla completa' : 'Pantalla completa';
+    fullscreen.setAttribute('aria-label', label);
+    fullscreen.setAttribute('aria-pressed', String(active));
+    fullscreen.title = label;
+    element('fullscreen-label').textContent = label;
 }
 
 function setExpanded(active: boolean) {
@@ -430,10 +660,9 @@ async function toggleFullscreen() {
         console.error(error);
     }
     updateFullscreen();
-    screen.focus({ preventScroll: true });
+    focusPlayer();
 }
 fullscreen.addEventListener('click', toggleFullscreen);
-headerFullscreen.addEventListener('click', toggleFullscreen);
 document.addEventListener('fullscreenchange', updateFullscreen);
 document.addEventListener('webkitfullscreenchange', updateFullscreen);
 document.addEventListener('keydown', event => {
@@ -450,7 +679,7 @@ developerToggle.addEventListener('click', async () => {
         developerPanel.close();
         return;
     }
-    developerPanel.show();
+    developerPanel.showModal();
     developerToggle.setAttribute('aria-expanded', 'true');
     if (!controller) {
         try {
@@ -464,25 +693,27 @@ developerToggle.addEventListener('click', async () => {
 developerPanel.addEventListener('close', () => {
     developerToggle.setAttribute('aria-expanded', 'false');
     controller?.showDeveloperTools(false);
+    syncSettings();
 });
 
 share.addEventListener('click', () => {
     shareLink.value = location.href;
     shareStatus.textContent = '';
-    shareDialog.showModal();
+    openPlayerDialog(shareDialog);
     shareLink.select();
 });
 element('copy-link').addEventListener('click', async () => {
     try {
         await navigator.clipboard.writeText(shareLink.value);
-        shareStatus.textContent = 'Link copied.';
+        shareStatus.textContent = 'Enlace copiado.';
     } catch {
         shareLink.select();
-        shareStatus.textContent = 'Copy the selected link.';
+        shareStatus.textContent = 'Copia el enlace seleccionado.';
     }
 });
 
+
+showHome(true);
+setupDropbox(confirmAction, () => playing || loading, () => menu.select(2));
 const fragment = location.hash.slice(1);
-if (fragment && !new URLSearchParams(fragment).has('access_token')) {
-    void load(fragment);
-}
+if (fragment && !new URLSearchParams(fragment).has('access_token')) void load(fragment);

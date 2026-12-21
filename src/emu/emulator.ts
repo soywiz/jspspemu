@@ -59,7 +59,6 @@ import {FileOpenFlags, ProxyVfs, Vfs} from "../hle/vfs/vfs";
 import {IsoVfs} from "../hle/vfs/vfs_iso";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {Html5Keyboard} from "../html5/Html5Keyboard";
-import {DropboxVfs, hasDropboxToken} from "../hle/vfs/vfs_dropbox";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {SaveState} from "./save_state";
 import {decodeState, encodeState, prepareStateResources, StateBindings} from "./persistent_state";
@@ -114,10 +113,8 @@ export class Emulator {
 	private interop: Interop;
     // @ts-ignore
 	private storageVfs: StorageVfs;
-	//private dropboxVfs: DropboxVfs;
 	public config: Config = new Config();
 	public cpuConfig = new CpuConfig()
-	//private usingDropbox: boolean = false;
     // @ts-ignore
 	emulatorVfs: EmulatorVfs;
 
@@ -421,10 +418,6 @@ export class Emulator {
 
         const memStickVfsList: Vfs[] = [this.storageVfs, this.ms0Vfs]
 
-        if (hasDropboxToken()) {
-            //memStickVfsList.unshift(new DropboxVfs())
-            //memStickVfsList.push(new DropboxVfs())
-        }
 
         const memoryStickInserted = () => this.config.memoryStickInserted;
         const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory, memoryStickInserted,

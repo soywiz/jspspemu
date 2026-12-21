@@ -5,6 +5,19 @@ const { readFile } = require('node:fs/promises');
 const { test } = require('node:test');
 const esbuild = require('esbuild');
 
+test('the console starts on Games, keeps launch actions in order and puts CPU settings in developer tools', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    const games = html.match(/<section id="games"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
+    assert.deepEqual([...games.matchAll(/<button[^>]* id="([^"]+)"/g)].map(match => match[1]).slice(0, 3),
+        ['choose-file', 'install-game', 'show-url']);
+    assert.match(games, /id="show-url"[\s\S]*<ul id="installed-games"/);
+    assert.doesNotMatch(html, /id="show-library"/);
+    assert.match(html, /<section id="settings"[^>]*>(?:(?!<\/section>)[\s\S])*id="show-backend"/);
+    assert.match(html, /<dialog[^>]+id="developer-tools"[^>]*>(?:(?!<\/dialog>)[\s\S])*id="cpu-backend"/);
+    assert.equal(new Set([...html.matchAll(/data-psp-button="([^"]+)"/g)].map(match => match[1])).size, 12);
+    assert.match(html, /data-psp-stick/);
+});
+
 test('starts WebGPU at 4× and keeps the software display at native PSP resolution', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     const dimensions = id => {

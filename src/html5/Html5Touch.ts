@@ -1,5 +1,4 @@
 import { PspControllerContributor, PspCtrlButtons } from '../core/controller';
-import { isTouchDevice } from '../global/utils';
 
 const buttons = {
     up: PspCtrlButtons.up, down: PspCtrlButtons.down,
@@ -10,111 +9,105 @@ const buttons = {
     select: PspCtrlButtons.select, start: PspCtrlButtons.start,
 };
 
-type ContactId = number | `touch:${number}`;
-
 export class Html5Touch extends PspControllerContributor {
-    private contacts = new Map<ContactId, HTMLButtonElement>();
+    private contacts = new Map<number, PspCtrlButtons>();
+    private held = PspCtrlButtons.none;
+    private pending = PspCtrlButtons.none;
     private stick: HTMLElement;
     private thumb: HTMLElement;
-    private stickContact?: ContactId;
+    private stickContact?: number;
+    private pad: HTMLElement;
+    private controls: HTMLButtonElement[];
 
     constructor(private root: HTMLElement) {
         super();
         this.stick = root.querySelector('[data-psp-stick]')!;
         this.thumb = this.stick.querySelector('span')!;
+        this.pad = root.querySelector('.touch-left .touch-grid')!;
+        this.controls = Array.from(root.querySelectorAll('[data-psp-button]'));
     }
 
     register() {
-        this.root.addEventListener('touchstart', this.pressTouch, { passive: false });
-        this.root.addEventListener('touchmove', this.moveTouch);
-        this.root.addEventListener('touchend', this.releaseTouch);
-        this.root.addEventListener('touchcancel', this.releaseTouch);
-        this.root.addEventListener('pointerdown', this.pressPointer);
-        this.root.addEventListener('pointermove', this.movePointer);
-        this.root.addEventListener('pointerup', this.releasePointer);
-        this.root.addEventListener('pointercancel', this.releasePointer);
-        this.root.addEventListener('lostpointercapture', this.releasePointer);
+        this.root.addEventListener('pointerdown', this.press);
+        this.root.addEventListener('pointermove', this.move);
+        this.root.addEventListener('pointerup', this.release);
+        this.root.addEventListener('pointercancel', this.release);
+        this.root.addEventListener('lostpointercapture', this.release);
         window.addEventListener('blur', this.clear);
+        document.addEventListener('visibilitychange', this.clear);
     }
 
     unregister() {
-        this.root.removeEventListener('touchstart', this.pressTouch);
-        this.root.removeEventListener('touchmove', this.moveTouch);
-        this.root.removeEventListener('touchend', this.releaseTouch);
-        this.root.removeEventListener('touchcancel', this.releaseTouch);
-        this.root.removeEventListener('pointerdown', this.pressPointer);
-        this.root.removeEventListener('pointermove', this.movePointer);
-        this.root.removeEventListener('pointerup', this.releasePointer);
-        this.root.removeEventListener('pointercancel', this.releasePointer);
-        this.root.removeEventListener('lostpointercapture', this.releasePointer);
+        this.root.removeEventListener('pointerdown', this.press);
+        this.root.removeEventListener('pointermove', this.move);
+        this.root.removeEventListener('pointerup', this.release);
+        this.root.removeEventListener('pointercancel', this.release);
+        this.root.removeEventListener('lostpointercapture', this.release);
         window.removeEventListener('blur', this.clear);
+        document.removeEventListener('visibilitychange', this.clear);
         this.clear();
     }
 
+    computeFrame() {
+        // Keep taps which began and ended between two controller samples.
+        this.data.buttons = this.held | this.pending;
+        this.pending = PspCtrlButtons.none;
+    }
+
     clear = () => {
-        for (const button of this.contacts.values()) button.removeAttribute('data-pressed');
         this.contacts.clear();
-        this.data.buttons = PspCtrlButtons.none;
+        this.pending = this.data.buttons = PspCtrlButtons.none;
+        this.updateButtons();
         if (this.stickContact !== undefined) this.resetStick();
     };
 
-    private pressTouch = (event: TouchEvent) => {
-        for (const touch of Array.from(event.changedTouches)) {
-            if (this.press(`touch:${touch.identifier}`, touch.target, touch.clientX, touch.clientY)) {
-                event.preventDefault();
-            }
-        }
-    };
-
-    private moveTouch = (event: TouchEvent) => {
-        for (const touch of Array.from(event.changedTouches)) {
-            this.moveStick(`touch:${touch.identifier}`, touch.clientX, touch.clientY);
-        }
-    };
-
-    private releaseTouch = (event: TouchEvent) => {
-        for (const touch of Array.from(event.changedTouches)) this.release(`touch:${touch.identifier}`);
-    };
-
-    private pressPointer = (event: PointerEvent) => {
-        // Native touch events keep targeting the original control through touchend and touchcancel.
-        if (event.button !== 0 || (event.pointerType === 'touch' && isTouchDevice())) return;
-        const control = this.press(event.pointerId, event.target, event.clientX, event.clientY);
-        if (control) {
-            event.preventDefault();
-            control.setPointerCapture(event.pointerId);
-        }
-    };
-
-    private movePointer = (event: PointerEvent) => this.moveStick(event.pointerId, event.clientX, event.clientY);
-    private releasePointer = (event: PointerEvent) => this.release(event.pointerId);
-
-    private press(id: ContactId, target: EventTarget | null, x: number, y: number) {
-        if (!(target instanceof Element)) return;
-        if (this.stick.contains(target)) {
+    private press = (event: PointerEvent) => {
+        if (event.button !== 0 || !(event.target instanceof Element)) return;
+        const id = event.pointerId;
+        if (this.stick.contains(event.target)) {
             if (this.stickContact !== undefined) return;
             this.stickContact = id;
-            this.moveStick(id, x, y);
-            return this.stick;
+            this.moveStick(id, event.clientX, event.clientY);
+        } else {
+            this.contacts.set(id, this.hit(event.target, event.clientX, event.clientY));
+            this.updateButtons();
         }
-        const button = target.closest<HTMLButtonElement>('[data-psp-button]');
-        if (!button) return;
-        this.contacts.set(id, button);
-        button.setAttribute('data-pressed', '');
+        event.preventDefault();
+        if (event.isTrusted) this.root.setPointerCapture(id);
+    };
+
+    private move = (event: PointerEvent) => {
+        const {pointerId: id, clientX: x, clientY: y} = event;
+        if (this.stickContact === id) return this.moveStick(id, x, y);
+        if (!this.contacts.has(id)) return;
+        // Captured events still target the root after a finger slides off a key.
+        this.contacts.set(id, this.hit(document.elementFromPoint(x, y), x, y));
         this.updateButtons();
-        return button;
+    };
+
+    private hit(target: Element | null, x: number, y: number) {
+        if (!target || !this.root.contains(target)) return PspCtrlButtons.none;
+        if (this.pad.contains(target)) {
+            const rect = this.pad.getBoundingClientRect();
+            const dx = (x - rect.left) / rect.width - .5;
+            const dy = (y - rect.top) / rect.height - .5;
+            const threshold = Math.max(.11, Math.max(Math.abs(dx), Math.abs(dy)) * .45);
+            return (dx < -threshold ? buttons.left : dx > threshold ? buttons.right : 0) |
+                (dy < -threshold ? buttons.up : dy > threshold ? buttons.down : 0);
+        }
+        const key = target.closest<HTMLElement>('[data-psp-button]')?.dataset.pspButton;
+        return buttons[key as keyof typeof buttons] ?? PspCtrlButtons.none;
     }
 
-    private release(id: ContactId) {
-        if (id === this.stickContact) this.resetStick();
-        const button = this.contacts.get(id);
-        if (!button) return;
-        this.contacts.delete(id);
-        if (![...this.contacts.values()].includes(button)) button.removeAttribute('data-pressed');
+    private release = (event: PointerEvent) => {
+        const id = event.pointerId;
+        if (this.stickContact === id) this.resetStick();
+        if (!this.contacts.delete(id)) return;
         this.updateButtons();
-    }
+        if (event.type !== 'pointerup') this.pending &= this.held;
+    };
 
-    private moveStick(id: ContactId, x: number, y: number) {
+    private moveStick(id: number, x: number, y: number) {
         if (id !== this.stickContact) return;
         const bounds = this.stick.getBoundingClientRect();
         const radius = (bounds.width - this.thumb.offsetWidth) / 2;
@@ -129,18 +122,20 @@ export class Html5Touch extends PspControllerContributor {
     }
 
     private resetStick() {
-        const id = this.stickContact;
         this.stickContact = undefined;
-        if (typeof id === 'number' && this.stick.hasPointerCapture(id)) this.stick.releasePointerCapture(id);
         this.data.x = this.data.y = 0;
         this.stick.style.removeProperty('--stick-x');
         this.stick.style.removeProperty('--stick-y');
     }
 
     private updateButtons() {
-        this.data.buttons = PspCtrlButtons.none;
-        for (const button of this.contacts.values()) {
-            this.data.buttons |= buttons[button.dataset.pspButton as keyof typeof buttons];
+        let held = PspCtrlButtons.none;
+        for (const mask of this.contacts.values()) held |= mask;
+        if (held === this.held) return;
+        this.pending |= held & ~this.held;
+        this.held = held;
+        for (const button of this.controls) {
+            button.toggleAttribute('data-pressed', !!(held & buttons[button.dataset.pspButton as keyof typeof buttons]));
         }
     }
 }
