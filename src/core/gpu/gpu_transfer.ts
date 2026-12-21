@@ -277,12 +277,12 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
     const destination = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
     const bytes = widthBytes * height;
 
-    if (renderer?.copyVram && source.vram && destination.vram && pixelSize === 4) {
+    if (renderer?.copyVram && source.vram && destination.vram) {
         const {start: src, rowBytes: srcPitch} = source, {start: dst, rowBytes: dstPitch} = destination;
         const srcEnd = src + (height - 1) * srcPitch + widthBytes, dstEnd = dst + (height - 1) * dstPitch + widthBytes;
         // Only independent rectangles in the linear eDRAM window can share
         // a snapshot. Wrapped and overlapping copies retain GE block order.
-        if (widthBytes <= srcPitch && widthBytes <= dstPitch && (srcEnd <= dst || dstEnd <= src) &&
+        if (!((src | dst | widthBytes) & 3) && widthBytes <= srcPitch && widthBytes <= dstPitch && (srcEnd <= dst || dstEnd <= src) &&
             Math.max(srcEnd, dstEnd) <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE &&
             renderer.copyVram({src, srcPitch, dst, dstPitch, widthBytes, height})) {
             for (let row = dst; row < dstEnd; row += dstPitch) {

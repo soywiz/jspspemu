@@ -436,6 +436,86 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('keeps 16-bit TRXKICK strips on the GPU for palette lookup and preserves their original words', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory(0x1000), stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
+        const width = 32, height = 128, base = Memory.DEFAULT_FRAME_ADDRESS, dst = 0x17b000;
+        const read = device.createBuffer({size: 256 * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            let downloads = 0;
+            const format = PixelFormat.RGBA_5551, offset = drawWidth * frame.capacity * 8;
+            const pixels = Uint32Array.from({length: drawWidth * (height + 1)}, (_, i) => Math.imul(i, 0x13579bdf));
+            const buffer = device.createBuffer({size: offset + pixels.length * 2, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            const native = new Uint16Array(buffer.getMappedRange(), offset);
+            for (let i = 0; i < pixels.length; i++) native[i] = PixelConverter.packFramebufferColor(format, pixels[i], 0, pixels[i] >>> 24);
+            const expected = Uint16Array.from({length: width * height}, (_, i) =>
+                native[(1 + Math.floor(i / width)) * drawWidth + 32 + i % width]);
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, () => buffer.destroy(), buffer);
+            frame['storeColor']({address: base, width: drawWidth, stride: drawWidth, rows: height + 1,
+                format, bytes: 2, size: pixels.length * 2, truncated: false}, snapshot, 1, height + 1);
+            snapshot.release();
+            const state = new GpuState(), data = state.data;
+            data[GpuOpCodes.TRXSBW] = 0x040000 | drawWidth;
+            data[GpuOpCodes.TRXSPOS] = (1 << 10) | 32;
+            data[GpuOpCodes.TRXDBP] = data[GpuOpCodes.TEXADDR0] = dst;
+            data[GpuOpCodes.TRXDBW] = data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            data[GpuOpCodes.TRXSIZE] = ((height - 1) << 10) | (width - 1);
+            data[GpuOpCodes.TSIZE0] = 0x0705;
+            data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
+            data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (5 << 2) | (31 << 8);
+            data[GpuOpCodes.TFUNC] = 0x100;
+            const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
+            for (let i = 0; i < 32; i++) palette[i] = Math.imul(i, 0x1234567);
+            assert.equal(copyGeTransfer(memory, data, 0, frame), expected.byteLength);
+            assert.equal(downloads, 0);
+            const source = frame.captureTexture(state.texture)!;
+            assert.ok(source);
+            const encoder = device.createCommandEncoder();
+            source.upload(device, encoder, stats);
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: 256}, [width, height]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            assert.equal(downloads, 0);
+            const actual = new Uint32Array(read.getMappedRange());
+            assert.equal(expected.findIndex((word, i) => actual[Math.floor(i / width) * 64 + i % width] !== palette[(word >> 5) & 31]), -1);
+            // Reuse the scratch strip, then patch a word. New draws must see
+            // the patch while the first queued draw retains its indices.
+            const second = dst + expected.byteLength;
+            data[GpuOpCodes.TRXSBP] = dst;
+            data[GpuOpCodes.TRXSPOS] = 0;
+            data[GpuOpCodes.TRXSBW] = data[GpuOpCodes.TRXDBW];
+            data[GpuOpCodes.TRXDBP] = data[GpuOpCodes.TEXADDR0] = second;
+            assert.equal(copyGeTransfer(memory, data, 0, frame), expected.byteLength);
+            const chained = frame.captureTexture(state.texture)!;
+            assert.ok(chained);
+            memory.sw(Memory.MAIN_OFFSET, 0x12345678);
+            memory.copyToVram(Memory.MAIN_OFFSET, base + second + 4, 4);
+            assert.equal(frame.captureTexture(state.texture), undefined);
+            assert.equal(downloads, 0);
+            const raw = memory.readBytes(base + dst, expected.byteLength);
+            assert.equal(downloads, 1);
+            const bytes = new Uint8Array(expected.buffer);
+            assert.equal(raw.findIndex((byte, i) => byte !== bytes[i]), -1);
+            const saved = source.read();
+            assert.equal(raw.findIndex((byte, i) => byte !== saved[i]), -1);
+            const copied = chained.read();
+            assert.equal(raw.findIndex((byte, i) => byte !== copied[i]), -1);
+            assert.equal(memory.lwu(base + second + 4), 0x12345678);
+            assert.equal(memory.lwu(base + second + 8), memory.lwu(base + dst + 8));
+            chained.release();
+            source.release();
+            memory.reset();
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('looks up CLUT16 from the surviving border and replacement rows of two packed color targets', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
