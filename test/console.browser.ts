@@ -17,6 +17,17 @@ function checkWaveShape(motion: boolean) {
         'The launcher lights must stay round at every aspect ratio');
     const svg = document.querySelector<SVGSVGElement>('#waves')!;
     check(svg.animationsPaused() === !motion, 'Wave motion preference');
+    const wallpaper = svg.parentElement!.getBoundingClientRect();
+    const path = svg.querySelector<SVGPathElement>('.tide > path')!;
+    const matrix = path.getScreenCTM()!;
+    const span = matrix.d * svg.viewBox.baseVal.height;
+    if (matchMedia('(orientation: portrait)').matches) {
+        check(span <= wallpaper.width && span >= wallpaper.width * .7, 'Portrait wave amplitude follows the screen width');
+    } else {
+        check(Math.abs(span - wallpaper.height) < 1, 'Landscape keeps the full wave amplitude');
+    }
+    check(Math.abs(matrix.f + 490 * matrix.d - (wallpaper.top + wallpaper.height * 490 / 900)) < 1,
+        'The ribbon center stays at the same height when its amplitude changes');
     if (!motion) return;
 
     // Sample at fixed x coordinates, independently of any group transforms.

@@ -99,6 +99,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 /* PIC0 often contains text. Keep it to the right of the launcher actions. */
 .game-art .overlay { position: absolute; width: 44%; right: 2%; top: 50%; transform: translateY(-50%); }
 @media (orientation:portrait) {
+    /* Scale the ribbons around their resting line in the 1600 × 900 viewBox. */
+    #waves {
+        --axis: calc(490 / 900 * 100%);
+        height: 90vw;
+        top: var(--axis);
+        transform: translateY(calc(-1 * var(--axis)));
+    }
     .game-art .background { inset: 50% 0 auto; height: auto; max-height: 100%; transform: translateY(-50%);
         object-fit: contain; object-position: center; mask-image: linear-gradient(transparent, black 20% 80%, transparent); }
     .game-art .overlay { width: 72%; top: 79%; }
