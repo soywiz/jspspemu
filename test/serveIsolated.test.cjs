@@ -107,6 +107,13 @@ test('the console starts on Games, keeps launch actions in order and puts CPU se
     assert.match(html, /data-psp-stick/);
 });
 
+test('opening save states focuses Back before a mobile slot picker can open', async () => {
+    const html = await readFile('dist/index.html', 'utf8');
+    const dialog = html.match(/<dialog id="state-dialog"[^>]*>([\s\S]*?)<\/dialog>/)[1];
+    assert.match(dialog, /<form method="dialog"><button [^>]*\bautofocus\b/);
+    assert.equal(dialog.match(/\bautofocus\b/g)?.length, 1);
+});
+
 test('launcher provides sound controls, PSP technology credits and library links', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     assert.match(html, /id="toggle-sounds"/);
