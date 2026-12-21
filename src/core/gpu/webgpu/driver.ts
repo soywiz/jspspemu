@@ -251,6 +251,30 @@ export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, for
     return {...rect, y, height: Math.max(0, end - y)};
 }
 
+// A single expanded through sprite has two triangles and no raster bias.
+// Only cache a depth value when both triangles cover the same rectangle
+// as the GE and every corner has exactly the same unsigned Z.
+export function throughDepthClear(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
+                                  indices: Uint32Array, ratio: number) {
+    if (format.position !== NumericEnum.Short || indices.length !== 6 ||
+        indices[0] !== 3 || indices[1] !== 0 || indices[2] !== 2 ||
+        indices[3] !== 3 || indices[4] !== 2 || indices[5] !== 1) return;
+    const stride = format.size, start = format.positionOffset;
+    if (start + 3 * stride + 6 > vertices.byteLength) return;
+    const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+    const x = (i: number) => view.getInt16(start + i * stride, true);
+    const y = (i: number) => view.getInt16(start + i * stride + 2, true);
+    const z = (i: number) => view.getUint16(start + i * stride + 4, true);
+    const value = z(1);
+    if (x(0) !== x(3) || y(0) !== y(2) || x(1) !== x(2) || y(1) !== y(3) ||
+        z(0) !== value || z(2) !== value || z(3) !== value) return;
+    const left = Math.max(x(0), Math.ceil(rect.x / ratio));
+    const top = Math.max(y(0), Math.ceil(rect.y / ratio));
+    const right = Math.min(x(1), Math.floor((rect.x + rect.width) / ratio));
+    const bottom = Math.min(y(1), Math.floor((rect.y + rect.height) / ratio));
+    if (left < right && top < bottom) return {left, top, right, bottom, value};
+}
+
 export class WebGpuPspDrawDriver {
     readonly onDraw = new Signal0();
     private readonly commands: Commands;
@@ -1107,6 +1131,9 @@ export class WebGpuPspDrawDriver {
             const region = regions[0];
             region.rect = clipThroughSpriteRows(region.rect, vertices, vs, elements, ratio);
             if (!region.rect.height) return;
+            if (state.clearing && depth && !morph && !region.left && !region.row && this.frame.allowLazyReadback) {
+                this.frame.depthClear = throughDepthClear(region.rect, vertices, vs, elements, ratio);
+            }
         } else if (projectedSprite && !this.preciseBlending && elements.length === 6 && regions.length === 1) {
             const region = regions[0];
             writtenRows = clipProjectedSpriteRows(region.rect, vertices, stride, viewport.height,

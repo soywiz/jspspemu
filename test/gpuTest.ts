@@ -17,7 +17,7 @@ import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebuf
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
-import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer, copyVramStrip} from "../src/core/gpu/gpu_transfer";
@@ -3490,6 +3490,47 @@ describe('gpu', () => {
             assert.equal(reads.length, 2);
             reads.length = 0;
         }
+    });
+
+    it('answers depth probes inside a clear sprite only, retaining the original bounds after a swap', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0xcc000, rows = 272;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        memory.setEdramTranslation(1024);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: drawWidth, depthOffset: offset, endDepthRow: rows,
+            depthWrites: new Map(), decodeDepth: [], capacity: rows,
+        });
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        const format = new VertexInfo().setState(state);
+        const vertices = Int16Array.of(0,0,-1, 480,272,-1, 480,0,-1, 0,272,-1);
+        const indices = Uint32Array.of(3,0,2,3,2,1);
+        const scissor = {x: 0, y: 8, width: 2048, height: 1080};
+        const clear = () => throughDepthClear(scissor, vertices, format, indices, 4);
+        let probes = 0;
+        const read = (x: number, y: number) => {
+            // Only the first isolated halfword of a snapshot takes the probe path.
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected full depth read'); },
+                undefined, {} as GPUBuffer, () => { probes++; return 0x1234; });
+            frame.depthClear = clear();
+            frame.storeDepth(offset, drawWidth, snapshot);
+            snapshot.release();
+            frame.depthClear = undefined;
+            const address = memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + offset + 2 * (y * drawWidth + x));
+            memory.readVramRange(address, 2);
+            return memory.lhu(address);
+        };
+        assert.equal(read(0, 2), 0xffff);
+        assert.equal(read(479, 271), 0xffff);
+        assert.equal(probes, 0);
+        assert.equal(read(0, 1), 0x1234);
+        assert.equal(read(480, 271), 0x1234);
+        assert.equal(probes, 2);
+        vertices[2] = 15;
+        assert.equal(clear(), undefined);
+        vertices[2] = -1;
+        indices[1] = 1;
+        assert.equal(clear(), undefined);
     });
 
     it('downloads one depth probe, keeps the remaining samples pending and preserves later CPU writes', () => {

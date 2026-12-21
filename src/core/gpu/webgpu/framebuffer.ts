@@ -540,6 +540,7 @@ export class Framebuffer {
     private presented?: ColorSurface;
     private depthOffset = 0;
     private depthStride = 0;
+    depthClear?: {left: number; top: number; right: number; bottom: number; value: number};
     private endDepthRow = 0;
     private firstColorRow: number;
     private endColorRow = 0;
@@ -1193,6 +1194,7 @@ export class Framebuffer {
             this.pass.colorAttachments = [this.surface.attachment];
         }
         if (writesDepth) {
+            this.depthClear = undefined;
             this.depthOffset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
             this.depthStride = state.depthTest.bufferStride;
             // A small depth target can be followed immediately by GE commands.
@@ -1780,9 +1782,12 @@ export class Framebuffer {
         }, address + first * rowBytes, replace ? {writtenRowBytes: rowBytes, replaceOverlaps: true} : undefined);
         if (depth) {
             this.depthWrites.set(pending, depth);
+            const clear = this.depthClear;
             pending.readHalfword = physical => {
                 const sample = depthSampleIndex(physical - depth.base, depth.translation);
-                return snapshot.readDepth(sample % stride, Math.floor(sample / stride));
+                const x = sample % stride, y = Math.floor(sample / stride);
+                if (clear && x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom) return clear.value;
+                return snapshot.readDepth(x, y);
             };
         }
     }
