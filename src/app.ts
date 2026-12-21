@@ -35,9 +35,13 @@ const player = element('canvas_container');
 declare const PLAYER_BUILD: {revision: string, date: string};
 const build = typeof PLAYER_BUILD === 'undefined' ? {revision: playerAssetUrl('app.js').searchParams.get('v') || 'dev', date: ''} : PLAYER_BUILD;
 const version = element('build-version');
-version.title = build.revision;
+version.title = [build.revision, build.date].filter(Boolean).join(' · ');
 version.querySelector('span')!.textContent = build.revision === 'dev' ? 'dev' : '#' + build.revision.slice(0, 8);
-version.querySelector('time')!.textContent = build.date;
+const builtAt = version.querySelector('time')!;
+if (build.date) {
+    builtAt.dateTime = build.date;
+    builtAt.textContent = build.date.slice(0, 16).replace('T', ' ') + ' UTC';
+}
 const screen = element('player-screen');
 const message = element('screen-message');
 const dropMessage = element('drop-message');

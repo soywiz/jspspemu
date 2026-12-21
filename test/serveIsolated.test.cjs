@@ -197,7 +197,7 @@ test('serves the player and both workers with isolation on esbuild’s preferred
         assert.equal(String(output).trim(), address);
         const bundle = await (await fetch(new URL('app.js', address))).text();
         assert.ok(bundle.includes(revision));
-        assert.match(bundle, /date: "\d{4}-\d{2}-\d{2}"/);
+        assert.match(bundle, /date: "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"/);
         for (const path of ['', 'emulator_worker.js', 'gpu_worker.js']) {
             const response = await fetch(new URL(path, address), { method: 'HEAD', signal: AbortSignal.timeout(10000) });
             assert.equal(response.status, 200);

@@ -15,7 +15,7 @@ const options = {
     entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts'],
     bundle: true, platform: 'browser', sourcemap: 'external', outdir: 'dist', entryNames: '[name]',
     define: {
-        PLAYER_BUILD: JSON.stringify({revision: revision(), date: new Date().toISOString().slice(0, 10)}),
+        PLAYER_BUILD: JSON.stringify({revision: revision(), date: new Date().toISOString()}),
     },
 };
 
