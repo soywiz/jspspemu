@@ -12,36 +12,39 @@ function check(value: boolean, message: string) {
 }
 
 function checkWaveShape(motion: boolean) {
-    // Sample in path coordinates so moving the entire SVG group cannot pass this check.
-    const edges: number[][] = [];
-    for (const selector of ['.tide > path', '.tide g path', '.swell > path']) {
-        const path = document.querySelector<SVGPathElement>('#waves ' + selector)!;
-        const animations = path.getAnimations();
-        check(!!animations.length === motion, 'Respect motion preference for ' + selector);
-        if (!motion) continue;
-        const animation = animations[0];
-        const original = animation.currentTime;
-        const bend = (ms: number) => {
-            animation.currentTime = ms;
-            const length = path.getTotalLength();
-            const y = (t: number) => path.getPointAtLength(length * t).y;
-            return y(.1) - 2 * y(.25) + y(.4);
-        };
-        try {
-            check(Math.abs(bend(0) - bend(3000)) > 5, 'The wave must change curvature in ' + selector);
-            if (path.matches('g > path[stroke]')) {
-                edges.push([0, 6000].map(ms => {
-                    animation.currentTime = ms;
-                    return path.getPointAtLength(path.getTotalLength() / 2).y;
-                }));
-            }
-        } finally {
-            animation.currentTime = original;
+    const light = document.querySelector<SVGCircleElement>('.lights circle')!.getScreenCTM()!;
+    check(Math.abs(Math.hypot(light.a, light.b) - Math.hypot(light.c, light.d)) < .001,
+        'The launcher lights must stay round at every aspect ratio');
+    const svg = document.querySelector<SVGSVGElement>('#waves')!;
+    check(svg.animationsPaused() === !motion, 'Wave motion preference');
+    if (!motion) return;
+
+    // Sample at fixed x coordinates, independently of any group transforms.
+    const height = (selector: string, x: number) => {
+        const path = svg.querySelector<SVGPathElement>(selector)!;
+        let lo = 0, hi = path.getTotalLength();
+        for (let i = 0; i < 14; i++) {
+            const mid = (lo + hi) / 2;
+            if (path.getPointAtLength(mid).x < x) lo = mid;
+            else hi = mid;
         }
-    }
-    if (motion) {
-        const [first, second] = edges;
-        check((first[0] - second[0]) * (first[1] - second[1]) < 0, 'The wave edges must cross as they travel');
+        return path.getPointAtLength(hi).y;
+    };
+    const original = svg.getCurrentTime();
+    svg.pauseAnimations();
+    try {
+        const [start, middle, end] = [0, 2.5, 5].map(time => {
+            svg.setCurrentTime(time);
+            const left = height('.tide > path', 400), right = height('.tide > path', 1300);
+            const center = height('.tide > path', 800);
+            return {left, right, bend: center - (left + right) / 2, gap: center - height('.swell > path', 800)};
+        });
+        check(start.left - end.left > 150 && end.right - start.right > 150, 'Crests and troughs must exchange height');
+        check(Math.abs(start.bend - middle.bend) > 40, 'The wave must change curvature');
+        check(start.gap * end.gap < 0, 'The two ribbons must cross');
+    } finally {
+        svg.setCurrentTime(original);
+        svg.unpauseAnimations();
     }
 }
 
@@ -98,7 +101,7 @@ export function checkLauncher() {
     const motion = matchMedia('(prefers-reduced-motion: no-preference)').matches;
     check(!!document.querySelector('#install-game')!.getAnimations({subtree: true}).length === motion,
         'The highlighted row must animate only with motion enabled');
-    check(!!document.querySelector('#waves .tide')!.getAnimations().length === motion, 'Wave motion preference');
+    check(!!document.querySelector('.lights')!.getAnimations().length === motion, 'Light motion preference');
     checkWaveShape(motion);
     check(aligned(), 'The zoom must begin at each icon center');
     const changes = document.querySelector('#games')!.getAnimations({subtree: true});

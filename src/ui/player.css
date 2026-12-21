@@ -95,7 +95,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .launcher { overflow: clip; }
 .launcher, .screen-message { background: radial-gradient(ellipse at 76% 57%, #149bdb 0%, transparent 58%), linear-gradient(155deg,#071d52 1%,#0751a7 48%,#064590 70%,#071945); }
 .wallpaper { overflow: hidden; background: radial-gradient(ellipse at 95% 47%, #3defff63, transparent 47%), radial-gradient(ellipse at 3% 57%, #00bce441, transparent 34%); }
-#waves { width: 100%; height: 100%; stroke: none; }
+#waves, #glints { position: absolute; inset: 0; width: 100%; height: 100%; stroke: none; }
 .game-art, .game-art .background, .game-art::after { position: absolute; inset: 0; width: 100%; height: 100%; }
 .game-art .background { object-fit: cover; object-position: right center; }
 /* PIC0 often contains text. Keep it to the right of the launcher actions. */
@@ -111,32 +111,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     @keyframes preview-in { from { opacity: 0; } }
     .game-art:not(:empty) { animation: preview-in .42s ease-out; }
 }
-.tide, .swell, .lights { transform-origin: center; }
 @media (prefers-reduced-motion:no-preference) {
-    .tide { animation: tide 7s ease-in-out infinite alternate; }
-    .swell { animation: swell 5.6s ease-in-out -3s infinite alternate; }
     .lights { animation: drift 12s ease-in-out infinite alternate; }
-    .tide path { animation: ripple 14s linear infinite; }
-    .swell path { animation: ripple 19s linear infinite; }
-    @keyframes ripple {
-        0%, 100% { d: var(--wave-0); }
-        12.5% { d: var(--wave-1); }
-        25% { d: var(--wave-2); }
-        37.5% { d: var(--wave-3); }
-        50% { d: var(--wave-4); }
-        62.5% { d: var(--wave-5); }
-        75% { d: var(--wave-6); }
-        87.5% { d: var(--wave-7); }
-    }
-    @keyframes tide {
-        from { transform: translateY(-2%) scaleY(.88) skewY(-2deg); }
-        to { transform: translateY(3%) scaleY(1.05) skewY(2deg); }
-    }
-    @keyframes swell {
-        from { transform: translateY(3%) scaleY(1.08) skewY(2deg); }
-        to { transform: translateY(-3%) scaleY(.8) skewY(-2deg); }
-    }
-    @keyframes drift { to { transform: translate(4%, -9%) scale(1.14); opacity: .55; } }
+    @keyframes drift { to { transform: translate(2%, -5%); opacity: .55; } }
     @keyframes appear { from { opacity: 0; transform: translateX(clamp(calc(-1 * var(--edge)), var(--slide, 38px), var(--edge))); } }
     .pages section:not([hidden]) { animation: appear .32s cubic-bezier(.16,.76,.26,1); }
     .entry > :first-child { transition: transform .24s cubic-bezier(.18,.8,.2,1); }

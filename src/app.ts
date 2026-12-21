@@ -159,7 +159,7 @@ const menu = setupMenu(() => { if (playing) showHome(true); }, () => {
     if (playing) showHome(false);
     else menu.select(0);
 });
-paintWaves(document.querySelector('#waves')!);
+const showWaves = paintWaves(document.querySelector('#waves')!, document.querySelector('#glints')!);
 setupGamePreview(library, launcher);
 element('games').addEventListener('pointermove', event => {
     if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return;
@@ -183,6 +183,7 @@ function showHome(home: boolean) {
     player.classList.toggle('home', home);
     player.classList.toggle('playing', playing && !home);
     launcher.hidden = !home;
+    showWaves(home);
     screen.inert = home;
     resume.hidden = !playing;
     closeGame.hidden = !playing;
