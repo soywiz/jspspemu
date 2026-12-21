@@ -45,11 +45,31 @@ function checkWaveShape(motion: boolean) {
     }
 }
 
+export function checkTabViewport() {
+    const player = document.getElementById('canvas_container')!;
+    const settings = document.getElementById('settings')!;
+    document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+    try {
+        const slide = settings.getAnimations()[0];
+        if (slide) {
+            slide.pause();
+            slide.currentTime = 16;
+        }
+        // Model the browser revealing the incoming panel during touch focus.
+        settings.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        check(player.scrollLeft === 0 && document.getElementById('launcher')!.getBoundingClientRect().left === 0,
+            'Revealing Settings mid-transition must not shift the wallpaper or the toolbar');
+    } finally {
+        document.querySelector<HTMLButtonElement>('[aria-controls=games]')!.click();
+    }
+}
+
 export function checkLauncher() {
     const key = (key: string) => document.body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
     const pad = (index: number) => padCommand({buttons: Array.from({length: 16}, (_, i) => ({pressed: i === index})), axes: [0, 0]} as unknown as Gamepad);
     check(pad(10) === 'home' && pad(0) === 'enter' && pad(13) === 'down' && pad(14) === 'left', 'Gamepad navigation');
     check(!!document.querySelector('#games #choose-file[data-selected]'), 'Local files must be selected on startup');
+    checkTabViewport();
     const marks = ['select-action', 'back-action'].map(id => {
         const face = document.querySelector('#' + id + ' svg');
         const mark = face?.querySelector('use');
