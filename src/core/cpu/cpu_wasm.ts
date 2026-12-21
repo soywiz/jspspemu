@@ -39,7 +39,7 @@ export const enum Op {
     Load16S = 0x2e, Load16U = 0x2f, Store = 0x36, Store8 = 0x3a, Store16 = 0x3b,
     Const = 0x41, Eqz = 0x45, Eq = 0x46, Ne = 0x47, LtS = 0x48, LtU = 0x49,
     GtS = 0x4a, LeS = 0x4c, GeS = 0x4e, GeU = 0x4f, Add = 0x6a, Sub = 0x6b, And = 0x71,
-    Or = 0x72, Xor = 0x73, Shl = 0x74, ShrS = 0x75, ShrU = 0x76,
+    Or = 0x72, Xor = 0x73, Shl = 0x74, ShrS = 0x75, ShrU = 0x76, Rotr = 0x78,
 }
 
 export function unsignedLeb(value: number) {
@@ -75,7 +75,7 @@ export const registerBinary: Record<string, Op> = {
 export const immediateBinary: Record<string, Op> = {
     addi: Op.Add, addiu: Op.Add, andi: Op.And, ori: Op.Or, xori: Op.Xor, slti: Op.LtS, sltiu: Op.LtU,
 };
-export const immediateShift: Record<string, Op> = {sll: Op.Shl, sra: Op.ShrS, srl: Op.ShrU};
+export const immediateShift: Record<string, Op> = {sll: Op.Shl, sra: Op.ShrS, srl: Op.ShrU, rotr: Op.Rotr};
 const loads = ['lb', 'lbu', 'lh', 'lhu', 'lw'] as const;
 const stores = ['sb', 'sh', 'sw'] as const;
 const directLoads = [[Op.Load8S, 1], [Op.Load8U, 1], [Op.Load16S, 2], [Op.Load16U, 2], [Op.Load, 4]];

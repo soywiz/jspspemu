@@ -17,6 +17,13 @@ const i32 = 0x7f, voidType = 0x40;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
 
+// Swap adjacent groups as in BitUtils.bitrev32. Local 3 holds the branch
+// decision or return address when BITREV runs in a delay slot.
+const reverseBits = [0x55555555, 0x33333333, 0x0f0f0f0f, 0x00ff00ff].flatMap((mask, i) => [
+    Op.LocalTee, 2, ...constant(1 << i), Op.ShrU, ...constant(mask), Op.And,
+    ...get(2), ...constant(mask), Op.And, ...constant(1 << i), Op.Shl, Op.Or,
+]).concat(constant(16), Op.Rotr);
+
 const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul.s': Op.F32Mul, 'div.s': Op.F32Div};
 const compares: Record<string, Op> = {
     'c.eq.s': Op.F32Eq, 'c.lt.s': Op.F32Lt, 'c.olt.s': Op.F32Lt, 'c.le.s': Op.F32Le, 'c.ole.s': Op.F32Le,
@@ -218,8 +225,8 @@ class BlockEmitter {
             return this.write(rt, [...this.read(rs), ...constant(unsigned ? u_imm16 : imm16), immediateBinary[op]]);
         }
         if (immediateShift[op]) return this.write(rd, [...this.read(rt), ...constant(fd), immediateShift[op]]);
-        if (op === 'sllv' || op === 'srlv' || op === 'srav') {
-            return this.write(rd, [...this.read(rt), ...this.read(rs), immediateShift[op.slice(0, 3)]]);
+        if (op === 'sllv' || op === 'srlv' || op === 'srav' || op === 'rotrv') {
+            return this.write(rd, [...this.read(rt), ...this.read(rs), immediateShift[op.slice(0, -1)]]);
         }
         if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
         // Native f32 cannot honor directed rounding, flush or exception enables.
@@ -281,6 +288,9 @@ class BlockEmitter {
             case 'neg.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x80000000), Op.Xor]);
             case 'abs.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x7fffffff), Op.And]);
             case 'clz': return this.write(rd, [...this.read(rs), Op.Clz]);
+            case 'bitrev': return this.write(rd, [...this.read(rt), ...reverseBits]);
+            case 'min': case 'max': return this.write(rd, [...this.read(rs), ...this.read(rt),
+                ...this.read(rs), ...this.read(rt), op === 'min' ? Op.LtS : Op.GtS, Op.Select]);
             case 'seb': return this.write(rd, [...this.read(rt), Op.Extend8S]);
             case 'seh': return this.write(rd, [...this.read(rt), Op.Extend16S]);
             case 'mflo': return this.write(rd, this.read(lo));
@@ -307,7 +317,9 @@ class BlockEmitter {
             body.push(...delay);
             return [];
         }
-        const comparison = branchComparisons[di.type.isLikely ? name.slice(0, -1) : name];
+        const base = di.type.isLikely ? name.slice(0, -1) : name;
+        const link = base === 'bltzal' || base === 'bgezal';
+        const comparison = branchComparisons[link ? base.slice(0, -2) : base];
         if (name === 'bvt' || name === 'bvtl' || name === 'bvf' || name === 'bvfl') {
             body.push(...this.read(vectorCondition), ...constant(1 << di.instruction.IMM3), Op.And);
             if (name === 'bvf' || name === 'bvfl') body.push(Op.Eqz);
@@ -318,6 +330,8 @@ class BlockEmitter {
         else if (name === 'bc1t' || name === 'bc1tl') body.push(...this.read(cc));
         else return;
         body.push(...put(3));
+        // Test the old rs (possibly ra), then link even on fallthrough.
+        if (link) body.push(...this.write(31, constant(fall)));
         if (di.type.isLikely) body.push(...get(3), Op.If, voidType, ...delay, Op.End);
         else body.push(...delay);
         return [di.targetAddress, fall];

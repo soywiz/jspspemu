@@ -246,6 +246,60 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('keeps signed extrema, rotates and in-place bit reversal linked through a return', async () => {
+        const {state} = setup([
+            0x0085382c, // max r7, r4, r5
+            0x0085402d, // min r8, r4, r5
+            0x00244a02, // rotr r9, r4, 8
+            0x00c43046, // rotrv r6, r4, r6
+            0x03e00008, // jr ra
+            0x7c042520, // bitrev r4, r4
+        ]);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const shift of [0, 4, 36, -28]) {
+            state.setPC(entry);
+            state.setGPR(4, 0x89abcdef);
+            state.setGPR(5, 0x76543210);
+            state.setGPR(6, shift);
+            assert.equal(blocks.execute(state, 6), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(7), 0x76543210);
+            assert.equal(state.getGPR(8) >>> 0, 0x89abcdef);
+            assert.equal(state.getGPR(9) >>> 0, 0xef89abcd);
+            assert.equal(state.getGPR(6) >>> 0, shift ? 0xf89abcde : 0x89abcdef);
+            assert.equal(state.getGPR(4) >>> 0, 0xf7b3d591);
+        }
+    });
+
+    it('compares the old link register and exposes the new link to conditional delay slots', async () => {
+        for (const rt of [16, 17, 18, 19]) { // bltzal, bgezal, bltzall, bgezall
+            const nonnegative = (rt & 1) !== 0, likely = (rt & 2) !== 0;
+            const {state} = setup([
+                0x07e00003 | (rt << 16), // branch on ra to entry+16
+                0x03e02821, // move r5, ra
+                0x00c00008, 0, // jr r6 / nop
+                0x00c00008, 0,
+            ]);
+            state.setGPR(6, state.RA);
+            state.RA = nonnegative ? -1 : 1;
+            state.getFunction(entry).execute(state);
+            const blocks = state.icache.blocks!;
+            await blocks.flush();
+            for (const value of [-1, 0, 1]) {
+                state.setPC(entry);
+                state.RA = value;
+                state.setGPR(5, -1);
+                const taken = (value >= 0) === nonnegative;
+                assert.equal(blocks.execute(state, 2), true);
+                assert.equal(state.PC, entry + (taken ? 16 : 8));
+                assert.equal(state.RA, entry + 8);
+                assert.equal(state.getGPR(5), taken || !likely ? entry + 8 : -1);
+            }
+        }
+    });
+
     it('extracts and inserts bit fields up to the full 32-bit register width', async () => {
         const {state} = setup([
             0x7c852a00, // ext r5, r4, 8, 6
