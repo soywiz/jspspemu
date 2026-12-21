@@ -2149,6 +2149,29 @@ describe('gpu', () => {
         assert.equal(stats.presentedFrames, 1);
     });
 
+    it('keeps the LCD image when a second buffer starts at row 272 of a taller target', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const target = {address, stride: 512, width: 512, rows: 320, bytes: 4, size: pitch * 320, format: PixelFormat.RGBA_8888};
+        const surface = {target, scanoutValid: true, scanoutDirty: true};
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map([[address, surface]]), displayAddresses: [], presented: surface,
+        });
+        const display = {address, bufferWidth: 512, pixelFormat: target.format};
+        const next = address + 272 * pitch;
+        frame.invalidateScanout(next, next + target.size, {target: {...target, address: next}});
+        assert.equal(surface.scanoutValid, true);
+        assert.equal(surface.scanoutDirty, true);
+        surface.scanoutDirty = false;
+        memory.sw(next, 1);
+        assert.equal(frame.presentDisplay(display), true);
+        assert.ok(memory.hasCpuVramWrites(next, 4));
+        memory.sw(next - pitch, 2);
+        assert.equal(frame.presentDisplay(display), false);
+        frame.invalidateScanout(next - pitch, next);
+        assert.equal(surface.scanoutValid, false);
+    });
+
     it('keeps depth testing for through-mode draws outside the configured Z range', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.MINZ] = 10000;

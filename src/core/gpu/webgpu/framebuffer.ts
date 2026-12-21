@@ -66,6 +66,12 @@ function colorTarget(state: GpuState, pageX?: number) {
 }
 type ColorTarget = NonNullable<ReturnType<typeof colorTarget>>;
 
+// A 320-row GE region can extend into the next page. Scanout only
+// copies the first 272 rows, even when both targets have that region.
+function scanoutSize(target: ColorTarget) {
+    return target.rows > drawHeight ? target.size - (target.rows - drawHeight) * target.stride * target.bytes : target.size;
+}
+
 function sameTarget(a: ColorTarget, b: ColorTarget) {
     return a.address === b.address && a.stride === b.stride && a.format === b.format && a.rows === b.rows && a.width === b.width;
 }
@@ -772,7 +778,7 @@ export class Framebuffer {
     private invalidateScanout(start: number, end: number, writer?: ColorSurface) {
         for (const surface of this.surfaces.values()) {
             const target = surface.target!;
-            if (surface !== writer && target.address < end && target.address + target.size > start) {
+            if (surface !== writer && target.address < end && target.address + scanoutSize(target) > start) {
                 // Side-by-side images overlap as flat byte ranges, but neither
                 // writes into the other's columns on any row of the same pitch.
                 const other = writer?.target;
@@ -798,7 +804,7 @@ export class Framebuffer {
         const source = this.surfaces.get(address);
         const target = source?.target;
         if (!source || !target || target.stride !== frame.bufferWidth || target.format !== frame.pixelFormat ||
-            this.memory.hasCpuVramWrites(target.address, target.size)) return false;
+            this.memory.hasCpuVramWrites(target.address, scanoutSize(target))) return false;
         // The GE may already be drawing an effect or the next back buffer.
         // A CPU read resolves a snapshot into RAM but leaves its GPU image intact.
         if (!source.scanoutValid) {
