@@ -126,6 +126,18 @@ export class StateBindings {
     }
 }
 
+// Fast memory leaves most of the PSP address space empty. Test whole groups
+// of words before handling the tail of a possibly short last page.
+function isZeroPage(words: Uint32Array, start: number, end: number) {
+    let i = start;
+    for (; i + 8 <= end; i += 8) {
+        if (words[i] | words[i + 1] | words[i + 2] | words[i + 3] |
+            words[i + 4] | words[i + 5] | words[i + 6] | words[i + 7]) return false;
+    }
+    for (; i < end; i++) if (words[i]) return false;
+    return true;
+}
+
 export function encodeState(root: object, bindings: StateBindings, game: string, time: number, vblankEnd: boolean,
                             frame?: DisplayFrameState, modules: readonly string[] = []) {
     const ids = new Map<object, number>();
@@ -168,17 +180,15 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
             const words = stride === pageSize && bytes.length % 4 === 0 ? new Uint32Array(value, 0, bytes.length / 4) : undefined;
             for (let offset = 0; offset < bytes.length; offset += stride) {
                 const end = Math.min(offset + stride, bytes.length);
-                if (words) {
-                    let word = offset / 4;
-                    while (word < end / 4 && words[word] === 0) word++;
-                    if (word === end / 4) continue;
-                }
-                const chunk = bytes.slice(offset, end);
-                chunks.push(chunk);
-                pages.push([offset, chunk.length]);
-                chunkSize += chunk.length;
+                if (words && isZeroPage(words, offset / 4, end / 4)) continue;
+                const last = pages[pages.length - 1];
+                if (last && last[0] + last[1] === offset) last[1] += end - offset;
+                else pages.push([offset, end - offset]);
+                chunkSize += end - offset;
                 check(chunkSize <= maxFileSize);
             }
+            // The guest is paused through the final copy into the output buffer.
+            for (const [offset, length] of pages) chunks.push(bytes.subarray(offset, offset + length));
             node = {kind: 'buffer', size: bytes.length, pages};
         } else if (value instanceof WebAssembly.Memory) {
             node = {kind: 'wasm', buffer: encode(value.buffer, path + '/buffer')};

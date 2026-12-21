@@ -34,6 +34,26 @@ function freshHleRuntime() {
 }
 
 describe('save states', () => {
+    it('packs adjacent nonzero pages into runs and keeps zero gaps and a partial tail intact', () => {
+        const page = 4096;
+        const buffer = new SharedArrayBuffer(256 * page + 12);
+        const root = {buffer}, bindings = new StateBindings(root, {});
+        const words = new Uint32Array(buffer);
+        // Put the only set bit of each page in a different lane of its last eight words.
+        for (let lane = 0; lane < 8; lane++) words[(lane + 1) * page / 4 - 8 + lane] = 0x80000000;
+        words[255 * page / 4] = 42;
+        words[words.length - 1] = 71;
+        const expected = words.slice();
+        const data = encodeState(root, bindings, 'sparse', 0, false);
+        const length = new DataView(data).getUint32(0, true);
+        const header = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)));
+        const pages = header.nodes.find((node: {kind: string}) => node.kind === 'buffer').pages;
+        assert.equal(JSON.stringify(pages), JSON.stringify([[0, 8 * page], [255 * page, page + 12]]));
+        words.fill(0xffffffff);
+        decodeState(data, bindings, 'sparse').restore();
+        assert.ok(words.every((word, i) => word === expected[i]));
+    });
+
     it('exchanges worker saves with page-aligned shared Wasm memory without serializing scratch bytes', () => {
         const ramSize = 4096;
         const legacy = createSharedMemory(undefined, ramSize);
