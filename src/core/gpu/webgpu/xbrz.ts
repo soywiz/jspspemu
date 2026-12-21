@@ -112,8 +112,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-const budget = 64 * 1024 * 1024;
-
 export class XbrzScaler {
     private pipeline?: GPUComputePipeline;
     private encoder?: GPUCommandEncoder;
@@ -144,6 +142,9 @@ export class XbrzScaler {
             return cached.view;
         }
         if (cached) this.invalidate(source);
+        // A 512² page costs 20 MiB at 4× including the native rows. Keep
+        // four such pages plus smaller textures across GE submissions.
+        const budget = (factor === 4 ? 96 : 64) * 1024 * 1024;
         const bytes = width * height * 4;
         while (this.bytes + bytes > budget) {
             const oldest = this.images.entries().next().value;

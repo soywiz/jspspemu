@@ -5774,7 +5774,7 @@ describe('gpu', () => {
         assert.equal(uploads.slice(6).join(), [0xffffffff, 0xff00ff00].join());
     });
 
-    it('reuses the scaled GPU image until a palette change or resize and retires it after submission', () => {
+    function scaledTextureDevice() {
         let dispatches = 0, destroyed = 0;
         const device = {
             createTexture: ({size}: GPUTextureDescriptor) => {
@@ -5790,6 +5790,35 @@ describe('gpu', () => {
             createBindGroup() {},
             queue: {writeTexture() {}},
         } as unknown as GPUDevice;
+        return {device, get dispatches() { return dispatches; }, get destroyed() { return destroyed; }};
+    }
+
+    it('retains four full 4x xBRZ pages across submissions and evicts only inactive images', () => {
+        const gpu = scaledTextureDevice();
+        const textures = new TextureHandler(gpu.device, new GpuStats());
+        const pages = Array.from({length: 5}, () => ({width: 512, height: 512} as GPUTexture));
+        const scale = (page: number, frame: number) => textures.scaler.scale(pages[page], {} as GPUTextureView, 4, frame);
+        // Each page holds a 2048² image and its native texels, 20 MiB in total.
+        const views = pages.map((_, i) => scale(i, 1));
+        assert.ok(views[3]);
+        assert.equal(views[4], undefined);
+        assert.ok(textures.scaler.finish());
+        for (let i = 0; i < 4; i++) assert.equal(scale(i, 2), views[i]);
+        assert.equal(textures.scaler.finish(), undefined);
+        assert.equal(gpu.dispatches, 4);
+        assert.equal(scale(0, 3), views[0]);
+        assert.ok(scale(4, 3));
+        assert.equal(scale(0, 3), views[0]);
+        assert.equal(gpu.destroyed, 0);
+        assert.ok(textures.scaler.finish());
+        textures.endFrame();
+        assert.equal(gpu.destroyed, 1);
+        textures.dispose();
+        assert.equal(gpu.destroyed, 5);
+    });
+
+    it('reuses the scaled GPU image until a palette change or resize and retires it after submission', () => {
+        const gpu = scaledTextureDevice();
         const params = new DrawParameters();
         const state = new GpuState();
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
@@ -5797,7 +5826,7 @@ describe('gpu', () => {
         state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
         state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
         const pixels = new Uint8Array(16 + 1024);
-        const textures = new TextureHandler(device, new GpuStats());
+        const textures = new TextureHandler(gpu.device, new GpuStats());
         const bind = (factor: number) => textures.bindTexture(params, state, true, pixels.buffer, {
             textureLow: 0, textureHigh: 16, clutLow: 16, clutHigh: pixels.length,
         } as OptimizedBatchTransfer, undefined, factor);
@@ -5813,13 +5842,13 @@ describe('gpu', () => {
         const updated = bind(2);
         assert.notEqual(updated, first);
         assert.notEqual(bind(4), updated);
-        assert.equal(dispatches, 3);
-        assert.equal(destroyed, 0);
+        assert.equal(gpu.dispatches, 3);
+        assert.equal(gpu.destroyed, 0);
         assert.ok(textures.scaler.finish());
         textures.endFrame();
-        assert.equal(destroyed, 2);
+        assert.equal(gpu.destroyed, 2);
         textures.dispose();
-        assert.equal(destroyed, 4);
+        assert.equal(gpu.destroyed, 4);
     });
 
     it('reuses earlier versions of a texture address after an upload changes it', () => {
