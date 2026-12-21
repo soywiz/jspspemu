@@ -182,6 +182,7 @@ export class EmulatorController {
     get hasSavedState() { return this.emulator.hasSavedState; }
     hasStateInSlot(slot: number) { return this.emulator.hasStateInSlot(slot); }
     get presentedFrames() { return this.driver.stats.presentedFrames + this.canvasFrames; }
+    get generatedFrames() { return this.driver.stats.generatedFrames; }
     saveState(slot = 1) { return this.emulator.saveState(slot); }
     loadState(slot = 1) { return this.emulator.loadState(slot); }
 }

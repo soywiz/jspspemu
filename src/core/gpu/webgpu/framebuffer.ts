@@ -1594,17 +1594,17 @@ export class Framebuffer {
         // A frozen debugger frame can be marked dirty after the transfer was
         // replayed. Resizing must not consume the next display latch.
         const encoder = this.device.createCommandEncoder();
-        this.blitDisplay(encoder, source);
+        this.blitDisplay(encoder, source, false);
         this.device.queue.submit([encoder.finish()]);
     }
 
     private copyToDisplay(encoder: GPUCommandEncoder, source: ColorSurface) {
         this.presented = source;
         source.scanoutDirty = false;
-        this.blitDisplay(encoder, source);
+        this.blitDisplay(encoder, source, true);
     }
 
-    private blitDisplay(encoder: GPUCommandEncoder, source: ColorSurface) {
+    private blitDisplay(encoder: GPUCommandEncoder, source: ColorSurface, advance: boolean) {
         const texture = this.context.getCurrentTexture();
         let input = source.color;
         if (this.resolve) {
@@ -1619,7 +1619,8 @@ export class Framebuffer {
         } else if (!this.filter) {
             encoder.copyTextureToTexture({texture: source.color}, {texture}, [this.width, drawHeight * this.ratio]);
         }
-        this.filter?.draw(encoder, input, texture);
+        if (advance) this.filter?.present(encoder, input, texture, this.context, this.stats);
+        else this.filter?.draw(encoder, input, texture);
     }
 
     markColorRows(y: number, height: number, right = this.width) {

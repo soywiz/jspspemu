@@ -13,6 +13,7 @@ import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
 import {TextureHandler} from "../src/core/gpu/webgpu/texture";
 import {presentationSize} from "../src/core/gpu/webgpu/presentation";
+import {FrameCadence} from "../src/core/gpu/webgpu/interpolation";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Effect} from "../src/core/gpu/webgpu/shaders";
 import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
@@ -1775,8 +1776,17 @@ describe('gpu', () => {
         assert.equal(pixels.join(','), [0xFF112219, 0xFF11221b, 0xFF11221a].join(','));
     });
 
+    it('generates midpoints for a steady 30 FPS stream and drops history on a stall or restore', () => {
+        const cadence = new FrameCadence();
+        assert.equal([0, 33, 65, 99].map(t => cadence.next(t)).join(), '0,0,16,17');
+        assert.equal([240, 256, 273, 290, 323].map(t => cadence.next(t)).join(), '0,0,0,0,0');
+        assert.equal(cadence.next(357), 17);
+        cadence.reset();
+        assert.equal(cadence.next(390), 0);
+    });
+
     it('upscales only above Full HD and only when the visible screen exceeds the render size', () => {
-        const settings = {height: 2160, fsr: true, fxaa: false};
+        const settings = {height: 2160, fsr: true, fxaa: false, interpolation: false};
         const uhd = presentationSize(1920, 1088, settings);
         assert.equal(uhd.width, 3812);
         assert.equal(uhd.height, 2160);

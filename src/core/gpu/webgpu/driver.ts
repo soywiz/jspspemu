@@ -445,7 +445,7 @@ export class WebGpuPspDrawDriver {
         const pitch = Math.round(output.width * drawWidth / lcdWidth);
         if (this.canvas.width !== pitch) this.canvas.width = pitch;
         if (this.canvas.height !== output.height) this.canvas.height = output.height;
-        if (output.fsr || output.fxaa) {
+        if (output.fsr || output.fxaa || output.interpolation) {
             this.filter ??= new PresentationFilter(this.device);
             this.filter.configure(this.visibleWidth, this.visibleHeight, output);
         } else {
@@ -460,6 +460,7 @@ export class WebGpuPspDrawDriver {
     get fastTextureScale() { return this.preciseBlending || !this.enableTextures ? 0 : this.frame.ratio; }
     private getScaleRatio() { return this.visibleWidth / lcdWidth * (this.antialiasing ? 2 : 1); }
     private resize(capacity = this.frame?.capacity ?? drawHeight) {
+        this.filter?.reset();
         this.frame?.dispose();
         this.frame = new Framebuffer(this.device, this.context, this.memory, this.stats, this.getScaleRatio(), this.antialiasing, this.lazyReadback, capacity);
         this.frame.filter = this.filter;

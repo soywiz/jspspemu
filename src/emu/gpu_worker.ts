@@ -53,7 +53,7 @@ async function receive(request: GpuWorkerRequest) {
                 driver = await WebGpuPspDrawDriver.create(request.canvas, stats, ram, false, true);
                 const present = (frame: Parameters<WebGpuPspDrawDriver['presentDisplay']>[0]) => {
                     const shown = driver.presentDisplay(frame);
-                    mailbox.publishFrame(stats.presentedFrames, shown);
+                    mailbox.publishFrame(stats.presentedFrames, shown, stats.generatedFrames);
                 };
                 const createLists = () => {
                     const lists = new GeListProcessor(ram, stats, mailbox, reply,
@@ -79,7 +79,7 @@ async function receive(request: GpuWorkerRequest) {
                             await driver.reset();
                             listProcessor = createLists();
                             mailbox.pendingVram.fill(0);
-                            mailbox.publishFrame(stats.presentedFrames, false);
+                            mailbox.publishFrame(stats.presentedFrames, false, stats.generatedFrames);
                             reply({kind: 'listsReset', sequence: data.sequence});
                         } else if (data.kind === 'hostDraw') {
                             ram.setEdramTranslation(data.vram.translation);
@@ -125,7 +125,8 @@ async function receive(request: GpuWorkerRequest) {
                 memory.reset();
                 break;
             case 'present':
-                self.postMessage({id: request.id, shown: driver.presentDisplay(request.frame), frames: stats.presentedFrames});
+                self.postMessage({id: request.id, shown: driver.presentDisplay(request.frame), frames: stats.presentedFrames,
+                    generated: stats.generatedFrames});
                 return;
             case 'presentation':
                 driver.setPresentation(request.settings);

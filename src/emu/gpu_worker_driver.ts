@@ -157,7 +157,8 @@ export class WorkerPspDrawDriver {
             return previous.address === frame.address && previous.pixelFormat === frame.pixelFormat &&
                 previous.bufferWidth === frame.bufferWidth ? this.presenting.result : Promise.resolve(false);
         }
-        const result = this.request({kind: 'present', frame}).then(({shown, frames}) => {
+        const result = this.request({kind: 'present', frame}).then(({shown, frames, generated}) => {
+            if (generated !== undefined) this.stats.generatedFrames = generated;
             if (frames !== undefined) this.stats.presentedFrames = Math.max(this.stats.presentedFrames, frames);
             return !!shown;
         }).finally(() => { this.presenting = undefined; });

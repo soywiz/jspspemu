@@ -19,6 +19,7 @@ export class GpuStats {
     webgpuBufferCount = 0;
     webgpuUploadBytes = 0;
     presentedFrames = 0;
+    generatedFrames = 0;
 
     constructor() {
     }

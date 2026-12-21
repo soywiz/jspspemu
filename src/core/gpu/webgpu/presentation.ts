@@ -1,11 +1,14 @@
 import {GPUBufferUsage, GPUTextureUsage} from './flags';
 import {presentationShader} from './presentation_shader';
+import {FrameInterpolator} from './interpolation';
+import type {GpuStats} from '../gpu_stats';
 
 export interface PresentationSettings {
     // Height of the aspect-fitted player in physical display pixels.
     height: number;
     fsr: boolean;
     fxaa: boolean;
+    interpolation: boolean;
 }
 
 export function presentationSize(width: number, height: number, settings?: PresentationSettings) {
@@ -14,7 +17,7 @@ export function presentationSize(width: number, height: number, settings?: Prese
     return {
         width: fsr ? Math.round(width * target / height) : width,
         height: fsr ? target : height,
-        fsr, fxaa: !!settings?.fxaa,
+        fsr, fxaa: !!settings?.fxaa, interpolation: !!settings?.interpolation,
     };
 }
 
@@ -61,6 +64,7 @@ export class PresentationFilter {
     private upscaled?: GPUTexture;
     private resolved?: GPUTexture;
     private smooth = false;
+    private interpolation?: FrameInterpolator;
 
     constructor(private device: GPUDevice) {
         this.module = device.createShaderModule({label: 'PSP presentation', code: presentationShader});
@@ -72,11 +76,16 @@ export class PresentationFilter {
         previous?.destroy();
         if (!width) return undefined;
         return this.device.createTexture({size: [width, height], format: 'rgba8unorm',
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT});
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
     }
 
     configure(width: number, height: number, output: ReturnType<typeof presentationSize>) {
         this.smooth = output.fxaa;
+        if (!output.interpolation || this.interpolation?.width !== width || this.interpolation.height !== height) {
+            this.interpolation?.dispose();
+            this.interpolation = output.interpolation ? new FrameInterpolator(this.device, width, height) : undefined;
+        }
+        this.reset();
         this.device.queue.writeBuffer(this.params, 0, new Float32Array([width, height, output.width, output.height]));
         this.smoothed = this.target(this.smoothed, output.fsr && output.fxaa ? width : 0, height);
         this.upscaled = this.target(this.upscaled, output.fsr ? output.width : 0, output.height);
@@ -94,15 +103,31 @@ export class PresentationFilter {
         return this.resolved = this.target(this.resolved, width, height)!;
     }
 
+    reset() { this.interpolation?.reset(); }
+
+    present(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture, context: GPUCanvasContext, stats: GpuStats) {
+        const frame = this.interpolation?.push(encoder, source, performance.now(), current => {
+            const next = this.device.createCommandEncoder();
+            this.draw(next, current, context.getCurrentTexture());
+            this.device.queue.submit([next.finish()]);
+            stats.generatedFrames++;
+        });
+        this.draw(encoder, frame ?? source, output);
+    }
+
     draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture) {
         if (this.smooth) this.fxaa!.draw(encoder, source, this.smoothed ?? output);
         if (this.upscaled) {
             this.easu!.draw(encoder, this.smoothed ?? source, this.upscaled);
             this.rcas!.draw(encoder, this.upscaled, output);
+        } else if (!this.smooth && this.interpolation) {
+            encoder.copyTextureToTexture({texture: source}, {texture: output},
+                [this.interpolation.width, this.interpolation.height]);
         }
     }
 
     dispose() {
+        this.interpolation?.dispose();
         this.params.destroy();
         this.smoothed?.destroy();
         this.upscaled?.destroy();

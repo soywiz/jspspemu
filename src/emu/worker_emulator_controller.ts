@@ -277,6 +277,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         if (open) this.session?.input.publish(0, 128, 128);
     }
     get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
+    get generatedFrames() { return this.session?.mailbox.generatedFrames ?? 0; }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
 
     async saveState(slot = 1) { await this.changeState('save', slot); }

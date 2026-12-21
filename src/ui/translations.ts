@@ -5,6 +5,9 @@ type Labels = [ja: string, en: string, fr: string, es: string, de: string, it: s
     pt: string, ru: string, ko: string, zhHant: string, zhHans: string];
 
 const messages: Record<string, Labels> = {
+    "Interpolación 2×": ["2倍フレーム補間", "2× frame interpolation", "Interpolation 2×", "Interpolación 2×", "2× Zwischenbilder", "Interpolazione 2×", "2× frame-interpolatie", "Interpolação 2×", "Интерполяция 2×", "2배 프레임 보간", "2 倍補幀", "2 倍插帧"],
+    "interpolados": ["補間", "interpolated", "interpolées", "interpolados", "interpoliert", "interpolati", "geïnterpoleerd", "interpolados", "добавлено", "보간", "補幀", "插帧"],
+    "Experimental, añade latencia": ["試験機能、遅延あり", "Experimental, adds latency", "Expérimental, augmente la latence", "Experimental, añade latencia", "Experimentell, erhöht die Latenz", "Sperimentale, aggiunge latenza", "Experimenteel, verhoogt de vertraging", "Experimental, aumenta a latência", "Экспериментально, увеличивает задержку", "실험적 기능, 지연 증가", "實驗功能，會增加延遲", "实验功能，会增加延迟"],
     "Activado": ["オン", "On", "Activé", "Activado", "Ein", "Attivo", "Aan", "Ativado", "Вкл.", "켜짐", "開", "开"],
     "Más de 1080p, hasta 4K": ["1080p超、最大4K", "Above 1080p, up to 4K", "Au-delà de 1080p, jusqu’à 4K", "Más de 1080p, hasta 4K", "Über 1080p, bis 4K", "Oltre 1080p, fino a 4K", "Boven 1080p, tot 4K", "Acima de 1080p, até 4K", "Выше 1080p, до 4K", "1080p 초과, 최대 4K", "高於 1080p，最高 4K", "高于 1080p，最高 4K"],
     "Suavizado de bordes": ["アンチエイリアス", "Edge smoothing", "Anticrénelage", "Suavizado de bordes", "Kantenglättung", "Antialiasing", "Randverzachting", "Suavização de bordas", "Сглаживание", "가장자리 다듬기", "邊緣平滑", "边缘平滑"],

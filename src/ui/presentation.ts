@@ -3,7 +3,7 @@ import {t} from './locale';
 
 export function setupPresentation(screen: HTMLElement) {
     let renderer: {setPresentation(settings: PresentationSettings): void} | undefined;
-    const settings: PresentationSettings = {fsr: false, fxaa: false, height: 0};
+    const settings: PresentationSettings = {fsr: false, fxaa: false, interpolation: false, height: 0};
     function measure() {
         const height = Math.round(screen.getBoundingClientRect().height * window.devicePixelRatio);
         if (!height || settings.height === height) return;
@@ -13,7 +13,7 @@ export function setupPresentation(screen: HTMLElement) {
     new ResizeObserver(measure).observe(screen);
     window.addEventListener('resize', measure);
 
-    for (const key of ['fsr', 'fxaa'] as const) {
+    for (const key of ['fsr', 'fxaa', 'interpolation'] as const) {
         const button = document.getElementById('toggle-' + key);
         const state = document.getElementById(key + '-state');
         if (!button || !state) continue;
@@ -36,6 +36,6 @@ export function setupPresentation(screen: HTMLElement) {
     return (driver: typeof renderer) => {
         measure();
         renderer = driver;
-        if (settings.fsr || settings.fxaa) renderer?.setPresentation({...settings});
+        if (settings.fsr || settings.fxaa || settings.interpolation) renderer?.setPresentation({...settings});
     };
 }

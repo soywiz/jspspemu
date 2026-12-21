@@ -326,6 +326,7 @@ function watchFrameRate(emulator?: PlayerController) {
     frameRate.hidden = true;
     if (!emulator) return;
     let frames = emulator.presentedFrames;
+    let generated = emulator.generatedFrames;
     let time = performance.now();
     frameRateTimer = window.setInterval(() => {
         const now = performance.now();
@@ -333,7 +334,10 @@ function watchFrameRate(emulator?: PlayerController) {
         const count = presented - frames;
         const fps = Math.round(count * 1000 / (now - time));
         frameRate.hidden = document.hidden || (count === 0 && frameRate.hidden);
-        frameRate.textContent = `${fps} FPS`;
+        const extra = emulator.generatedFrames;
+        const added = Math.round((extra - generated) * 1000 / (now - time));
+        frameRate.textContent = added > 0 ? `${fps} FPS + ${added} ${t('interpolados')}` : `${fps} FPS`;
+        generated = extra;
         frames = presented;
         time = now;
     }, 1000);

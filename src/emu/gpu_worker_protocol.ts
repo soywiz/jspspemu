@@ -37,6 +37,7 @@ export interface GpuWorkerReply {
     id: number;
     shown?: boolean;
     frames?: number;
+    generated?: number;
     error?: string;
     stats?: GpuWorkerStats;
 }
