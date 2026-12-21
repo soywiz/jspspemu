@@ -436,6 +436,69 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('looks up CLUT16 from the surviving border and replacement rows of two packed color targets', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
+        const width = 64, height = 8, address = Memory.DEFAULT_FRAME_ADDRESS;
+        const read = device.createBuffer({size: width * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            let downloads = 0;
+            const write = (first: number, end: number, seed: number) => {
+                const format = PixelFormat.RGBA_5551, base = drawWidth * frame.capacity * 8;
+                const pixels = Uint32Array.from({length: height * drawWidth}, (_, i) => Math.imul(i + seed, 0x13579bdf));
+                const buffer = device.createBuffer({size: base + pixels.length * 2, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+                const native = new Uint16Array(buffer.getMappedRange(), base);
+                for (let i = first * drawWidth; i < end * drawWidth; i++) {
+                    native[i] = PixelConverter.packFramebufferColor(format, pixels[i], 0, pixels[i] >>> 24);
+                }
+                buffer.unmap();
+                const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, () => buffer.destroy(), buffer);
+                frame['storeColor']({address, width, stride: width, rows: height, format, bytes: 2,
+                    size: width * height * 2, truncated: false}, snapshot, first, end);
+                snapshot.release();
+            };
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = 0x0306;
+            state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
+            state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (8 << 2) | (0x8f << 8) | (2 << 16);
+            state.data[GpuOpCodes.TFUNC] = 0x100;
+            const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
+            for (let i = 0; i < palette.length; i++) palette[i] = Math.imul(i, 0x1234567);
+            write(0, height, 1);
+            write(1, height - 1, 23);
+            const source = frame.captureTexture(state.texture)!;
+            assert.ok(source);
+            const frozen = palette.slice();
+            palette.fill(0);
+            const encoder = device.createCommandEncoder();
+            source.upload(device, encoder, stats);
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, height]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            assert.equal(downloads, 0);
+            const raw = memory.readBytes(address, width * height * 2);
+            assert.equal(downloads, 2);
+            const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, raw, new Uint32Array(width * height), true, frozen, 32, 8, 0x8f);
+            const actual = new Uint32Array(read.getMappedRange());
+            assert.equal(actual.findIndex((color, i) => color !== expected[i]), -1);
+            const saved = source.read();
+            assert.equal(raw.findIndex((byte, i) => byte !== saved[i]), -1);
+            source.release();
+            write(1, height, 7);
+            assert.equal(frame.captureTexture(state.texture), undefined);
+            memory.reset();
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     for (const mixed of [false, true]) it('looks up independent queued CLUT32 palettes from ' +
         (mixed ? 'overlapping 565 and 8888 targets' : 'a narrow 8888 target'), async () => {
         const adapter = await navigator.gpu.requestAdapter();

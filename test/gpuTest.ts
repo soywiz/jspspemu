@@ -3479,6 +3479,43 @@ describe('gpu', () => {
         texture.release();
     });
 
+    it('joins complete rows from different packed snapshots but resolves a split row with a hole', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 512, pitch = width * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        for (const gap of [false, true]) {
+            const frame = Object.assign(Object.create(Framebuffer.prototype), {
+                memory, capacity: 16, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {},
+            });
+            let downloads = 0;
+            const store = (label: string, start: number, first: number, end: number, color: number) => {
+                const bytes = start === address ? 4 : 2, stride = bytes === 4 ? width : width / 2;
+                const format = bytes === 4 ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_5551;
+                const snapshot = new FramebufferSnapshot(() => {
+                    downloads++;
+                    return new Uint32Array(drawWidth * end).fill(color);
+                }, undefined, {label} as GPUBuffer);
+                frame.storeColor({address: start, width: stride, stride, bytes, format}, snapshot, first, end);
+                snapshot.release();
+            };
+            store('wide', address, 0, 2, 0xff00ff00);
+            store('border', address + 2 * pitch, 0, gap ? 7 : 8, 0x00ff0000);
+            store('inner', address + 2 * pitch, 1, 7, 0xff000000);
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = 0x0209;
+            state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+            const texture = frame.captureTexture(state.texture)!;
+            assert.equal(downloads, gap ? 1 : 0);
+            const saved = new Uint32Array(texture.read().buffer);
+            const expected = new Uint32Array(memory.readBytes(address, 4 * pitch).slice().buffer);
+            assert.ok(expected.every((word, i) => saved[i] === word));
+            assert.equal(saved[2 * width], 0x7c007c00);
+            assert.equal(saved[3 * width + 383], 0x80008000);
+            texture.release();
+            memory.reset();
+        }
+    });
+
     it('retains the newest overlapping 16-bit strips in a wide texture and its saved bytes', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 512, pitch = width * 2;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

@@ -241,13 +241,13 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             if (clut) {
                 // Keep each queued draw's palette immutable until the batch is released.
                 const {pipeline, colors, shift} = clut;
-                const buffer = device.createBuffer({size: colors.byteLength + 24,
+                const buffer = device.createBuffer({size: colors.byteLength + 28,
                     usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
                 (this.paletteBuffers ??= []).push(buffer);
                 const data = new Uint32Array(buffer.getMappedRange());
                 const base = packed16 ? packed16.base / 4 + offset / 2 : offset;
-                data.set([shift, base, end, packed16 ? drawWidth / 2 : drawWidth, x, width]);
-                data.set(colors, 6);
+                data.set([shift, base, end - first, packed16 ? drawWidth / 2 : drawWidth, x, width, first]);
+                data.set(colors, 7);
                 buffer.unmap();
                 stats.webgpuUploadBytes += buffer.size;
                 const pass = encoder.beginComputePass();
@@ -256,7 +256,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                     {binding: 5, resource: {buffer: snapshot.buffer!}}, {binding: 6, resource: view},
                     {binding: 9, resource: {buffer}},
                 ]}));
-                pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(end / 8));
+                pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil((end - first) / 8));
                 pass.end();
                 continue;
             }
@@ -289,7 +289,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 const start = offset + (y - first) * pitch;
                 const destination = y * this.stride + x;
                 if (packed16) {
-                    // A native halfword supplies two T8 indices or half a T32 word.
+                    // A native halfword supplies two T8 indices, one T16 index or half a T32 word.
                     const dest = destination * this.bytes, size = width * this.bytes;
                     for (let i = 0; i < size; i += 2) {
                         const pixel = source[start + i / 2];
@@ -402,18 +402,18 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(7) var<storage, read_write> restoreStencil: array<u32>;
 struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32 }
 @group(0) @binding(8) var<uniform> rect: RestoreRect;
-struct TextureClut { shift: u32, offset: u32, endRow: u32, pitch: u32, x: u32, width: u32, colors: array<u32, 256> }
+struct TextureClut { shift: u32, offset: u32, rows: u32, pitch: u32, x: u32, width: u32, firstRow: u32, colors: array<u32, 256> }
 @group(0) @binding(9) var<storage, read> clut: TextureClut;
-override byteIndices: bool = false;
+override indexBits: u32 = 32u;
 
 @compute @workgroup_size(8, 8)
 fn applyClut(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= clut.width || id.y >= clut.endRow { return; }
-    let column = select(id.x, id.x >> 2u, byteIndices);
-    var index = restorePixels[clut.offset + id.y * clut.pitch + column];
-    if byteIndices { index = (index >> ((id.x & 3u) * 8u)) & 255u; }
+    if id.x >= clut.width || id.y >= clut.rows { return; }
+    let bit = id.x * indexBits;
+    let word = restorePixels[clut.offset + id.y * clut.pitch + (bit >> 5u)];
+    let index = (word >> (bit & 31u)) & (0xffffffffu >> (32u - indexBits));
     let colorIndex = (index >> clut.shift) & 255u;
-    textureStore(restoreColor, vec2u(clut.x + id.x, id.y), unpack4x8unorm(clut.colors[colorIndex]));
+    textureStore(restoreColor, vec2u(clut.x + id.x, clut.firstRow + id.y), unpack4x8unorm(clut.colors[colorIndex]));
 }
 
 override restoreScale: u32;
@@ -816,6 +816,35 @@ export class Framebuffer {
         }
     }
 
+    private captureHalfwordClut(texture: TextureState) {
+        const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
+        if (!this.restoreRGBA || !sampledWidth || !sampledHeight || sampledWidth !== rowStride ||
+            (address & (Memory.EDRAM_SIZE | 3))) return;
+        const physical = this.memory.mapVramAddress(address);
+        const pitch = rowStride * 2, limit = physical + sampledHeight * pitch;
+        if (limit > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+
+        // A later pass may replace the interior rows and leave the border in
+        // the earlier snapshot. Only use complete rows with disjoint ownership.
+        const strips: SnapshotRows[] = [];
+        let covered = 0;
+        for (const {target, snapshot, pending} of this.colorWrites.values()) {
+            if (target.bytes !== 2 || target.stride !== rowStride || target.width !== rowStride ||
+                pending.end <= physical || pending.start >= limit) continue;
+            for (const range of this.memory.pendingVramRanges(pending, physical, limit)) {
+                const first = (range.start - physical) / pitch, end = (range.end - physical) / pitch;
+                const source = (range.start - target.address) / pitch;
+                if (!Number.isInteger(first) || !Number.isInteger(end) || !Number.isInteger(source)) return;
+                strips.push({snapshot, offset: source * drawWidth, first, end, x: 0, width: sampledWidth,
+                    packed16: {base: drawWidth * this.capacity * 8, format: target.format}});
+                covered += end - first;
+            }
+        }
+        if (covered !== sampledHeight) return;
+        strips.sort((a, b) => a.first - b.first);
+        return this.captureClut(texture, strips, sampledHeight);
+    }
+
     private captureColorClut(texture: TextureState, endRow?: number) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         if (!this.restoreRGBA || !sampledWidth || sampledWidth !== rowStride || (address & Memory.EDRAM_SIZE)) return;
@@ -891,9 +920,11 @@ export class Framebuffer {
             texture.hasAlpha);
         const colors = new Uint32Array(256);
         for (let i = 0; i < colors.length; i++) colors[i] = palette[(i & mask) | indexOffset];
-        const byteIndices = Number(texture.pixelFormat === PixelFormat.PALETTE_T8);
-        const pipeline = this.clutPipelines[byteIndices] ??= this.device.createComputePipeline({layout: 'auto',
-            compute: {module: this.transferModule, entryPoint: 'applyClut', constants: {byteIndices}}});
+        // Depth samples already occupy a whole host word, even for CLUT16.
+        const packedBytes = texture.pixelFormat === PixelFormat.PALETTE_T8 ? 1 :
+            texture.pixelFormat === PixelFormat.PALETTE_T16 && strips[0].packed16 ? 2 : 0;
+        const pipeline = this.clutPipelines[packedBytes] ??= this.device.createComputePipeline({layout: 'auto',
+            compute: {module: this.transferModule, entryPoint: 'applyClut', constants: {indexBits: (packedBytes || 4) * 8}}});
         const clut = {pipeline, colors, shift};
         for (const strip of strips) strip.clut = clut;
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
@@ -905,7 +936,9 @@ export class Framebuffer {
         const mip = texture.mipmap;
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
         if (format === PixelFormat.PALETTE_T8) return this.captureByteClut(texture);
-        if (format === PixelFormat.PALETTE_T16) return this.captureDepthClut(texture, endRow);
+        if (format === PixelFormat.PALETTE_T16) {
+            return (mip.address & Memory.EDRAM_SIZE) ? this.captureDepthClut(texture, endRow) : this.captureHalfwordClut(texture);
+        }
         if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture, endRow);
         if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
@@ -1015,6 +1048,7 @@ export class Framebuffer {
     private captureNarrowRows(ranges: SnapshotRows[], address: number, format: PixelFormat, bytes: number,
                               width: number, height: number) {
         const pitch = width * bytes, limit = address + height * pitch;
+        let splitRows: Map<number, SnapshotRows[]> | undefined;
         for (const {target, snapshot, pending} of this.colorWrites.values()) {
             if (target.width !== target.stride || (target.bytes === bytes && target.stride === width) ||
                 (target.format !== format && format !== PixelFormat.RGBA_8888) ||
@@ -1024,16 +1058,36 @@ export class Framebuffer {
             if (!Number.isInteger(rows) || rows > 16 || (address - target.address) % rowBytes) continue;
             const packed16 = target.bytes === bytes ? undefined : {base: drawWidth * this.capacity * 8, format: target.format};
             const stripWidth = rowBytes / bytes;
+            if (!Number.isInteger(stripWidth)) continue;
             for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
-                const first = Math.ceil((range.start - address) / pitch);
-                const end = Math.floor((range.end - address) / pitch);
-                if (first >= end) continue;
-                const y = (address + first * pitch - target.address) / rowBytes;
-                for (let i = 0; i < rows; i++) {
-                    ranges.push({snapshot, rowStep: rows, packed16, offset: (y + i) * drawWidth, first, end,
-                        x: i * stripWidth, width: stripWidth});
+                const left = Math.ceil((range.start - address) / rowBytes);
+                const right = Math.floor((range.end - address) / rowBytes);
+                for (let i = left; i < right;) {
+                    const first = Math.floor(i / rows), end = Math.floor(right / rows);
+                    const y = (address - target.address) / rowBytes + i;
+                    if (i % rows === 0 && first < end) {
+                        // Batch all complete rows owned by this pass.
+                        for (let j = 0; j < rows; j++) {
+                            ranges.push({snapshot, rowStep: rows, packed16, offset: (y + j) * drawWidth, first, end,
+                                x: j * stripWidth, width: stripWidth});
+                        }
+                        i = end * rows;
+                        continue;
+                    }
+                    // A boundary row may span several passes.
+                    splitRows ??= new Map();
+                    let parts = splitRows.get(first);
+                    if (!parts) splitRows.set(first, parts = []);
+                    parts.push({snapshot, packed16, offset: y * drawWidth, first, end: first + 1,
+                        x: (i % rows) * stripWidth, width: stripWidth});
+                    i++;
                 }
             }
+        }
+        // The surviving ranges do not overlap. Leave incomplete rows to
+        // captureGap so a CPU write or an unsupported surface always wins.
+        if (splitRows) for (const parts of splitRows.values()) {
+            if (parts.reduce((sum, part) => sum + part.width, 0) === width) ranges.push(...parts);
         }
     }
 
