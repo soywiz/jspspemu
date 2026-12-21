@@ -647,7 +647,15 @@ describe('shared worker CPU blocks', () => {
         state.setVpfxs(0xe4);
         const start = clock.microseconds;
         assert.equal(blocks.execute(state, words.length - 1), false);
-        assert.equal(blocks.execute(state, words.length), true);
+        const read = state.readVfpuControl.bind(state);
+        const controls: number[] = [];
+        Object_definePropertyTemporarilly(state, 'readVfpuControl', {
+            configurable: true, value: (index: number, pc: number) => {
+                controls.push(index);
+                return read(index, pc);
+            },
+        }, () => assert.ok(blocks.execute(state, words.length)));
+        assert.equal(controls.join(), String(VFPU_CTRL.SPREFIX));
         assert.equal(state.PC, state.RA);
         assert.equal(state.getGPR(6), 0x37);
         assert.equal(state.getGPR(7), 0);

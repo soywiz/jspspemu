@@ -205,7 +205,7 @@ class BlockEmitter {
         return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
     }
 
-    private instruction(di: DecodedInstruction, next?: DecodedInstruction): number[] | undefined {
+    private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
         if (!di.instruction.IDATA) return [];
@@ -242,8 +242,15 @@ class BlockEmitter {
             // in the cycle count and the PC gap between VCMP and MFVC.
             case 'vnop': case 'vsync': case 'vflush': return [];
             case 'vcmp': return transfer(Transfer.Compare, di.PC, constant(di.instruction.IDATA));
-            case 'mfvc': return rt && di.instruction.IMM7 < VFPU_CTRL.MAX ?
-                transfer(Transfer.ReadControl, di.PC, constant(di.instruction.IDATA)) : [];
+            case 'mfvc':
+                if (!rt || di.instruction.IMM7 >= VFPU_CTRL.MAX) return [];
+                // VCMP updates the branch condition immediately, but the next
+                // MFVC still sees the old CC. A known intervening instruction
+                // makes the block's copy safe to read without a host call.
+                if (di.instruction.IMM7 === VFPU_CTRL.CC && previous && previous.type.name !== 'vcmp') {
+                    return this.write(rt, this.read(vectorCondition));
+                }
+                return transfer(Transfer.ReadControl, di.PC, constant(di.instruction.IDATA));
             case 'cache': return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'ext': return this.write(rt, [...this.read(rs), ...constant(di.instruction.pos), Op.ShrU,
                 ...constant(BitUtils.mask(di.instruction.size_e)), Op.And]);
@@ -333,7 +340,7 @@ class BlockEmitter {
                 j += 3;
                 continue;
             }
-            const bytes = this.instruction(di, instructions[j + 1]);
+            const bytes = this.instruction(di, instructions[j + 1], j > start ? instructions[j - 1] : undefined);
             if (!bytes) break;
             body.push(...bytes);
             count++;
