@@ -5,7 +5,7 @@ import {assert, before, after, it, describe} from "../@microtest";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
-import {MemoryAsyncStream, Stream} from "../../src/global/stream";
+import {BufferedAsyncStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../../src/global/stream";
 import {ArrayBufferUtils} from "../../src/global/utils";
 import {Iso, SECTOR_SIZE} from "../../src/format/iso";
 import {Emulator} from "../../src/emu/emulator";
@@ -38,6 +38,15 @@ describe('iso', () => {
 	before(async () => {
         isoData = new Uint8Array(await downloadFileAsync('data/samples/cube.iso'))
 	})
+
+    it('keeps small ISO links seekable and reads only available bytes at the end of the image', async () => {
+        const disc = await UrlAsyncStream.fromUrlAsync('data/samples/cube.iso');
+        assert.equal(disc instanceof BufferedAsyncStream, true);
+        const tail = await disc.readChunkPromiseAsync(disc.size - 6, 20);
+        assert.equal(tail.byteLength, 6);
+        assert.equal(new Uint8Array(tail).join(','), isoData.slice(-6).join(','));
+        assert.equal((await disc.readChunkPromiseAsync(disc.size, 20)).byteLength, 0);
+    });
 
     it('reports absent disc files distinctly from I/O failures when collecting async opens', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));

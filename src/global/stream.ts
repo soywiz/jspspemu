@@ -59,27 +59,14 @@ export class BufferedAsyncStream extends ProxyAsyncStream {
 	}
 
 	async readChunkPromiseAsync(offset: number, count: number):Promise<ArrayBuffer> {
-        const availableFromOffset = this.size - offset;
-        const start = offset;
-        let end = offset + count;
-
-        const cache = this.getCachedEntry(start, end);
-
-        //return this.stream.readChunkAsync(start, count);
-
-		if (cache) {
-		    //console.log("CACHE HIT")
-			return cache.data.slice(start - cache.start, end - cache.start)
-		} else {
-            let bigCount = Math.max(count, this.bufferSize);
-            bigCount = Math.min(bigCount, availableFromOffset);
-
-			end = start + bigCount;
-
-			const data = await this.stream.readChunkAsync(offset, bigCount)
-            this.putCacheEntry(start, data);
-            return this.readChunkPromiseAsync(offset, count);
-		}
+        const available = this.size - offset;
+        if (count <= 0 || available <= 0) return new ArrayBuffer(0);
+        const end = offset + Math.min(count, available);
+        const cache = this.getCachedEntry(offset, end);
+        if (cache) return cache.data.slice(offset - cache.start, end - cache.start);
+        const data = await this.stream.readChunkAsync(offset, Math.min(Math.max(count, this.bufferSize), available));
+        this.putCacheEntry(offset, data);
+        return data.slice(0, count);
     }
 }
 
@@ -137,8 +124,8 @@ export class UrlAsyncStream extends BaseAsyncStream {
 
         if (stat.data) return MemoryAsyncStream.fromArrayBuffer(stat.data);
 
-        // If file is less  than 5MB, then download it completely
-        if (stat.size < 5 * 1024 * 1024) {
+        // Small executable demos can be fetched in one go. Keep disc links seekable.
+        if (stat.size < 5 * 1024 * 1024 && !/\.(iso|cso|chd)(?:[?#]|$)/i.test(url)) {
             const data = await downloadFileAsync(url)
             return MemoryAsyncStream.fromArrayBuffer(data)
         } else {
@@ -149,9 +136,8 @@ export class UrlAsyncStream extends BaseAsyncStream {
 	get size() { return this.stat.size; }
 
 	async readChunkPromiseAsync(offset: number, count: number) {
-		//console.error();
-		console.info('download chunk', this.url, `${offset}-${offset + count}`, '(' + count + ')');
-		return downloadFileChunkAsync(this.url, offset, count);
+        if (this.stat.data) return this.stat.data.slice(offset, offset + count);
+        return downloadFileChunkAsync(this.url, offset, count, data => this.stat.data = data);
     }
 }
 

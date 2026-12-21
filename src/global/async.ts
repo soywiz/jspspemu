@@ -94,7 +94,7 @@ export async function downloadFileAsync(url: string, headers?: any): Promise<Arr
 	}
 }
 
-export async function downloadFileChunkAsync(url: string, from: number, count?: number): Promise<ArrayBuffer> {
+export async function downloadFileChunkAsync(url: string, from: number, count?: number, onFull?: (data: ArrayBuffer) => void): Promise<ArrayBuffer> {
     if (isNodeJs) {
         const file = await fs.promises.open(url, 'r');
         try {
@@ -119,9 +119,14 @@ export async function downloadFileChunkAsync(url: string, from: number, count?: 
     } else {
         rangeString = `bytes=${from}-`
     }
-    return downloadFileAsync(url, {
-		'Range': rangeString
-	});
+    const request = await _downloadFileAsync('GET', url, {Range: rangeString});
+    const data: ArrayBuffer = request.response;
+    if (request.status === 200) {
+        // A server may ignore Range. Keep that body for subsequent seeks.
+        onFull?.(data);
+        return data.slice(from, count === undefined ? undefined : from + count);
+    }
+    return data;
 }
 
 function fileDate(request: XMLHttpRequest): Date {
