@@ -176,11 +176,18 @@
 
     <dialog id="install" aria-labelledby="install-heading">
       <h2 id="install-heading">Instalar juego</h2>
-      <p>Guarda el juego en este navegador para abrirlo sin volver a elegir el archivo. Los juegos no se envían a Dropbox.</p>
-      <button class="button primary" id="choose-install">Elegir archivo</button>
-      <button class="button secondary" id="install-url">Instalar desde URL</button>
+      <div id="install-options">
+        <p>Guarda el juego en este navegador para abrirlo sin volver a elegir el archivo. Los juegos no se envían a Dropbox.</p>
+        <button class="button primary" id="choose-install">Elegir archivo</button>
+        <button class="button secondary" id="install-url">Instalar desde URL</button>
+      </div>
+      <div id="install-transfer" hidden>
+        <div id="install-name"></div>
+        <progress id="install-progress" aria-label="Progreso de instalación"></progress>
+        <div class="transfer-detail"><span id="install-bytes"></span><strong id="install-percent"></strong></div>
+      </div>
       <p id="install-status" role="status"></p>
-      <form method="dialog"><button class="button secondary">Volver</button></form>
+      <form method="dialog"><button id="install-back" class="button secondary">Volver</button></form>
     </dialog>
     <dialog id="url-dialog" aria-labelledby="url-dialog-heading">
       <h2 id="url-dialog-heading">Cargar desde URL</h2>

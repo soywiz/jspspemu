@@ -20,7 +20,9 @@ const keys = new Map<string, Command>([
 
 export function setupMenu(home: () => void, back: () => void) {
     const launcher = document.getElementById('launcher')!;
-    const tabs = Array.from(launcher.querySelectorAll<HTMLButtonElement>('.tabs button'));
+    const bar = launcher.querySelector<HTMLElement>('.tabs')!;
+    const tabs = Array.from(bar.querySelectorAll('button'));
+    const motion = matchMedia('(prefers-reduced-motion: no-preference)');
     const sections = tabs.map(button => document.getElementById(button.getAttribute('aria-controls')!)!);
     const selection = new Map<HTMLElement, HTMLElement>();
     let current = 0;
@@ -29,17 +31,36 @@ export function setupMenu(home: () => void, back: () => void) {
 
     function highlight(item: HTMLElement, focus: boolean) {
         const scope = sections[current];
-        selection.get(scope)?.removeAttribute('data-selected');
+        const previous = selection.get(scope);
+        if (previous === item && !focus) return;
+        // Selection changes row heights. Animate the visual displacement while
+        // keeping hit testing, scrolling and keyboard focus on the new layout.
+        const moving = focus && previous && previous !== item && motion.matches && item.matches('.entry');
+        const rows = moving ? Array.from(scope.querySelectorAll<HTMLElement>('.entry')) : [];
+        const before = rows.map(row => row.getBoundingClientRect().top);
+        previous?.removeAttribute('data-selected');
         selection.set(scope, item);
         item.setAttribute('data-selected', '');
         if (focus) {
             item.focus({preventScroll: true});
             item.scrollIntoView({block: 'nearest', inline: 'nearest'});
         }
+        for (const row of rows) {
+            for (const animation of row.getAnimations()) if (animation.id === 'move-row') animation.cancel();
+        }
+        const after = rows.map(row => row.getBoundingClientRect().top);
+        rows.forEach((row, i) => {
+            const shift = Math.max(-48, Math.min(48, before[i] - after[i]));
+            if (!shift && row !== item) return;
+            row.animate([{transform: `translateY(${shift}px) scale(${row === item ? .91 : 1})`}, {transform: 'none'}],
+                {id: 'move-row', duration: 235, easing: 'cubic-bezier(.16,.76,.26,1)'});
+        });
     }
 
     function select(index: number, focus = true) {
+        launcher.style.setProperty('--slide', index < current ? '-38px' : '38px');
         current = (index + tabs.length) % tabs.length;
+        bar.style.setProperty('--tab', String(current));
         tabs.forEach((tab, i) => {
             tab.setAttribute('aria-pressed', String(current === i));
             sections[i].hidden = current !== i;

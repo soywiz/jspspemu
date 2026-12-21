@@ -4,6 +4,7 @@ import '../src/emu/global';
 import {PspCtrlButtons as Button} from '../src/core/controller';
 import {Html5Touch} from '../src/html5/Html5Touch';
 import {padCommand} from '../src/ui/console_menu';
+import {GameLibrary} from '../src/ui/game_library';
 
 function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
@@ -16,6 +17,10 @@ export function checkLauncher() {
     check(!!document.querySelector('#games #choose-file[data-selected]'), 'Local files must be selected on startup');
     key('ArrowDown');
     check(!!document.querySelector('#install-game[data-selected]'), 'Install is the second action');
+    const motion = matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    check(!!document.querySelector('#install-game')!.getAnimations({subtree: true}).length === motion,
+        'The highlighted row must animate only with motion enabled');
+    check(!!document.querySelector('#waves .tide')!.getAnimations().length === motion, 'Wave motion preference');
     key('ArrowRight');
     check(!!document.querySelector('#demos:not([hidden]) .demo[data-selected]'), 'Keyboard enters the demo list');
     key('ArrowRight');
@@ -25,6 +30,44 @@ export function checkLauncher() {
     check(choice.textContent === backend.selectedOptions[0].text, 'Both selectors must display the same CPU backend');
     choice.click();
     key('Escape');
+}
+
+// Use a disposable browser context. Verify actual byte counts and cancellation
+// against the bundled ISO, without touching saves or connecting to Dropbox.
+export async function checkInstall() {
+    const library = new GameLibrary();
+    const blob = await (await fetch('samples/cube.iso')).blob();
+    const file = new File([blob], 'progress-' + crypto.randomUUID() + '.iso');
+    const token = new AbortController();
+    let written = 0;
+    try {
+        await library.install(file.name, file, token.signal, (bytes, total) => {
+            check(total === file.size && bytes >= written && bytes <= total, 'Incorrect progress');
+            written = bytes;
+        });
+        check(written === file.size, 'The progress bar must reach the actual size');
+        check((await library.open(file.name)).size === file.size, 'The complete file must be playable');
+        check((await library.info(file.name)).title === 'Cube sample', 'Preserve the metadata');
+    } finally {
+        await library.remove(file.name);
+    }
+    const large = new File(Array(32).fill(blob), file.name);
+    await library.install(large.name, large, token.signal, (bytes, total) => {
+        if (bytes > 0 && bytes < total) token.abort();
+    }).catch(error => {
+        if (error.name !== 'AbortError') throw error;
+    });
+    check(token.signal.aborted && !(await library.names()).includes(file.name), 'Cancelled installs cannot appear as games');
+    let received = 0;
+    try {
+        await library.install(file.name, new Response(blob.stream()), new AbortController().signal, (bytes, total) => {
+            if (!total) received = bytes;
+        });
+        check(received === blob.size, 'Count bytes even when the response has no Content-Length');
+        check((await library.open(file.name)).size === blob.size, 'Save the complete streamed response');
+    } finally {
+        await library.remove(file.name);
+    }
 }
 
 export function checkTouch() {

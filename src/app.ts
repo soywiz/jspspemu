@@ -475,27 +475,54 @@ async function install(source: File | URL) {
     if (download) return;
     const token = download = new AbortController();
     const info = element('install-status');
-    info.textContent = source instanceof URL ? 'Descargando…' : 'Instalando…';
-    const options = [element<HTMLButtonElement>('choose-install'), element<HTMLButtonElement>('install-url')];
-    options.forEach(button => button.disabled = true);
+    const bar = element<HTMLProgressElement>('install-progress');
+    const amount = element('install-bytes');
+    const percent = element('install-percent');
+    const back = element('install-back');
+    const name = source instanceof URL ? urlGameName(source) : source.name;
+    const sizes = new Intl.NumberFormat('es-ES', {style: 'unit', unit: 'megabyte', maximumFractionDigits: 1});
+    element('install-options').hidden = true;
+    element('install-transfer').hidden = false;
+    element('install-name').textContent = name;
+    back.textContent = 'Cancelar';
+    back.focus();
+    info.textContent = '';
+    let nextUpdate = 0;
+    function report(written: number, total: number) {
+        // Fetch may deliver thousands of small chunks per second.
+        if (written && written !== total) {
+            const now = performance.now();
+            if (now < nextUpdate) return;
+            nextUpdate = now + 50;
+        }
+        const known = total > 0 && written <= total;
+        if (known) {
+            bar.max = total;
+            bar.value = written;
+        } else bar.removeAttribute('value');
+        const done = known && total === written;
+        const verb = source instanceof URL ? 'Descargando' : 'Copiando';
+        amount.textContent = done ? 'Finalizando instalación…' : verb + ' · ' + sizes.format(written / 1e6) +
+            (known ? ' de ' + sizes.format(total / 1e6) : '');
+        percent.textContent = known ? Math.floor(100 * written / total) + ' %' : '';
+    }
+    report(0, 0);
     try {
-        let file: File;
-        if (source instanceof URL) {
-            const response = await fetch(source, {signal: token.signal});
-            if (!response.ok) throw new Error('HTTP ' + response.status);
-            const blob = await response.blob();
-            file = new File([blob], urlGameName(source));
-        } else file = source;
-        if (token.signal.aborted) return;
-        info.textContent = 'Instalando ' + file.name + '…';
-        await library.install(file);
+        const data = source instanceof URL ? await fetch(source, {signal: token.signal}) : source;
+        if (data instanceof Response && !data.ok) throw new Error('HTTP ' + data.status);
+        await library.install(name, data, token.signal, report);
         if (!token.signal.aborted) installDialog.close();
-        await refreshLibrary(token.signal.aborted ? undefined : file.name);
+        await refreshLibrary(token.signal.aborted ? undefined : name);
     } catch (error) {
-        if (!token.signal.aborted) info.textContent = error instanceof DOMException && error.name === 'ConstraintError' ?
-            'Ya hay un juego instalado con ese nombre.' : explain(error);
+        if (!token.signal.aborted) {
+            token.abort();
+            info.textContent = error instanceof DOMException && error.name === 'ConstraintError' ?
+                'Ya hay un juego instalado con ese nombre.' : explain(error);
+        }
     } finally {
-        options.forEach(button => button.disabled = false);
+        element('install-options').hidden = false;
+        element('install-transfer').hidden = true;
+        back.textContent = 'Volver';
         download = undefined;
     }
 }

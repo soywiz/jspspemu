@@ -70,15 +70,30 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .launcher, .screen-message { background: radial-gradient(ellipse at 76% 57%, #149bdb 0%, transparent 58%), linear-gradient(155deg,#071d52 1%,#0751a7 48%,#064590 70%,#071945); }
 .wallpaper { overflow: hidden; background: radial-gradient(ellipse at 95% 47%, #3defff63, transparent 47%), radial-gradient(ellipse at 3% 57%, #00bce441, transparent 34%); }
 #waves { width: 100%; height: 100%; stroke: none; }
-.tide, .swell { transform-origin: center; }
+.tide, .swell, .lights { transform-origin: center; }
 @media (prefers-reduced-motion:no-preference) {
-    .tide { animation: tide 14s ease-in-out infinite alternate; }
-    .swell { animation: tide 10s ease-in-out -6s infinite alternate-reverse; }
-    .lights { animation: drift 20s linear infinite alternate; }
-    @keyframes tide { to { transform: translateY(3%) scaleY(.84) rotate(-4deg); } }
-    @keyframes drift { to { transform: translate(2%, -5%); opacity: .5; } }
-    @keyframes appear { from { opacity: 0; transform: translateX(16px); } }
-    .pages section:not([hidden]) { animation: appear .26s ease-out; }
+    .tide { animation: tide 7s ease-in-out infinite alternate; }
+    .swell { animation: swell 5.6s ease-in-out -3s infinite alternate; }
+    .lights { animation: drift 12s ease-in-out infinite alternate; }
+    @keyframes tide {
+        from { transform: translate(-4%, -3%) scale(1.05, 1.05) skewY(-2deg); }
+        to { transform: translate(6%, 5%) scale(1.13, .78) skewY(4deg); }
+    }
+    @keyframes swell {
+        from { transform: translate(7%, 4%) scale(1.2, .85) skewY(3deg); }
+        to { transform: translate(-6%, -6%) scale(1.14, 1.22) skewY(-4deg); }
+    }
+    @keyframes drift { to { transform: translate(4%, -9%) scale(1.14); opacity: .55; } }
+    @keyframes appear { from { opacity: 0; transform: translateX(var(--slide, 38px)); } }
+    .pages section:not([hidden]) { animation: appear .32s cubic-bezier(.16,.76,.26,1); }
+    @keyframes reveal { from { opacity: 0; transform: translateY(-5px); } }
+    .entry[data-selected] small { animation: reveal .24s ease-out; }
+    .tabs::after { transition: transform .33s cubic-bezier(.18,.8,.2,1); }
+    .demo { transition: background .2s, padding-left .22s; }
+    .demo[data-selected] { padding-left: 1.25em; }
+}
+@media (prefers-reduced-motion:reduce) {
+    .launcher *, .launcher *::before, .launcher *::after { transition: none !important; }
 }
 .tabs { position: absolute; top: 17%; left: 50%; transform: translateX(-50%); display: flex; }
 .tabs button { width: var(--col); position: relative; display: grid; justify-items: center; gap: .55em; font-size: clamp(15px,1.35vw,25px);
@@ -87,13 +102,14 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .tabs button:hover, .tabs button[aria-pressed=true] { color: white; }
 .tabs button[aria-pressed=true] { font-weight: 600; }
 .tabs button[aria-pressed=true] svg { transform: scale(1.22); filter: drop-shadow(0 0 10px #d1f6ff90); }
-.tabs button[aria-pressed=true]::after {
-    content: ''; width: 82%; position: absolute; height: 2px; bottom: -.76em;
+.tabs::after {
+    content: ''; width: 20.5%; left: 2.25%; position: absolute; height: 2px; bottom: -.76em;
+    transform: translateX(calc(var(--tab,0) * var(--col))); pointer-events: none;
     background: linear-gradient(90deg, transparent, white, transparent); filter: drop-shadow(0 0 4px #cdfcff);
 }
 .pages { position: absolute; inset: 36.5% var(--edge) 12% calc(var(--start) - var(--icon) * .66); }
 .pages section { height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #b7e9ff55 transparent; padding-left: calc(var(--icon) * .16); }
-.entry { display: flex; align-items: center; gap: calc(.42 * var(--icon)); min-height: 10.4dvh; padding: 8px 0; text-align: left;
+.entry { display: flex; align-items: center; gap: calc(.42 * var(--icon)); min-height: 10.4dvh; padding: 8px 0; text-align: left; transform-origin: left center;
     font-size: clamp(19px, 2vw, 38px); line-height: 1.13; font-weight: 410; letter-spacing: -.022em;
     color: #e7f6ffe0; transition: color .18s, text-shadow .18s; text-shadow: 0 2px 6px #00133db0; }
 .entry > svg { width: var(--icon); height: calc(var(--icon) * .58); stroke-width: 1.6; filter: drop-shadow(0 2px 4px #00295677); }
@@ -489,6 +505,19 @@ dialog #game-url, .share-field input { flex: 1; }
 #installed-games .entry[data-selected] .game-name { white-space: normal; overflow-wrap: anywhere; font-size: .77em; }
 .remove-game { flex: none; opacity: .7; width: 44px; height: 44px; border-radius: 50%; }
 .remove-game:is(:hover, :focus-visible) { opacity: 1; background: #d3ecff33; }
+#install-name { font-size: 16px; overflow-wrap: anywhere; }
+#install-progress { appearance: none; display: block; width: 100%; height: 9px; margin: 20px 0 11px;
+    background: #041934; border: 0; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px #bdefff30; }
+#install-progress::-webkit-progress-bar { background: transparent; }
+#install-progress::-webkit-progress-value { background: linear-gradient(90deg, #079ff3, #9ffbff); border-radius: 12px; }
+#install-progress::-moz-progress-bar { background: #72edff; }
+#install-progress:indeterminate { background: linear-gradient(90deg, #041934 25%, #64ecff, #041934 75%) 50% / 200% 100%; }
+@media (prefers-reduced-motion:no-preference) {
+    #install-progress:indeterminate { animation: installing 1.15s ease-in-out infinite alternate; }
+    @keyframes installing { from { background-position: 110%; } to { background-position: -10%; } }
+}
+.transfer-detail { display: flex; justify-content: space-between; gap: .6em; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+#install-percent { color: var(--accent); white-space: nowrap; }
 #state-dialog select { width: 100%; }
 .developer-panel[open] { inset: 12px 12px auto auto; width: 510px; }
 .backend-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
