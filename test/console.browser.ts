@@ -48,6 +48,33 @@ function checkWaveShape(motion: boolean) {
     }
 }
 
+export function checkBackdrop() {
+    const install = document.querySelector<HTMLDialogElement>('#install')!;
+    const url = document.querySelector<HTMLDialogElement>('#url-dialog')!;
+    const back = url.querySelector<HTMLButtonElement>('form[method=dialog] button')!;
+    const tap = (pointerType: string, start: number, end = start, y?: number) => {
+        for (const type of ['pointerdown', 'pointerup', 'click']) {
+            const pos = type === 'pointerdown' ? start : end;
+            url.dispatchEvent(new PointerEvent(type, {bubbles: true, isPrimary: true, pointerType, clientX: pos, clientY: y ?? pos}));
+        }
+    };
+    document.getElementById('install-game')!.click();
+    document.getElementById('install-url')!.click();
+    const {left, top} = url.getBoundingClientRect();
+    tap('mouse', 1);
+    tap('touch', left + 2, left + 2, top + 2);
+    tap('touch', left + 2, left - 2, top + 2);
+    tap('touch', 1, 50);
+    check(url.open, 'Only a touch tap on the backdrop goes back');
+    back.disabled = true;
+    tap('touch', 1);
+    check(url.open, 'Respect a disabled Back button');
+    back.disabled = false;
+    tap('touch', 1);
+    check(!url.open && install.open, 'One outside tap goes back exactly one level');
+    install.close();
+}
+
 export function checkTabViewport() {
     const player = document.getElementById('canvas_container')!;
     const settings = document.getElementById('settings')!;

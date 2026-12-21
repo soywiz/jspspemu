@@ -21,6 +21,30 @@ const keys = new Map<string, Command>([
 ]);
 
 export function setupMenu(home: () => void, back: () => void) {
+    // A native dialog reports backdrop hits on the dialog itself, as it
+    // does for padding. Wait for click so the tap cannot reach the page below.
+    for (const modal of document.querySelectorAll<HTMLDialogElement>('dialog:not(#psp-system-dialog)')) {
+        const backButton = modal.querySelector<HTMLButtonElement>('form[method=dialog] button:not([type=button])');
+        if (!backButton) continue;
+        const outside = (event: MouseEvent) => {
+            const rect = modal.getBoundingClientRect();
+            return event.target === modal && (event.clientX < rect.left || event.clientX > rect.right ||
+                event.clientY < rect.top || event.clientY > rect.bottom);
+        };
+        let start: PointerEvent | undefined;
+        modal.addEventListener('pointerdown', event => {
+            start = event.isPrimary && event.pointerType === 'touch' && outside(event) ? event : undefined;
+        });
+        modal.addEventListener('pointercancel', () => { start = undefined; });
+        modal.addEventListener('click', event => {
+            const down = start;
+            start = undefined;
+            if (down && outside(event) && Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 12) {
+                backButton.click();
+            }
+        });
+    }
+
     const launcher = document.getElementById('launcher')!;
     setupMenuAudio(launcher);
     const bar = launcher.querySelector<HTMLElement>('.tabs')!;
