@@ -15,12 +15,27 @@ export function checkLauncher() {
     const pad = (index: number) => padCommand({buttons: Array.from({length: 16}, (_, i) => ({pressed: i === index})), axes: [0, 0]} as unknown as Gamepad);
     check(pad(10) === 'home' && pad(0) === 'enter' && pad(13) === 'down' && pad(14) === 'left', 'Gamepad navigation');
     check(!!document.querySelector('#games #choose-file[data-selected]'), 'Local files must be selected on startup');
+    // Finish the section's horizontal entrance before measuring vertical navigation.
+    for (const animation of document.querySelector('#games')!.getAnimations()) animation.finish();
+    const centers = () => Array.from(document.querySelectorAll('#games > .entry > :first-child'), icon => {
+        const r = icon.getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    const initial = centers();
+    const aligned = () => centers().every(([x, y], i) =>
+        Math.abs(x - initial[i][0]) < 1 && Math.abs(y - initial[i][1]) < 1);
     key('ArrowDown');
     check(!!document.querySelector('#install-game[data-selected]'), 'Install is the second action');
     const motion = matchMedia('(prefers-reduced-motion: no-preference)').matches;
     check(!!document.querySelector('#install-game')!.getAnimations({subtree: true}).length === motion,
         'The highlighted row must animate only with motion enabled');
     check(!!document.querySelector('#waves .tide')!.getAnimations().length === motion, 'Wave motion preference');
+    check(aligned(), 'The zoom must begin at each icon center');
+    const changes = document.querySelector('#games')!.getAnimations({subtree: true});
+    for (const change of changes) change.currentTime = 90;
+    check(aligned(), 'Menu icons must stay centered during the transition');
+    for (const change of changes) change.finish();
+    check(aligned(), 'Selection must not move the surrounding rows');
     key('ArrowRight');
     check(!!document.querySelector('#demos:not([hidden]) .demo[data-selected]'), 'Keyboard enters the demo list');
     key('ArrowRight');
