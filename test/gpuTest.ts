@@ -4156,6 +4156,38 @@ describe('gpu', () => {
         }
     });
 
+    it('checks unchanged texture ranges once per strip batch and waits for a new overlapping level', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const op = GpuOpCodes, cmd = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const strip = cmd(op.PRIM, PrimitiveType.TriangleStrip << 16 | 3);
+        const commands = [
+            cmd(op.VERTEXTYPE, (NumericEnum.Short << 7) | NumericEnum.Short),
+            cmd(op.VADDR, 0x10100), cmd(op.TEXTUREMAPENABLE, 1), cmd(op.FRAMEBUFWIDTH, 512),
+            cmd(op.TMODE, 1 << 16), cmd(op.TFLT, 0x107), cmd(op.TEXADDR0, 0x100000), cmd(op.TEXBUFWIDTH0, 0x40010),
+            cmd(op.TEXADDR1, 0x101000), cmd(op.TEXBUFWIDTH1, 0x40008),
+            strip, cmd(op.NOP), strip, cmd(op.NOP), strip, cmd(op.NOP), strip,
+            cmd(op.TEXADDR1, 0), strip, cmd(op.END),
+        ];
+        commands.forEach((value, i) => memory.sw(0x10000 + i * 4, value));
+        const check = gpu.textureReadsRenderTarget.bind(gpu);
+        let misses = 0, waits = 0;
+        gpu.textureReadsRenderTarget = (...args) => {
+            const overlap = check(...args);
+            if (!overlap && args[0].texture.mipmaps[1].address === 0x04101000) misses++;
+            return overlap;
+        };
+        gpu.onDrawBatches.add(() => { waits++; gpu.sync(); });
+        try {
+            gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            assert.equal(waits, 1);
+            assert.equal(misses, 1);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('rejects disjoint mip reads without scanning targets and expands the bounds for new writes', () => {
         const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
         const data = new GpuState().data, base = Memory.DEFAULT_FRAME_ADDRESS;

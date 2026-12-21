@@ -349,8 +349,10 @@ export class PspGpuList {
 
 	primBatchPrimitiveType: number = -1;
     private batchCull?: number;
+    private batchTextureChecked = false;
 
 	finishPrimBatch(footprint?: TextureFootprint) {
+        this.batchTextureChecked = false;
 		if (this.gpu.drawBuffer.hasElements) {
 			this.batchPrimCount = 0;
             const primitive = this.primBatchPrimitiveType;
@@ -490,13 +492,18 @@ export class PspGpuList {
 			switch (op) {
 				case Op.PRIM: {
                     const tile = this.gpu.drawBuffer.screenTile(state, param3(p, 16), param16(p, 0), this.vertexInfo);
-                    if (this.gpu.textureReadsRenderTarget(state, false, tile?.footprint)) {
-                        this.finishPrimBatch();
-                        if (this.gpu.renderBarrier(this)) {
-                            // Retry this instruction once WebGPU has made the texture visible in VRAM.
-                            current4 = instructionPC4;
-                            break loop;
-                        }
+                    // A change to any texture range ends the batch. Indexed
+                    // meshes also invalidate the check when adding a target.
+                    // A tile only checks part of the image, so never reuse its result.
+                    if (tile || !this.batchTextureChecked) {
+                        if (this.gpu.textureReadsRenderTarget(state, false, tile?.footprint)) {
+                            this.finishPrimBatch();
+                            if (this.gpu.renderBarrier(this)) {
+                                // Retry this instruction once WebGPU has made the texture visible in VRAM.
+                                current4 = instructionPC4;
+                                break loop;
+                            }
+                        } else this.batchTextureChecked = !tile;
                     }
                     this.current4 = current4;
 					localPrimCount++;
@@ -706,7 +713,8 @@ export class PspGpuList {
             this.gpu.drawBuffer.canJoinTriangleList(state, vertexInfo, vertexCount);
         const batchIndexed = vertexInfo.hasIndex && this.gpu.drawBuffer.canBatchIndexedMesh(state, vertexInfo, primitiveType, vertexCount);
         const batchType = batchIndexed ? PrimitiveType.Triangles : primitiveType;
-        if ((!joinStrip && this.primBatchPrimitiveType !== batchType) || (vertexInfo.hasIndex && !batchIndexed)) this.finishPrimBatch();
+        if (((!joinStrip && this.primBatchPrimitiveType !== batchType) || (vertexInfo.hasIndex && !batchIndexed)) &&
+            this.gpu.drawBuffer.hasElements) this.finishPrimBatch();
         if (primitiveType !== PrimitiveType.KeepPrevious) this.continuation.reset(primitiveType);
         if (vertexCount <= 0) return PrimAction.NOTHING;
 
@@ -768,7 +776,10 @@ export class PspGpuList {
                 if (batchIndexed) {
                     // Track the pending draw before the next PRIM checks for a
                     // read of this framebuffer, even if the state stays the same.
-                    if (!this.gpu.drawBuffer.hasElements) this.gpu.trackRenderTargets(state.data, batchType);
+                    if (!this.gpu.drawBuffer.hasElements) {
+                        this.gpu.trackRenderTargets(state.data, batchType);
+                        this.batchTextureChecked = false;
+                    }
                     this.gpu.drawBuffer.addIndexedMesh(vertexInput, vertexSize, indices, primitiveType);
                     return PrimAction.NOTHING;
                 }
