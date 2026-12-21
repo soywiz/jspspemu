@@ -20,6 +20,8 @@ import {DebugOverlay, type DebugRenderer} from './emulator_overlay';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListMailbox} from './ge_list_protocol';
 import {playerAssetUrl} from './player_execution';
+import {serveSaveMirror} from './save_mirror_port';
+import type {SaveMirror} from '../hle/vfs/vfs_storage';
 import {type GpuWorkerControl, type GpuWorkerReply} from './gpu_worker_protocol';
 
 type CpuResult = Extract<EmulatorWorkerReply, {kind: 'result'}>;
@@ -32,6 +34,7 @@ interface PlayerSession {
     mailbox: GeListMailbox;
     audio: Set<number>;
     cameraFramePending?: boolean;
+    saves?: MessagePort;
     dialogs: Map<number, AbortController>;
     cpuReplies: Map<number, Reply<CpuResult>>;
     geReplies: Map<number, Reply<GpuWorkerReply>>;
@@ -203,7 +206,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.webgpuCanvas = webgpu;
     }
 
-    async load(source: string | File, backend: CpuBackend) {
+    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror) {
         this.stop();
         const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
         const ge = new Worker(playerAssetUrl('gpu_worker.js'));
@@ -234,10 +237,19 @@ export class WorkerEmulatorController implements DebugRenderer {
             this.geReady = true;
             this.redrawLastTransfer();
             if (this.presentation) this.setPresentation(this.presentation);
-            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend,
+            const transfer: Transferable[] = [canvas, channel.port1];
+            let saves: MessagePort | undefined;
+            if (mirror) {
+                const {port1, port2} = new MessageChannel();
+                session.saves = port1;
+                serveSaveMirror(port1, mirror);
+                saves = port2;
+                transfer.push(port2);
+            }
+            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend, saves,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, canvas, ram,
-                mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, [canvas, channel.port1]);
+                mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);
             this.overlay.setGameActive(true);
             if (result.title) document.title = `${result.title} - jspspemu`;
             return result.title;
@@ -254,6 +266,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.onCameraRequest?.();
         this.geReady = false;
         session.cpu.terminate();
+        session.saves?.close();
         session.ge.terminate();
         for (const replies of [session.cpuReplies, session.geReplies]) {
             for (const reply of replies.values()) reply.reject(error);

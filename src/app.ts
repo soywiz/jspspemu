@@ -329,7 +329,8 @@ async function changeState(saving: boolean) {
         if (saving) await controller.saveState(slot);
         else await controller.loadState(slot);
         if (launch === launchSequence) {
-            notice(t(saving ? 'Estado guardado en la ranura' : 'Estado cargado de la ranura') + ' ' + slot);
+            if (saving && dropbox.warning) notice(dropbox.warning, true);
+            else notice(t(saving ? 'Estado guardado en la ranura' : 'Estado cargado de la ranura') + ' ' + slot);
         }
     } catch (error) {
         if (launch === launchSequence) {
@@ -411,7 +412,7 @@ async function load(source: string | File) {
         const emulator = await initializeController();
         emulator.setLanguage(pspLanguage());
         emulator.showDeveloperTools(developerPanel.open);
-        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend);
+        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, dropbox.mount());
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
         game.title = game.textContent;
@@ -851,7 +852,7 @@ element('copy-link').addEventListener('click', async () => {
 
 
 showHome(true);
-setupMemoryStick();
-setupDropbox(confirmAction, () => playing || loading, () => menu.select(2));
+const dropbox = setupDropbox(confirmAction, () => playing || loading, () => menu.select(2), text => notice(text, true));
+setupMemoryStick(() => dropbox.mount(true));
 const fragment = location.hash.slice(1);
 if (fragment && !new URLSearchParams(fragment).has('access_token')) void load(fragment);

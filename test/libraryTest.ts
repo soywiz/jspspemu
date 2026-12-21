@@ -1,8 +1,7 @@
 import {assert, describe, it} from './@microtest';
 import {Config, pspLanguageTags} from '../src/hle/config';
 import {PspLanguages} from '../src/hle/structs';
-import {StorageVfs} from '../src/hle/vfs/vfs_storage';
-import {isSavePath} from '../src/ui/cloud';
+import {isSavePath, StorageVfs} from '../src/hle/vfs/vfs_storage';
 
 describe('game library', () => {
     it('matches browser language preferences to all twelve PSP language IDs', () => {

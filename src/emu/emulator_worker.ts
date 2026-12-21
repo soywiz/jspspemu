@@ -10,6 +10,7 @@ import {Emulator, saveStateSlots} from './emulator';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListClient} from './ge_list_client';
 import {GeListMailbox} from './ge_list_protocol';
+import {workerSaveMirror} from './save_mirror_port';
 
 Microtask.useMessageChannel = true;
 const reply = (message: EmulatorWorkerReply, transfer: Transferable[] = []) => self.postMessage(message, {transfer});
@@ -54,6 +55,7 @@ class WorkerRuntime {
         this.input = new SharedInputContributor(new WorkerInput(launch.input));
         const {memory} = createSharedMemory(launch.ram);
         const emulator = this.emulator = new Emulator(memory);
+        if (launch.saves) emulator.saveMirror = workerSaveMirror(launch.saves);
         emulator.canvas = launch.canvas;
         // Preserve the host references in saves created by the main-thread player.
         emulator.webgpu_canvas = new OffscreenCanvas(0, 0);

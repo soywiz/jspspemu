@@ -12,6 +12,7 @@ import { Html5Battery } from '../html5/Html5Battery';
 import { Html5Icons } from '../html5/Html5Icons';
 import { Html5Touch } from '../html5/Html5Touch';
 import { Emulator } from './emulator';
+import type {SaveMirror} from '../hle/vfs/vfs_storage';
 import type { SystemMessageOptions } from './context';
 import { DebugOverlay } from './emulator_overlay';
 import { WorkerPspDrawDriver } from './gpu_worker_driver';
@@ -144,8 +145,9 @@ export class EmulatorController {
         Microtask.execute();
     }
 
-    async load(source: string | File, backend: CpuBackend) {
+    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror) {
         this.stop();
+        this.emulator.saveMirror = saves;
         this.canvasFrames = 0;
         await this.driver.reset();
         this.emulator.cpuConfig.backend = backend;

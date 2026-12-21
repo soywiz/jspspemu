@@ -1,5 +1,5 @@
 import {t} from './locale';
-import {memoryStickDirectories, StorageVfs} from '../hle/vfs/vfs_storage';
+import {memoryStickDirectories, type SaveMirror, StorageVfs} from '../hle/vfs/vfs_storage';
 
 function sizeLabel(bytes: number) {
     const unit = Math.min(3, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
@@ -7,8 +7,8 @@ function sizeLabel(bytes: number) {
     return number.format(bytes / 1024 ** unit) + ' ' + ['B', 'KiB', 'MiB', 'GiB'][unit];
 }
 
-export function setupMemoryStick() {
-    const card = new StorageVfs('psp_storage', memoryStickDirectories);
+export function setupMemoryStick(mount: () => SaveMirror | undefined) {
+    let card: StorageVfs;
     const dialog = document.querySelector<HTMLDialogElement>('#stick')!;
     const path = document.getElementById('stick-path')!;
     const entries = document.getElementById('stick-entries')!;
@@ -88,6 +88,7 @@ export function setupMemoryStick() {
         entries.replaceChildren();
     };
     document.getElementById('show-stick')!.onclick = () => {
+        card = new StorageVfs('psp_storage', memoryStickDirectories, mount());
         folders.length = 0;
         dialog.showModal();
         void browse();
