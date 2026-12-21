@@ -707,7 +707,7 @@ describe('save states', () => {
             const context = emulator.context;
             context.symbolLookup = {getSymbolAt: () => null};
             const bindings = new StateBindings(context, emulator['stateReferences']());
-            emulator['persistentState'] = {game: 'capture', bindings, available: new Set()};
+            emulator['persistentState'] = {game: 'capture', directory: 'PSP/SAVESTATES/CAPTURE/', bindings, available: new Map()};
             const storage = emulator['storageVfs'];
             const address = 0x08001000;
             let visits = 0;
@@ -744,7 +744,7 @@ describe('save states', () => {
             const context = emulator.context;
             context.symbolLookup = {getSymbolAt: () => null};
             const bindings = new StateBindings(context, emulator['stateReferences']());
-            emulator['persistentState'] = {game: 'fallback', bindings, available: new Set()};
+            emulator['persistentState'] = {game: 'fallback', directory: 'PSP/SAVESTATES/FALLBACK/', bindings, available: new Map()};
             const storage = emulator['storageVfs'];
             const file = await storage.openPromiseAsync('live.dat', FileOpenFlags.Create | FileOpenFlags.Write, 0);
             const root = Object.assign(context, {file, callback: undefined as (() => number) | undefined});
@@ -771,12 +771,59 @@ describe('save states', () => {
         }
     });
 
+    it('groups slots by game ID, preserves the executable name and prefers grouped states over flat files', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        try {
+            const card = emulator['storageVfs'];
+            const folder = 'PSP/SAVESTATES/';
+            const id = 'TEST-00001';
+            const address = 0x08001000;
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            emulator.context.gameId = id;
+            const prepare = () => emulator['preparePersistedState'](Uint8Array.of(1, 2).buffer);
+            await prepare();
+            const game = emulator['persistentState']!.game;
+            assert.ok(game.startsWith(id + '-'));
+            emulator.memory.sb(address, 12);
+            await emulator.saveState();
+            const root = await card.browseAsync(folder.slice(0, -1));
+            assert.equal(root.length, 1);
+            assert.ok(root[0].isDirectory);
+            assert.equal(root[0].name, id);
+            const file = game + '.state';
+            const previous = await card.readAllAsync(folder + id + '/' + file);
+            // Simulate a state made by an older player, then save the same slot again.
+            await card.replaceFilesAsync([{path: folder + file, data: previous}, {path: folder + id + '/' + file, data: null}]);
+            await prepare();
+            emulator.memory.sb(address, 0);
+            await emulator.loadState();
+            assert.equal(emulator.memory.lbu(address), 12);
+            emulator.memory.sb(address, 34);
+            await emulator.saveState();
+            await emulator.saveState(3);
+            await prepare();
+            emulator.memory.sb(address, 0);
+            await emulator.loadState();
+            assert.equal(emulator.memory.lbu(address), 34);
+            assert.ok(emulator.hasStateInSlot(3));
+            const names = (await card.browseAsync(folder + id)).map(file => file.name).sort();
+            assert.equal(names.join(), [file, game + '-slot-3.state'].sort().join());
+            await emulator['preparePersistedState'](Uint8Array.of(1, 3).buffer);
+            assert.ok(!emulator.hasSavedState && !emulator.hasStateInSlot(3));
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('updates slot availability after another device publishes a state during play', async () => {
         const emulator = new Emulator(createMemory());
         emulator.start();
         try {
             const bindings = new StateBindings(emulator.context, emulator['stateReferences']());
-            emulator['persistentState'] = {game: 'refresh', bindings, available: new Set([1])};
+            emulator['persistentState'] = {game: 'refresh', directory: 'PSP/SAVESTATES/REFRESH/', bindings,
+                available: new Map([[1, 'PSP/SAVESTATES/refresh.state']])};
             const card = emulator['storageVfs'];
             await card.replaceFilesAsync([{path: 'PSP/SAVESTATES/refresh-slot-3.state', data: new ArrayBuffer(8)}]);
             await emulator.refreshStateSlots();

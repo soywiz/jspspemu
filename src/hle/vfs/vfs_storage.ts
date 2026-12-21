@@ -15,6 +15,7 @@ export function isSavePath(path: string) {
 // A mounted stick also exposes folders created by hand and homebrew saves.
 // The player supplies the standard directories even on a new, empty stick.
 const virtualFolder = /^(?:PSP(?:\/(?:SAVEDATA|SAVESTATES))?)?$/i;
+const stateSlot = /^PSP\/SAVESTATES\/(?:[A-Z0-9_-]+\/)?[^\/~\\:\0]+\.state$/i;
 export function isMirrorPath(path: string) {
     if (typeof path !== 'string' || virtualFolder.test(path) || /[\\:\0]/.test(path)) return false;
     if (/^(?:ISO|PSP\/GAME(?:\d{3})?)(?:\/|$)/i.test(path)) return false;
@@ -340,10 +341,10 @@ export class StorageVfs extends Vfs {
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
         await this.enqueue(async () => {
             const db = await this.database();
-            // A whole emulator slot has a known parent and needs no previous
-            // bytes. Stage it immediately, then check the revision on upload.
+            // A whole emulator slot needs no previous bytes. Stage it
+            // immediately, then check the revision on upload.
             const folders = files.filter(({path, data, previous}) => !this.mirror?.uploadOwner ||
-                previous !== undefined || data === null || !/^PSP\/SAVESTATES\/[^/~]+\.state$/i.test(path));
+                previous !== undefined || data === null || !stateSlot.test(path));
             // MAKEDATA can be followed by WRITE calls for additional files.
             // A pending SFO supplies the local version to compare and its
             // parent, even if the new payload does not exist in Dropbox yet.
@@ -370,6 +371,15 @@ export class StorageVfs extends Vfs {
                     key = node.key!;
                 } else {
                     if (previous !== undefined || data === null) throw missing(path);
+                    // Like other implicit parents in paths(), the game folder
+                    // exists locally as soon as its first file commits. Dropbox
+                    // creates the physical folder when that file is uploaded.
+                    const folder = parentPath(name);
+                    if (stateSlot.test(name) && parentPath(folder).toUpperCase() === 'PSP/SAVESTATES' &&
+                        !paths.has(folder.toLowerCase())) {
+                        const root = await this.requireParent(db, paths, folder);
+                        paths.set(folder.toLowerCase(), {name: joinPath(root, baseName(folder))});
+                    }
                     key = joinPath(await this.requireParent(db, paths, name), baseName(name));
                     const siblings = Array.from(replacements.values()).filter(file => parentPath(file.name) === parentPath(key));
                     const shortName = await this.newShortName(db, paths, key, undefined, siblings.map(file => file.shortName!));

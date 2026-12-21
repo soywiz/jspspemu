@@ -69,6 +69,7 @@ import {FileNotFoundError} from "../hle/vfs/errors";
 
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
+const stateRoot = 'PSP/SAVESTATES/';
 type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
 
 export class Emulator {
@@ -131,7 +132,7 @@ export class Emulator {
 
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
-    private persistentState?: {game: string, bindings: StateBindings, available: Set<number>};
+    private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
     captureDisplayFrame?: () => DisplayFrameState | undefined;
     restoreDisplayFrame?: (frame: DisplayFrameState | undefined) => void | Promise<void>;
     prepareDisplaySave?: () => Promise<boolean>;
@@ -147,7 +148,7 @@ export class Emulator {
 
     private stateFile(game: string, slot: number) {
         // Keep the original file name so existing states appear in slot 1.
-        return 'PSP/SAVESTATES/' + game + (slot === 1 ? '' : `-slot-${slot}`) + '.state';
+        return game + (slot === 1 ? '' : `-slot-${slot}`) + '.state';
     }
 
     private stateReferences() {
@@ -194,8 +195,9 @@ export class Emulator {
                     }
                 }, this.prepareDisplaySave);
                 if (persistent && data) {
-                    await storage.replaceFilesAsync([{path: this.stateFile(persistent.game, slot), data}]);
-                    persistent.available.add(slot);
+                    const path = persistent.directory + this.stateFile(persistent.game, slot);
+                    await storage.replaceFilesAsync([{path, data}]);
+                    persistent.available.set(slot, path);
                     if (this.persistentState === persistent) this.savedStates.delete(slot);
                 } else if (this.canvas) {
                     throw new Error('Persistent storage is unavailable for this launch.');
@@ -219,7 +221,7 @@ export class Emulator {
             if (!snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
             let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
             if (!snapshot && persistent) {
-                try { data = await storage.readAllAsync(this.stateFile(persistent.game, slot)); }
+                try { data = await storage.readAllAsync(persistent.available.get(slot)!); }
                 catch (error) {
                     if (error instanceof FileNotFoundError) persistent.available.delete(slot);
                     throw error;
@@ -524,7 +526,7 @@ export class Emulator {
         const game = id + '-' + digest + '-' + this.cpuConfig.backend;
         const bindings = new StateBindings(this.context, this.stateReferences());
         this.moduleManager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
-        this.persistentState = {game, bindings, available: new Set<number>()};
+        this.persistentState = {game, directory: stateRoot + id + '/', bindings, available: new Map()};
         await this.refreshStateSlots();
     }
 
@@ -532,11 +534,16 @@ export class Emulator {
         const persistent = this.persistentState;
         if (!persistent) return;
         const files = saveStateSlots.map(slot => this.stateFile(persistent.game, slot));
-        const existing = await this.storageVfs.filterExistingPaths(files);
+        // Existing flat files stay readable without moving large states on
+        // startup. A new per-game file takes priority for the same slot.
+        const existing = await this.storageVfs.filterExistingPaths(files.flatMap(name =>
+            [persistent.directory + name, stateRoot + name]));
         if (persistent !== this.persistentState) return;
         persistent.available.clear();
         for (const [index, slot] of saveStateSlots.entries()) {
-            if (existing.has(files[index])) persistent.available.add(slot);
+            const grouped = persistent.directory + files[index], flat = stateRoot + files[index];
+            if (existing.has(grouped)) persistent.available.set(slot, grouped);
+            else if (existing.has(flat)) persistent.available.set(slot, flat);
         }
     }
 

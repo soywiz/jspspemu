@@ -46,7 +46,9 @@ CI runs one integration suite split across six shards on the JavaScript dynarec.
 
 The browser player requires WebGPU and a secure context (HTTPS or localhost).
 
-Use **Save state (F2)** and **Load state (F3)** in the display toolbar to rewind the current offline game. The **Controls** dialog lists both shortcuts. Starting another game or reloading the page clears the quick-save slot. In-game Memory Stick saves use their own storage.
+Use **Save state (F2)** and **Load state (F3)** for the selected slot. The browser stores up to five slots per executable and CPU backend under `PSP/SAVESTATES/<game ID>/`. The filename includes the game ID, the SHA-1 of the executable and the CPU backend. Slots 2 through 5 add a suffix such as `-slot-3`. Existing files directly under `PSP/SAVESTATES/` remain readable when the corresponding per-game slot is absent.
+
+Games write their own progress under `PSP/SAVEDATA/`. With Dropbox connected, the player commits new saves and states to IndexedDB first and uploads them in the background. Wait for the sync confirmation before switching devices. Pending changes stay on the original device until the same account can finish the upload.
 
 ### More information:
 

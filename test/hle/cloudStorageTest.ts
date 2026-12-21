@@ -164,6 +164,21 @@ describe('Background save uploads', () => {
         }
     });
 
+    it('stages the first slot in a new game folder without waiting for Dropbox', async () => {
+        const cloud = dropbox();
+        const phone = connected(cloud.open()), desktop = connected(cloud.open());
+        const path = 'PSP/SAVESTATES/TEST00001/TEST00001-abc-javascript-slot-2.state';
+        await phone.card.replaceFilesAsync([{path, data: data(9)}]);
+        assert.equal(cloud.lists.length + cloud.downloads.length + cloud.uploads.length, 0);
+        assert.equal(new Uint8Array(await phone.card.readAllAsync(path))[0], 9);
+        assert.equal(cloud.lists.length, 0);
+        await phone.uploads.flush();
+        assert.equal(cloud.uploads.join(), '/' + path);
+        assert.ok(cloud.metadata.has('/PSP/SAVESTATES/TEST00001'));
+        assert.equal((await desktop.card.filterExistingPaths([path])).size, 1);
+        assert.equal(new Uint8Array(await desktop.card.readAllAsync(path))[0], 9);
+    });
+
     it('follows hand-made folders and moves outside the standard save directories without uploading games', async () => {
         const cloud = dropbox();
         const {card, uploads, db} = connected(cloud.open());
