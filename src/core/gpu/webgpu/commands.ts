@@ -72,7 +72,7 @@ export function rgbWriteMask(mask: number) {
 
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
     {component: GPUBlendComponent; constant?: number; alphaAdd?: boolean; doubleAlphaAdd?: boolean;
-        scaleDestination?: boolean; fixedSource?: number} | undefined {
+        scaleDestination?: boolean; fixedSource?: number; clearStencilOnDepthFail?: boolean} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. On RGB565 restrict this
@@ -132,14 +132,22 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         functionDestination === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA) {
         return {component: {operation: 'add', srcFactor: 'dst-alpha', dstFactor: 'one-minus-dst-alpha'}};
     }
-    // For additive draws with stencil replacement, a passing fragment must
-    // replace both values, and a failed one must leave both alone.
+    // Both depth outcomes can consume the mask. Only the RGB term depends
+    // on Z, so compare against a snapshot when depth writes are disabled.
+    const inverse = functionSource === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA;
     if (!precise && !mask && state.drawPixelFormat === PixelFormat.RGBA_8888 && equation === GuBlendingEquation.Add &&
-        functionSource === GuBlendingFactor.GU_DST_ALPHA && functionDestination === GuBlendingFactor.GU_FIX &&
-        (data[Op.DFIX] & 0xffffff) === 0xffffff && stencil.enabled && !(data[Op.PMSKA] & 255) &&
-        stencil.fail === StencilOperationEnum.Keep && stencil.zfail === StencilOperationEnum.Keep &&
-        stencil.zpass === StencilOperationEnum.Replace) {
-        return {component: {operation: 'add', srcFactor: 'dst-alpha', dstFactor: 'one'}};
+        unitDestination && stencil.enabled && !(data[Op.PMSKA] & 255)) {
+        if ((inverse || functionSource === GuBlendingFactor.GU_DST_ALPHA) && stencil.func === TestFunctionEnum.Always &&
+            stencil.zfail === StencilOperationEnum.Zero && stencil.zpass === StencilOperationEnum.Zero &&
+            state.depthTest.enabled && state.depthTest.mask && state.depthTest.func === TestFunctionEnum.GreaterOrEqual) {
+            return {component: {operation: 'add', srcFactor: inverse ? 'one-minus-dst-alpha' : 'dst-alpha', dstFactor: 'one'},
+                clearStencilOnDepthFail: true};
+        }
+        // With replacement on pass, a failed fragment must leave both values alone.
+        if (functionSource === GuBlendingFactor.GU_DST_ALPHA && stencil.fail === StencilOperationEnum.Keep &&
+            stencil.zfail === StencilOperationEnum.Keep && stencil.zpass === StencilOperationEnum.Replace) {
+            return {component: {operation: 'add', srcFactor: 'dst-alpha', dstFactor: 'one'}};
+        }
     }
     const srcFactor = nativeBlendFactor(functionSource, sourceFactors, data[Op.SFIX], precise);
     const dstFactor = nativeBlendFactor(functionDestination, destinationFactors, data[Op.DFIX], precise);
@@ -182,6 +190,10 @@ export interface PipelineState {
 const meshRequired = Effect.Triangle | Effect.Textured;
 const meshEffects = meshRequired | Effect.Lighting | Effect.Fog | Effect.Depth | Effect.ClampDepth | Effect.CullStrip | Effect.Magnify;
 
+function readsDestinationAlpha(blend?: GPUBlendComponent) {
+    return blend?.srcFactor === 'dst-alpha' || blend?.srcFactor === 'one-minus-dst-alpha';
+}
+
 export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?: GPUBlendComponent, effects = 0): PipelineState {
     const {clearing, clearFlags, culling, depthTest, stencil} = state;
     const cull = !clearing && culling.enabled && primitive !== PrimitiveType.Sprites;
@@ -195,7 +207,7 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
         texturedMesh: (effects & meshRequired) === meshRequired && !(effects & ~meshEffects),
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
-            useStencil && blend?.srcFactor === 'dst-alpha' ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
+            useStencil && readsDestinationAlpha(blend) ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
         stencil: clearStencil ? {passOp: 'replace'} : !useStencil ? undefined : bits === 1 ? stencil5551(stencil) : {
@@ -252,6 +264,8 @@ export class Commands {
     private frame!: Framebuffer;
     private encoder!: GPUCommandEncoder;
     private pass?: GPURenderPassEncoder;
+    private depthCopied = false;
+    private mirroredAlpha = false;
     private boundPipeline?: GPURenderPipeline;
     private boundImage?: GPUBindGroup;
     private scissorX = -1;
@@ -275,6 +289,7 @@ export class Commands {
             {binding: 0, visibility: fragment, texture: {}},
             {binding: 1, visibility: fragment, texture: {}},
             {binding: 2, visibility: fragment, texture: {sampleType: 'uint'}},
+            {binding: 3, visibility: fragment, texture: {sampleType: 'depth'}},
         ]});
         this.layout = device.createPipelineLayout({bindGroupLayouts: [this.inputs, this.images]});
         const table = new Int32Array([...geReciprocalTable, ...geReciprocalSqrtTable].flat());
@@ -325,6 +340,7 @@ export class Commands {
 
     begin(frame: Framebuffer, collectColorWrites = this.collectColorWrites) {
         if (this.frame !== frame) this.textures = new WeakMap();
+        this.depthCopied = false;
         this.frame = frame;
         this.collectColorWrites = collectColorWrites;
         this.encoder = this.device.createCommandEncoder();
@@ -357,6 +373,7 @@ export class Commands {
                 {binding: 0, resource: image},
                 {binding: 1, resource: this.frame.previousColor.createView()},
                 {binding: 2, resource: this.frame.previousDepth.createView({aspect: 'stencil-only'})},
+                {binding: 3, resource: this.frame.previousDepth.createView({aspect: 'depth-only'})},
             ]});
             this.textures.set(image, group);
         }
@@ -391,13 +408,31 @@ export class Commands {
         if (this.collectColorWrites) frame.ensureColorRows(rect.y, rect.height, this.encoder);
         const origin = [rect.x, rect.y];
         this.encoder.copyTextureToTexture({texture: frame.color, origin}, {texture: frame.previousColor, origin}, [rect.width,rect.height]);
-        if (stencil) this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
+        if (stencil) this.copyDepthStencil(true);
+    }
+
+    copyDepthStencil(needStencil = false) {
+        // The current target's depth remains valid across read-only draws.
+        // Stencil can change on either depth outcome and must be copied afresh.
+        if (!needStencil && this.depthCopied) return;
+        this.endPass();
+        const frame = this.frame;
+        this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
+        this.depthCopied = true;
     }
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number,
          pullStrip = false, writtenRows = rect) {
-        const mirrorStencil = state.blend?.srcFactor === 'dst-alpha';
-        if (mirrorStencil) this.endPass();
+        const mirrorStencil = readsDestinationAlpha(state.blend);
+        // A mirrored draw leaves alpha synchronized across its scissor. The
+        // following draw can reuse it anywhere inside that rectangle.
+        const seedAlpha = mirrorStencil && (!this.pass || !this.mirroredAlpha ||
+            rect.x < this.scissorX || rect.y < this.scissorY ||
+            rect.x + rect.width > this.scissorX + this.scissorWidth ||
+            rect.y + rect.height > this.scissorY + this.scissorHeight);
+        if (seedAlpha) this.endPass();
+        this.mirroredAlpha = mirrorStencil;
+        if (state.depthWriteEnabled) this.depthCopied = false;
         if (this.collectColorWrites && count) {
             // Restore the scissor once while GPU copies are still possible. A later
             // overlapping draw may need more rows after the render pass has begun.
@@ -411,7 +446,7 @@ export class Commands {
             this.encoder = this.device.createCommandEncoder();
             this.uniformOffset = 0;
         }
-        if (mirrorStencil) this.frame.copyStencilToAlpha(this.encoder, rect);
+        if (seedAlpha) this.frame.copyStencilToAlpha(this.encoder, rect);
         this.uniformData.set(this.params.words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
         const pipeline = this.pipeline(state);

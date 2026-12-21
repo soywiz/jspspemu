@@ -5724,6 +5724,33 @@ describe('gpu', () => {
         }
     });
 
+    it('uses native additive lighting when both depth outcomes clear the stencil and depth is read-only', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.STENCILTESTENABLE] = data[GpuOpCodes.ZTESTENABLE] = 1;
+        data[GpuOpCodes.DFIX] = 0xffffff;
+        data[GpuOpCodes.STST] = 0xff8001;
+        data[GpuOpCodes.SOP] = 0x010101;
+        data[GpuOpCodes.ZTST] = 7;
+        data[GpuOpCodes.ZMSK] = 1;
+        for (const inverse of [false, true]) {
+            data[GpuOpCodes.ALPHA] = inverse ? 0xa5 : 0xa4;
+            const blend = nativeColorBlend(state, false)?.component;
+            assert.equal(blend?.srcFactor, inverse ? 'one-minus-dst-alpha' : 'dst-alpha');
+            assert.equal(blend?.dstFactor, 'one');
+            assert.equal(pipelineState(state, PrimitiveType.TriangleStrip, blend).writeMask, 15);
+            assert.equal(nativeColorBlend(state, true), undefined);
+            for (const [op, value] of [[GpuOpCodes.ZMSK, 0], [GpuOpCodes.ZTST, 3], [GpuOpCodes.ZTESTENABLE, 0],
+                [GpuOpCodes.SOP, 0x010001], [GpuOpCodes.SOP, 0x020101], [GpuOpCodes.STST, 2],
+                [GpuOpCodes.PMSKA, 1], [GpuOpCodes.PMSKC, 0xff], [GpuOpCodes.DFIX, 0xfffffe]]) {
+                const old = data[op];
+                data[op] = value;
+                assert.equal(nativeColorBlend(state, false), undefined);
+                data[op] = old;
+            }
+        }
+    });
+
     it('keeps framebuffer feedback for blend operations that need GE color or stencil data', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;

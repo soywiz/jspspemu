@@ -1183,8 +1183,10 @@ export class WebGpuPspDrawDriver {
             alphaTest.value, alphaTest.mask);
         params.int('colorTest', !state.clearing && colorTest.enabled ? colorTest.func : TestFunctionEnum.Always,
             colorTest.value & colorTest.mask, colorTest.mask);
+        const clearStencil = !!nativeBlend?.clearStencilOnDepthFail;
+        const mirrorAlpha = clearStencil ? 0 : nativeBlend?.component.srcFactor === 'dst-alpha' ? state.stencil.funcRef : -1;
         params.int('framebuffer', state.clearing || !blending || blendFramebuffer || format === PixelFormat.RGBA_4444 ? format :
-            PixelFormat.RGBA_8888, Number(blendReadsStencil), nativeBlend?.component.srcFactor === 'dst-alpha' ? state.stencil.funcRef : -1);
+            PixelFormat.RGBA_8888, Number(blendReadsStencil), mirrorAlpha, Number(clearStencil));
         const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>
             params.int(name, value & 255, (value >>> 8) & 255, (value >>> 16) & 255);
         if (feedback) {
@@ -1227,6 +1229,10 @@ export class WebGpuPspDrawDriver {
         }
         this.vertexEffects(vs, effects);
         const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component, this.preciseBlending ? 0 : effects);
+        if (clearStencil) {
+            this.commands.copyDepthStencil();
+            pipeline.depthCompare = 'always';
+        }
         if (expandLines) {
             pipeline.expandLines = true;
             pipeline.topology = 'triangle-list';

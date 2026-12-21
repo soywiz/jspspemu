@@ -718,6 +718,59 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    for (const inverse of [false, true]) it(`clears stencil on occluded additive fragments with inverse alpha ${inverse}`, async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.ALPHA] = inverse ? 0xa5 : 0xa4;
+        data[Op.DFIX] = 0xffffff;
+        data[Op.STENCILTESTENABLE] = data[Op.ZTESTENABLE] = 1;
+        const layer = (blend: boolean, vertices: Int16Array) => {
+            data[Op.SOP] = blend ? 0x010101 : 0x020000;
+            data[Op.STST] = 0xff4001;
+            data[Op.ZTST] = blend ? TestFunctionEnum.GreaterOrEqual : TestFunctionEnum.Always;
+            data[Op.ZMSK] = data[Op.ALPHABLENDENABLE] = Number(blend);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), vertices.length / 5, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        // The first green sprite is behind the red surface. It still clears
+        // stencil before the second sprite passes at exactly the stored Z.
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            layer(false, Int16Array.of(0, 0, 0, 0, 64, 2, 2, 12, 8, 64)),
+            layer(true, Int16Array.of(2, 2, 0, 0, 63, 10, 10, 8, 8, 63, 2, 2, 4, 0, 64, 10, 10, 12, 8, 64)),
+            layer(true, Int16Array.of(2, 2, 2, 0, 65, 10, 10, 4, 8, 65)),
+            // A depth write between groups invalidates the first snapshot.
+            layer(false, Int16Array.of(0, 0, 12, 0, 99, 2, 2, 16, 8, 99)),
+            layer(true, Int16Array.of(2, 2, 12, 0, 65, 10, 10, 16, 8, 65)),
+        ]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            const frame = driver['frame'];
+            const seed = frame.copyStencilToAlpha.bind(frame);
+            let copies = 0, seeds = 0;
+            frame.copyStencilToAlpha = (encoder, rect) => { seeds++; seed(encoder, rect); };
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                copies = seeds = 0;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                assert.equal(color(1, 1), 0x0000ff);
+                assert.equal(color(3, 1), inverse ? 0x00ffff : 0x0000ff);
+                assert.equal(color(5, 1), inverse ? 0x00ffff : 0x0000ff);
+                assert.equal(color(9, 1), inverse ? 0x00bfff : 0x0040ff);
+                assert.equal(color(13, 1), 0x0000ff);
+                assert.equal(copies, precise ? 4 : 0);
+                assert.equal(seeds, precise ? 0 : 2);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('blends independent fixed colors within one byte of the GE for every destination value', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
