@@ -64,6 +64,26 @@ describe('gpu', () => {
         }
     });
 
+    it('keeps local GE register snapshots until replay and packs them only for export', () => {
+        const state = new GpuState(), draw = new OptimizedDrawBuffer();
+        const source = Array.from({length: 40}, (_, i) => {
+            state.data[511] = i + 1;
+            return draw.createBatch(state, PrimitiveType.Triangles);
+        });
+        const local = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, source, true);
+        assert.equal(local.buffer.byteLength, 0);
+        draw.reset();
+        state.data.fill(0);
+        draw.createBatch(state, PrimitiveType.Triangles);
+        const saved = OptimizedDrawBufferTransfer.serialize(local);
+        assert.equal(saved.buffer.byteLength, source.length * GpuState.contextSize);
+        assert.equal(OptimizedDrawBufferTransfer.serialize(saved), saved);
+        for (const [i, batch] of saved.batches.entries()) {
+            source[i].stateData.fill(0);
+            assert.equal(new Uint32Array(saved.buffer, batch.stateOffset, 512)[511], i + 1);
+        }
+    });
+
     it('keeps restored context slices intact when a stalled draw resumes', () => {
         const state = new GpuState();
         const create = () => {
@@ -98,12 +118,13 @@ describe('gpu', () => {
             return batch;
         };
         const a = strip(19), b = strip(20), c = strip(21);
-        const join = () => {
-            const {buffer, batches, data} = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c]);
+        const join = (local = false) => {
+            const {buffer, batches, data} = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c], local);
             return joinUvStrips(buffer, new Uint32Array(buffer, data.indices, data.indicesCount), batches, 0, 20);
         };
         const result = join()!;
         assert.equal(result.skipped, 2);
+        assert.equal(join(true)?.skipped, 2);
         const second = (1 << 24) + b.dataLow, third = (2 << 24) + c.dataLow;
         assert.equal(result.joined.slice(18, 24).join(), [360,360,second,second,second,second + 20].join());
         assert.equal(result.joined.slice(41, 46).join(), [second + 380,second + 380,third,third,third + 20].join());
@@ -115,6 +136,7 @@ describe('gpu', () => {
         for (const op of [GpuOpCodes.SCISSOR2, GpuOpCodes.CULLFACEENABLE, GpuOpCodes.MAT_WORLD, GpuOpCodes.ZTST]) {
             b.stateData[op] ^= 1;
             assert.equal(join(), undefined);
+            assert.equal(join(true), undefined);
             b.stateData[op] ^= 1;
         }
         b.mipmapData = [image];
@@ -135,14 +157,14 @@ describe('gpu', () => {
         const image = new Uint8Array(64);
         const pitch = 512 * 2, next = 272 * pitch;
         const a = tile(0), b = tile(next), c = tile(0), d = tile(next);
-        const build = () => OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c,d]);
-        const order = () => {
-            const transfer = build();
+        const order = (local = false) => {
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c,d], local);
             const grouped = groupScreenTiles(transfer, new GpuState());
             const original = transfer.batches;
             return grouped.map(item => original.indexOf(item)).join();
         };
         assert.equal(order(), '0,2,1,3');
+        assert.equal(order(true), '0,2,1,3');
         const trailing = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,b,c,d,tile(0)]);
         assert.equal(groupScreenTiles(trailing, new GpuState()).map(batch => trailing.batches.indexOf(batch)).join(), '0,2,1,3,4');
         c.stateData[GpuOpCodes.ZTESTENABLE] = 1;

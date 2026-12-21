@@ -3,7 +3,7 @@ import {Memory} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
-import type {BatchesTransfer, ResidentTextureSource} from '../gpu_vertex';
+import {batchState, type BatchesTransfer, type ResidentTextureSource} from '../gpu_vertex';
 import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
@@ -86,7 +86,7 @@ export function groupScreenTiles({batches, buffer}: BatchesTransfer, state: GpuS
         for (; end < batches.length; end++) {
             const batch = batches[end];
             if (!batch.screenTile || batch.textureLow !== source.textureLow || batch.textureHigh !== source.textureHigh) break;
-            state.writeData(new Uint32Array(buffer, batch.stateOffset, state.data.length));
+            state.writeData(batchState(buffer, batch));
             if (state.depthTest.enabled || state.stencil.enabled || state.vertex.normal || state.lightning.enabled) break;
             const target = colorTarget(state);
             if (!target) break;

@@ -11,7 +11,7 @@ import {TextureHandler} from './texture';
 import type {TextureScaling} from './xbrz';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
-import {BatchesTransfer, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
+import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
     isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
@@ -720,7 +720,7 @@ export class WebGpuPspDrawDriver {
         let submittedUploadBytes = 0;
         for (let i = 0; i < count; i++) {
             const batch = batches[i];
-            state.writeData(new Uint32Array(buffer, batch.stateOffset, 512));
+            state.writeData(batchState(buffer, batch));
             const pageX = displayPageX(state, batch, vertices, this.vs);
             if (sync) {
                 const writesDepth = state.clearing ? !!(state.clearFlags & Clear.Depth) :

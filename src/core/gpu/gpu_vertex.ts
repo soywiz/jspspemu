@@ -193,6 +193,7 @@ export interface OptimizedDrawBufferDataTransfer {
 
 export interface OptimizedBatchTransfer {
 	stateOffset: number;
+    localState?: Uint32Array;
     screenTile?: boolean;
 	immediate?: boolean;
 	immediateColorPlane?: ImmediateColorPlane;
@@ -204,6 +205,10 @@ export interface OptimizedBatchTransfer {
 	mipmapRanges?: {offset: number, length: number}[],
     mipBiasOffset?: number,
 	clutLow: number, clutHigh: number
+}
+
+export function batchState(buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
+    return batch.localState ?? new Uint32Array(buffer, batch.stateOffset, GpuState.contextSize / 4);
 }
 
 export interface BatchesTransfer {
@@ -390,7 +395,7 @@ export function releaseResidentTexture(batch: OptimizedBatch | OptimizedBatchTra
 }
 
 export class OptimizedDrawBufferTransfer {
-	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[], keepResident = false):BatchesTransfer {
+	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[], local = false):BatchesTransfer {
 		const chunks: { offset: number, size: number, data: ArrayBufferView }[] = [];
 		let offset = 0;
 		const batches:OptimizedBatchTransfer[] = [];
@@ -415,7 +420,9 @@ export class OptimizedDrawBufferTransfer {
 
         // Keep contexts together even when consecutive draws change textures.
         // Restored batches or a partial replay can start anywhere in a page.
-        let stateOffset = alloc(batches2.length * GpuState.contextSize);
+        // A local renderer already owns the immutable register pages. Resetting
+        // the draw buffer drops the allocator cursor and never reuses a page.
+        let stateOffset = local ? 0 : alloc(batches2.length * GpuState.contextSize);
         let context: typeof chunks[number] | undefined;
         function packContext(data: Uint32Array) {
             const start = stateOffset;
@@ -445,13 +452,14 @@ export class OptimizedDrawBufferTransfer {
 		
 		for (let batch of batches2) {
 			const resident = getResidentTexture(batch);
-			const textureData = batch.textureData ?? (keepResident ? null : resident?.read() ?? null);
+			const textureData = batch.textureData ?? (local ? null : resident?.read() ?? null);
 			const btl = allocMemoryData(textureData);
 			const palette = batch.clutData;
 			if (palette && !paletteSegments.has(palette)) paletteSegments.set(palette, allocData(palette));
 			const bcl = palette ? paletteSegments.get(palette)! : 0;
 			const transfer = {
-				stateOffset: packContext(batch.stateData),
+				stateOffset: local ? -1 : packContext(batch.stateData),
+                localState: local ? batch.stateData : undefined,
                 screenTile: batch.screenTile,
 				immediate: batch.immediate,
 				immediateColorPlane: batch.immediateColorPlane,
@@ -479,7 +487,7 @@ export class OptimizedDrawBufferTransfer {
                 chunk.offset
             );
 		}
-		if (keepResident) batches.forEach((batch, index) => {
+		if (local) batches.forEach((batch, index) => {
 			const source = getResidentTexture(batches2[index]);
 			if (source) {
 				source.retain();
@@ -499,12 +507,23 @@ export class OptimizedDrawBufferTransfer {
 		const copies: {offset: number; bytes: Uint8Array}[] = [];
 		const batches = transfer.batches.map(batch => {
 			const source = getResidentTexture(batch);
-			if (!source) return batch;
+            const {localState} = batch;
+            if (!source && !localState) return batch;
+            const packed = {...batch};
+            if (localState) {
+                packed.stateOffset = MathUtils.nextAligned(size, 16);
+                delete packed.localState;
+                const bytes = new Uint8Array(localState.buffer, localState.byteOffset, localState.byteLength);
+                copies.push({offset: packed.stateOffset, bytes});
+                size = packed.stateOffset + bytes.byteLength;
+            }
+            if (!source) return packed;
 			const bytes = source.read();
-			const textureLow = size;
-			copies.push({offset: textureLow, bytes});
+			packed.textureLow = size;
+			copies.push({offset: size, bytes});
 			size += bytes.byteLength;
-			return {...batch, textureLow, textureHigh: size};
+            packed.textureHigh = size;
+            return packed;
 		});
 		if (!copies.length) return transfer;
 		const buffer = new ArrayBuffer(size);
