@@ -89,6 +89,15 @@ export function checkTabViewport() {
         settings.scrollIntoView({block: 'nearest', inline: 'nearest'});
         check(player.scrollLeft === 0 && document.getElementById('launcher')!.getBoundingClientRect().left === 0,
             'Revealing Settings mid-transition must not shift the wallpaper or the toolbar');
+        if ((navigator as Navigator & {standalone?: boolean}).standalone && innerWidth === screen.width &&
+            screen.height > screen.width && matchMedia('(display-mode: standalone)').matches) {
+            const bar = document.querySelector<HTMLElement>('.system-bar')!;
+            const gap = screen.height - innerHeight;
+            if (gap >= 0 && gap <= parseFloat(getComputedStyle(bar).top)) {
+                check(Math.abs(player.getBoundingClientRect().bottom - screen.height) < 1,
+                    'Home Screen portrait must fill the display through the bottom safe area');
+            }
+        }
     } finally {
         document.querySelector<HTMLButtonElement>('[aria-controls=games]')!.click();
     }

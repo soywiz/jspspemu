@@ -87,6 +87,18 @@ const touchPreference = localStorage.getItem('jspspemu.touch');
 const coarsePointer = matchMedia('(pointer: coarse)').matches;
 const renderScaleKey = 'jspspemu.renderScale';
 const renderScale = () => playerRenderScale(localStorage.getItem(renderScaleKey), coarsePointer);
+// Some Home Screen versions of Safari deduct the status bar from a viewport
+// that already starts underneath it. Limit the correction to full-width apps.
+if ((navigator as Navigator & {standalone?: boolean}).standalone) {
+    const fitScreen = () => {
+        const {width, height} = window.screen;
+        if (window.innerWidth === width && height > width) {
+            document.documentElement.style.setProperty('--screen-height', height + 'px');
+        } else document.documentElement.style.removeProperty('--screen-height');
+    };
+    window.addEventListener('resize', fitScreen);
+    fitScreen();
+}
 // Mobile Safari can ignore viewport zoom limits. Cancel its magnification gesture
 // without consuming individual contacts used by the virtual pad or scrolling lists.
 if (navigator.maxTouchPoints > 0) {
