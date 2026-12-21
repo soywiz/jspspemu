@@ -396,6 +396,7 @@ export class MipmapState {
 		const format = this.texture.pixelFormat;
 		const block = dxtBlockSize(format);
 		if (block) return Math.ceil(this.rowStride / 4) * Math.ceil(this.sampledHeight / 4) * block;
+		if (this.texture.swizzled) return PixelConverter.swizzledSize(format, this.rowStride, this.sampledHeight);
 		return PixelConverter.getSizeInBytes(format, this.size);
 	}
 }

@@ -1,6 +1,6 @@
 ﻿import "../emu/global"
 import {ArrayBufferUtils} from "../global/utils";
-import {BitUtils, ToInt32} from "../global/math";
+import {BitUtils} from "../global/math";
 
 export class PixelFormatUtils {
 	static hasClut(pixelFormat: PixelFormat) {
@@ -50,14 +50,26 @@ export class PixelConverter {
         ArrayBufferUtils.copy(pixels, 0, from, 0, pixels.length);
     }
 
+    // Swizzled tiles always occupy 16 bytes by 8 rows, even at the last
+    // mip level. The next tile starts 128 bytes after the previous one.
+    private static swizzledOffset(rowWidth: number, xByte: number, y: number) {
+        const tile = (y >> 3) * Math.ceil(rowWidth / 16) + (xByte >> 4);
+        return tile * 128 + (y & 7) * 16 + (xByte & 15);
+    }
+
+    static swizzledSize(format: PixelFormat, width: number, height: number) {
+        const rowWidth = Math.ceil(PixelConverter.getSizeInBytes(format, width));
+        if (!rowWidth || !height) return 0;
+        if (!(rowWidth & 15) && !(height & 7)) return rowWidth * height;
+        return PixelConverter.swizzledOffset(rowWidth, rowWidth - 1, height - 1) + 1;
+    }
+
     static unswizzle(format: PixelFormat, input: Uint8Array, width: number, height: number) {
-        const rowWidth = PixelConverter.getSizeInBytes(format, width);
+        const rowWidth = Math.ceil(PixelConverter.getSizeInBytes(format, width));
         const output = new Uint8Array(rowWidth * height);
-        const bxc = ToInt32(rowWidth / 16);
-        const byc = ToInt32(height / 8);
-        const tileBytes = bxc * byc * 128;
-        if (rowWidth % 4 === 0 && (input.byteOffset & 3) === 0 && input.length >= tileBytes) {
-            const source = new Uint32Array(input.buffer, input.byteOffset, tileBytes / 4);
+        if (!(rowWidth & 15) && !(height & 7) && !(input.byteOffset & 3) && input.length >= output.length) {
+            const bxc = rowWidth / 16, byc = height / 8;
+            const source = new Uint32Array(input.buffer, input.byteOffset, output.length / 4);
             const destination = new Uint32Array(output.buffer);
             const stride = rowWidth / 4;
             let src = 0;
@@ -75,19 +87,12 @@ export class PixelConverter {
             return output;
         }
 
-        const pitch4 = ToInt32((rowWidth - 16) / 4) * 4;
-        let src = 0;
-        let ydest = 0;
-        for (let by = 0; by < byc; by++) {
-            let xdest = ydest;
-            for (let bx = 0; bx < bxc; bx++) {
-                let dest = xdest;
-                for (let n = 0; n < 8; n++, dest += pitch4) {
-                    for (let m = 0; m < 16; m++) output[dest++] = input[src++];
-                }
-                xdest += 16;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < rowWidth; x += 16) {
+                const src = PixelConverter.swizzledOffset(rowWidth, x, y);
+                const bytes = Math.min(16, rowWidth - x, input.length - src);
+                for (let i = 0; i < bytes; i++) output[y * rowWidth + x + i] = input[src + i];
             }
-            ydest += rowWidth * 8;
         }
         return output;
     }

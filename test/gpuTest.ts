@@ -1610,6 +1610,50 @@ describe('gpu', () => {
         assert.equal(guest[vramPageSize * 2], 0);
         assert.equal(memory.takeCpuVramWriteRanges().length, 0);
     });
+    it('keeps the first swizzled RGBA texel when the texture is only one row tall', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TMODE] = 1;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        data[GpuOpCodes.TSIZE0] = 0;
+        const mip = state.texture.mipmap;
+        assert.equal(mip.sizeInBytes, 16);
+        const source = new Uint8Array(mip.sizeInBytes);
+        source.fill(255, 0, 4);
+        const decoded = PixelConverter.unswizzle(state.texture.pixelFormat, source, mip.rowStride, mip.textureHeight);
+        assert.equal(decoded.join(), source.join());
+    });
+
+    it('includes the last partial swizzle tile in the capture without reading unused trailing rows', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TMODE] = 1;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T4;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 64;
+        data[GpuOpCodes.TSIZE0] = 6 | (2 << 8);
+        const mip = state.texture.mipmap;
+        assert.equal(mip.sizeInBytes, 128 + 4 * 16);
+        const source = Uint8Array.from({length: mip.sizeInBytes}, (_, i) => i + 1);
+        const decoded = PixelConverter.unswizzle(state.texture.pixelFormat, source, mip.rowStride, mip.textureHeight);
+        assert.equal(decoded.length, 128);
+        for (let y = 0; y < 4; y++) {
+            for (let x = 0; x < 32; x++) {
+                assert.equal(decoded[y * 32 + x], (x < 16 ? 0 : 128) + y * 16 + (x & 15) + 1);
+            }
+        }
+        data[GpuOpCodes.TMODE] = 0;
+        assert.equal(mip.sizeInBytes, 128);
+    });
+
+    it('steps by full tiles even when the visible rows end inside a tile', () => {
+        const format = PixelFormat.PALETTE_T8;
+        const size = PixelConverter.swizzledSize(format, 4, 10);
+        assert.equal(size, 128 + 16 + 4);
+        const source = Uint8Array.from({length: size - 1}, (_, i) => i + 1);
+        const pixels = PixelConverter.unswizzle(format, source, 4, 10);
+        assert.equal(pixels.length, 40);
+        assert.equal(pixels.subarray(-8).join(), '129,130,131,132,145,146,147,0');
+    });
+
     it('unswizzles complete tiles and preserves partial source bytes', () => {
         const width = 64, height = 16, rowBytes = width / 2;
         const data = Uint8Array.from({length: rowBytes * height}, (_, i) => (i * 13 + (i >>> 7)) & 255);
