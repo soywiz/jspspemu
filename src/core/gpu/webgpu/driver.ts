@@ -885,6 +885,11 @@ export class WebGpuPspDrawDriver {
     private drawOptimized(data: ArrayBuffer, batches: OptimizedBatchTransfer[], verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number, pageX?: number) {
         const batch = batches[slot];
         const state = this.state;
+        const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
+        // GE_LOGIC_NOOP preserves RGB even when blending is enabled. Depth
+        // and stencil can still change, and clear mode ignores logic ops.
+        const keepColor = !state.clearing && logicOp === 5;
+        if (keepColor && !state.stencil.enabled && (!state.depthTest.enabled || state.depthTest.mask)) return;
         this.setMatrices(state.projectionMatrix, state.viewMatrix, state.worldMatrix);
         let vs = this.vs.setState(state);
         const primType = batch.primType;
@@ -897,7 +902,6 @@ export class WebGpuPspDrawDriver {
         const spriteSource = depth || fog;
         const textured = state.isTextured && this.enableTextures;
         const colorMask = state.data[Op.PMSKC] & 0xffffff;
-        const logicOp = state.logicOp.enabled ? state.data[Op.LOP] & 15 : 3;
         const blend = state.blending;
         const framebufferStencilBits = PixelConverter.framebufferStencilBits(state.drawPixelFormat);
         const linePrimitive = primType === PrimitiveType.Lines || primType === PrimitiveType.LineStrip;
@@ -920,7 +924,7 @@ export class WebGpuPspDrawDriver {
         const nativeBlend = !blending || (preciseBlend && (isSprite || alphaTriangles || alphaLines)) ? undefined :
             nativeColorBlend(state, preciseBlend, fastBlend16Bit);
         // Depth and stencil tests still run when every RGB channel is protected.
-        const writesColor = !state.clearing && colorMask !== 0xffffff;
+        const writesColor = !state.clearing && !keepColor && colorMask !== 0xffffff;
         const blendFramebuffer = writesColor && blending && !nativeBlend;
         const usesDestAlpha = (factor: GuBlendingFactor) => factor === GuBlendingFactor.GU_DST_ALPHA ||
             factor === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA || factor === GuBlendingFactor.GU_DOUBLE_DST_ALPHA ||
@@ -1229,6 +1233,7 @@ export class WebGpuPspDrawDriver {
         }
         this.vertexEffects(vs, effects);
         const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component, this.preciseBlending ? 0 : effects);
+        if (keepColor) pipeline.writeMask = 0;
         if (clearStencil) {
             this.commands.copyDepthStencil();
             pipeline.depthCompare = 'always';

@@ -626,6 +626,62 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('skips destination-only logic without losing independent depth and stencil writes', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.LOP] = 5;
+        data[Op.STENCILTESTENABLE] = data[Op.ZTESTENABLE] = 1;
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        data[Op.SOP] = 0x020000;
+        data[Op.STST] = 0xff0001;
+        const sprite = (x: number, end: number, z: number, height = 8, green = true) => {
+            const uv = green ? 4 : 0;
+            const vertices = Int16Array.of(uv, uv, x, 0, z, uv + 2, uv + 2, end, height, z);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const batches = [sprite(0, 16, 64, 8, false)];
+        data[Op.LOGICOPENABLE] = data[Op.ZMSK] = 1;
+        data[Op.STENCILTESTENABLE] = 0;
+        batches.push(sprite(0, 16, 99));
+        data[Op.ZMSK] = 0;
+        batches.push(sprite(4, 8, 99));
+        data[Op.ZMSK] = data[Op.STENCILTESTENABLE] = 1;
+        data[Op.STST] = 0xff2001;
+        batches.push(sprite(8, 12, 99));
+        // Probe the new Z and stencil independently, leaving the bottom half untouched.
+        data[Op.LOGICOPENABLE] = data[Op.STENCILTESTENABLE] = 0;
+        data[Op.ZTST] = TestFunctionEnum.Equal;
+        batches.push(sprite(0, 8, 99, 4));
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        data[Op.STENCILTESTENABLE] = 1;
+        data[Op.STST] = 0xff2002;
+        data[Op.SOP] = 0;
+        batches.push(sprite(8, 16, 99, 4));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (const x of [1, 5, 9, 13]) {
+                    assert.equal(color(x, 1), x === 5 || x === 9 ? 0x00ff00 : 0xff);
+                    assert.equal(color(x, 6), 0xff);
+                }
+                assert.equal(copies, 0);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('skips framebuffer copies for a fixed overwrite while preserving RGB565 dithering', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
