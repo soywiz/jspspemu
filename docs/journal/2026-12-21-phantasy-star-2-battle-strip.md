@@ -21,14 +21,6 @@ Fast mode now checks every column for upright, pixel-aligned, one-to-one nearest
 
 Moved the local disc from @untested to perfect for the tested route. Character creation, the initial story and first battle do not cover the rest of the campaign or online play. Network imports remain unresolved.
 
-## Screenshots
-
-The same restored slot 5, forward movement and attack sequence at 4×. The capture was requested 1.6 seconds into each replay. Combat animation and timer boundaries vary slightly.
-
-![Before, Evil Shark combat copy](./images/2026-12-21-phantasy-star-2-battle-strip/before.png)
-
-![After, Evil Shark combat copy](./images/2026-12-21-phantasy-star-2-battle-strip/after.png)
-
 ## Execution metadata
 
 - Date — 2026-12-21

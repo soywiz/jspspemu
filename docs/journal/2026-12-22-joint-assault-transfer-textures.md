@@ -21,14 +21,6 @@ The existing fallback handles intervening writes and incompatible views. [PPSSPP
 
 During the paused flight, a clipped Playwright screenshot coincided with one Chrome screencast frame reporting a 480 × 272 viewport. The DOM stayed at 960 × 544 and the WebGPU output at 2048 × 1088 throughout. An unclipped capture of the same tab kept the screencast at 960 × 544. Used that method for the comparison.
 
-## Screenshots
-
-Same slot 3, F-4E, camera, inputs and 1920 × 1088 rendering. The mission clock differs by 0.03 seconds. Both show the HUD, cloud layer and aircraft during acceleration.
-
-![Before, Ace Combat Joint Assault opening flight over Midway](./images/2026-12-22-joint-assault-transfer-textures/before.png)
-
-![After, Ace Combat Joint Assault opening flight over Midway](./images/2026-12-22-joint-assault-transfer-textures/after.png)
-
 ## Execution metadata
 
 - Date — 2026-12-22

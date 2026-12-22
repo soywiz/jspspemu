@@ -19,14 +19,6 @@ In Fast mode the sprite path now uses the exact source row interval for upright 
 - In Chrome with JavaScript dynarec, both workers and 1920 × 1088 internal rendering, each build presented 108 frames over 216 vblanks in 3.605 seconds at the same save point. Full canvas downloads dropped from 54 to zero.
 - Restored slot 4, used movement cards, ended the turn and reached the yellow goal. A moving sample presented 120 frames in 4.004 seconds with 240 vblanks, no full canvas downloads and active audio. The result screen awarded 500 points and grade S. Later missions remain untested.
 
-## Screenshots
-
-Both captures come from slot 5 with the same hand, camera and settings. The animated card outline differs in some samples. The pair below matches pixel for pixel.
-
-![Before, Metal Gear Acid 2 at the start of the second turn](./images/2026-12-22-metal-gear-acid-2-offset-copies/before.png)
-
-![After, Metal Gear Acid 2 at the start of the second turn](./images/2026-12-22-metal-gear-acid-2-offset-copies/after.png)
-
 ## Execution metadata
 
 - Date — 2026-12-22

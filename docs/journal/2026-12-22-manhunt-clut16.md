@@ -16,14 +16,6 @@ The band regression failed before the change. The build, 581 unit tests, 18 fram
 
 Chrome with the JavaScript dynarec and split workers presented 108 frames in 3.6 seconds on each build. Full canvas reads fell from 108 to zero. Moving down the corridor on the new build produced 132 presents and 264 vblanks in 4.4 seconds with all 207 measured audio blocks active. Saving and loading slot 4 worked. Verification covers the opening of Despertar, including movement and tutorial prompts. Later levels remain untested.
 
-## Screenshots
-
-Both captures use slot 4, the same camera and 1920 × 1088 internal rendering. The animated noise and idle pose vary slightly. The effect remains visible without the readback.
-
-![Before, Manhunt 2 at the opening corridor of Despertar](./images/2026-12-22-manhunt-clut16/before.png)
-
-![After, Manhunt 2 at the opening corridor of Despertar](./images/2026-12-22-manhunt-clut16/after.png)
-
 ## Execution metadata
 
 - Date — 2026-12-22
