@@ -593,6 +593,54 @@ describe('MPEG ring buffer', () => {
 });
 
 describe('MPEG AVC YCbCr', () => {
+    it('copies decoded AVC planes into an independent display buffer through the guest import', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager, moduleManager} = emulator.context;
+            const handle = 0x08810000, source = 0x08900000, destination = 0x08902000;
+            const width = 48, height = 32, length = width * height * 3 / 2;
+            const thread = threadManager.create('Video presenter', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const module = moduleManager.getByName('sceMpeg');
+            const mpeg = module.getInstance(sceMpeg)!;
+            const fn = module.getByNid(0x0558B075);
+            assert.ok(fn);
+            const copy = () => {
+                thread.state.setGPR(4, handle);
+                thread.state.setGPR(5, destination);
+                thread.state.setGPR(6, source);
+                fn.call(emulator.context, thread.state);
+                return thread.state.V0 >>> 0;
+            };
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, width, 0, 0, thread), 0);
+            for (const address of [source, destination]) {
+                assert.equal(mpeg.sceMpegAvcInitYCbCr(handle, 1, width, height, address), 0);
+            }
+            const y = new Uint8Array(width * height).fill(81);
+            const cb = new Uint8Array(y.length / 4).fill(90);
+            const cr = new Uint8Array(cb.length).fill(240);
+            assert.ok(writeAvcYCbCr(memory, source, {width, height, rgba: new Uint8Array(0), yuv: {y, cb, cr}}));
+            const lastPlane = memory.readUInt32(destination + 44);
+            memory.writeInt32(destination + 44, 0);
+            memory.memset(destination + 128, 0x5a, length);
+            assert.equal(copy(), SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
+            assert.equal(memory.readUInt32(destination + 128), 0x5a5a5a5a);
+            memory.writeInt32(destination + 44, lastPlane);
+            assert.equal(copy(), 0);
+            assert.equal(memory.readUInt32(destination + 16), destination + 128);
+            assert.equal(memory.readUInt32(destination + 44), lastPlane);
+            assert.equal(memory.readBytes(source + 128, length).join(), memory.readBytes(destination + 128, length).join());
+            memory.memset(source, 0, 128 + length);
+            const range = memory.getPointerStream(handle + 8, 16)!;
+            range.writeInt32(0).writeInt32(0).writeInt32(width).writeInt32(height);
+            assert.equal(mpeg.sceMpegAvcCsc(handle, destination, range.sliceFrom(0), width, source, thread), 0);
+            assert.equal(memory.readUInt32(source + (width * height - 1) * 4), 0x000000ff);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('converts a macroblock range from the caller’s YCbCr buffer and preserves the destination stride', () => {
         const emulator = new Emulator();
         emulator.start();

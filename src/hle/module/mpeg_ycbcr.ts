@@ -73,10 +73,29 @@ export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame) 
             }
         }
     }
+    finishAvcYCbCr(memory, address, width, height, planes, pointers);
+    return true;
+}
+
+function finishAvcYCbCr(memory: Memory, address: number, width: number, height: number, planes: Uint8Array[], pointers: number[]) {
     memory.getPointerStream(address, 16)!.writeUInt32(height >> 4).writeUInt32(width >> 4).writeUInt32(0).writeUInt32(0);
     for (const [index, plane] of planes.entries()) {
         if (plane.length) memory.invalidateDataRange.dispatch(pointers[index], pointers[index] + plane.length);
     }
+}
+
+export function copyAvcYCbCr(memory: Memory, destination: number, source: number) {
+    if (!memory.isValidAddress(source) || memory.availableAfterAddress(source) < 48) return false;
+    const height = memory.readUInt32(source) * 16;
+    const width = memory.readUInt32(source + 4) * 16;
+    if (!getAvcYCbCrSize(width, height)) return false;
+    // Both descriptors own their plane pointers. The player can recycle the
+    // decoded picture as soon as its display copy has been made.
+    const src = getPlanes(memory, source, width, height);
+    const dst = getPlanes(memory, destination, width, height);
+    if (!src || !dst) return false;
+    for (let i = 0; i < dst.planes.length; i++) dst.planes[i].set(src.planes[i]);
+    finishAvcYCbCr(memory, destination, width, height, dst.planes, dst.pointers);
     return true;
 }
 

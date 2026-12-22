@@ -18,7 +18,7 @@ import {Thread} from '../manager/thread';
 import {OutOfMemoryError} from '../manager/memory';
 import type {MemoryPartition} from '../manager/memory';
 import {MediaAvcContext} from './sceVideocodec';
-import {convertAvcYCbCr, getAvcYCbCrSize, initAvcYCbCr, writeAvcYCbCr} from './mpeg_ycbcr';
+import {convertAvcYCbCr, copyAvcYCbCr, getAvcYCbCrSize, initAvcYCbCr, writeAvcYCbCr} from './mpeg_ycbcr';
 import {Struct, StructInt32, StructInt32_l, StructUInt32_l} from "../../global/struct";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 
@@ -473,6 +473,15 @@ export class sceMpeg {
 		const size = mode === 1 ? getAvcYCbCrSize(width, height) : 0;
 		if (!size || !this.getMpeg(mpegAddr)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		return initAvcYCbCr(this.context.memory, address, width, height, size) ? 0 : SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+	}
+
+	@nativeFunction(0x0558B075, 150)
+	@U32 sceMpegAvcCopyYCbCr(@U32 mpegAddr: number, @U32 destination: number, @U32 source: number) {
+		if (!this.getMpeg(mpegAddr)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const memory = this.context.memory;
+		if (!memory.isValidAddress(destination) || memory.availableAfterAddress(destination) < 48) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		if (memory.readUInt32(destination + 16) === 2) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		return copyAvcYCbCr(memory, destination, source) ? 0 : SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
 	}
 
 	@nativeFunction(0xF0EB1125, 150)
