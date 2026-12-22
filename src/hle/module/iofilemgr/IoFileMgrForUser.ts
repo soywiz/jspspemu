@@ -408,6 +408,13 @@ export class IoFileMgrForUser {
         }).catch(error => this.pathError(error));
     }
 
+    private readByteLength(file: HleFile, count: number) {
+        const requested = count * file.entry.blockSize;
+        // Disc loaders can request the rest of a file with a count larger than RAM.
+        // Bound the transfer before checking the destination, keeping negative counts invalid.
+        return file.onUmd ? Math.min(requested, Math.max(0, file.entry.size - file.cursor)) : requested;
+    }
+
 	@nativeFunction(0x6A638D83, 150)
 	@I32 sceIoRead(@I32 fileId: number, @U32 outputPointer: number, @I32 outputLength: number, @THREAD thread: Thread) {
         if (fileId === IoFileMgrForUser.STDIN_ID) return 0;
@@ -418,14 +425,14 @@ export class IoFileMgrForUser {
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         const waitError = this.waitError(thread);
         if (waitError) return file.device === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
-        const byteLength = outputLength * file.entry.blockSize;
+        const byteLength = this.readByteLength(file, outputLength);
         const error = this.bufferError(outputPointer, byteLength);
         // The driver rejects a null buffer after rescheduling the caller, even for an empty read.
         if (error === SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT) {
             return thread.delay(100, AcceptCallbacks.NO, error);
         }
         if (error) return error;
-        if (outputLength === 0) return 0;
+        if (byteLength === 0) return 0;
         if (file.entry instanceof GuestIoFile) {
             return this.callGuestFile(thread, file.entry, DriverFunction.Read, [outputPointer, outputLength]);
         }
@@ -486,13 +493,13 @@ export class IoFileMgrForUser {
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
         if (this.asyncIo.busy(file)) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
         if (!(file.flags & FileOpenFlags.Read)) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
-        const byteLength = outputLength * file.entry.blockSize;
+        const byteLength = this.readByteLength(file, outputLength);
         const error = this.bufferError(outputPointer, byteLength);
         if (error) return error;
         // A cached UMD read still occupies the drive. Publishing it immediately
         // can let a level load finish before its sound banks are ready.
         // AsyncIo counts host I/O against this deadline in guest microseconds.
-        const transferUs = file.onUmd ? Math.min(byteLength, Math.max(0, file.entry.size - file.cursor)) / UMD_BYTES_PER_US : byteLength / 100;
+        const transferUs = file.onUmd ? byteLength / UMD_BYTES_PER_US : byteLength / 100;
         return this.asyncIo.start(fileId, file, thread, Math.max(100, transferUs),
             IoFileMgrForUser.readAsyncOperation({module: this, file, thread, address: outputPointer, length: byteLength}));
 	}

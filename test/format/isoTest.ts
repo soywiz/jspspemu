@@ -175,6 +175,45 @@ describe('iso', () => {
         }
     });
 
+    it('checks the actual UMD transfer at EOF when the requested size exceeds RAM', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD reader', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const buffer = thread.stackPartition.low;
+            const request = 0x10000000;
+            for (const [path, tail] of [['disc0:/sce_lbn0x0_size0x1000', 37], ['umd0:', 1]] as const) {
+                const id = await io.sceIoOpen(path, FileOpenFlags.Read, 0, thread);
+                if (typeof id !== 'number' || !io.hasFileById(id)) throw new Error('Failed to open ' + path);
+                const file = io.getFileById(id);
+                const bytes = tail * file.entry.blockSize;
+                const expected = isoData.slice(file.entry.size - bytes, file.entry.size);
+                for (const asyncRead of [false, true]) {
+                    io.sceIoLseek32(id, -tail, SeekAnchor.End);
+                    emulator.memory.memset(buffer, 0xa5, bytes + 1);
+                    if (asyncRead) {
+                        assert.equal(io.sceIoReadAsync(thread, id, buffer, request), 0);
+                        assert.equal(await collectIoResult(io, thread, id), tail);
+                    } else {
+                        assert.equal(await io.sceIoRead(id, buffer, request, thread), tail);
+                    }
+                    assert.equal(emulator.memory.readBytes(buffer, bytes).join(','), expected.join(','));
+                    assert.equal(emulator.memory.readUInt8(buffer + bytes), 0xa5);
+                    assert.equal(file.cursor, file.entry.size);
+                    assert.equal(await io.sceIoRead(id, buffer, request, thread), 0);
+                }
+                assert.equal(io.sceIoRead(id, buffer, -1, thread), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(io.sceIoReadAsync(thread, id, 0, request), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+                assert.equal(io.sceIoClose(id, thread), 0);
+            }
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reads sectors through a UMD device path with a file name', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();
