@@ -1572,8 +1572,11 @@ export class Framebuffer {
     private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows) {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
-        if (!pipeline || !this.allowLazyReadback || (!rgb565 && target.stride !== target.width) ||
-            (target.bytes === 4 && target.truncated)) return false;
+        if (!pipeline || !this.allowLazyReadback || (!rgb565 && target.stride !== target.width)) return false;
+        // A clipped RGBA target can still have a whole number of rows before
+        // the eDRAM boundary. Keep the CPU fallback for a partial last row.
+        if (target.bytes === 4 && target.truncated &&
+            target.address + target.size !== Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return false;
         const pitch = target.stride * target.bytes, rowBytes = target.width * target.bytes;
         const address = target.address + firstRow * pitch, end = target.address + (endRow - 1) * pitch + rowBytes;
         const sources: {snapshot: FramebufferSnapshot; start: number; end: number; sourceOffset: number; depth?: DepthWrite}[] = [];
