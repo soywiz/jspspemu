@@ -9,31 +9,56 @@ export interface PsmfVideoTrack {
     hasEntryPoints: boolean;
 }
 
+export const enum PsmfStreamType { Avc = 0, Atrac = 1, Pcm = 2, Data = 3, Audio = 15 }
+
+export type PsmfStream =
+    | {type: PsmfStreamType.Avc; channel: number; id: number; width: number; height: number; entryOffset: number; entryCount: number}
+    | {type: PsmfStreamType.Atrac | PsmfStreamType.Pcm; channel: number; channels: number; frequency: number}
+    | {type: PsmfStreamType.Data; channel: number};
+
+// Keep the original stream order for scePsmf, including tracks the player cannot decode.
+export function readPsmfStreams(header: DataView) {
+    if (header.byteLength < 0x82) return;
+    const count = header.getUint16(0x80);
+    if (0x82 + count * 16 > Math.min(header.byteLength, PSMF_HEADER_SIZE)) return;
+    const streams: PsmfStream[] = [];
+    for (let index = 0; index < count; index++) {
+        const at = 0x82 + index * 16;
+        const id = header.getUint8(at), substream = header.getUint8(at + 1);
+        if ((id & 0xf0) === 0xe0) {
+            streams.push({type: PsmfStreamType.Avc, id, channel: id & 15,
+                width: header.getUint8(at + 12) * 16, height: header.getUint8(at + 13) * 16,
+                entryOffset: header.getUint32(at + 4), entryCount: header.getUint32(at + 8)});
+        } else if (id === 0xbd && substream < 0x20) {
+            streams.push({type: substream < 0x10 ? PsmfStreamType.Atrac : PsmfStreamType.Pcm,
+                channel: substream & 15, channels: header.getUint8(at + 14), frequency: header.getUint8(at + 15)});
+        } else {
+            streams.push({type: PsmfStreamType.Data, channel: substream & 15});
+        }
+    }
+    return streams;
+}
+
 export function readPsmfHeader(data: ArrayBuffer, available: number) {
     if (data.byteLength < PSMF_HEADER_SIZE) return;
     const header = new DataView(data);
     if (header.getUint32(0) !== 0x50534d46) return; // PSMF
     const offset = header.getUint32(8);
     const size = header.getUint32(12);
-    const streamCount = header.getUint16(0x80);
-    if (offset < PSMF_HEADER_SIZE || size > available - offset || streamCount === 0 ||
-        0x82 + streamCount * 16 > PSMF_HEADER_SIZE) return;
+    if (offset < PSMF_HEADER_SIZE || size > available - offset) return;
+    const streams = readPsmfStreams(header);
+    if (!streams?.length) return;
 
     const timestamp = (at: number) => header.getUint16(at) * 0x100000000 + header.getUint32(at + 2);
     const video: PsmfVideoTrack[] = [];
     const audio: number[] = [];
     let pcmTracks = 0;
-    for (let index = 0; index < streamCount; index++) {
-        const at = 0x82 + index * 16;
-        const id = header.getUint8(at);
-        if ((id & 0xf0) === 0xe0) {
-            video.push({id, width: header.getUint8(at + 12) * 16,
-                hasEntryPoints: header.getUint32(at + 4) !== 0 && header.getUint32(at + 8) !== 0});
-        } else if (id === 0xbd) {
-            const substream = header.getUint8(at + 1);
-            if ((substream & 0xf0) === 0) audio.push(substream);
-            else if ((substream & 0xf0) === 0x10) pcmTracks++;
-        }
+    for (const stream of streams) {
+        if (stream.type === PsmfStreamType.Avc) {
+            video.push({id: stream.id, width: stream.width,
+                hasEntryPoints: stream.entryOffset !== 0 && stream.entryCount !== 0});
+        } else if (stream.type === PsmfStreamType.Atrac) audio.push(stream.channel);
+        else if (stream.type === PsmfStreamType.Pcm) pcmTracks++;
     }
     const startPts = timestamp(0x54);
     return {offset, size, startPts, duration: timestamp(0x5a) - startPts, video, audio, pcmTracks};

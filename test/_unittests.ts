@@ -23,6 +23,7 @@ import './hle/defltTest';
 import './hle/fontTest';
 import './hle/memorymanagerTest';
 import './hle/mpegTest';
+import './hle/psmfTest';
 import './hle/vfsTest';
 import './hle/cloudStorageTest';
 import './hle/savedataTest';
