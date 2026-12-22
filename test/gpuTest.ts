@@ -345,6 +345,55 @@ describe('gpu', () => {
         assert.equal(glyphs(256).length, 512 * 192);
     });
 
+    it('keeps offset CLUT16 sprite copies on the GPU without reading adjacent depth rows', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const state = new GpuState(), data = state.data;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x44000, pitch = 512 * 2;
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [null, null, {}], capacity: 272,
+        });
+        let reads = 0;
+        const snapshot = new FramebufferSnapshot(() => { reads++; return new Uint32Array(drawWidth * 272); },
+            undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: drawWidth, width: drawWidth, rows: 272, format: PixelFormat.RGBA_5551, bytes: 2},
+            snapshot, 0, 272);
+        snapshot.release();
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x44000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        const copy = (bottom = 272, scale = 4) => {
+            draw.setRenderer({fastTextureScale: scale, captureTexture: frame.captureTexture.bind(frame)});
+            draw.reset();
+            const vertices = Uint16Array.of(0,0,1,-1,0, 32,68,33,67,0, 0,204,-1,205,0, 32,bottom,31,bottom+1,0);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+            return draw.createBatch(state, PrimitiveType.Sprites);
+        };
+        memory.deferVramWrite(address + 272 * pitch, pitch, pitch, target => { if (target) { reads++; target.fill(0x67); } });
+        for (const scale of [1, 2, 4]) {
+            const batch = copy(272, scale);
+            const source = getResidentTexture(batch) as ResidentFramebufferTexture;
+            assert.ok(source);
+            assert.equal(source['capturedRows'], 272);
+            releaseResidentTexture(batch);
+        }
+        assert.equal(reads, 0);
+        const extra = copy(273);
+        assert.equal(reads, 1);
+        assert.equal(getResidentTexture(extra)!.read()[272 * pitch], 0x67);
+        releaseResidentTexture(extra);
+        assert.equal(copy(272, 0).textureData!.length, 512 * pitch);
+        data[GpuOpCodes.TFLT] = 0x101;
+        assert.equal(copy().textureData!.length, 512 * pitch);
+        data[GpuOpCodes.TFLT] = 0;
+        data[GpuOpCodes.TMODE] = 1;
+        assert.equal(copy().textureData!.length, 512 * pitch);
+    });
+
     it('bounds a single orthographic glow pass after GE sprite alignment in Fast mode', () => {
         const state = new GpuState(), data = state.data;
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;

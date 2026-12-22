@@ -959,14 +959,23 @@ export class OptimizedBatch {
             const width = right - x, height = view.getInt16(pos + stride + 2, true);
             const v = view.getUint16(uv + stride + 2, true);
             const top = view.getInt16(pos + 2, true), first = view.getUint16(uv + 2, true);
+            // Clipping an offset 1:1 copy at a screen edge only removes
+            // texels. A nearest lookup needs no taps in the following surface.
+            if (colorClut && nearest && !repeat && x >= -512 && right <= 1024 && top >= -512 && height <= 1024 &&
+                width > 0 && height > top && v <= mip.sampledHeight && v - first === height - top &&
+                view.getUint16(uv + stride, true) - view.getUint16(uv, true) === width) {
+                earliest = Math.min(earliest, first);
+                last = Math.max(last, v);
+                continue;
+            }
             if (x < 0 || right > 1024 || width <= 0 || height <= 0 || v >= mip.sampledHeight) return;
             if (colorClut) {
                 // Post-processing can look up each color channel in narrow
                 // horizontal bands. Leave two rows for interpolation and filtering.
                 if (right > 512 || top < 0 || top >= height || height > 272 || first >= v ||
                     v - first > 2 * (height - top)) return;
-                earliest = Math.min(earliest, first);
-                last = Math.max(last, v);
+                earliest = Math.min(earliest, Math.max(0, first - 2));
+                last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
                 continue;
             }
             // Screen reductions can flip V and round adjacent tile widths
@@ -1013,7 +1022,7 @@ export class OptimizedBatch {
                 last = Math.max(last, repeat && nearest ? v : Math.min(mip.sampledHeight, v + 2));
             } else return;
         }
-        if (colorClut) return {first: Math.max(0, earliest - 2), end: Math.min(mip.sampledHeight, last + 2)};
+        if (colorClut) return {first: earliest, end: last};
         return last;
     }
 
