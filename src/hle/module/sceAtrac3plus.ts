@@ -186,6 +186,7 @@ export class sceAtrac3plus {
     }
 
     private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array, address: number, capacity: number, mono: boolean) {
+        id.lowLevel = false;
         id.info = info;
         id.monoOutput = mono;
         id.guestBuffer = address;
@@ -251,6 +252,13 @@ export class sceAtrac3plus {
         output.writeInt16(id.codec);
         output.position = 124;
         output.writeInt32(atID);
+        if (id.lowLevel) {
+            memory.writeInt32(base + 8, id.codecError);
+            output.position = 23;
+            output.writeUInt8(info.atracChannels).writeInt16(info.atracBytesPerFrame);
+            if (initializeState) memory.writeInt8(base + atracContextStateOffset, AtracBufferState.LowLevel);
+            return;
+        }
         if (!id.dataMem) {
             if (initializeState) memory.writeInt8(base + atracContextStateOffset, AtracBufferState.NoData);
             return;
@@ -284,8 +292,8 @@ export class sceAtrac3plus {
         if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const atrac = this.getAtrac(atID);
         const state = this.getBufferState(atrac);
-        if (!atrac.dataMem || state === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         if (state === AtracBufferState.LowLevel) return SceKernelErrors.ATRAC_ERROR_IS_LOW_LEVEL;
+        if (!atrac.dataMem || state === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         if (state === AtracBufferState.Sas) return SceKernelErrors.ATRAC_ERROR_IS_FOR_SCESAS;
         return 0;
     }
@@ -500,6 +508,7 @@ export class sceAtrac3plus {
 	@U32 sceAtracAddStreamData(@I32 id: number, @U32 bytesToAdd: number) {
 		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const atrac = this.getAtrac(id);
+        if (atrac.lowLevel) return SceKernelErrors.ATRAC_ERROR_IS_LOW_LEVEL;
         if (!atrac.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         if (!atrac.streamed && atrac.endAddr >= atrac.info.inputDataSize) return SceKernelErrors.ATRAC_ERROR_ALL_DATA_LOADED;
         if (bytesToAdd === 0) return 0;
@@ -538,6 +547,7 @@ export class sceAtrac3plus {
     ) {
 		if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const atrac = this.getAtrac(id);
+        if (atrac.lowLevel) return SceKernelErrors.ATRAC_ERROR_IS_LOW_LEVEL;
         if (!atrac.dataMem) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         const {bufferOffset, writable, fileOffset} = atrac.getStreamDataInfo();
         if (writePointerPointer && writePointerPointer.available >= 4) {
@@ -668,6 +678,11 @@ export class sceAtrac3plus {
             data = new Uint8ArrayMem(memory.getPointerU8Array(address, bytes));
             readOffset = 0;
         }
+        return this.decodePacket(id, data, readOffset, output);
+    }
+
+    private decodePacket(id: AtracID, data: IMemory, readOffset: number, output: Stream) {
+        const bytes = id.info.atracBytesPerFrame;
         if (!id.atrac3Decoder) return id.decoder.decode(data, readOffset, bytes, output);
         const frame = new Uint8Array(bytes);
         for (let offset = 0; offset < bytes; offset++) frame[offset] = data.read8(readOffset + offset);
@@ -677,6 +692,66 @@ export class sceAtrac3plus {
         if (error) return -1;
         output.skip(size);
         return bytes;
+    }
+
+    @nativeFunction(0x1575D64B, 620)
+    @U32 sceAtracLowLevelInitDecoder(@I32 atID: number, @PTR params: Stream | null) {
+        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        if (!params || params.available < 12) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const channels = params.readUInt32(), output = params.readUInt32(), bytes = params.readUInt32();
+        if ((channels !== 1 && channels !== 2) || (output !== 1 && output !== 2) || !bytes || bytes > 8192) {
+            return SceKernelErrors.ATRAC_ERROR_BAD_CODEC_PARAMS;
+        }
+        const old = this.getAtrac(atID);
+        const id = new AtracID(old.codec);
+        id.info.atracChannels = channels;
+        id.info.atracBytesPerFrame = bytes;
+        if (old.codec === CodecType.PSP_MODE_AT_3) {
+            // Without a RIFF header the channel count distinguishes the two 192-byte layouts.
+            id.info.atracCodingMode = Number(channels === 2 && bytes === 192);
+            const mode = atrac3Mode(id.info);
+            if (mode === undefined || (mode === Atrac3Mode.Mono) !== (channels === 1)) {
+                return SceKernelErrors.ATRAC_ERROR_BAD_CODEC_PARAMS;
+            }
+        }
+        id.lowLevel = true;
+        id.monoOutput = output === 1;
+        id.resetDecoder();
+        id.context = old.context;
+        this.atracIDs[atID] = id;
+        if (id.context) {
+            this.context.memory.memset(id.context.low + atracContextInfoOffset, 0, atracContextSize - atracContextInfoOffset);
+            this.writeAtracContext(atID, id, true);
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x0C116E1B, 620)
+    @U32 sceAtracLowLevelDecode(@I32 atID: number, @U32 source: number, @PTR consumed: Stream | null,
+        @PTR samples: Stream | null, @PTR written: Stream | null, @THREAD thread: Thread) {
+        if (!this.hasById(atID)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
+        const id = this.getAtrac(atID);
+        if (!id.lowLevel) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        const memory = this.context.memory;
+        const bytes = id.info.atracBytesPerFrame;
+        const pcmBytes = id.frameSamples * id.sampleBytes;
+        if (!memory.isValidAddress(source) || memory.availableAfterAddress(source) < bytes ||
+            !consumed || consumed.available < 4 || !written || written.available < 4 ||
+            !samples || samples.available < pcmBytes) return SceKernelErrors.ERROR_INVALID_POINTER;
+
+        // The caller supplies exactly one packet. Keep the synthesis history across
+        // calls, but never retain the input buffer or trim a file's encoder delay.
+        const packet = new Uint8ArrayMem(memory.getPointerU8Array(source, bytes));
+        const pcm = samples.sliceWithLength(0, pcmBytes);
+        const result = this.decodePacket(id, packet, 0, pcm);
+        id.codecError = result < 0 ? 0x20b : 0;
+        consumed.writeInt32(result > 0 ? bytes : 0);
+        written.writeInt32(result > 0 ? pcm.position : 0);
+        if (result < 0) return SceKernelErrors.ATRAC_ERROR_API_FAIL;
+        if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) return 0;
+        const delay = id.atrac3Decoder ? id.info.atracChannels === 1 ? 685 : 970 + Math.floor(bytes * 0.44) :
+            id.info.atracChannels === 1 ? 1500 + Math.floor(bytes * 0.84) : 1815 + Math.floor(bytes * 1.58);
+        return thread.delay(delay, AcceptCallbacks.NO);
     }
 
     private decodePreroll(id: AtracID) {
@@ -699,7 +774,7 @@ export class sceAtrac3plus {
     @U32 sceAtracGetInternalErrorInfo(@I32 id: number, @PTR errorResultPtr: Stream) {
         if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const atrac = this.getAtrac(id);
-        if (!atrac.dataMem || this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        if (this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         if (errorResultPtr?.available >= 4) errorResultPtr.writeInt32(atrac.codecError);
         return 0;
     }
@@ -719,7 +794,7 @@ export class sceAtrac3plus {
     @U32 sceAtracGetOutputChannel(@I32 id: number, @PTR outputChannelPtr: Stream) {
         if (!this.hasById(id)) return SceKernelErrors.ATRAC_ERROR_BAD_ATRACID;
         const atrac = this.getAtrac(id);
-        if (!atrac.dataMem || this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
+        if (this.getBufferState(atrac) === AtracBufferState.NoData) return SceKernelErrors.ATRAC_ERROR_NO_DATA;
         if (outputChannelPtr?.available >= 4) outputChannelPtr.writeInt32(atrac.outputChannels);
         return 0;
     }
@@ -764,6 +839,7 @@ class AtracID {
     guestReadOffset = 0;
     streamed = false;
     monoOutput = false;
+    lowLevel = false;
 
     get outputChannels() { return this.monoOutput ? 1 : 2; }
     get sampleBytes() { return this.outputChannels * 2; }
@@ -798,6 +874,7 @@ class AtracID {
     }
 
     get bufferState() {
+        if (this.lowLevel) return AtracBufferState.LowLevel;
         if (!this.dataMem) return AtracBufferState.NoData;
         if (!this.streamed) return this.endAddr < this.info.inputDataSize ? AtracBufferState.Halfway : AtracBufferState.Loaded;
         const loop = this.info.loops[0];

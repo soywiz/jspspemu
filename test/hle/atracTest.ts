@@ -1,4 +1,5 @@
 import {TestMemory} from "../../src/core/memory";
+import {Emulator} from "../../src/emu/emulator";
 import {EmulatorContext} from "../../src/emu/context";
 import {downloadFileAsync} from "../../src/global/async";
 import {Stream} from "../../src/global/stream";
@@ -13,6 +14,77 @@ import {ChannelUnitContext} from "../../src/me/atrac3plus/Atrac3PlusDtos";
 import {assert, describe, it} from "../@microtest";
 
 describe('ATRAC3plus decoding', () => {
+    it('decodes consecutive raw ATRAC3 and ATRAC3+ frames through the low-level imports', async () => {
+        const emu = new Emulator();
+        emu.start();
+        try {
+            const {memory, threadManager, moduleManager} = emu.context;
+            const params = 0x08810000, source = params + 0x100, pcm = params + 0x2000;
+            const consumed = params + 16, written = params + 20;
+            const {state} = threadManager.create('atrac raw', params, 0x20);
+            threadManager.dispatchEnabled = false;
+            const module = moduleManager.getByName('sceAtrac3plus');
+            const call = (nid: number, ...args: number[]) => {
+                args.forEach((value, i) => state.setGPR(4 + i, value));
+                const fn = module.getByNid(nid);
+                assert.ok(fn);
+                fn.call(emu.context, state);
+                return state.V0 >>> 0;
+            };
+            const init = 0x1575d64b, decode = 0x0c116e1b;
+            assert.equal(call(init, -1, params), SceKernelErrors.ATRAC_ERROR_BAD_ATRACID);
+            assert.equal(call(decode, -1, source, consumed, pcm, written), SceKernelErrors.ATRAC_ERROR_BAD_ATRACID);
+            // Sampled signed PCM from FFmpeg's fourth frame, every 211 values.
+            for (const track of [
+                {file: 'sample', codec: 0x1000, channels: 2, bytes: 376, offset: 96, samples: 2048,
+                    expected: [500, 8045, -6128, -5194, 3952, -173, -10707, 14529, 583, -7854]},
+                {file: 'test_mono', codec: 0x1001, channels: 1, bytes: 152, offset: 80, samples: 1024,
+                    expected: [-136, -1590, -305, -48, 154]},
+            ]) {
+                const file = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/audio/atrac/' + track.file + '.at3'));
+                const id = call(0x780f88d1, track.codec);
+                const context = call(0x231fc6b7, id);
+                assert.ok(context);
+                const bytes = track.samples * track.channels * 2;
+                memory.sw(params, track.channels);
+                memory.sw(params + 4, track.channels);
+                memory.sw(params + 8, 0);
+                assert.equal(call(init, id, params), SceKernelErrors.ATRAC_ERROR_BAD_CODEC_PARAMS);
+                memory.sw(params + 8, track.bytes);
+                assert.equal(call(init, id, params), 0);
+                assert.equal(memory.lbu(context + 128 + 21), 8);
+                assert.equal(memory.lbu(context + 128 + 23), track.channels);
+                assert.equal(memory.lhu(context + 128 + 24), track.bytes);
+                assert.equal(call(0xeca32a99, id), SceKernelErrors.ATRAC_ERROR_IS_LOW_LEVEL);
+                assert.equal(call(0x7db31251, id, 0), SceKernelErrors.ATRAC_ERROR_IS_LOW_LEVEL);
+                assert.equal(call(0xb3b5d042, id, written), 0);
+                assert.equal(memory.lwu(written), track.channels);
+                memory.sw(consumed, -1);
+                assert.equal(call(decode, id, source, consumed, pcm, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+                assert.equal(memory.lwu(consumed), 0xffffffff);
+                for (let frame = 0; frame < 4; frame++) {
+                    const start = track.offset + frame * track.bytes;
+                    memory.getPointerU8Array(source, track.bytes).set(file.subarray(start, start + track.bytes));
+                    memory.memset(pcm, 0x55, bytes + 4);
+                    assert.equal(call(decode, id, source, consumed, pcm, written), 0);
+                    assert.equal(memory.lwu(consumed), track.bytes);
+                    assert.equal(memory.lwu(written), bytes);
+                    assert.equal(memory.lwu(pcm + bytes), 0x55555555);
+                }
+                track.expected.forEach((expected, i) => {
+                    const actual = memory.lh(pcm + 2 * i * 211);
+                    // The existing AT3+ synthesis has 31/32 gain relative to FFmpeg.
+                    // The mono AT3 decoder has opposite polarity on this fixture.
+                    const reference = track.codec === 0x1000 ? expected * 31 / 32 : -expected;
+                    assert.ok(Math.abs(actual - reference) <= 2, track.file + ' sample ' + i + ': ' + actual + ' vs ' + reference);
+                });
+                assert.equal(call(0x61eb33f5, id), 0);
+            }
+        } finally {
+            emu.stop();
+        }
+    });
+
     it('wraps the initial phase and every step of a tonal wave across the sine table', () => {
         Atrac3plusDsp.initTables();
         const ctx = new ChannelUnitContext();
