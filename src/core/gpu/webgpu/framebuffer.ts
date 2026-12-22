@@ -202,7 +202,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     private texture?: GPUTexture;
     private paletteBuffers?: GPUBuffer[];
     view?: GPUTextureView;
-    private readonly memoryRows: {first: number; rows: number; x: number; width: number; data: Uint8Array}[] = [];
+    private readonly memoryRows: {first: number; rows: number; x: number; width: number; stride: number; data: Uint8Array}[] = [];
     private readonly bytes: number;
 
     constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
@@ -214,14 +214,28 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         const captureGap = (first: number, end: number, x = 0, right = width) => {
             const rows = end - first;
             const size = (rows - 1) * pitch + (right - x) * this.bytes;
-            this.memoryRows.push({first, rows, x, width: right - x,
-                data: memory.readBytes(address + first * pitch + x * this.bytes, size).slice()});
+            const start = address + first * pitch + x * this.bytes;
+            if (x && rows > 1) {
+                // A pitched TRXKICK leaves a narrow strip at the right edge.
+                // Reading the whole span would resolve the GPU copy between rows.
+                const rowBytes = (right - x) * this.bytes;
+                const view = memory.readDisplay(start, size, pitch, rowBytes);
+                const data = new Uint8Array(rows * rowBytes);
+                for (let y = 0; y < rows; y++) data.set(view.subarray(y * pitch, y * pitch + rowBytes), y * rowBytes);
+                this.memoryRows.push({first, rows, x, width: right - x, stride: right - x, data});
+            } else {
+                this.memoryRows.push({first, rows, x, width: right - x, stride, data: memory.readBytes(start, size).slice()});
+            }
         };
         try {
             forEachRowGap(snapshots, height, (first, end) => {
                 const start = Math.max(firstRow, first), limit = Math.min(end, capturedRows);
                 if (start < limit) captureGap(start, limit);
             });
+            const strip = snapshots[0];
+            if (!wrapLast && snapshots.length === 1 && !strip.x && strip.width < width) {
+                captureGap(strip.first, strip.end, strip.width);
+            }
             if (wrapLast) {
                 // The wrapped filter row can span display pages and RAM padding.
                 let x = 0;
@@ -292,11 +306,11 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
             encoder.copyBufferToTexture({buffer, offset: byteOffset, bytesPerRow},
                 {texture: this.texture, origin: [x, first]}, [width, end - first]);
         }
-        for (const {first, rows, data, x, width} of this.memoryRows) {
+        for (const {first, rows, data, x, width, stride} of this.memoryRows) {
             const rgba = this.bytes === 4 ? data : PixelConverter.decode(this.format, data, new Uint32Array(data.byteLength / 2),
                 true, palette?.colors, 0, palette?.shift, 0xff);
             device.queue.writeTexture({texture: this.texture, origin: [x, first]}, rgba,
-                {bytesPerRow: this.stride * 4}, [width, rows]);
+                {bytesPerRow: stride * 4}, [width, rows]);
             stats.webgpuUploadBytes += rgba.byteLength;
         }
         return this.view = view;
@@ -305,7 +319,16 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     read() {
         const data = new Uint8Array(this.stride * this.height * this.bytes);
         const pixels = this.bytes === 4 ? new Uint32Array(data.buffer) : this.bytes === 2 ? new Uint16Array(data.buffer) : data;
-        for (const {first, x, data: rows} of this.memoryRows) data.set(rows, (first * this.stride + x) * this.bytes);
+        for (const {first, x, rows, stride, data: bytes} of this.memoryRows) {
+            const offset = (first * this.stride + x) * this.bytes;
+            if (stride === this.stride) data.set(bytes, offset);
+            else {
+                const pitch = stride * this.bytes;
+                for (let y = 0; y < rows; y++) {
+                    data.set(bytes.subarray(y * pitch, (y + 1) * pitch), offset + y * this.stride * this.bytes);
+                }
+            }
+        }
         for (const {snapshot, offset, first, end, x, width, decodeWords, depth, sourceStride, packed16, reinterpret, clut} of this.snapshots) {
             const source = snapshot.readPixels();
             const words = decodeWords ? new Uint16Array(source.buffer, source.byteOffset, source.length * 2) : undefined;
@@ -1078,6 +1101,20 @@ export class Framebuffer {
                     if (start >= stop) continue;
                     ranges.push({snapshot: write.snapshot, offset: (y + start) * drawWidth + x, first: start, end: stop, x: 0, width});
                 }
+            }
+        }
+        if (!ranges.length && this.transfers && !wrapLast && width <= stride) {
+            // Same-format copies can sample the expanded color plane directly.
+            // The transfer offset is in guest bytes, the snapshot in RGBA pixels.
+            const pitch = stride * bytes;
+            for (const [pending, {snapshot, offset, packed16}] of this.transfers) {
+                if ((packed16?.format ?? PixelFormat.RGBA_8888) !== format || pending.rowBytes !== pitch ||
+                    !pending.writtenRowBytes || pending.writtenRowBytes > pitch || pending.writtenRowBytes % bytes ||
+                    offset % bytes || !this.memory.hasPendingVramWrite(address, pending)) continue;
+                const end = Math.min(capturedRows, Math.ceil((pending.end - address) / pitch));
+                const columns = Math.min(width, pending.writtenRowBytes / bytes);
+                return new ResidentFramebufferTexture([{snapshot, offset: offset / bytes, first: 0, end, x: 0, width: columns}],
+                    width, height, stride, format, this.memory, address, undefined, capturedRows);
             }
         }
         if (!ranges.length && stride > width) {

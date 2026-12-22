@@ -3374,6 +3374,51 @@ describe('gpu', () => {
         assert.equal(recycled, 2);
     });
 
+    it('retains the copied rectangle and freezes its untouched padding when TRXKICK feeds a texture', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, dst = base + 0xcc000;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        for (const format of [PixelFormat.RGBA_5551, PixelFormat.RGBA_8888]) {
+            const bytes = PixelConverter.getSizeInBytes(format, 1), pitch = 512 * bytes;
+            const frame = Object.assign(Object.create(Framebuffer.prototype), {
+                memory, colorWrites: new Map(), restoreRGBA: {}, capacity: 272,
+            });
+            let reads = 0;
+            const pixels = Uint32Array.from({length: 512 * 272}, (_, i) => Math.imul(i, 0x13579bdf));
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address: base, width: 512, stride: 512, rows: 272, format, bytes}, snapshot, 0, 272);
+            snapshot.release();
+            const expected = new Uint8Array(512 * pitch).fill(0x33);
+            memory.writeUint8Array(dst, expected);
+            assert.ok(frame.copyVram({src: base, srcPitch: pitch, dst, dstPitch: pitch, widthBytes: 480 * bytes, height: 272}));
+            const state = new GpuState(), data = state.data;
+            data[GpuOpCodes.TEXADDR0] = dst - base;
+            data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+            data[GpuOpCodes.TSIZE0] = 0x0909;
+            data[GpuOpCodes.TPSM] = PixelFormat.RGBA_4444;
+            assert.equal(frame.captureTexture(state.texture), undefined);
+            data[GpuOpCodes.TPSM] = format;
+            const source = frame.captureTexture(state.texture) as ResidentFramebufferTexture;
+            assert.ok(source);
+            assert.equal(reads, 0);
+            // Change the right margin, bottom margin and one copied word after capture.
+            memory.sw(dst + 2 * pitch + 480 * bytes, 0x87654321);
+            memory.sw(dst + 272 * pitch, 0x12345678);
+            memory.copyToVram(dst + 272 * pitch, dst + 4, 4);
+            assert.equal(frame.captureTexture(state.texture), undefined);
+            assert.equal(reads, 0);
+            const words = bytes === 2 ? new Uint16Array(expected.buffer) : new Uint32Array(expected.buffer);
+            for (let i = 0; i < 512 * 272; i++) {
+                if (i % 512 < 480) words[i] = PixelConverter.packFramebufferColor(format, pixels[i], 0, pixels[i] >>> 24);
+            }
+            const saved = source.read();
+            assert.equal(saved.findIndex((byte, i) => byte !== expected[i]), -1);
+            assert.equal(memory.lwu(dst + 4), 0x12345678);
+            assert.equal(reads, 1);
+            source.release();
+            memory.reset();
+        }
+    });
+
     it('replaces VRAM bytes during TRXKICK without downloading untouched framebuffer pixels early', () => {
         const memory = createMemory(0x1000);
         const ram = Memory.MAIN_OFFSET, vram = Memory.DEFAULT_FRAME_ADDRESS;

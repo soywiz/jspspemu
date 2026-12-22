@@ -436,6 +436,56 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('samples a TRXKICK color copy with the original right and bottom margins on WebGPU', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory(0x1000), stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, dst = 0xcc000, format = PixelFormat.RGBA_5551;
+        const read = device.createBuffer({size: 512 * 512 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const buffer = device.createBuffer({size: 512 * 272 * 4, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const pixels = new Uint32Array(buffer.getMappedRange());
+            for (let i = 0; i < pixels.length; i++) pixels[i] = PixelConverter.unpackToRGBA(format, i & 0xffff);
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            frame['storeColor']({address: base, width: 512, stride: 512, rows: 272, format, bytes: 2,
+                size: 512 * 272 * 2, truncated: false}, snapshot, 0, 272);
+            snapshot.release();
+            const state = new GpuState(), data = state.data;
+            data[GpuOpCodes.TRXSBW] = data[GpuOpCodes.TRXDBW] = data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+            data[GpuOpCodes.TRXSPOS] = 12;
+            data[GpuOpCodes.TRXDBP] = data[GpuOpCodes.TEXADDR0] = dst;
+            data[GpuOpCodes.TRXSIZE] = (271 << 10) | 479;
+            data[GpuOpCodes.TSIZE0] = 0x0909;
+            data[GpuOpCodes.TPSM] = format;
+            const expected = Uint16Array.from({length: 512 * 512}, (_, i) => i * 13);
+            memory.writeUint8Array(base + dst, new Uint8Array(expected.buffer));
+            assert.equal(copyGeTransfer(memory, data, 0, frame), 480 * 272 * 2);
+            const source = frame.captureTexture(state.texture)!;
+            assert.ok(source);
+            const encoder = device.createCommandEncoder();
+            const viewDevice = {queue: device.queue, createTexture: (desc: GPUTextureDescriptor) =>
+                device.createTexture({...desc, usage: desc.usage | GPUTextureUsage.COPY_SRC})};
+            source.upload(viewDevice as GPUDevice, encoder, stats);
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: 512 * 4}, [512, 512]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const actual = new Uint32Array(read.getMappedRange());
+            for (let i = 0; i < 272 * 512; i++) if (i % 512 < 480) expected[i] = i + 12;
+            assert.equal(actual.findIndex((value, i) => value !== (PixelConverter.unpackToRGBA(format, expected[i]) >>> 0)), -1);
+            assert.equal(stats.webgpuUploadBytes, (512 * 512 - 480 * 272) * 4);
+            source.release();
+            memory.reset();
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('keeps 16-bit TRXKICK strips on the GPU for palette lookup and preserves their original words', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
