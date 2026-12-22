@@ -18,6 +18,7 @@ import {registerStateCallback, registerStateTypes} from "../../../global/state_c
 
 //const console = logger.named('module.IoFileMgrForUser');
 const log = logger.named('module.IoFileMgrForUser');
+const UMD_BYTES_PER_US = 4.2;
 
 const enum DriverFunction { Init, Exit, Open, Close, Read, Write }
 
@@ -41,6 +42,9 @@ export class IoFileMgrForUser {
     private static readonly finishRead = registerStateCallback('io.finishRead', (
         {module, file, pointer, offset, data}: {module: IoFileMgrForUser, file: HleFile, pointer: number, offset: number, data: ArrayBuffer},
     ) => module.finishRead(file, pointer, offset, data));
+    private static readonly publishRead = registerStateCallback('io.publishRead', (
+        {resolve, result}: {resolve: (result: number) => void, result: number},
+    ) => resolve(result));
     private static readonly openAsyncOperation = registerStateCallback('io.openAsyncOperation', (
         {module, path, flags, mode, thread, file, id}: {module: IoFileMgrForUser, path: string, flags: FileOpenFlags,
             mode: FileMode, thread: Thread, file: HleFile, id: number}, operation: FileOperation,
@@ -454,7 +458,20 @@ export class IoFileMgrForUser {
 
     private read(file: HleFile, address: number, length: number) {
         const offset = file.cursor;
-        return file.entry.readChunkAsync(offset, length).thenFast(data => this.finishRead(file, address, offset, data));
+        const manager = this.context.threadManager;
+        const start = manager.clock.eventMicroseconds;
+        return file.entry.readChunkAsync(offset, length).thenFast(data => {
+            const result = this.finishRead(file, address, offset, data);
+            // A cached level can otherwise finish loading before the previous scene fades out.
+            // Charge only the outstanding transfer time and skip tiny header reads.
+            if (!file.onUmd || data.byteLength <= 0x100 || !manager.running) return result;
+            const remaining = start + data.byteLength / UMD_BYTES_PER_US - manager.clock.eventMicroseconds;
+            if (remaining <= 0) return result;
+            return new PromiseFast<number>(resolve => {
+                manager.clock.schedule(remaining, IoFileMgrForUser.publishRead({resolve, result}));
+                manager.eventOcurred();
+            });
+        });
     }
 
     private finishRead(file: HleFile, address: number, offset: number, data: ArrayBuffer) {
@@ -475,7 +492,7 @@ export class IoFileMgrForUser {
         // A cached UMD read still occupies the drive. Publishing it immediately
         // can let a level load finish before its sound banks are ready.
         // AsyncIo counts host I/O against this deadline in guest microseconds.
-        const transferUs = file.onUmd ? Math.min(byteLength, Math.max(0, file.entry.size - file.cursor)) / 4.2 : byteLength / 100;
+        const transferUs = file.onUmd ? Math.min(byteLength, Math.max(0, file.entry.size - file.cursor)) / UMD_BYTES_PER_US : byteLength / 100;
         return this.asyncIo.start(fileId, file, thread, Math.max(100, transferUs),
             IoFileMgrForUser.readAsyncOperation({module: this, file, thread, address: outputPointer, length: byteLength}));
 	}

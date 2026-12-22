@@ -133,7 +133,7 @@ describe('iso', () => {
         }
     });
 
-    it('paces cached asynchronous UMD reads in bytes even when the caller uses sectors', async () => {
+    it('paces cached blocking and asynchronous UMD reads in bytes even when the caller uses sectors', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();
         emulator.start();
@@ -146,6 +146,22 @@ describe('iso', () => {
             for (const [path, length] of [['umd0:', sectors], ['disc1:/sce_lbn0x0_size0x20000', bytes]] as const) {
                 const handle = await io.sceIoOpen(path, FileOpenFlags.Read, 0, thread);
                 if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open ' + path);
+                const readStart = manager.clock.microseconds;
+                assert.equal(await io.sceIoRead(handle, thread.stackPartition.low, length, thread), length);
+                const readTime = manager.clock.microseconds - readStart;
+                assert.ok(readTime >= Math.floor(bytes / 4.2), `${path} blocking read completed after ${readTime} us`);
+
+                // Only half the request is available at EOF. Host I/O has already
+                // consumed more than the transfer time for those bytes.
+                const tail = io.sceIoLseek32(handle, -length / 2, SeekAnchor.End);
+                assert.ok(tail >= 0);
+                const pending = io.sceIoRead(handle, thread.stackPartition.low, length, thread);
+                manager.clock.advanceMicroseconds(20_000);
+                const ready = manager.clock.microseconds;
+                assert.equal(await pending, length / 2);
+                assert.ok(manager.clock.microseconds - ready < 1000, `${path} charged the transfer twice`);
+
+                assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Set), 0);
                 let elapsed = 0;
                 const start = manager.clock.microseconds;
                 io.getFileById(handle).onAsyncComplete = () => { elapsed = manager.clock.microseconds - start; };
