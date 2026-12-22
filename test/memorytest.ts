@@ -58,6 +58,22 @@ describe('memory', function () {
         assert.equal(memory.lwu(base), 0x1212ab12);
     });
 
+    it('bounds prefetched color ranges and preserves newer CPU pixels when falling back', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const pending = memory.deferVramWrite(base, 256, 256, dst => dst?.fill(0x5a));
+        let probes = 0;
+        pending.readColor = address => { probes++; return address; };
+        for (let i = 0; i < 16; i++) {
+            const address = base + i * 8;
+            assert.equal(memory.lwu(address), address);
+            memory.sw(address, 0xabcdef00 + i);
+        }
+        assert.equal(memory.lwu(base + 128), 0x5a5a5a5a);
+        assert.equal(probes, 16);
+        for (let i = 0; i < 16; i++) assert.equal(memory.lwu(base + i * 8), 0xabcdef00 + i);
+    });
+
     it('preserves a single newer byte when probing an overlapping depth halfword', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

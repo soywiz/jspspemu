@@ -11,6 +11,69 @@ import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/fra
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('reads repeated RGBA probes from the new snapshot, including stencil and a moving second sample', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        let probes = 0, fallback = 0;
+        const lazy = {capture(size: number) {
+            const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            const current = fallback;
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected full download'); },
+                () => buffer.destroy(), buffer, undefined, () => { probes++; return current; });
+            return {buffer, snapshot};
+        }};
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false,
+            lazy as unknown as LazyFramebufferReadback);
+        const state = new GpuState();
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = drawWidth;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        const draw = (red: number, alpha: number) => {
+            fallback = ((alpha << 24) | red) >>> 0;
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            encoder.beginRenderPass({
+                colorAttachments: [{view: frame.color.createView(), loadOp: 'clear', storeOp: 'store',
+                    clearValue: [red / 255, 0, 0, 1]}],
+                depthStencilAttachment: {...frame.pass.depthStencilAttachment!, stencilLoadOp: 'clear', stencilClearValue: alpha},
+            }).end();
+            frame.markColorRows(0, frame.height);
+            frame.stage(encoder);
+            device.queue.submit([encoder.finish()]);
+            assert.equal(frame.readback(), true);
+        };
+        const pixel = (x: number, y: number) => Memory.DEFAULT_FRAME_ADDRESS + (y * drawWidth + x) * 4;
+        try {
+            const center = pixel(238, 134);
+            draw(255, 0x11);
+            assert.equal(memory.lwu(center), 0x110000ff);
+            assert.equal(probes, 1);
+            draw(42, 0xab);
+            await device.queue.onSubmittedWorkDone();
+            assert.equal(memory.lwu(center), 0xab00002a);
+            assert.equal(probes, 1);
+            assert.equal(memory.lwu(pixel(254, 168)), 0xab00002a);
+            assert.equal(probes, 2);
+            draw(67, 0x57);
+            await device.queue.onSubmittedWorkDone();
+            assert.equal(memory.lwu(pixel(255, 170)), 0x57000043);
+            assert.equal(memory.lwu(center), 0x57000043);
+            assert.equal(probes, 2);
+            // Before the new map completes, the old bytes must never be used.
+            draw(23, 0x6a);
+            assert.equal(memory.lwu(center), 0x6a000017);
+            assert.equal(probes, 3);
+            await device.queue.onSubmittedWorkDone();
+            assert.equal(memory.lwu(pixel(242, 141)), 0x6a000017);
+            assert.equal(probes, 3);
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('restores complete RGBA rows up to the end of VRAM from a snapshot and a RAM tail', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

@@ -528,8 +528,9 @@ export abstract class Memory {
                     const buffer = this.getBuffer(start), offset = this.getOffsetInBuffer(start);
                     if (size === 4) new Uint32Array(buffer, offset, 1)[0] = value;
                     else new Uint8Array(buffer, offset, 1)[0] = value;
-                    write.readColor = undefined;
                     mergeVramRange(write.overwritten ??= [], start, end);
+                    // Bound fragmentation even when an entire band was prefetched.
+                    if (write.overwritten.length >= 16) write.readColor = undefined;
                     continue;
                 }
             }

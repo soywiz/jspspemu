@@ -7,7 +7,7 @@ import {batchState, type BatchesTransfer, type ResidentTextureSource} from '../g
 import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
-import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
+import {ColorProbeCache, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
 import type {PresentationFilter} from './presentation';
 
 export const drawWidth = 512;
@@ -149,6 +149,7 @@ interface ColorWrite {
 
 interface ColorSurface {
     target?: ColorTarget;
+    probes?: ColorProbeCache;
     color: GPUTexture;
     attachment: GPURenderPassColorAttachment;
     packGroups: Map<GPUBuffer, GPUBindGroup>;
@@ -744,7 +745,8 @@ export class Framebuffer {
                 (gpuRestore ? GPUBufferUsage.STORAGE : 0),
         }) : undefined;
         if (stencil) this.stats.webgpuBufferCount++;
-        return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroups: new Map(), resolveGroup, stencil};
+        const probes = gpuRestore && target.bytes === 4 ? new ColorProbeCache(this.device, this.stats, drawWidth) : undefined;
+        return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroups: new Map(), resolveGroup, stencil, probes};
     }
 
     private packTo(buffer: GPUBuffer) {
@@ -767,6 +769,7 @@ export class Framebuffer {
 
     private disposeColorSurface(surface: ColorSurface) {
         if (this.presented === surface) this.presented = undefined;
+        surface.probes?.dispose();
         surface.color.destroy();
         if (surface.stencil) {
             surface.stencil.destroy();
@@ -1828,6 +1831,7 @@ export class Framebuffer {
         pass.dispatchWorkgroups(deferred ? Math.ceil(columns / 8) : drawWidth / 8, Math.ceil(Math.max(colorRows, packedDepthRows) / 8));
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.mapped.size);
+        else if (color) this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
         const stencilBuffer = this.surface.stencil;
         if (stencilBuffer && color) encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
             {buffer: stencilBuffer, bytesPerRow: this.width}, [this.width,this.height]);
@@ -1936,10 +1940,21 @@ export class Framebuffer {
                 (width === stride || format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
         const write = {target, start, pending, snapshot, firstRow, endRow};
         if (snapshot.buffer && bytes === 4) {
+            const probes = this.surface?.probes;
+            const prefetched = probes?.submitted();
+            let probed = false;
             pending.readColor = (physical, size) => {
                 const offset = physical - start;
-                return snapshot.readColor((offset % pitch) >>> 2, firstRow + Math.floor(offset / pitch),
-                    size === 1 ? offset & 3 : undefined);
+                const x = (offset % pitch) >>> 2, y = firstRow + Math.floor(offset / pitch);
+                if (size === 4 && probes && x < width) {
+                    probes.remember(y);
+                    const word = prefetched?.(x, y);
+                    if (word !== undefined) return word;
+                }
+                // At most one synchronous canvas probe per pending write.
+                if (probed) return;
+                probed = true;
+                return snapshot.readColor(x, y, size === 1 ? offset & 3 : undefined);
             };
         }
         if (snapshot.buffer) writes.set(pending, write);

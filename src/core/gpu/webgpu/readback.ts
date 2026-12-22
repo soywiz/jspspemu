@@ -1,5 +1,5 @@
 import {GpuStats} from '../gpu_stats';
-import {GPUBufferUsage} from './flags';
+import {GPUBufferUsage, GPUMapMode} from './flags';
 
 type WritePixels = (destination: Uint8Array, pixels: Uint32Array) => void;
 
@@ -12,6 +12,72 @@ export interface FramebufferReadbackRows {
     depthRows: number;
     stencil: boolean;
     columns: number;
+}
+
+// A CPU visibility check often samples the same part of a previous display
+// buffer. Predict only the rows. The returned bytes always belong to the
+// current submission, even when two snapshots of the same surface overlap.
+export class ColorProbeCache {
+    private readonly buffers: GPUBuffer[] = [];
+    private low = 0;
+    private high = 0;
+    private remaining = 0;
+    private staged?: {buffer: GPUBuffer; top: number; height: number};
+    private static readonly maxRows = 96;
+
+    constructor(private device: GPUDevice, private stats: GpuStats, private width: number) {}
+
+    remember(y: number) {
+        const low = Math.min(this.low, y), high = Math.max(this.high, y);
+        if (!this.remaining || high - low >= ColorProbeCache.maxRows) {
+            this.low = this.high = y;
+        } else {
+            this.low = low;
+            this.high = high;
+        }
+        // A surface may be submitted several times before the CPU samples it.
+        this.remaining = 4;
+    }
+
+    stage(encoder: GPUCommandEncoder, source: GPUBuffer, first: number, end: number) {
+        if (!this.remaining) return;
+        this.remaining--;
+        // Keep a small margin around moving checks and fetch them in one copy.
+        const margin = Math.min(12, (ColorProbeCache.maxRows - (this.high - this.low + 1)) >> 1);
+        const top = Math.max(first, this.low - margin);
+        const height = Math.min(end, this.high + margin + 1) - top;
+        if (height <= 0) return;
+        let buffer = this.buffers.find(b => b.mapState === 'unmapped');
+        if (!buffer) {
+            if (this.buffers.length >= 2) return;
+            buffer = this.device.createBuffer({size: ColorProbeCache.maxRows * this.width * 4,
+                usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            this.stats.webgpuBufferCount++;
+            this.buffers.push(buffer);
+        }
+        encoder.copyBufferToBuffer(source, top * this.width * 4, buffer, 0, height * this.width * 4);
+        this.staged = {buffer, top, height};
+    }
+
+    submitted() {
+        if (!this.staged) return;
+        const {buffer, top, height} = this.staged;
+        this.staged = undefined;
+        const width = this.width;
+        const size = height * width * 4;
+        let pixels: Uint32Array | undefined;
+        void buffer.mapAsync(GPUMapMode.READ, 0, size).then(() => {
+            if (buffer.mapState !== 'mapped') return;
+            pixels = new Uint32Array(buffer.getMappedRange(0, size)).slice();
+            buffer.unmap();
+        }, () => { /* An evicted surface can cancel the map. The regular probe remains available. */ });
+        return (x: number, y: number) => pixels?.[(y - top) * width + x];
+    }
+
+    dispose() {
+        for (const buffer of this.buffers) buffer.destroy();
+        this.stats.webgpuBufferCount -= this.buffers.length;
+    }
 }
 
 export class FramebufferSnapshot {
