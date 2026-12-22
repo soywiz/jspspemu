@@ -90,6 +90,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(LoadExecForUser);
 	manager.registerModule(ModuleMgrForUser);
 	manager.registerModule(sceAtrac3plus);
+	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
 	manager.registerModule(sceAudiocodec);
 	manager.registerModule(sceCcc);
@@ -107,6 +108,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceJpeg);
     manager.registerModule(sceUsbCam);
 	manager.registerModule(sceLibFont);
+	manager.registerAlias('sceLibFttt', 'sceLibFont');
+	manager.registerAlias('sceFont', 'sceLibFont');
 	manager.registerModule(sceMp3);
 	manager.registerModule(sceMpeg);
 	manager.registerModule(sceMp4);

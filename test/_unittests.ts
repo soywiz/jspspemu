@@ -21,6 +21,7 @@ import './hle/atracTest';
 import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/fontTest';
+import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
 import './hle/mpegTest';
 import './hle/psmfTest';
