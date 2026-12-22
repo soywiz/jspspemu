@@ -881,13 +881,16 @@ export class OptimizedBatch {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();
             const mipmap = state.texture.mipmaps[0];
             const renderer = batchRenderers.get(drawBuffer);
-            const copyRows = primType === PrimitiveType.TriangleStrip && !footprint && renderer?.fastTextureScale
-                ? this.nearestStripRows(state, renderer.fastTextureScale) : undefined;
+            const scale = !footprint && renderer?.fastTextureScale;
+            const blitRows = scale ? this.nearestBlitRows(state, scale) : undefined;
+            const copyRows = primType === PrimitiveType.TriangleStrip && scale
+                ? this.nearestStripRows(state, scale) : blitRows;
             const rows = renderer && (footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state));
             const resident = renderer?.captureTexture(state.texture, typeof rows === 'object' ? rows.end : rows,
                 copyRows !== undefined, typeof rows === 'object' ? rows.first : undefined);
             if (resident) residentTextures.set(this, resident);
-            else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ?? this.textureBytes(state));
+            else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ??
+                (blitRows ? blitRows * mipmap.rowStride * 4 : this.textureBytes(state)));
 			if (state.texture.mipmapMaxLevel) {
 				this.mipmapData = state.texture.mipmaps.slice(1, state.texture.mipmapMaxLevel + 1).map(level => {
 					const size = level.sizeInBytes;
@@ -1061,6 +1064,49 @@ export class OptimizedBatch {
         const height = Math.round(span[1] * viewport.height + center) - Math.round(span[0] * viewport.height + center);
         if (height > 0 && end > 0 && end <= v && end - v * span[2] >= 1.25 * height * scale) return Math.ceil(v);
         if (end > 0 && end + 2 < mip.sampledHeight) return Math.ceil(end) + 2;
+    }
+
+    // A clamped post-process can use a small part of a power-of-two VRAM
+    // texture. Reading its unused tail can download another render target,
+    // even when the requested pixels themselves are already in memory.
+    private nearestBlitRows(state: GpuState, scale: number) {
+        const sprites = this.primType === PrimitiveType.Sprites;
+        if (!sprites && (this.primType !== PrimitiveType.Triangles || this.indexCount <= 6)) return;
+        const {texture, vertex} = state, mip = texture.mipmap;
+        if (!vertex.transform2D || scale > 4 || !Memory.isVramAddress(mip.address) ||
+            texture.swizzled || texture.mipmapMaxLevel || texture.filterMinification || texture.filterMagnification ||
+            texture.wrapV !== WrapMode.Clamp || mip.textureHeight !== mip.sampledHeight || mip.textureWidth !== mip.rowStride ||
+            (texture.pixelFormat !== PixelFormat.RGBA_8888 && (sprites || texture.pixelFormat !== PixelFormat.PALETTE_T32))) return;
+        const format = new VertexInfo().setState(state);
+        if (format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
+            format.hasIndex || format.hasWeight || format.realMorphingVertexCount !== 1) return;
+        const stride = format.size, step = sprites ? stride * 4 : stride;
+        const data = this.drawBuffer.getData(), length = this.dataHigh - this.dataLow;
+        if (!length || length % step) return;
+        const view = new DataView(data.buffer, data.byteOffset + this.dataLow, length);
+        let last = 0;
+        for (let base = 0; base < length; base += step) {
+            const uv = base + format.textureOffset, pos = base + format.positionOffset;
+            const u = view.getUint16(uv, true), v = view.getUint16(uv + 2, true);
+            const x = view.getInt16(pos, true), y = view.getInt16(pos + 2, true);
+            if (!sprites) {
+                // For every triangle V equals screen Y, including tiles
+                // clipped by the inclusive region or scissor boundary.
+                if (u !== x || v !== y || u > mip.sampledWidth || v > mip.sampledHeight) return;
+                last = Math.max(last, v);
+            } else {
+                // Each expanded sprite starts with its two GE endpoints.
+                // Offset blurs translate these independently, sometimes offscreen.
+                const right = view.getUint16(uv + stride, true), bottom = view.getUint16(uv + stride + 2, true);
+                if (u >= right || v >= bottom || right > mip.sampledWidth || bottom > mip.sampledHeight ||
+                    x < -512 || y < -512 || x > 512 || y > 512 ||
+                    right - u !== view.getInt16(pos + stride, true) - x ||
+                    bottom - v !== view.getInt16(pos + stride + 2, true) - y) return;
+                last = Math.max(last, bottom);
+            }
+        }
+        if (!sprites) last = Math.min(last, state.clipPlane.drawBottom + 1);
+        if (last > 0 && last < mip.sampledHeight) return last;
     }
 
     // Through-mode copies carry texel coordinates. For upright, pixel-aligned

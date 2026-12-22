@@ -3221,6 +3221,49 @@ describe('gpu', () => {
         assert.equal(downloads, 1);
     });
 
+    it('bounds clamped nearest copies to the visible triangle grid and all offset sprite rows', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const draw = new OptimizedDrawBuffer(memory);
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        data[GpuOpCodes.SCISSOR2] = 479 | (271 << 10);
+        let rows: number | undefined;
+        const run = (vertices: Uint16Array, sprites = false, scale = 4) => {
+            draw.reset();
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows = end; return undefined; }});
+            const bytes = new Uint8Array(vertices.buffer);
+            if (sprites) draw.addSpriteVertices(bytes, vertices.length / 5, new VertexInfo().setState(state));
+            else draw.addVertices(bytes, vertices.length / 5, bytes.length);
+            return draw.createBatch(state, sprites ? PrimitiveType.Sprites : PrimitiveType.Triangles).textureData!.length;
+        };
+        const tile = (y: number) => [0,y,0,y,0, 64,y,64,y,0, 0,y+32,0,y+32,0,
+            64,y,64,y,0, 0,y+32,0,y+32,0, 64,y+32,64,y+32,0];
+        const grid = new Uint16Array([...tile(0), ...tile(256)]);
+        assert.equal(run(grid), 272 * 2048);
+        assert.equal(rows, 272);
+        data[GpuOpCodes.SCISSOR2] = 0;
+        assert.equal(run(grid), 288 * 2048);
+        assert.equal(run(grid, false, 0), 512 * 2048);
+        grid[grid.length - 4]++;
+        assert.equal(run(grid), 512 * 2048);
+        assert.equal(rows, undefined);
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TSIZE0] = 0x0809;
+        const sprites = Uint16Array.of(0,0,0,-2,0, 60,34,60,32,0, 0,33,0,34,0, 60,34,60,35,0);
+        assert.equal(run(sprites, true), 34 * 2048);
+        assert.equal(rows, 34);
+        data[GpuOpCodes.TFLT] = 0x101;
+        assert.equal(run(sprites, true), 256 * 2048);
+        data[GpuOpCodes.TFLT] = 0;
+        sprites[16] = 35;
+        assert.equal(run(sprites, true), 256 * 2048);
+    });
+
     it('keeps nearest CLUT32 sprite copies on the GPU when only the sampled rows are resident', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x44000;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
