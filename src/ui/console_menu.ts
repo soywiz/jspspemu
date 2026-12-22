@@ -93,6 +93,33 @@ export function setupMenu(home: () => void, back: () => void) {
     });
     select(0, false);
 
+    // Leave vertical scrolling to the browser. A second finger or a native
+    // gesture cancels the swipe, even when the first contact is still down.
+    let swipe: PointerEvent | undefined;
+    let swiped = false;
+    launcher.addEventListener('pointerdown', event => {
+        swiped = false;
+        swipe = event.isPrimary && event.pointerType === 'touch' &&
+            !(event.target as Element).closest('input, textarea, select, [contenteditable]') ? event : undefined;
+    });
+    launcher.addEventListener('pointercancel', () => { swipe = undefined; });
+    launcher.addEventListener('pointerup', event => {
+        const start = swipe;
+        swipe = undefined;
+        if (!start || start.pointerId !== event.pointerId || launcher.hidden || document.querySelector('dialog:modal')) return;
+        const dx = event.clientX - start.clientX, dy = event.clientY - start.clientY;
+        if (Math.abs(dx) < 44 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+        swiped = true;
+        command(dx < 0 ? 'right' : 'left');
+    });
+    // A touch release can still generate a click on the original button.
+    launcher.addEventListener('click', event => {
+        if (!swiped || !event.detail) return;
+        swiped = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    }, true);
+
     function command(key: Command, gamepad = false) {
         const modal = document.activeElement?.closest<HTMLDialogElement>('dialog:modal') ?? document.querySelector<HTMLDialogElement>('dialog:modal');
         if (modal?.id === 'psp-system-dialog') return false;

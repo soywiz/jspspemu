@@ -86,6 +86,42 @@ export function checkBackdrop() {
     install.close();
 }
 
+export function checkTabSwipe() {
+    const active = () => document.querySelector('.tabs [aria-pressed=true]')?.getAttribute('aria-controls');
+    const drag = (target: string, dx: number, dy = 0, pointerType = 'touch', cancel = false) => {
+        const node = document.querySelector<HTMLElement>(target)!;
+        const send = (type: string, x: number, y: number) => node.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, pointerType,
+            clientX: 160 + x, clientY: 220 + y
+        }));
+        send('pointerdown', 0, 0);
+        send('pointermove', dx, dy);
+        send(cancel ? 'pointercancel' : 'pointerup', dx, dy);
+    };
+    drag('#install-game', -100, 8);
+    check(active() === 'demos', 'Swipe left over a row to advance one section');
+    drag('#demo-search', -120);
+    drag('#demo-list', 60, 110);
+    drag('#launcher', -12);
+    drag('#launcher', -100, 0, 'mouse');
+    drag('#launcher', -100, 0, 'touch', true);
+    check(active() === 'demos', 'Ignore editing, vertical scrolling, taps, mouse drags and cancelled touches');
+    drag('#demo-list', -140);
+    check(active() === 'settings', 'Swipe over the scrolling demo list');
+    const modal = document.querySelector<HTMLDialogElement>('#cloud')!;
+    modal.showModal();
+    drag('#launcher', 120);
+    modal.close();
+    check(active() === 'settings', 'Dialogs block section swipes');
+    drag('#launcher', 100);
+    check(active() === 'demos', 'Swipe right to return to the previous section');
+    drag('#launcher', 100);
+    drag('#launcher', 100);
+    check(active() === 'about', 'Swiping wraps like the D-pad');
+    drag('#launcher', -100);
+    check(active() === 'games', 'Return to Games');
+}
+
 export function checkTabViewport() {
     const player = document.getElementById('canvas_container')!;
     const settings = document.getElementById('settings')!;
@@ -121,6 +157,7 @@ export function checkLauncher() {
     const pad = (index: number) => padCommand({buttons: Array.from({length: 16}, (_, i) => ({pressed: i === index})), axes: [0, 0]} as unknown as Gamepad);
     check(pad(10) === 'home' && pad(0) === 'enter' && pad(13) === 'down' && pad(14) === 'left', 'Gamepad navigation');
     check(!!document.querySelector('#games #choose-file[data-selected]'), 'Local files must be selected on startup');
+    checkTabSwipe();
     checkTabViewport();
     const marks = ['select-action', 'back-action'].map(id => {
         const face = document.querySelector('#' + id + ' svg');

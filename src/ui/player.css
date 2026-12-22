@@ -91,6 +91,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .launcher, .wallpaper, .screen-message, .drop-message { position: absolute; inset: 0; }
 /* Revealing an animated row must never scroll the player along with the panel. */
 .launcher { overflow: clip; }
+.launcher, .pages section, .game-list { touch-action: pan-y; }
 .launcher, .screen-message { background: radial-gradient(ellipse at 76% 57%, #149bdb 0%, transparent 58%), linear-gradient(155deg,#071d52 1%,#0751a7 48%,#064590 70%,#071945); }
 .wallpaper { overflow: hidden; background: radial-gradient(ellipse at 95% 47%, #3defff63, transparent 47%), radial-gradient(ellipse at 3% 57%, #00bce441, transparent 34%); }
 #waves, #glints { position: absolute; inset: 0; width: 100%; height: 100%; stroke: none; }
