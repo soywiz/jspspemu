@@ -45,6 +45,19 @@ describe('memory', function () {
         assert.equal(memory.lwu(base + pageSize + 4), 0x12345678);
     });
 
+    it('does not probe a framebuffer word containing a newer CPU byte', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const pending = memory.deferVramWrite(base, 8, 8, dst => dst?.fill(0x12));
+        pending.readColor = () => { throw new Error('Partly replaced color word'); };
+        memory.invalidateVramRanges([{start: base + 1, end: base + 2}]);
+        memory.sb(base + 1, 0xab);
+        memory.readVramRange(base, 4);
+        assert.equal(memory.lwu(base), 0x1212ab12);
+        memory.flushVramWrites();
+        assert.equal(memory.lwu(base), 0x1212ab12);
+    });
+
     it('preserves a single newer byte when probing an overlapping depth halfword', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

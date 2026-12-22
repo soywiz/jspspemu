@@ -50,7 +50,7 @@ interface PendingVramWrite {
     paddingDirtyEnd?: number;
     sourceAddress: number;
     finish: (destination?: Uint8Array) => void;
-    readByte?: (address: number) => number | undefined;
+    readColor?: (address: number, size: 1 | 4) => number | undefined;
     readHalfword?: (address: number) => number | undefined;
     overwritten?: VramRange[];
 }
@@ -519,12 +519,16 @@ export abstract class Memory {
             }
             // The CPU owns the returned bytes, even if a mutable view changes
             // them before the rest of the snapshot is resolved.
-            if (size === 1 && write.readByte && !includeOverwritten && access !== 'write') {
-                // hasPendingVramBytes already excludes newer writes to this byte.
-                const value = write.readByte(start);
+            if (write.readColor && !includeOverwritten && access !== 'write' &&
+                (size === 1 || (size === 4 && !(start & 3) && end - first === 4 &&
+                    !write.overwritten?.some(range => range.start < end && range.end > start)))) {
+                // A color word must still belong entirely to the same snapshot.
+                const value = write.readColor(start, size);
                 if (value !== undefined) {
-                    new Uint8Array(this.getBuffer(start), this.getOffsetInBuffer(start), 1)[0] = value;
-                    write.readByte = undefined;
+                    const buffer = this.getBuffer(start), offset = this.getOffsetInBuffer(start);
+                    if (size === 4) new Uint32Array(buffer, offset, 1)[0] = value;
+                    else new Uint8Array(buffer, offset, 1)[0] = value;
+                    write.readColor = undefined;
                     mergeVramRange(write.overwritten ??= [], start, end);
                     continue;
                 }

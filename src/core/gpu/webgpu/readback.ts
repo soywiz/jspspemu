@@ -20,7 +20,7 @@ export class FramebufferSnapshot {
 
     constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer,
                 private probeDepth?: (x: number, y: number) => number | undefined,
-                private probeColor?: (x: number, y: number, channel: number) => number | undefined) {}
+                private probeColor?: (x: number, y: number, channel?: number) => number | undefined) {}
 
     readPixels() { return this.pixels ??= this.read(); }
 
@@ -34,7 +34,7 @@ export class FramebufferSnapshot {
     }
 
     readDepth(x: number, y: number) { return this.pixels ? undefined : this.probeDepth?.(x, y); }
-    readColorByte(x: number, y: number, channel: number) {
+    readColor(x: number, y: number, channel?: number) {
         return this.pixels ? undefined : this.probeColor?.(x, y, channel);
     }
     keep() { this.references++; }
@@ -180,10 +180,16 @@ export class LazyFramebufferReadback {
             const i = (dy * tile.width + dx) * 4;
             return tile.data[i + 1] | (tile.data[i + 2] << 8);
         } : undefined;
-        const color = rows.colorRows ? (x: number, y: number, channel: number) => {
+        const color = rows.colorRows ? (x: number, y: number, channel?: number) => {
             if (x >= rows.columns || y < rows.firstColorRow || y >= rows.firstColorRow + rows.colorRows) return;
             // Encode one row at a time. Alpha is the red channel of the
             // stencil plane directly below it, as in the bulk download.
+            if (channel === undefined) {
+                // Return RGB and stencil in a single canvas read.
+                this.rowData.set([y, 1, 0, Number(rows.stencil)]);
+                const data = this.readRegion(buffer, x, 0, 1, rows.stencil ? 2 : 1);
+                return data[0] | (data[1] << 8) | (data[2] << 16) | ((rows.stencil ? data[4] : 255) << 24);
+            }
             const alpha = channel === 3;
             if (alpha && !rows.stencil) return 255;
             this.rowData.set([y, 1, 0, Number(alpha)]);

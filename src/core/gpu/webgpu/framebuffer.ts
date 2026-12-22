@@ -1933,9 +1933,10 @@ export class Framebuffer {
                 (width === stride || format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
         const write = {target, start, pending, snapshot, firstRow, endRow};
         if (snapshot.buffer && bytes === 4) {
-            pending.readByte = physical => {
+            pending.readColor = (physical, size) => {
                 const offset = physical - start;
-                return snapshot.readColorByte((offset % pitch) >>> 2, firstRow + Math.floor(offset / pitch), offset & 3);
+                return snapshot.readColor((offset % pitch) >>> 2, firstRow + Math.floor(offset / pitch),
+                    size === 1 ? offset & 3 : undefined);
             };
         }
         if (snapshot.buffer) writes.set(pending, write);

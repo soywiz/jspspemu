@@ -4330,7 +4330,7 @@ describe('gpu', () => {
         mixed.release();
     });
 
-    it('reads one color byte from a partially replaced snapshot and preserves both changes on a later download', () => {
+    it('reads a color byte or word from a partially replaced snapshot and preserves both changes on a later download', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
@@ -4343,11 +4343,12 @@ describe('gpu', () => {
             available: [buffer], rowData, canvas: {width: drawWidth, height: 16},
             readRegion(_buffer: GPUBuffer, x: number, y: number, w: number, h: number) {
                 reads.push([x, y, w, h, ...rowData].join());
+                if (w === 1 && h === 2) return Uint8ClampedArray.of(1, 2, 3, 255, 0xab, 0, 0, 255);
                 if (w === 1) return y ? Uint8ClampedArray.of(0xab, 0, 0, 255) : Uint8ClampedArray.of(1, 2, 3, 255);
                 return new Uint8ClampedArray(w * h * 4).fill(42);
             },
         });
-        for (const [channel, expected] of [[0, 1], [1, 2], [2, 3], [3, 0xab]]) {
+        for (const [channel, expected] of [[0, 1], [1, 2], [2, 3], [3, 0xab], [0, 0xab030201]]) {
             const {snapshot} = pool.capture(buffer.size, {firstColorRow: 2, colorRows: 6, depthRows: 0,
                 stencil: true, columns: drawWidth})!;
             frame.storeColor({address, width: drawWidth, stride: drawWidth, rows: 8, bytes: 4,
@@ -4357,14 +4358,16 @@ describe('gpu', () => {
             memory.deferVramWrite(newer, 4, pitch, data => data?.fill(77), newer,
                 {writtenRowBytes: 4, replaceOverlaps: true});
             const probe = address + 3 * pitch + 480 * 4 + channel;
-            memory.readVramRange(probe, 1);
-            assert.equal(memory.lbu(probe), expected);
+            const word = expected > 255;
+            memory.readVramRange(probe, word ? 4 : 1);
+            assert.equal(word ? memory.lwu(probe) : memory.lbu(probe), expected);
             const alpha = Number(channel === 3);
-            assert.equal(reads.join(), [480, alpha, 1, 1, 3, 1, 0, alpha].join());
+            assert.equal(reads.join(), [480, alpha, 1, word ? 2 : 1, 3, 1, 0, word ? 1 : alpha].join());
             memory.sb(probe, 99);
             assert.equal(memory.lbu(newer), 77);
             assert.equal(memory.lbu(probe + 8), 42);
             assert.equal(memory.lbu(probe), 99);
+            if (word) assert.equal(memory.lwu(probe), 0xab030263);
             assert.equal(memory.lbu(newer), 77);
             assert.equal(reads.length, 2);
             reads.length = 0;
