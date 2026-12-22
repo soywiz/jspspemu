@@ -179,6 +179,7 @@ export class EmulatorController {
     }
 
     setLanguage(language: PspLanguages) { this.emulator.config.language = language; }
+    setFastForward(enabled: boolean) { this.emulator.setFastForward(enabled); }
 
     setMenuOpen(open: boolean) {
         this.menuOpen = open;

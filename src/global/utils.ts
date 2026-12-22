@@ -995,9 +995,10 @@ export class Signal1<T1> {
 	}
 
 	dispatch(v1: T1) {
-		this.callbacks.forEach((callback) => {
-			callback(v1);
-		});
+		// WatchValue waiters unsubscribe as they run. Keep the next waiter
+		// from sliding into the index we just visited.
+		const listeners = this.callbacks.length > 1 ? this.callbacks.slice() : this.callbacks;
+		listeners.forEach(callback => callback(v1));
 	}
 }
 

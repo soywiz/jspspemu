@@ -222,6 +222,7 @@ class WorkerRuntime {
                 if (request.input.jpeg) reply({kind: 'cameraFrameReceived'});
                 break;
             case 'language': this.emulator.config.language = request.language; break;
+            case 'fastForward': this.emulator.setFastForward(request.enabled); break;
             case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
             case 'dataCache':
                 this.emulator.cpuConfig.emulateDataCache = request.enabled;

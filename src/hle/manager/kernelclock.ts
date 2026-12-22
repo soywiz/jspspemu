@@ -17,6 +17,7 @@ const FRAME_LEAD_MS = 8;
 export class KernelClock {
     // Host-only wakeups do not belong in a saved PSP timer queue.
     private static readonly playbackTimers = new WeakMap<KernelClock, ReturnType<typeof setTimeout>>();
+    private static readonly unthrottled = new WeakMap<KernelClock, () => boolean>();
     private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
         const index = clock.timers.indexOf(timer);
         if (index < 0) return;
@@ -45,6 +46,18 @@ export class KernelClock {
     get isIdle() { return this.idleStart !== undefined; }
     private get timeUntilDeadline() { return this.nextDeadline - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
+
+    get fastForward() { return KernelClock.unthrottled.has(this); }
+
+    setFastForward(enabled: boolean, waitingForHost: () => boolean = () => false) {
+        if (this.fastForward === enabled) return;
+        const waiting = this.isIdle || KernelClock.playbackTimers.has(this);
+        this.leaveIdle();
+        this.resetHostTiming();
+        if (enabled) KernelClock.unthrottled.set(this, waitingForHost);
+        else KernelClock.unthrottled.delete(this);
+        if (waiting) this.wakeScheduler();
+    }
 
     cyclesToMicroseconds(cycles: number) { return cycles * this.cpuCycleScale / CYCLES_PER_MICROSECOND; }
 
@@ -97,7 +110,7 @@ export class KernelClock {
     // the scheduler never gets a full idle interval. Keep one host baseline
     // across consecutive frames and let it expire during long loading loops.
     paceFrame() {
-        if (!this.followHostTime) return;
+        if (!this.followHostTime || this.fastForward) return;
         if (this.cycles >= this.playbackUntil) {
             this.hostClockOffset = performance.now() - this.cycles / CYCLES_PER_MILLISECOND;
         }
@@ -120,6 +133,15 @@ export class KernelClock {
 
     idle() {
         const timer = this.timers[0];
+        // Skip the wall-clock sleep, preserving VBlank, audio and all earlier
+        // device deadlines. The scheduler still dispatches one event at a time.
+        const waitingForHost = KernelClock.unthrottled.get(this);
+        if (timer && waitingForHost) {
+            if (waitingForHost()) return;
+            this.cycles = Math.max(this.cycles, timer.deadline);
+            this.wakeScheduler();
+            return;
+        }
         const now = this.idleStart = performance.now();
         if (!timer) {
             this.resetHostTiming();

@@ -49,6 +49,7 @@ const screenTitle = element('screen-title');
 const description = element('screen-description');
 const status = element('player-status');
 const frameRate = element('frame-rate');
+const fastForward = element<HTMLButtonElement>('fast-forward');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
 const stateSlot = element<HTMLSelectElement>('save-state-slot');
@@ -201,7 +202,19 @@ function wakeBar() {
     clearTimeout(idleTimer);
     if (playing && launcher.hidden) idleTimer = window.setTimeout(() => player.classList.add('idle'), 2700);
 }
+function setFastForward(enabled: boolean) {
+    if (fastForward.getAttribute('aria-pressed') === String(enabled)) return;
+    controller?.setFastForward(enabled);
+    fastForward.setAttribute('aria-pressed', String(enabled));
+}
+fastForward.onclick = () => {
+    if (!playing || !launcher.hidden) return;
+    setFastForward(fastForward.getAttribute('aria-pressed') !== 'true');
+    focusPlayer();
+    wakeBar();
+};
 function showHome(home: boolean) {
+    if (home || !playing) setFastForward(false);
     if (home) camera.stop();
     player.classList.toggle('home', home);
     player.classList.toggle('playing', playing && !home);

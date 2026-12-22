@@ -34,6 +34,33 @@ function freshHleRuntime() {
 }
 
 describe('save states', () => {
+    it('keeps fast-forward local to the player and waits for submitted draws before advancing an idle clock', () => {
+        const {emulator, context, bindings} = freshHleRuntime();
+        const clock = context.threadManager.clock;
+        try {
+            clock.leaveIdle();
+            emulator.setFastForward(true);
+            const state = encodeState(context, bindings, 'test', 0, false);
+            emulator.setFastForward(false);
+            decodeState(state, bindings, 'test');
+            assert.equal(clock.fastForward, false);
+            emulator.setFastForward(true);
+            const before = clock.microseconds;
+            let fired = false;
+            clock.schedule(1, () => { fired = true; });
+            emulator.gpu['wv'].value = false;
+            clock.idle();
+            assert.equal(clock.microseconds, before);
+            emulator.gpu.sync();
+            clock.idle();
+            assert.equal(clock.cyclesUntilDeadline, 0);
+            clock.runDue();
+            assert.equal(fired, true);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('packs adjacent nonzero pages into runs and keeps zero gaps and a partial tail intact', () => {
         const page = 4096;
         const buffer = new SharedArrayBuffer(256 * page + 12);

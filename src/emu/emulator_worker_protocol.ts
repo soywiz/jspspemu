@@ -15,6 +15,7 @@ export type EmulatorWorkerRequest =
     {kind: 'battery'; info: BatteryInfo} |
     {kind: 'cameraInput'; input: CameraInput} |
     {kind: 'dataCache'; enabled: boolean} |
+    {kind: 'fastForward'; enabled: boolean} |
     {kind: 'language'; language: PspLanguages} |
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 

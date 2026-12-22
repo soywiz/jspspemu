@@ -244,6 +244,43 @@ describe('PSP vblank', () => {
 });
 
 describe('PSP scheduler clock', () => {
+    it('fast-forwards through each guest deadline in order and resumes pacing without a wall-time debt', () => {
+        const events: number[] = [];
+        let wakes = 0;
+        const clock = new KernelClock(() => wakes++, true);
+        try {
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => 0}, () => {
+                for (const delay of [16_683, 2_000, 16_683]) clock.schedule(delay, () => events.push(clock.microseconds));
+                clock.idle();
+                assert.equal(clock.isIdle, true);
+                clock.setFastForward(true);
+                assert.equal(wakes, 1);
+                assert.equal(clock.isIdle, false);
+                for (let i = 0; i < 3; i++) {
+                    clock.idle();
+                    assert.equal(clock.runDue(), true);
+                }
+                assert.equal(events.join(','), '2000,16683,16683');
+                clock.paceFrame();
+                clock.advanceMicroseconds(16_683);
+                assert.equal(clock.waitForPlayback(0), false);
+                clock.setFastForward(false);
+                clock.paceFrame();
+                assert.equal(clock.waitForPlayback(0), false);
+                clock.advanceMicroseconds(16_683);
+                assert.equal(clock.waitForPlayback(0), true);
+                const before = wakes;
+                clock.setFastForward(true);
+                clock.setFastForward(true);
+                assert.equal(wakes, before + 1);
+                assert.equal(clock.waitForPlayback(0), false);
+                assert.equal(clock.microseconds, 50_049);
+            });
+        } finally {
+            clock.stop();
+        }
+    });
+
     it('paces immediate flips from a vblank handler without blocking the interrupt or extending the clock on every flip', () => {
         let hostMs = 100;
         const clock = new KernelClock(() => {}, true);

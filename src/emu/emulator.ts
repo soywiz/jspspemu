@@ -125,6 +125,17 @@ export class Emulator {
 	get interpreted() { return this.cpuConfig.interpreted }
     set interpreted(value: boolean) { this.cpuConfig.interpreted = value }
 
+    setFastForward(enabled: boolean) {
+        const {threadManager, gpu} = this;
+        threadManager.clock.setFastForward(enabled, () => {
+            // A submitted draw finishes on the host. Running guest timers
+            // ahead while waiting for it can skip seconds between two flips.
+            if (!gpu.renderPending) return false;
+            gpu.waitForRender().thenFast(() => threadManager.eventOcurred());
+            return true;
+        });
+    }
+
 	constructor(memory?: Memory, private readonly storageKey = 'psp_storage', private readonly followHostTime = false) {
 		if (!memory) memory = getMemoryInstance();
 		this.memory = memory;
@@ -411,6 +422,7 @@ export class Emulator {
         this.controller.register()
         this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgpu_canvas, this.threadManager.clock)
         this.gpu = new PspGpu(this.memory, this.display, this.interruptManager, this.gpuStats, this.threadManager.clock)
+        if (previous?.threadManager.clock.fastForward) this.setFastForward(true);
         this.gpu.onDrawBatches.add((data, batches) => {
             if (this.onDrawBatches.length) this.onDrawBatches.dispatch(data, batches);
             else this.gpu.sync();
@@ -451,7 +463,12 @@ export class Emulator {
         this.context.init(this.interruptManager, this.display, this.controller, this.gpu, this.memoryManager, this.threadManager, this.audio, this.memory, this.fileManager, this.rtc, this.callbackManager, this.moduleManager, this.config, this.interop, this.netManager, this.battery)
 
         // The controller refreshes after the VBlank interrupt handlers have seen the previous sample.
-        this.display.vblankEnd.add(() => this.controller.frame(controllerClock?.microseconds ?? this.rtc.getClockMicroseconds()))
+        this.display.vblankEnd.add(() => {
+            this.controller.frame(controllerClock?.microseconds ?? this.rtc.getClockMicroseconds());
+            // Let the browser deliver pending renderer and I/O replies before
+            // an idle guest can run through thousands of VBlanks in one task.
+            if (this.threadManager.clock.fastForward) Microtask.yieldToHost();
+        })
         this.display.register()
         this.gpu.register()
         this.onRuntimeStarted?.();

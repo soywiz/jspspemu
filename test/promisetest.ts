@@ -1,10 +1,19 @@
 import {assert, before, after, it, describe} from "./@microtest";
-import {_Microtask, PromiseFast} from "../src/global/utils";
+import {_Microtask, PromiseFast, WatchValue} from "../src/global/utils";
 import {waitAsync} from "../src/global/async";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('promise', function () {
+	it('releases all render waiters on the same transition even when they unsubscribe', async () => {
+		const ready = new WatchValue(false);
+		const draw = ready.waitUntilValueAsync(true);
+		const scheduler = ready.waitUntilValueAsync(true);
+		ready.value = true;
+		assert.equal(ready.onChanged.length, 0);
+		await Promise.all([draw, scheduler]);
+	});
+
 	it('yields the queued continuation to the next host task', async () => {
 		const queue = new _Microtask();
 		const executed: number[] = [];

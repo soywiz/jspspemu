@@ -11,6 +11,27 @@ function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
 }
 
+// Run during gameplay, including with a narrow touch viewport.
+export function checkFastForward() {
+    const button = document.querySelector<HTMLButtonElement>('.system-bar #fast-forward')!;
+    const pressed = () => button.getAttribute('aria-pressed') === 'true';
+    const player = document.querySelector('.player')!;
+    check(button.offsetWidth > 0 && !!button.getAttribute('aria-label') && !pressed(), 'Start at normal speed');
+    button.click();
+    check(pressed(), 'Enable fast-forward');
+    player.classList.add('idle');
+    const rect = button.getBoundingClientRect();
+    check(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === button,
+        'The active speed toggle must remain usable when the bar fades');
+    button.click();
+    check(!pressed(), 'A second tap restores normal speed');
+    button.click();
+    document.getElementById('home-button')!.click();
+    check(!pressed() && !button.offsetWidth, 'Return to normal speed on the launcher');
+    document.getElementById('resume')!.click();
+    check(button.offsetWidth > 0 && !pressed(), 'Resume at normal speed');
+}
+
 // Run with a bundled demo playing on an empty test Memory Stick.
 export async function checkQuickStates() {
     const dialog = document.querySelector<HTMLDialogElement>('#state-dialog')!;

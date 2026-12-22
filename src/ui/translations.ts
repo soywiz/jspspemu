@@ -5,6 +5,7 @@ type Labels = [ja: string, en: string, fr: string, es: string, de: string, it: s
     pt: string, ru: string, ko: string, zhHant: string, zhHans: string];
 
 const messages: Record<string, Labels> = {
+    "Avance rápido": ["早送り", "Fast-forward", "Avance rapide", "Avance rápido", "Schnellvorlauf", "Avanzamento rapido", "Vooruitspoelen", "Avanço rápido", "Перемотка вперёд", "빨리 감기", "快轉", "快进"],
     "Actualizar emulador": ["エミュレータを更新", "Update emulator", "Mettre à jour l’émulateur", "Actualizar emulador", "Emulator aktualisieren", "Aggiorna emulatore", "Emulator bijwerken", "Atualizar emulador", "Обновить эмулятор", "에뮬레이터 업데이트", "更新模擬器", "更新模拟器"],
     "Actualizando…": ["更新中…", "Updating…", "Mise à jour…", "Actualizando…", "Aktualisierung…", "Aggiornamento…", "Bijwerken…", "A atualizar…", "Обновление…", "업데이트 중…", "更新中…", "正在更新…"],
     "Cierra el juego antes de actualizar.": ["更新する前にゲームを終了してください。", "Close the game before updating.", "Fermez le jeu avant la mise à jour.", "Cierra el juego antes de actualizar.", "Schließe vor dem Update das Spiel.", "Chiudi il gioco prima di aggiornare.", "Sluit het spel voordat je bijwerkt.", "Fecha o jogo antes de atualizar.", "Закройте игру перед обновлением.", "업데이트 전에 게임을 종료하세요.", "更新前請先關閉遊戲。", "请在更新前关闭游戏。"],

@@ -66,7 +66,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     border-radius: 100px; padding: 10px 17px; background: #cae9ff14; border: 1px solid #e6f4ff5c; }
 .pill:hover, .pill:focus-visible { background: #c7e9ff38; }
 .pill svg { width: 1.28em; height: 1.28em; }
-.player:not(.playing) :is(#home-button, .state-tools, #show-share, #player-game, #frame-rate),
+.player:not(.playing) :is(#home-button, .state-tools, #show-share, #player-game, #frame-rate, #fast-forward),
 .player:not(.home) :is(.brand, #clock, #resume), #show-share:disabled { display: none; }
 .playing .system-bar {
     gap: 6px; top: max(8px, env(safe-area-inset-top)); inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
@@ -89,7 +89,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 #player-game { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; text-shadow: 0 1px 4px #000; }
 #frame-rate { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .playing .system-bar > :not(#usb-camera) { transition: opacity .32s; }
-.playing.idle .system-bar:not(:focus-within,:hover) > :where(:not(#usb-camera)) { opacity: 0; pointer-events: none; }
+.playing.idle .system-bar:not(:focus-within,:hover) > :not(:where(#usb-camera, #fast-forward[aria-pressed=true])) { opacity: 0; pointer-events: none; }
+#fast-forward[aria-pressed=true] { color: var(--accent-text); background: var(--accent); }
 .player:not(.playing) #usb-camera { display: none; }
 #usb-camera { background: #063e6bf2; white-space: nowrap; }
 #usb-camera[aria-pressed=true] { background: #861c38e6; }
@@ -273,9 +274,18 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     #pad-label { display: none; }
     .playing .system-bar { gap: 3px; inset-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right)); }
     .playing .pill { padding-inline: 8px; }
+    .playing #player-game { display: none; }
+    .playing #home-button { margin-right: auto; }
+    .playing #frame-rate { font-size: 11px; padding-inline: 4px; }
+    .playing .system-bar:has(#usb-camera:not([hidden])) #frame-rate { display: none; }
 }
 @media (max-width: 359px) {
     .legend { gap: .55em; }
+    .playing #frame-rate { display: none; }
+    .playing .system-bar { gap: 1px; }
+    .state-tools button { min-width: 40px; }
+    .state-tools button:first-child { padding-inline: 6px; }
+    .playing .system-bar:has(#usb-camera:not([hidden])) button { min-width: 36px; padding-inline: 4px; }
 }
 @media (max-height:580px) {
     :root { --icon: clamp(34px,10dvh,56px); }
