@@ -3127,6 +3127,51 @@ describe('gpu', () => {
         assert.equal(getResidentTexture(strip()), undefined);
     });
 
+    it('bounds filtered CLUT16 sprite bands including the wrapped top tap and the lower margin', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [null, null, {}], capacity: 272,
+        });
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return new Uint32Array(drawWidth * 272); },
+            undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: drawWidth, width: drawWidth, rows: 272, format: PixelFormat.RGBA_5551, bytes: 2},
+            snapshot, 0, 272);
+        snapshot.release();
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0xcc000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const band = (top: number, bottom: number, scale = 4) => {
+            const draw = new OptimizedDrawBuffer(memory);
+            draw.setRenderer({fastTextureScale: scale, captureTexture: frame.captureTexture.bind(frame)});
+            const sprites = Uint16Array.of(0,top,0,top || 1,0, 32,bottom,32,bottom,0,
+                32,top,32,top || 1,0, 64,bottom,64,bottom,0);
+            draw.addSpriteVertices(new Uint8Array(sprites.buffer), 4, new VertexInfo().setState(state));
+            return draw.createBatch(state, PrimitiveType.Sprites);
+        };
+        for (const top of [0, 34, 238]) {
+            const batch = band(top, top + 34);
+            const source = getResidentTexture(batch) as ResidentFramebufferTexture;
+            assert.ok(source);
+            assert.equal(source['snapshots'][0].first, Math.max(0, top - 2));
+            assert.equal(source['capturedRows'], top + 36);
+            assert.equal(source['wrapLast'], top === 0);
+            assert.equal(source['memoryRows'].length, top === 34 ? 0 : 1);
+            releaseResidentTexture(batch);
+        }
+        assert.equal(downloads, 0);
+        assert.equal(frame.captureTexture(state.texture), undefined);
+        assert.equal(frame.captureTexture(state.texture, 36), undefined);
+        assert.equal(getResidentTexture(band(0, 34, 0)), undefined);
+        assert.equal(downloads, 1);
+    });
+
     it('keeps nearest CLUT32 sprite copies on the GPU when only the sampled rows are resident', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x44000;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);

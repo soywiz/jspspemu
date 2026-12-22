@@ -207,7 +207,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
                 private stride: number, private format: PixelFormat, memory: Memory, address: number,
-                private dispose?: () => void, private capturedRows = height, private wrapLast = false) {
+                private dispose?: () => void, private capturedRows = height, private wrapLast = false, firstRow = 0) {
         this.bytes = PixelConverter.getSizeInBytes(format, 1);
         for (const {snapshot} of snapshots) snapshot.keep();
         const pitch = stride * this.bytes;
@@ -219,7 +219,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         };
         try {
             forEachRowGap(snapshots, height, (first, end) => {
-                if (first < capturedRows) captureGap(first, Math.min(end, capturedRows));
+                const start = Math.max(firstRow, first), limit = Math.min(end, capturedRows);
+                if (start < limit) captureGap(start, limit);
             });
             if (wrapLast) {
                 // The wrapped filter row can span display pages and RAM padding.
@@ -882,19 +883,19 @@ export class Framebuffer {
         }
     }
 
-    private captureHalfwordClut(texture: TextureState) {
+    private captureHalfwordClut(texture: TextureState, endRow?: number, firstRow = 0) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         if (!this.restoreRGBA || !sampledWidth || !sampledHeight || sampledWidth !== rowStride ||
             (address & (Memory.EDRAM_SIZE | 3))) return;
         const physical = this.memory.mapVramAddress(address);
-        const pitch = rowStride * 2, limit = physical + sampledHeight * pitch;
-        if (limit > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+        const pitch = rowStride * 2, fullEnd = physical + sampledHeight * pitch;
+        if (fullEnd > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
 
         // A tightly packed transfer can still reference columns of a wider
         // target. The lookup shader steps through the original 512-pixel rows.
         if (this.transfers) for (const [pending, {snapshot, offset, packed16}] of this.transfers) {
             if (packed16 && pending.rowBytes === pitch && pending.writtenRowBytes === pitch &&
-                pending.end >= limit && this.memory.hasPendingVramWrite(physical, pending)) {
+                pending.end >= fullEnd && this.memory.hasPendingVramWrite(physical, pending)) {
                 return this.captureClut(texture, [{snapshot, packed16, offset: offset / 2,
                     first: 0, end: sampledHeight, x: 0, width: sampledWidth}], sampledHeight);
             }
@@ -902,23 +903,32 @@ export class Framebuffer {
 
         // A later pass may replace the interior rows and leave the border in
         // the earlier snapshot. Only use complete rows with disjoint ownership.
+        const rows = endRow ?? sampledHeight;
+        const start = physical + firstRow * pitch, limit = physical + rows * pitch;
         const strips: SnapshotRows[] = [];
-        let covered = 0;
+        let covered = firstRow;
         for (const {target, snapshot, pending} of this.colorWrites.values()) {
             if (target.bytes !== 2 || target.stride !== rowStride || target.width !== rowStride ||
-                pending.end <= physical || pending.start >= limit) continue;
-            for (const range of this.memory.pendingVramRanges(pending, physical, limit)) {
+                pending.end <= start || pending.start >= limit) continue;
+            for (const range of this.memory.pendingVramRanges(pending, start, limit)) {
                 const first = (range.start - physical) / pitch, end = (range.end - physical) / pitch;
                 const source = (range.start - target.address) / pitch;
                 if (!Number.isInteger(first) || !Number.isInteger(end) || !Number.isInteger(source)) return;
                 strips.push({snapshot, offset: source * drawWidth, first, end, x: 0, width: sampledWidth,
                     packed16: {base: drawWidth * this.capacity * 8, format: target.format}});
-                covered += end - first;
             }
         }
-        if (covered !== sampledHeight) return;
+        if (!strips.length) return;
         strips.sort((a, b) => a.first - b.first);
-        return this.captureClut(texture, strips, sampledHeight);
+        for (const strip of strips) {
+            if (strip.first !== covered) return;
+            covered = strip.end;
+        }
+        // Only a bounded draw can extend past the target by its filter
+        // margin. Freeze these rows and the wrapped tap from guest memory.
+        if (covered < rows && (endRow === undefined || rows - covered > 2)) return;
+        const wrapLast = !firstRow && rows < sampledHeight && texture.wrapV === WrapMode.Repeat;
+        return this.captureClut(texture, strips, rows, wrapLast, firstRow);
     }
 
     private captureColorClut(texture: TextureState, endRow?: number) {
@@ -989,7 +999,7 @@ export class Framebuffer {
         }
     }
 
-    private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number, wrapLast = false) {
+    private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number, wrapLast = false, firstRow = 0) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         const {pixelFormat, snapshot: bytes, shift, mask, indexOffset} = texture.clut;
         const palette = PixelConverter.decode(pixelFormat, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(pixelFormat, 1)),
@@ -1006,7 +1016,7 @@ export class Framebuffer {
             strip.clut = {pipeline, colors, shift};
         }
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
-            this.memory, address, undefined, capturedRows, wrapLast);
+            this.memory, address, undefined, capturedRows, wrapLast, firstRow);
     }
 
     // A queued batch owns a native snapshot. Use the higher-resolution
@@ -1020,13 +1030,15 @@ export class Framebuffer {
         return page.attachment.view as GPUTextureView;
     }
 
-    captureTexture(texture: TextureState, endRow?: number, skipWrappedRow = false) {
+    captureTexture(texture: TextureState, endRow?: number, skipWrappedRow = false, firstRow?: number) {
         const format = texture.pixelFormat;
         const mip = texture.mipmap;
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
         if (format === PixelFormat.PALETTE_T8) return this.captureByteClut(texture);
         if (format === PixelFormat.PALETTE_T16) {
-            return (mip.address & Memory.EDRAM_SIZE) ? this.captureDepthClut(texture, endRow) : this.captureHalfwordClut(texture);
+            if (mip.address & Memory.EDRAM_SIZE) return this.captureDepthClut(texture, endRow);
+            // Only a bounded sprite band supplies both edges of the CLUT16 lookup.
+            return this.captureHalfwordClut(texture, firstRow === undefined ? undefined : endRow, firstRow);
         }
         if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture, endRow);
         if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;

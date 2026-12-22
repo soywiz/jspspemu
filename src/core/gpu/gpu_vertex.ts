@@ -237,7 +237,7 @@ export interface ResidentTextureSource {
 }
 
 interface BatchRenderer extends TransferRenderer {
-    captureTexture(texture: TextureState, endRow?: number, skipWrappedRow?: boolean): ResidentTextureSource | undefined;
+    captureTexture(texture: TextureState, endRow?: number, skipWrappedRow?: boolean, firstRow?: number): ResidentTextureSource | undefined;
     readonly fastMeshBatching?: boolean;
     readonly enableBilinear?: boolean;
     readonly fastTextureScale?: number;
@@ -883,8 +883,9 @@ export class OptimizedBatch {
             const renderer = batchRenderers.get(drawBuffer);
             const copyRows = primType === PrimitiveType.TriangleStrip && !footprint && renderer?.fastTextureScale
                 ? this.nearestStripRows(state, renderer.fastTextureScale) : undefined;
-            const resident = renderer?.captureTexture(state.texture,
-                footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state), copyRows !== undefined);
+            const rows = renderer && (footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state));
+            const resident = renderer?.captureTexture(state.texture, typeof rows === 'object' ? rows.end : rows,
+                copyRows !== undefined, typeof rows === 'object' ? rows.first : undefined);
             if (resident) residentTextures.set(this, resident);
             else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ?? this.textureBytes(state));
 			if (state.texture.mipmapMaxLevel) {
@@ -944,13 +945,14 @@ export class OptimizedBatch {
         const indexedCopy = texture.pixelFormat === PixelFormat.PALETTE_T32 && nearest;
         const depthClut = texture.pixelFormat === PixelFormat.PALETTE_T16 &&
             (mip.address & (3 * Memory.EDRAM_SIZE)) === 3 * Memory.EDRAM_SIZE;
-        if (repeat && ((!indexedCopy && !depthClut && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
+        const colorClut = texture.pixelFormat === PixelFormat.PALETTE_T16 && !(mip.address & Memory.EDRAM_SIZE);
+        if (repeat && ((!indexedCopy && !depthClut && !colorClut && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
             (mip.address & (Memory.EDRAM_SIZE - 1)) + mip.sizeInBytes > Memory.EDRAM_SIZE)) return;
         // The first two vertices of each expanded sprite are the GE
         // endpoints. Positive power-of-two spans give an exact reciprocal.
         // At least one texel per host pixel keeps the last sample half a
         // texel inside the image, including the bilinear filter footprint.
-        let last = 0;
+        let last = 0, earliest = mip.sampledHeight;
         for (let base = 0; base < view.byteLength; base += 4 * stride) {
             const pos = base + format.positionOffset, uv = base + format.textureOffset;
             const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
@@ -958,6 +960,15 @@ export class OptimizedBatch {
             const v = view.getUint16(uv + stride + 2, true);
             const top = view.getInt16(pos + 2, true), first = view.getUint16(uv + 2, true);
             if (x < 0 || right > 1024 || width <= 0 || height <= 0 || v >= mip.sampledHeight) return;
+            if (colorClut) {
+                // Post-processing can look up each color channel in narrow
+                // horizontal bands. Leave two rows for interpolation and filtering.
+                if (right > 512 || top < 0 || top >= height || height > 272 || first >= v ||
+                    v - first > 2 * (height - top)) return;
+                earliest = Math.min(earliest, first);
+                last = Math.max(last, v);
+                continue;
+            }
             // Screen reductions can flip V and round adjacent tile widths
             // differently. Both endpoints still bound the vertical samples.
             const bottom = Math.max(first, v);
@@ -1002,6 +1013,7 @@ export class OptimizedBatch {
                 last = Math.max(last, repeat && nearest ? v : Math.min(mip.sampledHeight, v + 2));
             } else return;
         }
+        if (colorClut) return {first: Math.max(0, earliest - 2), end: Math.min(mip.sampledHeight, last + 2)};
         return last;
     }
 

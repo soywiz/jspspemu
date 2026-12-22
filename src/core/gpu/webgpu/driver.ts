@@ -489,8 +489,8 @@ export class WebGpuPspDrawDriver {
 
     presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
     readFramebuffer() { return this.frame.readFramebuffer(); }
-    readonly captureTexture = (texture: TextureState, endRow?: number, skipWrappedRow?: boolean) => !this.disposed && this.enableLazyReadback ?
-        this.frame.captureTexture(texture, endRow, skipWrappedRow) : undefined;
+    readonly captureTexture = (texture: TextureState, endRow?: number, skipWrappedRow?: boolean, firstRow?: number) =>
+        !this.disposed && this.enableLazyReadback ? this.frame.captureTexture(texture, endRow, skipWrappedRow, firstRow) : undefined;
 
     copyVram(transfer: VramTransfer) {
         return !this.disposed && this.enableLazyReadback && !this.preciseBlending && this.frame.copyVram(transfer);

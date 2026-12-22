@@ -516,7 +516,8 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('looks up CLUT16 from the surviving border and replacement rows of two packed color targets', async () => {
+    for (const firstRow of [undefined, 0, 2]) it('looks up CLUT16 from two packed color targets ' +
+        (firstRow === undefined ? 'with a surviving border' : firstRow === 0 ? 'with wrapped filtering' : 'in a partial band'), async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -549,25 +550,34 @@ describe('WebGPU framebuffer restore', () => {
             state.data[GpuOpCodes.TFUNC] = 0x100;
             const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
             for (let i = 0; i < palette.length; i++) palette[i] = Math.imul(i, 0x1234567);
-            write(0, height, 1);
-            write(1, height - 1, 23);
-            const source = frame.captureTexture(state.texture)!;
+            const end = firstRow === undefined ? height : height - 3;
+            const endRow = firstRow === undefined ? undefined : end + 2;
+            const uploadRows = firstRow ? end + 2 : height;
+            // The final filter taps can come from guest memory. Use nonzero
+            // indices so an uninitialized WebGPU row cannot pass this check.
+            for (let i = end * width; i < height * width; i++) memory.writeInt16(address + 2 * i, i * 0x1357);
+            write(0, end, 1);
+            write(1, end - 1, 23);
+            const source = frame.captureTexture(state.texture, endRow, false, firstRow)!;
             assert.ok(source);
             const frozen = palette.slice();
             palette.fill(0);
             const encoder = device.createCommandEncoder();
             source.upload(device, encoder, stats);
-            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, height]);
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, uploadRows]);
             device.queue.submit([encoder.finish()]);
             await read.mapAsync(GPUMapMode.READ);
             assert.equal(downloads, 0);
             const raw = memory.readBytes(address, width * height * 2);
             assert.equal(downloads, 2);
             const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, raw, new Uint32Array(width * height), true, frozen, 32, 8, 0x8f);
-            const actual = new Uint32Array(read.getMappedRange());
+            const actual = new Uint32Array(read.getMappedRange(), 0, uploadRows * width);
+            const start = (firstRow ?? 0) * width;
+            expected.fill(0, 0, start);
             assert.equal(actual.findIndex((color, i) => color !== expected[i]), -1);
             const saved = source.read();
-            assert.equal(raw.findIndex((byte, i) => byte !== saved[i]), -1);
+            assert.equal(saved.length, raw.length);
+            assert.equal(raw.findIndex((byte, i) => i >= start * 2 && i < uploadRows * width * 2 && byte !== saved[i]), -1);
             source.release();
             write(1, height, 7);
             assert.equal(frame.captureTexture(state.texture), undefined);
