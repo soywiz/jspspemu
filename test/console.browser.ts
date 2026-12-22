@@ -11,6 +11,58 @@ function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
 }
 
+// Run with a bundled demo playing on an empty test Memory Stick.
+export async function checkQuickStates() {
+    const dialog = document.querySelector<HTMLDialogElement>('#state-dialog')!;
+    const slot = document.querySelector<HTMLSelectElement>('#save-state-slot')!;
+    const save = document.querySelector<HTMLButtonElement>('.system-bar #quick-save');
+    const load = document.querySelector<HTMLButtonElement>('.system-bar #quick-load');
+    if (!save || !load) throw new Error('Missing quick state buttons in the player bar');
+    const status = document.getElementById('player-status')!;
+    const select = (value: string) => {
+        document.getElementById('show-states')!.click();
+        check(dialog.open, 'Keep the state picker available');
+        slot.value = value;
+        slot.dispatchEvent(new Event('change'));
+        dialog.close();
+        check(document.getElementById('current-slot')!.textContent === value, 'Display the selected slot');
+        for (const button of [save, load]) {
+            check(!!button.getAttribute('aria-label')?.includes(value), 'Announce which slot will be affected');
+        }
+    };
+    const run = async (button: HTMLButtonElement) => {
+        button.click();
+        check(!dialog.open && save.disabled && load.disabled && slot.disabled, 'Lock state actions without opening the picker');
+        const deadline = performance.now() + 15000;
+        while (save.disabled && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        check(!save.disabled && !dialog.open && status.dataset.state === 'ok' && !!status.textContent?.endsWith(' 4'),
+            'Complete the operation in slot 4');
+        return status.textContent;
+    };
+    select('4');
+    check(!save.disabled && load.disabled, 'An empty slot can only be saved');
+    const saved = await run(save);
+    check(!load.disabled, 'Enable quick load after saving');
+    select('3');
+    check(load.disabled, 'Do not load the last save when another slot is selected');
+    select('4');
+    check(!load.disabled && await run(load) !== saved, 'Restore from the selected slot');
+    const player = document.querySelector('.player')!;
+    if (player.classList.contains('has-touch-controls') && matchMedia('(orientation: portrait)').matches) {
+        const idle = player.classList.contains('idle');
+        player.classList.add('idle');
+        try {
+            for (const button of [save, load]) {
+                const rect = button.getBoundingClientRect();
+                check(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === button,
+                    'Visible portrait controls must receive the first tap after idle');
+            }
+        } finally {
+            player.classList.toggle('idle', idle);
+        }
+    }
+}
+
 // Run on a fresh isolated player after the demo catalog loads.
 export async function checkWorkerFailure() {
     const WorkerClass = window.Worker;

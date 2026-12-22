@@ -54,6 +54,10 @@ const fullscreen = element<HTMLButtonElement>('fullscreen');
 const stateSlot = element<HTMLSelectElement>('save-state-slot');
 const saveStateButton = element<HTMLButtonElement>('save-state');
 const loadStateButton = element<HTMLButtonElement>('load-state');
+const showStates = element<HTMLButtonElement>('show-states');
+const currentSlot = element('current-slot');
+const quickSave = element<HTMLButtonElement>('quick-save');
+const quickLoad = element<HTMLButtonElement>('quick-load');
 const touchControls = element('touch-buttons');
 for (const name of ['selectstart', 'contextmenu']) {
     player.addEventListener(name, event => {
@@ -258,7 +262,7 @@ function openPlayerDialog(modal: HTMLDialogElement) {
     controller?.clearTouchControls();
     modal.showModal();
 }
-element('show-states').onclick = () => {
+showStates.onclick = () => {
     openPlayerDialog(states);
     void dropbox.check();
 };
@@ -388,9 +392,17 @@ function updateTouchControls() {
 }
 function updateStateControls() {
     closeGame.disabled = changingState;
-    saveStateButton.disabled = !playing || loading || changingState;
-    stateSlot.disabled = saveStateButton.disabled;
-    loadStateButton.disabled = saveStateButton.disabled || !controller?.hasStateInSlot(Number(stateSlot.value));
+    const busy = !playing || loading || changingState;
+    showStates.disabled = stateSlot.disabled = busy;
+    saveStateButton.disabled = quickSave.disabled = busy;
+    loadStateButton.disabled = quickLoad.disabled = busy || !controller?.hasStateInSlot(Number(stateSlot.value));
+    currentSlot.textContent = stateSlot.value;
+    const slotLabel = t('Ranura de guardado') + ' ' + stateSlot.value;
+    for (const [button, action] of [[quickSave, 'Guardar estado'], [quickLoad, 'Cargar estado']] as const) {
+        const label = t(action) + ' · ' + slotLabel;
+        button.setAttribute('aria-label', label);
+        button.title = label + ' (' + button.getAttribute('aria-keyshortcuts') + ')';
+    }
     for (const option of stateSlot.options) {
         const saved = playing && controller?.hasStateInSlot(Number(option.value));
         option.textContent = t('Ranura de guardado') + ' ' + option.value + (saved ? ' · ' + t('guardado') : '');
@@ -531,8 +543,8 @@ async function load(source: string | File) {
 }
 
 stateSlot.addEventListener('change', updateStateControls);
-saveStateButton.addEventListener('click', () => void changeState(true));
-loadStateButton.addEventListener('click', () => void changeState(false));
+for (const button of [saveStateButton, quickSave]) button.addEventListener('click', () => void changeState(true));
+for (const button of [loadStateButton, quickLoad]) button.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (!['F2', 'F3', 'F8', 'F9'].includes(event.key) || document.querySelector('dialog:modal')) return;

@@ -58,7 +58,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     text-shadow: 0 1px 5px #00234d80;
 }
 .system-bar { top: max(3.8dvh, env(safe-area-inset-top)); z-index: 3; pointer-events: none; }
-.system-bar button { pointer-events: auto; }
+.system-bar > button, .state-tools { pointer-events: auto; }
 .brand { display: flex; align-items: center; gap: .44em; font-weight: 640; letter-spacing: -.055em; font-size: clamp(20px, 2vw, 32px); }
 .brand svg { width: 1.65em; }
 #clock { margin-left: auto; font-size: clamp(16px, 1.45vw, 24px); font-weight: 450; letter-spacing: .035em; font-variant-numeric: tabular-nums; }
@@ -66,22 +66,30 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     border-radius: 100px; padding: 10px 17px; background: #cae9ff14; border: 1px solid #e6f4ff5c; }
 .pill:hover, .pill:focus-visible { background: #c7e9ff38; }
 .pill svg { width: 1.28em; height: 1.28em; }
-.player:not(.playing) :is(#home-button, #show-states, #show-share, #player-game, #frame-rate),
+.player:not(.playing) :is(#home-button, .state-tools, #show-share, #player-game, #frame-rate),
 .player:not(.home) :is(.brand, #clock, #resume), #show-share:disabled { display: none; }
 .playing .system-bar {
     gap: 6px; top: max(8px, env(safe-area-inset-top)); inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
     transition: opacity .32s;
 }
-.playing .pill, #frame-rate, #player-status {
+.playing .pill, .state-tools, #frame-rate, #player-status {
     padding: 8px 12px; color: white; background: #020916a6; border: 1px solid #ebf4ff45;
     box-shadow: 0 2px 6px #0002; border-radius: 24px; font-size: 13px;
 }
 .playing .pill { min-height: 38px; min-width: 40px; }
-.playing .pill:hover { background: #165488dd; }
+.playing .pill:hover, .state-tools button:enabled:is(:hover, :focus-visible) { background: #165488dd; }
+.state-tools { display: flex; padding: 0; flex: none; }
+.state-tools button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 42px; min-height: 36px; }
+.state-tools button + button { border-left: 1px solid #ebf4ff38; }
+.state-tools button:first-child { border-radius: 24px 0 0 24px; padding: 0 11px 0 13px; }
+.state-tools button:last-child { border-radius: 0 24px 24px 0; }
+.state-tools button:enabled:active { background: #256fad; }
+.state-tools svg { width: 19px; height: 19px; stroke-width: 2.25; }
+#current-slot { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 650; }
 #player-game { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; text-shadow: 0 1px 4px #000; }
 #frame-rate { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .playing .system-bar > :not(#usb-camera) { transition: opacity .32s; }
-.playing.idle .system-bar:not(:focus-within,:hover) > :not(#usb-camera) { opacity: 0; pointer-events: none; }
+.playing.idle .system-bar:not(:focus-within,:hover) > :where(:not(#usb-camera)) { opacity: 0; pointer-events: none; }
 .player:not(.playing) #usb-camera { display: none; }
 #usb-camera { background: #063e6bf2; white-space: nowrap; }
 #usb-camera[aria-pressed=true] { background: #861c38e6; }
@@ -239,7 +247,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     .has-touch-controls .touch-controls button { background: #203b5a; }
     .has-touch-controls .touch-controls button[data-pressed] { background: #217fbd; }
     .has-touch-controls.idle .system-bar:not(:focus-within,:hover) > :not(#usb-camera) { opacity: 1; }
-    .has-touch-controls.idle .system-bar:not(:focus-within,:hover) button:not(#usb-camera) { pointer-events: auto; }
+    .has-touch-controls.idle .system-bar:not(:focus-within,:hover) > :is(button, .state-tools) { pointer-events: auto; }
 }
 @media (max-width:760px) {
     :root { --col: 24vw; --icon: clamp(41px, 12vw, 65px); }
@@ -254,6 +262,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     #demos { max-width: 100%; }
     #settings .entry { min-height: max(54px,8.35dvh); }
     .playing #player-game { font-size: 0; }
+    .playing #frame-rate { overflow: hidden; text-overflow: ellipsis; padding-inline: 7px; }
 }
 @media (max-width: 540px) {
     .legend { gap: .9em; }
@@ -262,6 +271,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 }
 @media (max-width: 420px) {
     #pad-label { display: none; }
+    .playing .system-bar { gap: 3px; inset-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right)); }
+    .playing .pill { padding-inline: 8px; }
 }
 @media (max-width: 359px) {
     .legend { gap: .55em; }

@@ -47,6 +47,7 @@
     <symbol id="i-touch" viewBox="0 0 32 32"><path d="M9 17V6a3 3 0 0 1 6 0v8-3q4-3 5 2 4-2 5 2 5-1 4 5l-3 9H12L3 18q-1-6 6-1z"/></symbol>
     <symbol id="i-share" viewBox="0 0 32 32"><circle cx="7" cy="16" r="4"/><circle cx="25" cy="6" r="4"/><circle cx="25" cy="26" r="4"/><path d="M11 14 21 8m-10 10 10 6"/></symbol>
     <symbol id="i-save" viewBox="0 0 32 32"><path d="M4 4h19l5 5v19H4zm6 0v9h11V4m-11 24V18h12v10"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 32 32"><path d="M4 5v8h8M4 13a12.5 12.5 0 1 1 2 11M16 9v8l5 3"/></symbol>
     <symbol id="i-urlLink" viewBox="0 0 32 32"><path d="M14 7H5v20h20v-9M17 4h11v11m0-11L13 19"/></symbol>
   </svg>
   <main id="canvas_container" class="player home">
@@ -127,7 +128,13 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="3"/><path d="M16 10l6-3v10l-6-3z"/></svg>
         <span></span>
       </button>
-      <button class="pill" id="show-states" aria-label="Estados de guardado" title="Estados de guardado"><svg aria-hidden="true"><use href="#i-save"/></svg></button>
+      <div class="state-tools" role="group" aria-label="Estados de guardado">
+        <button id="show-states" aria-haspopup="dialog" aria-controls="state-dialog" aria-label="Estados de guardado" title="Estados de guardado">
+          <svg aria-hidden="true"><use href="#i-filter"/></svg><span id="current-slot"></span>
+        </button>
+        <button id="quick-save" aria-keyshortcuts="F2" disabled><svg aria-hidden="true"><use href="#i-save"/></svg></button>
+        <button id="quick-load" aria-keyshortcuts="F3" disabled><svg aria-hidden="true"><use href="#i-restore"/></svg></button>
+      </div>
       <button class="pill" id="show-share" aria-label="Compartir" title="Compartir" disabled><svg aria-hidden="true"><use href="#i-share"/></svg></button>
       <button class="pill" id="fullscreen" aria-label="Pantalla completa"><svg aria-hidden="true"><use href="#i-full"/></svg><span id="fullscreen-label">Pantalla completa</span></button>
     </header>
