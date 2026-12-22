@@ -207,11 +207,27 @@ export class sceMpeg {
 		return 0;
 	}
 
-	@nativeFunction(0xF8DCB679, 150)
-    @U32 sceMpegQueryAtracEsSize(@U32 mpegAddr: number, @PTR esSizeAddr: Stream, @PTR outSizeAddr: Stream) {
-		esSizeAddr.writeInt32(2112);
-		outSizeAddr.writeInt32(8192);
+	private queryEsSize(mpegAddr: number, es: Stream | null, out: Stream | null, size: number, outputSize: number) {
+		if (!this.getMpeg(mpegAddr) || !es || !out || es.available < 4 || out.available < 4 ||
+			((es.byteOffset | out.byteOffset) & 3)) return -1;
+		es.writeUInt32(size);
+		out.writeUInt32(outputSize);
 		return 0;
+	}
+
+	@nativeFunction(0xF8DCB679, 150)
+	@U32 sceMpegQueryAtracEsSize(@U32 mpegAddr: number, @PTR es: Stream | null, @PTR out: Stream | null) {
+		return this.queryEsSize(mpegAddr, es, out, 2112, 8192);
+	}
+
+	@nativeFunction(0xC02CF6B5, 150)
+	@U32 sceMpegQueryPcmEsSize(@U32 mpegAddr: number, @PTR es: Stream | null, @PTR out: Stream | null) {
+		return this.queryEsSize(mpegAddr, es, out, 320, 320);
+	}
+
+	@nativeFunction(0xC45C99CC, 150)
+	@U32 sceMpegQueryUserdataEsSize(@U32 mpegAddr: number, @PTR es: Stream | null, @PTR out: Stream | null) {
+		return this.queryEsSize(mpegAddr, es, out, 0xa0000, 0xa0000);
 	}
 	
 	@nativeFunction(0x42560F23, 150)

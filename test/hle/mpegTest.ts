@@ -17,6 +17,44 @@ import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
 
 describe('MPEG ring buffer', () => {
+    it('queries elementary stream sizes through the PCM, userdata and ATRAC imports', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager, moduleManager} = emulator.context;
+            const handle = 0x08810000, es = handle + 8, out = handle + 16;
+            const thread = threadManager.create('Stream sizes', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const module = moduleManager.getByName('sceMpeg');
+            const mpeg = module.getInstance(sceMpeg)!;
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, 512, 0, 0, thread), 0);
+            for (const [nid, size, output] of [[0xC02CF6B5, 320, 320], [0xC45C99CC, 0xa0000, 0xa0000], [0xF8DCB679, 2112, 8192]]) {
+                const fn = module.getByNid(nid);
+                assert.ok(fn);
+                const query = (mpegAddress: number, outputAddress: number) => {
+                    thread.state.setGPR(4, mpegAddress);
+                    thread.state.setGPR(5, es);
+                    thread.state.setGPR(6, outputAddress);
+                    fn.call(emulator.context, thread.state);
+                    return thread.state.V0 | 0;
+                };
+                memory.memset(es, 0x5a, 16);
+                assert.equal(query(0, out), -1);
+                assert.equal(query(handle, 0), -1);
+                assert.equal(query(handle, out + 1), -1);
+                assert.equal(memory.lwu(es), 0x5a5a5a5a);
+                assert.equal(memory.lwu(out), 0x5a5a5a5a);
+                assert.equal(query(handle, out), 0);
+                assert.equal(memory.lwu(es), size);
+                assert.equal(memory.lwu(out), output);
+                assert.equal(memory.lwu(es + 4), 0x5a5a5a5a);
+                assert.equal(memory.lwu(out + 4), 0x5a5a5a5a);
+            }
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('keeps the handle immediately following a 1.04 MPEG work area and ring intact', () => {
         const emulator = new Emulator();
         emulator.start();

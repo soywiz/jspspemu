@@ -1149,7 +1149,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0xC6DE0B9C": "sceKernelLoadModuleBufferVSH"
     },
     "sceMpeg": {
-        "0x01977054": "sceMpegQueryUserdataEsSize",
+        "0x01977054": "sceMpegGetUserdataAu",
         "0x0558B075": "sceMpegAvcCopyYCbCr",
         "0x0E3C2E9D": "sceMpegAvcDecode",
         "0x0F6C18D7": "sceMpegAvcDecodeDetail",
