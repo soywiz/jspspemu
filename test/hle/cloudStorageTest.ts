@@ -1,5 +1,6 @@
 import {assert, describe, it} from '../@microtest';
 import {DropboxSaves, SaveUploads, type Transfer} from '../../src/ui/dropbox_saves';
+import {DropboxSession, type SessionStore} from '../../src/ui/dropbox_session';
 import {serveSaveMirror, workerSaveMirror} from '../../src/emu/save_mirror_port';
 import {FileOpenFlags} from '../../src/hle/vfs/vfs';
 import {memoryStickDirectories, StorageVfs, type StorageRecord, type SaveMirror} from '../../src/hle/vfs/vfs_storage';
@@ -25,6 +26,92 @@ function mount() {
     };
     return {card: new StorageVfs('test', memoryStickDirectories, remote), files, reads, writes};
 }
+
+describe('Dropbox session', () => {
+    function profile(lifetime = 3600) {
+        let saved: Awaited<ReturnType<SessionStore>>, refreshes = 0;
+        const store: SessionStore = async update => {
+            if (update) saved = update(saved);
+            return saved && {...saved};
+        };
+        const reopen = async (renew = async () => Response.json({access_token: 'fresh', expires_in: 3600})) => {
+            const session = new DropboxSession(store, async args => {
+                if (args.grant_type === 'authorization_code') {
+                    assert.equal(args.code_verifier, 'verifier');
+                    return Response.json({account_id: 'owner', access_token: 'first', refresh_token: 'grant', expires_in: lifetime});
+                }
+                assert.equal(args.grant_type, 'refresh_token');
+                assert.equal(args.refresh_token, 'grant');
+                refreshes++;
+                return renew();
+            });
+            await session.restore();
+            return session;
+        };
+        return {reopen, login: async () => assert.ok(await (await reopen()).connect('code', 'verifier', 'https://localhost/')),
+            refreshes: () => refreshes};
+    }
+
+    it('reopens the connected account and keeps an explicit logout across restarts', async () => {
+        const device = profile();
+        await device.login();
+        const reopened = await device.reopen();
+        assert.equal(reopened.account, 'owner');
+        assert.equal(await (await reopened.send(async token => new Response(token))).text(), 'first');
+        assert.equal(device.refreshes(), 0);
+        await reopened.logout();
+        assert.equal((await device.reopen()).account, undefined);
+    });
+
+    it('renews an expired token once for simultaneous reads and persists the result', async () => {
+        const device = profile(5);
+        await device.login();
+        const reopened = await device.reopen();
+        const read = async (token: string) => { assert.equal(token, 'fresh'); return new Response(); };
+        await Promise.all([reopened.send(read), reopened.send(read)]);
+        await (await device.reopen()).send(read);
+        assert.equal(device.refreshes(), 1);
+    });
+
+    it('retries a rejected access token once even when the device clock predicts it is valid', async () => {
+        const device = profile();
+        await device.login();
+        const tokens: string[] = [];
+        const result = await (await device.reopen()).send(async token => {
+            tokens.push(token);
+            return new Response(null, {status: 401});
+        });
+        assert.equal(result.status, 401);
+        assert.equal(tokens.join(','), 'first,fresh');
+        assert.equal(device.refreshes(), 1);
+    });
+
+    it('preserves the account offline and forgets a revoked refresh grant', async () => {
+        const device = profile(5);
+        await device.login();
+        const send = async () => new Response();
+        const offline = await device.reopen(async () => { throw new Error('offline'); });
+        await assert.catchExceptionAsync(() => offline.send(send));
+        assert.equal(offline.account, 'owner');
+        const revoked = await device.reopen(async () => Response.json({error: 'invalid_grant'}, {status: 400}));
+        assert.equal(revoked.account, 'owner');
+        await assert.catchExceptionAsync(() => revoked.send(send));
+        assert.equal(revoked.account, undefined);
+        assert.equal((await device.reopen()).account, undefined);
+    });
+
+    it('never restores a logged-out account from a delayed refresh in another window', async () => {
+        const device = profile(5);
+        await device.login();
+        let finish!: (response: Response) => void;
+        const delayed = await device.reopen(() => new Promise(resolve => { finish = resolve; }));
+        const pending = delayed.send(async () => new Response());
+        await (await device.reopen()).logout();
+        finish(Response.json({access_token: 'late', expires_in: 3600}));
+        await assert.catchExceptionAsync(() => pending);
+        assert.equal((await device.reopen()).account, undefined);
+    });
+});
 
 describe('Cloud Memory Stick', () => {
     it('finds remote slots and lists save directories before downloading the requested file', async () => {

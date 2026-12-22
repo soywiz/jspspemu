@@ -2,10 +2,10 @@ import {t} from './locale';
 import {indexedDbOpenAsync} from '../hle/vfs/indexeddb';
 import {isSavePath, type SaveMirror, type StorageRecord} from '../hle/vfs/vfs_storage';
 import {DropboxSaves, SaveConflict, SaveUploads, type Transfer} from './dropbox_saves';
+import {DropboxSession, dropboxClientId} from './dropbox_session';
 
-const clientId = '4mdwp62ogo4tna1';
+const session = new DropboxSession();
 const pending = 'jspspemu.dropbox.authorization';
-const session = 'jspspemu.dropbox.session';
 const unavailable = 'Dropbox no disponible. Los cambios quedan pendientes en este dispositivo.';
 const conflict = 'Hay otra versión en Dropbox. Tu cambio sigue pendiente.';
 const uploading = 'Subiendo a Dropbox…';
@@ -20,7 +20,7 @@ async function login() {
     const state = random(), verifier = random(), redirect = location.origin + location.pathname;
     const challenge = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
     sessionStorage.setItem(pending, JSON.stringify({state, verifier, redirect}));
-    const query = new URLSearchParams({client_id: clientId, response_type: 'code', redirect_uri: redirect,
+    const query = new URLSearchParams({client_id: dropboxClientId, response_type: 'code', redirect_uri: redirect, token_access_type: 'offline',
         code_challenge_method: 'S256', code_challenge: challenge, state, scope: 'files.content.write files.content.read files.metadata.read'});
     location.assign('https://www.dropbox.com/oauth2/authorize?' + query);
 }
@@ -31,36 +31,10 @@ async function connect(params: URLSearchParams) {
     history.replaceState(null, '', location.pathname);
     const code = params.get('code');
     if (!code || !state || state !== params.get('state')) throw new Error(t('No se pudo confirmar el inicio de sesión.'));
-    const response = await fetch('https://api.dropboxapi.com/oauth2/token', {
-        method: 'POST', body: new URLSearchParams({client_id: clientId, grant_type: 'authorization_code',
-            code, code_verifier: verifier, redirect_uri: redirect})
-    });
-    if (!response.ok) throw new Error(t('No se pudo iniciar sesión en Dropbox.'));
-    const data = await response.json();
-    sessionStorage.setItem(session, JSON.stringify({account: data.account_id, token: data.access_token, expires: Date.now() + data.expires_in * 1000}));
+    if (!await session.connect(code, verifier, redirect)) throw new Error(t('No se pudo iniciar sesión en Dropbox.'));
 }
 
-function accessToken(): string | undefined {
-    const value = JSON.parse(sessionStorage.getItem(session) ?? 'null');
-    if (value?.expires > Date.now()) return value.token;
-    sessionStorage.removeItem(session);
-}
-
-function account(): string | undefined {
-    if (!accessToken()) return;
-    const value = JSON.parse(sessionStorage.getItem(session)!);
-    // Older sessions did not keep account_id. Never guess which account
-    // should receive their uploads after an explicit sign-out.
-    if (!value.account) {
-        value.account = crypto.randomUUID();
-        sessionStorage.setItem(session, JSON.stringify(value));
-    }
-    return value.account;
-}
-
-const transfer: Transfer = async (method, args, bytes) => {
-    const token = accessToken();
-    if (!token) throw new Error(t('Vuelve a iniciar sesión en Dropbox.'));
+const transfer: Transfer = (method, args, bytes) => session.send(token => {
     const content = method === 'upload' || method === 'download';
     const headers = new Headers({'Authorization': 'Bearer ' + token});
     const json = JSON.stringify(args);
@@ -70,13 +44,11 @@ const transfer: Transfer = async (method, args, bytes) => {
         if (bytes) headers.set('Content-Type', 'application/octet-stream');
     } else headers.set('Content-Type', 'application/json');
     const host = content ? 'content' : 'api';
-    const result = await fetch('https://' + host + '.dropboxapi.com/2/files/' + method, {
+    return fetch('https://' + host + '.dropboxapi.com/2/files/' + method, {
         method: 'POST', headers, body: content ? bytes as Uint8Array<ArrayBuffer> | undefined : json,
         signal: AbortSignal.timeout(bytes ? 120000 : 30000)
     });
-    if (result.status === 401 && accessToken() === token) sessionStorage.removeItem(session);
-    return result;
-};
+});
 
 let database: ReturnType<typeof indexedDbOpenAsync> | undefined;
 const storage = () => database ??= indexedDbOpenAsync('psp_storage', 3, ['files']).catch(error => {
@@ -132,11 +104,11 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     let retry = 5000;
     let managing = false;
     function queue() {
-        const owner = account();
+        const owner = session.account;
         if (!owner) return;
         if (uploads?.owner !== owner) {
             const scoped: Transfer = (method, args, bytes) => {
-                if (account() !== owner) throw new Error(t(unavailable));
+                if (session.account !== owner) throw new Error(t(unavailable));
                 return transfer(method, args, bytes);
             };
             uploads = new SaveUploads(owner, storage(), new DropboxSaves(scoped));
@@ -144,13 +116,14 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         return uploads;
     }
     function failed(error: unknown) {
-        const message = error instanceof SaveConflict ? conflict : !accessToken() ? 'Vuelve a iniciar sesión en Dropbox.' : unavailable;
+        const message = error instanceof SaveConflict ? conflict : !session.account ? 'Vuelve a iniciar sesión en Dropbox.' : unavailable;
+        if (!session.account) uploads = undefined;
         if (warning !== message) notice(t(message), true);
         warning = message;
         if (dialog.open) progress(t(message));
         refresh();
         console.warn('Dropbox', error);
-        if (accessToken() && !(error instanceof SaveConflict)) {
+        if (session.account && !(error instanceof SaveConflict)) {
             schedule(retry);
             retry = Math.min(60000, retry * 2);
         }
@@ -201,7 +174,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         }, delay);
     }
     function refresh() {
-        const connected = !!accessToken();
+        const connected = !!session.account;
         button('login').hidden = connected;
         document.getElementById('cloud-actions')!.hidden = !connected;
         document.getElementById('cloud-state')!.textContent = warning ? t(warning) : syncing ? t(uploading) :
@@ -214,7 +187,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         managing = true;
         try {
             // Finish staged changes before an explicit local import or export.
-            await uploads?.flush();
+            if (session.account) await uploads?.flush();
             await action(progress);
             uploads = undefined;
             warning = '';
@@ -222,7 +195,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         catch (error) { progress(error instanceof Error ? error.message : String(error)); }
         finally {
             managing = false;
-            if (accessToken() && !uploads) void sync();
+            if (session.account && !uploads) void sync();
             dialog.oncancel = null;
             buttons.forEach(b => b.disabled = false);
             refresh();
@@ -243,14 +216,16 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     button('login').onclick = async () => {
         if (!busy() || await confirmAction(t('Iniciar sesión'), t('Se cerrará el juego para ir a Dropbox.'))) await run(login);
     };
-    button('logout').onclick = () => {
+    button('logout').onclick = async () => {
         clearTimeout(timer);
         uploads = undefined;
         warning = lastSync = '';
         syncing = false;
-        sessionStorage.removeItem(session);
+        try {
+            await session.logout();
+            progress(t('Sesión cerrada.'));
+        } catch { progress(t(unavailable)); }
         refresh();
-        progress(t('Sesión cerrada.'));
     };
     button('backup').onclick = async () => {
         if (busy()) return progress(t('Cierra el juego actual antes de gestionar copias.'));
@@ -268,31 +243,46 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
             if (syncing) schedule(0);
         } else if (uploads) void sync();
     });
-    const params = new URLSearchParams(location.search);
-    if (sessionStorage.getItem(pending) && (params.has('code') || params.has('error'))) {
-        open();
-        dialog.showModal();
-        progress(t('Conectando…'));
-        void run(async () => { await connect(params); progress(t('Sesión iniciada.')); });
-    } else if (accessToken()) void sync();
+    async function initialize() {
+        // Earlier builds only held a short-lived access token in this tab.
+        // A renewable grant requires a new authorization with Dropbox.
+        sessionStorage.removeItem('jspspemu.dropbox.session');
+        const params = new URLSearchParams(location.search);
+        if (sessionStorage.getItem(pending) && (params.has('code') || params.has('error'))) {
+            open();
+            dialog.showModal();
+            progress(t('Conectando…'));
+            await run(async () => { await connect(params); progress(t('Sesión iniciada.')); });
+        } else {
+            button('login').disabled = true;
+            try { await session.restore(); }
+            catch { notice(t(unavailable), true); }
+            button('login').disabled = false;
+            refresh();
+            if (session.account) void sync();
+        }
+    }
+    const ready = initialize();
 
-    function mount(): SaveMirror | undefined {
+    async function mount(): Promise<SaveMirror | undefined> {
+        // A deep link can boot a game before IndexedDB has opened. Wait for
+        // the account here, leaving network access to the first actual request.
+        await ready;
         const saves = queue();
         if (!saves) return;
-        async function attempt<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
-            if (saves !== uploads || warning === unavailable || !sessionStorage.getItem(session)) return fallback;
+        const attempt = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
+            if (saves !== uploads || warning === unavailable || session.account !== saves.owner) return fallback;
             try {
-                if (!accessToken()) throw new Error(t('Vuelve a iniciar sesión en Dropbox.'));
                 return await operation();
             } catch (error) {
                 if (saves === uploads) failed(error);
                 return fallback;
             }
-        }
+        };
         return {
             list: (folder, recursive) => attempt(() => saves.remote.list(folder, recursive), undefined),
             read: key => attempt(() => saves.remote.read(key), undefined),
-            uploadOwner: async () => saves === uploads ? saves.owner : undefined,
+            uploadOwner: async () => saves === uploads && session.account === saves.owner ? saves.owner : undefined,
             queued: () => {
                 if (saves !== uploads) return;
                 if (!syncing && !warning) notice(t(uploading));

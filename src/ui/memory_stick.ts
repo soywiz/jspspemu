@@ -7,7 +7,7 @@ function sizeLabel(bytes: number) {
     return number.format(bytes / 1024 ** unit) + ' ' + ['B', 'KiB', 'MiB', 'GiB'][unit];
 }
 
-export function setupMemoryStick(mount: () => SaveMirror | undefined) {
+export function setupMemoryStick(mount: () => Promise<SaveMirror | undefined>) {
     let card: StorageVfs;
     const dialog = document.querySelector<HTMLDialogElement>('#stick')!;
     const path = document.getElementById('stick-path')!;
@@ -87,8 +87,8 @@ export function setupMemoryStick(mount: () => SaveMirror | undefined) {
         request?.abort();
         entries.replaceChildren();
     };
-    document.getElementById('show-stick')!.onclick = () => {
-        card = new StorageVfs('psp_storage', memoryStickDirectories, mount());
+    document.getElementById('show-stick')!.onclick = async () => {
+        card = new StorageVfs('psp_storage', memoryStickDirectories, await mount());
         folders.length = 0;
         dialog.showModal();
         void browse();

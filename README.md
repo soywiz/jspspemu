@@ -50,6 +50,8 @@ Use **Save state (F2)** and **Load state (F3)** for the selected slot. The brows
 
 Games write their own progress under `PSP/SAVEDATA/`. With Dropbox connected, the player commits new saves and states to IndexedDB first and uploads them in the background. Wait for the sync confirmation before switching devices. Pending changes stay on the original device until the same account can finish the upload.
 
+Dropbox stays signed in when you reopen the same browser profile or installed app. The player keeps the authorization in a separate IndexedDB database on the device and renews access automatically. On a shared device, choose **Settings > Dropbox > Sign out** when you finish. If you connected before the player supported automatic renewal, sign in once more after updating.
+
 ### More information:
 
 You can view the lastest version here (updated from git every push):

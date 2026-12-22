@@ -485,7 +485,7 @@ async function load(source: string | File) {
         const emulator = await initializeController();
         emulator.setLanguage(pspLanguage());
         emulator.showDeveloperTools(developerPanel.open);
-        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, dropbox.mount());
+        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount());
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
         game.title = game.textContent;
