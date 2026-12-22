@@ -228,6 +228,14 @@ resume.onclick = () => showHome(false);
 if (closeGame) closeGame.onclick = async () => {
     if (!playing || changingState || !await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
     controller?.stop();
+    returnToLauncher();
+};
+
+function returnToLauncher() {
+    launchSequence++;
+    changingState = false;
+    states.close();
+    shareDialog.close();
     currentLaunch = undefined;
     playing = false;
     watchFrameRate();
@@ -242,7 +250,7 @@ if (closeGame) closeGame.onclick = async () => {
     updateDemoButtons();
     showHome(true);
     menu.highlight(choose, true);
-};
+}
 player.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') wakeBar(); });
 player.addEventListener('pointerdown', e => { if (!touchControls.contains(e.target as Node)) wakeBar(); });
 function openPlayerDialog(modal: HTMLDialogElement) {
@@ -359,6 +367,9 @@ async function initializeController() {
         initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
+        if (controller instanceof WorkerEmulatorController) {
+            controller.onSessionFailed = () => { if (playing) returnToLauncher(); };
+        }
         controller.onCameraRequest = request => camera.configure(request);
         attachPresentation(controller);
         controller.onStateSlotsChanged = updateStateControls;
@@ -410,8 +421,10 @@ async function changeState(saving: boolean) {
             notice(error instanceof Error ? error.message : String(error), true);
         }
     } finally {
-        changingState = false;
-        updateStateControls();
+        if (launch === launchSequence) {
+            changingState = false;
+            updateStateControls();
+        }
     }
 }
 

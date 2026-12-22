@@ -72,6 +72,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private geReady = false;
     private savedSlots = new Set<number>();
     onStateSlotsChanged?: () => void;
+    onSessionFailed?: () => void;
     onCameraRequest?: (request?: CameraRequest) => void;
     sendCamera(input: CameraInput) {
         const session = this.session;
@@ -105,6 +106,14 @@ export class WorkerEmulatorController implements DebugRenderer {
             precision => this.sendCpu({kind: 'precision', precision}),
             enabled => this.sendCpu({kind: 'dataCache', enabled}));
         Html5Battery.registerAndSetCallback(info => this.sendCpu({kind: 'battery', info}));
+        // A message to the CPU worker cannot interrupt a synchronous GE wait.
+        const visibility = () => this.session?.mailbox.setPageHidden(document.hidden);
+        const suspend = () => this.session?.mailbox.setPageHidden(true);
+        document.addEventListener('visibilitychange', visibility);
+        window.addEventListener('pagehide', suspend);
+        window.addEventListener('pageshow', visibility);
+        document.addEventListener('freeze', suspend);
+        document.addEventListener('resume', visibility);
     }
 
     private request<T extends CpuResult | GpuWorkerReply, M extends {kind: string}>(worker: Worker, replies: Map<number, Reply<T>>,
@@ -175,7 +184,8 @@ export class WorkerEmulatorController implements DebugRenderer {
     private fail(session: PlayerSession, error: Error) {
         if (this.session !== session) return;
         this.stop(error);
-        void this.dialogs.show(error.message);
+        this.onSessionFailed?.();
+        void this.dialogs.show(error.message, {language: this.language});
     }
 
     private showScreen(webGpu: boolean) {
@@ -215,6 +225,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             audio: new Set(), dialogs: new Map(), cpuReplies: new Map(), geReplies: new Map(),
         };
         this.session = session;
+        session.mailbox.setPageHidden(document.hidden);
         cpu.onmessage = ({data}: MessageEvent<EmulatorWorkerReply>) => this.receive(session, data);
         ge.onmessage = ({data}: MessageEvent<GpuWorkerReply>) => this.complete(session.geReplies, data);
         for (const worker of [cpu, ge]) {

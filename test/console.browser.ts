@@ -11,6 +11,41 @@ function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
 }
 
+// Run on a fresh isolated player after the demo catalog loads.
+export async function checkWorkerFailure() {
+    const WorkerClass = window.Worker;
+    const title = document.title;
+    const demo = Array.from(document.querySelectorAll<HTMLButtonElement>('#demo-list button'))
+        .find(button => button.querySelector('.demo-name')?.textContent === 'lights.pbp')!;
+    let ge: Worker | undefined;
+    window.Worker = class extends WorkerClass {
+        constructor(url: string | URL, options?: WorkerOptions) {
+            super(url, options);
+            if (String(url).includes('gpu_worker.js')) ge = this;
+        }
+    };
+    try {
+        demo.click();
+        const deadline = performance.now() + 10000;
+        while (!document.querySelector('.player.playing')) {
+            if (performance.now() > deadline) throw new Error('Lights did not start');
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        check(!!ge, 'Expected split workers');
+        document.getElementById('show-states')!.click();
+        ge!.dispatchEvent(new ErrorEvent('error', {message: 'Test GE failure'}));
+        const dialog = document.querySelector<HTMLDialogElement>('#psp-system-dialog')!;
+        check(dialog.open && dialog.textContent!.includes('Test GE failure'), 'Report a fatal worker error');
+        check(!dialog.closest('[inert]'), 'The launcher must not disable the error dialog');
+        dialog.querySelector<HTMLButtonElement>('[data-answer=yes]')!.click();
+        check(!!document.querySelector('.player.home') && !document.querySelector('dialog[open]'), 'Return to the launcher');
+        check(!document.querySelector('#resume:not([hidden]), #close-game:not([hidden])'), 'Discard dead session');
+        check(document.title === title && !location.hash && demo.getAttribute('aria-current') === 'false', 'Clear the previous launch');
+    } finally {
+        window.Worker = WorkerClass;
+    }
+}
+
 function checkWaveShape(motion: boolean) {
     const light = document.querySelector<SVGCircleElement>('.lights circle')!.getScreenCTM()!;
     check(Math.abs(Math.hypot(light.a, light.b) - Math.hypot(light.c, light.d)) < .001,

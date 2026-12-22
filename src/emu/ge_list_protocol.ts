@@ -75,7 +75,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Count,
 }
 export const gePageSize = Memory.VRAM_PAGE_SIZE;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -101,6 +101,13 @@ export class GeListMailbox {
     private readonly stallWrites = new Int32Array(this.buffer, stallWritesOffset, maxStallWrites * 2);
 
     constructor(readonly buffer: SharedArrayBuffer) {}
+
+    // The page is the only writer. Odd generations are hidden. Counting both
+    // edges also catches a complete suspension while the CPU is in Atomics.wait.
+    setPageHidden(hidden: boolean) {
+        const generation = Atomics.load(this.words, ReplyWord.Visibility);
+        if ((generation & 1) !== +hidden) Atomics.store(this.words, ReplyWord.Visibility, generation + 1);
+    }
 
     get enqueuePending() { return Atomics.load(this.words, ReplyWord.EnqueuePending) !== 0; }
     set enqueuePending(pending: boolean) { Atomics.store(this.words, ReplyWord.EnqueuePending, +pending); }
@@ -218,10 +225,15 @@ export class GeListMailbox {
             for (let n = 0; n < 4096 && completed < sequence; n++) completed = Atomics.load(this.words, ReplyWord.Sequence);
         }
         while (completed < sequence) {
-            if (Atomics.wait(this.words, ReplyWord.Sequence, completed, 5000) === 'timed-out') {
+            const visibility = Atomics.load(this.words, ReplyWord.Visibility);
+            const result = Atomics.wait(this.words, ReplyWord.Sequence, completed, 5000);
+            completed = Atomics.load(this.words, ReplyWord.Sequence);
+            // A suspended GE may wake after the CPU. Give the same command a
+            // full foreground interval without submitting it a second time.
+            if (result === 'timed-out' && completed < sequence && !(visibility & 1) &&
+                Atomics.load(this.words, ReplyWord.Visibility) === visibility) {
                 throw new Error('The GE worker did not answer a command.');
             }
-            completed = Atomics.load(this.words, ReplyWord.Sequence);
         }
         if (completed !== sequence || Atomics.load(this.words, ReplyWord.Failed)) {
             throw new Error('The GE worker failed a command.');

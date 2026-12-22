@@ -14,6 +14,39 @@ import {sceDisplay} from '../src/hle/module/sceDisplay';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
+    it('keeps the original GE command across suspension, including a complete hide/show during a wait', () => {
+        const host = GeListMailbox.create(), cpu = new GeListMailbox(host.buffer), ge = new GeListMailbox(host.buffer);
+        let waits = 0;
+        Object_definePropertyTemporarilly(Atomics, 'wait', {value: () => {
+            switch (++waits) {
+                case 1: host.setPageHidden(true); break;
+                case 2: break; // Still in the background.
+                case 3: host.setPageHidden(false); break;
+                case 4: host.setPageHidden(true); host.setPageHidden(false); break;
+                case 5: ge.publish(1, 42); break; // Reply races the timeout.
+                default: throw new Error('Missed GE reply');
+            }
+            return 'timed-out';
+        }}, () => assert.equal(cpu.wait(1, true), 42));
+        assert.equal(waits, 5);
+    });
+
+    it('still fails stalled foreground commands and failed GE replies after resume', async () => {
+        const host = GeListMailbox.create(), cpu = new GeListMailbox(host.buffer);
+        let waits = 0;
+        const error = await assert.catchExceptionAsync(() => Object_definePropertyTemporarilly(Atomics, 'wait', {value: () => {
+            if (++waits === 1) {
+                host.setPageHidden(true);
+                host.setPageHidden(false);
+            } else if (waits > 2) throw new Error('Unbounded foreground wait');
+            return 'timed-out';
+        }}, () => cpu.wait(1)));
+        assert.equal(waits, 2);
+        assert.equal(error.message, 'The GE worker did not answer a command.');
+        host.publish(1, 0, true);
+        assert.equal((await assert.catchExceptionAsync(() => cpu.wait(1))).message, 'The GE worker failed a command.');
+    });
+
     it('defaults to 2× for touch-first devices and 4× for desktop, preserving explicit overrides', () => {
         for (const coarse of [true, false]) {
             for (const value of [null, '', '0', '2.5', '5', 'invalid']) {
