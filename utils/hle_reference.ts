@@ -1,0 +1,89 @@
+// Source inventory only. A non-null function or an unmarked annotation is a
+// candidate for review, not evidence that a call behaves like PSP hardware.
+interface Reference {
+    library: string;
+    nid: number;
+    name: string;
+    candidate: boolean;
+}
+
+function stripComments(text: string) {
+    return text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, value => value[0] === '"' ? value : ' ');
+}
+
+function* matches(pattern: RegExp, text: string) {
+    let match;
+    while ((match = pattern.exec(text))) yield match;
+}
+
+export function readPpsspp(files: string[]): Reference[] {
+    const source = files.map(stripComments).join('\n');
+    const tables = new Map<string, string>();
+    for (const [, name, body] of matches(/\bHLEFunction\s+(\w+)\s*\[\s*\]\s*=\s*\{([\s\S]*?)\}\s*;/g, source)) {
+        tables.set(name, body);
+    }
+    const entries: Reference[] = [];
+    // Some tables are registered twice, others via moduleList in HLETables.cpp.
+    const registration = /(?:RegisterHLEModule\s*\(|\{)\s*"([^"]+)"\s*,\s*(?:ARRAY_SIZE|std::size)\s*\(\s*\w+\s*\)\s*,\s*(\w+)/g;
+    for (const [, library, table] of matches(registration, source)) {
+        if (library === 'FakeSysCalls') continue;
+        const body = tables.get(table);
+        if (body === undefined) throw new Error('Missing HLE table ' + table);
+        for (const [, row] of matches(/\{\s*(0[xX][\da-fA-F]+[^{}]*)\}/g, body)) {
+            const fields = /^(0[xX][\da-fA-F]+)\s*,\s*([^"]+?)\s*,\s*"([^"]+)"/.exec(row);
+            if (!fields) throw new Error('Unrecognized ' + table + ' row ' + row);
+            const [, nid, handler, name] = fields;
+            entries.push({library, nid: Number(nid), name, candidate: !/^(?:nullptr|NULL|0)$/.test(handler.trim())});
+        }
+    }
+
+    const aliases = /\bhleKernelNids\s*\[\s*\]\s*=\s*\{([\s\S]*?)\}\s*;/.exec(source);
+    if (aliases) {
+        for (const [, library, row] of matches(/\{\s*"([^"]+)"\s*,\s*\{([^}]+)\}/g, aliases[1])) {
+            const [current, ...older] = row.split(',').map(Number);
+            const original = entries.find(entry => entry.library === library && entry.nid === current);
+            if (original) for (const nid of older) if (nid) entries.push({...original, nid});
+        }
+    }
+    return entries;
+}
+
+export function readJpcsp(module: string, file: string): Reference[] {
+    const entries: Reference[] = [];
+    const annotations: string[] = [];
+    let candidate = true;
+    const tokens = /@HLEUnimplemented\b|@HLEFunction\s*\(([^)]*)\)|\bpublic\s+(?:(?:static|final|synchronized)\s+)*[\w[\]]+\s+(\w+)\s*\(/g;
+    for (const [token, args, method] of matches(tokens, stripComments(file))) {
+        if (token === '@HLEUnimplemented') candidate = false;
+        else if (args !== undefined) annotations.push(args);
+        else {
+            for (const annotation of annotations) {
+                const id = /\bnid\s*=\s*(0[xX][\da-fA-F]+)/.exec(annotation);
+                if (!id) continue; // Internal, symbolic syscall numbers.
+                const library = /\bmoduleName\s*=\s*"([^"]+)"/.exec(annotation)?.[1] || module;
+                const name = /\bfunctionName\s*=\s*"([^"]+)"/.exec(annotation)?.[1] || method;
+                entries.push({library, nid: Number(id[1]), name, candidate});
+            }
+            annotations.length = 0;
+            candidate = true;
+        }
+    }
+    if (annotations.length) throw new Error('Unmatched HLE annotations in ' + module);
+    return entries;
+}
+
+export function compareHle(ppsspp: Reference[], jpcsp: Reference[], lookup: (library: string, nid: number) => string | undefined) {
+    const key = (entry: Reference) => entry.library + '/' + entry.nid;
+    const byId = (entries: Reference[]) => {
+        const map = new Map<string, Reference>();
+        for (const entry of entries) if (!map.get(key(entry))?.candidate) map.set(key(entry), entry);
+        return map;
+    };
+    const cpp = byId(ppsspp), java = byId(jpcsp);
+    return Array.from(new Set([...cpp.keys(), ...java.keys()]), id => {
+        const ppsspp = cpp.get(id) ?? null, jpcsp = java.get(id) ?? null;
+        const {library, nid} = ppsspp ?? jpcsp!;
+        const candidate = !!(ppsspp?.candidate || jpcsp?.candidate);
+        return {library, nid, ppsspp, jpcsp, candidate, local: lookup(library, nid) ?? null};
+    }).sort((a, b) => a.library.localeCompare(b.library, 'en') || a.nid - b.nid);
+}

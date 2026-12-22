@@ -18,6 +18,7 @@ import './format/savedataCryptoTest';
 import './format/zipTest';
 import './format/vagTest';
 import './hle/atracTest';
+import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/fontTest';
 import './hle/memorymanagerTest';

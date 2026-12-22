@@ -26,6 +26,7 @@
     "src/app.ts",
     "src/headless.ts",
     "src/at3decoder.ts",
+    "utils/compare_hle.ts",
     "test/_alltests.ts",
     "test/systemDialogs.browser.ts",
     "test/console.browser.ts",

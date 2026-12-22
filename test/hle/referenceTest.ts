@@ -1,0 +1,44 @@
+import {assert, describe, it} from "../@microtest";
+import {compareHle, readJpcsp, readPpsspp} from "../../utils/hle_reference";
+
+describe('HLE reference import tables', () => {
+    it('matches registered libraries, shared tables and firmware aliases, ignoring comments and zero placeholders', () => {
+        const rows = readPpsspp([
+            'const HLEFunction table[] = { {0X80000001, &WrapI_II<fn>, "fn"}, {0x02, nullptr, "missing"}, /* {0x03, fn, "unused"} */ };',
+            'RegisterHLEModule("first", std::size(table), table); {"second", ARRAY_SIZE(table), table},',
+            'int hleKernelNids[] = { {"first", {0x80000001, 0, 0x04}}, {"other", {0x80000001, 0x05}} };',
+        ]);
+        assert.equal(rows.length, 5);
+        assert.equal(rows.filter(row => row.candidate).length, 3);
+        assert.equal(rows.find(row => row.nid === 4)!.library, 'first');
+    });
+
+    it('keeps stacked firmware imports, module overrides and unimplemented markers distinct', () => {
+        const java = readJpcsp('test', [
+            '// @HLEFunction(nid = 0xff)',
+            '@HLEFunction(nid = 0x10, version = 150)',
+            '@HLEFunction(nid = 0x11, version = 660, moduleName = "other")',
+            'public int read() { return 1; }',
+            '@HLEUnimplemented @HLEFunction(nid = 0x12) public void write() {}',
+            '@HLEFunction(nid = HLESyscallNid) public void internal() {}',
+            '@HLEFunction(nid = 0x13) public int done() { return 1; }',
+        ].join('\n'));
+        assert.equal(java.length, 4);
+        assert.equal(java[1].library, 'other');
+        assert.equal(java[1].name, 'read');
+        assert.equal(java[2].candidate, false);
+        assert.equal(java[3].candidate, true);
+    });
+
+    it('joins on unsigned NID and library, retaining disagreements and lookup failures', () => {
+        const cpp = readPpsspp(['HLEFunction tbl[] = { {0xFF000001, fn, "Fn"}, {0x2, nullptr, "none"} }; RegisterHLEModule("lib", ARRAY_SIZE(tbl), tbl);']);
+        const java = readJpcsp('lib', '@HLEFunction(nid = 0xff000001) public int fn() {} @HLEFunction(nid = 0xff000001, moduleName = "other") public int fn() {}');
+        const result = compareHle(cpp, java, (library, nid) => library === 'lib' && nid === 0xff000001 ? 'real' : undefined);
+        assert.equal(result.length, 3);
+        const row = result.find(entry => entry.local === 'real')!;
+        assert.equal(row.ppsspp!.name, 'Fn');
+        assert.equal(row.jpcsp!.name, 'fn');
+        assert.equal(result.find(entry => entry.library === 'other')!.local, null);
+        assert.equal(result.filter(entry => entry.candidate).length, 2);
+    });
+});
