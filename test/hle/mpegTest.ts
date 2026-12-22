@@ -223,6 +223,54 @@ describe('MPEG ring buffer', () => {
         }
     });
 
+    it('consumes skipped MPEG units with timestamps and resumes decoding on the same stream', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager, moduleManager} = emulator.context;
+            const handle = 0x08810000, au = handle + 64;
+            const thread = threadManager.create('Stream selection', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const module = moduleManager.getByName('sceMpeg');
+            const mpeg = module.getInstance(sceMpeg)!;
+            const change = module.getByNid(0x9DCFB7EA);
+            assert.ok(change);
+            const mode = (id: number, value: number) => {
+                thread.state.setGPR(4, handle);
+                thread.state.setGPR(5, id);
+                thread.state.setGPR(6, value);
+                change.call(emulator.context, thread.state);
+                return thread.state.V0 >>> 0;
+            };
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, 512, 0, 0, thread), 0);
+            const video = mpeg.sceMpegRegistStream(handle, 0, 0);
+            const session = mpeg['getMpeg'](handle)!;
+            memory.writeInt32(video + 48, 0x80);
+            assert.equal(mode(video + 1, 1), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+            assert.equal(mode(video, 2), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+            assert.equal(mode(video, 1), 0);
+            assert.equal(memory.readUInt32(video + 48), 0x81);
+            assert.equal(mpeg.sceMpegFlushAllStream(handle), 0);
+            const track = session.streams.get(video)!;
+            const read = (pts: number) => {
+                track.next = {bytes: new Uint8Array([1, 2, 3]), pts, endOffset: 3, endsPacket: true};
+                assert.equal(mpeg.sceMpegGetAvcAu(handle, video, au, null, thread), 0);
+                assert.equal(memory.readUInt32(au + 4), pts);
+                assert.equal(memory.readUInt32(au + 20), 3);
+                assert.equal(track.next, undefined);
+            };
+            read(90000);
+            read(93003);
+            assert.equal(session.units.has(au), false);
+            assert.equal(mode(video, 0), 0);
+            assert.equal(memory.readUInt32(video + 48), 0x80);
+            read(96006);
+            assert.equal(session.units.get(au)!.unit.pts, 96006);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('demuxes both streams from a populated ring before the next host task', async () => {
         const emulator = new Emulator();
         emulator.start();

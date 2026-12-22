@@ -227,6 +227,16 @@ export class sceMpeg {
 		return 0;
 	}
 
+	@nativeFunction(0x9DCFB7EA, 150)
+	@U32 sceMpegChangeGetAuMode(@U32 mpegAddr: number, @U32 streamId: number, @I32 mode: number) {
+		const mpeg = this.getMpeg(mpegAddr);
+		if (!mpeg?.streams.has(streamId) || (mode !== 0 && mode !== 1)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const flags = streamId + streamFlagsOffset;
+		const memory = this.context.memory;
+		memory.writeInt32(flags, (memory.readUInt32(flags) & ~1) | mode);
+		return 0;
+	}
+
 	@nativeFunction(0x707B7629, 150)
 	@U32 sceMpegFlushAllStream(@U32 mpegAddr: number) {
 		const mpeg = this.getMpeg(mpegAddr);
@@ -654,6 +664,7 @@ enum StreamType {
 	Audio = 15,
 }
 
+const streamFlagsOffset = 48;
 const mpegStreamLayouts: Partial<Record<StreamType, {offset: number; channels: number}>> = {
 	[StreamType.Avc]: {offset: 0x12c0, channels: 16},
 	[StreamType.Atrac]: {offset: 0x1700, channels: 32},
@@ -749,12 +760,19 @@ class Mpeg {
 		return ring;
 	}
 
+	private streamAddress(type: StreamType, num: number) {
+		return this.handle + mpegStreamLayouts[type]!.offset + num * 0x44;
+	}
+
 	registerStream(type: StreamType, num: number) {
 		// The guest handle is the address of the channel's stream descriptor in the MPEG work area.
 		const layout = mpegStreamLayouts[type];
 		if (!layout || num >= layout.channels) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		const id = this.handle + layout.offset + num * 0x44;
-		if (!this.streams.has(id)) this.streams.set(id, this.openTrack(type, num));
+		const id = this.streamAddress(type, num);
+		if (!this.streams.has(id)) {
+			this.memory.writeInt32(id + streamFlagsOffset, 0);
+			this.streams.set(id, this.openTrack(type, num));
+		}
 		return id;
 	}
 
@@ -868,12 +886,16 @@ class Mpeg {
 	}
 
 	getAu(track: MpegTrack, address: number) {
+		// Skip still consumes the unit and reports its timestamps and size.
+		// Keep the mode in guest memory across reader resets and save states.
+		const skip = this.memory.readUInt32(this.streamAddress(track.type, track.num) + streamFlagsOffset) & 1;
+		if (skip) this.units.delete(address);
 		const prepared = this.units.get(address);
 		if (prepared?.track === track) return prepared.unit;
 		const unit = track.next;
 		if (unit) {
 			track.next = undefined;
-			this.units.set(address, {track, unit});
+			if (!skip) this.units.set(address, {track, unit});
 			this.consumeThrough(track, unit.endOffset);
 			// A partial following unit must not release its sector during
 			// this call. Speculative reads can run on the next guest turn.
