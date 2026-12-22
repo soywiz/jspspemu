@@ -15,10 +15,6 @@ Rebuild the existing two-callback reserve when a realtime packet spans at least 
 - During 52 seconds of the New Game cinematic the presentation rate averaged 29.88 FPS. Neither channel ran dry or dropped samples across 2,438 callbacks per channel. A restarted long stream can incur about 43 ms of buffering at 48 kHz. Other levels and devices remain unverified.
 - Started a new game without writing any save slots. Verified player movement in the first room. Across a separate 32-second gameplay window, both channels delivered 1,500 callbacks at 29.97 FPS with zero short callbacks and zero discarded frames. Moved the disc from `6. audio-issues` to `ingame`.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

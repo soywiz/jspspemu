@@ -32,10 +32,6 @@ Compared all 49 disc filenames across the local PSP compatibility folders, inclu
 
 These are historical cases to reproduce. No candidate disc was present to test in jspspemu. Filenames cannot identify mislabeled images. A successful boot alone misses many of the issues, so record the actual scene, game revision, render scale, active CPU backend and behavior before assigning a compatibility rating. Use a fresh game save for the Memory Stick check and compare the same camera position for graphical differences.
 
-## Prompts
-
-> hazme una lista de juegos que costaron emular en ppsspp que no tengamos ya, para ponerlos y probarlos
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -25,10 +25,6 @@ Selected Spanish, started a campaign without a profile, and waited at the first 
 
 ![After, Killzone Chapter 1 map tutorial at the first checkpoint](./images/2026-12-20-killzone-clut32-sprite-rows/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

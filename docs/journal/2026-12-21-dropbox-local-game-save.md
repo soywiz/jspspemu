@@ -30,10 +30,6 @@ Puzzle Bobble Pocket in the same mobile Chrome viewport at 2×, 1.8 seconds afte
 
 ![After, Puzzle Bobble Pocket after confirming Exit with Dropbox stalled](./images/2026-12-21-dropbox-local-game-save/after.png)
 
-## Prompts
-
-> el guardado debe ser rápido en local y subirse a dropbox de fondo
-
 ## Execution metadata
 
 - Date — 2026-12-21

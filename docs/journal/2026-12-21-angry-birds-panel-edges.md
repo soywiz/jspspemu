@@ -24,10 +24,6 @@ The same 1-1 results screen at 4× with bilinear filtering. The first capture wa
 
 ![After, Angry Birds 1-1 results showing three stars and 32,440 points](./images/2026-12-21-angry-birds-panel-edges/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

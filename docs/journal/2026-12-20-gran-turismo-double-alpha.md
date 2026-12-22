@@ -26,14 +26,6 @@ Same 4× view just after the start from slot 1. The clock reads 0.583 s before a
 
 ![After, Gran Turismo starting straight with the mirror and three other cars](./images/2026-12-20-gran-turismo-double-alpha/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al intentar entrar en una carrrera lleva más de 1 minuto así y no avanza
-
-> haz que el emulador tenga una escala de 4x por defecto
-
 ## Execution metadata
 
 - Date — 2026-12-20

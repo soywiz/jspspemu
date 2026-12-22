@@ -12,10 +12,6 @@ The moving figure and the stair outlines remained visible at 1920 × 1088. Measu
 
 Moved the beta from ingame to perfect for the tested sections. Opening the gallery briefly showed 26 FPS while loading thumbnails. The editor, imported puzzles and later courses were outside this check.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

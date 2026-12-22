@@ -24,12 +24,6 @@ Spanish installation prompt in Assassin’s Creed Bloodlines at 2× with No sele
 
 ![After, Bloodlines Spanish installation prompt with No highlighted](./images/2026-12-20-ppsspp-system-fonts/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> por cierto, puedes mirar las fuentes embebidas que tiene ppsspp y usarlas para nuestro emulador? por si fuesen diferentes. De todas formas arregla primero lo de las "n"
-
 ## Execution metadata
 
 - Date — 2026-12-20

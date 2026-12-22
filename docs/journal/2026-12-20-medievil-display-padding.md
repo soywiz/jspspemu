@@ -19,10 +19,6 @@ Pass the byte pitch and visible row width with a pitched display read, including
 - This change still synchronizes with the GE when required. It does not remove the 16-bit guest depth read in Dan's Crypt or establish full gameplay speed. If a surviving interval crosses a row boundary, the code keeps the conservative read even when the write itself has a different pitch.
 - The build, isolated server, 394 unit tests, 37 standalone WebGPU tests and 42 PSP display, MPEG and GPU cases passed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

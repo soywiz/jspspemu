@@ -27,10 +27,6 @@ The first World Tour event at 2×, paused after braking on the right shoulder at
 
 ![After, Burnout Dominator paused at the sunlit chevrons in the first challenge](./images/2026-12-20-burnout-float-texture-rows/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

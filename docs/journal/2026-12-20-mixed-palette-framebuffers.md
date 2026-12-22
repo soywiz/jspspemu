@@ -24,10 +24,6 @@ Same 2× render settings and first walking prompt after the questionnaire. Snow 
 
 ![After, Silent Hill first street and flashlight](./images/2026-12-20-mixed-palette-framebuffers/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

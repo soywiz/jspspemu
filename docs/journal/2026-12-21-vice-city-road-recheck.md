@@ -22,12 +22,6 @@ Same road, player position and camera at 4× before and after a cold slot 5 rest
 
 ![After, Vice City Stories outside Fort Baxter at the airport road](./images/2026-12-21-vice-city-road-recheck/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> cuando termine sigue cojn grand theft auto
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -36,10 +36,6 @@ At 2× with xBRZ selected, move up from the initial crosshair and confirm the cl
 
 ![After, the first classroom clock close-up in Danganronpa](./images/2026-12-20-danganronpa-mip-palettes/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

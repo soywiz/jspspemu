@@ -22,16 +22,6 @@ In jspspemu, [the load dialog](2026-12-20-savedata-picker.md) reports no data. U
 
 This verifies the tested disc against one PPSSPP version. It does not establish a default for other translations, revisions or original hardware.
 
-## Prompts
-
-> Sale continue en vez de new game no?
-
-> Eso es lo que hace ppsspp? Queremos hacer lo mismo que se haga allí
-
-> Las correccciones que haces las haces por juegos comprobando el id del juego o son mejoras genéricas para todos los juegos?
-
-> Arreglaste lo de continuar en sticks vacías en phantasia?
-
 ## Execution metadata
 
 - Date — 2026-12-20

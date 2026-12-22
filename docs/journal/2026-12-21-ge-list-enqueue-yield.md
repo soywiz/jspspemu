@@ -33,10 +33,6 @@ Slot 4 with the same 4× renderer, holding fire for 6.15 seconds and then moving
 
 ![After, Killzone Liberation at the ramp after firing](./images/2026-12-21-ge-list-enqueue-yield/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

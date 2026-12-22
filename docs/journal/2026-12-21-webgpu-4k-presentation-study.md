@@ -24,10 +24,6 @@ The synthetic convolution uses four channels, two temporary RGBA16F textures and
 
 This was a feasibility experiment. The player settings and runtime remain unchanged. The results exclude simultaneous game rendering, presentation, mobile GPUs and browsers without FP16. [SMAA](https://www.iryoku.com/smaa/) is a candidate for spatial antialiasing. [Anime4K-WebGPU](https://github.com/Anime4KWebBoost/Anime4K-WebGPU) demonstrates neural scaling in WebGPU. Neither was timed here. A trained model needs separate evaluation on HUD text, sprites, video and moving geometry. [FSR2](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/super-resolution-temporal/) needs inputs including motion vectors that a PSP scanout does not provide.
 
-## Prompts
-
-> Y oye, sería viable implementar un fullscreen scaling modernos de estos basadoa en ia en webgpu y usarlo para llegar a 4k y similares? Podemos hacer fullscrren antialiading moderno también?
-
 ## Execution metadata
 
 - Date — 2026-12-21

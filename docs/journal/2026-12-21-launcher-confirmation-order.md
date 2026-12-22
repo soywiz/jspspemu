@@ -24,10 +24,6 @@ Close current game with Lights Sample in a 390 × 844 Spanish launcher. The focu
 
 ![After, close-game confirmation](./images/2026-12-21-launcher-confirmation-order/after.png)
 
-## Prompts
-
-> en el popup de cerrar juego sale aceptar a la izquierda y cancelar a la derecha, quiero que sea al revés, aceptar a la derecha cancelar a la izquierda
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -1,11 +1,5 @@
 # Avoid sampling adjacent tiles in scaled sprites
 
-## Prompts
-
-> Por cierto, he notado que muchos juegos muestran artifacts de texturas en los bordes mostrando alguna pequeña franja, y luego en algunos polígonos que debían estar cerrados algunos píxeles vacíos, y luego algunos píxeles de algunas líneas de mas. Esto ppsspp lo solucionó? Cómo?
-
-> Podemos aplicar esas correcciones nosotros?
-
 ## Problem
 
 A green tile in a red atlas reproduced the fringe on the host texture before the native-size resolve. Scaling from 1× to 2× leaked red into 60 pixels of an 8×8 tile. Moving both endpoints and UVs half a pixel also left 31 pixels beyond the original rectangle. Clamping to the full texture would still allow reads from neighbouring tiles.

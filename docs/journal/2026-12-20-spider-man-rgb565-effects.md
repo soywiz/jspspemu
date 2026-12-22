@@ -24,10 +24,6 @@ First room at 2× in both runs. The enemy has advanced by the second picture. Co
 
 ![After, Spider-Man 3 quick attack tutorial](./images/2026-12-20-spider-man-rgb565-effects/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

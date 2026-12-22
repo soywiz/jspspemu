@@ -22,10 +22,6 @@ Same stationary buggy on the first Festival grid, Chrome at 2× with both worker
 
 ![After, MotorStorm Arctic Edge starting grid](./images/2026-12-20-motorstorm-wrapped-texture-row/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

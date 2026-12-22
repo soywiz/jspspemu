@@ -24,10 +24,6 @@ The first enemy at 4× when saving slot 2 and after reloading it on a fresh page
 
 ![After, Spider-Man 3 heavy attack tutorial at 4×](./images/2026-12-21-spider-man-vfpu-sync/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

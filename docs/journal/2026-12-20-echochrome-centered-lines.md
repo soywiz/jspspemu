@@ -23,10 +23,6 @@ Same European beta at 4×, 1.9 seconds after restoring slot 1, with no controlle
 
 ![After, echochrome others G1 walkways and stairs](./images/2026-12-20-echochrome-centered-lines/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

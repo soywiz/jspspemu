@@ -29,10 +29,6 @@ Restored slot 4 during the first challenge with the pause menu open at 4×. Both
 
 ![After, Burnout Dominator paused above the sunlit curve with the flare across the car](./images/2026-12-21-burnout-snapshot-pool/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

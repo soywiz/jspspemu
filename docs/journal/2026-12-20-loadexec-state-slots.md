@@ -21,10 +21,6 @@ A Chrome run also reported “Start a game before saving or loading a state” w
 
 The matching program must be running to restore its checkpoint. Old session-only saves lost on reload have no backing file to recover. The rendering defects visible in this prompt are a separate issue.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

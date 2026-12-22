@@ -13,10 +13,6 @@ In the starting room, identical vertex and index bytes did not imply identical t
 
 Removed both temporary substitutions and restarted from the persisted slot. No software depth shortcut is enabled. The measurements do not establish that depth stays constant during gameplay or in other rooms. A future implementation needs a way to publish the rectangular result without repeating worker handoffs for each run.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

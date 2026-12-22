@@ -26,10 +26,6 @@ Walking forward for 5.1 seconds at 4× after reloading the same slot. Captures 3
 
 ![After, MediEvil running into the next room after loading slot 4](./images/2026-12-21-medievil-vram-pages/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

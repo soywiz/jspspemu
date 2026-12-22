@@ -27,10 +27,6 @@ Same Spanish load prompt at 2× in Fast mode. Look below the upper border on the
 
 ![After, Bomberman Memory Stick load panel](./images/2026-12-20-joined-atlas-quads/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -18,12 +18,6 @@ With Lights Sample running in Chromium, measured the actual shared input words s
 
 The change is confined to the virtual stick. Game movement thresholds vary. No specific character or game was identified in the report.
 
-## Prompts
-
-> las diagonales del stick analógico no están llegando a +1,+1 y por lo tanto al usar stick analógico visual en diagonal el personaje anda en vez de correr
-
-> también si mantengo pulsado sobre un botón se acaba seleccionando texto
-
 ## Execution metadata
 
 - Date — 2026-12-21

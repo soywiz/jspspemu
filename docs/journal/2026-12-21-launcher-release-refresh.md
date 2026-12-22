@@ -30,10 +30,6 @@ The About panel at the same size, with the player refresh action next to the pro
 
 ![After, About panel](./images/2026-12-21-launcher-release-refresh/about-after.png)
 
-## Prompts
-
-> cómo invalido la caché? y cómo sé qué versión estamos usando? puedes colocar la versión en el xmb/mini sistema operativo de loader?
-
 ## Execution metadata
 
 - Date — 2026-12-21

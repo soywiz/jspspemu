@@ -32,10 +32,6 @@ Same Chrome test profile and viewport after a complete browser restart. The earl
 
 ![After, Dropbox settings after reopening Chrome](./images/2026-12-22-dropbox-installed-session/after.png)
 
-## Prompts
-
-> también ahora mismo si cierro la app instalada y la vuelvo a abrir el login de dropbox se pierde y tengo que volver a pulsar en hacer login en dropbox; debería conservarse
-
 ## Execution metadata
 
 - Date — 2026-12-22

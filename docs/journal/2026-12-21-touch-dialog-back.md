@@ -24,10 +24,6 @@ Spanish launcher at 390 × 844 after the same tap at (20, 99) above Install from
 
 ![After, nested install dialog after one outside tap](./images/2026-12-21-touch-dialog-back/after.png)
 
-## Prompts
-
-> en modo táctil, los modales que salen con botón de volver, si pulsamos fuera del modal, debería ser lo mismo que pulsar sobre volver (cerrar modal)
-
 ## Execution metadata
 
 - Date — 2026-12-21

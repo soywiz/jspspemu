@@ -20,12 +20,6 @@ In isolated Chrome profiles with simulated Dropbox responses, Puzzle Bobble Pock
 
 Flat files remain in place. If the grouped state is removed, an existing matching flat file becomes visible again on refresh. The tests did not modify a live Dropbox account.
 
-## Prompts
-
-> qué es el hash largo de los savestates?
-
-> podemos guardarlos en una carpeta por juego? aunque luego dentro tenga el id del juego y el hash igualmente? para no acabar con una carpeta con muchos savestates de juegos distintos
-
 ## Execution metadata
 
 - Date — 2026-12-21

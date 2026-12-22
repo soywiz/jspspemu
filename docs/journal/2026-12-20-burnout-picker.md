@@ -28,10 +28,6 @@ The profile menu after Cross on Load Profile, followed by Circle to leave the em
 
 ![After, Burnout Dominator after leaving the empty load dialog](./images/2026-12-20-burnout-picker/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

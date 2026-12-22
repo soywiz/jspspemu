@@ -24,10 +24,6 @@ The same single tap on the state button in iOS 26.5 Safari. The picker now opens
 
 ![After, save state actions immediately after opening the dialog](./images/2026-12-21-ios-save-slot-focus/after.png)
 
-## Prompts
-
-> cuando pulso el botón de estados de guardado se abre automáticamente el dropdown de elegir ranura; no debería ser así
-
 ## Execution metadata
 
 - Date — 2026-12-21

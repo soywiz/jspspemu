@@ -1,9 +1,5 @@
 # Measure sustained combat in Attica
 
-## Prompts
-
-> entonces el tiempo se está yendo en ejecutar cpu? has mirado las funciones generadas a ver si hay formas de mejorarlas? es overhead de function calling o similar? caché de funciones recientes o similar serviría? o hacer register allocation, o optimizar instrucciones generadas de fpu/vfpu? o es otra fcodsa lo uqe esstá produciendo que no vaya al 100%?
-
 ## Investigation
 
 In the earlier instrumented build, the main guest thread used 816 ms in one wall second, including about 14 ms generating regions. Inspection of the generated functions showed a loop split between 0x089c4408 and 0x089c4490 and repeated floating-point loads and multiplies at 0x088130c0. The changes to [loop exits](2026-12-19-dynarec-linked-exits.md), [register views](2026-12-19-dynarec-register-views.md), [scalar arithmetic](2026-12-19-fast-scalar-arithmetic.md) and [dispatch](2026-12-19-dynarec-direct-dispatch.md) reduce work on repeated execution.

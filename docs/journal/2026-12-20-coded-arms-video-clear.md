@@ -29,12 +29,6 @@ Cold boot with no input. Both samples were taken during the opening movie, appro
 
 ![After, Coded Arms opening movie](./images/2026-12-20-coded-arms-video-clear/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> y el coded arms no arranca
-
 ## Execution metadata
 
 - Date — 2026-12-20

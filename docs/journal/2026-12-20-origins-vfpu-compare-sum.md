@@ -25,10 +25,6 @@ The two boots show the first street before any movement. The fog differs across 
 
 ![After, Silent Hill Origins first street after choosing New Game](./images/2026-12-20-origins-vfpu-compare-sum/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

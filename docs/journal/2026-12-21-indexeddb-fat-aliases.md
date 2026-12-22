@@ -21,10 +21,6 @@ A first version scanned the index with a key cursor. It avoided all payload read
 
 Building the index has a one-time cost. Older builds explicitly requesting schema version 1 cannot open a stick after upgrade. Enumerating all file metadata and assigning missing legacy aliases may still read file contents. Stored PSP data and emulator state formats are unchanged.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

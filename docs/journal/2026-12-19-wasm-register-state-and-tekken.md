@@ -27,8 +27,3 @@ Wasm kept compiling ordinary JavaScript regions and accelerated only supported l
 - Date: 2026-12-19
 - Provider: OpenAI
 - Model: Unavailable (not exposed by runtime)
-
-## Prompts
-
-1. `Igual es el warming de js optimizando las funciones? Con webassembly ese warming sería menor?`
-2. `Sigue`

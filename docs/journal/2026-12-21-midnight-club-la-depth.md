@@ -24,14 +24,6 @@ Both captures use slot 1 at 4× with JavaScript, the CPU and GE workers and inte
 
 ![After, Midnight Club L.A. Remix profile management](./images/2026-12-21-midnight-club-la-depth/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

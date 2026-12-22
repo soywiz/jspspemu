@@ -27,12 +27,6 @@ The same LOAD request at 4× before saving and after restarting from the disc wi
 
 ![After, Astonishia Story Memory Stick load dialog](./images/2026-12-21-astonishia-memory-stick/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> Hay juegos que señeccionan por defecto cargar en vez de juego nuevo y me da la sensación de que hay algo mal en detectar si hay partida nueva en algunos juegos
-
 ## Execution metadata
 
 - Date — 2026-12-21

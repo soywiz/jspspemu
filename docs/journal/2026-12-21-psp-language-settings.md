@@ -36,12 +36,6 @@ At 320 × 568 the German Settings label initially overlapped its neighbors. The 
 
 ![After, small](./images/2026-12-21-psp-language-settings/small-after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> y ese minisistema operativo está traducido a varios idiomas y usa el idioma del navegador?  en settings deberíamos poder cambiar el idioma de la psp, por defecto del navegador y luego idiomas específificos soportados por la psp
-
 ## Execution metadata
 
 - Date — 2026-12-21

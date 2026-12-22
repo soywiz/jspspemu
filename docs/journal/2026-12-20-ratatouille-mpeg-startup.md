@@ -24,10 +24,6 @@ Same clean profile, disc, screen size and default settings at 18.1 seconds after
 
 ![After, Ratatouille opening at 18.1 seconds after launch](./images/2026-12-20-ratatouille-mpeg-startup/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -22,10 +22,6 @@ Cold boots of the same European image, before and after registering the imports.
 
 ![After, Formula One 06 cold boot before selecting a language](./images/2026-12-20-formula-one-umd-replacement/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

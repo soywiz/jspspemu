@@ -22,14 +22,6 @@ In disposable Chrome profiles F2 made the Lights slot loadable in 111 ms with th
 
 Network requests were intercepted in test profiles. No real Dropbox account was accessed. Closing the page suspends transfers until a page with the same linked account is available. Session tokens remain in session storage. Sessions predating account IDs use a temporary identifier and may need a manual backup after signing in again. Concurrent edits and device clock skew can require manual conflict resolution.
 
-## Prompts
-
-> se tarda bastante en guardar con dropbox, igual deberíamos guardar en local storage y luego en segundo plano subirlo a dropbox?
-
-> bueno en indexeddb o lo que sea que usemos para la memorystick
-
-> si usamos opfs igual mejor no?
-
 ## Execution metadata
 
 - Date — 2026-12-21

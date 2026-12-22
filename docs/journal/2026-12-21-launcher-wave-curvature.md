@@ -38,10 +38,6 @@ At 2.5 seconds the shorter bend fills the middle of the cycle.
 
 ![After, desktop at 2.5 seconds](./images/2026-12-21-launcher-wave-curvature/desktop-after.png)
 
-## Prompts
-
-> las ondas del fondo del menú principal n ome convencen, la parte de mayor amplitud debería bajar y la de menor amplitud subir, pero ahora mismo es como que se desplaza y poco más no veo un ajuste en la curva también veo círculos pequeños estirados que imagino que simulan brillitos, pero quedan algo raros al ser así estirados
-
 ## Execution metadata
 
 - Date — 2026-12-21

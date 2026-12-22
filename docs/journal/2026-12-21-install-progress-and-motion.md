@@ -29,12 +29,6 @@ The same URL installation in Chrome at 1280 × 720, with the response paused. Th
 
 ![After, URL installation in the launcher](./images/2026-12-21-install-progress-and-motion/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> saca una barra de progreso mientras se instala, haz que el fondo se mueva un poco más y que al cambiar entre opciones se anime mejor
-
 ## Execution metadata
 
 - Date — 2026-12-21

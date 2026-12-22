@@ -14,10 +14,6 @@ The goal kick originally blocked real-time play. A faster still camera alone doe
 
 Moved the local disc from `ingame` to `perfect` for these checks. Cold transitions can still hitch briefly. This pass did not cover career mode, every camera or a full season.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -24,14 +24,6 @@ These are proposed checks based on past compatibility issues. None of the follow
 - [Tom Clancy’s Ghost Recon Predator](https://github.com/hrydgard/ppsspp/blob/cde820ca0632f70551369189e8f29146da5858c1/assets/compat.ini#L2076-L2079) — Accept and cancel system dialogs and check that play resumes.
 - [Soulcalibur: Broken Destiny](https://github.com/hrydgard/ppsspp/blob/cde820ca0632f70551369189e8f29146da5858c1/assets/compat.ini#L2385-L2391) — Connect a second player locally, disconnect and return to matchmaking.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> hay más juegos que conviene testear; hazme una lista?
-
-> dime lista como una lista de bullet points
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -20,18 +20,6 @@ Games in the Spanish launcher at 1366 × 768. Chrome animations were paused at 3
 
 ![After, launcher ribbons crossing behind the game actions](./images/2026-12-21-interlaced-launcher-waves/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> las ondas del fondo del menú se mueven, pero no cambian su curvatura. Estaría bien que hiciesen el movimiento de la ola cambiando el desplazamiento de la curva
-
-> igual puedes animar la curva con js si con css no es posible?
-
-> y en cuanto al fondo lo ideal sería que las ondas se entrelazasen moviéndose mira el de la psp original
-
-> o ya lo estás haciendo?
-
 ## Execution metadata
 
 - Date — 2026-12-21

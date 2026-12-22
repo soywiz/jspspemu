@@ -15,10 +15,6 @@ When preparing a save fails, let a remote GE with outstanding sync requests wake
 - In the running Chrome window four read-only probes obtained idle state after 56–132 ms. An initial live experiment without waiting for the next completion on back-to-back probes needed 29 tries on the second probe. A session-only wrapper waits for completion before entering the already loaded save boundary. Both follow-up dry runs passed on the first attempt. These checks do not write user slots or prove a complete persistent restore. The committed implementation uses the callback on retries and leaves the first attempt immediate.
 - A list permanently stalled by the guest can still time out. Pending media and network safeguards are unchanged.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

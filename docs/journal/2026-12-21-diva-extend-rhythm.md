@@ -24,16 +24,6 @@ The Easy record after the play session and after loading the native system data 
 
 ![After, Cat Ears Switch with the saved 79,750 high score](./images/2026-12-21-diva-extend-rhythm/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> quiero que soportes abrir archivos chd y consigas que arranque Hatsune Miku - Project Diva Extend (Japan) (T-En by Diva Fan Project v2.0 Rev2) (NewStyle).chd
-
-> no quiero usar libchd, sino que implementes el formato directamente en el emulador, si hace falta incluye para descomprimir zstd
-
-> debe ser similar a cso
-
 ## Execution metadata
 
 - Date — 2026-12-21

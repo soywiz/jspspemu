@@ -24,10 +24,6 @@ The same 120 pixel leftward swipe over Install leaves Games visible on the earli
 
 ![After, launcher after swiping left over Install](./images/2026-12-22-launcher-touch-swipe/after.png)
 
-## Prompts
-
-> haz que swipe de izquierda / derecha cambie entre seccione en el menú principal
-
 ## Execution metadata
 
 - Date — 2026-12-22

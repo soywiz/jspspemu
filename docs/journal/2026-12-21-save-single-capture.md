@@ -18,10 +18,6 @@ When the encoded state needs no open Memory Stick file, `src/emu/emulator.ts` ke
 
 The optimization applies to launches with persistent state bindings. An active card file or an unsupported object still requires a separate snapshot. In-memory recovery from an encoded fallback relies on the same state decoder as a normal reload.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -30,24 +30,6 @@ The same 390 × 844 phone profile after the upload, with the time and manual syn
 
 ![After, Spanish Dropbox settings](./images/2026-12-21-dropbox-connected-memory-stick/status-after.png)
 
-## Prompts
-
-> he guardado en el móvil un juego con dropbox, y lo he abierto en el ordenador también con dropbox iniciado y no ha funcionado
-
-> Desde el menú del juego
-
-> No aparecía la partida
-
-> puzzle bubble
-
-> en chrome
-
-> en chrome tengo la sesión iniciada
-
-> porque al abrirlo no se han cargado y se han usado los locales
-
-> igual si tenemos dropbox iniciado, debería ser puramente en dropbox sin cache local? excepto para guardar si no hay conexión o falla?
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -12,12 +12,6 @@ A disposable browser profile with mocked Dropbox endpoints initially sent five f
 
 The action remains an explicit backup. A homebrew program that stores data outside the PSP save directories must manage those files separately. No live Dropbox account was accessed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> haz que los juegos instalados no se suban a dropbox, pero los saves sí
-
 ## Execution metadata
 
 - Date — 2026-12-21

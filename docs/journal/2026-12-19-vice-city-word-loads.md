@@ -1,9 +1,5 @@
 # Keep unaligned reads and bit fields in shared CPU blocks
 
-## Prompts
-
-> sigue optimizando el GTA hasta que vaya a 30fps estables holgadamente
-
 ## Problem
 
 The Fort Baxter motorcycle route in Vice City Stories ran at 26.77–27.66 FPS after warmup. A separate instrumented run counted over 300,000 exits from Wasm per second. Frequent exits included INS and paired LWR/LWL reads.

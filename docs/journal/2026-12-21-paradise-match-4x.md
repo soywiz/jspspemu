@@ -15,10 +15,6 @@ Repeat the [2× volleyball check](2026-12-20-paradise-volleyball.md) at the new 
 
 Moved the local disc from ingame to perfect for the first day and volleyball checks. No change to the emulator was needed. Further days, other activities and network features remain unverified.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

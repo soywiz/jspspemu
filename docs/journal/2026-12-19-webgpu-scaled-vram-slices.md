@@ -1,15 +1,5 @@
 # Avoid wrapping across framebuffer slice boundaries at high resolution
 
-## Prompts
-
-> valkyrie profile tiene un montón de líneas artifact
-
-> en el menú ya se ven artefactos
-
-> ahora ya no se ven
-
-> lo has arreglado como en ppsspp?
-
 ## Problem
 
 The Lenneth title screen has seven thin vertical seams at 2×. They disappear at native resolution. A GE trace showed eight through triangle strips, each mapping a 64-texel repeat period to 60 screen pixels. Each advances the VRAM pointer by 256 bytes and U by 64. Native centers stay inside the slice, but extra bilinear samples at higher resolutions blend the opposite edge of the same slice.

@@ -20,10 +20,6 @@ The game also created a 347 KB profile on a fresh game and reloaded it from the 
 
 The build, 470 unit cases, two player checks, 14 PSP I/O cases and 19 PSP savedata cases passed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

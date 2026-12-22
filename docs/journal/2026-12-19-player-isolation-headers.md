@@ -21,9 +21,3 @@ The static output includes `dist/_headers` for Cloudflare Pages. The public doma
 - Date: 2026-12-19
 - Provider: OpenAI
 - Model: Unavailable (not exposed by runtime)
-
-## Prompts
-
-1. `por cierto, yo estoy abriendo [http://localhost:8001/](http://localhost:8001/) y ahí solo me da 40 y pico fps, está habilitado los workers y las otras optimizaciones por defecto?`
-2. `puedes hacer que pnpm serve sirva las cabeceras? desde jspspemu.soywiz.com podremos enviar esas cabeceras? (github pages o cloudflare pages)`
-3. `y si usamos esto? [https://github.com/gzuidhof/coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker)`

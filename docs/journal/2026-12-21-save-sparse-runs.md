@@ -21,10 +21,6 @@ An initial injected worker probe failed to parse and supplied no measurements. A
 
 The zero-page scan still visits the entire guest memory range. The views depend on encoding remaining synchronous while the emulator is paused. A future encoder running concurrently with guest writes would need a stable copy or equivalent synchronization.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

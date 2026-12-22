@@ -21,20 +21,6 @@ The worker passes the directory to the page. A whole state replacement stages im
 
 These tests did not write to a live account. Listing needs files.metadata.read, so a previous session may need a new login. Individual files have revision checks, but a group of files does not change atomically on Dropbox. A device should wait for upload confirmation before switching to another device.
 
-## Prompts
-
-> pero en dropbox se está gaurdando así, y debería guardarse como archivos normales. Crearse la carpeta PSP/SAVEGAMES etc. un arhcivo de la stick -> un archivo en dropbox y con la misma ruta
-
-> no mantengas forma de recuperar partidas antiguas
-
-> el fornato antiguo lo dropeamos
-
-> que la carpeta de dropbox sea como un mirror de la estructura de carpetas de la PSP
-
-> de forma que listar una carpeta, llama al método de listar carpetas de dropbox directamente, sin ningún archivo de mapping ni nada
-
-> así si creo o muevo archivos a mano en el dropbox, será todo más fácil
-
 ## Execution metadata
 
 - Date — 2026-12-21

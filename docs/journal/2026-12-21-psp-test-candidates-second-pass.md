@@ -25,12 +25,6 @@ I checked the filenames against the local compatibility folders and inspected PP
 
 A second filename check did not find Ace Combat X (long sight lines), Rock Band Unplugged (audio and input), Final Fantasy Type-0 (disc change), Syphon Filter Logan’s Shadow (water and [palette freshness](https://github.com/hrydgard/ppsspp/blob/cde820ca0632f70551369189e8f29146da5858c1/assets/compat.ini#L1915-L1919)) or Grand Theft Auto Chinatown Wars (city streaming and save timing). Filenames can be misleading. Verify each disc ID on boot and record observed results separately. No compatibility classification changed in this inventory.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> qué mas juegos probarías?
-
 ## Execution metadata
 
 - Date — 2026-12-21

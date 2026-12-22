@@ -24,10 +24,6 @@ First snowy street at 4×, 3.57 s into holding forward from slot 1. Snow and idl
 
 ![After, Shattered Memories walking toward the crates across the snowy street](./images/2026-12-21-shattered-memories-masked-sprites/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

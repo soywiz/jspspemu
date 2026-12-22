@@ -33,14 +33,6 @@ Quick race from slot 3 with Cross held. The captures were requested 4.75 seconds
 
 ![After, Midnight Club L.A. Remix accelerating on the starting straight](./images/2026-12-21-midnight-club-la-vblank/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -24,10 +24,6 @@ Both captures show the first street at 2×. The second follows a cold boot, with
 
 ![After, Silent Hill Origins beside the truck after the cutscene](./images/2026-12-20-origins-color-probe/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

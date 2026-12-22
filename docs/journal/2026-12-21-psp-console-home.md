@@ -35,29 +35,6 @@ Chrome at 1280 × 720 before loading a game. The second capture uses the launche
 
 ![After, player home at 1280 × 720](./images/2026-12-21-psp-console-home/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> quiero que rediseñes la página del emulador completamente. El display del juego debe cobrar 100% protagonismo, ocupando todo el ancho y la mayoría del alto, en landscape con pantalla táctil debemos tener los botones de psp translúcidos encima solapándose, en vertical debajo. Deben funcionar como se espere; ahora mism oestá roto. Full screen debe estar disponible fácil. Elegir CPU backend lo mueves a developer tools.
-> Debe haber un mini sistema operativo con estilo similar a la psp y bonito para cargar las demos. Si nos pasan iso por url hacemos streaming, debemos tener un botón/opción para instalar juego y otro botón para cargar juego. El mini sistema operativo de carga de juegos debe ser accesible con botones y por pantalla tácil. La primera opción debe ser cargar juego y la segunda instalar juego y la tercera cargar juego de url. Debemos poder hacer login en dropbox para guardar ahí la memory stick, los savestates más sutiles
-
-> haz que dropbox sea una opción dentro del sistema operativo, pon subsecciones:
->
-> juegos -> carga, instalación y listado de juegos instalados
-> demos -> las demos que ahora se eligen con ratón
-> configuración -> dropbox, xBRZ, render scale, etc.
-
-> y una sección de about también
-
-> lo que quiero es que en localhost:8001 salga el diseño nuevo
-
-> en configuración también deberíamos poder elegir backend de javascript
-
-> juegos instalados deben salir directamente
-
-> sin estar dentro
-
 ## Execution metadata
 
 - Date — 2026-12-21

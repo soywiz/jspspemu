@@ -23,10 +23,6 @@ Search the last eight ranges linearly, switching to a binary search on range end
 
 In an isolated Chrome CPU worker I alternated the old and new range trackers at the same idle camera after starting a new game. After a warm-up for each, four windows per implementation in ABBA BAAB order counted 254 display swaps in 7.479 seconds before and 264 in 7.469 seconds after, or 33.96 and 35.35 FPS. The extra instrumentation and host load can affect absolute rates. The new tracker showed 29 FPS while moving through the doorway. There was no combat in this room. The remaining GE waits keep MediEvil in the slow tier.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

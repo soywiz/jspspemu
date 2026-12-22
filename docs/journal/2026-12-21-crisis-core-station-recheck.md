@@ -15,10 +15,6 @@ The [earlier stall update check](./2026-12-19-crisis-core-stall-updates.md) cove
 
 Moved the local disc from `ingame` to `perfect` for this route. No additional emulator change was needed. This pass did not reach a native save point or test later missions.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

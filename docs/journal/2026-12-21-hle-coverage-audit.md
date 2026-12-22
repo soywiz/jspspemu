@@ -25,10 +25,6 @@ Reviewed constant results and explicit warnings in the runtime implementations. 
 
 Fixed device state can be a reasonable emulation choice. There is no complete count of faulty functions. An unconditional success return can be correct, for instance when the underlying filesystem already completed a synchronous operation. No correctness claim follows from the 876 other registered exports. This audit changed no runtime behavior.
 
-## Prompts
-
-> Cuantas APIs HLE faltan por implementar o estan parcialmente implementadas o se sabe que contienen errores?
-
 ## Execution metadata
 
 - Date — 2026-12-21

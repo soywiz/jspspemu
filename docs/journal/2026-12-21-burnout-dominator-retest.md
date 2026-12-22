@@ -18,10 +18,6 @@ Background tests did not explain the shortfall. In the repeated run, 26.014 seco
 
 Classified the local disc as `perfect` based on the opening event, sound, loading and driving checks. This means near full speed in the sampled event. There are occasional slower frames and a small palette readback remains. Later races, multiplayer and optional downloadable content have not been tested. No emulator code changed in this step.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -15,12 +15,6 @@ Check that the [legacy MPEG layout](2026-12-20-daxter-legacy-mpeg.md) still work
 
 A mixed presentation interval included 300 synchronous 512×544 reads in 11.1 seconds. Guest time advanced by 11.09 seconds. Any optimization needs to preserve CPU video frames and GE subtitle overlays across display swaps. Later missions and additional locales were not covered.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> y el daxter saca text not found en ingame
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -28,12 +28,6 @@ The first mission at 4× with JavaScript and both workers. The original build ca
 
 ![After, Invizimals first camera scan](./images/2026-12-21-invizimals-usb-camera/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> invizimals parece que funciona con webcam, entiendo que en html podemos acceder a la webcam
-
 ## Execution metadata
 
 - Date — 2026-12-21

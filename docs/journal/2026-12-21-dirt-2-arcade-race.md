@@ -14,10 +14,6 @@ The track can extend a few pixels outside the circular minimap. Capturing the GE
 - Steering, impacts and recovery on the bank worked. Saved slots 2 and 3. The UI briefly showed 57 FPS near the save. A clean boot restored slot 3, with the timer advancing and normal 30 FPS driving. A separate repeat with another car and dust visible produced 152 presentations, one reflection copy per presentation, no synchronous downloads and 306 vblanks in 5.1 s.
 - A cold launch read `ULES01301SUMO/GAMESAVE` and showed the successful load message. Moved the image to perfect for the tested route. I did not finish the three laps or test career mode.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

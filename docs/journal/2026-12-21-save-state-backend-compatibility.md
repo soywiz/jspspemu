@@ -26,10 +26,6 @@ With ordinary [RAM](../../src/core/memory.ts), the serializer expected a buffer 
 
 This checks a single sample through the persisted format. Broader portability would require restoring guest RAM and register values into the destination layout and handling conflicting legacy slots. The test left existing slots, keys and file formats unchanged.
 
-## Prompts
-
-> me pregunto por qué en los savestates es relevante si estamos en intérprete dynarec o wasm? en principio no se guarda cuando la cpu está en suspensión y luego simplemente los threads tienen sus PC etc.?
-
 ## Execution metadata
 
 - Date — 2026-12-21

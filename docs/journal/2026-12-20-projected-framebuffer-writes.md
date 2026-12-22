@@ -24,10 +24,6 @@ Same Chrome profile, 2× Fast rendering and battle palette, 4.8 seconds after re
 
 ![After, the same Sword Art Online battle and tutorial dialogue](./images/2026-12-20-projected-framebuffer-writes/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

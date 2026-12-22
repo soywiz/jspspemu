@@ -32,10 +32,6 @@ Same 4× disc and slot 2. Accept departure and skip the cutscene with Start. Bef
 
 ![After, Gods Eater Burst entering the first mission](./images/2026-12-21-prx-variable-imports/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

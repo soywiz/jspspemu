@@ -27,10 +27,6 @@ Cold boots of the same disc at 4×. Press Start at the title. Before, the assert
 
 ![After, Gods Eater Burst after pressing Start at the title](./images/2026-12-20-gods-eater-openpsid/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -25,10 +25,6 @@ Slot 1 at the Apricot Hill start, same front camera and 4× settings. The race c
 
 ![After, Gran Turismo at the Apricot Hill start](./images/2026-12-21-ge-strip-level-modes/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

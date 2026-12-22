@@ -23,10 +23,6 @@ Cold start in Chrome, same disc, settings and viewport, no input. Both captures 
 
 ![After, Burnout Dominator boot](./images/2026-12-20-burnout-umd-type/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

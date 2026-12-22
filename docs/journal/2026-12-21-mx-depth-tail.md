@@ -26,10 +26,6 @@ Slot 1 on the Concord grid at 4×. The timer differs by one hundredth of a secon
 
 ![After, MX vs. ATV Reflex on the Concord starting grid](./images/2026-12-21-mx-depth-tail/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

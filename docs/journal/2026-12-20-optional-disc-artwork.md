@@ -16,10 +16,6 @@ Look up each image separately in the mounted ISO, skip absent, directory and zer
 
 Moved the image from the visual issues folder to `ingame`. The original artifact report had no specific scene to reproduce. Later scenes, in-game saving and sound still need review.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

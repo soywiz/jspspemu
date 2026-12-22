@@ -28,14 +28,6 @@ Face 4/20 at the same camera and zoom. Secondary animation and the background pa
 
 ![After, Phantasy Star Portable 2 face editor at 4×](./images/2026-12-21-phantasy-star-2-display-copy/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

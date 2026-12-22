@@ -16,10 +16,6 @@ The apparent repeat of the encounter followed loss of health to the scythe. The 
 
 Moved the local disc from `ingame` to `perfect` based on the opening, first playable stage and save checks. Later levels, unlockable games and the full introduction were not tested. No emulator code changed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

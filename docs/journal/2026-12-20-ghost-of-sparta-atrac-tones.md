@@ -18,12 +18,6 @@ Wrap the complete initial phase and every phase sum to 11 bits. Convert the incl
 - In Chrome with both workers, the captured game channel contained Spanish dialogue and effects. Monitoring both output channels after Web Audio processing also confirmed playback. The movie output was active from 41 to 146 seconds after page load. Gameplay resumed on the ship.
 - Build, 451 unit tests, server check, 55 PSP MPEG, PSMF player and ATRAC cases, and six persistent media checks passed. Other movies and snapshots that already contain invalid synthesis history remain untested.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> puede ser que en el ghost of sparta el video del inicio no tenga sonido?
-
 ## Execution metadata
 
 - Date — 2026-12-20

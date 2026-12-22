@@ -24,10 +24,6 @@ Chrome at 2×, same course, starting lane and car stopped before the timing line
 
 ![After, Ridge Racer on the starting straight with the speedometer at zero](./images/2026-12-20-ridge-racer-palette-barriers/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

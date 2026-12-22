@@ -18,10 +18,6 @@ The fallback to CPU pixels looked like a possible culprit. The slow view made ze
 
 ![The slow camera direction at the Bumper Bash fence](./images/2026-12-20-warriors-opening-and-tutorial/warriors-camslow.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

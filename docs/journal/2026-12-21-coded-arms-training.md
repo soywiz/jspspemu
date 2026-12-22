@@ -11,10 +11,6 @@ Revisit ULES00124 after the [movie clear](./2026-12-20-coded-arms-video-clear.md
 - Used Guardar in the pause menu. The first empty Memory Stick entry became a 59 KB save with icon, profile 000 and training level 2 metadata. In a fresh session Cargar partida and Reanudar returned to the same room, position and ammunition count at 20 FPS.
 - Moved the local image from ingame to perfect for this tested route. The map showed 66% of this level explored. Later sectors, combat with multiple enemies and multiplayer remain unverified.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

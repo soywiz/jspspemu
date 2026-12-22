@@ -24,12 +24,6 @@ Chrome slot 5 at 4× with no controls held. Captures used the same host delay. T
 
 ![After, Chinatown Wars at the dock under street lights](./images/2026-12-21-chinatown-wars-night-lights/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

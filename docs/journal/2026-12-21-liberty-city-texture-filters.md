@@ -30,12 +30,6 @@ Both captures show the opening drive at 17:31 on the game clock. The first uses 
 
 ![After, Liberty City Stories at 4×](./images/2026-12-21-liberty-city-texture-filters/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> además de xBRZ habría algún otro filtro de texturas adecuado para reemplazar xBRZ?
-
 ## Execution metadata
 
 - Date — 2026-12-21

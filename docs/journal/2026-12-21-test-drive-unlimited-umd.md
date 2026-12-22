@@ -22,14 +22,6 @@ Cold launches in Chrome with both workers, JavaScript and 4× rendering. The fir
 
 ![After, Test Drive Unlimited startup and Memory Stick notice](./images/2026-12-21-test-drive-unlimited-umd/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -22,10 +22,6 @@ First street from slot 1, 4× in Chrome, holding forward. Both screenshots were 
 
 ![After, Shattered Memories approaching the red containers in the first street](./images/2026-12-21-shattered-memories-canvas-planes/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

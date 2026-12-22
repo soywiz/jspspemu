@@ -26,10 +26,6 @@ At 4× after loading the same tutorial slot. A thin vertical mark near the middl
 
 ![After, Spider-Man 3 first opponent waiting by the red carpet](./images/2026-12-21-spider-man-settled-cc/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

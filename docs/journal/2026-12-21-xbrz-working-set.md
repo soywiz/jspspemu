@@ -24,14 +24,6 @@ Both captures use the same menu save and wait 2.7 seconds after the load helper 
 
 ![After, Chains of Olympus main menu at 4× with xBRZ](./images/2026-12-21-xbrz-working-set/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> sigue optimizando el menú de god of war, 7fps sigue siendo muy lento. mira qué dispara las descargas de VRAM que quedan y si esos render targets también pueden quedarse en la GPU
-
-> haz que el emulador tenga una escala de 4x por defecto
-
 ## Execution metadata
 
 - Date — 2026-12-21

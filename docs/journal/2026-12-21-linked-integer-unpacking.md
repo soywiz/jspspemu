@@ -26,10 +26,6 @@ Same slot 1, no input, 4× Chrome workers, eight seconds into sampling. The earl
 
 ![After, the transition to the first gym fight after eight seconds](./images/2026-12-21-linked-integer-unpacking/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

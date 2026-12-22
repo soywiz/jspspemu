@@ -22,12 +22,6 @@ After restoring slot 2 and pressing all four lane keys together, the game showed
 
 The [earlier audit](./2026-12-21-hle-coverage-audit.md) now counts 920 direct exports and 931 resolved pairs of 2,322 catalog entries, leaving 1,391 absent. Of these, 161 appeared in the sampled import warnings. Manual review now identifies at least 48 limited exports, including two new inactive-dialog handlers, two new disconnected-device reads and six pre-existing dialog initializers that validate requests without opening the utility.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> Cuantas APIs HLE faltan por implementar o estan parcialmente implementadas o se sabe que contienen errores?
-
 ## Execution metadata
 
 - Date — 2026-12-21

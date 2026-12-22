@@ -8,10 +8,6 @@ The compact timestamp check passed in Chromium, but the project type checker rep
 
 Use hasAttribute to distinguish a stamped build from the optional fallback at runtime. The build, 555 unit tests and 11 web tests passed. This only changes the browser test guard.
 
-## Prompts
-
-
-
 ## Execution metadata
 
 - Date — 2026-12-21

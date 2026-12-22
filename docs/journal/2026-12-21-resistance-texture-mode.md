@@ -23,10 +23,6 @@ The same saved view at the window, about two seconds after loading slot 3 withou
 
 ![After, Rotterdam wall and jacket detail from slot 3](./images/2026-12-21-resistance-texture-mode/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

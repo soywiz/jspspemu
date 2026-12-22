@@ -14,10 +14,6 @@ Report a typed VFS file-not-found result for `sceIoDopen` at debug level and kee
 - A clean Chrome boot of the updated player made the same two directory requests, emitted zero console errors and reached the animated logo at 60 FPS. This only changes diagnostics. No directory is created, and ordinary file opens and untyped backend exceptions retain their existing handling.
 - In the first classroom the clock hotspot worked at 1× and 4×. Its close-up looked nearly transparent at both resolutions, even with precise blending enabled. That rendering observation is independent of the directory check.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

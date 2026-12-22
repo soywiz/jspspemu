@@ -18,14 +18,6 @@ The build, 569 unit tests, 11 server checks and 19 PSP file and savedata cases p
 
 Folder contents refresh when enumerated. An already-open file handle retains its bytes until closed. Files manually placed in the app folder are visible to software running on the connected stick, subject to the exclusions above.
 
-## Prompts
-
-> que la carpeta de dropbox sea como un mirror de la estructura de carpetas de la PSP
-
-> de forma que listar una carpeta, llama al método de listar carpetas de dropbox directamente, sin ningún archivo de mapping ni nada
-
-> así si creo o muevo archivos a mano en el dropbox, será todo más fácil
-
 ## Execution metadata
 
 - Date — 2026-12-21

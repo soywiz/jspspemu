@@ -28,12 +28,6 @@ Same parked car on the first lap, slot 2 at 4×. The race timer differs by about
 
 ![After, Cars Race-O-Rama on the starting straight at Radiator Springs](./images/2026-12-20-cars-scratch-strips/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> Va super lwnto?
-
 ## Execution metadata
 
 - Date — 2026-12-20

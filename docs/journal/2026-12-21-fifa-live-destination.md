@@ -29,10 +29,6 @@ Both captures use 4× and slot 2 about 2.57 seconds after Load with no controlle
 
 ![After, FIFA 14 Osasuna goal kick at 05:45 with the keeper facing the pitch](./images/2026-12-21-fifa-live-destination/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

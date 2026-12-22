@@ -28,12 +28,6 @@ Same Spanish single race, Pontiac Vibe GT on Apricot Hill, captured after confir
 
 ![After, Gran Turismo after confirming the Apricot Hill race](./images/2026-12-20-gran-turismo-font-flush/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al intentar entrar en una carrrera lleva más de 1 minuto así y no avanza
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -14,14 +14,6 @@ After the [UMD fix](2026-12-21-test-drive-unlimited-umd.md) and [palette transfe
 
 Moved to `ingame`. No physical-hardware comparison, extended route, network mode or full event tested.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

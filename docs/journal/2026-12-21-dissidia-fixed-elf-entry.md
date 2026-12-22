@@ -22,10 +22,6 @@ Cold boot on the same Chrome profile at 4× after 4.4 seconds without PSP input.
 
 ![After, Dissidia 012 startup](./images/2026-12-21-dissidia-fixed-elf-entry/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

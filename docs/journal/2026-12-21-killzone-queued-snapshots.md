@@ -20,10 +20,6 @@ Six immediate snapshot retries still missed the boundary. Holding dispatch pause
 
 A list that requires guest intervention can still postpone a save. The existing overall timeout and network restrictions are unchanged. This test covers the opening of chapter one.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

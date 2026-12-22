@@ -23,10 +23,6 @@ Chrome at 2× beside the truck, without moving the player. The fog animation con
 
 ![After, Silent Hill Origins in the fog beside the truck](./images/2026-12-20-origins-texture-rows/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

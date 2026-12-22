@@ -20,10 +20,6 @@ The revision and minute stay in place while the time line gets shorter.
 
 ![After, portrait build time](./images/2026-12-21-compact-build-time/after.png)
 
-## Prompts
-
-> el utc lo puedes quitar
-
 ## Execution metadata
 
 - Date — 2026-12-21

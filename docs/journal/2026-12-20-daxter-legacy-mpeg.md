@@ -32,12 +32,6 @@ The first playable street after starting a new game in Spanish at 4×. The camer
 
 ![After, Daxter in the first plaza](./images/2026-12-20-daxter-legacy-mpeg/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> y el daxter saca text not found en ingame
-
 ## Execution metadata
 
 - Date — 2026-12-20

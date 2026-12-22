@@ -26,10 +26,6 @@ First lap at 4×, same slot and stationary camera. The two captures are about 0.
 
 ![After, Cars Race-O-Rama as the first lap starts](./images/2026-12-20-cars-bilinear-reduction/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -14,10 +14,6 @@ PPSSPP cde820ca `Core/HLE/sceIo.cpp` and Jpcsp 00ac4d6d `IoFileMgrForUser.java` 
 - Build, 402 unit tests, server check and 14 PSP I/O tests passed.
 - This resolves the import. No observed gameplay stall was traced to it. A future write-back VFS would need its own flush mechanism.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

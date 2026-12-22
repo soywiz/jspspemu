@@ -21,10 +21,6 @@ Same camera and resolution. The fence and objects behind it remain visible as th
 
 ![After, The Warriors camera tutorial looking through the fence](./images/2026-12-20-triangle-pipeline-keys/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

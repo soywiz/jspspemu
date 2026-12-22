@@ -22,12 +22,6 @@ Same slot 2 dialogue in the village in Chrome at 4× with both workers. The fire
 
 ![After, Jeanne d’Arc village dialogue](./images/2026-12-21-jeanne-stencil-5551/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> jeanne d'arc no arranca
-
 ## Execution metadata
 
 - Date — 2026-12-21

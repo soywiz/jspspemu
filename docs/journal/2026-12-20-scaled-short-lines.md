@@ -24,10 +24,6 @@ Both captures use 2× resolution with texture scaling off. Look at the light lef
 
 ![After, Harvest Moon abort-load dialog at double resolution](./images/2026-12-20-scaled-short-lines/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

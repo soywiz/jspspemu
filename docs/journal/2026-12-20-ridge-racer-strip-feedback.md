@@ -24,10 +24,6 @@ Same standing start on Seaside Route 765 at 2×, with both workers enabled. The 
 
 ![After, Ridge Racer with the circular tachometer and the car at rest](./images/2026-12-20-ridge-racer-strip-feedback/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

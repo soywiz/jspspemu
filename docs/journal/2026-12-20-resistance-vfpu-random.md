@@ -23,10 +23,6 @@ Same camera and player position at 2×, with moving smoke and enemies.
 
 ![After, Resistance Retribution from the first upstairs firing position](./images/2026-12-20-resistance-vfpu-random/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -22,12 +22,6 @@ NeHe 02 at the same browser viewport, after choosing it from the bundled demo li
 
 ![After, NeHe 02 triangle and square](./images/2026-12-20-default-4x-render-scale/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> haz que el emulador tenga una escala de 4x por defecto
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -24,12 +24,6 @@ Same five-entry test list with Tales of Phantasia previews. Both captures are 40
 
 ![After, PSP load picker changing to the third test slot](./images/2026-12-20-psp-dialog-motion/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> el selector de saves, no hace animación al moverse entre arriba y abajo. Haz animaciones molonas para los diálogos nativos emulados
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -26,12 +26,6 @@ Same Chrome viewport at 1433 × 720, Spanish interface, no game selected. The fi
 
 ![After, launcher after switching hosting providers](./images/2026-12-21-cloudflare-player-assets/after.png)
 
-## Prompts
-
-> quita github pages porque ya estamos deployando con cloudflare pages
-
-> Me ocupo yo del DNS, quita solo el despliegue de la CI
-
 ## Execution metadata
 
 - Date — 2026-12-21

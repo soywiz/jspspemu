@@ -16,10 +16,6 @@ The European Silent Hill Shattered Memories executable imports `sceAtracSetMOutH
 - Build, 399 unit tests, server test, 20 PSP ATRAC tests and six persistent media tests passed.
 - A native one-channel ATRAC3plus file was unavailable in the fixtures. The existing-ID behavior on invalid input follows PPSSPP. Audible output later in the game still needs checking.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

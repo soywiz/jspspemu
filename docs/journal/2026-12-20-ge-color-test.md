@@ -20,11 +20,6 @@ Replayed the same menu submission 1110 at 1×. The highlighted Continue option a
 
 The initial regression read red where the mask should have discarded the fragment. All 19 WebGPU edge tests, 364 unit tests, server test and build passed. The test covers all four comparisons and a stencil-only pass. At 2×, filtering can independently lose RGB in texels with zero alpha. That needs a separate fix.
 
-## Prompts
-
-- Hay juegos que señeccionan por defecto cargar en vez de juego nuevo y me da la sensación de que hay algo mal en detectar si hay partida nueva en algunos juegos
-- No sé si el little big planet saca eso. Eran algunos juegos. Tampoco sé si sigue pasando o si lo has arreglado
-
 ## Execution metadata
 
 - Date 2026-12-20

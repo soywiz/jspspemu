@@ -20,12 +20,6 @@ The same selected row at 1049 × 816. The waves are animated independently.
 
 ![After, Close game in the Games menu](./images/2026-12-21-exit-game-icon/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> el icono de cerrar juego actual no mola
-
 ## Execution metadata
 
 - Date — 2026-12-21

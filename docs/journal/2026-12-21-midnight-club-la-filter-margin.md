@@ -22,14 +22,6 @@ Same slot 3 starting grid with JavaScript, both workers, 4× and interpolation o
 
 ![After, Midnight Club L.A. Remix filter margin on the starting grid](./images/2026-12-21-midnight-club-la-filter-margin/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -14,14 +14,6 @@ With JavaScript, the two workers, 4× rendering and interpolation disabled, the 
 
 The car hit a wall during the timed run. Longer trips through traffic still need checking. A separate nine-second silent output test delivered 421 active callbacks with one dropped packet. That does not establish audible quality.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

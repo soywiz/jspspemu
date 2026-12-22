@@ -15,10 +15,6 @@ The [earlier solo battle](2026-12-19-shared-triangle-edges.md) covered combat th
 
 The counter dipped during loading and recovered for gameplay. Moved the local disc from `ingame` to `perfect` based on these checks. Later attractions and multiplayer remain unverified. No emulator change was needed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

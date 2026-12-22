@@ -18,11 +18,6 @@ Two new unit tests first read 0,0,6 and 0,0,4 instead of 1,2,6 and 1,2,4. The bu
 
 This change cannot reconstruct bytes already lost in older installations. No user data was cleared. Concurrent truncations of the same file by independent writers remain unverified. The first level alone does not establish full compatibility.
 
-## Prompts
-
-- Hay juegos que señeccionan por defecto cargar en vez de juego nuevo y me da la sensación de que hay algo mal en detectar si hay partida nueva en algunos juegos
-- No sé si el little big planet saca eso. Eran algunos juegos. Tampoco sé si sigue pasando o si lo has arreglado
-
 ## Execution metadata
 
 - Date 2026-12-20

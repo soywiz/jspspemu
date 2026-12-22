@@ -18,10 +18,6 @@ Replayed the same 512×480 intermediate menu target at 2× with xBRZ, submission
 
 The zero-alpha test first read black instead of 0x80ff40. All 20 WebGPU edge tests passed, including the transparent matte check and both filters. The build, 364 unit tests and server test passed. Chrome accepted Up and Circle on New Game, then the default name and the opening story. Continue is still selected initially. Filtering mixed alpha around exact color keys remains a risk.
 
-## Prompts
-
-- Sale continue en vez de new game no?
-
 ## Execution metadata
 
 - Date 2026-12-20

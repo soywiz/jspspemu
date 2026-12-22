@@ -16,10 +16,6 @@ Keep the clock origin when a real-time stream falls behind by less than a 30 Hz 
 - A separate Chrome profile booted from the disc and selected New Game in each build. No save slots were written. Over seconds 30–62 the first room averaged 29.97 FPS in both runs. The old clock classified 124 of 304 windows as slow. The new clock classified 0 of 306. Effects dropped 8,916 stereo frames before and zero after. Neither channel ran dry across 1,500 callbacks per channel.
 - Walked to the cheese and the chef. Hearing the music alone revealed intermittent distorted notes even without drops on channel 2. That issue requires separate investigation. Movie timing and other levels are not covered by the first-room result. The game stays under audio issues.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -29,10 +29,6 @@ Same settings at 5 seconds, when the main bend is inverted.
 
 ![After, portrait Games menu at the opposite bend](./images/2026-12-21-portrait-wave-amplitude/half-after.png)
 
-## Prompts
-
-> en el menú principal la amplitud de la onda en portrait mode es demasiado alta
-
 ## Execution metadata
 
 - Date — 2026-12-21

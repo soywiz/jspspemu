@@ -34,12 +34,6 @@ The Cube state remains available while the game is running.
 
 ![Download slot 3](./images/2026-12-21-memory-stick-browser/files.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> en settings pon una opción para explorar la memory stick
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -23,10 +23,6 @@ Seaside Route 765, Skykid Fiera Type-S, Spanish UI, 2×. The car rotates continu
 
 ![After, Ridge Racer confirmation screen with reflections on the red car](./images/2026-12-20-ridge-racer-reflections/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

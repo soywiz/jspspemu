@@ -24,10 +24,6 @@ Both captures use slot 4, the same camera and 1920 × 1088 internal rendering. T
 
 ![After, Manhunt 2 at the opening corridor of Despertar](./images/2026-12-22-manhunt-clut16/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-22

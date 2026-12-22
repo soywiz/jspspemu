@@ -24,10 +24,6 @@ Rotterdam, slot 2 at 4× with R held. The companion and gunfire advance at sligh
 
 ![After, Rotterdam window during the first firefight](./images/2026-12-21-resistance-scalar-vfpu/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

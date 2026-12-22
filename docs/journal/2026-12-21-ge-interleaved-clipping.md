@@ -26,10 +26,6 @@ Chrome at 4×, slot 4 in the first courtyard, no input for about 4.4 seconds aft
 
 ![After, Killzone courtyard door and steps at 4×](./images/2026-12-21-ge-interleaved-clipping/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

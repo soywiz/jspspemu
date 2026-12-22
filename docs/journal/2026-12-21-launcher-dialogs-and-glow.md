@@ -30,18 +30,6 @@ Load game selected on first opening the launcher. Inspect the left edge of the d
 
 ![After, glow](./images/2026-12-21-launcher-dialogs-and-glow/glow-after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> los modales que sale npor ejemplo para instalar juego son un poco intrusivos en cuanto al estilo del sistema operativo
-
-> el glow del disco sale cortado cuand oestá la opció nseleccionada
-
-> otro modal veo y poco accesible
-
-> feo*
-
 ## Execution metadata
 
 - Date — 2026-12-21

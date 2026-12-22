@@ -33,8 +33,3 @@ These notes reconstruct the conversation from repository history, retained verif
 - Date: 2026-12-19
 - Provider: OpenAI
 - Model: Unavailable (not exposed by runtime)
-
-## Prompts
-
-1. `En el Agents indica que por cada paso crea un journal. Mira cómo se hacen los journals de vexascript y hazlo igual`
-2. `Y haz journals con todo lo que has ido haciendo en esta conversación larga`

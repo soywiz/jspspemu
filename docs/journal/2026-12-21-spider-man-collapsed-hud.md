@@ -30,10 +30,6 @@ Both captures use the same camera at 4× after a cold slot 2 restore, without in
 
 ![After, Spider-Man 3 in the same tutorial fight at 4×](./images/2026-12-21-spider-man-collapsed-hud/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

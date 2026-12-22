@@ -23,7 +23,3 @@ Developer tools shows the selected execution mode and saves the **Use workers wh
 - Date: 2026-12-19
 - Provider: OpenAI
 - Model: Unavailable (not exposed by runtime)
-
-## Prompts
-
-1. `puedes habilitar las cosas que has ido añadiendo por defecto en vez de bajo feature flags? y quizá poderlas deshabilitar en el developer tools o similar?`

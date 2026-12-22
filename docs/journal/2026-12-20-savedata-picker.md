@@ -36,12 +36,6 @@ Chrome with the CPU worker checked that Circle does not dismiss the empty notice
 
 The visual test uses synthetic metadata. A complete save produced by Tales has not been reloaded in Chrome. The successful payload check runs against the utility in memory. Preview files larger than 1 MiB are skipped. This change covers ListLoad. ListSave and delete dialogs have separate behaviors.
 
-## Prompts
-
-- Sale continue en vez de new game no?
-- A todo esto. Tenemos implementado selector de partida para cargar con scteenshots como en la psp?
-- Eso es lo que hace ppsspp? Queremos hacer lo mismo que se haga allí
-
 ## Execution metadata
 
 - Date: 2026-12-20

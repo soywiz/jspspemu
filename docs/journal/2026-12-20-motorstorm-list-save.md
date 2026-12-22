@@ -25,10 +25,6 @@ Spanish profile manager, same game and Chrome test stick at 2×. Choose New and 
 
 ![After, MotorStorm Memory Stick load list after creating a new profile](./images/2026-12-20-motorstorm-list-save/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

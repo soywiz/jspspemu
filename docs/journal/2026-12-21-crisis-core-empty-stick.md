@@ -22,12 +22,6 @@ Same fresh browser context, first at the menu and then after pressing Cross. The
 
 ![PSP Load dialog with no data after Cross](./images/2026-12-21-crisis-core-empty-stick/after.png)
 
-## Prompts
-
-> Hay juegos que señeccionan por defecto cargar en vez de juego nuevo y me da la sensación de que hay algo mal en detectar si hay partida nueva en algunos juegos
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

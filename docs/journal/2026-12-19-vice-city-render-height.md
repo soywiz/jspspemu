@@ -1,9 +1,5 @@
 # Render Vice City Stories below the PSP display boundary
 
-## Prompts
-
-> cuando termine sigue cojn grand theft auto
-
 ## Problem
 
 The European release now booted past the earlier branch error. In the first mission at Fort Baxter the minimap, legs and instructions ended in a black band. The GE set a 512×320 viewport and a region ending at (511,319) for its color target at 0x04088000. The scene and depth pitches put the start of depth exactly 320 color rows later. The renderer stopped at 272. Two sprite passes then sampled V coordinates up to 320.

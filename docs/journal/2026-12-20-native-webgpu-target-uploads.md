@@ -23,10 +23,6 @@ Cars Race-O-Rama at 4× in Chrome, stopped on the same straight with slightly di
 
 ![After, Cars Race-O-Rama at the start of lap one](./images/2026-12-20-native-webgpu-target-uploads/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

@@ -28,12 +28,6 @@ Safari on the same simulated iPhone 17 Pro with iOS 26.5, Spanish locale and the
 
 ![After, Safari Add to Home Screen sheet](./images/2026-12-21-iphone-web-app/after.png)
 
-## Prompts
-
-> haz que sea una pwa / app instalable que le pueda dar a añadir a inicio desde safari iphone
-
-> no está saliendo el icono y sale el nombre largo
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -26,10 +26,6 @@ European campaign in Chrome at 2× with both workers. Hold Up and Square from th
 
 ![After, Killzone campaign beside the first barrel and stairs](./images/2026-12-20-killzone-depth-probe/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

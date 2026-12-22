@@ -17,12 +17,6 @@ In the isolated browser, restored slot 2 and held Cross while driving at 4×. Te
 
 Eliminating the canvas calls moved the wait to a different part of the frame. The sample was short and the runs advanced by different amounts of guest time. There was no measured presentation gain to justify replacing the default. Native resolution reached 20.2 FPS in a separate driving run. Kept the 4× default and classified this disc as slow. The remaining reads include display, depth and exposure surfaces. No runtime change from this experiment.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> Va super lwnto?
-
 ## Execution metadata
 
 - Date — 2026-12-20

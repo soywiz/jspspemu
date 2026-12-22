@@ -24,10 +24,6 @@ The simulator input probe reports two downs and two releases on both builds. Bot
 
 ![After, iPhone Safari touch diagnostic](./images/2026-12-21-ios-pad-gestures/after.png)
 
-## Prompts
-
-> si hago doble tap sobre un botón me sale como un zoom de iphone de donde he hecho el doble tap como para tener más precisión con selección; eso no debería salir
-
 ## Execution metadata
 
 - Date — 2026-12-21

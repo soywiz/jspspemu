@@ -22,12 +22,6 @@ Cold launch with the same disc and default worker settings, before any input. Th
 
 ![After, Ratchet and Clank cold launch](./images/2026-12-20-ratchet-ge-callback-zero/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> ratchet and clank no bootea
-
 ## Execution metadata
 
 - Date — 2026-12-20

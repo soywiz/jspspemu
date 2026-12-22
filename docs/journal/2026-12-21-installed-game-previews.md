@@ -28,12 +28,6 @@ The same installed ISO selected after reload in Chrome at 1049 × 816. The backg
 
 ![After, Liberty City preview in the launcher](./images/2026-12-21-installed-game-previews/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al ponerte encima de un juego haz que salga el picture grandote de fondo no? y el resto de cosas qeu suelan salir del pbp
-
 ## Execution metadata
 
 - Date — 2026-12-21

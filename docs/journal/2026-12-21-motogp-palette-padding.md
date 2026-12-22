@@ -25,10 +25,6 @@ Chrome, 4× internal rendering, same Jerez slot 1 and throttle input. The game s
 
 ![After, MotoGP on the Jerez start straight](./images/2026-12-21-motogp-palette-padding/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

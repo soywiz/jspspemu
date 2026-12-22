@@ -18,10 +18,6 @@ Chrome with both workers and 2× rendering presented 255 frames in 4.252 seconds
 
 ![Canopus on the next turn](./images/2026-12-20-tactics-ogre-chapter-one/ogre-finish.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

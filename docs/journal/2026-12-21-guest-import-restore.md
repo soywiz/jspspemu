@@ -28,12 +28,6 @@ Both runs restore slot 3 during the opening movies, choose Single Play, enter ro
 
 ![After, Gitaroo Man Lives opening story after accepting the player name](./images/2026-12-21-guest-import-restore/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> gitaroo tampoco
-
 ## Execution metadata
 
 - Date — 2026-12-21

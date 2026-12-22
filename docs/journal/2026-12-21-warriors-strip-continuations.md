@@ -22,10 +22,6 @@ Bumper Bash, basic attacks against Rudy at 4×. Both runs reach the same grab an
 
 ![After, The Warriors first grab against Rudy](./images/2026-12-21-warriors-strip-continuations/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

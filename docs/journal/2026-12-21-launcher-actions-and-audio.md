@@ -29,22 +29,6 @@ About in the same viewport after selecting the information tab. Scroll or naviga
 
 ![About with engine details and links](./images/2026-12-21-launcher-actions-and-audio/about-after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> pon sonidos sutiles al cambiar y elegir opciones en el minisistema operativo de carga
-
-> en about pon que usamos webaudio webworkers webassembly/dynarec y otras tecnologías que usemos
-
-> también enlaza a las librerías que hemos usado
-
-> lo de Dropbox sesión iniciada, haz que diga que es login para guardar los saves
-
-> cuando haya un juego abeiryto en juego debe salir la opción de cerrar juego actual
-
-> y volver al juego también debe salir seleccionable con los controles
-
 ## Execution metadata
 
 - Date — 2026-12-21

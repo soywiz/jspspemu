@@ -1,9 +1,5 @@
 # Release concurrent GE waiters
 
-## Prompts
-
-> sigue optimizando otros juegos
-
 ## Problem
 
 WipEout Pulse sometimes animated its loading screen indefinitely at 30 FPS. The main thread remained in sceGeDrawSync at 0x08810b5c while the loader continued to submit and complete lists. Saving in this state failed on a pending reply callback. Another boot reached the menu, then hit the same wait loading Moa Therma White. This ruled out a deterministic import failure or a low frame rate as the cause.

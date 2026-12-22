@@ -31,12 +31,6 @@ Same system data prompt at 2× with No selected. The two stills identify the mea
 
 ![After, Puyo Pop Fever system file prompt](./images/2026-12-20-puyo-interrupt-frame-pacing/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> el puyo puyo va acelerado a más fps de los que debería
-
 ## Execution metadata
 
 - Date — 2026-12-20

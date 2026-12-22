@@ -32,14 +32,6 @@ San Diego PCH Sprint from slot 3. Both captures were requested 4.75 seconds afte
 
 ![After, Midnight Club 3 at the start of PCH Sprint](./images/2026-12-21-midnight-club-3-scanout/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

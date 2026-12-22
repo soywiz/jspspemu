@@ -27,10 +27,6 @@ Same slot 2 and 4× settings, no input through the particle burst. The timing of
 
 ![After, Rotterdam window after the particle burst](./images/2026-12-21-resistance-worker-command-reuse/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

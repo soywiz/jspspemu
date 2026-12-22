@@ -20,12 +20,6 @@ The first frame of the same down press from Load to Install in Chrome at 1280 ×
 
 ![After, first frame of launcher selection](./images/2026-12-21-center-launcher-selection/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> la animación del cambio del menú está como desalineada, no aparece centrada sino que se hace zoom desde arriba
-
 ## Execution metadata
 
 - Date — 2026-12-21

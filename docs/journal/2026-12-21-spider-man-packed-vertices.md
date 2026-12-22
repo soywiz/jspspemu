@@ -22,10 +22,6 @@ Same first fight and slot 2 at 4×. The enemy continues to move.
 
 ![After, Spider-Man 3 after the quick attack in the first fight](./images/2026-12-21-spider-man-packed-vertices/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

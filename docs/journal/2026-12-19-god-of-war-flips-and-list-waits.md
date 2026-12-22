@@ -1,11 +1,5 @@
 # Separate game flips from PSP clock speed in Attica
 
-## Prompts
-
-> el juego va a 25fps? no va a 30 o 60?
-
-> pues sigue optimizando el god of war hasta que vaya a 60fps ingame sin artefactos, mira cómo lo hace ppsspp
-
 ## Investigation
 
 [PPSSPP's GoW hook](https://github.com/hrydgard/ppsspp/blob/cde820ca0632f70551369189e8f29146da5858c1/Core/HLE/ReplaceTables.cpp#L1999-L2010) requests a wait after the next syscall. Its 60 FPS setting waits one vblank. This can cap excess flips. Adding that wait cannot make a late frame ready sooner.

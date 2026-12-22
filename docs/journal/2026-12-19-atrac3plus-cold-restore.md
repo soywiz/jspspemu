@@ -1,15 +1,5 @@
 # Restore ATRAC3plus synthesis in a fresh worker
 
-## Prompts
-
-> no se oye el audio del vídeo o se oyen cosas mal
-
-> ese vídeo si se oye, era el otro
-
-> había un vídeo cuando se transformaba Valkyria donde el lord
-
-> después del lord si esperas un poco sale
-
 ## Problem and investigation
 
 The opening movie in Valkyrie Profile sounded fine. Playing it first also masked the problem in the transformation after Odin's orders. Loading the same dialogue immediately after a reload left voices audible but replaced the orchestra with silence and intermittent high tones. The movie still delivered 21 to 23 ATRAC access units per second at 30 FPS. The Web Audio queue was receiving buffers throughout the failure, with near-zero amplitude already in the decoded samples. Increasing the queue depth would not repair them.

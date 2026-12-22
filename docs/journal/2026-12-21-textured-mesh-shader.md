@@ -27,12 +27,6 @@ The same slot 1 menu at 4× with fast blending and xBRZ, captured 2.7 seconds af
 
 ![After, Chains of Olympus with textured menus and scene geometry at 4×](./images/2026-12-21-textured-mesh-shader/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> ahora quiero que investigues el god of war. Lo primero es que falla geometría ya en el menú principal, y el menú principal va a 4~5fps. Intenta mejorarlo todo lo que puedas
-
 ## Execution metadata
 
 - Date — 2026-12-21

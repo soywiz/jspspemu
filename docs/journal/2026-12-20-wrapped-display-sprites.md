@@ -25,10 +25,6 @@ Same opening walking prompt at 2× after the interview. Idle movement and fallin
 
 ![After, Silent Hill first street and flashlight](./images/2026-12-20-wrapped-display-sprites/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

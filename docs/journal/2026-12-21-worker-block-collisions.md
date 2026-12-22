@@ -19,10 +19,6 @@ Changing the hash would move these conflicts around. Of 89,023 block addresses, 
 
 Two active blocks sharing an index can still alternate. The sample had 2,226 promotions in two seconds. A title that does this on every iteration may need a different dispatcher. No table expansion or game-specific settings were added.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

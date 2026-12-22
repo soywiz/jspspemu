@@ -24,12 +24,6 @@ Same Dissidia title screen in Chrome at 4×. The two images are roughly three se
 
 ![After, Dissidia frame counters](./images/2026-12-21-webgpu-frame-interpolation/after.png)
 
-## Prompts
-
-> y hay cosas para interpolar fotogramas?
-
-> podemos añadir estas cosas deshabilitadas por defecto pero que se puedan togglear
-
 ## Execution metadata
 
 - Date — 2026-12-21

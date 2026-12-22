@@ -35,14 +35,6 @@ The same view with the new layout held fixed, switching from Original to xBRZ. C
 
 ![After, Puyo Pop Fever menu with the PIC0 overlay on the right](./images/2026-12-21-launcher-art-filters/xbrz-after.png)
 
-## Prompts
-
-> las imágenes de fondo/iconos de los juegos están escalados con xBR? solo bicúbico? anime4k?
-
-> le podemos pasar un anime4k?
-
-> que podamos elegir en settings si anime4k o xBRZ
-
 ## Execution metadata
 
 - Date — 2026-12-21

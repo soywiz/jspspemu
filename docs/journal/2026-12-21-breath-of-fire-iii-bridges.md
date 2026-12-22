@@ -15,10 +15,6 @@ The [earlier test](2026-12-19-breath-of-fire-iii-mine.md) reached the purple cry
 
 Moved the local disc from `ingame` to `perfect` based on the opening, combat and exploration checks. The native save system and later maps were not exercised. No emulator code changed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

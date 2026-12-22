@@ -24,10 +24,6 @@ Settings in a 390 × 844 phone viewport at 16 ms into the entrance. The independ
 
 ![After, right edge during panel focus](./images/2026-12-21-launcher-panel-overflow/after.png)
 
-## Prompts
-
-> al pulsar en modo portrait en safari app instalada en configuración se desplaza todo a la izquierda unos píxeles y sale una franja negra a la derecha durante una fracción de segundo
-
 ## Execution metadata
 
 - Date — 2026-12-21

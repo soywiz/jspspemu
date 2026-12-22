@@ -24,10 +24,6 @@ Same turn and pause menu at 2×. The flare and roadside markers should stay visi
 
 ![After, Burnout Dominator first bend with a bright lens flare and pause overlay](./images/2026-12-20-burnout-byte-clut/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

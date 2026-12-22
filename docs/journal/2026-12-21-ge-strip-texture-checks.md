@@ -14,10 +14,6 @@ A list reuses a negative result only until it finishes the batch. A screen tile 
 - Chrome at 4×, slot 1, Apricot Hill, holding Cross for about 5.1 s. The preceding build presented 204 frames in 5.115 s and the final build presented 227 in 5.115 s, with no synchronous downloads. The final six seconds of channel 4 had 281 full callbacks. A separate sample measured 54,003 checks across 42 frames with no duplicates between flushes. Timing varies with host load and traffic. The race still runs below 60 FPS and stays in ingame.
 - Build, 509 unit tests, both server checks and 52 PSP cases passed, including texture filtering, rendering to a texture, GE mirrors, vertex continuation, depth and transfers. Future changes that publish additional targets before finishing a batch must also invalidate the cached result.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

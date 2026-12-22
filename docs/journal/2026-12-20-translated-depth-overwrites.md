@@ -25,10 +25,6 @@ The same parked truck at the initial walking prompt. Snowfall and flashlight mov
 
 ![After, Silent Hill first street and flashlight](./images/2026-12-20-translated-depth-overwrites/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

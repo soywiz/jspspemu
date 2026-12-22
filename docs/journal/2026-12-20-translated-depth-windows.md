@@ -24,10 +24,6 @@ Same camera and settings before moving. Snow and idle animation differ slightly.
 
 ![After, Silent Hill first street and flashlight](./images/2026-12-20-translated-depth-windows/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

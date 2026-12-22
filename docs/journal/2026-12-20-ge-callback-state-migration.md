@@ -18,12 +18,6 @@ Translate the saved GE callback container at the GPU callback path to Map entrie
 
 This migration covers the previous GE callback layout. Other prototype mismatches still stop decoding. The separate race loading stall also occurs on a fresh boot.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> al intentar entrar en una carrrera lleva más de 1 minuto así y no avanza
-
 ## Execution metadata
 
 - Date — 2026-12-20

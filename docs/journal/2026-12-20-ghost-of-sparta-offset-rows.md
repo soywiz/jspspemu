@@ -25,10 +25,6 @@ New Game on default difficulty. Wait on deck until an enemy grabs the player and
 
 ![After, Ghost of Sparta first grab tutorial on the ship](./images/2026-12-20-ghost-of-sparta-offset-rows/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

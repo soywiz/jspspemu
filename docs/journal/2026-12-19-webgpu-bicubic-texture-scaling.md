@@ -1,9 +1,5 @@
 # Add optional bicubic texture magnification
 
-## Prompts
-
-> ppsspp tiene un filtro para escalar texturas, para que se vea mejor escalado
-
 ## Change
 
 Added a Bicubic texture scaling toggle to Developer tools and both GPU worker settings paths. In Fast mode with bilinear filtering enabled and a render scale above 1×, the WebGPU fragment shader can reconstruct magnified samples with a Catmull-Rom kernel. It follows the bicubic option in [PPSSPP's graphics settings](https://www.ppsspp.org/docs/settings/graphics/#texture-scaling) in purpose. The implementation filters at draw time to use the actual bounds of each sprite or atlas tile. Upscaling a whole atlas as one image would mix unrelated cells.

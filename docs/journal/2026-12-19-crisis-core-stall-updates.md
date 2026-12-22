@@ -1,9 +1,5 @@
 # Reduce GE worker round trips in Crisis Core
 
-## Prompts
-
-> Cuando termines optimiza otros juegos. El siguiente crisis core, luego el resto. Quiero que muevas de carpeta los juegos conforme vayan avanzando de compatibilidad
-
 ## Problem
 
 The opening movie ran at 30 FPS. In the first station fight the guest repeatedly moved the stall address of a single list. One profile attributed 236 ms per second to 9,202 stall commands. The renderer submitted roughly 6 MB per frame, but the worker's synchronous port requests consumed a substantial part of the frame budget. Concurrent Deno rendering also affected the transition out of the movie, so I excluded it from combat measurements.

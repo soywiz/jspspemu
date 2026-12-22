@@ -22,18 +22,6 @@ Both player paths now send the PSP clock with the PCM. The browser estimates the
 
 The reserve adds about 43 ms at 48 kHz on a new stream. Stretching can soften transients, and speeds below 40% can still exhaust the queue. This does not fix the game's separate GE wait or bring the crypt to full speed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> sale el sonido choppy
-
-> entre video y video en la pantalal de carga
-
-> MediEvil: Resurrection
-
-> en el slot3 he guardado donde el audio se escucha mal
-
 ## Execution metadata
 
 - Date — 2026-12-20

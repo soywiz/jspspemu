@@ -14,10 +14,6 @@ The Memory Stick selector displayed an unexpected character in the Spanish word 
 
 This explains the malformed label in this European build. The character remains visible. The exact fallback glyph on original hardware has not been checked.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

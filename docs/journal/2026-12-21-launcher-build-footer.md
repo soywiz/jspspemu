@@ -32,16 +32,6 @@ The same selected item at 390 × 844. The date sits below the revision and the c
 
 ![After, portrait version label](./images/2026-12-21-launcher-build-footer/portrait-after.png)
 
-## Prompts
-
-> en vez de los formatos soportados abajo a la derecha, pon la versión del emulador. Igual puedes poner el sha1 de git acortado y la fecha de build o algo así para identificarlo
-
-> igual en el título podemos usar JSPspEmu en vez de jspspemu
-
-> la versión que tengo instalada en el iphone, se autoactualizará? es automático o deberíamos añadir un botón para actualizar si es una wpa?
-
-> pwa*
-
 ## Execution metadata
 
 - Date — 2026-12-21

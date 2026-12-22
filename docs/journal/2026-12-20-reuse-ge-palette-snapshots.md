@@ -22,10 +22,6 @@ The scene retains the colors of the signs, wall, ground and clothing.
 
 ![After, The Warriors camera tutorial in Coney Island](./images/2026-12-20-reuse-ge-palette-snapshots/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

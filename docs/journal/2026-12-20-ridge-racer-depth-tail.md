@@ -24,10 +24,6 @@ Seaside Route 765 with the Skykid Fiera Type-S at rest after the countdown. Both
 
 ![After, Ridge Racer on the starting straight with the speedometer at zero](./images/2026-12-20-ridge-racer-depth-tail/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

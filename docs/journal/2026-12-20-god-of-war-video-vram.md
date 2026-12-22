@@ -29,12 +29,6 @@ Same European release, Spanish text, default difficulty and 2× render scale. Bo
 
 ![After, the opening movie advances to the wider view of the deck](./images/2026-12-20-god-of-war-video-vram/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> en god of war el vídeo del principio se queda como colgado a veces. Tras unos segundos se queda el vídeo como entre dos frames parpadeando y luego el vídeo se recupera
-
 ## Execution metadata
 
 - Date — 2026-12-20

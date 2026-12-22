@@ -37,6 +37,6 @@ jspspemu is a PSP emulator written in TypeScript. It runs in modern browsers and
 - Add a dated Markdown entry under `docs/journal/` after each completed engineering step. Follow the [journal format](docs/journal/README.md).
 - Record the problem, the implemented change or verified finding, the checks performed, and any remaining regression risks. Include meaningful paths that failed, why they were tried, and the evidence that ruled them out.
 - For visual fixes, include before and after screenshots in the Markdown entry alongside the explanation. Capture the same scene and settings on both builds and follow the journal's image conventions.
-- Write the surrounding prose in English. When user prompts directly define the journal or its contents, preserve them verbatim and in order under `Prompts`.
+- Write journal entries in English. Keep them focused on engineering work and omit conversation transcripts.
 - Include an `Execution metadata` section with the date, provider, and exact active model when the runtime exposes them. Obtain this information from the execution context. For an unavailable exact identifier, record `Unavailable (not exposed by runtime)`.
 - Keep new entries in `docs/journal/`. Once a note has been turned into follow-up work or linked to an existing task, move it to `docs/journal/processed/` and retain it as history.

@@ -24,12 +24,6 @@ A rotating NeHe cube moved between browser captures. For comparison, replayed th
 
 The initial diagonal test read white instead of half coverage before the compute pass. Tested diagonal coverage, adjacent tiles, palette replacement, native and precise sampling, the build and unit suite. Exercised NeHe 06 in Chrome with and without workers and Puzzle Bobble Pocket with split workers. Texture churn and unusual atlases still merit per-game checks. These screenshots do not establish a performance gain.
 
-## Prompts
-
-- También estaría bien que escalásemos las texturas con el mismo filtro que ppsspp para que se vean mejor en escalas superiores a 1x
-- Hay un escalado más avanzado que entiendo que se podrá implementar en webgpu
-- También sube scteenshoots del antes y el después co. El xBRZ
-
 ## Execution metadata
 
 - Date 2026-12-20

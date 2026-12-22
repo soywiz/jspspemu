@@ -24,10 +24,6 @@ Same abort-load prompt, 2× resolution, xBRZ enabled in both captures. The backg
 
 ![After, Harvest Moon abort-load text with xBRZ](./images/2026-12-20-scaled-sprite-alpha-mask/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

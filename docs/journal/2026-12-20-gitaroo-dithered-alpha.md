@@ -23,12 +23,6 @@ Single Play highlighted, same default 2× and fast settings. The background bubb
 
 ![After, Gitaroo main menu](./images/2026-12-20-gitaroo-dithered-alpha/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> gitaroo tampoco
-
 ## Execution metadata
 
 - Date — 2026-12-20

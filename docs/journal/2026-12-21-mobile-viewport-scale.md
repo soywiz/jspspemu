@@ -26,16 +26,6 @@ Games at 390 × 844 after the same 1.75× pinch centered at (190, 400). The wall
 
 ![After, launcher after a two-finger pinch](./images/2026-12-21-mobile-viewport-scale/after.png)
 
-## Prompts
-
-> quita también para que no se pueda hacer zoom sin querer haciendo pinching etc.
-
-> no quiero hacer zoom al doble tap etc.
-
-> que el viewport sea 1
-
-> en móvil queremos que el escalado por defecto sea 2x en vez de 4x
-
 ## Execution metadata
 
 - Date — 2026-12-21

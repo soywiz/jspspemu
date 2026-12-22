@@ -25,10 +25,6 @@ Training level 2, same camera at the lift, 4× on both builds. The animated chev
 
 ![After, Coded Arms training level 2 at the lift at 4×](./images/2026-12-21-coded-arms-clut16/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

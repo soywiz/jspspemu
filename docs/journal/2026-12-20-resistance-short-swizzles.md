@@ -22,10 +22,6 @@ The same rooftop target at 2× with the earlier RCX change active in both captur
 
 ![After, Resistance Retribution looking across the Rotterdam street](./images/2026-12-20-resistance-short-swizzles/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

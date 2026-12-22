@@ -26,10 +26,6 @@ Diary 1 at 4× immediately after saving, then at the load confirmation after a f
 
 ![After, Leaf Valley diary 1 for AZ in spring of year 1](./images/2026-12-21-leaf-valley-diary/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

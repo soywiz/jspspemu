@@ -18,10 +18,6 @@ The new regression test first reported two warnings for two standard output writ
 
 In Chrome I canceled loading from an empty Memory Stick directory, created and saved a profile, chose the single-player campaign and deployed on Easy. Slot 2 restores beside the helicopter. Holding forward produced 158 presentations in about 5.1 seconds at 4× both before and after the change. The second run produced zero guest stdout warnings. This fixes console overhead without a measurable FPS gain here. I have not tested co-op or the rest of the campaign.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

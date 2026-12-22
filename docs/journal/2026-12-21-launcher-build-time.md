@@ -30,10 +30,6 @@ The same screen at 1280 × 720 shows the revision and UTC time on one line.
 
 ![After, desktop build timestamp](./images/2026-12-21-launcher-build-time/desktop-after.png)
 
-## Prompts
-
-> además del sha1, y de la fecha guarda también la hora de la build
-
 ## Execution metadata
 
 - Date — 2026-12-21

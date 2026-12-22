@@ -10,10 +10,6 @@ In worker Chrome with the US disc, the test tab closed during the first attempt 
 
 Moved the disc from the visual issues folder to `ingame` after the control check. The Girl route, ordinary in-game saves, audio fidelity and later areas still need verification. This check changes no emulator code.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

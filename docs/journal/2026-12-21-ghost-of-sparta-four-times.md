@@ -14,12 +14,6 @@ The Spanish opening previously decoded to silence. Verify the [ATRAC3+ correctio
 
 Moved the local disc from ingame to perfect for the opening and first fight. No source changes were necessary. The optional arena and costume files were absent. This check covers the base game through the first group on deck. Later encounters and optional content remain untested.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> puede ser que en el ghost of sparta el video del inicio no tenga sonido?
-
 ## Execution metadata
 
 - Date — 2026-12-21

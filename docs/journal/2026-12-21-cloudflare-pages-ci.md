@@ -14,10 +14,6 @@ Removed the Pages artifact upload and deployment job in [CI](../../.github/workf
 - The Cloudflare production check for `c9c1b9f7` succeeded. The `pages.dev` site returned the camera-enabled player and both isolation headers.
 - Checking the response server name alone was misleading. The public domain also returned GitHub origin headers and older HTML. Cloudflare listed the custom domain as verifying. Removing the workflow prevents further GitHub deployments while the domain transition is checked separately.
 
-## Prompts
-
-> quita github pages porque ya estamos deployando con cloudflare pages
-
 ## Execution metadata
 
 - Date — 2026-12-21

@@ -24,10 +24,6 @@ Training level 2, restored slot 3 at 4× with no movement. The chevrons, minimap
 
 ![After, Coded Arms at the level 2 lift with a lit patch mesh](./images/2026-12-21-projected-patch-cache/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

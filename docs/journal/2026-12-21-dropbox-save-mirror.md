@@ -28,12 +28,6 @@ Same connected settings dialog in Spanish with a simulated session. The text dis
 
 ![After, Dropbox settings](./images/2026-12-21-dropbox-save-mirror/after.png)
 
-## Prompts
-
-> dropbox sincroniza todos los archivos o cuando se escribe en la memory stick el vfs guarda y lee directamente de dropbox cuando está disponible?
-
-> porque la idea es que sea así
-
 ## Execution metadata
 
 - Date — 2026-12-21

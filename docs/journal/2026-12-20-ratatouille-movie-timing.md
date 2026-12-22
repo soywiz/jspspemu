@@ -24,10 +24,6 @@ Cold launch with no buttons, same player and screen size 28.1 seconds after focu
 
 ![After, Ratatouille second opening movie at 28.1 seconds](./images/2026-12-20-ratatouille-movie-timing/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

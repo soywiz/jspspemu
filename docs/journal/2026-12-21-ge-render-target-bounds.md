@@ -15,10 +15,6 @@ Track the outer bounds of the pending ranges. Reject disjoint queries before ite
 - Replayed Apricot Hill slot 1 in Chrome at 4×. In a slower session a prototype improved 135 presentations in 5.125 seconds to 143 in 5.112. With the built change, temporarily widening the interval to all VRAM gave 207 in 5.117 seconds. Restoring the normal bounds gave 222 in 5.100 seconds. Both had zero synchronous readbacks. Absolute throughput varied between sessions. The race still fell short of 60 FPS.
 - No changes to the set of GPU writes or to rasterization. Broad overlapping ranges may see little improvement.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

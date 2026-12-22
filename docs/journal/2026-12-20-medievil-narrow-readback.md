@@ -20,10 +20,6 @@ The lazy path takes the larger active width of the color and depth writes. Restr
 - Tested the two worker bundles in a separate Chrome session with deterministic input words. All requested pixels matched for combined 64×64, depth-only 128×128, full 512×272, offset RGB-only, and 68-column unequal-height cases. The bundled sprite demo rendered in the same profile.
 - At 64×64, the canvas read shrank from 256 KiB to 32 KiB and the allocated CPU planes from 1,114,112 to 262,144 bytes. Median isolated times in two opposite-order comparisons were 1.345 to 1.120 ms and 1.285 to 1.105 ms over 105 warm reads per build. Tail times varied. These measurements exclude outstanding game draws. This reduces copying but cannot remove the synchronization wait. No in-game FPS improvement or change of compatibility tier is claimed.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

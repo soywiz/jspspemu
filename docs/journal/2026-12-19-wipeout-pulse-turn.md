@@ -1,9 +1,5 @@
 # Keep WipEout Pulse's scene depth through the first turn
 
-## Prompts
-
-> parece que es un problema de load state o algo no?
-
 ## Problem and investigation
 
 The [starting grid](2026-12-19-wipeout-pulse-grid.md) was fixed, but driving into the first turn exposed another black square behind the HUD. I initially dropped a separate depth texture because it made no difference on the clean starting grid. The turn exposed the problem even when driving from that grid on the previous build. Restoring a state saved in the turn also reproduced it.

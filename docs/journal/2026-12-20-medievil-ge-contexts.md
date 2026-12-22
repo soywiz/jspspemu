@@ -18,10 +18,6 @@ Start with space for four contexts, then allocate 32 per page. The cursor belong
 - A Chrome worker alternated the previous and current bundles over 1,214 synthetic batches of 16 vertices each, with one shared texture. After 20 warm-ups, 151 runs in each order gave medians of 1.345 to 0.885 ms and 1.380 to 0.875 ms for building and packing the batches. Context backing buffers fell from 1,214 to 39. Both versions sent 2,875,264 bytes and the first and last register in every context matched. This measures packing, not total frame time. Small draws can leave unused bytes in the last page.
 - The build, 392 unit tests, server check, 37 standalone WebGPU tests and 16 PSP graphics cases passed. The bundled Sprite Sample rendered at 60 FPS in the isolated Chrome worker player. MediEvil remains in the slow tier.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

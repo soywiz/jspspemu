@@ -23,10 +23,6 @@ The first version fixed cold starts but one run still lost 662 frames early in t
 
 For a long isolated packet or a late second delivery, the first sound may start up to two callbacks later (42.7 ms at 48 kHz). Packets that reach the queue on time cancel the extra wait. This check covers the browser output queue, not every later scene or audio device.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

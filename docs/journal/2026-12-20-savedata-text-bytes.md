@@ -14,10 +14,6 @@ The European Bomberman disc passed a Shift JIS detail string with its initial Si
 - Build, 374/374 unit tests, server check and 11/11 PSP savedata fixtures passed. Booting with empty storage no longer produces a browser exception and the no-data prompt still appears.
 - Reached the first stage selection. Other non-UTF-8 encodings could be misidentified for display. This change does not establish that the game's graphics are correct.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

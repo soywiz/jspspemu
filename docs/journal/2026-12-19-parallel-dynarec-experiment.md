@@ -25,7 +25,3 @@ Between the first and last telemetry samples around the combat window, the specu
 - Date: 2026-12-19
 - Provider: OpenAI
 - Model: Unavailable (not exposed by runtime)
-
-## Prompts
-
-1. `y si un worker separado va creando funciones dynarec en paralelo mientras se ejecuta con un FIFO o similar?`

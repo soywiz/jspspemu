@@ -30,14 +30,6 @@ Same frozen frame in a 1920 × 1080 viewport. FXAA off and on. FSR is inactive a
 
 ![After, Lights at Full HD](./images/2026-12-21-webgpu-fsr-fxaa/fxaa-after.png)
 
-## Prompts
-
-> Implementa escalado 4k con FSR cuando nuestro canvas tiene una resolución auperior a fullhd y FXAA opcional aunque estemos a fullhd
-
-> y FSR 2 no sería mejor? o FSR 3?
-
-> podemos añadir estas cosas deshabilitadas por defecto pero que se puedan togglear
-
 ## Execution metadata
 
 - Date — 2026-12-21

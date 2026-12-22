@@ -12,10 +12,6 @@ In the dedicated Chrome test profile, start a new European game, skip both intro
 
 Neither graphics experiment was shipped. The local classification is slow with visual artifacts. Per the request to move on, resume the house later from the road in the temporary test profile, if still available.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

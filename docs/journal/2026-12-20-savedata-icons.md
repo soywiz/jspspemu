@@ -16,11 +16,6 @@ The new round-trip test first failed with a missing ICON0.PNG. It now covers a s
 
 Older saves written without icons have no image to recover until the game supplies one. Animated ICON1 and audio previews are outside this change.
 
-## Prompts
-
-- A todo esto. Tenemos implementado selector de partida para cargar con scteenshots como en la psp?
-- Eso es lo que hace ppsspp? Queremos hacer lo mismo que se haga allí
-
 ## Execution metadata
 
 - Date: 2026-12-20

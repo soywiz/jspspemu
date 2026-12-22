@@ -37,10 +37,6 @@ Start a new session, decline the tutorial and leave the camera still at the firs
 
 ![After, the first bridge in Acre at 4× in Bloodlines](./images/2026-12-21-bloodlines-instruction-cache/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

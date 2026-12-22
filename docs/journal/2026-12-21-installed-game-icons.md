@@ -28,12 +28,6 @@ Chrome at 1049 × 816 with the same disc selected after installation. The clock 
 
 ![After, Grand Theft Auto Liberty City Stories in the installed list](./images/2026-12-21-installed-game-icons/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> si tenemos el icono y nombre del juego, podríamos cachearlo y sacarlo del PBP, no?
-
 ## Execution metadata
 
 - Date — 2026-12-21

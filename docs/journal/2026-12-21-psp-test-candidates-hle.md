@@ -14,16 +14,6 @@ For less common firmware paths, check SOCOM Tactical Strike during [video conver
 
 These are test candidates. A compatibility flag in another emulator cannot establish a defect here. Compare guest time against host time at 4×, count real presents with interpolation disabled and check scene-specific cadence.
 
-## Prompts
-
-> qué más juegos testearías? y juegos que cubran funciones HLE que no usen todos los juegos
-
-> nos interesa juegos que ejecuten lentos, que sean representativos etc.
-
-> al final el objetivo es que arranquen todos los juegos del catálogo de psp
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
 ## Execution metadata
 
 - Date — 2026-12-21

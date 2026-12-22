@@ -24,10 +24,6 @@ The same Chrome preview renders the launcher's declared icon at 16, 32 and 96 pi
 
 ![After, launcher icon size comparison](./images/2026-12-21-launcher-favicon/after.png)
 
-## Prompts
-
-> haz un favicon molón para la web
-
 ## Execution metadata
 
 - Date — 2026-12-21

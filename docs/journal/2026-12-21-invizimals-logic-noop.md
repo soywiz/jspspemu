@@ -27,14 +27,6 @@ Both views use slot 4, the same test pattern and the same render settings. The s
 
 ![After, Invizimals seal alignment at 4×](./images/2026-12-21-invizimals-logic-noop/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> y idealmente que vayan bien, a resoluciones 4x, y a velocidades originales
-
-> invizimals parece que funciona con webcam, entiendo que en html podemos acceder a la webcam
-
 ## Execution metadata
 
 - Date — 2026-12-21

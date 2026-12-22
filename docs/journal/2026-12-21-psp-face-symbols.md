@@ -32,12 +32,6 @@ Spanish save picker at the same viewport, captured at CSS scale.
 
 ![After, save picker hints](./images/2026-12-21-psp-face-symbols/picker-after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> la x no está centrada ni es del tamaño del círculo. Haz que los iconos de los botones de la psp sean consistentes con la psp original
-
 ## Execution metadata
 
 - Date — 2026-12-21

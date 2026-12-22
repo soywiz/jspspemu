@@ -10,14 +10,10 @@ Added the journal instructions to `AGENTS.md` and created the journal and proces
 
 ## Verification
 
-Compared the new instructions against the VexaScript guidance for note contents, execution metadata, prompt provenance, and moving reviewed entries into `processed/`.
+Compared the new instructions against the VexaScript guidance for note contents, execution metadata, and moving reviewed entries into `processed/`.
 
 ## Execution metadata
 
 - Date: 2026-12-19
 - Provider: OpenAI
 - Model: Unavailable (not exposed by runtime)
-
-## Prompts
-
-1. `En el Agents indica que por cada paso crea un journal. Mira cómo se hacen los journals de vexascript y hazlo igual`

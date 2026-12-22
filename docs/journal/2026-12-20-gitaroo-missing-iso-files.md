@@ -20,12 +20,6 @@ Cold launches of the same European disc with both workers and no input. About te
 
 ![After, Gitaroo Man Lives cold launch](./images/2026-12-20-gitaroo-missing-iso-files/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
-> gitaroo tampoco
-
 ## Execution metadata
 
 - Date — 2026-12-20

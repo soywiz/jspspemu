@@ -20,10 +20,6 @@ Chrome preview at 16, 32 and 96 pixels with the same backgrounds. The right pair
 
 ![After, tab icon face buttons](./images/2026-12-21-launcher-face-buttons/after.png)
 
-## Prompts
-
-> solo dos botones a la derecha?
-
 ## Execution metadata
 
 - Date — 2026-12-21

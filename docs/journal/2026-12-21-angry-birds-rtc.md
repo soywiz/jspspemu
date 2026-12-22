@@ -28,10 +28,6 @@ Level 1-1 before input at 4×. The first shot was taken just after creating slot
 
 ![After, Angry Birds level 1-1 waiting for the first shot at 4×](./images/2026-12-21-angry-birds-rtc/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21

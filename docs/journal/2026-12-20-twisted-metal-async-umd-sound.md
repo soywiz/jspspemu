@@ -21,10 +21,6 @@ Use the UMD transfer rate for asynchronous reads on disc0, disc1, umd0 and umd1,
 - A fresh run with the built code recorded 103 non-silent effects blocks out of 103 and 207 music blocks in 4.807 seconds at 30 FPS. A later pass still had 69 of 69 non-silent effects blocks. Listening to the isolated effects channel confirmed weapon fire.
 - Exited to the title, re-entered Story and started the same arena again. Channel 1 had 98 non-silent blocks out of 98 over 4.56 seconds, with 85 SAS voice starts. Gunfire and explosions were audible in the isolated channel. Other arenas and extended sessions remain unverified.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

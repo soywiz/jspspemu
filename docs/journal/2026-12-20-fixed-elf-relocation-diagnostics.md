@@ -14,10 +14,6 @@ In `src/hle/elf_psp.ts`, check the existing PSP load decision and SHT_REL target
 
 The new synthetic ELF test reproduced the error before the change (375/376). It now checks the original word and diagnostic count for a fixed executable and for both types of PRX targets. The build, 376 unit tests, the isolated server check, and both `loader/bss/bss` and `modules/loadexec/loader` passed. A fresh worker Chrome boot of the same disc reduced eight errors to one missing optional PIC1 image. The letter and farm checkpoints both restored. This is a loader diagnostic fix and did not change rendering.
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

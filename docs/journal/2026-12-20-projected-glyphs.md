@@ -20,11 +20,6 @@ Replayed the same GE submission 173 after selecting Español, with texture scali
 
 Also checked 1× replay and Chrome with the player. A regression draws a green glyph surrounded by red on a 274-row target then a 272-row region. The old shader sampled red. All 18 WebGPU edge tests, 362 unit tests, server test and build passed. Rotated sprites and other unusually sized targets remain additional coverage candidates. The subsequent installation error is separate.
 
-## Prompts
-
-- Los textos del screenshot que has puesto de littlw big planet antes, salen con los textos cortados por arriba en las letras minúsculas
-- Aiguen cortados los textos
-
 ## Execution metadata
 
 - Date 2026-12-20

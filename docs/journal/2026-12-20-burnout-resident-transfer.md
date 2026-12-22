@@ -24,10 +24,6 @@ Paused view at 2× during the live transfer experiment, before and after retaini
 
 ![After, Burnout Dominator at the first bend with the sun above the chevrons](./images/2026-12-20-burnout-resident-transfer/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

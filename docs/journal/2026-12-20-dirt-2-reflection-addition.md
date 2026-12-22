@@ -32,10 +32,6 @@ Slot 1 with the car stationary at the start, original camera and 4× render scal
 
 ![After, DiRT 2 arcade race at the starting arch](./images/2026-12-20-dirt-2-reflection-addition/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-20

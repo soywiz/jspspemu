@@ -26,10 +26,6 @@ Year 1, Spring 3 at 06:00, before closing the original tab and after loading the
 
 ![After, the farmhouse on Tuesday 3 at 06:00](./images/2026-12-21-harvest-moon-diary/after.png)
 
-## Prompts
-
-> pues sigue arreglando los que quedan uno a uno y luego revisa los de ingame hasta que estén todos en perfect. haz commit y push de cada arreglo
-
 ## Execution metadata
 
 - Date — 2026-12-21
