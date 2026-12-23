@@ -250,6 +250,7 @@ export interface TextureFootprint {
     bytes: number;
     filtered?: boolean;
     wrappedRow?: number;
+    destination?: {right: number; bottom: number};
 }
 
 const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
@@ -613,7 +614,9 @@ export class OptimizedDrawBuffer {
         const pitch = mip.rowStride * 4;
         const wrappedRow = texture.wrapV === WrapMode.Repeat && view.getUint16(vOffset, true) === 0 ?
             (mip.sampledHeight - 1) * pitch : undefined;
-        return {vertices, footprint: {endRow, bytes: endRow * pitch, filtered: true, wrappedRow}};
+        const corner = format.size + format.positionOffset;
+        const destination = {right: view.getInt16(corner, true), bottom: view.getInt16(corner + 2, true)};
+        return {vertices, footprint: {endRow, bytes: endRow * pitch, filtered: true, wrappedRow, destination}};
     }
 
     discardAntialiasLines(state: GpuState, primitive: PrimitiveType) {

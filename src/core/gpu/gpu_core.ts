@@ -365,7 +365,7 @@ export class PspGpuList {
                 batch.stateData[Op.CULL] = this.batchCull;
                 this.batchCull = undefined;
             }
-            this.gpu.queueBatch(batch);
+            this.gpu.queueBatch(batch, footprint?.destination);
 			if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
 			this.stats.batchCount++;
 		}
@@ -1673,21 +1673,23 @@ export class PspGpu implements Component {
 		return false;
 	}
 
-	queueBatch(batch:OptimizedBatch) {
+	queueBatch(batch:OptimizedBatch, destination?: TextureFootprint['destination']) {
 		this.batches.push(batch);
-		this.trackRenderTargets(batch.stateData, batch.primType);
+		this.trackRenderTargets(batch.stateData, batch.primType, destination);
 	}
 
-	trackRenderTargets(data: Uint32Array, primitive: PrimitiveType) {
+	trackRenderTargets(data: Uint32Array, primitive: PrimitiveType, destination?: TextureFootprint['destination']) {
 		const base = Memory.DEFAULT_FRAME_ADDRESS, limit = base + Memory.EDRAM_SIZE;
 		const stride = data[Op.FRAMEBUFWIDTH] & 0x7fc;
 		const format = data[Op.PSM] & 0xf;
 		if (stride && format <= PixelFormat.RGBA_8888) {
 			const address = base + (data[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16));
+            const bounded = destination && destination.right <= stride;
 			// Narrow sprites can wrap past the framebuffer pitch and touch later rows.
-			const scissored = primitive !== PrimitiveType.Sprites || stride >= 512;
+			const scissored = primitive !== PrimitiveType.Sprites || stride >= 512 || bounded;
 			const top = scissored ? (data[Op.SCISSOR1] >>> 10) & 1023 : 0;
-			const bottom = scissored ? Math.min(272, drawingEnd(data, 10) + 1) : 272;
+			const bottom = scissored ? Math.min(272, drawingEnd(data, 10) + 1,
+                bounded ? destination.bottom + 1 : 272) : 272;
 			const pitch = PixelConverter.getSizeInBytes(format, stride);
 			const right = scissored ? Math.min(stride, drawingEnd(data, 0) + 1) : stride;
 			this.trackRenderTarget(address + top * pitch, Math.min(limit, address + bottom * pitch),

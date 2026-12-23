@@ -306,6 +306,38 @@ describe('gpu', () => {
         assert.equal(run([[0,0],[0,8]], 0), '1,1');
     });
 
+    it('keeps bounded reduction writes separate from a distant wrapped texture row', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const run = (x: number) => {
+            const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+            gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
+            const op = GpuOpCodes, data = gpu.state.data;
+            data[op.FRAMEBUFPTR] = 408 * 2048;
+            data[op.FRAMEBUFWIDTH] = 256;
+            data[op.PSM] = PixelFormat.RGBA_8888;
+            data[op.TEXTUREMAPENABLE] = 1;
+            data[op.TEXBUFWIDTH0] = 0x040000 | 512;
+            data[op.TSIZE0] = 0x0909;
+            data[op.TPSM] = PixelFormat.RGBA_8888;
+            data[op.TFLT] = 0x101;
+            data[op.VERTEXTYPE] = 0x800102;
+            data[op.SCISSOR2] = 479 | (271 << 10);
+            const vertices = Uint16Array.of(0,204,x,102,0, 32,272,x+16,136,0, 0,0,0,0,0, 32,68,16,34,0);
+            memory.writeUint8Array(0x11000, new Uint8Array(vertices.buffer));
+            const draw = op.PRIM << 24 | PrimitiveType.Sprites << 16 | 2;
+            memory.writeUint8Array(0x10000, new Uint8Array(Uint32Array.of(
+                op.VADDR << 24 | 0x11000, draw, draw, op.FINISH << 24, op.END << 24).buffer));
+            const submissions: number[] = [];
+            gpu.onDrawBatches.add((_, batches) => { submissions.push(batches.length); gpu.sync(); });
+            gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            gpu.unregister();
+            return submissions.join();
+        };
+        assert.equal(run(64), '2');
+        assert.equal(run(248), '1,1');
+    });
+
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
