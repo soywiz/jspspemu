@@ -1105,26 +1105,27 @@ export class Framebuffer {
 
     // Each native framebuffer word supplies four byte indices. A single-row lookup
     // can use a different byte pitch from the underlying framebuffer.
-    private captureByteClut(texture: TextureState) {
+    private captureByteClut(texture: TextureState, end?: number) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         if (!this.restoreRGBA || !sampledWidth || (address & (Memory.EDRAM_SIZE | 3))) return;
         const physical = this.memory.mapVramAddress(address);
+        const rows = end ?? sampledHeight;
         for (const {target, snapshot, start, pending, firstRow, endRow} of this.colorWrites.values()) {
             const pitch = target.stride * target.bytes;
-            if (physical < start || (sampledHeight > 1 && rowStride !== pitch)) continue;
+            if (physical < start || (rows > 1 && rowStride !== pitch)) continue;
             const delta = physical - target.address;
             const y = Math.floor(delta / pitch), column = delta % pitch;
-            if (column % 4 || y < firstRow || y + sampledHeight > endRow ||
+            if (column % 4 || y < firstRow || y + rows > endRow ||
                 column + sampledWidth > target.width * target.bytes) continue;
             if (!this.memory.hasPendingVramWrite(start, pending)) {
                 // A transfer can replace a different rectangle in the same snapshot.
                 const end = physical + sampledWidth;
-                if (sampledHeight !== 1 || !this.memory.pendingVramRanges(pending, physical, end)
+                if (rows !== 1 || !this.memory.pendingVramRanges(pending, physical, end)
                     .some(range => range.start === physical && range.end === end)) continue;
             }
             const packed16 = target.bytes === 2 ? {base: drawWidth * this.capacity * 8, format: target.format} : undefined;
             return this.captureClut(texture, [{snapshot, packed16, offset: y * drawWidth + column / target.bytes,
-                first: 0, end: sampledHeight, x: 0, width: sampledWidth}], sampledHeight);
+                first: 0, end: rows, x: 0, width: sampledWidth}], rows);
         }
     }
 
@@ -1164,7 +1165,7 @@ export class Framebuffer {
         const format = texture.pixelFormat;
         const mip = texture.mipmap;
         if (texture.swizzled || texture.mipmapMaxLevel || !Memory.isVramAddress(mip.address)) return;
-        if (format === PixelFormat.PALETTE_T8) return this.captureByteClut(texture);
+        if (format === PixelFormat.PALETTE_T8) return this.captureByteClut(texture, endRow);
         if (format === PixelFormat.PALETTE_T16) {
             if (mip.address & Memory.EDRAM_SIZE) return this.captureDepthClut(texture, endRow);
             // Only a bounded sprite band supplies both edges of the CLUT16 lookup.

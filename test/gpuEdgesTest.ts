@@ -5,8 +5,8 @@ import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
 import {GpuState, NumericEnum, PrimitiveType, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
-import {ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
-import {FramebufferSnapshot} from '../src/core/gpu/webgpu/readback';
+import {Framebuffer, ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
+import {FramebufferSnapshot, type LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
 import {WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {PixelFormat} from '../src/core/pixelformat';
@@ -1779,6 +1779,48 @@ describe('WebGPU scaled edges', () => {
             await driver.drawBatchesTransfer(transfer);
             const color = await pixels(driver);
             for (let x = 0; x < 128; x++) assert.equal(color(x, 2), x & 2 ? 0x00ff00 : 0x0000ff);
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('keeps a wrapping byte-indexed framebuffer band resident for nearest sprites', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const device = driver['device'];
+            // The seeded GPU snapshot replaces the canvas readback pool in Deno.
+            driver['frame'].dispose();
+            const frame = driver['frame'] = new Framebuffer(device, driver['context'], memory, driver.stats,
+                4, false, {} as LazyFramebufferReadback);
+            const plane = 512 * 272;
+            const packed = device.createBuffer({size: plane * 10, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            new Uint32Array(packed.getMappedRange()).fill(0x02010201, plane * 2);
+            packed.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => packed.destroy(), packed);
+            frame['storeColor']({address, stride: 512, width: 512, rows: 272, format: PixelFormat.RGBA_5551,
+                bytes: 2, size: plane * 2, truncated: false}, snapshot, 0, 272);
+            snapshot.release();
+            buffer.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+            data[Op.TEXADDR0] = (address + 480) & 0xffffff;
+            data[Op.TEXBUFWIDTH0] = 0x040400;
+            data[Op.TSIZE0] = 0x0909;
+            data[Op.TPSM] = PixelFormat.PALETTE_T8;
+            data[Op.TFLT] = 0;
+            data[Op.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+            new Uint32Array(state.texture.clut.snapshot.buffer).set([0, 0xff0000ff, 0xff00ff00]);
+            const vertices = Float32Array.of(0, 0, 0, 0, 0, 32, 272, 16, 272, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
+            releaseResidentTexture(batch);
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver, 1088);
+            for (const y of [0, 1, 1086, 1087]) {
+                for (let x = 0; x < 64; x++) assert.equal(color(x, y), x & 2 ? 0x00ff00 : 0x0000ff);
+            }
         } finally {
             driver.dispose();
         }

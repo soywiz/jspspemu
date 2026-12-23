@@ -1246,12 +1246,14 @@ export class OptimizedBatch {
     // margin and let the framebuffer supply the last row for repeat mode.
     private sampledFloatRows(texture: TextureState, format: VertexInfo) {
         const mip = texture.mipmap;
-        if (!this.drawBuffer.renderer?.fastTextureScale || texture.pixelFormat !== PixelFormat.RGBA_8888 ||
-            mip.rowStride > 512 || this.indexCount > 128 ||
+        const sprites = this.primType === PrimitiveType.Sprites;
+        const indexedCopy = sprites && texture.pixelFormat === PixelFormat.PALETTE_T8 &&
+            !texture.filterMinification && !texture.filterMagnification && mip.textureHeight === mip.sampledHeight;
+        const color = texture.pixelFormat === PixelFormat.RGBA_8888 && mip.rowStride <= 512;
+        if (!this.drawBuffer.renderer?.fastTextureScale || (!color && !indexedCopy) || this.indexCount > 128 ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-        const sprites = this.primType === PrimitiveType.Sprites;
         let last = 0, bottom = 0, top = false;
         for (const index of this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh)) {
             const base = index * format.size;
@@ -1259,6 +1261,7 @@ export class OptimizedBatch {
             const y = view.getFloat32(base + format.positionOffset + 4, true);
             const v = view.getFloat32(base + format.textureOffset + 4, true);
             if (!Number.isInteger(y) || y < 0 || y > 272 || !(v >= 0 && v <= 272)) return;
+            if (indexedCopy && v !== y) return;
             if (sprites) {
                 last = Math.max(last, v);
             } else if (y === 0 && v === 0) {
@@ -1269,6 +1272,9 @@ export class OptimizedBatch {
                 last = v;
             }
         }
+        // Nearest 1:1 vertical copies sample strictly inside their integer
+        // edges. Byte indices often span the visible rows of a 16-bit page.
+        if (indexedCopy) return last || undefined;
         if (last && (sprites || top)) return Math.ceil(last) + 2;
     }
 
