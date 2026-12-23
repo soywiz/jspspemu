@@ -205,6 +205,41 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('renders a sprite strip in the last columns of a wide RGB565 target without touching either neighbour', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 0x20000;
+        data[Op.FRAMEBUFPTR] = base & 0xffffff;
+        data[Op.FRAMEBUFWIDTH] = 0x040400;
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 1023 | (63 << 10);
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        data[Op.MATERIALAMBIENT] = 0xff00;
+        data[Op.MATERIALALPHA] = 255;
+        const vertices = Int16Array.of(960, 0, 0, 1024, 64, 0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        for (const scale of [1, 4]) {
+            memory.reset();
+            memory.getPointerU16Array(base, 65 * 2048).fill(0xcafe);
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480 * scale, 272 * scale), new GpuStats(), memory, false);
+            try {
+                await driver.drawBatchesTransfer(transfer);
+                for (const y of [0, 31, 63]) {
+                    const row = base + y * 2048;
+                    assert.equal(memory.lhu(row + 960 * 2), 0x07e0);
+                    assert.equal(memory.lhu(row + 1023 * 2), 0x07e0);
+                    assert.equal(memory.lhu(row + 959 * 2), 0xcafe);
+                    assert.equal(memory.lhu(row + 2048), 0xcafe);
+                }
+                assert.equal(memory.lhu(base + 64 * 2048 + 960 * 2), 0xcafe);
+            } finally {
+                driver.dispose();
+            }
+        }
+    });
+
     it('keeps the full PSP pixel width of untextured 16-bit dialogue borders', async () => {
         const {state, memory, buffer} = atlas();
         state.data[Op.TEXTUREMAPENABLE] = 0;

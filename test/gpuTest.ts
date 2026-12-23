@@ -3017,13 +3017,15 @@ describe('gpu', () => {
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, surfaces: new Map(), depthStride: 512, depthOffset: 0, depthWrites: new Map(), decodeDepth: [],
         });
-        for (const [translation, rows, offset, stride = 512] of [
+        for (const [translation, rows, offset, stride = 512, right = stride] of [
             [0x1000, 272, 0], [0x1000, 308, 0], [0x1000, 252, 0x9000], [0x800, 276, 0], [0x200, 277, 0],
+            [0x1000, 271, 0, 512, 480], [0x800, 253, 0x800, 512, 256], [0x400, 7, 0x400, 128, 32],
             [0x400, 63, 0, 64], [0x400, 1, 0x2400, 64], [0x1000, 257, 0x1000, 128], [0x800, 5, 0, 16],
         ]) {
             memory.setEdramTranslation(translation);
             frame.depthStride = stride;
             frame.endDepthRow = rows;
+            frame.endDepthColumn = right;
             frame.depthOffset = offset;
             const size = 0x50000;
             const expected = new Uint16Array(size / 2).fill(0xcafe);
@@ -3036,6 +3038,7 @@ describe('gpu', () => {
             for (const value of [0, 13]) {
                 const pixels = new Uint32Array(512 * rows * 2);
                 for (let i = 0; i < stride * rows; i++) {
+                    if (i % stride >= right) continue;
                     const physical = memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + offset + i * 2);
                     const sample = Math.floor(i / stride) * 512 + i % stride;
                     expected[(physical - base) / 2] = pixels[512 * rows + sample] = (i * value + 19) & 0xffff;
@@ -3051,6 +3054,47 @@ describe('gpu', () => {
             assert.equal(actual.findIndex((v, i) => v !== expected[i]), -1);
             assert.equal(reads, 2);
             assert.equal(releases, 2);
+        }
+    });
+
+    it('leaves a packed color strip in the unused columns of translated depth', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, rows = 272;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: 512, depthOffset: 0, endDepthRow: rows, endDepthColumn: 480,
+            depthWrites: new Map(), colorWrites: new Map(), residentTextures: new WeakMap(), decodeDepth: [], capacity: rows,
+        });
+        const address = base + 0x20780;
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040400;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        data[GpuOpCodes.TSIZE0] = 0x0606;
+        for (const translation of [0x1000, 0x800]) {
+            memory.setEdramTranslation(translation);
+            const color = new Uint32Array(512 * rows * 2).fill(0xff00ff00);
+            const depth = new Uint32Array(512 * rows * 2).fill(0xffff);
+            let reads = 0;
+            const strip = new FramebufferSnapshot(() => { reads++; return color; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address, stride: 1024, width: 64, rows: 64, format: PixelFormat.RGBA_5650, bytes: 2}, strip, 0, 64);
+            strip.release();
+            const scene = new FramebufferSnapshot(() => { reads++; return depth; }, undefined, {} as GPUBuffer);
+            frame.storeDepth(0, 512, scene);
+            scene.release();
+            const captured = frame.captureTexture(state.texture);
+            assert.ok(captured);
+            assert.equal(reads, 0);
+            const result = captured!.read();
+            assert.equal(new DataView(result.buffer, result.byteOffset).getUint16(0, true), 0x07e0);
+            captured!.release();
+            memory.flushVramWrites();
+            for (let y = 0; y < 64; y++) {
+                assert.equal(memory.lhu(address + y * 2048 - 2), 0xffff);
+                assert.equal(memory.lhu(address + y * 2048), 0x07e0);
+                assert.equal(memory.lhu(address + y * 2048 + 126), 0x07e0);
+                // The row after the texture starts in the gap between translated banks.
+                assert.equal(memory.lhu(address + y * 2048 + 128), y === 63 ? 0 : 0xffff);
+            }
         }
     });
 

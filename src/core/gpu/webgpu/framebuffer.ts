@@ -35,7 +35,7 @@ function colorTarget(state: GpuState, pageX?: number) {
     const bytes = PixelConverter.getSizeInBytes(format, 1);
     const stride = state.frameBuffer.width & 0x7fc;
     const offset = (state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16)) + (pageX ?? 0) * bytes;
-    const width = pageX === undefined ? Math.min(drawWidth, stride) : lcdWidth;
+    const width = pageX === undefined ? Math.min(drawWidth, stride) : Math.min(lcdWidth, stride - pageX);
     let rows = renderHeight(state);
     // Narrow stencil effects can keep the LCD viewport. A full-width
     // drawing region bounds the target even as individual scissors shrink.
@@ -604,6 +604,7 @@ export class Framebuffer {
     private depthStride = 0;
     depthClear?: {left: number; top: number; right: number; bottom: number; value: number};
     private endDepthRow = 0;
+    private endDepthColumn = 0;
     private firstColorRow: number;
     private endColorRow = 0;
     private endPaddingRow = 0;
@@ -1130,7 +1131,7 @@ export class Framebuffer {
             // A narrow window can start in the last columns of a wide depth
             // plane. Only the sampled pixels of the final row must fit.
             for (const [pending, depth] of this.depthWrites) {
-                if (address < pending.start || endAddress > pending.end ||
+                if (pending.writtenRowBytes !== pending.rowBytes || address < pending.start || endAddress > pending.end ||
                     !this.memory.hasPendingVramWrite(pending.start, pending)) continue;
                 const source = {stride: depth.stride, translation: depth.translation,
                     decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, format)};
@@ -1438,6 +1439,7 @@ export class Framebuffer {
             const rows = Math.max(drawHeight, this.rows);
             const end = Math.min(rows, scissor.drawBottom + 1);
             this.endDepthRow = Math.max(this.endDepthRow, end);
+            this.endDepthColumn = Math.max(this.endDepthColumn, scissor.drawRight + 1);
         }
         const target = this.target;
         if (!target) return;
@@ -1848,6 +1850,7 @@ export class Framebuffer {
             this.endPaddingRow = 0;
             this.depthStride = 0;
             this.endDepthRow = 0;
+            this.endDepthColumn = 0;
             return true;
         }
         const snapshot = this.stagedSnapshot;
@@ -1902,6 +1905,7 @@ export class Framebuffer {
         if (this.depthStride) this.storeDepth(this.depthOffset, this.depthStride, snapshot);
         this.depthStride = 0;
         this.endDepthRow = 0;
+        this.endDepthColumn = 0;
         snapshot.release();
     }
 
@@ -1973,7 +1977,8 @@ export class Framebuffer {
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
         const rowBytes = stride * 2;
         const translation = memory.vramTranslation;
-        const aligned = !!snapshot.buffer && stride === width && translation > 0 && !(offset % translation);
+        const aligned = stride === width && translation > 0 && !(offset % translation) &&
+            (!!snapshot.buffer || this.depthWidth(address, stride) < width);
         if (aligned && !(rowBytes % 32) && !(translation % rowBytes)) {
             const tail = rows % (translation / rowBytes);
             if (tail) {
@@ -1984,7 +1989,7 @@ export class Framebuffer {
         }
         const range = memory.vramMappedRange(address, (rows - 1) * rowBytes + width * 2);
         const replace = aligned && !((rows * rowBytes) % translation);
-        const depth = replace && this.decodeDepth && range.start === Memory.DEFAULT_FRAME_ADDRESS + offset &&
+        const depth = replace && snapshot.buffer && this.decodeDepth && range.start === Memory.DEFAULT_FRAME_ADDRESS + offset &&
             !(stride & 15) && !(rows & 7) && range.size <= drawWidth * this.capacity * 4
             ? {base: range.start, stride, rows, snapshot, translation} : undefined;
         if (replace && range.size !== rows * rowBytes) {
@@ -2009,6 +2014,17 @@ export class Framebuffer {
         this.storeDepthSpan(snapshot, address, stride, 0, rows, range.start, range.size, full, full ? depth : undefined);
     }
 
+    // Mirror 3 interleaves 16-pixel runs from the two halves of a bank.
+    // For whole rows in each half, a 32-pixel-aligned scissor leaves a
+    // contiguous suffix in every physical row, usable by color textures.
+    private depthWidth(address: number, stride: number) {
+        const width = Math.min(drawWidth, stride);
+        const translation = this.memory.vramTranslation;
+        const right = this.endDepthColumn;
+        return right > 0 && right < width && !(right % 32) && width === stride &&
+            translation && !(translation % (stride * 4)) && !(address % translation) ? right : width;
+    }
+
     // Mirror 3 scatters a partial translation block into 32-byte runs.
     // Replace only those runs so the gaps can keep their previous GPU owner.
     private storeDepthTail(snapshot: FramebufferSnapshot, address: number, stride: number, first: number, rows: number) {
@@ -2016,8 +2032,9 @@ export class Framebuffer {
         const source = address + first * stride * 2;
         const base = memory.mapVramAddress(source) & -memory.vramTranslation;
         const samples: number[] = [];
+        const width = this.depthWidth(address, stride);
         for (let y = 0; y < rows; y++) {
-            for (let x = 0; x < stride; x += 16) {
+            for (let x = 0; x < width; x += 16) {
                 const physical = memory.mapVramAddress(source + (y * stride + x) * 2);
                 samples[(physical - base) / 32] = (first + y) * drawWidth + x;
             }
@@ -2042,7 +2059,10 @@ export class Framebuffer {
     private storeDepthSpan(snapshot: FramebufferSnapshot, address: number, stride: number, first: number, end: number,
                            start: number, size: number, replace: boolean, depth?: DepthWrite) {
         const memory = this.memory;
-        const rowBytes = stride * 2, width = Math.min(drawWidth, stride);
+        const width = this.depthWidth(address, stride);
+        const partial = width < Math.min(drawWidth, stride);
+        const rowBytes = stride * 2, pitch = partial ? rowBytes * 2 : rowBytes;
+        const writtenRowBytes = partial ? width * 4 : rowBytes;
         this.invalidateScanout(start, start + size);
         const copyDepth = snapshot.retain((destination, data) => {
             const depthStart = data.length / 2;
@@ -2060,10 +2080,10 @@ export class Framebuffer {
                 }
             }
         });
-        const pending = memory.deferVramWrite(start, size, rowBytes, destination => {
+        const pending = memory.deferVramWrite(start, size, pitch, destination => {
             if (depth) this.depthWrites.delete(pending);
             copyDepth(destination);
-        }, address + first * rowBytes, replace ? {writtenRowBytes: rowBytes, replaceOverlaps: true} : undefined);
+        }, address + first * rowBytes, replace ? {writtenRowBytes, replaceOverlaps: true} : undefined);
         if (depth) {
             this.depthWrites.set(pending, depth);
             const clear = this.depthClear;

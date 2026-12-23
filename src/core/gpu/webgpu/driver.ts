@@ -283,8 +283,8 @@ function copiesDisplay(input: Uint8Array, format: VertexInfo) {
     return bottom === drawHeight && (!width || width === left) && (left === lcdWidth || left === drawWidth);
 }
 
-// The GE can blit two LCD pages next to each other on a wide pitch.
-// Rebase a complete page into one host attachment. Keep the original
+// The GE can blit two LCD pages and a small effect along a wide pitch.
+// Rebase a page or the strip at the end of the row. Keep the original
 // coordinates for texture planes and dithering via the pixel origin.
 function displayPageX(state: GpuState, batch: OptimizedBatchTransfer, vertices: Uint8Array, format: VertexInfo) {
     const stride = state.frameBuffer.width & 0x7fc;
@@ -303,7 +303,10 @@ function displayPageX(state: GpuState, batch: OptimizedBatchTransfer, vertices: 
         top = Math.min(top, y);
         bottom = Math.max(bottom, y);
     }
-    if (left >= 0 && left % 8 === 0 && right <= stride && right - left === lcdWidth && top === 0 && bottom === drawHeight) return left;
+    if (left < 0 || left % 8 || right > stride || top !== 0) return;
+    if (right - left === lcdWidth && bottom === drawHeight) return left;
+    if (left >= drawWidth && right === stride && right - left > 0 && right - left < lcdWidth &&
+        bottom > 0 && bottom <= drawHeight && state.drawPixelFormat === PixelFormat.RGBA_5650) return left;
 }
 
 export function clipThroughSpriteRows(rect: Rect, vertices: ArrayBufferView, format: VertexInfo,
@@ -1430,7 +1433,7 @@ export class WebGpuPspDrawDriver {
         const {frame, state} = this;
         const scissor = state.clipPlane;
         const origin = pageX ?? 0;
-        const limit = pageX === undefined ? drawWidth : lcdWidth;
+        const limit = pageX === undefined ? drawWidth : Math.min(lcdWidth, frame.colorStride - pageX);
         const left = Math.max(0, scissor.left - origin), top = scissor.top;
         const right = Math.min(limit, scissor.drawRight + 1 - origin);
         const rows = Math.max(drawHeight, frame.rows);
