@@ -31,7 +31,8 @@ export class Config {
 	wlanProfiles: Record<number, string> = {};
 	dateFormat = PspDateFormat.YYYYMMDD;
 	use12HourClock = false;
-	timezoneMinutes = -5 * 60;
+    // The host's current offset already includes any daylight saving adjustment.
+    timezoneMinutes = -new Date().getTimezoneOffset();
 	daylightSavingTime = false;
 	parentalLevel = 0;
 	memoryStickInserted = true;

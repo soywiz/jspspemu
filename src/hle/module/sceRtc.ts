@@ -22,6 +22,7 @@ function divideUnsigned(value: Integer64, divisor: number) {
 }
 
 export class sceRtc {
+    private alarmTick?: Integer64;
     constructor(private context: EmulatorContext) { }
 
     private tickPointer(address: number) {
@@ -46,6 +47,7 @@ export class sceRtc {
     }
 
     @nativeFunction(0x9ED0AE87, 150)
+    @nativeFunction(0x281144FE, 660)
     @I32 sceRtcCompareTick(@U32 leftAddress: number, @U32 rightAddress: number) {
         const leftPointer = this.tickPointer(leftAddress);
         const rightPointer = this.tickPointer(rightAddress);
@@ -66,31 +68,37 @@ export class sceRtc {
 
     @nativeFunction(0x44F45E05, 150)
     @nativeFunction(0x26D25A5D, 150)
+    @nativeFunction(0xB84AC7D7, 660)
     @I32 sceRtcTickAddTicks(@U32 destination: number, @U32 source: number, @I64 amount: Integer64) {
         return this.addTicks(destination, source, amount);
     }
 
     @nativeFunction(0xF2A4AFE5, 150)
+    @nativeFunction(0x89FA4262, 660)
     @I32 sceRtcTickAddSeconds(@U32 destination: number, @U32 source: number, @I64 amount: Integer64) {
         return this.addTicks(destination, source, amount, 1000000);
     }
 
     @nativeFunction(0xE6605BCA, 150)
+    @nativeFunction(0x77138347, 660)
     @I32 sceRtcTickAddMinutes(@U32 destination: number, @U32 source: number, @I64 amount: Integer64) {
         return this.addTicks(destination, source, amount, 60000000);
     }
 
     @nativeFunction(0x26D7A24A, 150)
+    @nativeFunction(0x8413CADC, 660)
     @I32 sceRtcTickAddHours(@U32 destination: number, @U32 source: number, @I32 amount: number) {
         return this.addTicks(destination, source, Integer64.fromInt(amount), 3600000000);
     }
 
     @nativeFunction(0xE51B4B7A, 150)
+    @nativeFunction(0xCB0538FD, 660)
     @I32 sceRtcTickAddDays(@U32 destination: number, @U32 source: number, @I32 amount: number) {
         return this.addTicks(destination, source, Integer64.fromInt(amount), 86400000000);
     }
 
     @nativeFunction(0xCF3A2CA8, 150)
+    @nativeFunction(0x80F21937, 660)
     @I32 sceRtcTickAddWeeks(@U32 destination: number, @U32 source: number, @I32 amount: number) {
         return this.addTicks(destination, source, Integer64.fromInt(amount), 604800000000);
     }
@@ -114,17 +122,96 @@ export class sceRtc {
     }
 
     @nativeFunction(0xDBF74F1B, 150)
+    @nativeFunction(0xE45726F6, 660)
     @I32 sceRtcTickAddMonths(@U32 destination: number, @U32 source: number, @I32 amount: number) {
         return this.addMonths(destination, source, amount);
     }
 
     @nativeFunction(0x42842C77, 150)
+    @nativeFunction(0xAAAE90FF, 660)
     @I32 sceRtcTickAddYears(@U32 destination: number, @U32 source: number, @I32 amount: number) {
         return this.addMonths(destination, source, amount * 12);
     }
 
     private currentTick() {
         return UNIX_EPOCH.add(Integer64.fromNumber(this.context.rtc.getCurrentUnixMicroseconds()));
+    }
+
+    private get localOffset() {
+        const {timezoneMinutes, daylightSavingTime} = this.context.config;
+        return timezoneMinutes + (daylightSavingTime ? 60 : 0);
+    }
+
+    private convertZone(source: number, destination: number, offset: number) {
+        const memory = this.context.memory;
+        // The conversion imports accept unaligned ticks, including in-place conversion.
+        if (!memory.isValidAddress(source) || memory.availableAfterAddress(source) < 8 ||
+            !memory.isValidAddress(destination) || memory.availableAfterAddress(destination) < 8) return 1;
+        const tick = memory.getPointerStream(source, 8)!.readInt64();
+        memory.getPointerStream(destination, 8)!.writeUInt64(tick.add(Integer64.fromInt(offset).multiply(TICKS_PER_MINUTE)));
+        return 0;
+    }
+
+    @nativeFunction(0x34885E0D, 150)
+    @nativeFunction(0x2F20DAF0, 600)
+    @nativeFunction(0xFF530D9F, 630)
+    @nativeFunction(0x4E267E02, 660)
+    @I32 sceRtcConvertUtcToLocalTime(@U32 source: number, @U32 destination: number) {
+        return this.convertZone(source, destination, this.localOffset);
+    }
+
+    @nativeFunction(0x779242A2, 150)
+    @nativeFunction(0x3E66CB7E, 660)
+    @I32 sceRtcConvertLocalTimeToUTC(@U32 source: number, @U32 destination: number) {
+        return this.convertZone(source, destination, -this.localOffset);
+    }
+
+    // No battery-backed clock history. Use the same stable past ticks as PPSSPP.
+    @nativeFunction(0x203CEB0D, 200)
+    @nativeFunction(0x7C6E9610, 660)
+    @I32 sceRtcGetLastReincarnatedTime(@U32 output: number) {
+        this.tickPointer(output)?.writeUInt64(UNIX_EPOCH.add(Integer64.fromNumber(40 * 365 * 86400 * 1000000)));
+        return 0;
+    }
+
+    @nativeFunction(0x62685E98, 200)
+    @nativeFunction(0xE98FEC46, 660)
+    @I32 sceRtcGetLastAdjustedTime(@U32 output: number) {
+        this.tickPointer(output)?.writeUInt64(UNIX_EPOCH.add(Integer64.fromNumber(41 * 365 * 86400 * 1000000)));
+        return 0;
+    }
+
+    // Keep the requested tick in the emulated RTC so polling also works
+    // after a save state is restored. No host wakeup is scheduled.
+    @nativeFunction(0x7D1FBED3, 150)
+    @nativeFunction(0x329E8E3A, 371)
+    @nativeFunction(0x827BCB3F, 372)
+    @nativeFunction(0x55AC1C23, 395)
+    @nativeFunction(0xADAF231F, 503)
+    @nativeFunction(0x68AED59A, 600)
+    @nativeFunction(0x54B9C589, 631)
+    @nativeFunction(0xE09880CF, 660)
+    @I32 sceRtcSetAlarmTick(@U32 input: number) {
+        const tick = this.tickPointer(input)?.readInt64();
+        if (input && !tick) return -1;
+        this.alarmTick = tick?.isZero() ? undefined : tick;
+        return 0;
+    }
+
+    @nativeFunction(0xC2DDBEB5, 150)
+    @nativeFunction(0x366669D6, 660)
+    @I32 sceRtcGetAlarmTick(@U32 output: number) {
+        this.tickPointer(output)?.writeUInt64(this.alarmTick ?? Integer64.ZERO);
+        return 0;
+    }
+
+    @nativeFunction(0x81FCDA34, 150)
+    @nativeFunction(0xCF76CFE5, 660)
+    @I32 sceRtcIsAlarmed() {
+        const tick = this.alarmTick;
+        if (!tick) return 0;
+        const now = this.currentTick();
+        return Number(now.high === tick.high ? now.lowUnsigned >= tick.lowUnsigned : (now.high >>> 0) > (tick.high >>> 0));
     }
 
 	@nativeFunction(0x3F7AD767, 150)
@@ -153,16 +240,19 @@ export class sceRtc {
     }
 
 	@nativeFunction(0x57726BC1, 150)
+    @nativeFunction(0x321A839A, 660)
     @I32 sceRtcGetDayOfWeek(@I32 year: number, @I32 month: number, @I32 day: number) {
 		return this.context.rtc.getDayOfWeek(year, month, day);
 	}
 
 	@nativeFunction(0x05EF322C, 150)
+    @nativeFunction(0x1DAB3CF3, 660)
     @I32 sceRtcGetDaysInMonth(@I32 year: number, @I32 month: number) {
 		return this.context.rtc.getDaysInMonth(year, month);
 	}
 
 	@nativeFunction(0x42307A17, 150)
+    @nativeFunction(0x00F66D06, 660)
 	@I32 sceRtcIsLeapYear(@I32 year: number) {
 		return Number(this.context.rtc.isLeapYear(year));
 	}
@@ -187,6 +277,9 @@ export class sceRtc {
 	}
 	
 	@nativeFunction(0x7ED29E40, 150)
+    @nativeFunction(0x43F38ED8, 600)
+    @nativeFunction(0x99037763, 630)
+    @nativeFunction(0xE7B3ABF4, 660)
     @I32 sceRtcSetTick(@PTR datePtr: Stream, @PTR ticksPtr: Stream) {
         const ticks = ticksPtr.readInt64();
         datePtr.writeStruct(ScePspDateTime.struct, ScePspDateTime.fromTicks(ticks));
@@ -204,22 +297,26 @@ export class sceRtc {
 	}
 
     @nativeFunction(0x3A807CC8, 150)
+    @nativeFunction(0x40B07E72, 660)
     @I32 sceRtcSetTime_t(@PTR date: Stream, @U32 seconds: number) {
         return this.sceRtcSetTime64_t(date, Integer64.fromUnsignedInt(seconds));
     }
 
     @nativeFunction(0x1909C99B, 200)
+    @nativeFunction(0xCF4E0EE0, 660)
     @I32 sceRtcSetTime64_t(@PTR date: Stream, @I64 seconds: Integer64) {
         const ticks = UNIX_EPOCH.add(seconds.multiply(TICKS_PER_SECOND));
         return this.writeDate(date, ScePspDateTime.fromTicks(ticks)) ? 0 : 1;
     }
 
     @nativeFunction(0x27C4594C, 150)
+    @nativeFunction(0xE86D8FC0, 660)
     @I32 sceRtcGetTime_t(@PTR date: Stream, @PTR seconds: Stream) {
         return this.writeUnixTime(date, seconds, false);
     }
 
     @nativeFunction(0xE1C93E47, 200)
+    @nativeFunction(0x94225550, 660)
     @I32 sceRtcGetTime64_t(@PTR date: Stream, @PTR seconds: Stream) {
         return this.writeUnixTime(date, seconds, true);
     }
@@ -234,6 +331,7 @@ export class sceRtc {
     }
 
     @nativeFunction(0xF006F264, 150)
+    @nativeFunction(0x74772CCC, 660)
     @I32 sceRtcSetDosTime(@PTR output: Stream, @U32 packedTime: number) {
         const date = new ScePspDateTime();
         date.year = 1980 + (packedTime >>> 25);
@@ -246,6 +344,7 @@ export class sceRtc {
     }
 
     @nativeFunction(0x36075567, 150)
+    @nativeFunction(0xA4A5BF1B, 660)
     @I32 sceRtcGetDosTime(@PTR input: Stream, @PTR output: Stream) {
         const date = this.readDate(input);
         if (!date || !this.validPointer(output, 4)) return -1;
@@ -259,12 +358,14 @@ export class sceRtc {
     }
 
     @nativeFunction(0x7ACE4C04, 150)
+    @nativeFunction(0xCEF8FE8E, 660)
     @I32 sceRtcSetWin32FileTime(@PTR output: Stream, @I64 value: Integer64) {
         const ticks = FILETIME_EPOCH.add(divideUnsigned(value, 10));
         return this.writeDate(output, ScePspDateTime.fromTicks(ticks)) ? 0 : -1;
     }
 
     @nativeFunction(0xCF561893, 150)
+    @nativeFunction(0xB2B6578C, 660)
     @I32 sceRtcGetWin32FileTime(@PTR input: Stream, @U32 output: number) {
         const date = this.readDate(input);
         if (!date) return -1;
@@ -280,13 +381,27 @@ export class sceRtc {
     }
 
     @nativeFunction(0xC663B3B9, 150)
+    @nativeFunction(0x1A86F5FD, 660)
     @I32 sceRtcFormatRFC2822(@PTR output: Stream, @U32 input: number, @I32 timezone: number) {
         return this.formatDate(output, input, timezone, false);
     }
 
     @nativeFunction(0x0498FB3C, 150)
+    @nativeFunction(0x1FCE9E23, 660)
     @I32 sceRtcFormatRFC3339(@PTR output: Stream, @U32 input: number, @I32 timezone: number) {
         return this.formatDate(output, input, timezone, true);
+    }
+
+    @nativeFunction(0x7DE6711B, 150)
+    @nativeFunction(0x27FAEC90, 660)
+    @I32 sceRtcFormatRFC2822LocalTime(@PTR output: Stream, @U32 input: number) {
+        return this.formatDate(output, input, this.localOffset, false);
+    }
+
+    @nativeFunction(0x27F98543, 150)
+    @nativeFunction(0x8DED141A, 660)
+    @I32 sceRtcFormatRFC3339LocalTime(@PTR output: Stream, @U32 input: number) {
+        return this.formatDate(output, input, this.localOffset, true);
     }
 
     private formatDate(output: Stream, input: number, timezone: number, iso: boolean) {
@@ -313,6 +428,7 @@ export class sceRtc {
     }
 
     @nativeFunction(0xDFBC5F16, 150)
+    @nativeFunction(0xC3A806EE, 660)
     @I32 sceRtcParseDateTime(@U32 output: number, @STRING input: string | null) {
         const pointer = this.tickPointer(output);
         if (!pointer || !input) return -1;
@@ -352,11 +468,6 @@ export class sceRtc {
     @nativeFunction(0xE7C27D1B, 150)
     @nativeFunction(0x9012B140, 660)
     @I32 sceRtcGetCurrentClockLocalTime(@U32 dateAddress: number) {
-        const microseconds = this.context.rtc.getCurrentUnixMicroseconds();
-        const date = ScePspDateTime.fromDate(new Date(microseconds / 1000));
-        date.microseconds = microseconds % 1000000;
-        const pointer = this.context.memory.getPointerPointer<ScePspDateTime>(ScePspDateTime.struct, dateAddress)!
-        pointer.write(date);
-        return 0;
+        return this.sceRtcGetCurrentClock(dateAddress, this.localOffset);
     }
 }

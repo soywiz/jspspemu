@@ -3,6 +3,7 @@ import {Stream} from "../../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, LoggerLevel, loggerPolicies} from "../../src/global/utils";
 import {InterruptHandler, PspInterrupts} from "../../src/core/interrupt";
 import {sceRtc} from "../../src/hle/module/sceRtc";
+import {Integer64} from "../../src/global/int64";
 import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
 import {PspThreadAttributes} from "../../src/hle/manager/thread";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
@@ -10,6 +11,91 @@ import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_
 import {assert, describe, it, Object_definePropertyTemporarilly} from "../@microtest";
 
 describe('PSP RTC', () => {
+    it('uses the PSP zone for tick conversions, clock reads and both local RFC formats', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {context, memory} = emulator;
+            const {state} = context.threadManager.create('RTC imports', 0, 0x20);
+            const utc = 0x08810000, local = utc + 8, text = local + 8;
+            const call = (lib: string, nid: number, a: number, b: number) => {
+                const fn = context.moduleManager.getByName(lib).getByNid(nid);
+                assert.ok(fn, nid.toString(16));
+                state.setGPR(4, a);
+                state.setGPR(5, b);
+                fn.call(context, state);
+                return state.V0;
+            };
+            const tick = Integer64.fromNumber(62135596800000000).add(Integer64.fromInt(7));
+            const read = (address: number) => memory.getPointerStream(address, 8)!.readInt64();
+            memory.getPointerStream(utc, 8)!.writeUInt64(tick);
+            context.config.timezoneMinutes = -210;
+            context.config.daylightSavingTime = false;
+            assert.equal(call('sceRtc', 0x34885e0d, utc, local), 0);
+            assert.equal(read(local).sub(tick).number, -210 * 60000000);
+            assert.equal(call('sceRtc_driver', 0x3e66cb7e, local, local), 0);
+            assert.ok(read(local).equals(tick));
+            assert.equal(call('sceRtc', 0x779242a2, 0, local), 1);
+            assert.ok(read(local).equals(tick));
+            assert.equal(call('sceRtc', 0x27f98543, text, utc), 0);
+            assert.equal(memory.getPointerStream(text, 32)!.readStringz(), '1969-12-31T20:30:00.00-03:30');
+            context.config.daylightSavingTime = true;
+            assert.equal(call('sceRtc_driver', 0x4e267e02, utc, local), 0);
+            assert.equal(read(local).sub(tick).number, -150 * 60000000);
+            assert.equal(call('sceRtc_driver', 0x27faec90, text, utc), 0);
+            assert.equal(memory.getPointerStream(text, 32)!.readStringz(), 'Wed, 31 Dec 1969 21:30:00 -0230');
+            Object_definePropertyTemporarilly(context.rtc, 'getCurrentUnixMicroseconds', {configurable: true, value: () => 7}, () => {
+                assert.equal(call('sceRtc', 0xe7c27d1b, text, 0), 0);
+                assert.equal(call('sceRtc', 0x6ff40acc, text, local), 0);
+                assert.equal(read(local).sub(tick).number, -150 * 60000000);
+            });
+            assert.equal(call('sceRtc_driver', 0x00f66d06, 2000, 0), 1);
+            assert.equal(call('sceRtc_driver', 0x1dab3cf3, 1900, 2), 28);
+            assert.equal(call('sceRtc', 0x203ceb0d, local, 0), 0);
+            assert.equal(call('sceRtc_driver', 0xe98fec46, utc, 0), 0);
+            assert.equal(read(utc).sub(read(local)).number, 365 * 86400 * 1000000);
+            assert.equal(call('sceRtc', 0x34885e0d, utc, local + 1), 0);
+            assert.equal(read(local + 1).sub(read(utc)).number, -150 * 60000000);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('reports an empty RTC alarm, a scheduled guest tick and cancellation', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {context, memory} = emulator;
+            const {state} = context.threadManager.create('alarm', 0, 0x20);
+            const address = 0x08810000;
+            const call = (lib: string, nid: number, arg = 0) => {
+                state.setGPR(4, arg);
+                context.moduleManager.getByName(lib).getByNid(nid).call(context, state);
+                return state.V0;
+            };
+            memory.memset(address, 255, 12);
+            assert.equal(call('sceRtc', 0xc2ddbeb5, address), 0);
+            assert.ok(memory.getPointerStream(address, 8)!.readInt64().isZero());
+            assert.equal(memory.lw(address + 8), -1);
+            let now = 5000;
+            Object_definePropertyTemporarilly(context.rtc, 'getCurrentUnixMicroseconds', {configurable: true, value: () => now}, () => {
+                const alarm = Integer64.fromNumber(62135596800000000).add(Integer64.fromInt(now + 1));
+                memory.getPointerStream(address, 8)!.writeUInt64(alarm);
+                assert.equal(call('sceRtc_driver', 0xe09880cf, address), 0);
+                memory.memset(address, 0, 8);
+                assert.equal(call('sceRtc', 0xc2ddbeb5, address), 0);
+                assert.ok(memory.getPointerStream(address, 8)!.readInt64().equals(alarm));
+                assert.equal(call('sceRtc', 0x81fcda34), 0);
+                now++;
+                assert.equal(call('sceRtc_driver', 0xcf76cfe5), 1);
+                assert.equal(call('sceRtc', 0x7d1fbed3, 0), 0);
+                assert.equal(call('sceRtc', 0x81fcda34), 0);
+            });
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('writes the 64-bit current tick directly to aligned RAM, including low-word carries', () => {
         const emulator = new Emulator();
         emulator.start();

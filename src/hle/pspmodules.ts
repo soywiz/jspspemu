@@ -139,6 +139,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(scePspNpDrm_user);
 	manager.registerModule(sceReg);
 	manager.registerModule(sceRtc);
+    manager.registerAlias('sceRtc_driver', 'sceRtc');
 	manager.registerModule(sceSasCore);
 	manager.registerModule(sceSsl);
 	manager.registerModule(sceSuspendForUser);
