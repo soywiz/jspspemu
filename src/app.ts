@@ -3,7 +3,7 @@ import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
 import { WorkerEmulatorController } from './emu/worker_emulator_controller';
-import { playerAssetUrl, playerRenderScale, selectPlayerExecution } from './emu/player_execution';
+import { playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
@@ -20,9 +20,12 @@ import { Html5Camera } from './html5/Html5Camera';
 
 globalReferenced();
 
+declare const PLAYER_BUILD: {revision: string, date: string};
+const build = typeof PLAYER_BUILD === 'undefined' ? {revision: playerAssetUrl('app.js').searchParams.get('v') || 'dev', date: ''} : PLAYER_BUILD;
+
 if (window.isSecureContext && 'serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register(playerAssetUrl('service-worker.js'), {updateViaCache: 'none'})
+        navigator.serviceWorker.register(playerServiceWorkerUrl(build.date), {updateViaCache: 'none'})
             .catch(error => console.warn('Offline player unavailable', error));
     }, {once: true});
 }
@@ -32,8 +35,6 @@ function element<T extends HTMLElement = HTMLElement>(id: string) {
 }
 
 const player = element('canvas_container');
-declare const PLAYER_BUILD: {revision: string, date: string};
-const build = typeof PLAYER_BUILD === 'undefined' ? {revision: playerAssetUrl('app.js').searchParams.get('v') || 'dev', date: ''} : PLAYER_BUILD;
 const version = element('build-version');
 version.title = [build.revision, build.date].filter(Boolean).join(' · ');
 version.querySelector('span')!.textContent = build.revision === 'dev' ? 'dev' : '#' + build.revision.slice(0, 8);

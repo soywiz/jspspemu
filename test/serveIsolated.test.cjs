@@ -103,6 +103,29 @@ test('offline launcher handles game fragments and keeps private data out of its 
     assert.equal(fills.length, 2, 'Never write the new release into the previous offline cache');
 });
 
+test('a new local build refreshes the offline launcher and workers together under their original URLs', async () => {
+    const scope = 'http://localhost:8001/';
+    const events = {};
+    const fills = [];
+    const worker = await readFile('src/ui/pwa/service-worker.js', 'utf8');
+    runInNewContext(worker, {
+        self: {location: {href: scope + 'service-worker.js?build=next'}, registration: {scope},
+            addEventListener(type, cb) { events[type] = cb; }},
+        caches: {open: async name => {
+            assert.equal(name, 'jspspemu-player:' + scope + ':local');
+            return {addAll(requests) { fills.push(requests); }};
+        }}, URL, Request,
+    });
+    let installed;
+    events.install({waitUntil(task) { installed = task; }});
+    await installed;
+    assert.equal(fills.length, 1);
+    assert.ok(fills[0].every(request => request.cache === 'reload'));
+    for (const file of ['', 'app.js', 'app.css', 'emulator_worker.js', 'gpu_worker.js']) {
+        assert.ok(fills[0].some(request => request.url === scope + file), file);
+    }
+});
+
 test('the launcher has a scalable local tab icon before any game provides its own', async () => {
     const html = await readFile('dist/index.html', 'utf8');
     assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="favicon\.svg"/);

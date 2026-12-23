@@ -4,7 +4,7 @@ import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
 import {GeListMailbox} from '../src/emu/ge_list_protocol';
-import {playerAssetUrl, playerRenderScale, selectPlayerExecution} from '../src/emu/player_execution';
+import {playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
@@ -63,6 +63,17 @@ describe('Browser player execution', () => {
             assert.equal(playerAssetUrl(asset, page, base + 'app.js?v=abcd&debug=1').href, base + asset + '?v=abcd');
             assert.equal(playerAssetUrl(asset, page, base + 'app.js').href, base + asset);
         }
+    });
+
+    it('reinstalls the local offline player when the build changes and keeps published revisions intact', () => {
+        const base = 'http://localhost:8001/';
+        const worker = (date: string, suffix = '') =>
+            playerServiceWorkerUrl(date, base + '?code=private', base + 'app.js' + suffix).href;
+        const date = '2026-12-23T12:23:02.173Z';
+        assert.equal(worker(date), base + 'service-worker.js?build=' + encodeURIComponent(date));
+        assert.ok(worker(date) !== worker('2026-12-23T12:23:02.174Z'));
+        assert.equal(worker(''), base + 'service-worker.js');
+        assert.equal(worker(date, '?v=abcd'), base + 'service-worker.js?v=abcd');
     });
 
     it('counts changed software frames separately from GE presentations, ignoring pitch padding and repeats', () => {

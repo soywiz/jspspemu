@@ -20,7 +20,9 @@ async function cachePlayer(mode) {
     await cache.addAll([home, ...assets].map(url => new Request(url, {cache: mode})));
 }
 
-self.addEventListener('install', event => event.waitUntil(cachePlayer('default')));
+// Local builds share one cache and stable filenames. Revalidate the whole
+// set on installation so the offline CPU worker opens the current save schema.
+self.addEventListener('install', event => event.waitUntil(cachePlayer(revision ? 'default' : 'reload')));
 
 self.addEventListener('activate', event => {
     event.waitUntil((async () => {
