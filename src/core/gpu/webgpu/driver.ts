@@ -651,7 +651,7 @@ export class WebGpuPspDrawDriver {
     private projectedFeedbackBounds(input: Uint8Array, format: VertexInfo, elements: Uint32Array, ratio: number) {
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const points: ({x: number; y: number} | null | undefined)[] = new Array(Math.floor(input.byteLength / format.size));
-        return (first: number, count: number) => {
+        const bounds = (first: number, count: number) => {
             let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
             for (let i = first; i < first + count; i++) {
                 const index = elements[i];
@@ -667,6 +667,40 @@ export class WebGpuPspDrawDriver {
             return {left: Math.floor((left - 2) * ratio), right: Math.ceil((right + 2) * ratio),
                 top: Math.floor((top - 2) * ratio), bottom: Math.ceil((bottom + 2) * ratio)};
         };
+        const shareEdge = (first: number, other: number) => {
+            let a = -1, b = -1, c = -1;
+            for (let i = first; i < first + 3; i++) {
+                const index = elements[i];
+                if (index !== elements[other] && index !== elements[other + 1] && index !== elements[other + 2]) {
+                    if (c !== -1) return false;
+                    c = index;
+                } else if (a === -1) a = index;
+                else b = index;
+            }
+            if (a === -1 || b === -1 || c === -1) return false;
+            const start = points[a]!, end = points[b]!, opposite = points[c]!;
+            const dx = end.x - start.x, dy = end.y - start.y;
+            const side = (p: {x: number; y: number}) => {
+                const x = p.x - start.x, y = p.y - start.y;
+                const cross = dx * y - dy * x;
+                // Each projected coordinate can move by two pixels. Bound
+                // the error in the cross product of two coordinate differences.
+                const error = 4 * (Math.abs(dx) + Math.abs(dy) + Math.abs(x) + Math.abs(y)) + 32;
+                return Math.abs(cross) > error ? Math.sign(cross) : 0;
+            };
+            const left = side(opposite);
+            if (!left) return false;
+            for (let i = other; i < other + 3; i++) {
+                const index = elements[i];
+                if (index === a || index === b) continue;
+                const right = side(points[index]!);
+                // Identical vertex inputs place the common edge at the same
+                // host coordinates. Both sides use the top-left coverage rule.
+                return left === -right;
+            }
+            return false;
+        };
+        return {bounds, shareEdge};
     }
 
     private triangleColorPlane(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
@@ -1418,12 +1452,12 @@ export class WebGpuPspDrawDriver {
                 }
             }
         }
-        const projectedBounds = feedback && mesh && triangle && ratio > 1 && !this.preciseBlending &&
+        const projected = feedback && mesh && triangle && ratio > 1 && !this.preciseBlending &&
             viewport.width && viewport.height && Math.abs(viewport.x) <= 4096 && Math.abs(viewport.y) <= 4096 &&
             regions.length === 1 && !regions[0].left && !regions[0].row
             ? this.projectedFeedbackBounds(input, vs, elements, ratio) : undefined;
         let primitive = 0;
-        const draw = (start: number, count: number) => {
+        const draw = (start: number, count: number, copiedDestination = false) => {
             if (texturePlanes) {
                 const {components: [s,t,q], raster} = texturePlanes[primitive++];
                 params.int('textureBase', s.base,t.base,q.base);
@@ -1441,14 +1475,14 @@ export class WebGpuPspDrawDriver {
                     params.int('edgeY', a.y,b.y,c.y);
                 }
             }
-            const bounds = groupedBounds ?? projectedBounds?.(start, count) ??
+            const bounds = groupedBounds ?? projected?.bounds(start, count) ??
                 (wrap && spriteView && throughVertexBounds(spriteView, vs, elements, start, ratio));
             for (const region of regions) {
                 const {left, row} = region;
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;
                 if (!rect) continue;
                 params.float('pixel', ratio, this.frame.height, left, -row);
-                if (feedback) this.commands.feedback(rect, blendReadsStencil);
+                if (feedback && !copiedDestination) this.commands.feedback(rect, blendReadsStencil);
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
                 else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip, writtenRows);
                 if (reference === undefined) {
@@ -1473,7 +1507,37 @@ export class WebGpuPspDrawDriver {
             !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
             vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&
             drawThroughStrip(input, vs, elements, draw)) return;
-        if ((feedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
+        if (projected && !sharedFeedback && !nibble && !blendReadsStencil && reference !== undefined &&
+            !(state.data[Op.ANTIALIASENABLE] & 1) && elements.length >= 6) {
+            const scissor = regions[0].rect;
+            const group: {start: number; rect: Rect}[] = [];
+            const flush = () => {
+                if (group.length === 0) return;
+                const first = group[0].start, count = group.length * 3;
+                if (group.length === 1 || !texturePlanes) draw(first, count);
+                else {
+                    const rect = clipWrappedSprite(scissor, projected.bounds(first, count), 0, 0)!;
+                    this.commands.feedback(rect, false);
+                    for (const {start} of group) draw(start, 3, true);
+                }
+                group.length = 0;
+            };
+            for (let start = 0; start + 3 <= elements.length; start += 3) {
+                const bounds = projected.bounds(start, 3);
+                const rect = bounds && clipWrappedSprite(scissor, bounds, 0, 0);
+                if (!rect) {
+                    flush();
+                    draw(start, 3);
+                    continue;
+                }
+                if (group.length === 16 || group.some(previous =>
+                    rect.x < previous.rect.x + previous.rect.width && previous.rect.x < rect.x + rect.width &&
+                    rect.y < previous.rect.y + previous.rect.height && previous.rect.y < rect.y + rect.height &&
+                    !projected.shareEdge(start, previous.start))) flush();
+                group.push({start, rect});
+            }
+            flush();
+        } else if ((feedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
             if (rasterized?.lineEnds) {
                 let start = 0;
                 for (const end of rasterized.lineEnds) {
