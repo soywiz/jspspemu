@@ -9,7 +9,7 @@ import {BaseAsyncStream, BufferedAsyncStream, GrowableStream, MemoryAsyncStream,
 import {ArrayBufferUtils, PromiseFast, WaitingThreadInfo} from "../global/utils";
 import {HleDirectory, HleFile, Uri} from "../hle/manager/file";
 import {Callback} from "../hle/manager/callback";
-import {ModuleWrapper} from "../hle/manager/module";
+import {ModuleManager, ModuleWrapper} from "../hle/manager/module";
 import {PspAudioChannel, Sample} from "../core/audio";
 import {KernelWaitQueue} from "../hle/manager/waitqueue";
 import {MyStorage} from "../hle/vfs/indexeddb";
@@ -299,13 +299,29 @@ export async function prepareStateResources(data: ArrayBuffer, game: string, sto
 // Splitting out a handler changes those paths, but the library and NID are stable.
 function bindNativeExports(nodes: Node[], bindings: StateBindings) {
     const exports = new Map<number, object>();
-    const nidTable = '/"nids"', nameTable = '/"names"';
+    const nidTable = '/"nids"', nameTable = '/"names"', aliases = '/"aliases"';
     nodes.forEach((table, index) => {
         if (table?.kind !== 'object' || !table.anchor) return;
         const byNid = table.anchor.endsWith(nidTable);
-        if (!byNid && !table.anchor.endsWith(nameTable)) return;
+        const byName = table.anchor.endsWith(nameTable);
+        if (!byNid && !byName && !table.anchor.endsWith(aliases)) return;
         const module = bindings.objects.get(table.anchor.slice(0, table.anchor.lastIndexOf('/')));
-        if (!(module instanceof ModuleWrapper)) return;
+        // Registrations belong to this build. Restoring an older catalog would
+        // remove new libraries and aliases before a guest loads its next PRX.
+        if (module instanceof ModuleManager && !byNid) {
+            const registry = bindings.objects.get(table.anchor);
+            check(registry);
+            exports.set(index, registry);
+            if (byName) for (const [name, ref] of table.properties) {
+                check(Array.isArray(ref) && typeof ref[0] === 'number');
+                const path = table.anchor + '/' + JSON.stringify(name);
+                const providers = bindings.objects.get(path);
+                check(Array.isArray(providers) && nodes[ref[0]]?.kind === 'array' && nodes[ref[0]].anchor === path);
+                exports.set(ref[0], providers);
+            }
+            return;
+        }
+        if (!(module instanceof ModuleWrapper) || !(byName || byNid)) return;
         const current = bindings.objects.get(table.anchor);
         check(current);
         // Keep newly implemented exports available to modules loaded after restore.

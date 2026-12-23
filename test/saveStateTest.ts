@@ -122,6 +122,26 @@ describe('save states', () => {
         }
     });
 
+    it('keeps new HLE libraries and driver aliases when loading a state from an earlier build', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            delete original.manager['names']['sceAdler'];
+            delete original.manager['aliases']['sceRtc_driver'];
+            class ExtraRtcProvider {}
+            restored.manager.registerModule({sceRtc: ExtraRtcProvider});
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, original.bindings, 'libraries', 0, false);
+            decodeState(bytes, restored.bindings, 'libraries').restore();
+            assert.equal(restored.manager.getByName('sceAdler').getByNid(0x9702EF11).name, 'sceAdler32');
+            assert.ok(restored.manager.getByName('sceRtc_driver') === restored.manager.getByName('sceRtc'));
+            assert.ok(restored.manager.getByName('sceRtc').getInstance(ExtraRtcProvider));
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
     it('rebinds the initialized HLE modules to a fresh runtime', () => {
         const original = freshHleRuntime();
         const restored = freshHleRuntime();
