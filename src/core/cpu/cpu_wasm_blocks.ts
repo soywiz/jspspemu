@@ -17,6 +17,9 @@ const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
+const signBit = constant(0x80000000);
+const minNormalExponent = 1023 - 126;
+const biasedExponent = [Op.I64ReinterpretF64, Op.I64Const, 52, Op.I64ShrU, Op.I32WrapI64, ...constant(0x7ff), Op.And];
 
 // Swap adjacent groups as in BitUtils.bitrev32. Local 3 holds the branch
 // decision or return address when BITREV runs in a delay slot.
@@ -241,13 +244,37 @@ class BlockEmitter {
         return code;
     }
 
-    private dotOperand(reg: number) {
-        // As in CpuState.vfpuDot, flush both signed zeros and subnormals to +0.
+    private vectorOperand(reg: number, keepSign = false) {
+        // Dots flush to +0. Add, subtract and multiply preserve the zero sign.
         return [
-            ...this.read(vfpuBase + reg), Op.LocalTee, 2, ...constant(0),
+            ...this.read(vfpuBase + reg), Op.LocalTee, 2, ...(keepSign ? [...get(2), ...signBit, Op.And] : constant(0)),
             ...get(2), ...constant(0x7f800000), Op.And, Op.Select,
             Op.F32ReinterpretI32, Op.F64PromoteF32,
         ];
+    }
+
+    private vectorArithmetic(di: DecodedInstruction) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const name = di.type.name;
+        const op = name === 'vadd' ? Op.F64Add : name === 'vsub' ? Op.F64Sub : Op.F64Mul;
+        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size), d = getVectorRegs(VD, size);
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            const a = s[lane], b = name === 'vscl' ? VT : t[lane];
+            // Leave all address/value pairs on the stack until the last read.
+            // Either source, including the scale, can alias an earlier output.
+            code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op,
+                Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001));
+            if (op === Op.F64Mul) {
+                code.push(...this.read(vfpuBase + a), ...this.read(vfpuBase + b), Op.Xor, ...signBit, Op.And, Op.Or);
+            }
+            // vfpuArithmeticBits tests for underflow before f32 rounding.
+            code.push(Op.Else, ...get(4), Op.F32DemoteF64, Op.I32ReinterpretF32, Op.LocalTee, 2,
+                ...get(2), ...signBit, Op.And, ...get(4), ...biasedExponent, ...constant(minNormalExponent), Op.GeU,
+                Op.Select, Op.End);
+        }
+        for (let lane = size - 1; lane >= 0; lane--) code.push(Op.Store, 2, ...this.offsets[vfpuBase + d[lane]]);
+        return code;
     }
 
     private vectorDot(di: DecodedInstruction, fallback: number[]) {
@@ -257,16 +284,15 @@ class BlockEmitter {
         const code: number[] = [];
         // Accumulate left to right in double precision, rounding only on store.
         for (let lane = 0; lane < size; lane++) {
-            if (lane < count) code.push(...this.dotOperand(s[lane]), ...this.dotOperand(t[lane]), Op.F64Mul);
-            else code.push(...this.dotOperand(t[lane]));
+            if (lane < count) code.push(...this.vectorOperand(s[lane]), ...this.vectorOperand(t[lane]), Op.F64Mul);
+            else code.push(...this.vectorOperand(t[lane]));
             if (lane) code.push(Op.F64Add);
         }
         // Only accept finite sums with |sum| >= 2^-126. Check the biased f64
         // exponent in one unsigned comparison. Leave overlapping inputs intact
         // until we know the PSP cancellation and exception helper isn't needed.
-        const minExponent = 1023 - 126;
-        code.push(Op.LocalTee, 4, Op.I64ReinterpretF64, Op.I64Const, 52, Op.I64ShrU, Op.I32WrapI64,
-            ...constant(0x7ff), Op.And, ...constant(minExponent), Op.Sub, ...constant(0x7ff - minExponent), Op.LtU,
+        code.push(Op.LocalTee, 4, ...biasedExponent, ...constant(minNormalExponent), Op.Sub,
+            ...constant(0x7ff - minNormalExponent), Op.LtU,
             Op.If, voidType, ...this.write(vfpuBase + VD, [...get(4), Op.F32DemoteF64], Op.F32Store),
             Op.Else, ...fallback, Op.End);
         return code;
@@ -304,6 +330,7 @@ class BlockEmitter {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
         }
         if (prefixesClear && (op === 'vmov' || op === 'vzero' || op === 'vone')) return this.vectorMove(di);
+        if (prefixesClear && (op === 'vadd' || op === 'vsub' || op === 'vmul' || op === 'vscl')) return this.vectorArithmetic(di);
         const vector = vectorIndex.get(op);
         if (vector !== undefined) {
             const fallback = transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));

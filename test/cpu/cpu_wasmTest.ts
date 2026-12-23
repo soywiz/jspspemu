@@ -708,6 +708,62 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('inlines unprefixed vector arithmetic with aliased inputs, signed flushes and PSP NaNs', async () => {
+        const words = [
+            0x60048098, // vadd.q C600, C000, C100 with an inherited mask
+            0x60048088, // vadd.q C200, C000, C100
+            0x60848089, // vsub.q C210, C000, C100
+            0x6404808a, // vmul.q C220, C000, C100
+            0x6406050b, // vmul.s just below minimum normal, rounds up without flush
+            0x600ea081, // vadd.q C010, R000, C320 overwrites the second source lane
+            0xde000100, // vpfxd [M, , , ]
+            0x6404808f, // vmul.q with a masked destination
+            0x03e00008, // jr ra
+            0x650c8d8c, // vscl.q C300, C310, S300 overwrites its own scale
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr_i[0] = 0x80000001;
+            state.vfpr[1] = 3;
+            state.vfpr[4] = -0;
+            state.vfpr_i[5] = 0x00800000;
+            state.vfpr_i[6] = 0x3f7fffff;
+            state.vfpr[32] = Infinity;
+            state.vfpr[36] = -Infinity;
+            state.vfpr[64] = -Infinity;
+            state.vfpr[68] = 0;
+            state.vfpr_i[96] = 0x00800000;
+            state.vfpr_i[100] = 0x00800001;
+            state.vfpr[12] = 2;
+            state.vfpr[13] = 3;
+            state.setVpfxd(1 << 8);
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        const add = state.vfpuAddSubtract.bind(state), mul = state.vfpuMultiply.bind(state);
+        const destinations: number[] = [];
+        state.vfpuAddSubtract = (...args) => { destinations.push(args[0]); add(...args); };
+        state.vfpuMultiply = (...args) => { destinations.push(args[0]); mul(...args); };
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+        assert.equal(state.vfpr_i[8] >>> 0, 0x80000000);
+        assert.equal(state.vfpr_i[40], 0x7f800001);
+        assert.equal(state.vfpr_i[74] >>> 0, 0xff800001);
+        assert.equal(state.vfpr_i[105] >>> 0, 0x80000000);
+        assert.equal(state.vfpr_i[11], 0);
+        assert.equal(state.vfpr[33], 4);
+        assert.equal(state.vfpr[12], 6);
+        assert.equal(state.vfpr[44], 2);
+        assert.equal(destinations.join(), '24,15');
+    });
+
     it('inlines normal fast dots and delegates prefixes, cancellation, tiny and non-finite results', async () => {
         const words = [
             0x64848008, // vdot.t S200, C000, C100 with an inherited mask
