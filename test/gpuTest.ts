@@ -249,6 +249,52 @@ describe('gpu', () => {
         assert.ok(!check());
     });
 
+    it('groups only independent in-place CLUT32 channel draws on a sprite row', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const run = (sprites: number[][], scale = 4) => {
+            const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+            gpu.drawBuffer.setRenderer({fastTextureScale: scale, captureTexture: () => undefined});
+            const data = gpu.state.data;
+            data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+            data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 512;
+            data[GpuOpCodes.TSIZE0] = 0x0909;
+            data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+            data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+            data[GpuOpCodes.SCISSOR2] = 479 | (271 << 10);
+            data[GpuOpCodes.PMSKA] = 255;
+            data[GpuOpCodes.TFUNC] = 0x103;
+            let pc = 0x10000, vertex = 0x11000;
+            const emit = (op: GpuOpCodes, value = 0) => { memory.sw(pc, op << 24 | value); pc += 4; };
+            const submissions: number[] = [];
+            gpu.onDrawBatches.add((_, batches) => { submissions.push(batches.length); gpu.sync(); });
+            for (const [x, shift, u = x, filter = 0, write = shift] of sprites) {
+                const points = Uint16Array.of(u,64,x,64,0, u+32,128,x+32,128,0);
+                memory.writeUint8Array(vertex, new Uint8Array(points.buffer));
+                emit(GpuOpCodes.VADDR, vertex);
+                emit(GpuOpCodes.TFLT, filter);
+                emit(GpuOpCodes.CMODE, 0xff03 | shift << 2);
+                emit(GpuOpCodes.PMSKC, 0xffffff ^ (255 << write));
+                emit(GpuOpCodes.PRIM, PrimitiveType.Sprites << 16 | 2);
+                vertex += points.byteLength;
+            }
+            emit(GpuOpCodes.FINISH);
+            emit(GpuOpCodes.END);
+            gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            gpu.unregister();
+            return submissions.join();
+        };
+        assert.equal(run([[0,0],[0,8],[0,16],[32,0],[32,8]]), '5');
+        assert.equal(run([[0,0],[0,8],[0,0]]), '2,1');
+        assert.equal(run([[0,0],[16,0]]), '1,1');
+        assert.equal(run([[0,0],[32,0,0]]), '1,1');
+        assert.equal(run([[0,0],[32,0,32,1]]), '1,1');
+        assert.equal(run([[0,0,0,0,8],[0,8]]), '1,1');
+        assert.equal(run([[0,0],[0,8]], 0), '1,1');
+    });
+
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

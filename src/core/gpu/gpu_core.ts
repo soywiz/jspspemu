@@ -504,6 +504,17 @@ export class PspGpuList {
 
 			switch (op) {
 				case Op.PRIM: {
+                    if (!strips && p === ((PrimitiveType.Sprites << 16) | 2) && state.texture.pixelFormat === PixelFormat.PALETTE_T32) {
+                        const tile = this.gpu.independentClutSprite(state);
+                        if (tile) {
+                            this.current4 = current4;
+                            localPrimCount++;
+                            this.prim(p, tile.vertices);
+                            this.finishPrimBatch();
+                            this.gpu.recordClutSprite(tile.run);
+                            break;
+                        }
+                    }
                     const tile = this.gpu.drawBuffer.screenTile(state, param3(p, 16), param16(p, 0), this.vertexInfo);
                     // Finish any earlier users of the scratch page before a
                     // RAM texture reduction writes it directly on the GE worker.
@@ -1260,6 +1271,17 @@ export interface IdleGeState {
 type TextureBatchIndex = {indexed: number, candidates: OptimizedBatch[]};
 const vramTextureBatches = new WeakMap<OptimizedBatch[], TextureBatchIndex>();
 const ramTextureBatches = new WeakMap<OptimizedBatch[], TextureBatchIndex>();
+
+interface ClutSpriteRun {
+    address: number;
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    channels: number;
+    count: number;
+}
+const clutSpriteRuns = new WeakMap<OptimizedBatch[], ClutSpriteRun>();
 const patchBuffers = new WeakMap<PspGpu, PatchBuffer>();
 
 export class PspGpu implements Component {
@@ -1558,6 +1580,47 @@ export class PspGpu implements Component {
 		const range = this.memory.vramMappedRange(address, size);
 		return this.overlapsRenderTarget(range.start, range.start + range.size, true);
 	}
+
+    // A nearest in-place channel lookup needs only the matching byte at
+    // the same pixel. Keep successive disjoint tiles in one submission,
+    // including multiple independent channels of the same rectangle.
+    independentClutSprite(state: GpuState) {
+        const scale = this.drawBuffer.renderer?.fastTextureScale;
+        if (!scale || scale > 4 || this.drawBuffer.hasElements || !state.isTextured ||
+            state.drawPixelFormat !== PixelFormat.RGBA_8888 || state.frameBuffer.width !== 512) return;
+        const data = state.data, texture = state.texture, mip = texture.mipmap;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + (state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16));
+        if (mip.address !== address || mip.rowStride !== 512 || mip.textureWidth !== 512 || mip.textureHeight !== 512 ||
+            texture.swizzled || texture.mipmapMaxLevel || texture.filterMinification || texture.filterMagnification ||
+            data[Op.VERTEXTYPE] !== 0x800102 || data[Op.TFUNC] !== 0x103 || data[Op.PMSKA] !== 255 ||
+            state.depthTest.enabled || state.stencil.enabled || state.blending.enabled || state.logicOp.enabled) return;
+        const shift = texture.clut.shift;
+        if (shift > 16 || (shift & 7) || data[Op.PMSKC] !== (0xffffff ^ (255 << shift))) return;
+        const prev = clutSpriteRuns.get(this.batches);
+        if (this.batches.length && (!prev || prev.count !== this.batches.length || prev.address !== address ||
+            prev.count >= 64)) return;
+        const ptr = state.vertexAddress;
+        if (Memory.isVramAddress(ptr) || !this.memory.isValidAddress(ptr) || this.memory.availableAfterAddress(ptr) < 20) return;
+        // Draw the same unindexed pair we validated, even with concurrent CPU writes.
+        const vertices = this.memory.readGeBytes(ptr, 20).slice();
+        const [u,v,left,top,,u2,v2,right,bottom] = new Uint16Array(vertices.buffer);
+        if (left !== u || top !== v || right !== u2 || bottom !== v2 ||
+            left >= right || top >= bottom || right > 512 || bottom > 512 ||
+            address + bottom * 512 * 4 > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+        let channels = 1 << shift;
+        if (prev) {
+            if (top !== prev.top || bottom !== prev.bottom) return;
+            if (left < prev.right) {
+                if (left !== prev.left || right !== prev.right || (channels & prev.channels)) return;
+                channels |= prev.channels;
+            }
+        }
+        return {vertices, run: {address, left, right, top, bottom, channels, count: this.batches.length + 1}};
+    }
+
+    recordClutSprite(run: ClutSpriteRun) {
+        clutSpriteRuns.set(this.batches, run);
+    }
 
 	textureReadsRenderTarget(state: GpuState, forceTexture = false, footprint?: TextureFootprint) {
 		if (!this.colorTargets.size || (!forceTexture && !state.isTextured)) return false;
