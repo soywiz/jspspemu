@@ -1469,7 +1469,8 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    it('keeps subpixels in a tiled LCD copy only while the original render target is intact', async () => {
+    for (const grid of [false, true]) it('keeps subpixels until invalidation in a tiled LCD copy using ' +
+        (grid ? 'a modulated RGB565 grid with trailing texture rows' : 'a single row of RGB5551 slices'), async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
@@ -1494,13 +1495,25 @@ describe('WebGPU scaled edges', () => {
             data[Op.TEXADDR0] = address & 0xffffff;
             data[Op.TEXBUFWIDTH0] = 0x040200;
             data[Op.TSIZE0] = 0x0909;
-            data[Op.TWRAP] = 0x101;
+            data[Op.TWRAP] = grid ? 0 : 0x101;
             data[Op.TFLT] = 0;
-            data[Op.TFUNC] = 1;
-            data[Op.PSM] = PixelFormat.RGBA_5551;
+            data[Op.TFUNC] = grid ? 0x100 : 1;
+            data[Op.MATERIALAMBIENT] = 0xffffff;
+            data[Op.MATERIALALPHA] = 255;
+            data[Op.PSM] = grid ? PixelFormat.RGBA_5650 : PixelFormat.RGBA_5551;
+            if (grid) {
+                // A 512×512 texture extends into a second page below the visible image.
+                const extra = new FramebufferSnapshot(() => new Uint32Array(512 * 128), () => {}, packed);
+                frame['storeColor']({address: address + 512 * 272 * 4, stride: 512, width: 512, rows: 128,
+                    format: PixelFormat.RGBA_8888, bytes: 4}, extra, 0, 128);
+                extra.release();
+            }
             buffer.setRenderer({fastTextureScale: 2, captureTexture: frame.captureTexture.bind(frame)});
-            const vertices = Int16Array.of(0,0,0,0,0, 120,272,120,272,0, 120,0,120,0,0, 480,272,480,272,0);
-            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+            const vertices = grid ? Int16Array.of(
+                0,0,0,0,0, 240,136,240,136,0, 240,0,240,0,0, 480,136,480,136,0,
+                0,136,0,136,0, 240,272,240,272,0, 240,136,240,136,0, 480,272,480,272,0
+            ) : Int16Array.of(0,0,0,0,0, 120,272,120,272,0, 120,0,120,0,0, 480,272,480,272,0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), vertices.length / 5, new VertexInfo().setState(state));
             const batch = buffer.createBatch(state, PrimitiveType.Sprites);
             const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
             releaseResidentTexture(batch);

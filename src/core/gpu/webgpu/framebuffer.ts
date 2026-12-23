@@ -255,9 +255,12 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     coversDisplay(snapshot: FramebufferSnapshot) {
         const row = this.snapshots[0];
-        return this.snapshots.length === 1 && row.snapshot === snapshot && !row.offset && !row.first && !row.x &&
-            row.width === drawWidth && row.end === drawHeight && this.capturedRows === drawHeight && !this.wrapLast &&
-            this.stride === drawWidth && this.format === PixelFormat.RGBA_8888 && !row.packed16 && !row.depth && !row.sourceStride;
+        // A 512-row texture may include other snapshots below the 272 visible
+        // rows. An unfiltered, pixel-aligned LCD copy never samples that tail.
+        return row.snapshot === snapshot && !row.offset && !row.first && !row.x && row.width === drawWidth &&
+            row.end === drawHeight && this.capturedRows >= drawHeight && !this.wrapLast &&
+            this.stride === drawWidth && this.format === PixelFormat.RGBA_8888 && !row.packed16 && !row.depth &&
+            !row.sourceStride && !row.reinterpret && this.snapshots.every(other => other === row || other.first >= drawHeight);
     }
 
     upload(device: GPUDevice, encoder: GPUCommandEncoder, stats: GpuStats) {
