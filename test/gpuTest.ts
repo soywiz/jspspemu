@@ -5502,6 +5502,10 @@ describe('gpu', () => {
         memory.sw(base + 124 + 271 * 2048, 0x01020304);
         memory.sw(base + 128, 0x12341234);
         memory.sw(base + scratch - 4, 0x12344321);
+        let depthViews = 0;
+        memory.setVramAccessHandler(address => {
+            if (address >= base + 0xcc000 && address < base + 0x110000) depthViews++;
+        });
         let draws = 0;
         gpu.onDrawBatches.add((_, batches) => { draws += batches.length; gpu.sync(); });
         gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
@@ -5517,6 +5521,18 @@ describe('gpu', () => {
             assert.equal(memory.lw(base + 128), 0x12341234);
             assert.equal(memory.lw(base + scratch - 4), 0x12344321);
             assert.equal(gpu.state.vertexAddress, ram + 0x400 + 60);
+            assert.equal(depthViews, 1);
+            // A separate dirty word inside the bank but outside all sampled
+            // runs must stay lazy. The final row still uses its translated bank.
+            const gap = memory.mapVramAddress(base + 0x2cc000 + 64) + 32;
+            let resolved = false;
+            const pending = memory.deferVramWrite(gap, 4, 4, () => { resolved = true; });
+            gpu.listEnqueue(ram + 0x100, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(resolved, false);
+            assert.equal(memory.hasPendingVramWrite(gap, pending), true);
+            assert.equal(memory.lw(base + 124 + 271 * 2048), 0x7b020304);
             // Replay just the final sprite with an incompatible scissor, a
             // partial write mask, linear filtering, or the precise renderer.
             const last = commands.length - 2;

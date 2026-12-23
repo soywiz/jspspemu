@@ -224,6 +224,10 @@ export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInf
 
     const dst = memory.getPointerU32Array(destination, dstSize);
     const src = indexed ? undefined : memory.getPointerU32Array(source, srcSize);
+    // Reuse a single physical view for a resolved depth bank. If the bank
+    // contains pending pixels, resolve just the sampled runs as before.
+    const bank = indexed && memory.readableVramEnd(range.start) >= range.start + range.size
+        ? memory.getPointerU16Array(range.start, range.size) : undefined;
     const {snapshot, shift, mask, indexOffset} = texture.clut;
     const palette = new Uint16Array(snapshot.buffer, snapshot.byteOffset, snapshot.byteLength / 2);
     for (let row = 0; row < height; row++) {
@@ -236,9 +240,11 @@ export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInf
             } else dst.set(src.subarray(start, start + 16), out);
         } else {
             // Each aligned 32-byte run is contiguous even in a banked mirror.
-            const indices = memory.getPointerU16Array(source + row * srcPitch, 32);
+            const address = source + row * srcPitch;
+            const indices = bank ?? memory.getPointerU16Array(address, 32);
+            const first = bank ? (memory.mapVramAddress(address) - range.start) >>> 1 : 0;
             for (let i = 0; i < 16; i++) {
-                const color = palette[((indices[i] >>> shift) & mask) | indexOffset];
+                const color = palette[((indices[first + i] >>> shift) & mask) | indexOffset];
                 dst[out + i] = color | (color << 16);
             }
         }
