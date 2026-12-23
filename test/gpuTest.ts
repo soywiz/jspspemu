@@ -2510,7 +2510,7 @@ describe('gpu', () => {
 
     it('reuses resident color and stencil across swaps until the guest touches VRAM', async () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
-        let uploads = 0, stencilRestores = 0, stagingCopies = 0, downloads = 0;
+        let uploads = 0, stencilRestores = 0, stencilSaves = 0, stagingCopies = 0, downloads = 0;
         const presented: GPUTexture[] = [];
         let copySize: number[] = [];
         let lastCopy: number[] = [];
@@ -2524,7 +2524,7 @@ describe('gpu', () => {
             copyBufferToBuffer(_source: GPUBuffer, sourceOffset: number, _destination: GPUBuffer, destinationOffset: number, size: number) {
                 stagingCopies++;
                 lastCopy = [sourceOffset, destinationOffset, size];
-            }, copyTextureToBuffer() {}, finish() {},
+            }, copyTextureToBuffer() { stencilSaves++; }, finish() {},
             copyBufferToTexture() { stencilRestores++; },
             copyTextureToTexture(source: GPUTexelCopyTextureInfo, _dst: unknown, size: number[]) {
                 presented.push(source.texture);
@@ -2737,6 +2737,48 @@ describe('gpu', () => {
         frame.ensureColorRows(0, 33 * frame.ratio, encoder);
         assert.equal(stagingCopies - beforeSprite, 33);
         frame.dispose();
+
+        // The scene and its small effect each keep a separate depth plane.
+        // A second scene color shares the first plane and must evict its stencil.
+        const paired = new Framebuffer(device, canvas, new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE),
+            new GpuStats(), 2, false, lazyReadback as unknown as LazyFramebufferReadback);
+        const drawPair = (offset: number, z: number) => {
+            const size = offset === 0x154000 ? 64 : 512;
+            state.data[GpuOpCodes.FRAMEBUFPTR] = offset;
+            state.data[GpuOpCodes.FRAMEBUFWIDTH] = size;
+            state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            state.data[GpuOpCodes.REGION2] = state.data[GpuOpCodes.SCISSOR2] = (size - 1) | (Math.min(271, size - 1) << 10);
+            state.data[GpuOpCodes.VIEWPORTX1] = MathFloat.reinterpretFloatAsInt(size / 2) >>> 8;
+            state.data[GpuOpCodes.VIEWPORTY1] = MathFloat.reinterpretFloatAsInt(-Math.min(272, size) / 2) >>> 8;
+            state.data[GpuOpCodes.ZBUFPTR] = z;
+            state.data[GpuOpCodes.ZBUFWIDTH] = z === 0x110000 ? 512 : 64;
+            paired.select(state, true, encoder);
+            assert.equal(paired.rows, Math.min(272, size));
+            paired.markColorRows(0, paired.height);
+            paired.stage(encoder);
+            assert.equal(paired.readback(), true);
+        };
+        drawPair(0, 0x110000);
+        drawPair(0x154000, 0x158000);
+        stencilRestores = stencilSaves = 0;
+        drawPair(0, 0x110000);
+        drawPair(0x154000, 0x158000);
+        assert.equal(stencilRestores, 0);
+        assert.equal(stencilSaves, 0);
+        drawPair(0x88000, 0x110000);
+        assert.equal(stencilSaves, 1);
+        drawPair(0, 0x110000);
+        assert.equal(stencilSaves, 2);
+        assert.equal(stencilRestores, 2);
+        // Move the effect to a third depth plane, then reuse the original.
+        drawPair(0x154000, 0x15c000);
+        assert.equal(stencilSaves, 3);
+        assert.equal(stencilRestores, 3);
+        drawPair(0, 0x110000);
+        drawPair(0x154000, 0x158000);
+        assert.equal(stencilSaves, 4);
+        assert.equal(stencilRestores, 4);
+        paired.dispose();
 
         // A 512x320 render target is sampled into a separate 480x272 display.
         const tall = new Framebuffer(device, canvas, memory, new GpuStats(), 2, false,

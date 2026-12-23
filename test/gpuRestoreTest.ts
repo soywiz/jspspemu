@@ -95,7 +95,9 @@ describe('WebGPU framebuffer restore', () => {
                     words[plane+i] = (i * 41) & 65535;
                 }
                 src.unmap();
-                device.queue.writeBuffer(frame['surface'].stencil!, 0, new Uint8Array(frame.width * frame.height).fill(0xef));
+                device.queue.writeTexture({texture: frame.depth, aspect: 'stencil-only'},
+                    new Uint8Array(frame.width * frame.height).fill(0xef), {bytesPerRow: frame.width}, [frame.width, frame.height]);
+                frame['depthSurface'].pendingStencil = frame['surface'].stencil!;
                 const input = new FramebufferSnapshot(() => { throw new Error('Downloaded source'); }, () => src.destroy(), src);
                 frame.markColorRows(0, frame.height);
                 frame['depthStride'] = drawWidth;
@@ -547,6 +549,60 @@ describe('WebGPU framebuffer restore', () => {
             read.destroy();
         } finally {
             frame.dispose();
+            device.destroy();
+        }
+    });
+
+    it('keeps stencil with color when a cached depth plane is reused or evicted', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const lazy = {capture(size: number) {
+            const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            return {buffer, snapshot};
+        }};
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
+            lazy as unknown as LazyFramebufferReadback);
+        const read = device.createBuffer({size: frame.width * frame.height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const state = new GpuState();
+            state.data[GpuOpCodes.FRAMEBUFWIDTH] = state.data[GpuOpCodes.ZBUFWIDTH] = 512;
+            state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+            state.data[GpuOpCodes.ZTESTENABLE] = 1;
+            const draw = async (color: number, z: number, expected: number, clear?: number) => {
+                state.data[GpuOpCodes.FRAMEBUFPTR] = color;
+                state.data[GpuOpCodes.ZBUFPTR] = z;
+                const encoder = device.createCommandEncoder();
+                frame.select(state, false, encoder);
+                encoder.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                    {buffer: read, bytesPerRow: frame.width}, [frame.width, frame.height]);
+                if (clear !== undefined) encoder.beginRenderPass({...frame.pass, depthStencilAttachment: {
+                    ...frame.pass.depthStencilAttachment!, stencilLoadOp: 'clear', stencilClearValue: clear}}).end();
+                frame.markColorRows(0, frame.height);
+                frame.stage(encoder);
+                device.queue.submit([encoder.finish()]);
+                assert.equal(frame.readback(), true);
+                await read.mapAsync(GPUMapMode.READ);
+                const bytes = new Uint8Array(read.getMappedRange());
+                assert.equal(bytes[0], expected);
+                assert.equal(bytes[bytes.length - 1], expected);
+                read.unmap();
+            };
+            await draw(0, 0x110000, 0, 0x37);
+            await draw(0x88000, 0x154000, 0, 0xf2);
+            await draw(0, 0x110000, 0x37, 0x95);
+            // Move only depth twice, evicting the other color's plane.
+            await draw(0, 0x198000, 0x95);
+            await draw(0, 0x1dc000, 0x95);
+            await draw(0x88000, 0x1dc000, 0xf2, 0x18);
+            await draw(0, 0x110000, 0x95);
+            await draw(0x88000, 0x154000, 0x18);
+        } finally {
+            frame.dispose();
+            read.destroy();
             device.destroy();
         }
     });

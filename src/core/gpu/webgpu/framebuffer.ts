@@ -169,6 +169,7 @@ interface DepthSurface {
     view: GPUTextureView;
     depthView: GPUTextureView;
     stencilView: GPUTextureView;
+    pendingStencil?: GPUBuffer;
     alphaGroup?: GPUBindGroup;
 }
 
@@ -739,6 +740,20 @@ export class Framebuffer {
                 this.depthSurface.stride !== depth.bufferStride);
     }
 
+    // The host stencil aspect can keep the latest PSP alpha while its depth
+    // plane is idle. Save it only when the two attachments part ways.
+    private saveStencil(plane: DepthSurface, encoder?: GPUCommandEncoder) {
+        const buffer = plane.pendingStencil;
+        if (!buffer) return;
+        plane.pendingStencil = undefined;
+        // A CPU restore uses queue.writeTexture before the draw encoder is
+        // submitted. In that case the backup must already be on the queue.
+        const commands = encoder ?? this.device.createCommandEncoder();
+        commands.copyTextureToBuffer({texture: plane.texture, aspect: 'stencil-only'},
+            {buffer, bytesPerRow: this.width}, [this.width, this.height]);
+        if (!encoder) this.device.queue.submit([commands.finish()]);
+    }
+
     // Keep the scene depth when a small effect clears its own depth buffer.
     // Color swaps can share depth. Stencil, on the other hand, follows color.
     private selectDepth(state: GpuState, colorChanged: boolean, encoder: GPUCommandEncoder) {
@@ -759,13 +774,16 @@ export class Framebuffer {
         this.depthSurface = next;
         this.pass.depthStencilAttachment!.view = next.view;
         if (next.offset !== offset || next.stride !== stride) {
+            this.saveStencil(next);
             next.offset = offset;
             next.stride = stride;
             encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...this.pass.depthStencilAttachment!,
                 depthLoadOp: 'clear', depthClearValue: 1, stencilLoadOp: 'clear', stencilClearValue: 0}}).end();
         }
         const stencil = this.surface.stencil;
+        if (!colorChanged) this.saveStencil(next, encoder);
         if (!colorChanged && stencil) {
+            previous.pendingStencil = undefined;
             const buffer = {buffer: stencil, bytesPerRow: this.width};
             encoder.copyTextureToBuffer({texture: previous.texture, aspect: 'stencil-only'}, buffer, [this.width, this.height]);
             encoder.copyBufferToTexture(buffer, {texture: next.texture, aspect: 'stencil-only'}, [this.width, this.height]);
@@ -808,11 +826,19 @@ export class Framebuffer {
         return group;
     }
 
+    private discardStencil(buffer: GPUBuffer) {
+        if (this.depthSurface.pendingStencil === buffer) this.depthSurface.pendingStencil = undefined;
+        for (const plane of this.spareDepths) {
+            if (plane.pendingStencil === buffer) plane.pendingStencil = undefined;
+        }
+    }
+
     private disposeColorSurface(surface: ColorSurface) {
         if (this.presented === surface) this.presented = undefined;
         surface.probes?.dispose();
         surface.color.destroy();
         if (surface.stencil) {
+            this.discardStencil(surface.stencil);
             surface.stencil.destroy();
             this.stats.webgpuBufferCount--;
         }
@@ -845,6 +871,7 @@ export class Framebuffer {
 
     invalidateColor() {
         this.reloadColor = true;
+        this.depthSurface.pendingStencil = undefined;
         this.surface.write = undefined;
         this.surface.scanoutValid = false;
         this.surface.scanoutDirty = false;
@@ -1478,7 +1505,6 @@ export class Framebuffer {
 
     select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder, pageX?: number) {
         const changed = this.changesColor(state, pageX);
-        if (this.changesDepth(state, writesDepth)) this.selectDepth(state, changed, encoder);
         const restore = changed || this.reloadColor;
         this.reloadColor = false;
         if (changed) {
@@ -1486,6 +1512,7 @@ export class Framebuffer {
             this.surface = this.selectColorSurface(this.target);
             this.pass.colorAttachments = [this.surface.attachment];
         }
+        if (this.changesDepth(state, writesDepth)) this.selectDepth(state, changed, encoder);
         if (writesDepth) {
             this.depthClear = undefined;
             this.depthOffset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
@@ -1499,7 +1526,10 @@ export class Framebuffer {
             this.endDepthColumn = Math.max(this.endDepthColumn, scissor.drawRight + 1);
         }
         const target = this.target;
-        if (!target) return;
+        if (!target) {
+            this.saveStencil(this.depthSurface, encoder);
+            return;
+        }
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size, target.stride * target.bytes);
         const validBeforeWrite = this.surface.scanoutValid;
         if (dirty) this.invalidateScanout(dirty.start, dirty.end, undefined, target.stride * target.bytes, dirty.rowBytes);
@@ -1509,6 +1539,7 @@ export class Framebuffer {
         // touched by the CPU or another render target since they were drawn.
         const resident = !dirty && write && this.memory.hasPendingVramWrite(write.start, write.pending) ? write : undefined;
         if (target.format === PixelFormat.RGBA_5650) {
+            this.saveStencil(this.depthSurface, encoder);
             this.validColorRows = resident?.firstRow === 0 && resident.endRow === target.rows ? undefined :
                 {first: resident?.firstRow ?? target.rows, end: resident?.endRow ?? 0};
             const scissor = state.clipPlane;
@@ -1525,10 +1556,19 @@ export class Framebuffer {
         this.validColorRows = undefined;
         if ((resident?.firstRow === 0 && resident.endRow === target.rows) ||
             (!dirty && write && this.surface.scanoutValid && this.matchesDownloadedColor(write))) {
+            if (stencil && this.depthSurface.pendingStencil === stencil) return;
+            this.saveStencil(this.depthSurface, encoder);
+            for (const plane of this.spareDepths) {
+                if (plane.pendingStencil === stencil) this.saveStencil(plane, encoder);
+            }
             if (stencil) encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
                 {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
             return;
         }
+        // VRAM supersedes this color's old stencil, including any parked on
+        // a different depth plane. Other colors still need their own backup.
+        if (stencil) this.discardStencil(stencil);
+        this.saveStencil(this.depthSurface);
         if (changed && this.restoreColorFromSnapshots(target, encoder)) return;
         if (!restore && dirty?.rowBytes) {
             // Fog passes can rewrite the visible rows just to update stencil.
@@ -1657,6 +1697,8 @@ export class Framebuffer {
             {binding: 7, resource: {buffer: stencil}}, {binding: 9, resource: {buffer}},
         ]});
         const encoder = device.createCommandEncoder();
+        // The mask leaves the last 32 columns of the stencil buffer untouched.
+        this.saveStencil(this.depthSurface, encoder);
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, group);
@@ -2001,9 +2043,10 @@ export class Framebuffer {
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.mapped.size);
         else if (color) this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
-        const stencilBuffer = this.surface.stencil;
-        if (stencilBuffer && color) encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
-            {buffer: stencilBuffer, bytesPerRow: this.width}, [this.width,this.height]);
+        if (this.surface.stencil && color) {
+            this.depthSurface.pendingStencil = this.surface.stencil;
+            if (!deferred) this.saveStencil(this.depthSurface, encoder);
+        }
     }
 
     readback(): true | Promise<false> {
