@@ -5466,6 +5466,78 @@ describe('gpu', () => {
         assert.equal(draw(), undefined);
     });
 
+    it('combines consecutive depth masks while preserving every RGB word, scratch padding and list stalls', () => {
+        const {memory} = createSharedMemory(undefined, 0x10000);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, ram = Memory.MAIN_OFFSET, uncached = ram | 0x40000000;
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const op = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const prim = op(GpuOpCodes.PRIM, (PrimitiveType.Sprites << 16) | 2);
+        const scratch = 0x883c0, depth = 0x2cc000;
+        const commands = [
+            op(GpuOpCodes.BASE, 0x80000), op(GpuOpCodes.VERTEXTYPE, 0x800102), op(GpuOpCodes.VADDR, 0x4000),
+            op(GpuOpCodes.TEXTUREMAPENABLE, 1), op(GpuOpCodes.TFUNC, TextureEffect.Replace | 256),
+            op(GpuOpCodes.SCISSOR2, 479 | (271 << 10)), op(GpuOpCodes.TSIZE0, 0x909),
+            op(GpuOpCodes.TEXBUFWIDTH0, 0x40200), op(GpuOpCodes.CLUTADDR, 0x5000),
+            op(GpuOpCodes.CLUTADDRUPPER, 0x80000), op(GpuOpCodes.CMODE, 0xff04), op(GpuOpCodes.CLOAD, 16),
+        ];
+        const vertices: number[] = [];
+        let stall = 0;
+        for (let i = 0; i < 30; i++) {
+            const u = (i % 16) * 32 + (i >= 16 ? 16 : 0), x = (i % 8) * 32;
+            commands.push(op(GpuOpCodes.FRAMEBUFPTR, scratch), op(GpuOpCodes.FRAMEBUFWIDTH, 512),
+                op(GpuOpCodes.PSM, PixelFormat.RGBA_5650), op(GpuOpCodes.TEXADDR0, depth),
+                op(GpuOpCodes.TPSM, PixelFormat.PALETTE_T16), prim);
+            if (i === 1) stall = commands.length;
+            commands.push(op(GpuOpCodes.TFLUSH), op(GpuOpCodes.FRAMEBUFWIDTH, 256), op(GpuOpCodes.PSM, PixelFormat.RGBA_8888),
+                op(GpuOpCodes.TEXADDR0, 0), op(GpuOpCodes.TPSM, PixelFormat.RGBA_8888), prim,
+                op(GpuOpCodes.FRAMEBUFPTR, (i >> 3) * 512), op(GpuOpCodes.FRAMEBUFWIDTH, 1024),
+                op(GpuOpCodes.PSM, PixelFormat.RGBA_5650), op(GpuOpCodes.TEXADDR0, scratch),
+                op(GpuOpCodes.TPSM, PixelFormat.RGBA_5650), prim);
+            vertices.push(u,0,0,0,0, u+16,272,32,272,0, i*16,0,0,0,0, (i+1)*16,272,16,272,0, 0,0,x,0,0, 32,272,x+32,272,0);
+        }
+        commands.push(op(GpuOpCodes.END));
+        memory.getPointerU32Array(uncached, commands.length * 4).set(commands);
+        memory.getPointerU16Array(uncached + 0x4000, vertices.length * 2).set(vertices);
+        for (let i = 0; i < 256; i++) memory.sh(uncached + 0x5000 + i * 2, i * 257);
+        const scene = memory.getPointerU32Array(base, 272 * 2048);
+        for (let y = 0; y < 272; y++) for (let x = 0; x < 480; x++) {
+            const run = (x & 240) * 4 + ((x & 256) >> 3);
+            memory.sh(base + depth + y * 1024 + run + (x & 15) * 2, (y + x) * 2 + 1);
+        }
+        let invalidations = 0;
+        memory.invalidateDataRange.add(() => invalidations++);
+        gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
+        gpu.register();
+        try {
+            for (const pause of [false, true]) {
+                for (let i = 0; i < scene.length; i++) scene[i] = 0xab000000 | i;
+                memory.sw(base + scratch - 4, 123);
+                invalidations = 0;
+                const id = gpu.listEnqueue(ram, pause ? ram + stall * 4 : 0, 0, Stream.INVALID);
+                gpu.advanceLists();
+                if (pause) {
+                    assert.equal(scene[0], 0);
+                    assert.equal(scene[16], 0xab000010);
+                    assert.equal(memory.lwu(base + scratch), 0x10101010);
+                    gpu.updateStallAddr(id, 0);
+                }
+                Microtask.execute();
+                display.vblank.dispatch(1);
+                assert.equal(memory.lwu(base + scratch - 4), 123);
+                assert.equal(gpu.state.vertexAddress, ram + 0x4000 + vertices.length * 2);
+                for (let y = 0; y < 272; y++) {
+                    for (let x = 0; x < 512; x++) {
+                        const i = y * 512 + x;
+                        assert.equal(scene[i], (((x < 480 ? y + x : 0xab) << 24) | i) >>> 0);
+                        if (x >= 464 && x < 480) assert.equal(memory.lwu(base + scratch + y * 1024 + (x - 464) * 4), scene[i]);
+                    }
+                }
+                if (!pause) assert.equal(invalidations, 272 * 2);
+            }
+        } finally { gpu.unregister(); }
+    });
+
     it('copies narrow VRAM sprite strips with indexed depth, protected alpha and changing pixel widths', () => {
         const {memory} = createSharedMemory(undefined, 0x2000);
         const base = Memory.DEFAULT_FRAME_ADDRESS, ram = Memory.MAIN_OFFSET;

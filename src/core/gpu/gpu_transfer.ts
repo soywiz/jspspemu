@@ -174,17 +174,27 @@ function reduceVramStrip(memory: Memory, state: GpuState, format: VertexInfo, sc
 // Some effects use the last 64 bytes of each 1024-byte VRAM row as a
 // temporary strip, switching between 16-bit and 32-bit views on every draw.
 // Copy the actual columns instead of resolving an entire page at each switch.
+const short = (NumericEnum.Short << 7) | NumericEnum.Short;
+function supportsStrip(state: GpuState) {
+    const {data, texture} = state;
+    return state.isTextured && !texture.swizzled && !texture.fragment2X &&
+        !state.dithering.enabled && !state.logicOp.enabled && !state.stencil.enabled &&
+        !state.alphaTest.enabled && !state.colorTest.enabled && !(data[Op.PMSKC] & 0xffffff);
+}
+
 export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInfo, bilinearScale = 0, count = 2) {
-    const {data, texture, frameBuffer} = state;
-    const short = (NumericEnum.Short << 7) | NumericEnum.Short;
+    const {data, texture} = state;
     const type = data[Op.VERTEXTYPE] & 0xffffff;
-    if ((type & 0x7fffff) !== short || !state.isTextured || texture.swizzled ||
-        texture.fragment2X ||
-        state.dithering.enabled || state.logicOp.enabled || state.stencil.enabled ||
-        state.alphaTest.enabled || state.colorTest.enabled || (data[Op.PMSKC] & 0xffffff)) return;
+    if ((type & 0x7fffff) !== short || !supportsStrip(state)) return;
     if (bilinearScale && isTileReduction(state)) return reduceSpriteTiles(memory, state, vertex, bilinearScale, count);
     if (count !== 2 || texture.effect !== TextureEffect.Replace) return;
     if (type === short) return reduceVramStrip(memory, state, vertex, bilinearScale);
+    const strip = planStrip(memory, state);
+    if (strip) return executeStrip(memory, strip, texture.clut);
+}
+
+function planStrip(memory: Memory, state: GpuState) {
+    const {data, texture, frameBuffer} = state;
     if (texture.filterMinification || texture.filterMagnification || state.blending.enabled || state.depthTest.enabled) return;
 
     const mip = texture.mipmap, format = state.drawPixelFormat;
@@ -221,14 +231,22 @@ export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInf
         destination + dstSize > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
     const range = memory.vramMappedRange(source, srcSize);
     if (destination < range.start + range.size && range.start < destination + dstSize) return;
+    return {vertices, indexed, rgba, source, destination, srcPitch, pitch, srcSize, dstSize, range};
+}
 
+type Strip = NonNullable<ReturnType<typeof planStrip>>;
+type StripClut = GpuState['texture']['clut'];
+
+function executeStrip(memory: Memory, strip: Strip, clut: StripClut) {
+    const {vertices, indexed, rgba, source, destination, srcPitch, pitch, srcSize, dstSize, range} = strip;
+    const height = 272, stripBytes = 64;
     const dst = memory.getPointerU32Array(destination, dstSize);
     const src = indexed ? undefined : memory.getPointerU32Array(source, srcSize);
     // Reuse a single physical view for a resolved depth bank. If the bank
     // contains pending pixels, resolve just the sampled runs as before.
     const bank = indexed && memory.readableVramEnd(range.start) >= range.start + range.size
         ? memory.getPointerU16Array(range.start, range.size) : undefined;
-    const {snapshot, shift, mask, indexOffset} = texture.clut;
+    const {snapshot, shift, mask, indexOffset} = clut;
     const palette = new Uint16Array(snapshot.buffer, snapshot.byteOffset, snapshot.byteLength / 2);
     for (let row = 0; row < height; row++) {
         const out = row * pitch / 4;
@@ -253,6 +271,90 @@ export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInf
         memory.invalidateDataRange.dispatch(start, start + stripBytes);
     }
     return vertices;
+}
+
+// Register writes and jumps over inline vertices cannot observe intermediate
+// scratch values. All other commands (in particular CLOAD) end the run.
+export function continuesDepthStrips(op: Op) {
+    switch (op) {
+        case Op.PRIM: case Op.BASE: case Op.JUMP: case Op.VADDR: case Op.VERTEXTYPE:
+        case Op.TFLUSH: case Op.PSM: case Op.FRAMEBUFPTR: case Op.FRAMEBUFWIDTH:
+        case Op.TMODE: case Op.TPSM: case Op.TEXBUFWIDTH0: case Op.TEXADDR0: case Op.TSIZE0:
+        case Op.NOP: return true;
+        default: return false;
+    }
+}
+
+// A T16 depth lookup fills a scratch strip. An 8888 copy replaces RGB
+// while retaining stencil, then a 565 copy restores both halves of each
+// 32-bit word. Only the last scratch strip survives a complete pass.
+export class DepthStrips {
+    private readonly strips: Strip[] = [];
+
+    add(memory: Memory, state: GpuState) {
+        if ((state.data[Op.VERTEXTYPE] & 0xffffff) !== (0x800000 | short) ||
+            state.texture.effect !== TextureEffect.Replace || !supportsStrip(state)) return;
+        const strip = planStrip(memory, state);
+        if (!strip) return;
+        const n = this.strips.length;
+        const scratch = n ? this.strips[0].destination : strip.destination;
+        const scene = n > 1 ? this.strips[1].source : strip.source;
+        if (n % 3 === 0) {
+            if (!strip.indexed || strip.destination !== scratch || (n && (strip.source !== this.strips[0].source +
+                ((n / 3) % 16) * 64 + (n >= 48 ? 32 : 0)))) return;
+        } else if (n % 3 === 1) {
+            if (!strip.rgba || strip.destination !== scratch || strip.source !== scene + ((n - 1) / 3) * 64) return;
+        } else if (strip.rgba || strip.indexed || strip.source !== scratch ||
+            strip.destination !== this.strips[n - 1].source) return;
+        this.strips.push(strip);
+        return strip.vertices;
+    }
+
+    get complete() { return this.strips.length === 90; }
+
+    flush(memory: Memory, state: GpuState) {
+        const clut = state.texture.clut;
+        if (this.complete && this.merge(memory, clut)) return;
+        for (const strip of this.strips) executeStrip(memory, strip, clut);
+    }
+
+    private merge(memory: Memory, clut: StripClut) {
+        const {destination: scratch, source: depth, range, dstSize} = this.strips[0];
+        const scene = this.strips[1].source, size = 271 * 2048 + 480 * 4;
+        if ((depth & 0x3fff) || memory.vramTranslation !== 1024 ||
+            (depth & (3 * Memory.EDRAM_SIZE)) !== Memory.EDRAM_SIZE ||
+            (scene < range.start + range.size && range.start < scene + size)) return false;
+
+        // Resolve just the first sampled run before taking a physical view.
+        // A separate dirty range in a gap must not be pulled in by the merge.
+        const temp = memory.getPointerU32Array(scratch, dstSize);
+        if (memory.readableVramEnd(range.start) < range.start + range.size) {
+            memory.getPointerU16Array(depth, 32);
+            if (memory.readableVramEnd(range.start) < range.start + range.size) return false;
+        }
+        const bank = memory.getPointerU16Array(range.start, range.size);
+        const color = memory.getPointerU32Array(scene, size);
+        const {snapshot, shift, mask, indexOffset} = clut;
+        const palette = new Uint16Array(snapshot.buffer, snapshot.byteOffset, snapshot.byteLength / 2);
+        for (let y = 0; y < 272; y++) {
+            const row = y * 512;
+            for (let i = 0; i < 30; i++) {
+                const first = (memory.mapVramAddress(this.strips[i * 3].source + y * 1024) - range.start) >>> 1;
+                for (let x = 0; x < 16; x++) {
+                    const pixel = row + i * 16 + x;
+                    const alpha = palette[((bank[first + x] >>> shift) & mask) | indexOffset] >>> 8;
+                    color[pixel] = (color[pixel] & 0xffffff) | (alpha << 24);
+                }
+            }
+            temp.set(color.subarray(row + 464, row + 480), y * 256);
+            const a = scene + y * 2048, b = scratch + y * 1024;
+            memory.markVramWrite(a, 1920);
+            memory.invalidateDataRange.dispatch(a, a + 1920);
+            memory.markVramWrite(b, 64);
+            memory.invalidateDataRange.dispatch(b, b + 64);
+        }
+        return true;
+    }
 }
 
 export function transferUsesVram(strideAndAddress: number) {

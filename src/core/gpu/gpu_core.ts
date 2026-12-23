@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
-import { copyGeTransfer, copyVramStrip, geUploadRange, isTileReduction, transferUsesVram } from './gpu_transfer';
+import { continuesDepthStrips, copyGeTransfer, copyVramStrip, DepthStrips, geUploadRange, isTileReduction, transferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -473,8 +473,14 @@ export class PspGpuList {
 		let current4 = this.current4;
 		let localPrimCount = 0;
 		let stats = this.stats;
+        let strips: DepthStrips | undefined;
+        const flushStrips = () => {
+            strips?.flush(memory, state);
+            strips = undefined;
+        };
 		//let startTime = 0;
 		loop: while (totalCommandsLocal < 30000 && (stall4 === 0 || current4 !== stall4)) {
+            if (strips && Memory.isVramAddress(current4 << 2)) flushStrips();
 			if (this.gpu.readsRenderTarget(current4 << 2, 4)) {
 				this.finishPrimBatch();
 				if (this.gpu.renderBarrier(this)) break;
@@ -484,6 +490,8 @@ export class PspGpuList {
 			let instruction = this.commandWord(instructionPC4);
 			let op = (instruction >> 24) & 0xFF;
 			let p = instruction & 0xFFFFFF;
+            if (strips && (!continuesDepthStrips(op) || (op === Op.PRIM &&
+                (p !== ((PrimitiveType.Sprites << 16) | 2) || Memory.isVramAddress(state.vertexAddress))))) flushStrips();
 			
 			if (dumpFrameCommands) {
 				dumpFrameCommandsList.push(`${Op[op]}:${addressToHex(p)}`);
@@ -511,7 +519,14 @@ export class PspGpuList {
                     }
                     this.current4 = current4;
 					localPrimCount++;
-					if (this.prim(param24(p), tile?.vertices) == PrimAction.FLUSH_PRIM) {
+                    let queued: Uint8Array | undefined;
+                    if (!tile && p === ((PrimitiveType.Sprites << 16) | 2) &&
+                        (strips || state.texture.pixelFormat === PixelFormat.PALETTE_T16) && this.gpu.canCopyVramStrip) {
+                        strips ??= new DepthStrips();
+                        queued = strips.add(memory, state);
+                    }
+                    if (strips && (!queued || strips.complete)) flushStrips();
+					if (this.prim(param24(p), tile?.vertices, queued) == PrimAction.FLUSH_PRIM) {
 						this.finishPrimBatch(tile?.footprint);
 					}
 					current4 = this.current4;
@@ -654,6 +669,7 @@ export class PspGpuList {
 			state.data[op] = p;
 		}
 
+        if (strips) flushStrips();
 		this.current4 = current4;
 		this.finishPrimBatch();
 
@@ -705,7 +721,7 @@ export class PspGpuList {
         return indices;
     }
 
-	private prim(p: number, tile?: Uint8Array):PrimAction {
+	private prim(p: number, tile?: Uint8Array, queued?: Uint8Array):PrimAction {
         const vertexCount = param16(p, 0);
         const primitiveType = <PrimitiveType>param3(p, 16);
         const state = this.state;
@@ -748,7 +764,7 @@ export class PspGpuList {
         const drawType = DRAW_TYPE_CONV[primitiveType];
 
         if (primitiveType === PrimitiveType.Sprites && (vertexCount === 2 || isTileReduction(state)) && !tile && this.gpu.canCopyVramStrip) {
-            const vertices = copyVramStrip(this.memory, state, vertexInfo, this.gpu.fastReductionScale, vertexCount);
+            const vertices = queued ?? copyVramStrip(this.memory, state, vertexInfo, this.gpu.fastReductionScale, vertexCount);
             if (vertices) {
                 this.continuation.remember(vertexInfo, vertices, vertexSize, vertexCount);
                 state.vertexAddress += vertices.length;
