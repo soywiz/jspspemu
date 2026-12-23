@@ -1625,6 +1625,8 @@ export class PspGpu implements Component {
 	textureReadsRenderTarget(state: GpuState, forceTexture = false, footprint?: TextureFootprint) {
 		if (!this.colorTargets.size || (!forceTexture && !state.isTextured)) return false;
 		const texture = state.texture;
+        if (footprint?.wrappedRow !== undefined &&
+            this.readsRenderTarget(texture.mipmap.address + footprint.wrappedRow, texture.mipmap.rowStride * 4)) return true;
 		for (let level = 0; level <= texture.mipmapMaxLevel; level++) {
 			const mipmap = texture.mipmaps[level];
 			if (this.readsRenderTarget(mipmap.address, footprint?.bytes ?? mipmap.sizeInBytes)) return true;

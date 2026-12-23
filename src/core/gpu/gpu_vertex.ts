@@ -248,6 +248,8 @@ interface BatchRenderer extends TransferRenderer {
 export interface TextureFootprint {
     endRow: number;
     bytes: number;
+    filtered?: boolean;
+    wrappedRow?: number;
 }
 
 const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
@@ -585,10 +587,10 @@ export class OptimizedDrawBuffer {
     screenTile(state: GpuState, primitive: PrimitiveType, count: number, format: VertexInfo) {
         const sprite = primitive === PrimitiveType.Sprites && count === 2;
         const scale = batchRenderers.get(this)?.fastTextureScale;
-        // The linear reduction is exact at 2×. The projected CLUT32
-        // tile uses nearest sampling and stays within the LCD at 4× too.
+        // The linear reduction needs extra taps at 4×. The projected
+        // CLUT32 tile stays within the LCD at either scale.
         if ((!sprite && (primitive !== PrimitiveType.TriangleStrip || count !== 4)) || this.hasElements ||
-            !state.isTextured || (scale !== 2 && (sprite || scale !== 4))) return;
+            !state.isTextured || (scale !== 2 && scale !== 4)) return;
         const texture = state.texture, mip = texture.mipmap;
         if (!Memory.isVramAddress(mip.address) || texture.swizzled || texture.mipmapMaxLevel ||
             mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
@@ -602,7 +604,16 @@ export class OptimizedDrawBuffer {
             size > memory.availableAfterAddress(address)) return;
         // Validate and draw the same bytes even if the CPU is running concurrently.
         const vertices = memory.readGeBytes(address, size).slice();
-        if (mapsScreenRows(state, format, vertices)) return {vertices, footprint: screenRows};
+        if (!mapsScreenRows(state, format, vertices)) return;
+        if (!sprite || scale === 2) return {vertices, footprint: screenRows};
+        if (texture.filterMinification !== 1 || texture.filterMagnification !== 1) return;
+        const view = new DataView(vertices.buffer);
+        const vOffset = format.textureOffset + 2;
+        const endRow = view.getUint16(format.size + vOffset, true) + 2;
+        const pitch = mip.rowStride * 4;
+        const wrappedRow = texture.wrapV === WrapMode.Repeat && view.getUint16(vOffset, true) === 0 ?
+            (mip.sampledHeight - 1) * pitch : undefined;
+        return {vertices, footprint: {endRow, bytes: endRow * pitch, filtered: true, wrappedRow}};
     }
 
     discardAntialiasLines(state: GpuState, primitive: PrimitiveType) {
@@ -882,7 +893,7 @@ export class OptimizedBatch {
 		public indexLow: number, public indexHigh: number, footprint?: TextureFootprint
 	) {
 		this.stateData = captureContext(drawBuffer, state);
-        if (footprint) this.screenTile = true;
+        if (footprint && !footprint.filtered) this.screenTile = true;
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();
@@ -893,9 +904,17 @@ export class OptimizedBatch {
             const copyRows = primType === PrimitiveType.TriangleStrip && scale
                 ? this.nearestStripRows(state, scale) : blitRows;
             const rows = renderer && (footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state));
+            const skipWrappedRow = footprint?.filtered ? footprint.wrappedRow === undefined : copyRows !== undefined;
             const resident = renderer?.captureTexture(state.texture, typeof rows === 'object' ? rows.end : rows,
-                copyRows !== undefined, typeof rows === 'object' ? rows.first : undefined);
+                skipWrappedRow, typeof rows === 'object' ? rows.first : undefined);
             if (resident) residentTextures.set(this, resident);
+            else if (footprint?.wrappedRow !== undefined) {
+                const pitch = mipmap.rowStride * 4;
+                const image = new Uint8Array(footprint.wrappedRow + pitch);
+                image.set(memory.readBytes(mipmap.address, footprint.bytes));
+                image.set(memory.readBytes(mipmap.address + footprint.wrappedRow, pitch), footprint.wrappedRow);
+                this.textureData = image;
+            }
             else this.textureData = memory.readBytes(mipmap.address, footprint?.bytes ??
                 (blitRows ? blitRows * mipmap.rowStride * 4 : this.textureBytes(state)));
 			if (state.texture.mipmapMaxLevel) {

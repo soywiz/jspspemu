@@ -298,7 +298,7 @@ describe('gpu', () => {
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
-        const run = (scale: number, sprite: boolean, bottom = 272, linear = sprite, shift = 0, targetRow = 272) => {
+        const run = (scale: number, sprite: boolean, bottom = 272, linear = sprite, shift = 0, targetRow = 272, top = 102) => {
             const display = new DummyPspDisplay();
             const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
             gpu.drawBuffer.setRenderer({fastTextureScale: scale, captureTexture: () => undefined});
@@ -324,7 +324,7 @@ describe('gpu', () => {
             data[GpuOpCodes.TPSM] = sprite ? PixelFormat.RGBA_8888 : PixelFormat.PALETTE_T32;
             data[GpuOpCodes.TFLT] = linear ? 0x101 : 0;
             data[GpuOpCodes.VERTEXTYPE] = sprite ? 0x800102 : 0x183;
-            const input = sprite ? new Uint16Array([0,204,0,102,0, 32,bottom,16,136,0]) :
+            const input = sprite ? new Uint16Array([0,top*2,0,top,0, 32,bottom,16,136,0]) :
                 new Float32Array([0,204/512,-1,-0.5,1, 1/16,204/512,-0.875,-0.5,1,
                     0,bottom/512,-1,-1,1, 1/16,bottom/512,-0.875,-1,1]);
             memory.writeUint8Array(0x10100, new Uint8Array(input.buffer));
@@ -351,6 +351,10 @@ describe('gpu', () => {
         assert.equal(run(4, false, 272, true), 1);
         assert.equal(run(4, false, 272, false, 1/512), 1);
         assert.equal(run(4, true), 1);
+        assert.equal(run(4, true, 272, true, 0, 274, 102), 0);
+        assert.equal(run(4, true, 272, true, 0, 273, 102), 1);
+        assert.equal(run(4, true, 272, true, 0, 511, 102), 0);
+        assert.equal(run(4, true, 272, true, 0, 511, 0), 1);
         assert.equal(run(2, true), 0);
         assert.equal(run(2, false, 273), 1);
         assert.equal(run(2, false, 272, true), 1);
