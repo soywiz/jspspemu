@@ -4325,7 +4325,7 @@ describe('gpu', () => {
         assert.equal(recycled, 1);
     });
 
-    it('limits framebuffer reads for float through sprites and joined post-processing strips', () => {
+    it('limits framebuffer reads for float through sprites, strips and tiled triangles', () => {
         const memory = createMemory(0x1000), state = new GpuState(), data = state.data;
         data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
         data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
@@ -4360,6 +4360,20 @@ describe('gpu', () => {
         assert.equal(strip(272), 274);
         assert.equal(strip(271), undefined);
         assert.equal(strip(300), undefined);
+        const tiles = (lastV: number) => {
+            draw.reset();
+            for (let x = 0; x < 240; x += 60) {
+                const right = x + 60, v = right === 240 ? lastV : 272;
+                const vertices = Float32Array.of(x * 2, 0, x, 0, 0, x * 2, v, x, 136, 0, right * 2, 0, right, 0, 0,
+                    right * 2, 0, right, 0, 0, x * 2, v, x, 136, 0, right * 2, v, right, 136, 0);
+                draw.addVertices(new Uint8Array(vertices.buffer), 6, vertices.byteLength);
+            }
+            draw.createBatch(state, PrimitiveType.Triangles);
+            return rows;
+        };
+        assert.equal(tiles(272), 274);
+        assert.equal(tiles(271), undefined);
+        assert.equal(tiles(300), undefined);
         // A 1024-row TSIZE still addresses 512 rows. Through V is in texels.
         data[GpuOpCodes.TSIZE0] = 0x0a09;
         assert.equal(strip(272), 274);
@@ -4369,6 +4383,7 @@ describe('gpu', () => {
         draw.setRenderer({captureTexture: (_, end) => { rows = end; return undefined; }});
         assert.equal(strip(272), undefined);
         assert.equal(sprite(43.5), undefined);
+        assert.equal(tiles(272), undefined);
     });
 
     it('captures only the framebuffer rows a clamped through-mode strip can sample', () => {
@@ -6717,6 +6732,41 @@ describe('gpu', () => {
         };
         const frame = Array.from({length: 750}, (_, i) => draw(i));
         for (let i = 0; i < frame.length; i++) assert.ok(draw(i) === frame[i]);
+    });
+
+    it('bounds a through patch texture using the tessellated vertex format', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const list = 0x10000, vertices = 0x10100;
+        const source = memory.getPointerDataView(vertices, 160);
+        const controls = new Int16Array(source.buffer, source.byteOffset, source.byteLength / 2);
+        for (const [row, y] of [0, 45, 91, 136].entries()) {
+            for (let column = 0; column < 4; column++) {
+                controls.set([column * 160, y * 2, column * 80, y, 0], (row * 4 + column) * 5);
+            }
+        }
+        const op = GpuOpCodes, vertexType = NumericEnum.Short | (NumericEnum.Short << 7) | (1 << 23);
+        const commands = [
+            [op.VERTEXTYPE, vertexType], [op.VADDR, vertices], [op.PATCHDIVISION, 0x0104],
+            [op.TEXTUREMAPENABLE, 1], [op.TEXBUFWIDTH0, 0x040200], [op.TSIZE0, 0x0909],
+            [op.TPSM, PixelFormat.RGBA_8888], [op.TWRAP, 0x0101], [op.TFLT, 0x0101],
+            [op.BEZIER, 0x0404], [op.END, 0],
+        ];
+        commands.forEach(([opcode, value], i) => memory.sw(list + i * 4, (opcode << 24) | value));
+        const reads: (number | undefined)[] = [];
+        gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: (_, end) => { reads.push(end); return undefined; }});
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(reads.length, 1);
+            assert.equal(reads[0], 274);
+            assert.equal(gpu.state.data[op.VERTEXTYPE], vertexType);
+        } finally {
+            gpu.unregister();
+        }
     });
 
     it('draws consecutive Bézier patches with generated UVs and advances VADDR', () => {

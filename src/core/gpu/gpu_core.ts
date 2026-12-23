@@ -1027,8 +1027,15 @@ export class PspGpuList {
 		const patch = patches.tessellate(state, format, input, uCount, vCount, indices, edges);
 		this.gpu.drawBuffer.addVerticesData(patch.vertices, patch.vertices.length);
 		this.gpu.drawBuffer.addVerticesIndicesList(patch.elements);
-		const batch = this.gpu.drawBuffer.createBatch(state, patch.primitive);
-		batch.stateData[Op.VERTEXTYPE] = patch.vertexType;
+		// Texture capture inspects the tessellated vertices as the batch is built.
+		const controlVertexType = state.data[Op.VERTEXTYPE];
+		let batch: OptimizedBatch;
+		state.data[Op.VERTEXTYPE] = patch.vertexType;
+		try {
+			batch = this.gpu.drawBuffer.createBatch(state, patch.primitive);
+		} finally {
+			state.data[Op.VERTEXTYPE] = controlVertexType;
+		}
 		batch.patchBounds = patch.bounds;
 		this.gpu.queueBatch(batch);
 		if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);

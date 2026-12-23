@@ -1294,11 +1294,12 @@ export class OptimizedBatch {
         const texture = state.texture;
         const mip = texture.mipmap;
         const sprites = this.primType === PrimitiveType.Sprites;
-        const pair = this.primType === PrimitiveType.Triangles && this.indexCount === 6;
+        const triangles = this.primType === PrimitiveType.Triangles;
+        const pair = triangles && this.indexCount === 6;
         const point = this.primType === PrimitiveType.Points && this.indexCount === 1;
-        if ((!sprites && !pair && !point && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
+        if ((!sprites && !triangles && !point && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
             mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
-        if ((pair || point) && !this.drawBuffer.renderer?.fastTextureScale) return;
+        if ((triangles || point) && !this.drawBuffer.renderer?.fastTextureScale) return;
         const format = new VertexInfo().setState(state);
         if (point) {
             // A through point has one constant UV, even when replicated at
@@ -1310,9 +1311,12 @@ export class OptimizedBatch {
             const v = new DataView(data.buffer, data.byteOffset + this.dataLow, format.size).getUint16(format.textureOffset + 2, true);
             return (v >= 2 || texture.wrapV === WrapMode.Clamp) && v + 2 < mip.sampledHeight ? v + 2 : undefined;
         }
-        if (format.transform2D && !pair && format.position === NumericEnum.Float && format.texture === NumericEnum.Float) {
+        if (format.transform2D && format.position === NumericEnum.Float && format.texture === NumericEnum.Float) {
+            // Tiled reductions can use a triangle list with top and bottom
+            // vertices matching the same texture rows across every tile.
             return this.sampledFloatRows(texture, format);
         }
+        if (triangles && !pair) return;
         if (!format.transform2D && this.primType === PrimitiveType.TriangleStrip) {
             return this.sampledProjectedStripRows(state, format);
         }
