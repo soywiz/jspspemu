@@ -154,9 +154,9 @@ function panelBounds(input: Uint8Array, format: VertexInfo, indices: Uint32Array
 
 function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
     if (indices.length !== 4 || texture.mipmapMaxLevel || format.texture === NumericEnum.Byte) return;
-    const {textureWidth: width, bufferWidth, address, sampledWidth, sampledHeight} = texture.mipmap;
+    const {textureWidth: width, rowStride, address, sampledWidth, sampledHeight} = texture.mipmap;
     const atlas = texture.hasClut && texture.wrapU === WrapMode.Clamp && texture.wrapV === WrapMode.Clamp;
-    const slice = width < bufferWidth && Memory.isVramAddress(address) && texture.wrapU === WrapMode.Repeat &&
+    const slice = width < rowStride && Memory.isVramAddress(address) && texture.wrapU === WrapMode.Repeat &&
         !texture.swizzled && !texture.hasClut;
     if (!atlas && !slice) return;
     const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
@@ -782,7 +782,7 @@ export class WebGpuPspDrawDriver {
         const matrix = new Float32Array(16);
         if (projection) mat4.from4x3(matrix, texture.matrix);
         const mip = texture.mipmap;
-        const rowWidth = Math.min(mip.textureWidth, mip.bufferWidth);
+        const rowWidth = Math.min(mip.textureWidth, mip.rowStride);
         if (!rowWidth) return;
         const ratio = mip.textureWidth / rowWidth;
         const divisor = vertex.texture === NumericEnum.Byte ? 128 : vertex.texture === NumericEnum.Short && !vertex.transform2D ? 32768 : 1;
@@ -1049,7 +1049,7 @@ export class WebGpuPspDrawDriver {
                 (drawIndices.length >= 3 && this.fastMeshBatching && this.enableBilinear && isFilteredMipStrip(state, vs)));
         const merged = pullStrip && this.drawRatio === 1 && textured && vs.hasPosition && vs.hasTexture && !vs.hasIndex &&
             state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_COORDS &&
-            state.texture.mipmap.textureWidth <= state.texture.mipmap.bufferWidth
+            state.texture.mipmap.textureWidth <= state.texture.mipmap.rowStride
             ? joinUvStrips(data, indices, batches, slot, vs.size) : undefined;
         if (merged) input = verticesData.subarray(batch.dataLow, merged.last.dataHigh);
         if (!batch.immediate && (vs.hasNormal || vs.hasTexture) && input.length >= vs.size) {
@@ -1160,7 +1160,7 @@ export class WebGpuPspDrawDriver {
             ? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
         const spriteMip = state.texture.mipmap;
         const spriteTexturePlane = throughSprite && textured && vs.hasTexture && !morph && !batch.immediate &&
-            vs.position !== NumericEnum.Byte && spriteMip.bufferWidth > 0;
+            vs.position !== NumericEnum.Byte && spriteMip.rowStride > 0;
         const params = this.commands.params;
         const texture = state.texture;
         const sampling = texturePlanes && vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip &&
@@ -1168,7 +1168,7 @@ export class WebGpuPspDrawDriver {
             ? scaledStripSampling(input, vs, clipped?.indices ?? drawIndices, texture) : undefined;
         const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
-            Math.min(spriteMip.textureWidth, spriteMip.bufferWidth), spriteMip.textureHeight) : undefined;
+            Math.min(spriteMip.textureWidth, spriteMip.rowStride), spriteMip.textureHeight) : undefined;
         const elements = pullStrip ? merged?.joined ?? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
         // A hardware line is just one host sample wide at any resolution.
         // Keep the GE rasterizer for through lines and exact pixel coverage.
@@ -1331,7 +1331,7 @@ export class WebGpuPspDrawDriver {
             rgb('textureEnv', state.data[Op.TEC]);
             if (textureProjection) params.matrix('texMatrix', texture.matrix.subarray(0,12));
             else {
-                const width = Math.min(spriteMip.textureWidth,spriteMip.bufferWidth);
+                const width = Math.min(spriteMip.textureWidth,spriteMip.rowStride);
                 const matrix = this.texMat;
                 mat4.identity(matrix);
                 if (vs.transform2D) {

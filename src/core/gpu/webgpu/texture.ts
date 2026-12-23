@@ -186,7 +186,7 @@ export class TextureHandler {
         const textureState = state.texture;
         const mipmap = textureState.mipmap;
 
-        if (mipmap.bufferWidth == 0) return;
+        if (mipmap.rowStride == 0) return;
         if (mipmap.textureWidth == 0) return;
         if (mipmap.textureHeight == 0) return;
 

@@ -1400,6 +1400,30 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('uses the 16-byte row pitch of a narrow CLUT4 texture', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.MAIN_OFFSET + 0x100;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TPSM] = PixelFormat.PALETTE_T4;
+        data[Op.CMODE] = PixelFormat.RGBA_8888 | (15 << 8);
+        data[Op.TFLT] = 0;
+        new Uint32Array(state.texture.clut.snapshot.buffer).set([0, 0xff0000ff, 0xff00ff00, 0xffff0000]);
+        const texels = new Uint8Array(16 * 16).fill(0x33);
+        for (let row = 0; row < 16; row++) texels.fill(row & 1 ? 0x22 : 0x11, row * 16, row * 16 + 8);
+        memory.writeUint8Array(address, texels);
+        const vertices = Int16Array.of(0,0,0,0,0, 16,16,16,16,0);
+        buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+        const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+            const color = await pixels(driver);
+            for (let y = 0; y < 16; y++) assert.equal(color(3, y), y & 1 ? 0x00ff00 : 0x0000ff);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('bounds each joined through strip to its own palette tile while preserving repeat UVs', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

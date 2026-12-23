@@ -2217,6 +2217,30 @@ describe('gpu', () => {
         assert.equal(decoded.join(), source.join());
     });
 
+    it('aligns native texture pitches to complete 16-byte rows independently of TSIZE', () => {
+        const state = new GpuState(), data = state.data;
+        const mip = state.texture.mipmap;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TSIZE0] = 0x0504;
+        assert.equal(state.isTextured, false);
+        for (const [format, minimum] of [
+            [PixelFormat.RGBA_5650, 8], [PixelFormat.RGBA_5551, 8], [PixelFormat.RGBA_4444, 8],
+            [PixelFormat.RGBA_8888, 4], [PixelFormat.PALETTE_T4, 32], [PixelFormat.PALETTE_T8, 16],
+            [PixelFormat.PALETTE_T16, 8], [PixelFormat.PALETTE_T32, 4],
+        ]) {
+            data[GpuOpCodes.TPSM] = format;
+            for (const [width, stride] of [[0, minimum], [minimum - 1, minimum], [3 * minimum - 1, 2 * minimum]]) {
+                data[GpuOpCodes.TEXBUFWIDTH0] = 0x080000 | width;
+                assert.equal(state.isTextured, true);
+                assert.equal(mip.rowStride, stride);
+                assert.equal(mip.sampledWidth, Math.min(16, stride));
+                assert.equal(mip.sizeInBytes, 32 * 16 * stride / minimum);
+                data[GpuOpCodes.TEXBUFWIDTH0] |= 0x800;
+                assert.equal(mip.rowStride, (width & -minimum) + 0x800);
+            }
+        }
+    });
+
     it('includes the last partial swizzle tile in the capture without reading unused trailing rows', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.TMODE] = 1;
@@ -4724,10 +4748,10 @@ describe('gpu', () => {
         });
         const colors = Uint32Array.of(0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff);
         const snapshot = new FramebufferSnapshot(() => colors, undefined, {} as GPUBuffer);
-        frame.storeColor({address, width: 4, stride: 4, bytes: 2, format: PixelFormat.RGBA_5650}, snapshot, 0, 1);
+        frame.storeColor({address, width: 4, stride: 8, bytes: 2, format: PixelFormat.RGBA_5650}, snapshot, 0, 1);
         snapshot.release();
         const state = new GpuState();
-        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 4;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | 8;
         state.data[GpuOpCodes.TSIZE0] = 2;
         const views = [PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444].map(format => {
             state.data[GpuOpCodes.TPSM] = format;
@@ -4735,7 +4759,7 @@ describe('gpu', () => {
         });
         assert.equal(new Set(views).size, 3);
         for (const view of views) {
-            assert.equal(new Uint16Array(view.read().buffer).join(), [0x1f, 0x7e0, 0xf800, 0xffff].join());
+            assert.equal(new Uint16Array(view.read().buffer).subarray(0, 4).join(), [0x1f, 0x7e0, 0xf800, 0xffff].join());
             view.release();
         }
         memory.sh(address, 0);
@@ -7484,8 +7508,9 @@ describe('gpu', () => {
         data[op.TEXADDR2] = 0x20100;
         data[op.TWRAP] = 0x101;
         data[op.TFLT] = 0x104;
+        data[op.TEXBUFWIDTH1] ^= 8;
         assert.ok(texture.getDecodeKey(key) === key);
-        for (const [reg, bit] of [[op.TEXADDR1, 16], [op.TEXBUFWIDTH1, 0x10000], [op.TEXBUFWIDTH1, 8],
+        for (const [reg, bit] of [[op.TEXADDR1, 16], [op.TEXBUFWIDTH1, 0x10000], [op.TEXBUFWIDTH1, 32],
             [op.TSIZE1, 1], [op.TSIZE1, 0x100], [op.TMODE, 1], [op.TFLT, 4], [op.TFUNC, 0x100],
             [op.TPSM, 1], [op.CMODE, 4], [op.CLOAD, 0x40]]) {
             data[reg] ^= bit;
@@ -7516,8 +7541,9 @@ describe('gpu', () => {
         data[GpuOpCodes.TFLT] = 0x107;
         data[GpuOpCodes.TFUNC] = 0x100;
         data[GpuOpCodes.CMODE] = 0xff00 | PixelFormat.RGBA_8888;
-        const buffer = new ArrayBuffer(20 + 2048);
-        const palette = new Uint32Array(buffer, 20);
+        const level1 = 16 * 4, paletteOffset = level1 + 16 * 2;
+        const buffer = new ArrayBuffer(paletteOffset + 2048);
+        const palette = new Uint32Array(buffer, paletteOffset);
         palette[0] = 0xffffffff;
         palette[16] = 0xff00ff00;
         palette[256] = 0x10000000;
@@ -7527,8 +7553,8 @@ describe('gpu', () => {
             textures.startFrame();
             textures.bindTexture(new DrawParameters(), state, true, buffer, {
                 textureLow: 0, textureHigh: state.texture.mipmap.sizeInBytes,
-                mipmapRanges: [{offset: 16, length: state.texture.mipmaps[1].sizeInBytes}],
-                clutLow: 20, clutHigh: buffer.byteLength,
+                mipmapRanges: [{offset: level1, length: state.texture.mipmaps[1].sizeInBytes}],
+                clutLow: paletteOffset, clutHigh: buffer.byteLength,
             } as OptimizedBatchTransfer);
             textures.endFrame();
         };

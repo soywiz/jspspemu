@@ -379,10 +379,15 @@ export class MipmapState {
 	
 	get bufferWidth() { return param16(this.data[Op.TEXBUFWIDTH0 + this.index], 0); }
 	get rowStride() {
-		if (this.bufferWidth || this.index === 0) return this.bufferWidth;
+		const width = this.bufferWidth;
 		const format = this.texture.pixelFormat;
 		// A compressed mip can use the level width when its buffer width is omitted.
-		return dxtBlockSize(format) ? Math.min(this.textureWidth, 512) : 128 / PixelConverter.getSizeInBits(format);
+		if (dxtBlockSize(format)) return width || Math.min(this.textureWidth, 512);
+		if (format > PixelFormat.PALETTE_T32) return width;
+		// GE rows are aligned to 16 bytes even when TBW is too small to
+		// encode a complete row. Texture dimensions still come from TSIZE.
+		const alignment = 128 / PixelConverter.getSizeInBits(format);
+		return (width & -alignment) || alignment;
 	}
 	get address() { return param24(this.data[Op.TEXADDR0 + this.index]) | ((param8(this.data[Op.TEXBUFWIDTH0 + this.index], 16) << 24)) }
 	get addressEnd() { return this.address + this.sizeInBytes; }
@@ -503,7 +508,7 @@ export class TextureState {
             let i = 0;
             for (; i < count; i++) {
                 const level = this.mipmaps[i], offset = 5 + i * 4;
-                if (previous[offset] !== level.address || previous[offset + 1] !== level.bufferWidth ||
+                if (previous[offset] !== level.address || previous[offset + 1] !== level.rowStride ||
                     previous[offset + 2] !== level.textureWidth || previous[offset + 3] !== level.textureHeight) break;
             }
             if (i === count) return previous;
@@ -511,7 +516,7 @@ export class TextureState {
         const key = [this.pixelFormat, +this.swizzled, this.colorComponent, cmode, separate];
         for (let i = 0; i < count; i++) {
             const level = this.mipmaps[i];
-            key.push(level.address, level.bufferWidth, level.textureWidth, level.textureHeight);
+            key.push(level.address, level.rowStride, level.textureWidth, level.textureHeight);
         }
         return key;
     }
@@ -924,7 +929,8 @@ export class GpuState {
 	get clearFlags() { return param8(this.data[Op.CLEAR], 8); }
 
 	get isTextured() {
-		return this.texture.enabled && !this.clearing && this.texture.mipmap.bufferWidth !== 0;
+		const mip = this.texture.mipmap;
+		return this.texture.enabled && !this.clearing && (mip.bufferWidth !== 0 || mip.address !== 0);
 	}
 
 	get baseAddress() { return ((param24(this.data[Op.BASE]) << 8) & 0xff000000); }
