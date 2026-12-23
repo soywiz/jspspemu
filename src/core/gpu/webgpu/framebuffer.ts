@@ -610,6 +610,7 @@ export class Framebuffer {
     private endDepthColumn = 0;
     private firstColorRow: number;
     private endColorRow = 0;
+    private endColorColumn = 0;
     private endPaddingRow = 0;
     private validColorRows?: {first: number; end: number};
     private lastPixels?: Uint32Array;
@@ -816,17 +817,17 @@ export class Framebuffer {
         this.surface.scanoutDirty = false;
     }
 
-    private invalidateScanout(start: number, end: number, writer?: ColorSurface) {
+    private invalidateScanout(start: number, end: number, writer?: ColorSurface,
+                              writePitch = 0, writtenBytes = 0) {
         for (const surface of this.surfaces.values()) {
             const target = surface.target!;
             if (surface !== writer && target.address < end && target.address + scanoutSize(target) > start) {
-                // Side-by-side images overlap as flat byte ranges, but neither
-                // writes into the other's columns on any row of the same pitch.
-                const other = writer?.target;
+                // A scratch surface can occupy just the padding after the LCD.
+                // Only skip invalidation for a known span on a matching pitch.
                 const pitch = target.stride * target.bytes;
-                if (other && pitch === other.stride * other.bytes) {
+                if (writtenBytes && pitch === writePitch) {
                     const x = ((start - target.address) % pitch + pitch) % pitch;
-                    if (x >= target.width * target.bytes && x + other.width * other.bytes <= pitch) continue;
+                    if (x >= Math.min(target.width, lcdWidth) * target.bytes && x + writtenBytes <= pitch) continue;
                 }
                 surface.scanoutValid = false;
                 surface.scanoutDirty = false;
@@ -1466,7 +1467,7 @@ export class Framebuffer {
         const target = this.target;
         if (!target) return;
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size, target.stride * target.bytes);
-        if (dirty) this.invalidateScanout(dirty.start, dirty.end);
+        if (dirty) this.invalidateScanout(dirty.start, dirty.end, undefined, target.stride * target.bytes, dirty.rowBytes);
         if (!restore && !dirty) return;
         const {write, stencil} = this.surface;
         // If VRAM still points to this snapshot, those rows have not been
@@ -1840,6 +1841,7 @@ export class Framebuffer {
         const end = Math.ceil((y + height) / this.ratio);
         this.firstColorRow = Math.min(this.firstColorRow, Math.floor(y / this.ratio));
         this.endColorRow = Math.max(this.endColorRow, end);
+        this.endColorColumn = Math.max(this.endColorColumn, Math.ceil(right / this.ratio));
         if (right > lcdWidth * this.ratio) this.endPaddingRow = Math.max(this.endPaddingRow, end);
     }
 
@@ -1877,6 +1879,7 @@ export class Framebuffer {
             this.stagedNoWrites = false;
             this.firstColorRow = this.capacity;
             this.endColorRow = 0;
+            this.endColorColumn = 0;
             this.endPaddingRow = 0;
             this.depthStride = 0;
             this.endDepthRow = 0;
@@ -1924,13 +1927,16 @@ export class Framebuffer {
         if (color) {
             this.surface.write = this.storeColor(color.target, snapshot, color.first, color.end, color.supersedes);
             const {start, pending} = this.surface.write;
-            this.invalidateScanout(start, pending.end, this.surface);
+            const {stride, width, bytes} = color.target;
+            this.invalidateScanout(start, pending.end, this.surface, stride * bytes,
+                Math.min(width, this.endColorColumn || width) * bytes);
             const valid = this.validColorRows;
             this.surface.scanoutValid = color.target.rows >= drawHeight && (!valid || (valid.first === 0 && valid.end >= drawHeight));
             this.surface.scanoutDirty = true;
         }
         this.firstColorRow = this.capacity;
         this.endColorRow = 0;
+        this.endColorColumn = 0;
         this.endPaddingRow = 0;
         if (this.depthStride) this.storeDepth(this.depthOffset, this.depthStride, snapshot);
         this.depthStride = 0;

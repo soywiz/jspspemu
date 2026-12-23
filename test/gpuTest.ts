@@ -2341,6 +2341,24 @@ describe('gpu', () => {
         assert.equal(surface.scanoutValid, false);
     });
 
+    it('keeps the scaled LCD across pitched writes to its padding but rejects a spill into visible pixels', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x88000, pitch = 1024;
+        const target = {address, stride: 512, width: 512, rows: 272, bytes: 2, size: pitch * 272, format: PixelFormat.RGBA_5551};
+        const surface = {target, scanoutValid: true, scanoutDirty: true};
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {surfaces: new Map([[address, surface]])});
+        const start = address + 960, end = start + pitch * 271 + 64;
+        const scratch = {target: {address: start, width: 256, stride: 256, bytes: 4}};
+        frame.invalidateScanout(start, end, undefined, pitch, 64);
+        assert.ok(surface.scanoutValid && surface.scanoutDirty);
+        frame.invalidateScanout(start, end, scratch, pitch, 64);
+        assert.ok(surface.scanoutValid && surface.scanoutDirty);
+        for (const [left, stride, bytes] of [[start - 2, pitch, 64], [start, pitch, 68], [start, 512, 64], [start, pitch, 0]]) {
+            surface.scanoutValid = surface.scanoutDirty = true;
+            frame.invalidateScanout(left, end, undefined, stride, bytes);
+            assert.ok(!surface.scanoutValid && !surface.scanoutDirty);
+        }
+    });
+
     it('keeps depth testing for through-mode draws outside the configured Z range', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.MINZ] = 10000;
@@ -6617,6 +6635,25 @@ describe('gpu', () => {
         span(1, NaN);
         assert.equal(clip(), scissor);
         assert.equal(clipProjectedSpriteRows(scissor, vertices, stride / 2, -136, 136, 2), scissor);
+    });
+
+    it('bounds the written columns of all projected sprites in a narrow target', () => {
+        const stride = ProjectedSpriteBuffer.stride;
+        const vertices = new Float32Array(stride * 2);
+        const rect = {x: 0, y: 0, width: 1920, height: 1088};
+        const clip = () => clipProjectedSpriteRows(rect, vertices, stride, -136, 136, 4, 240, 240);
+        for (const i of [0, stride]) {
+            vertices[i] = -1;
+            vertices[i + stride / 4] = 16 / 240 - 1;
+            vertices[i + 1] = 1;
+            vertices[i + stride / 4 + 1] = 1 - 16 / 136;
+        }
+        assert.equal(clip().width, 64);
+        assert.equal(clip().height, 65);
+        vertices[stride] = 17 / 240 - 1;
+        assert.equal(clip().width, 68);
+        vertices[stride] = NaN;
+        assert.equal(clip(), rect);
     });
 
     it('limits a sprite with a full-screen scissor to the rows it can touch', () => {

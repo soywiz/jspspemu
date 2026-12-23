@@ -245,18 +245,27 @@ function unwrappedSpriteBounds(view: DataView, format: VertexInfo, indices: Uint
 }
 
 export function clipProjectedSpriteRows(rect: Rect, vertices: ArrayBufferView, stride: number,
-                                        scale: number, center: number, ratio: number): Rect {
-    if (vertices.byteLength !== stride * 4) return rect;
+                                        scale: number, center: number, ratio: number, scaleX = 0, centerX = 0): Rect {
+    if (!vertices.byteLength || stride < 8 || stride % 4 || vertices.byteLength % (stride * 4)) return rect;
     // ProjectedSpriteBuffer writes the snapped diagonal first. The other
-    // two corners repeat its Y coordinates, even when the UVs rotate.
+    // two corners repeat its coordinates, even when the UVs rotate.
     const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
-    const a = (view.getFloat32(4, true) * scale + center) * ratio;
-    const b = (view.getFloat32(stride + 4, true) * scale + center) * ratio;
-    if (!Number.isFinite(a) || !Number.isFinite(b)) return rect;
+    let top = Infinity, bottom = -Infinity, right = -Infinity;
+    for (let i = 0; i < vertices.byteLength; i += stride * 4) {
+        const a = (view.getFloat32(i + 4, true) * scale + center) * ratio;
+        const b = (view.getFloat32(i + stride + 4, true) * scale + center) * ratio;
+        top = Math.min(top, a, b);
+        bottom = Math.max(bottom, a, b);
+        right = Math.max(right, view.getFloat32(i, true) * scaleX, view.getFloat32(i + stride, true) * scaleX);
+    }
+    if (!Number.isFinite(top) || !Number.isFinite(bottom) || !Number.isFinite(right)) return rect;
     // Keep a host pixel on both sides for shader rounding.
-    const y = Math.max(rect.y, Math.floor(Math.min(a, b)) - 1);
-    const end = Math.min(rect.y + rect.height, Math.ceil(Math.max(a, b)) + 1);
-    return {...rect, y, height: Math.max(0, end - y)};
+    const y = Math.max(rect.y, Math.floor(top) - 1);
+    const end = Math.min(rect.y + rect.height, Math.ceil(bottom) + 1);
+    // An integer edge reconstructed from NDC may drift by a few ULPs.
+    // The next sample is half a host pixel beyond that edge.
+    const width = scaleX ? Math.min(rect.width, Math.ceil((right + centerX) * ratio - 0.125) - rect.x) : rect.width;
+    return {...rect, y, width: Math.max(0, width), height: Math.max(0, end - y)};
 }
 
 // Adjacent upright sprites copy a complete LCD page in row-major order.
@@ -1314,10 +1323,11 @@ export class WebGpuPspDrawDriver {
             if (state.clearing && depth && !morph && !region.left && !region.row && this.frame.allowLazyReadback) {
                 this.frame.depthClear = throughDepthClear(region.rect, vertices, vs, elements, ratio);
             }
-        } else if (projectedSprite && !this.preciseBlending && elements.length === 6 && regions.length === 1) {
+        } else if (projectedSprite && !this.preciseBlending && regions.length === 1 &&
+            (elements.length === 6 || this.frame.colorStride < drawWidth)) {
             const region = regions[0];
             writtenRows = clipProjectedSpriteRows(region.rect, vertices, stride, viewport.height,
-                viewport.y - offset.y + region.row, ratio);
+                viewport.y - offset.y + region.row, ratio, viewport.width, viewport.x - offset.x);
             if (!writtenRows.height) return;
         }
         // Probes and post-processing strips often keep the LCD scissor on much smaller
@@ -1330,16 +1340,19 @@ export class WebGpuPspDrawDriver {
             writtenRows = clipWrappedSprite(regions[0].rect, bounds, 0, 0);
             if (point && !writtenRows) return;
         }
-        // A HUD quad can have a scissor wider than the LCD. Through sprites
-        // have no horizontal bias. Exclude expanded or projected triangles.
+        // A HUD quad or scratch sprite can have a scissor wider than the
+        // image. Through sprites have no horizontal bias.
         else if (vs.transform2D && !batch.immediate && !vs.hasWeight && !morph && !wrap && !rasterized &&
             (throughSprite || (triangle && ratio > 1 && !this.preciseBlending)) &&
-            elements.length === 6 && regions.length === 1 && this.frame.colorStride === drawWidth) {
+            elements.length === 6 && regions.length === 1 && !regions[0].left) {
             const rect = regions[0].rect;
-            if (rect.x < lcdWidth * ratio && rect.x + rect.width > lcdWidth * ratio) {
+            const narrow = throughSprite && this.frame.colorStride < drawWidth;
+            if (narrow || (this.frame.colorStride === drawWidth && rect.x < lcdWidth * ratio && rect.x + rect.width > lcdWidth * ratio)) {
                 const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
                 const bounds = throughVertexBounds(view, vs, elements, 0, ratio);
-                if (bounds && bounds.right <= lcdWidth * ratio) writtenRows = {...rect, width: lcdWidth * ratio - rect.x};
+                if (bounds && bounds.right <= lcdWidth * ratio) {
+                    writtenRows = {...rect, width: Math.max(0, (narrow ? bounds.right : lcdWidth * ratio) - rect.x)};
+                }
             }
         }
         let primitive = 0;
