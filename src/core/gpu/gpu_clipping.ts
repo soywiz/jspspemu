@@ -132,7 +132,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         (depthClamp || (viewport.z >= Math.abs(viewport.depth) && viewport.z + Math.abs(viewport.depth) <= 65535));
     // Stay inside the GE guard band even when a point is outside the frustum.
     // Reserve a pixel for fixed-point rounding plus 1% for the reciprocal.
-    const guard = depthClamp && !sprites ? 0.99 * Math.min(
+    const guard = !sprites ? 0.99 * Math.min(
         (Math.min(viewport.x, guardBandLimit - viewport.x) - 1) / Math.abs(viewport.width),
         (Math.min(viewport.y, guardBandLimit - viewport.y) - 1) / Math.abs(viewport.height)) : 0;
     let matrixMagnitude = 0;
@@ -165,7 +165,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         const start = index * vertex.size + vertex.positionOffset;
         const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
         if (safeViewport) {
-            const mask = coarseClipMask(matrix, x, y, z, matrixMagnitude, guard);
+            const mask = coarseClipMask(matrix, x, y, z, matrixMagnitude, guard, depthClamp);
             if (mask === 0) continue;
             if (mask > 0) {
                 flags[index] = mask;
@@ -399,7 +399,7 @@ export function projectTriangles(state: GpuState, matrix: Float32Array, format: 
     return {vertices: output.subarray(0, dest), fog: fog?.subarray(0, dest / format.size)};
 }
 
-function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number, guard: number) {
+function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number, guard: number, depthClamp: boolean) {
     // Use the full float24 transform whenever rounding could change a plane
     // comparison. The magnitude bound includes terms that cancel in the dot.
     const margin = Math.max(Math.abs(x), Math.abs(y), Math.abs(z), 1) * matrixMagnitude / 4096;
@@ -409,6 +409,10 @@ function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, m
     const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
     const xy = Math.max(Math.abs(cx), Math.abs(cy));
     if (Math.max(xy, Math.abs(cz)) + margin < w) return 0;
+    // Outside X or Y the same Z guarantee as for an interior vertex
+    // still applies. Without depth clamping keep the precise screen-Z
+    // test for points at or beyond either depth plane.
+    if (!depthClamp && !(Math.abs(cz) + margin < w)) return -1;
     if (!(w > margin && xy + margin < (w - margin) * guard &&
         Math.abs(Math.abs(cx) - w) > margin && Math.abs(Math.abs(cy) - w) > margin &&
         Math.abs(Math.abs(cz) - w) > margin)) return -1;

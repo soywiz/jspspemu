@@ -2296,6 +2296,41 @@ describe('gpu', () => {
         });
     });
 
+    it('classifies side planes without depth clamping but still rejects vertices outside the depth or screen range', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VIEWPORTZ1] = float24(-32767.5);
+        state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767.5);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        const mesh = Float32Array.of(1.5,0,0, 1.5,0.5,0, 1.5,-0.5,0, 0,0,0);
+        const indices = Uint32Array.of(0,1,2, 1,2,3);
+        const clip = () => clipPrimitives(state, matrix, format, new Uint8Array(mesh.buffer), PrimitiveType.Triangles, indices);
+        let transforms = 0;
+        const exponents = new Proxy(Float64Array, {construct(target, args, newTarget) {
+            if (args[0] === 16) transforms++;
+            return Reflect.construct(target, args, newTarget);
+        }});
+        Object_definePropertyTemporarilly(globalThis, 'Float64Array', {configurable: true, value: exponents}, () => {
+            assert.equal(clip()?.indices.join(), '1,2,3');
+            assert.equal(transforms, 0);
+            mesh[5] = 1;
+            assert.equal(clip()?.indices.join(), '1,2,3');
+            assert.ok(transforms > 0);
+            for (const z of [-1.25, 1.25]) {
+                mesh[5] = z;
+                assert.equal(clip()?.indices.length, 0);
+            }
+            mesh[5] = 0;
+            mesh[3] = 10;
+            assert.equal(clip()?.indices.length, 0);
+        });
+    });
+
     it('counts new display frames once even when the host checks the same buffer again', () => {
         const stats = new GpuStats();
         const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};
