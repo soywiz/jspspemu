@@ -521,6 +521,11 @@ export class WebGpuPspDrawDriver {
         return !this.disposed && this.enableLazyReadback && !this.preciseBlending && this.frame.copyVram(transfer);
     }
 
+    applyDepthMask(scene: number, depth: number, scratch: number, clut: TextureState['clut']) {
+        return !this.disposed && this.enableLazyReadback && !this.preciseBlending &&
+            this.frame.applyDepthMask(scene, depth, scratch, clut);
+    }
+
     private setLastTransfer(transfer: BatchesTransfer | null) {
         if (this.lastTransfer === transfer) return;
         this.lastTransfer?.batches.forEach(releaseResidentTexture);

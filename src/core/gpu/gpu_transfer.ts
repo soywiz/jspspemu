@@ -312,18 +312,29 @@ export class DepthStrips {
 
     get complete() { return this.strips.length === 90; }
 
-    flush(memory: Memory, state: GpuState) {
+    flush(memory: Memory, state: GpuState, renderer?: TransferRenderer) {
         const clut = state.texture.clut;
-        if (this.complete && this.merge(memory, clut)) return;
+        if (this.complete && this.merge(memory, clut, renderer)) return;
         for (const strip of this.strips) executeStrip(memory, strip, clut);
     }
 
-    private merge(memory: Memory, clut: StripClut) {
+    private merge(memory: Memory, clut: StripClut, renderer?: TransferRenderer) {
         const {destination: scratch, source: depth, range, dstSize} = this.strips[0];
         const scene = this.strips[1].source, size = 271 * 2048 + 480 * 4;
         if ((depth & 0x3fff) || memory.vramTranslation !== 1024 ||
             (depth & (3 * Memory.EDRAM_SIZE)) !== Memory.EDRAM_SIZE ||
             (scene < range.start + range.size && range.start < scene + size)) return false;
+        if (renderer?.applyDepthMask?.(scene, range.start, scratch, clut)) {
+            // The scene remains current in its render target. Only scratch
+            // may have replaced pixels belonging to another surface.
+            for (let y = 0; y < 272; y++) {
+                const a = scene + y * 2048, b = scratch + y * 1024;
+                memory.invalidateDataRange.dispatch(a, a + 1920);
+                memory.markVramWrite(b, 64);
+                memory.invalidateDataRange.dispatch(b, b + 64);
+            }
+            return true;
+        }
 
         // Resolve just the first sampled run before taking a physical view.
         // A separate dirty range in a gap must not be pulled in by the merge.
@@ -459,6 +470,7 @@ export interface VramTransfer {
 
 export interface TransferRenderer {
     copyVram?(transfer: VramTransfer): boolean;
+    applyDepthMask?(scene: number, depth: number, scratch: number, clut: StripClut): boolean;
 }
 
 export function copyGeTransfer(memory: Memory, data: Uint32Array, command: number, renderer?: TransferRenderer) {

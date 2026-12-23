@@ -11,6 +11,79 @@ import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/fra
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('applies depth CLUT strips to resident stencil and preserves the final scratch copy without reading the scene', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0xcc000, scratch = base + 0x883c0;
+        const plane = drawWidth * 272;
+        const state = new GpuState();
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = drawWidth;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        state.data[GpuOpCodes.CMODE] = 0x105f0c;
+        const clut = state.texture.clut;
+        for (let i = 0; i < 512; i++) clut.snapshot[2*i+1] = i * 31 + (i >> 8);
+        for (const scale of [1, 2, 3, 4]) {
+            const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+            let downloads = 0, output: GPUBuffer | undefined;
+            const packed = new Uint32Array(plane);
+            const lazy = {capture(size: number) {
+                const buffer = output = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+                const snapshot = new FramebufferSnapshot(() => { downloads++; return packed; }, () => buffer.destroy(), buffer);
+                return {buffer, snapshot};
+            }};
+            const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), scale, false,
+                lazy as unknown as LazyFramebufferReadback);
+            const read = device.createBuffer({size: plane * 4 + frame.width * frame.height,
+                usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            try {
+                const init = device.createCommandEncoder();
+                frame.select(state, false, init);
+                device.queue.submit([init.finish()]);
+                const src = device.createBuffer({size: plane * snapshotBytesPerPixel, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+                const words = new Uint32Array(src.getMappedRange());
+                for (let i = 0; i < plane; i++) {
+                    words[i] = 0xef000000 | i;
+                    words[plane+i] = (i * 41) & 65535;
+                }
+                src.unmap();
+                device.queue.writeBuffer(frame['surface'].stencil!, 0, new Uint8Array(frame.width * frame.height).fill(0xef));
+                const input = new FramebufferSnapshot(() => { throw new Error('Downloaded source'); }, () => src.destroy(), src);
+                frame.markColorRows(0, frame.height);
+                frame['depthStride'] = drawWidth;
+                frame['depthOffset'] = offset;
+                frame['endDepthRow'] = 272;
+                frame['storeSnapshot'](input);
+                assert.equal(frame.applyDepthMask(base, base + offset + 0x4000, scratch, clut), false);
+                assert.equal(frame.applyDepthMask(base, base + offset, scratch, clut), true);
+                assert.equal(downloads, 0);
+                const copy = device.createCommandEncoder();
+                copy.copyBufferToBuffer(output!, 0, read, 0, plane * 4);
+                copy.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                    {buffer: read, offset: plane * 4, bytesPerRow: frame.width}, [frame.width,frame.height]);
+                device.queue.submit([copy.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const bytes = read.getMappedRange();
+                packed.set(new Uint32Array(bytes, 0, plane));
+                const stencil = new Uint8Array(bytes, plane * 4);
+                for (let i = 0; i < plane; i++) {
+                    const x = i % drawWidth, y = Math.floor(i / drawWidth);
+                    const alpha = x < 480 ? clut.snapshot[(((i * 41 >> 3) & 0x5f) | 256) * 2 + 1] : 0xef;
+                    assert.equal(packed[i], ((alpha << 24) | i) >>> 0);
+                    for (let v = 0; v < scale; v++) for (let u = 0; u < scale; u++) {
+                        assert.equal(stencil[(y * scale + v) * frame.width + x * scale + u], alpha);
+                    }
+                }
+                assert.equal(memory.lwu(scratch + 271 * 1024 + 60), packed[271 * drawWidth + 479]);
+                assert.equal(memory.lwu(scratch), packed[464]);
+                assert.equal(memory.lwu(scratch + 64), 0);
+                assert.equal(memory.lwu(base + 64), packed[16]);
+                assert.equal(downloads, 1);
+            } finally { read.destroy(); frame.dispose(); }
+        }
+        device.destroy();
+    });
+
     it('reads repeated RGBA probes from the new snapshot, including stencil and a moving second sample', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

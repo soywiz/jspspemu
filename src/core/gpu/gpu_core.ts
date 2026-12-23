@@ -475,7 +475,7 @@ export class PspGpuList {
 		let stats = this.stats;
         let strips: DepthStrips | undefined;
         const flushStrips = () => {
-            strips?.flush(memory, state);
+            strips?.flush(memory, state, this.gpu.drawBuffer.renderer);
             strips = undefined;
         };
 		//let startTime = 0;

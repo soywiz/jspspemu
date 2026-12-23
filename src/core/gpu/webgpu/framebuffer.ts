@@ -482,6 +482,37 @@ fn applyClut(@builtin(global_invocation_id) id: vec3u) {
 
 override restoreScale: u32;
 
+// Four native pixels per invocation. Both halves of the translated depth
+// bank are already in display order in the original pack() snapshot.
+@compute @workgroup_size(8, 8)
+fn applyDepthMask(@builtin(global_invocation_id) id: vec3u) {
+    let first = id.y * 512u + id.x * 4u;
+    var alpha: array<u32, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        let word = restorePixels[first + i];
+        if id.x >= 120u {
+            pixels[first + i] = word;
+        } else {
+            let z = restorePixels[clut.offset + first + i];
+            alpha[i] = clut.colors[(z >> clut.shift) & 255u];
+            pixels[first + i] = (word & 0xffffffu) | (alpha[i] << 24u);
+        }
+    }
+    if id.x >= 120u { return; }
+    // Expand only stencil. Retain the original high-resolution RGB and
+    // leave the 32 columns of scaled padding completely untouched.
+    for (var x = 0u; x < restoreScale; x++) {
+        var value = 0u;
+        for (var i = 0u; i < 4u; i++) {
+            value |= alpha[(4u * x + i) / restoreScale] << (8u * i);
+        }
+        for (var y = 0u; y < restoreScale; y++) {
+            let row = (id.y * restoreScale + y) * 128u * restoreScale;
+            restoreStencil[row + id.x * restoreScale + x] = value;
+        }
+    }
+}
+
 override decodeFormat: u32;
 override rgbaSource: bool = false;
 @compute @workgroup_size(8, 8)
@@ -578,6 +609,7 @@ export class Framebuffer {
     private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline[];
     private readonly clutPipelines: GPUComputePipeline[] = [];
+    private depthMask?: {pipeline: GPUComputePipeline; buffer: GPUBuffer; data: Uint32Array<ArrayBuffer>};
     private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
@@ -1557,6 +1589,91 @@ export class Framebuffer {
         return true;
     }
 
+    applyDepthMask(scene: number, depth: number, scratch: number, clut: TextureState['clut']) {
+        const {target, memory, device, lazyReadback} = this;
+        const {write, stencil} = this.surface;
+        if (!this.restoreRGBA || !this.allowLazyReadback || !lazyReadback || !stencil ||
+            !target || target.address !== scene || target.format !== PixelFormat.RGBA_8888 ||
+            target.width !== drawWidth || target.stride !== drawWidth || target.rows !== drawHeight ||
+            this.capacity !== drawHeight || this.reloadColor || this.endColorRow || this.depthStride ||
+            !write?.snapshot.buffer || write.firstRow || write.endRow !== drawHeight ||
+            !memory.hasPendingVramWrite(scene, write.pending) || memory.hasCpuVramWrites(scene, target.size) ||
+            memory.hasCpuVramWrites(depth, drawWidth * drawHeight * 2) || (this.transfers?.size ?? 0) >= 16) return false;
+        let aligned = false;
+        for (const [pending, source] of this.depthWrites) {
+            if (source.snapshot === write.snapshot && source.base === depth && source.translation === 1024 &&
+                source.stride === drawWidth && source.rows === drawHeight && memory.hasPendingVramWrite(depth, pending)) {
+                aligned = true;
+                break;
+            }
+        }
+        if (!aligned) return false;
+        const output = lazyReadback.capture(this.packed.size, {firstColorRow: 0, colorRows: drawHeight,
+            columns: drawWidth, depthRows: 0, stencil: true});
+        if (!output) return false;
+        if (!this.depthMask) {
+            const data = new Uint32Array(7 + 256);
+            const pipeline = device.createComputePipeline({layout: 'auto', compute: {module: this.transferModule,
+                entryPoint: 'applyDepthMask', constants: {restoreScale: this.ratio}}});
+            const buffer = device.createBuffer({size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+            this.stats.webgpuBufferCount++;
+            this.depthMask = {pipeline, buffer, data};
+        }
+        const {pipeline, buffer, data} = this.depthMask;
+        const {snapshot, shift, mask, indexOffset} = clut;
+        data[0] = shift;
+        data[1] = drawWidth * drawHeight;
+        for (let i = 0; i < 256; i++) data[7 + i] = snapshot[((i & mask) | indexOffset) * 2 + 1];
+        device.queue.writeBuffer(buffer, 0, data);
+        const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+            {binding: 3, resource: {buffer: output.buffer}}, {binding: 5, resource: {buffer: write.snapshot.buffer}},
+            {binding: 7, resource: {buffer: stencil}}, {binding: 9, resource: {buffer}},
+        ]});
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(drawWidth / 32, drawHeight / 8);
+        pass.end();
+        encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
+            {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
+        this.surface.probes?.stage(encoder, output.buffer, 0, drawHeight);
+        device.queue.submit([encoder.finish()]);
+        this.markColorRows(0, this.height, lcdWidth * this.ratio);
+        this.storeSnapshot(output.snapshot);
+        // The last 16 pixels of every row are still observable through scratch.
+        this.deferVramCopy(output.snapshot, (lcdWidth - 16) * 4, scratch, 1024, 64, drawHeight);
+        return true;
+    }
+
+    private deferVramCopy(snapshot: FramebufferSnapshot, offset: number, dst: number, dstPitch: number,
+                          widthBytes: number, height: number, packed16?: SnapshotRows['packed16']) {
+        const transfers = this.transfers ??= new Map();
+        const size = (height - 1) * dstPitch + widthBytes;
+        const copy = snapshot.retain((destination, pixels) => {
+            if (packed16) {
+                const words = new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
+                for (let y = 0; y < height; y++) {
+                    const srcRow = offset / 2 + y * drawWidth, dstRow = y * dstPitch / 2;
+                    for (let x = 0; x < widthBytes / 2; x++) {
+                        const pixel = pixels[srcRow + x];
+                        words[dstRow + x] = PixelConverter.packFramebufferColor(packed16.format, pixel, 0, pixel >>> 24);
+                    }
+                }
+                return;
+            }
+            for (let y = 0; y < height; y++) {
+                const row = pixels.byteOffset + offset + y * drawWidth * 4;
+                destination.set(new Uint8Array(pixels.buffer, row, widthBytes), y * dstPitch);
+            }
+        });
+        const pending = this.memory.deferVramWrite(dst, size, dstPitch, destination => {
+            transfers.delete(pending);
+            copy(destination);
+        }, dst, {writtenRowBytes: widthBytes, replaceOverlaps: true});
+        transfers.set(pending, {snapshot, offset, packed16});
+    }
+
     // Keep an immutable view of a color rectangle across TRXKICK. A game can
     // draw over the original pixels before copying the saved rectangle back.
     copyVram({src, srcPitch, dst, dstPitch, widthBytes, height}: VramTransfer) {
@@ -1565,30 +1682,8 @@ export class Framebuffer {
         // Many small copies can retain the same large snapshot. Bound the
         // number of ranges that every subsequent restore has to inspect.
         if (transfers.size >= 16) return false;
-        const size = (height - 1) * dstPitch + widthBytes;
         const defer = (snapshot: FramebufferSnapshot, offset: number, packed16?: SnapshotRows['packed16']) => {
-            const copy = snapshot.retain((destination, pixels) => {
-                if (packed16) {
-                    const words = new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
-                    for (let y = 0; y < height; y++) {
-                        const srcRow = offset / 2 + y * drawWidth, dstRow = y * dstPitch / 2;
-                        for (let x = 0; x < widthBytes / 2; x++) {
-                            const pixel = pixels[srcRow + x];
-                            words[dstRow + x] = PixelConverter.packFramebufferColor(packed16.format, pixel, 0, pixel >>> 24);
-                        }
-                    }
-                    return;
-                }
-                for (let y = 0; y < height; y++) {
-                    const row = pixels.byteOffset + offset + y * drawWidth * 4;
-                    destination.set(new Uint8Array(pixels.buffer, row, widthBytes), y * dstPitch);
-                }
-            });
-            const pending = this.memory.deferVramWrite(dst, size, dstPitch, destination => {
-                transfers.delete(pending);
-                copy(destination);
-            }, dst, {writtenRowBytes: widthBytes, replaceOverlaps: true});
-            transfers.set(pending, {snapshot, offset, packed16});
+            this.deferVramCopy(snapshot, offset, dst, dstPitch, widthBytes, height, packed16);
             return true;
         };
         for (const [pending, source] of transfers) {
@@ -2171,6 +2266,10 @@ export class Framebuffer {
         this.mapped.destroy();
         this.packRows.destroy();
         this.stats.webgpuBufferCount -= 3;
+        if (this.depthMask) {
+            this.depthMask.buffer.destroy();
+            this.stats.webgpuBufferCount--;
+        }
         if (this.decodedPixels) {
             this.decodedPixels.destroy();
             this.stats.webgpuBufferCount--;
