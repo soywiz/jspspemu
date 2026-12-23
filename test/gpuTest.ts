@@ -346,6 +346,11 @@ describe('gpu', () => {
             return result;
         };
         assert.equal(run(2, false), 0);
+        assert.equal(run(4, false), 0);
+        assert.equal(run(4, false, 273), 1);
+        assert.equal(run(4, false, 272, true), 1);
+        assert.equal(run(4, false, 272, false, 1/512), 1);
+        assert.equal(run(4, true), 1);
         assert.equal(run(2, true), 0);
         assert.equal(run(2, false, 273), 1);
         assert.equal(run(2, false, 272, true), 1);

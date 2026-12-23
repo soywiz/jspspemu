@@ -584,8 +584,11 @@ export class OptimizedDrawBuffer {
 	
     screenTile(state: GpuState, primitive: PrimitiveType, count: number, format: VertexInfo) {
         const sprite = primitive === PrimitiveType.Sprites && count === 2;
+        const scale = batchRenderers.get(this)?.fastTextureScale;
+        // The linear reduction is exact at 2×. The projected CLUT32
+        // tile uses nearest sampling and stays within the LCD at 4× too.
         if ((!sprite && (primitive !== PrimitiveType.TriangleStrip || count !== 4)) || this.hasElements ||
-            !state.isTextured || batchRenderers.get(this)?.fastTextureScale !== 2) return;
+            !state.isTextured || (scale !== 2 && (sprite || scale !== 4))) return;
         const texture = state.texture, mip = texture.mipmap;
         if (!Memory.isVramAddress(mip.address) || texture.swizzled || texture.mipmapMaxLevel ||
             mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
