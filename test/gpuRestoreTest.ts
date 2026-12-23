@@ -1032,8 +1032,11 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    for (const mixed of [false, true]) it('looks up independent queued CLUT32 palettes from ' +
-        (mixed ? 'overlapping 565 and 8888 targets' : 'a narrow 8888 target'), async () => {
+    for (const {kind, mixed, band} of [
+        {kind: 'a narrow 8888 target', mixed: false, band: false},
+        {kind: 'overlapping 565 and 8888 targets', mixed: true, band: false},
+        {kind: 'an interior band of an 8888 target', mixed: false, band: true},
+    ]) it('looks up independent queued CLUT32 palettes from ' + kind, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -1071,9 +1074,9 @@ describe('WebGPU framebuffer restore', () => {
                 overlay.release();
             }
             const state = new GpuState();
-            state.data[GpuOpCodes.TEXADDR0] = firstRow * width * 4;
+            state.data[GpuOpCodes.TEXADDR0] = band ? 0 : firstRow * width * 4;
             state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
-            state.data[GpuOpCodes.TSIZE0] = 0x0606;
+            state.data[GpuOpCodes.TSIZE0] = band ? 0x0706 : 0x0606;
             state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
             const encoder = device.createCommandEncoder();
             const queued = [0, 8, 16, 24].map(shift => {
@@ -1084,11 +1087,12 @@ describe('WebGPU framebuffer restore', () => {
                 for (let i = 0; i < palette.length; i++) palette[i] = Math.imul(i + shift, 0x1234567);
                 const expected = PixelConverter.decode(PixelFormat.PALETTE_T32, new Uint8Array(indices.buffer),
                     new Uint32Array(indices.length), state.texture.hasAlpha, palette, clut.indexOffset, shift, clut.mask);
-                const source = frame.captureTexture(state.texture)!;
+                const source = (band ? frame.captureTexture(state.texture, endRow, false, firstRow) : frame.captureTexture(state.texture))!;
                 palette.fill(0);
                 source.upload(device, encoder, stats);
                 const read = device.createBuffer({size: expected.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
-                encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, width]);
+                encoder.copyTextureToBuffer({texture: source['texture']!, origin: [0, band ? firstRow : 0]},
+                    {buffer: read, bytesPerRow: width * 4}, [width, width]);
                 return {source, expected, read};
             });
             device.queue.submit([encoder.finish()]);

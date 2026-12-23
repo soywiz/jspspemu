@@ -1029,22 +1029,25 @@ export class Framebuffer {
         return this.captureClut(texture, strips, rows, wrapLast, firstRow);
     }
 
-    private captureColorClut(texture: TextureState, endRow?: number) {
+    private captureColorClut(texture: TextureState, endRow?: number, first = 0) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         if (!this.restoreRGBA || !sampledWidth || sampledWidth !== rowStride || (address & Memory.EDRAM_SIZE)) return;
         // A nearest copy can read just the visible rows of a power-of-two
         // CLUT32 texture. A wrapped linear filter can also tap the last row.
-        const wrapFilter = texture.wrapV === WrapMode.Repeat && ((texture.filterMinification | texture.filterMagnification) & 1);
+        const linear = (texture.filterMinification | texture.filterMagnification) & 1;
+        if (first && (linear || first < 0 || endRow === undefined || first >= endRow || endRow > sampledHeight)) return;
+        const wrapFilter = texture.wrapV === WrapMode.Repeat && linear;
         const rows = wrapFilter ? sampledHeight : endRow ?? sampledHeight;
         const physical = this.memory.mapVramAddress(address);
         for (const {target, snapshot, start, pending, firstRow, endRow: limit} of this.colorWrites.values()) {
             if (target.format !== PixelFormat.RGBA_8888 || target.stride !== rowStride || target.width < sampledWidth) continue;
             const y = (physical - target.address) / (rowStride * 4);
-            // The complete view must still belong to one color snapshot.
-            if (!Number.isInteger(y) || y < firstRow || y + rows > limit ||
+            // An exact nearest sprite may use an interior band. Keep its
+            // original V coordinates while skipping untouched rows above it.
+            if (!Number.isInteger(y) || y + first < firstRow || y + rows > limit ||
                 !this.memory.hasPendingVramWrite(start, pending)) continue;
-            return this.captureClut(texture, [{snapshot, offset: y * drawWidth,
-                first: 0, end: rows, x: 0, width: sampledWidth}], rows);
+            return this.captureClut(texture, [{snapshot, offset: (y + first) * drawWidth,
+                first, end: rows, x: 0, width: sampledWidth}], rows, false, first);
         }
 
         // A 16-bit pass can replace just the first columns of an 8888
@@ -1138,7 +1141,7 @@ export class Framebuffer {
             // Only a bounded sprite band supplies both edges of the CLUT16 lookup.
             return this.captureHalfwordClut(texture, firstRow === undefined ? undefined : endRow, firstRow);
         }
-        if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture, endRow);
+        if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture, endRow, firstRow);
         if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;
         const address = this.memory.mapVramAddress(mip.address);
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;

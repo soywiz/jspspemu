@@ -942,7 +942,8 @@ export class OptimizedBatch {
         return rows * pitch;
     }
 
-    private sampledSpriteRows(texture: TextureState, format: VertexInfo, view: DataView) {
+    private sampledSpriteRows(state: GpuState, format: VertexInfo, view: DataView) {
+        const texture = state.texture;
         const scale = batchRenderers.get(this.drawBuffer)?.fastTextureScale;
         const mip = texture.mipmap, stride = format.size;
         if (!scale || scale > 4 || mip.sampledHeight !== mip.textureHeight ||
@@ -983,13 +984,20 @@ export class OptimizedBatch {
             const top = view.getInt16(pos + 2, true);
             // Clipping an offset 1:1 copy at a screen edge only removes
             // texels. A nearest lookup needs no taps in the following surface.
-            if (colorClut && nearest && !repeat && x >= -512 && right <= 1024 && top >= -512 && height <= 1024 &&
+            if ((indexedCopy || (colorClut && nearest && !repeat)) && x >= -512 && right <= 1024 && top >= -512 && height <= 1024 &&
                 width > 0 && height > top && v <= mip.sampledHeight && v - first === height - top &&
                 view.getUint16(uv + stride, true) - view.getUint16(uv, true) === width) {
+                // The last tile may extend below the render area. At 1:1
+                // every scissored destination row removes one source row.
+                const end = indexedCopy ? Math.min(v, first + state.clipPlane.drawBottom + 1 - top) : v;
+                if (end <= first) return;
                 earliest = Math.min(earliest, first);
-                last = Math.max(last, v);
+                last = Math.max(last, end);
                 continue;
             }
+            // Other eligible CLUT32 sprites below start at row zero. A
+            // mixed batch must include them as well as any interior bands.
+            if (indexedCopy) earliest = 0;
             if (x < 0 || right > 1024 || width <= 0 || height <= 0 || v >= mip.sampledHeight) return;
             if (colorClut) {
                 // Post-processing can look up each color channel in narrow
@@ -1044,7 +1052,7 @@ export class OptimizedBatch {
                 last = Math.max(last, repeat && nearest ? v : Math.min(mip.sampledHeight, v + 2));
             } else return;
         }
-        if (colorClut) return {first: earliest, end: last};
+        if (colorClut || indexedCopy) return {first: earliest, end: last};
         return last;
     }
 
@@ -1265,7 +1273,7 @@ export class OptimizedBatch {
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-        if (sprites) return this.sampledSpriteRows(texture, format, view);
+        if (sprites) return this.sampledSpriteRows(state, format, view);
         const indices = this.drawBuffer.indices.subarray(this.indexLow, this.indexHigh);
         if (quad) {
             // For a top-aligned quad V depends only on Y. Reserve a margin for

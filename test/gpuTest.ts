@@ -3651,6 +3651,51 @@ describe('gpu', () => {
         releaseResidentTexture(batch);
     });
 
+    it('keeps nearest CLUT32 bands inside a partial framebuffer without reading earlier rows', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {}, clutPipelines: [{}],
+        });
+        const pixels = Uint32Array.from({length: drawWidth * 272}, (_, i) => Math.imul(i, 0x13579bdf));
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: drawWidth, width: drawWidth, rows: 272, format: PixelFormat.RGBA_8888, bytes: 4},
+            snapshot, 63, 129);
+        snapshot.release();
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T32;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        draw.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+        const sprites = Uint16Array.of(32,64,32,64,0, 64,128,64,128,0, 64,64,64,64,0, 96,128,96,128,0);
+        draw.addSpriteVertices(new Uint8Array(sprites.buffer), 4, new VertexInfo().setState(state));
+        const batch = draw.createBatch(state, PrimitiveType.Sprites);
+        const source = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(source);
+        assert.equal(downloads, 0);
+        assert.equal(frame.captureTexture(state.texture, 128, false, 62), undefined);
+        assert.equal(frame.captureTexture(state.texture, 130, false, 64), undefined);
+        // The last 64-row tile extends beyond the inclusive scissor. Its
+        // texture coordinates start 32 rows below the destination.
+        data[GpuOpCodes.SCISSOR2] = 479 | (96 << 10);
+        const tail = Uint16Array.of(32,112,32,80,0, 64,176,64,144,0);
+        draw.addSpriteVertices(new Uint8Array(tail.buffer), 2, new VertexInfo().setState(state));
+        const clipped = draw.createBatch(state, PrimitiveType.Sprites);
+        assert.ok(getResidentTexture(clipped));
+        assert.equal(downloads, 0);
+        releaseResidentTexture(clipped);
+        data[GpuOpCodes.TFLT] = 0x101;
+        assert.equal(frame.captureTexture(state.texture, 128, false, 64), undefined);
+        const saved = new Uint32Array(source.read().buffer);
+        assert.equal(saved[64 * drawWidth + 32], pixels[64 * drawWidth + 32]);
+        assert.equal(saved[128 * drawWidth - 1], pixels[128 * drawWidth - 1]);
+        releaseResidentTexture(batch);
+    });
+
     it('retains the original CLUT32 words when a 16-bit pass covers the start of every row', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
