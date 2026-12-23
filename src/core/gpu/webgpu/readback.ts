@@ -92,10 +92,10 @@ export class FramebufferSnapshot {
 
     // The staging buffer can already be recycled. Only compare pixels that
     // have actually been downloaded, without starting another GPU readback.
-    matchesColor(words: Uint32Array) {
+    matchesColor(words: Uint32Array, mask = -1) {
         const pixels = this.pixels;
         if (!pixels || words.length > pixels.length) return false;
-        for (let i = 0; i < words.length; i++) if (pixels[i] !== words[i]) return false;
+        for (let i = 0; i < words.length; i++) if ((pixels[i] ^ words[i]) & mask) return false;
         return true;
     }
 

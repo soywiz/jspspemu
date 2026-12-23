@@ -457,7 +457,7 @@ fn pack(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(5) var<storage, read> restorePixels: array<u32>;
 @group(0) @binding(6) var restoreColor: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(7) var<storage, read_write> restoreStencil: array<u32>;
-struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32 }
+struct RestoreRect { origin: vec2u, width: u32, height: u32, format: u32, stencilOnly: u32 }
 @group(0) @binding(8) var<uniform> rect: RestoreRect;
 struct TextureClut { shift: u32, offset: u32, rows: u32, pitch: u32, x: u32, width: u32, firstRow: u32, colors: array<u32> }
 @group(0) @binding(9) var<storage, read> clut: TextureClut;
@@ -535,7 +535,7 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
             pixel = expand16(word, rect.format);
         }
         // Full-width native RGBA uses a single buffer-to-texture copy.
-        if rect.format != ${PixelFormat.RGBA_8888}u || restoreScale > 1u || rect.width != size.x {
+        if rect.stencilOnly == 0u && (rect.format != ${PixelFormat.RGBA_8888}u || restoreScale > 1u || rect.width != size.x) {
             textureStore(restoreColor, dst + vec2u(lane, 0), unpack4x8unorm(pixel));
         }
         stencil |= (pixel >> 24u) << (lane * 8u);
@@ -1468,6 +1468,7 @@ export class Framebuffer {
         const target = this.target;
         if (!target) return;
         const dirty = this.memory.takeCpuVramWrites(target.address, target.size, target.stride * target.bytes);
+        const validBeforeWrite = this.surface.scanoutValid;
         if (dirty) this.invalidateScanout(dirty.start, dirty.end, undefined, target.stride * target.bytes, dirty.rowBytes);
         if (!restore && !dirty) return;
         const {write, stencil} = this.surface;
@@ -1496,7 +1497,13 @@ export class Framebuffer {
             return;
         }
         if (changed && this.restoreColorFromSnapshots(target, encoder)) return;
-        if (!restore && dirty?.rowBytes && this.uploadColorPatch(target, encoder, dirty)) return;
+        if (!restore && dirty?.rowBytes) {
+            // Fog passes can rewrite the visible rows just to update stencil.
+            // Retain subpixels only if all RGB bytes still match the download.
+            const stencilOnly = validBeforeWrite && write && this.ratio > 1 && dirty.start === target.address &&
+                dirty.rowBytes >= lcdWidth * 4 && this.matchesDownloadedColor(write, 0xffffff);
+            if (this.uploadColorPatch(target, encoder, dirty, stencilOnly)) return;
+        }
         // A full, tightly packed target already has the input layout of the
         // snapshot restore shader. Upload guest pixels once, then expand both
         // color and stencil at render scale on the GPU.
@@ -1512,7 +1519,7 @@ export class Framebuffer {
         this.uploadColorRows(target, 0, target.rows);
     }
 
-    private matchesDownloadedColor(write: ColorWrite) {
+    private matchesDownloadedColor(write: ColorWrite, mask = -1) {
         const {target, snapshot, pending, firstRow, endRow} = write;
         if (!this.allowLazyReadback || !snapshot.buffer || pending.overwritten || target.bytes !== 4 ||
             target.stride !== drawWidth || target.width !== drawWidth || firstRow !== 0 || endRow !== target.rows ||
@@ -1520,12 +1527,13 @@ export class Framebuffer {
         // A CPU read resolves the pending write but leaves the scaled surface
         // intact. Check every word since mutable views can bypass dirty tracking.
         const data = this.memory.readBytes(target.address, target.size);
-        return snapshot.matchesColor(new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4));
+        return snapshot.matchesColor(new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4), mask);
     }
 
     // A block transfer can restore a temporary effect in the corner of the
     // active scene. Rebuilding the whole scene from VRAM loses scaled detail.
-    private uploadColorPatch(target: ColorTarget, encoder: GPUCommandEncoder, dirty: {start: number; end: number; rowBytes: number}) {
+    private uploadColorPatch(target: ColorTarget, encoder: GPUCommandEncoder, dirty: {start: number; end: number; rowBytes: number},
+                             stencilOnly = false) {
         const stencil = this.surface.stencil;
         if (!this.restoreRGBA || !this.allowLazyReadback || !stencil) return false;
         const pitch = target.stride * target.bytes, offset = dirty.start - target.address;
@@ -1545,7 +1553,7 @@ export class Framebuffer {
         // samples around the patch, including any earlier draws.
         encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
             {buffer: stencil, bytesPerRow: this.width}, [this.width, this.height]);
-        this.dispatchColorRestore(target, encoder, x, y, width, rows);
+        this.dispatchColorRestore(target, encoder, x, y, width, rows, stencilOnly);
         return true;
     }
 
@@ -1700,14 +1708,15 @@ export class Framebuffer {
         return this.restorePixels;
     }
 
-    private dispatchColorRestore(target: ColorTarget, encoder: GPUCommandEncoder, x: number, y: number, width: number, rows: number) {
+    private dispatchColorRestore(target: ColorTarget, encoder: GPUCommandEncoder, x: number, y: number, width: number, rows: number,
+                                 stencilOnly = false) {
         const pixels = this.restorePixels!, pipeline = this.restoreRGBA!, stencil = this.surface.stencil;
         this.surface.restoreGroup ??= this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
             {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: this.surface.attachment.view},
             {binding: 7, resource: {buffer: stencil ?? this.unusedStencil!}}, {binding: 8, resource: {buffer: this.restoreRows!}},
         ]});
         const height = rows * this.ratio;
-        this.restoreRowData.set([x * this.ratio, y * this.ratio, width, height, target.format]);
+        this.restoreRowData.set([x * this.ratio, y * this.ratio, width, height, target.format, +stencilOnly]);
         this.device.queue.writeBuffer(this.restoreRows!, 0, this.restoreRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);

@@ -166,6 +166,59 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('retains scaled RGB on a downloaded stencil update but honors even one changed color', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false, {} as LazyFramebufferReadback);
+        const plane = frame.width * frame.height;
+        const read = device.createBuffer({size: plane + 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        const state = new GpuState();
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = drawWidth;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        try {
+            const initial = device.createCommandEncoder();
+            frame.select(state, false, initial);
+            device.queue.submit([initial.finish()]);
+            for (const changeRGB of [false, true]) {
+                // The native snapshot contains only one of the two host samples.
+                device.queue.writeTexture({texture: frame.color}, new Uint32Array([0xffff0000, 0xff00ff00]), {}, [2, 1]);
+                device.queue.writeTexture({texture: frame.depth, aspect: 'stencil-only'}, new Uint8Array(plane).fill(255),
+                    {bytesPerRow: frame.width}, [frame.width, frame.height]);
+                const buffer = device.createBuffer({size: pitch * 272, usage: GPUBufferUsage.COPY_SRC});
+                const native = new Uint32Array(drawWidth * 272).fill(0xff00ff00);
+                frame.markColorRows(0, frame.height);
+                frame['storeSnapshot'](new FramebufferSnapshot(() => native, () => buffer.destroy(), buffer));
+                const bytes = memory.readBytes(base, pitch * 272);
+                for (let y = 0; y < 272; y++) {
+                    bytes[y * pitch + 3] = 0x37;
+                    memory.markVramWrite(base + y * pitch, 480 * 4);
+                }
+                if (changeRGB) bytes[0] = 1;
+                const encoder = device.createCommandEncoder();
+                frame.select(state, false, encoder);
+                encoder.copyTextureToBuffer({texture: frame.color}, {buffer: read}, [2, 1]);
+                encoder.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                    {buffer: read, offset: 256, bytesPerRow: frame.width}, [frame.width, frame.height]);
+                device.queue.submit([encoder.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const data = read.getMappedRange(), color = new Uint32Array(data), stencil = new Uint8Array(data, 256);
+                assert.equal(stencil[0], 0x37);
+                assert.equal(stencil[frame.width + 1], 0x37);
+                assert.equal(stencil[960], 255);
+                assert.equal(color[0] & 0xffffff, changeRGB ? 0x00ff01 : 0xff0000);
+                assert.equal(color[1] & 0xffffff, changeRGB ? 0x00ff01 : 0x00ff00);
+                read.unmap();
+            }
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('expands native VRAM color and stencil on the GPU before applying a pitched patch', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
