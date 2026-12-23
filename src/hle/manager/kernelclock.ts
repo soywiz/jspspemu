@@ -175,7 +175,9 @@ export class KernelClock {
         }
         const lead = this.followHostTime ? MAX_HOST_CLOCK_LEAD_MS : 0;
         this.idleTimer = setTimeout(() => {
-            this.cycles = timer.deadline;
+            // Device work may have advanced past this deadline while the
+            // host timeout was armed. Dispatch it without rewinding the PSP.
+            this.cycles = Math.max(this.cycles, timer.deadline);
             this.idleStart = this.idleTimer = undefined;
             this.wakeScheduler();
         }, Math.ceil(milliseconds - lead));

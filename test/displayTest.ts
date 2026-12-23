@@ -456,6 +456,29 @@ describe('PSP scheduler clock', () => {
         });
     });
 
+    it('keeps elapsed device time when an earlier idle wakeup fires', () => {
+        for (const paced of [false, true]) {
+            const events: number[] = [];
+            const clock = new KernelClock(() => clock.runDue(), paced);
+            let wake!: () => void;
+            const setTimer = (callback: () => void) => { wake = callback; return 1; };
+            Object_definePropertyTemporarilly(globalThis, 'setTimeout', {configurable: true, value: setTimer}, () => {
+                clock.schedule(2_000, () => events.push(clock.microseconds));
+                clock.schedule(31_208, () => events.push(clock.microseconds));
+                clock.idle();
+                // A drive operation accounts for its elapsed time before the
+                // browser dispatches the already armed timeout.
+                clock.advanceMicroseconds(20_000);
+                wake();
+                assert.equal(events.join(), '20000');
+                assert.equal(clock.runDue(), false);
+                clock.idle();
+                wake();
+                assert.equal(events.join(), '20000,31208');
+            });
+        }
+    });
+
     it('replaces an idle host wakeup when cancelling the next guest deadline', () => {
         const clock = new KernelClock(() => {});
         const delays: number[] = [], cancelled: number[] = [];
