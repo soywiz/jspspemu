@@ -4034,6 +4034,52 @@ describe('gpu', () => {
         }
     });
 
+    it('retains both filter rows from a strided RGB565 page and snapshots just the surrounding RAM', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x4c000, pitch = drawWidth * 4;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), capacity: 272, restoreRGBA: {},
+        });
+        const next = address + 272 * pitch;
+        memory.writeBytes(next, new Uint8Array(2 * pitch).fill(0x33).buffer);
+        let reads = 0;
+        const store = (start: number, width: number, bytes: number, format: PixelFormat) => {
+            const pixels = Uint32Array.from({length: drawWidth * 272}, (_, i) => Math.imul(i + 1, 0x13579bdf));
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame.storeColor({address: start, width, stride: pitch / bytes, rows: 272, bytes, format}, snapshot, 0, 272);
+            snapshot.release();
+        };
+        store(address, drawWidth, 4, PixelFormat.RGBA_8888);
+        store(next + 960, 480, 2, PixelFormat.RGBA_5650);
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXADDR0] = 0x4c000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        const texture = frame.captureTexture(state.texture, 274) as ResidentFramebufferTexture;
+        assert.equal(reads, 0);
+        const copies: string[] = [], uploads: string[] = [];
+        const device = {createTexture: () => ({createView: () => ({}), destroy() {}}), queue: {
+            writeTexture({origin}: {origin: number[]}, _: unknown, _layout: unknown, size: number[]) {
+                uploads.push([...origin, ...size].join());
+            },
+        }} as unknown as GPUDevice;
+        const encoder = {copyBufferToTexture({offset}: {offset: number}, {origin}: {origin: number[]}, size: number[]) {
+            if (origin[1] >= 272) copies.push([offset - 272 * drawWidth * 8, ...origin, ...size].join());
+        }} as unknown as GPUCommandEncoder;
+        texture.upload(device, encoder, new GpuStats());
+        assert.equal(reads, 0);
+        assert.equal(copies.join('/'), '0,240,272,240,1/1024,240,273,240,1');
+        assert.equal(uploads.join('/'), '0,272,240,1/480,272,32,1/0,273,240,1/480,273,32,1');
+        memory.sw(next, 0);
+        const expected = memory.readBytes(next, pitch * 2).slice();
+        expected.fill(0x33, 0, 4);
+        const tail = texture.read().subarray(272 * pitch);
+        assert.equal(expected.findIndex((byte, i) => byte !== tail[i]), -1);
+        texture.release();
+    });
+
     it('assembles a wrapped filter row from two narrower rows of the next render target', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

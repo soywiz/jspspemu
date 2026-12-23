@@ -208,7 +208,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 
     constructor(private snapshots: SnapshotRows[], private width: number, private height: number,
                 private stride: number, private format: PixelFormat, memory: Memory, address: number,
-                private dispose?: () => void, private capturedRows = height, private wrapLast = false, firstRow = 0) {
+                private dispose?: () => void, private capturedRows = height, private wrapLast = false, firstRow = 0,
+                filterStart = capturedRows) {
         this.bytes = PixelConverter.getSizeInBytes(format, 1);
         for (const {snapshot} of snapshots) snapshot.keep();
         const pitch = stride * this.bytes;
@@ -230,23 +231,25 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
         };
         try {
             forEachRowGap(snapshots, height, (first, end) => {
-                const start = Math.max(firstRow, first), limit = Math.min(end, capturedRows);
+                const start = Math.max(firstRow, first), limit = Math.min(end, filterStart);
                 if (start < limit) captureGap(start, limit);
             });
             const strip = snapshots[0];
             if (!wrapLast && snapshots.length === 1 && !strip.x && strip.width < width) {
                 captureGap(strip.first, strip.end, strip.width);
             }
-            if (wrapLast) {
-                // The wrapped filter row can span display pages and RAM padding.
+            const captureFilterGaps = (row: number) => {
+                // A filter row can span display pages and RAM padding.
                 let x = 0;
                 for (const strip of snapshots) {
-                    if (strip.end !== height) continue;
-                    if (x < strip.x) captureGap(height - 1, height, x, strip.x);
+                    if (strip.end !== row + 1) continue;
+                    if (x < strip.x) captureGap(row, row + 1, x, strip.x);
                     x = strip.x + strip.width;
                 }
-                if (x < width) captureGap(height - 1, height, x);
-            }
+                if (x < width) captureGap(row, row + 1, x);
+            };
+            for (let row = filterStart; row < capturedRows; row++) captureFilterGaps(row);
+            if (wrapLast) captureFilterGaps(height - 1);
         } catch (error) {
             this.release();
             throw error;
@@ -1163,9 +1166,21 @@ export class Framebuffer {
         if (this.decode565 && format === PixelFormat.RGBA_5650 && stride === drawWidth * 2) {
             this.capturePackedRows(ranges, address, width, capturedRows);
         }
-        if (wrapLast) this.captureWrappedRow(ranges, mip.address, stride, format, bytes, width, height - 1);
+        // The bilinear margin below an image can land in a neighbouring
+        // packed page. Collect its subrows before reading the holes from RAM.
+        let filterStart = capturedRows;
+        if (format === PixelFormat.RGBA_8888 && capturedRows < height && texture.wrapV === WrapMode.Clamp) {
+            const last = ranges.reduce((end, part) => Math.max(end, part.end), 0);
+            if (capturedRows - last <= 2) {
+                filterStart = last;
+                for (let row = last; row < capturedRows; row++) {
+                    this.captureFilterRow(ranges, mip.address, stride, format, bytes, width, row);
+                }
+            }
+        }
+        if (wrapLast) this.captureFilterRow(ranges, mip.address, stride, format, bytes, width, height - 1);
         return new ResidentFramebufferTexture(ranges, width, height, stride, format, this.memory, mip.address, undefined,
-            capturedRows, wrapLast);
+            capturedRows, wrapLast, 0, filterStart);
     }
 
     private reinterpretColor({target, snapshot, endRow}: ColorWrite, format: PixelFormat) {
@@ -1280,8 +1295,8 @@ export class Framebuffer {
         }
     }
 
-    // The filter tap above V=0 may land in a different framebuffer.
-    private captureWrappedRow(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
+    // A wrapped or clamped filter tap may land in a different framebuffer.
+    private captureFilterRow(ranges: SnapshotRows[], address: number, stride: number, format: PixelFormat,
                               bytes: number, width: number, row: number) {
         const parts: SnapshotRows[] = [];
         runs: for (let x = 0; x < width;) {
