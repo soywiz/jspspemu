@@ -174,7 +174,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
 export interface PipelineState {
     topology: GPUPrimitiveTopology;
     expandLines?: boolean;
-    texturedMesh?: boolean;
+    shader?: 'mesh' | 'sprite';
     cullMode: GPUCullMode;
     blend?: GPUBlendComponent;
     writeMask: number;
@@ -185,10 +185,17 @@ export interface PipelineState {
     stencilWriteMask: number;
 }
 
-// One shared specialization lets the shader compiler remove the sprite,
-// texture-plane and feedback paths without compiling every combination.
+// Fix only the effects guaranteed by each family. Other allowed flags
+// stay dynamic so lighting, fog and filtering can share a pipeline.
 const meshRequired = Effect.Triangle | Effect.Textured;
-const meshEffects = meshRequired | Effect.Lighting | Effect.Fog | Effect.Depth | Effect.ClampDepth | Effect.CullStrip | Effect.Magnify;
+const spriteRequired = Effect.Through | Effect.Sprite | Effect.Textured | Effect.SpritePlane;
+const commonEffects = Effect.Depth | Effect.ClampDepth | Effect.Magnify;
+const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog | Effect.CullStrip | Effect.Projection;
+const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
+const shaderConstants = {
+    mesh: {effectMask: meshEffects, requiredEffects: meshRequired},
+    sprite: {effectMask: spriteEffects, requiredEffects: spriteRequired},
+};
 
 function readsDestinationAlpha(blend?: GPUBlendComponent) {
     return blend?.srcFactor === 'dst-alpha' || blend?.srcFactor === 'one-minus-dst-alpha';
@@ -204,7 +211,8 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
     const useStencil = !clearing && stencil.enabled;
     return {
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
-        texturedMesh: (effects & meshRequired) === meshRequired && !(effects & ~meshEffects),
+        shader: (effects & meshRequired) === meshRequired && !(effects & ~meshEffects) ? 'mesh' :
+            (effects & spriteRequired) === spriteRequired && !(effects & ~spriteEffects) ? 'sprite' : undefined,
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
             useStencil && readsDestinationAlpha(blend) ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
@@ -238,7 +246,8 @@ function pipelineKey(state: PipelineState) {
     // bits, depth write, blend enable, two cull bits, three compare bits and shader variant.
     const cull = cullMode === 'front' ? 1 : cullMode === 'back' ? 2 : 0;
     return state.writeMask | (Number(state.depthWriteEnabled) << 4) | (Number(!!blend) << 5) |
-        (cull << 6) | (compare.indexOf(state.depthCompare) << 8) | (Number(!!state.texturedMesh) << 11);
+        (cull << 6) | (compare.indexOf(state.depthCompare) << 8) |
+        ((state.shader === 'mesh' ? 1 : state.shader === 'sprite' ? 2 : 0) << 11);
 }
 
 export class Commands {
@@ -323,8 +332,8 @@ export class Commands {
         const key = pipelineKey(state);
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
-            const {topology, cullMode, blend, writeMask, stencil, texturedMesh, ...depth} = state;
-            const constants = texturedMesh ? {effectMask: meshEffects} : undefined;
+            const {topology, cullMode, blend, writeMask, stencil, shader, ...depth} = state;
+            const constants = shader && shaderConstants[shader];
             pipeline = this.device.createRenderPipeline({
                 layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
                 fragment: {module: this.module, entryPoint: 'fragmentMain', constants, targets: [{

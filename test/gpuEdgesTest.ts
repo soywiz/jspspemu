@@ -511,8 +511,10 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    it('matches the full shader on a 4x filtered mesh including its xBRZ edges', async () => {
-        const {state, memory, buffer} = atlas();
+    for (const projected of [false, true]) it('matches the full shader on a 4x filtered mesh with ' +
+        (projected ? 'projected' : 'direct') + ' UVs and xBRZ edges', async () => {
+        const scene = atlas();
+        const {state, buffer} = scene;
         const data = state.data;
         data[Op.SHADEMODE] = 1;
         const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
@@ -524,6 +526,10 @@ describe('WebGPU scaled edges', () => {
         state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
         state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
         state.viewMatrix.set(state.worldMatrix);
+        if (projected) {
+            data[Op.TMAP] = 1;
+            state.texture.matrix.set([0.5,0,0, 0,0.5,0, 0,0,0, 0.5,0.5,1]);
+        }
         const count = maxTexturePlaneTriangles + 3;
         const vertices = new Float32Array(count * 5);
         for (let i = 0; i < count; i++) {
@@ -531,7 +537,19 @@ describe('WebGPU scaled edges', () => {
             vertices.set([x, y, x * 2 - 1, y * 2 - 1, 0], i * 5);
         }
         buffer.addVertices(new Uint8Array(vertices.buffer), count, vertices.byteLength);
-        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.TriangleStrip)]);
+        await compareShader(scene, 'mesh');
+    });
+
+    it('matches the full shader on a 4x stretched through sprite with xBRZ edges', async () => {
+        const scene = atlas();
+        const vertices = Float32Array.of(0,0,0,0,0, 16,16,48,24,0);
+        scene.buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(scene.state));
+        await compareShader(scene, 'sprite');
+    });
+
+    async function compareShader({state, memory, buffer}: ReturnType<typeof atlas>, variant: 'mesh' | 'sprite') {
+        const prim = variant === 'mesh' ? PrimitiveType.TriangleStrip : PrimitiveType.Sprites;
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, prim)]);
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
         try {
             driver.preciseBlending = false;
@@ -541,9 +559,9 @@ describe('WebGPU scaled edges', () => {
             const draw = commands.draw.bind(commands);
             let specialize = true, draws = 0;
             commands.draw = (pipeline, ...args) => {
-                assert.ok(pipeline.texturedMesh);
+                assert.equal(pipeline.shader, variant);
                 draws++;
-                draw({...pipeline, texturedMesh: specialize}, ...args);
+                draw({...pipeline, shader: specialize ? pipeline.shader : undefined}, ...args);
             };
             await driver.drawBatchesTransfer(transfer);
             const fast = await pixels(driver);
@@ -557,7 +575,7 @@ describe('WebGPU scaled edges', () => {
         } finally {
             driver.dispose();
         }
-    });
+    }
 
     it('draws adjacent 3D strips with their own UV scales and offsets in one fast draw', async () => {
         const {state, memory, buffer} = atlas();

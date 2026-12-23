@@ -1793,7 +1793,7 @@ describe('gpu', () => {
         assert.equal(distinct.size, 112);
     });
 
-    it('specializes textured meshes without sharing pipelines with unsupported GE effects', () => {
+    it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             pipelines: new Map(), device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},
         });
@@ -1810,9 +1810,23 @@ describe('gpu', () => {
             const mask = fast.fragment!.constants!.effectMask;
             assert.equal(mask & mesh, mesh);
             assert.equal(mask, fast.vertex.constants!.effectMask);
+            assert.equal(fast.vertex.constants!.requiredEffects, Effect.Triangle | Effect.Textured);
+            assert.equal(fast.fragment!.constants!.requiredEffects, fast.vertex.constants!.requiredEffects);
+            assert.equal(pipeline(mesh | Effect.Projection), fast);
             for (const bit of [Effect.TexturePlane, Effect.Through, Effect.Feedback, Effect.StripUV, Effect.Dither]) {
                 assert.equal(mask & bit, 0);
                 assert.equal(pipeline(mesh | bit), full);
+            }
+            const sprite = Effect.Sprite | Effect.Through | Effect.Textured | Effect.SpritePlane;
+            const pass = pipeline(sprite);
+            assert.notEqual(pass, full);
+            assert.notEqual(pass, fast);
+            assert.equal(pipeline(sprite | Effect.ScaledSprite | Effect.ClampDepth | Effect.Magnify), pass);
+            assert.equal(pass.vertex.constants!.requiredEffects, sprite);
+            assert.equal(pass.fragment!.constants!.requiredEffects, sprite);
+            for (const bit of [Effect.Sprite, Effect.Through, Effect.Textured, Effect.SpritePlane,
+                Effect.Feedback, Effect.MaskedSprite, Effect.Projected, Effect.Dither]) {
+                assert.equal(pipeline(sprite ^ bit), full);
             }
         }
     });

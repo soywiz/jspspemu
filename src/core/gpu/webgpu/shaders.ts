@@ -24,7 +24,8 @@ ${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
 @group(1) @binding(3) var previousDepth: texture_depth_2d;
 
 override effectMask: u32 = 0xffffffffu;
-fn has(flag: u32) -> bool { return (p.geometry.w & effectMask & flag) != 0u; }
+override requiredEffects: u32 = 0u;
+fn has(flag: u32) -> bool { return (((p.geometry.w & effectMask) | requiredEffects) & flag) != 0u; }
 
 struct Varyings {
     @builtin(position) position: vec4f,
