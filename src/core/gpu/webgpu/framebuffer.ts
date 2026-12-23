@@ -631,6 +631,7 @@ export class Framebuffer {
     private readonly surfaces = new Map<number, ColorSurface>();
     private readonly displayAddresses: number[] = [];
     private readonly colorWrites = new Map<VramWrite, ColorWrite>();
+    private recentColorProbe?: {address: number; row: number};
     private transfers?: Map<VramWrite, {snapshot: FramebufferSnapshot; offset: number; packed16?: SnapshotRows['packed16']}>;
     private readonly residentTextures = new WeakMap<FramebufferSnapshot, Map<string, ResidentFramebufferTexture>>();
     private surface: ColorSurface;
@@ -809,6 +810,11 @@ export class Framebuffer {
         }) : undefined;
         if (stencil) this.stats.webgpuBufferCount++;
         const probes = gpuRestore && target.bytes === 4 ? new ColorProbeCache(this.device, this.stats, drawWidth) : undefined;
+        // Offscreen effects can evict a surface between every CPU check.
+        // Remember the location independently of its GPU attachments.
+        if (probes && this.recentColorProbe?.address === target!.address) {
+            probes.remember(this.recentColorProbe.row);
+        }
         return {target, color, attachment: {view, loadOp: 'load', storeOp: 'store'}, packGroups: new Map(), resolveGroup, stencil, probes};
     }
 
@@ -2218,14 +2224,22 @@ export class Framebuffer {
         if (snapshot.buffer && bytes === 4) {
             const probes = this.surface?.probes;
             const prefetched = probes?.submitted();
+            if (prefetched) pending.prepareRead = (physical, size) => {
+                if (size !== 1 && (size !== 4 || (physical & 3))) return;
+                const offset = physical - start;
+                if (offset >= 0 && (offset % pitch) + size <= width * 4) {
+                    return prefetched.waitForRow(firstRow + Math.floor(offset / pitch));
+                }
+            };
             let probed = false;
             pending.readColor = (physical, size) => {
                 const offset = physical - start;
                 const x = (offset % pitch) >>> 2, y = firstRow + Math.floor(offset / pitch);
-                if (size === 4 && probes && x < width) {
+                if (probes && x < width) {
                     probes.remember(y);
-                    const word = prefetched?.(x, y);
-                    if (word !== undefined) return word;
+                    this.recentColorProbe = {address, row: y};
+                    const word = prefetched?.read(x, y);
+                    if (word !== undefined) return size === 4 ? word : (word >>> ((offset & 3) * 8)) & 255;
                 }
                 // At most one synchronous canvas probe per pending write.
                 if (probed) return;

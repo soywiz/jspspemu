@@ -52,7 +52,7 @@ interface PendingVramWrite {
     finish: (destination?: Uint8Array) => void;
     readColor?: (address: number, size: 1 | 4) => number | undefined;
     readHalfword?: (address: number) => number | undefined;
-    prepareRead?: () => Promise<void> | undefined;
+    prepareRead?: (start: number, size: number) => Promise<void> | undefined;
     overwritten?: VramRange[];
 }
 
@@ -521,7 +521,8 @@ export abstract class Memory {
     prepareVramRead(start: number, size: number, rows?: DisplayRows) {
         for (const write of this.pendingVramWrites.keys()) {
             if (write.prepareRead && hasPendingVramBytes(Math.max(start, write.start), Math.min(start + size, write.end), write, rows)) {
-                return write.prepareRead();
+                const ready = write.prepareRead(start, size);
+                if (ready) return ready;
             }
         }
     }

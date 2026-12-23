@@ -4912,6 +4912,40 @@ describe('gpu', () => {
         }
     });
 
+    it('serves adjacent byte reads from a mapped color row without replacing newer CPU data', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS, width = 64, pitch = width * 4;
+        const memory = new TestMemory(address + Memory.EDRAM_SIZE);
+        const rows: number[] = [], waiting: number[] = [];
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), restoreRGBA: {},
+            surface: {probes: {
+                submitted: () => ({
+                    read: (x: number, y: number) => x === 4 && y === 4 ? 0xab030201 : undefined,
+                    waitForRow: (row: number) => { waiting.push(row); return Promise.resolve(); },
+                }),
+                remember: (row: number) => rows.push(row),
+            }},
+        });
+        const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+            undefined, {} as GPUBuffer);
+        frame['storeColor']({address, width, stride: width, rows: 8, size: pitch * 8,
+            format: PixelFormat.RGBA_8888, bytes: 4, truncated: false}, snapshot, 0, 8);
+        snapshot.release();
+        const pixel = address + 4 * pitch + 4 * 4;
+        assert.ok(memory.prepareVramRead(pixel, 1));
+        assert.ok(memory.prepareVramRead(pixel, 4));
+        assert.equal(memory.prepareVramRead(pixel, 8), undefined);
+        assert.equal(waiting.join(), '4,4');
+        assert.equal(memory.lbu(pixel), 1);
+        memory.sb(pixel, 99);
+        assert.equal(memory.lbu(pixel + 1), 2);
+        assert.equal(memory.lbu(pixel + 2), 3);
+        assert.equal(memory.lbu(pixel + 3), 0xab);
+        assert.equal(memory.lwu(pixel), 0xab030263);
+        assert.equal(rows.join(), '4,4,4,4');
+        assert.equal(frame['recentColorProbe']?.address, address);
+    });
+
     it('answers depth probes inside a clear sprite only, retaining the original bounds after a swap', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0xcc000, rows = 272;
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);

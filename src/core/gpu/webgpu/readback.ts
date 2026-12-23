@@ -66,12 +66,15 @@ export class ColorProbeCache {
         const width = this.width;
         const size = height * width * 4;
         let pixels: Uint32Array | undefined;
-        void buffer.mapAsync(GPUMapMode.READ, 0, size).then(() => {
+        const ready = buffer.mapAsync(GPUMapMode.READ, 0, size).then(() => {
             if (buffer.mapState !== 'mapped') return;
             pixels = new Uint32Array(buffer.getMappedRange(0, size)).slice();
             buffer.unmap();
         }, () => { /* An evicted surface can cancel the map. The regular probe remains available. */ });
-        return (x: number, y: number) => pixels?.[(y - top) * width + x];
+        return {
+            read: (x: number, y: number) => pixels?.[(y - top) * width + x],
+            waitForRow: (y: number) => !pixels && y >= top && y < top + height ? ready : undefined,
+        };
     }
 
     dispose() {
