@@ -596,9 +596,19 @@ describe('gpu', () => {
         };
         const tiles = [0,0,0,0,0, 17,56,32,96,0, 0,113,0,192,0, 17,169,32,288,0];
         assert.equal(rows(tiles), 171);
+        const probe = [0,0,480,0,0];
+        const reduce = [0,0,256,16,0, 64,136,288,84,0, 256,16,384,16,0, 320,84,416,50,0];
+        const expand = [256,16,0,0,0, 264,84,32,272,0];
+        assert.equal(rows(probe, true), 2);
+        assert.equal(rows(reduce, false, 4), 138);
+        assert.equal(rows(expand, false, 4), 86);
+        assert.equal(rows([...reduce, 0,16,0,4,0, 64,180,32,20,0]), undefined);
         assert.equal(rows(tiles, false, 0), undefined);
         assert.equal(rows([...tiles, 0,169,32,288,0, 17,113,64,384,0]), undefined);
         data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(rows(probe, true), undefined);
+        assert.equal(rows(reduce), undefined);
+        assert.equal(rows(expand), undefined);
         assert.equal(rows(tiles), undefined);
         data[GpuOpCodes.TEXADDR0] = 0x4c000;
         const point = [222,121,480,0,0];
@@ -617,6 +627,44 @@ describe('gpu', () => {
         assert.equal(rows(flipped, false, 4), 274);
         assert.equal(rows(flipped, false, 0), undefined);
         assert.equal(rows([...flipped, 64,512,9,0,0, 96,0,13,64,0]), undefined);
+    });
+
+    it('bounds clamped blur sprites with fractional XY and short UV without trimming unsupported draws', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x170000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800182;
+        const draw = new OptimizedDrawBuffer();
+        const rows = (y: number, scale = 4) => {
+            let end: number | undefined;
+            draw.setRenderer({fastTextureScale: scale, captureTexture: (_, row) => {
+                end = row;
+                return {retain() {}, release() {}, read: () => new Uint8Array(0)};
+            }});
+            draw.reset();
+            const vertices = new DataView(new ArrayBuffer(32));
+            vertices.setUint16(0, 384, true);
+            vertices.setUint16(2, 16, true);
+            vertices.setFloat32(4, 254.5, true);
+            vertices.setFloat32(8, 14.5, true);
+            vertices.setUint16(16, 444, true);
+            vertices.setUint16(18, 50, true);
+            vertices.setFloat32(20, 381.5, true);
+            vertices.setFloat32(24, y, true);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            draw.createBatch(state, PrimitiveType.Sprites);
+            return end;
+        };
+        assert.equal(rows(85.5), 52);
+        assert.equal(rows(85.5, 0), undefined);
+        assert.equal(rows(NaN), undefined);
+        assert.equal(rows(14.55), undefined);
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(rows(85.5), undefined);
     });
 
     it('keeps a through quad of two triangles inside its framebuffer despite a wrapping texture extent', () => {

@@ -944,6 +944,9 @@ export class OptimizedBatch {
         if (!scale || scale > 4 || mip.sampledHeight !== mip.textureHeight ||
             !view.byteLength || view.byteLength % (4 * stride)) return;
         const repeat = texture.wrapV === WrapMode.Repeat;
+        const floating = format.position === NumericEnum.Float;
+        const clampedColor = texture.pixelFormat === PixelFormat.RGBA_8888 && texture.wrapV === WrapMode.Clamp;
+        if (floating && !clampedColor) return;
         const nearest = !((texture.filterMinification | texture.filterMagnification) & 1);
         const indexedCopy = texture.pixelFormat === PixelFormat.PALETTE_T32 && nearest;
         const depthClut = texture.pixelFormat === PixelFormat.PALETTE_T16 &&
@@ -958,10 +961,22 @@ export class OptimizedBatch {
         let last = 0, earliest = mip.sampledHeight;
         for (let base = 0; base < view.byteLength; base += 4 * stride) {
             const pos = base + format.positionOffset, uv = base + format.textureOffset;
+            const v = view.getUint16(uv + stride + 2, true), first = view.getUint16(uv + 2, true);
+            if (floating) {
+                // Match the GE's 12.4 position truncation before checking the
+                // slope. A fractional blur offset can collapse a narrow span.
+                const x = Math.trunc(view.getFloat32(pos, true) * 16);
+                const y = Math.trunc(view.getFloat32(pos + 4, true) * 16);
+                const right = Math.trunc(view.getFloat32(pos + stride, true) * 16);
+                const bottom = Math.trunc(view.getFloat32(pos + stride + 4, true) * 16);
+                if (!(x >= 0 && right <= 512 * 16 && right > x && y >= 0 && bottom <= 512 * 16 &&
+                    v > first && v + 2 <= mip.sampledHeight && (v - first) * 16 <= 2 * (bottom - y))) return;
+                last = Math.max(last, v + 2);
+                continue;
+            }
             const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
             const width = right - x, height = view.getInt16(pos + stride + 2, true);
-            const v = view.getUint16(uv + stride + 2, true);
-            const top = view.getInt16(pos + 2, true), first = view.getUint16(uv + 2, true);
+            const top = view.getInt16(pos + 2, true);
             // Clipping an offset 1:1 copy at a screen edge only removes
             // texels. A nearest lookup needs no taps in the following surface.
             if (colorClut && nearest && !repeat && x >= -512 && right <= 1024 && top >= -512 && height <= 1024 &&
@@ -990,11 +1005,11 @@ export class OptimizedBatch {
                 last = Math.max(last, inside ? bottom : Math.min(mip.sampledHeight, bottom + 2));
                 continue;
             }
-            if (!repeat && texture.pixelFormat === PixelFormat.RGBA_8888 && texture.wrapV === WrapMode.Clamp) {
-                // An upright tiled upscale can start below the first row.
-                // Include both the endpoint and a bilinear neighbour.
-                if (right <= 512 && top >= 0 && height <= 512 && first < v && v - first < height - top &&
-                    (top === 0) === (first === 0)) {
+            if (clampedColor) {
+                // An upright reduction or upscale may start at different
+                // source and destination rows. Include the filter neighbour.
+                if (right <= 512 && top >= 0 && height <= 512 && first < v && v - first <= 2 * (height - top) &&
+                    (top > 0 || v < height)) {
                     last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
                     continue;
                 }
@@ -1225,7 +1240,7 @@ export class OptimizedBatch {
                 mip.textureHeight !== mip.sampledHeight || texture.pixelFormat !== PixelFormat.RGBA_8888) return;
             const data = this.drawBuffer.getData();
             const v = new DataView(data.buffer, data.byteOffset + this.dataLow, format.size).getUint16(format.textureOffset + 2, true);
-            return v >= 2 && v + 2 < mip.sampledHeight ? v + 2 : undefined;
+            return (v >= 2 || texture.wrapV === WrapMode.Clamp) && v + 2 < mip.sampledHeight ? v + 2 : undefined;
         }
         if (format.transform2D && !pair && format.position === NumericEnum.Float && format.texture === NumericEnum.Float) {
             return this.sampledFloatRows(texture, format);
@@ -1241,7 +1256,7 @@ export class OptimizedBatch {
             if (texture.wrapV === WrapMode.Clamp) return this.sampledProjectedSpriteRows(state, format);
             return;
         }
-        const floatPosition = pair && format.position === NumericEnum.Float;
+        const floatPosition = (pair || sprites) && format.position === NumericEnum.Float;
         if (!format.transform2D || (!floatPosition && format.position !== NumericEnum.Short) || format.texture !== NumericEnum.Short ||
             format.hasWeight || format.realMorphingVertexCount !== 1) return;
         const data = this.drawBuffer.getData().subarray(this.dataLow, this.dataHigh);
