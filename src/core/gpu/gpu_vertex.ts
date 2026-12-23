@@ -158,6 +158,19 @@ export function readVertexComponent(data: DataView, offset: number, type: Numeri
 	}
 }
 
+export function skinVertex(output: Float32Array, data: DataView, offset: number, format: VertexInfo,
+                           bones: Float32Array[], x: number, y: number, z: number, w: 0 | 1) {
+    const scale = format.weight === NumericEnum.Byte ? 128 : format.weight === NumericEnum.Short ? 32768 : 1;
+    output.fill(0, 0, 3);
+    for (let index = 0; index < format.realWeightCount; index++) {
+        const weight = readVertexComponent(data, offset + format.oneWeightOffset(index), format.weight, true) / scale;
+        const bone = bones[index];
+        for (let axis = 0; axis < 3; axis++) {
+            output[axis] += weight * (bone[axis] * x + bone[axis + 3] * y + bone[axis + 6] * z + bone[axis + 9] * w);
+        }
+    }
+}
+
 export function readVertexNormal(output: Float32Array, data: DataView, offset: number,
                                  format: VertexInfo, bones?: Float32Array[]) {
     const source = offset + format.normalOffset;
@@ -166,18 +179,7 @@ export function readVertexNormal(output: Float32Array, data: DataView, offset: n
     const y = readVertexComponent(data, source + format.normalSize, format.normal) / scale;
     const z = readVertexComponent(data, source + 2 * format.normalSize, format.normal) / scale;
     if (bones && format.hasWeight) {
-        output.fill(0);
-        let totalWeight = 0;
-        for (let index = 0; index < format.realWeightCount; index++) {
-            const weight = readVertexComponent(data, offset + format.oneWeightOffset(index), format.weight);
-            const bone = bones[index];
-            totalWeight += weight;
-            output[0] += weight * (bone[0] * x + bone[3] * y + bone[6] * z);
-            output[1] += weight * (bone[1] * x + bone[4] * y + bone[7] * z);
-            output[2] += weight * (bone[2] * x + bone[5] * y + bone[8] * z);
-        }
-        if (totalWeight === 0) output.fill(0);
-        else for (let component = 0; component < 3; component++) output[component] /= totalWeight;
+        skinVertex(output, data, offset, format, bones, x, y, z, 0);
     } else {
         output[0] = x;
         output[1] = y;

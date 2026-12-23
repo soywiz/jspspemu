@@ -54,6 +54,60 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('matches pretransformed triangles for unsigned and non-unit bone weights', async () => {
+        const mesh = async (kind: NumericEnum, weights: [number, number]) => {
+            const {state, memory, buffer} = atlas();
+            const data = state.data;
+            data[Op.TEXTUREMAPENABLE] = 0;
+            data[Op.MATERIALAMBIENT] = 0x00ff00;
+            data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | (kind << 9) | (kind ? 1 << 14 : 0);
+            const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+            data[Op.VIEWPORTX1] = data[Op.VIEWPORTY1] = data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(32);
+            const affine = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
+            state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+            state.worldMatrix.set(affine);
+            state.viewMatrix.set(affine);
+            state.skinning.boneMatrices[0].set(affine);
+            state.skinning.boneMatrices[1].set(affine);
+            state.skinning.boneMatrices[1][9] = 1/4;
+            const format = new VertexInfo().setState(state);
+            const bytes = new Uint8Array(3 * format.size);
+            const view = new DataView(bytes.buffer);
+            for (const [i, [x, y]] of [[0,0], [1/4,0], [0,1/4]].entries()) {
+                const start = i * format.size;
+                for (const [j, weight] of weights.entries()) {
+                    if (kind === NumericEnum.Byte) view.setUint8(start + j, weight);
+                    if (kind === NumericEnum.Short) view.setUint16(start + j * 2, weight, true);
+                    if (kind === NumericEnum.Float) view.setFloat32(start + j * 4, weight, true);
+                }
+                const p = start + format.positionOffset;
+                view.setFloat32(p, kind ? x : x * (255/128) + 153/512, true);
+                view.setFloat32(p + 4, kind ? y : y * (255/128), true);
+            }
+            buffer.addVertices(bytes, 3, bytes.byteLength);
+            const batch = buffer.createBatch(state, PrimitiveType.Triangles);
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
+            try {
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                return await pixels(driver, 96);
+            } finally {
+                driver.dispose();
+            }
+        };
+        const reference = await mesh(NumericEnum.Void, [0,0]);
+        assert.equal(reference(90, 72), 0x00ff00);
+        for (const [kind, weights] of [
+            [NumericEnum.Byte, [102,153]], [NumericEnum.Short, [26112,39168]], [NumericEnum.Float, [102/128,153/128]],
+        ] as [NumericEnum, [number, number]][]) {
+            const skinned = await mesh(kind, weights);
+            let mismatches = 0;
+            for (let y = 0; y < 96; y++) for (let x = 0; x < 128; x++) {
+                if (skinned(x,y) !== reference(x,y)) mismatches++;
+            }
+            assert.equal(mismatches, 0);
+        }
+    });
+
     it('keeps a through point with a screen-sized scissor out of the next live surface', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;

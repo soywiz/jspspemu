@@ -7850,6 +7850,32 @@ describe('gpu', () => {
             assert.equal(vertices.subarray(3 * stride + 3, 3 * stride + 5).join(','), '0,1');
         });
 
+        it('projects unsigned skinning weights without renormalizing them', () => {
+            const weighted = new VertexInfo();
+            weighted.position = NumericEnum.Float;
+            weighted.weight = NumericEnum.Byte;
+            weighted.weightCount = 1;
+            weighted.updateSizeAndPositions();
+            const input = new Uint8Array(2 * weighted.size);
+            const view = new DataView(input.buffer);
+            for (let i = 0; i < 2; i++) {
+                const start = i * weighted.size;
+                input.set([102,153], start);
+                view.setFloat32(start + weighted.positionOffset, i/4, true);
+                view.setFloat32(start + weighted.positionOffset + 4, i/4, true);
+            }
+            const bone0 = Float32Array.of(1,0,0, 0,1,0, 0,0,1, 0,0,0);
+            const bone1 = bone0.slice();
+            bone1[9] = 1/4;
+            const skinned = new ProjectedSpriteBuffer().expand(input, weighted, projection, viewport, [bone0, bone1]);
+            const plain = new VertexInfo();
+            plain.position = NumericEnum.Float;
+            plain.updateSizeAndPositions();
+            const baked = new Uint8Array(Float32Array.of(153/512,0,0, (255+153)/512,255/512,0).buffer);
+            const expected = new ProjectedSpriteBuffer().expand(baked, plain, projection, viewport);
+            assert.equal(skinned.join(), expected.join());
+        });
+
         it('discards the whole rectangle when either endpoint is behind the camera', () => {
             const input = new Float32Array([
                 0, 0, 0, -0.5, -0.5, 0,

@@ -75,15 +75,14 @@ fn vertexColor(address: u32, kind: u32) -> vec4f {
     return vec4f(vec3f(expanded) / 255.0, select(0.0, 1.0, kind == 4u || (bits & 32768u) != 0u));
 }
 fn skin(base: u32, v: vec4f) -> vec4f {
-    var total = 0.0;
-    var result = vec4f(0);
+    // GE weights use unsigned fixed point for byte and short inputs.
+    // Skin in model space before applying the homogeneous transform.
+    var result = vec3f(0);
     for (var i = 0u; i < p.weights.x; i++) {
-        let weight = component(base + p.weights.y + i * p.weights.z, p.weights.w, false);
-        result += (p.bones[i] * v) * weight;
-        total += weight;
+        let weight = component(base + p.weights.y + i * p.weights.z, p.weights.w, true) / scale(p.weights.w);
+        result += (p.bones[i] * v).xyz * weight;
     }
-    if (total == 0.0) { return v; }
-    return result / total;
+    return vec4f(result, v.w);
 }
 
 fn truncate24(v: f32) -> f32 { return bitcast<f32>(bitcast<u32>(v) & 0xffffff00u); }

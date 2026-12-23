@@ -1,7 +1,7 @@
 import {mat4} from '../../global/math';
 import {GpuOpCodes as Op} from './gpu_opcodes';
 import {GpuState, NumericEnum, VertexInfo} from './gpu_state';
-import {readVertexComponent} from './gpu_vertex';
+import {readVertexComponent, skinVertex} from './gpu_vertex';
 
 export class GpuBoundingBox {
     private readonly clip = mat4.create();
@@ -69,14 +69,6 @@ export class GpuBoundingBox {
         if (!format.hasWeight) return;
 
         const [x, y, z] = position;
-        position.fill(0);
-        const weightScale = format.weight === NumericEnum.Byte ? 128 : format.weight === NumericEnum.Short ? 32768 : 1;
-        for (let index = 0; index < format.realWeightCount; index++) {
-            const weight = readVertexComponent(vertices, base + format.oneWeightOffset(index), format.weight, true) / weightScale;
-            const bone = state.skinning.boneMatrices[index];
-            for (let axis = 0; axis < 3; axis++) {
-                position[axis] += weight * (bone[axis] * x + bone[axis + 3] * y + bone[axis + 6] * z + bone[axis + 9]);
-            }
-        }
+        skinVertex(position, vertices, base, format, state.skinning.boneMatrices, x, y, z, 1);
     }
 }

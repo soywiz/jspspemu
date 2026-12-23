@@ -1,6 +1,6 @@
 import {alignSpriteSpan, geTexturePlane, geTriangleSetup, truncateFloat24} from './gpu_math';
 import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
-import {readVertexComponent as readComponent, readVertexNormal} from './gpu_vertex';
+import {readVertexComponent as readComponent, readVertexNormal, skinVertex} from './gpu_vertex';
 
 interface SpriteTextureProjection {
     state: TextureState;
@@ -169,18 +169,10 @@ export class ProjectedSpriteBuffer {
         let z = readComponent(data, position + 2 * format.positionSize, format.position) / scale;
 
         if (bones && format.hasWeight) {
-            let skinnedX = 0, skinnedY = 0, skinnedZ = 0, total = 0;
-            for (let n = 0; n < format.realWeightCount; n++) {
-                const weight = readComponent(data, offset + format.oneWeightOffset(n), format.weight);
-                const bone = bones[n];
-                skinnedX += weight * (bone[0] * x + bone[3] * y + bone[6] * z + bone[9]);
-                skinnedY += weight * (bone[1] * x + bone[4] * y + bone[7] * z + bone[10]);
-                skinnedZ += weight * (bone[2] * x + bone[5] * y + bone[8] * z + bone[11]);
-                total += weight;
-            }
-            x = skinnedX / total;
-            y = skinnedY / total;
-            z = skinnedZ / total;
+            skinVertex(out, data, offset, format, bones, x, y, z, 1);
+            x = out[0];
+            y = out[1];
+            z = out[2];
         }
 
         // Project both ends of the diagonal before constructing any corners.
