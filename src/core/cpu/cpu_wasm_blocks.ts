@@ -25,8 +25,12 @@ const reverseBits = [0x55555555, 0x33333333, 0x0f0f0f0f, 0x00ff00ff].flatMap((ma
 ]).concat(constant(16), Op.Rotr);
 
 const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul.s': Op.F32Mul, 'div.s': Op.F32Div};
-const compares: Record<string, Op> = {
-    'c.eq.s': Op.F32Eq, 'c.lt.s': Op.F32Lt, 'c.olt.s': Op.F32Lt, 'c.le.s': Op.F32Le, 'c.ole.s': Op.F32Le,
+const compares: Record<string, Op[]> = {
+    'c.eq.s': [Op.F32Eq], 'c.seq.s': [Op.F32Eq],
+    'c.lt.s': [Op.F32Lt], 'c.olt.s': [Op.F32Lt], 'c.le.s': [Op.F32Le], 'c.ole.s': [Op.F32Le],
+    // Negate the ordered comparison so NaNs also set the condition bit.
+    'c.ult.s': [Op.F32Ge, Op.Eqz], 'c.nge.s': [Op.F32Ge, Op.Eqz],
+    'c.ule.s': [Op.F32Gt, Op.Eqz], 'c.ngt.s': [Op.F32Gt, Op.Eqz],
 };
 const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
@@ -103,6 +107,10 @@ const vectors = {
     vdiv: (s, i) => s.vfpuDivide(i.VD, i.VS, i.VT, i.ONE_TWO),
     vmin: (s, i) => s.vfpuMinMax(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vmax: (s, i) => s.vfpuMinMax(i.VD, i.VS, i.VT, i.ONE_TWO, true),
+    vsrt1: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, false, false),
+    vsrt2: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, false, true),
+    vsrt3: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, true, false),
+    vsrt4: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, true, true),
     vmmul: (s, i) => s.vfpuMatrixMultiply(i.VD, i.VS, i.VT, i.ONE_TWO),
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
@@ -243,7 +251,7 @@ class BlockEmitter {
         // Keep compare/branch hazards on the dynarec path, including delay slots.
         if (compares[op] && next && !next.type.hasDelayedBranch && !next.type.isSyscall &&
             !next.type.isBreak && next.type.name !== 'eret') {
-            return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), compares[op]]);
+            return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
         }
         const vector = vectorIndex.get(op);
         if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));

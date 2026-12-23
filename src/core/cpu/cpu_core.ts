@@ -2388,6 +2388,22 @@ export class CpuState extends Instruction {
     int_vsocp() { this.vfpuSaturatedComplement(this.VD, this.VS, this.ONE_TWO); this.advance_pc(); }
 
     vfpuSortPairs(destination: number, source: number, size: VectorSize, reverse: boolean, outer: boolean) {
+        if (size === VectorSize.Quad && this.fastVfpuWithoutPrefixes) {
+            const input = getVectorRegs(source, size), out = getVectorRegs(destination, size);
+            const bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
+            // Read both pairs before writing overlapping destinations. On ties
+            // both lanes select the first word for VSRT1/2 and the last for VSRT3/4.
+            for (let pair = 0; pair < 2; pair++) {
+                const first = outer ? pair : pair * 2, last = outer ? 3 - pair : first + 1;
+                const a = bits[input[first]], b = bits[input[last]];
+                const order = vfpuMinMaxKey(a) - vfpuMinMaxKey(b);
+                result[first] = (reverse ? order > 0 : order <= 0) ? a : b;
+                result[last] = (reverse ? order < 0 : order >= 0) ? a : b;
+            }
+            for (let lane = 0; lane < size; lane++) bits[out[lane]] = result[lane];
+            this.eatPrefixes();
+            return;
+        }
         const left = this.readVfpuBits(source, size);
         const right = this.readVfpuBits(source, size, size, this.vpfxt, 0xff, outer ? 0x1b : 0xb1);
         const result = left.map((value, lane) => {

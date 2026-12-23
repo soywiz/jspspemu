@@ -62,6 +62,33 @@ describe('shared worker CPU blocks', () => {
         assert.equal(blocks.execute(state, 100), false);
     });
 
+    it('keeps unordered scalar comparisons linked through a nop and a likely branch', async () => {
+        for (const condition of [0x3f, 0x3d, 0x37, 0x35]) {
+            const {state} = setup([
+                0x46020800 | condition, // c.ngt.s, c.nge.s, c.ule.s or c.ult.s f1, f2
+                0,
+                0x45020001, // bc1fl +1
+                0x24030001, // li r3, 1 (only when false)
+                0x03e00008, 0,
+            ]);
+            state.getFunction(entry).execute(state);
+            const blocks = state.icache.blocks!;
+            await blocks.flush();
+            for (const [s, t] of [[NaN, 1], [1, NaN], [0, -0], [1, 2], [Infinity, 2]]) {
+                state.setPC(entry);
+                state.fpr[1] = s;
+                state.fpr[2] = t;
+                state.setGPR(3, 0);
+                const expected = condition & 2 ? !(s > t) : !(s >= t);
+                state.fcr31_cc = !expected;
+                assert.ok(blocks.execute(state, 4));
+                assert.equal(state.PC, entry + 16);
+                assert.equal(state.fcr31_cc, expected);
+                assert.equal(state.getGPR(3), expected ? 0 : 1);
+            }
+        }
+    });
+
     it('keeps blocks linked across directed rounding and matches the live scalar result and flags', async () => {
         const {state} = setup([
             0x24010001, // li r1, 1
@@ -456,6 +483,37 @@ describe('shared worker CPU blocks', () => {
         await blocks.flush();
         reset();
         assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+    });
+
+    it('sorts VFPU pairs in linked blocks with overlapping lanes, signed zeroes and masks', async () => {
+        const words = [
+            0xd0408081, 0xd0418181, // vsrt1.q C010, C000 then vsrt2.q in place
+            0xd0488082, 0xd0498283, // vsrt3.q C020, C000 then vsrt4.q C030, C020
+            0xde000100, 0xd0418084, // mask the first output of vsrt2.q C100, C000
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(9);
+            state.vfpr[0] = 4;
+            state.vfpr[32] = -0;
+            state.vfpr[64] = 0;
+            state.vfpr[96] = -1;
+        };
+        reset();
+        state.config.vfpuPrecision = 'accurate';
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        assert.equal(state.vfpr[4], 9);
+        assert.equal(state.vfpr[100], 4);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        state.config.vfpuPrecision = 'fast';
+        assert.ok(blocks.execute(state, words.length));
         assert.equal(state.PC, state.RA);
         assert.equal(state.vfpr_i.join(), expected);
     });

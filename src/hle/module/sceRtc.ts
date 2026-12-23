@@ -2,6 +2,7 @@
 import {Stream} from "../../global/stream";
 import {Integer64} from "../../global/int64";
 import {EmulatorContext} from "../../emu/context";
+import {Memory} from "../../core/memory";
 import {I32, I64, nativeFunction, PTR, STRING, U32} from "../utils";
 import {ScePspDateTime} from "../structs";
 import {sprintf} from "../../global/utils";
@@ -128,7 +129,18 @@ export class sceRtc {
 
 	@nativeFunction(0x3F7AD767, 150)
 	@I32 sceRtcGetCurrentTick(@U32 address: number) {
-		this.tickPointer(address)?.writeUInt64(this.currentTick());
+        const memory = this.context.memory;
+        if (memory.coherentRam && !(address & 3) && address >= Memory.MAIN_OFFSET &&
+            address + 8 <= Memory.MAIN_OFFSET + memory.mainRamSize) {
+            // Tight polling loops can request hundreds of thousands of ticks per second.
+            // Add the epoch in two words so consecutive microseconds stay distinct.
+            const us = this.context.rtc.getCurrentUnixMicroseconds();
+            const low = (us >>> 0) + UNIX_EPOCH.lowUnsigned;
+            memory.sw(address, low);
+            memory.sw(address + 4, UNIX_EPOCH.high + Math.floor(us / 0x100000000) + (low >= 0x100000000 ? 1 : 0));
+        } else {
+            this.tickPointer(address)?.writeUInt64(this.currentTick());
+        }
 		this.context.threadManager.clock.advance(300);
         return 0;
     }

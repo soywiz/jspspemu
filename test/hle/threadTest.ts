@@ -10,6 +10,42 @@ import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_
 import {assert, describe, it, Object_definePropertyTemporarilly} from "../@microtest";
 
 describe('PSP RTC', () => {
+    it('writes the 64-bit current tick directly to aligned RAM, including low-word carries', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, context} = emulator;
+            const rtc = new sceRtc(context);
+            const address = context.threadManager.create('RTC poll', 0, 0x20).stackPartition.low;
+            const clock = context.threadManager.clock;
+            memory.setDataCacheEnabled(false);
+            memory.sw(address + 8, 0x1234);
+            const epoch = 62135596800000000;
+            let now = 0x100000000 - (epoch >>> 0) - 1;
+            Object_definePropertyTemporarilly(context.rtc, 'getCurrentUnixMicroseconds', {configurable: true, value: () => now}, () => {
+                Object_definePropertyTemporarilly(memory, 'getPointerStream', {configurable: true, value: () => {
+                    throw new Error('RTC polling allocated a stream');
+                }}, () => {
+                    const start = clock.microseconds;
+                    assert.equal(rtc.sceRtcGetCurrentTick(address), 0);
+                    assert.equal(memory.lw(address), -1);
+                    const high = memory.lw(address + 4);
+                    assert.equal(high, Math.floor(epoch / 0x100000000));
+                    now += 2;
+                    assert.equal(rtc.sceRtcGetCurrentTick(address), 0);
+                    assert.equal(memory.lw(address), 1);
+                    assert.equal(memory.lw(address + 4), high + 1);
+                    assert.equal(Math.round((clock.microseconds - start) * 222), 600);
+                });
+            });
+            rtc.sceRtcGetCurrentTick(address + 2);
+            assert.equal(memory.lw(address), 1);
+            assert.equal(memory.lw(address + 8), 0x1234);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('advances browser RTC ticks in guest microseconds between calls in the same host millisecond', () => {
         const emulator = new Emulator();
         emulator.canvas = {getContext: () => null} as unknown as HTMLCanvasElement;
