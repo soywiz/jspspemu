@@ -1610,8 +1610,12 @@ export class CpuState extends Instruction {
     private static readonly vfpuMatrixResult = new Float32Array(16);
     private static readonly vfpuMatrixResultBits = new Int32Array(CpuState.vfpuMatrixResult.buffer);
 
+    get hasVfpuPrefix() {
+        return this.vpfxs.enabled || this.vpfxt.enabled || this.vpfxd.enabled;
+    }
+
     private get fastVfpuWithoutPrefixes() {
-        return this.config.vfpuPrecision === 'fast' && !this.vpfxs.enabled && !this.vpfxt.enabled && !this.vpfxd.enabled;
+        return this.config.vfpuPrecision === 'fast' && !this.hasVfpuPrefix;
     }
 
     private tryFastMatrixProduct(destination: readonly number[], source: readonly number[], target: readonly number[],

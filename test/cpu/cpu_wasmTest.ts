@@ -708,6 +708,46 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('checks inherited VFPU prefixes at entry and across links including branch delay slots', async () => {
+        const words = [
+            0x66048088, // vhdp.q S200, C000, C100
+            0x10200001, // beq r1, r0, entry+12
+            0xde000100, // vpfxd [M, , , ] in the delay slot
+            0x60048089, // vadd.q C210, C000, C100
+            0x10200001, // beq r1, r0, entry+24
+            0,
+            0x03e00008, // jr ra
+            0xd000808a, // vmov.q C220, C000
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.setGPR(1, 0);
+            state.vfpr.fill(2);
+            state.vfpr[8] = state.vfpr[9] = state.vfpr[10] = 77;
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const add = state.vfpuAddSubtract.bind(state), dot = state.vfpuDot.bind(state), move = state.vfpuMove.bind(state);
+        const destinations: number[] = [];
+        state.vfpuAddSubtract = (...args) => { destinations.push(args[0]); add(...args); };
+        state.vfpuDot = (...args) => { destinations.push(args[0]); dot(...args); };
+        state.vfpuMove = (...args) => { destinations.push(args[0]); move(...args); };
+        for (const masked of [false, true, false]) {
+            reset();
+            if (masked) state.setVpfxd(1 << 8);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.vfpr[8], masked ? 77 : 14);
+            assert.equal(state.vfpr[9], 77);
+            assert.equal(state.vfpr[41], 4);
+            assert.equal(state.vfpr[10], 2);
+        }
+        assert.equal(destinations.join(), '9,8,9,9');
+    });
+
     it('inlines unprefixed vector arithmetic with aliased inputs, signed flushes and PSP NaNs', async () => {
         const words = [
             0x60048098, // vadd.q C600, C000, C100 with an inherited mask

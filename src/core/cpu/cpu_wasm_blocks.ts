@@ -9,7 +9,8 @@ import {branchComparisons, constant, field, immediateBinary, immediateShift, Op,
 // final padding, outside all guest views, cache data and persistent saves.
 const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
 const useScalarHelper = remaining + 1;
-const vfpuBase = useScalarHelper + 1;
+const useVectorHelper = useScalarHelper + 1;
+const vfpuBase = useVectorHelper + 1;
 const sourceLatch = vfpuBase + 128;
 const scratchWords = sourceLatch + 4;
 const slots = 1 << 20;
@@ -299,7 +300,7 @@ class BlockEmitter {
     }
 
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
-                        prefixesClear = false): number[] | undefined {
+                        prefixesClear?: boolean): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
         if (!di.instruction.IDATA) return [];
@@ -329,13 +330,19 @@ class BlockEmitter {
             !next.type.isBreak && next.type.name !== 'eret') {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
         }
-        if (prefixesClear && (op === 'vmov' || op === 'vzero' || op === 'vone')) return this.vectorMove(di);
-        if (prefixesClear && (op === 'vadd' || op === 'vsub' || op === 'vmul' || op === 'vscl')) return this.vectorArithmetic(di);
         const vector = vectorIndex.get(op);
         if (vector !== undefined) {
             const fallback = transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
-            if (prefixesClear && (op === 'vdot' || op === 'vhdp')) return this.vectorDot(di, fallback);
-            return fallback;
+            if (prefixesClear === false) return fallback;
+            let fast: number[];
+            switch (op) {
+                case 'vmov': case 'vzero': case 'vone': fast = this.vectorMove(di); break;
+                case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
+                case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
+                default: return fallback;
+            }
+            if (prefixesClear) return fast;
+            return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
         }
         switch (op) {
             // VFPU operations have already completed. Keep the instruction
@@ -431,9 +438,9 @@ class BlockEmitter {
         const pc = instructions[start].PC;
         const body: number[] = [];
         let count = 0, target: number[] | undefined;
-        // Every entry may inherit prefixes, even a direct link. Only rely on
-        // consumption by an earlier instruction on this straight-line path.
-        let prefixesClear = false;
+        // Unknown on entry, including direct links. Only emit a runtime
+        // guard until we see a prefix write or a guaranteed consumer.
+        let prefixesClear: boolean | undefined;
         for (let j = start; j < instructions.length && count < 64; j++) {
             const di = instructions[j];
             if (di.type.hasDelayedBranch) {
@@ -597,7 +604,10 @@ export class WasmBlockCache {
                     case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
                     case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
                     case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
-                    case Transfer.Immediate: state.vfpuWriteImmediate(reg, value); break;
+                    case Transfer.Immediate:
+                        state.vfpuWriteImmediate(reg, value);
+                        this.registers[useVectorHelper] = 0;
+                        break;
                     case Transfer.Cache: state.cache(value, reg, 0); break;
                     case Transfer.Compare:
                         vector.IDATA = value;
@@ -605,6 +615,7 @@ export class WasmBlockCache {
                         // the original PC to observe the one-instruction read hazard.
                         state.vfpuCompareRegisters(vector, reg);
                         this.registers[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
+                        this.registers[useVectorHelper] = 0;
                         break;
                     case Transfer.ReadControl:
                         vector.IDATA = value;
@@ -613,10 +624,14 @@ export class WasmBlockCache {
                     case Transfer.HomogeneousDots:
                         vector.IDATA = value;
                         state.vfpuHomogeneousDots(reg, vector.VS, vector.VT);
+                        this.registers[useVectorHelper] = 0;
                         break;
                     case Transfer.Vector:
                         vector.IDATA = value;
                         vectorHandlers[reg](state, vector);
+                        // Prefix writes also go through this import, including
+                        // delay slots that execute just before a direct link.
+                        this.registers[useVectorHelper] = +state.hasVfpuPrefix;
                         break;
                 }
             },
@@ -764,6 +779,7 @@ export class WasmBlockCache {
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
         r[useScalarHelper] = +!state.fastScalar;
+        r[useVectorHelper] = +state.hasVfpuPrefix;
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         const next = this.run(pc, budget);
         const elapsed = budget - r[remaining];
