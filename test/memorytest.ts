@@ -8,6 +8,33 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('stores command words in physical VRAM without bank translation and observes ownership within a run', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS, alias = base | 0x40000000;
+        const pages = new Int32Array(new SharedArrayBuffer(Memory.EDRAM_SIZE / Memory.VRAM_PAGE_SIZE * 4));
+        const waits: number[] = [];
+        memory.setVramAccessHandler(address => waits.push(address - base), pages);
+        const map = memory.mapVramAddress.bind(memory);
+        const mapped: number[] = [];
+        memory.mapVramAddress = address => { mapped.push(address); return map(address); };
+        for (let i = 0; i < 32; i++) {
+            Atomics.store(pages, 0, +(i === 17));
+            memory.sw((i % 2 ? alias : base) + i * 4 + 3, i);
+        }
+        assert.equal(mapped.length, 0);
+        assert.equal(waits.join(), '68');
+        const dirty = memory.takeCpuVramWriteRanges();
+        assert.equal(dirty.length, 1);
+        assert.equal(dirty[0].start, base);
+        assert.equal(dirty[0].end, base + 128);
+        const mirror = base + Memory.EDRAM_SIZE;
+        memory.sw(mirror, 0x12345678);
+        assert.equal(mapped.join(), String(mirror));
+        memory.setVramAccessHandler();
+        for (let i = 0; i < 32; i++) assert.equal(memory.lw(base + i * 4), i);
+        assert.equal(memory.lw(map(mirror)), 0x12345678);
+    });
+
     it('checks shared GE ownership on each VRAM store and still publishes clean-page writes', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS, pageSize = Memory.VRAM_PAGE_SIZE;

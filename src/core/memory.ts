@@ -89,6 +89,10 @@ function mergeVramRange(ranges: VramRange[], start: number, end: number, hint = 
         return hint;
     }
 
+    return insertVramRange(ranges, start, end);
+}
+
+function insertVramRange(ranges: VramRange[], start: number, end: number) {
     // Most out-of-order writes are near the tail. Bound the backward scan
     // for fragmented lists by finding the first touching interval by end.
     const tail = 8;
@@ -580,18 +584,24 @@ export abstract class Memory {
         this.setEdramTranslation(0x400);
     }
 
+    protected prepareVramStore(aligned: number, size: number) {
+        // An aligned scalar store fits in one physical page. Check its
+        // live flag even for adjacent words, since the GE can run ahead.
+        const pages = this.#pendingGePages;
+        if (!pages || this.pendingVramWrites.size ||
+            Atomics.load(pages, Math.floor((aligned - Memory.DEFAULT_FRAME_ADDRESS) / Memory.VRAM_PAGE_SIZE))) {
+            this.resolveVramWrites(aligned, size, false, 'write');
+        }
+        // A mapped scalar cannot straddle the end of physical VRAM.
+        this.cpuVramWriteIndex = mergeVramRange(this.cpuVramWrites, aligned, aligned + size, this.cpuVramWriteIndex);
+    }
+
     protected accessAddress(address: number, size: number, writing = false) {
         let aligned = (address & MASK) & ~(size - 1);
         if (Memory.isVramAddress(aligned)) {
             aligned = this.mapVramAddress(aligned);
-            // An aligned scalar store fits in one physical page. Check its
-            // live flag even for adjacent words, since the GE can run ahead.
-            const pages = this.#pendingGePages;
-            if (!writing || !pages || this.pendingVramWrites.size ||
-                Atomics.load(pages, Math.floor((aligned - Memory.DEFAULT_FRAME_ADDRESS) / Memory.VRAM_PAGE_SIZE))) {
-                this.resolveVramWrites(aligned, size, false, writing ? 'write' : 'read');
-            }
-            if (writing) this.markVramWrite(aligned, size);
+            if (writing) this.prepareVramStore(aligned, size);
+            else this.resolveVramWrites(aligned, size, false, 'read');
         }
         return aligned;
     }
@@ -1058,6 +1068,14 @@ class FastMemory extends Memory {
             return;
         }
         if ((address & 0x10000000) && this.wordMmio?.writeWord(address & 0x1ffffffc, value)) return;
+        // Display lists often stream thousands of words through an uncached
+        // alias of the first VRAM bank. Its bus offset is already physical.
+        const physical = address & (MASK & ~3);
+        if (((physical - Memory.DEFAULT_FRAME_ADDRESS) >>> 0) < Memory.EDRAM_SIZE) {
+            this.prepareVramStore(physical, 4);
+            this.u32[(guestMemoryBase + physical) >>> 2] = value;
+            return;
+        }
         this.u32[this.accessAddress(address, 4, true) >> 2] = value;
     }
 	swc1(address: number, value: number) { this.f32[this.accessAddress(address, 4, true) >> 2] = value; }
