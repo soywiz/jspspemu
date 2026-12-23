@@ -4299,6 +4299,39 @@ describe('gpu', () => {
         releaseResidentTexture(repeat);
     });
 
+    it('keeps the filtered taps of an interior 2:1 sprite inside the resident texture', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000, pitch = drawWidth * 4;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), capacity: 272, restoreRGBA: {},
+        });
+        const snapshot = new FramebufferSnapshot(() => new Uint32Array(drawWidth * 272), undefined, {} as GPUBuffer);
+        frame['storeColor']({address, width: drawWidth, stride: drawWidth, rows: 272, size: pitch * 272,
+            format: PixelFormat.RGBA_8888, bytes: 4, truncated: false}, snapshot, 0, 272);
+        snapshot.release();
+        let unrelatedReads = 0;
+        memory.deferVramWrite(address + 400 * pitch, pitch, pitch, () => { unrelatedReads++; });
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0xcc000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        draw.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+        const sprite = Uint16Array.of(32,204,16,102,0, 64,272,32,136,0);
+        draw.addSpriteVertices(new Uint8Array(sprite.buffer), 2, new VertexInfo().setState(state));
+        const batch = draw.createBatch(state, PrimitiveType.Sprites);
+        const resident = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(resident);
+        assert.equal(resident['capturedRows'], 274);
+        assert.equal(resident['wrapLast'], true);
+        assert.equal(unrelatedReads, 0);
+        releaseResidentTexture(batch);
+    });
+
     it('keeps wrapped sprite copies resident across a packed display page and RAM padding', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         for (const x of [0, 480]) {

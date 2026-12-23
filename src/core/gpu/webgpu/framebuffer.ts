@@ -1254,7 +1254,7 @@ export class Framebuffer {
         // The bilinear margin below an image can land in a neighbouring
         // packed page. Collect its subrows before reading the holes from RAM.
         let filterStart = capturedRows;
-        if (format === PixelFormat.RGBA_8888 && capturedRows < height && texture.wrapV === WrapMode.Clamp) {
+        if (format === PixelFormat.RGBA_8888 && capturedRows < height) {
             const last = ranges.reduce((end, part) => Math.max(end, part.end), 0);
             if (capturedRows - last <= 2) {
                 filterStart = last;

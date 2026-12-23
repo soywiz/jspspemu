@@ -1014,6 +1014,16 @@ export class OptimizedBatch {
             // Screen reductions can flip V and round adjacent tile widths
             // differently. Both endpoints still bound the vertical samples.
             const bottom = Math.max(first, v);
+            // Offset tiles of a wrapped 2:1 reduction can only tap the
+            // LCD rows and their bilinear margin. captureTexture also
+            // keeps the last row for samples crossing the top edge.
+            if (repeat && !nearest && texture.pixelFormat === PixelFormat.RGBA_8888 &&
+                right <= 512 && top >= 0 && height > top && v <= 272 &&
+                v - first === 2 * (height - top) &&
+                view.getUint16(uv + stride, true) - view.getUint16(uv, true) === 2 * width) {
+                last = Math.max(last, v + 2);
+                continue;
+            }
             if (texture.pixelFormat === PixelFormat.RGBA_8888 && right <= 512 && !top &&
                 (!first || !v) && bottom <= 272 && bottom > height) {
                 const inside = bottom >= height * scale && MathUtils.isPowerOfTwo(width) && MathUtils.isPowerOfTwo(height);
