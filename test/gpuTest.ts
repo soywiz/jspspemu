@@ -6,8 +6,9 @@ import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, Primitive
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {PatchBuffer} from "../src/core/gpu/gpu_bezier";
+import {GpuBoundingBox} from "../src/core/gpu/gpu_bounds";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
-import {MathFloat} from "../src/global/math";
+import {mat4, MathFloat} from "../src/global/math";
 import {create as createMemory, createSharedMemory, Memory, TestMemory} from "../src/core/memory";
 import {GpuStats} from "../src/core/gpu/gpu_stats";
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
@@ -2098,6 +2099,45 @@ describe('gpu', () => {
         assert.equal(calls.join(','),
             'indices,pipeline,scissor,stencil,blend,uniforms,image,draw,uniforms,draw,' +
             'scissor,stencil,uniforms,draw,end,indices,pipeline,scissor,stencil,blend,uniforms,image,draw');
+    });
+
+    it('reuses unchanged bounding transforms while testing the current vertices', () => {
+        const bounds = new GpuBoundingBox(), state = new GpuState(), data = state.data;
+        const op = GpuOpCodes, float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[op.OFFSETX] = 1808 * 16;
+        data[op.OFFSETY] = 1912 * 16;
+        data[op.SCISSOR2] = data[op.REGION2] = 479 | (271 << 10);
+        data[op.VIEWPORTX2] = data[op.VIEWPORTY2] = float24(2048);
+        data[op.VIEWPORTX1] = float24(240);
+        data[op.VIEWPORTY1] = float24(136);
+        data[op.VERTEXTYPE] = NumericEnum.Float << 7;
+        state.projectionMatrix.set(mat4.create());
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        const format = new VertexInfo().setState(state);
+        const vertices = new Float32Array(24);
+        const view = new DataView(vertices.buffer);
+        const visible = () => bounds.isVisible(state, format, view, 8);
+        let products = 0;
+        const multiply = mat4.multiply;
+        Object_definePropertyTemporarilly(mat4, 'multiply', {value: (...args: Parameters<typeof multiply>) => {
+            products++;
+            return multiply(...args);
+        }}, () => {
+            assert.ok(visible());
+            for (let i = 0; i < vertices.length; i += 3) vertices[i] = 2;
+            assert.ok(!visible());
+            assert.equal(products, 2);
+            state.worldMatrix[9] = -2;
+            assert.ok(visible());
+            assert.equal(products, 3);
+            state.viewMatrix[9] = 2;
+            assert.ok(!visible());
+            assert.equal(products, 5);
+            state.projectionMatrix[0] = 1/4;
+            assert.ok(visible());
+            assert.equal(products, 7);
+        });
     });
 
     it('restores a stalled display list after testing its bounding box', () => {
