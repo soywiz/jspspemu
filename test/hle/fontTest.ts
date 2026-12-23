@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {TestMemory} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
 import {PgfFont} from '../../src/format/pgf';
+import {Stream} from '../../src/global/stream';
 import {sceLibFont} from '../../src/hle/module/sceLibFont';
 import type {Thread} from '../../src/hle/manager/thread';
 import {assert, describe, it} from '../@microtest';
@@ -16,6 +17,33 @@ describe('sceLibFont', () => {
         library: {handle: 0x100, userData: 0, alloc: 0, free: 0, slots: 1, slotAddress: 0,
             allocations: [], reserved: new Set(), bitmap: null},
     }, character)!;
+
+    it('retries optimum font lookup by language when the requested face is unavailable', () => {
+        const library = Stream.fromSize(0x4c);
+        library.position = 0x38;
+        library.writeFloat32(128).writeFloat32(128);
+        const style = Stream.fromSize(0xa8);
+        style.writeFloat32(8);
+        style.position = 20;
+        style.writeUInt16(2).writeUInt16(103).writeUInt16(0).writeUInt16(2);
+        const error = Stream.fromSize(4);
+        const reset = () => { library.position = style.position = error.position = 0; };
+
+        reset();
+        assert.equal(lib.sceFontFindOptimumFont(library, style, error), 16);
+        reset();
+        assert.equal(lib.sceFontFindFont(library, style, error), -1);
+
+        style.position = 22;
+        style.writeUInt16(1);
+        reset();
+        assert.equal(lib.sceFontFindOptimumFont(library, style, error), 10);
+
+        style.position = 26;
+        style.writeUInt16(99);
+        reset();
+        assert.equal(lib.sceFontFindOptimumFont(library, style, error), 0);
+    });
 
     it('flushes guest glyph buffers once without closing the font or freeing its tables', () => {
         const fonts = new sceLibFont(context);

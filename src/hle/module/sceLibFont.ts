@@ -271,9 +271,11 @@ export class sceLibFont {
 		error.writeUInt32(0);
 		let nearestIndex = -1;
 		let nearestDistance = Infinity;
-		let lastMatch = 0;
+		let lastMatch = -1;
+		let lastLanguageMatch = 0;
 		for (let index = 0; index < internalFonts.length; index++) {
 			const font = internalFonts[index];
+			if (language === font.language) lastLanguageMatch = index;
 			if ((family && family !== font.family) || (style && style !== font.style) ||
 				(language && language !== font.language) || (country && country !== font.country) ||
 				(name && name !== font.name) || (file && file !== font.file)) continue;
@@ -293,7 +295,10 @@ export class sceLibFont {
 			}
 		}
 		if (!optimum) return -1;
-		return nearestIndex >= 0 ? nearestIndex : lastMatch;
+		if (nearestIndex >= 0) return nearestIndex;
+		if (lastMatch >= 0) return lastMatch;
+		// If no face matches the requested style, retry with the language alone.
+		return lastLanguageMatch;
 	}
 
 	@nativeFunction(0x099EF33C, 150)
