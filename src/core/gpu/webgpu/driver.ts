@@ -613,7 +613,7 @@ export class WebGpuPspDrawDriver {
         return stencil;
     }
 
-    private trianglePosition(view: DataView, vertex: VertexInfo, index: number) {
+    private trianglePosition(view: DataView, vertex: VertexInfo, index: number, requireVisibleHalfSpace = false) {
         const base = index * vertex.size;
         if (base + vertex.size > view.byteLength) return;
         const matrix = this.transformMatrix;
@@ -624,7 +624,19 @@ export class WebGpuPspDrawDriver {
         const x = readVertexComponent(view, position, positionType) / scale;
         const y = readVertexComponent(view, position + vertex.positionSize, positionType) / scale;
         if (vertex.transform2D) return {x: Math.trunc(x * 16) / 16, y: Math.trunc(y * 16) / 16, reciprocalW: 1};
-        const z = truncateFloat24(readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale);
+        const sourceZ = readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale;
+        if (requireVisibleHalfSpace) {
+            // WebGPU also computes the homogeneous W before the GE's
+            // fixed-point transform. Exclude ill-conditioned projections
+            // where the viewport rounding margin cannot bound both paths.
+            const wx = matrix[3] * x, wy = matrix[7] * y, wz = matrix[11] * sourceZ, wt = matrix[15];
+            const w = wx + wy + wz + wt;
+            if (!(w > 0) || Math.abs(wx) + Math.abs(wy) + Math.abs(wz) + Math.abs(wt) > 8 * w) return;
+            const magnitude = (row: number) => Math.abs(matrix[row] * x) + Math.abs(matrix[row + 4] * y) +
+                Math.abs(matrix[row + 8] * sourceZ) + Math.abs(matrix[row + 12]);
+            if (!(Math.max(magnitude(0) * Math.abs(viewport.width), magnitude(1) * Math.abs(viewport.height)) <= 1024 * w)) return;
+        }
+        const z = truncateFloat24(sourceZ);
         const tx = truncateFloat24(x), ty = truncateFloat24(y);
         const w = geMatrixDot(matrix, 3, tx, ty, z, 1);
         if (!(w > 0) || !Number.isFinite(w)) return;
@@ -634,6 +646,27 @@ export class WebGpuPspDrawDriver {
         const screenX = addViewportCenter(truncateFloat24(ndcX * viewport.width), viewport.x);
         const screenY = addViewportCenter(truncateFloat24(ndcY * viewport.height), viewport.y);
         return {x: Math.floor(screenX * 16) / 16 - offset.x, y: Math.floor(screenY * 16) / 16 - offset.y, reciprocalW};
+    }
+
+    private projectedFeedbackBounds(input: Uint8Array, format: VertexInfo, elements: Uint32Array, ratio: number) {
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const points: ({x: number; y: number} | null | undefined)[] = new Array(Math.floor(input.byteLength / format.size));
+        return (first: number, count: number) => {
+            let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+            for (let i = first; i < first + count; i++) {
+                const index = elements[i];
+                if (points[index] === undefined) points[index] = this.trianglePosition(view, format, index, true) ?? null;
+                const point = points[index];
+                if (!point || !(Math.abs(point.x) <= 1024 && Math.abs(point.y) <= 1024)) return;
+                left = Math.min(left, point.x);
+                right = Math.max(right, point.x);
+                top = Math.min(top, point.y);
+                bottom = Math.max(bottom, point.y);
+            }
+            // Keep a margin for the host's viewport arithmetic and edge bias.
+            return {left: Math.floor((left - 2) * ratio), right: Math.ceil((right + 2) * ratio),
+                top: Math.floor((top - 2) * ratio), bottom: Math.ceil((bottom + 2) * ratio)};
+        };
     }
 
     private triangleColorPlane(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array) {
@@ -1385,6 +1418,10 @@ export class WebGpuPspDrawDriver {
                 }
             }
         }
+        const projectedBounds = feedback && mesh && triangle && ratio > 1 && !this.preciseBlending &&
+            viewport.width && viewport.height && Math.abs(viewport.x) <= 4096 && Math.abs(viewport.y) <= 4096 &&
+            regions.length === 1 && !regions[0].left && !regions[0].row
+            ? this.projectedFeedbackBounds(input, vs, elements, ratio) : undefined;
         let primitive = 0;
         const draw = (start: number, count: number) => {
             if (texturePlanes) {
@@ -1404,7 +1441,8 @@ export class WebGpuPspDrawDriver {
                     params.int('edgeY', a.y,b.y,c.y);
                 }
             }
-            const bounds = groupedBounds ?? (wrap && spriteView && throughVertexBounds(spriteView, vs, elements, start, ratio));
+            const bounds = groupedBounds ?? projectedBounds?.(start, count) ??
+                (wrap && spriteView && throughVertexBounds(spriteView, vs, elements, start, ratio));
             for (const region of regions) {
                 const {left, row} = region;
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;

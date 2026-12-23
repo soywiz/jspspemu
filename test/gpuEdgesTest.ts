@@ -1095,6 +1095,54 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('copies the destination only around projected translucent triangles at 4x', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTY1] = data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(32);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        const affine = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
+        state.worldMatrix.set(affine);
+        state.viewMatrix.set(affine);
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = NumericEnum.Float << 7;
+        data[Op.PSM] = PixelFormat.RGBA_4444;
+        data[Op.ALPHA] = 0x32;
+        const layer = (input: number[]) => {
+            const vertices = Float32Array.from(input);
+            buffer.addVertices(new Uint8Array(vertices.buffer), 3, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.Triangles);
+        };
+        data[Op.MATERIALAMBIENT] = 0xff0000;
+        const background = layer([-1,-1,0, 1,-1,0, -1,1,0]);
+        data[Op.MATERIALAMBIENT] = 0x00ff00;
+        data[Op.MATERIALALPHA] = 128;
+        data[Op.ALPHABLENDENABLE] = 1;
+        const overlay = layer([-.5,-.5,0, .5,-.5,0, -.5,.5,0]);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, overlay]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            const copies: Array<{width: number; height: number}> = [];
+            commands.feedback = (rect, stencil) => { copies.push(rect); feedback(rect, stencil); };
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            const reference = await pixels(driver, 192);
+            assert.equal(reference(80, 128), 0x778800);
+            driver.preciseBlending = false;
+            copies.length = 0;
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal(copies.length, 1);
+            assert.ok(copies[0].width <= 144 && copies[0].height <= 144);
+            const actual = await pixels(driver, 192);
+            for (let y = 0; y < 192; y++) for (let x = 0; x < 192; x++) {
+                assert.equal(actual(x, y), reference(x, y));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('adds dithered source alpha in 4444 and adds or subtracts it in 565 without copies in fast mode', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
