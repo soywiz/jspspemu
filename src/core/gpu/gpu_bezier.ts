@@ -10,8 +10,10 @@ import {readVertexComponent} from './gpu_vertex';
 
 const controlPointSize = 9; // XYZ, UV, RGBA
 const maxPatchVertices = 65536;
-const maxCacheBytes = 4 * 1024 * 1024;
-const maxCachedPatches = 512;
+// A road scene can reuse 750 distinct meshes (about 4.6 MiB) every frame.
+// Evicting the first rows before the next list makes a sequential scan miss again.
+const maxCacheBytes = 8 * 1024 * 1024;
+const maxCachedPatches = 1024;
 
 interface PatchMesh {
     vertices: Uint8Array;

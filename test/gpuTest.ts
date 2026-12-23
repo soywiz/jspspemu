@@ -6332,6 +6332,21 @@ describe('gpu', () => {
         });
     });
 
+    it('keeps a full frame of mixed-density projected patches across GE lists', () => {
+        const patches = new PatchBuffer(), state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7 | ColorEnum.Color8888 << 2 | NumericEnum.Float;
+        const format = new VertexInfo().setState(state);
+        const input = new Uint8Array(16 * format.size);
+        const view = new DataView(input.buffer);
+        const draw = (i: number) => {
+            state.data[GpuOpCodes.PATCHDIVISION] = i < 400 ? 0x1010 : 0x0404;
+            view.setFloat32(format.positionOffset, i + 1, true);
+            return patches.tessellate(state, format, input, 4, 4);
+        };
+        const frame = Array.from({length: 750}, (_, i) => draw(i));
+        for (let i = 0; i < frame.length; i++) assert.ok(draw(i) === frame[i]);
+    });
+
     it('draws consecutive Bézier patches with generated UVs and advances VADDR', () => {
         const memory = new TestMemory(0x11000);
         const display = new DummyPspDisplay();
