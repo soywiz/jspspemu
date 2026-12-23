@@ -966,12 +966,19 @@ export class WebGpuPspDrawDriver {
         const format = state.drawPixelFormat;
         const fastBlend16Bit = this.fastBlend16Bit && format <= PixelFormat.RGBA_4444;
         const preciseBlend = this.preciseBlending || (format !== PixelFormat.RGBA_8888 && !fastBlend16Bit);
-        // FIX white + FIX black is exactly the source. Use the unblended path
-        // so dithering and RGB565 quantization still happen in the shader.
-        const overwrite = !preciseBlend && format === PixelFormat.RGBA_5650 && !colorMask && logicOp === 3 &&
+        const fixedOverwrite = format === PixelFormat.RGBA_5650 &&
             blend.equation === GuBlendingEquation.Add && blend.functionSource === GuBlendingFactor.GU_FIX &&
             blend.functionDestination === GuBlendingFactor.GU_FIX && (state.data[Op.SFIX] & 0xffffff) === 0xffffff &&
             (state.data[Op.DFIX] & 0xffffff) === 0;
+        // Without vertex alpha, opaque material and ambient lighting produce
+        // alpha 255. The texture must also leave that alpha alone.
+        const opaqueSourceOver = format === PixelFormat.RGBA_4444 && alphaBlend && !batch.immediate && !vs.hasColor &&
+            (state.data[Op.MATERIALALPHA] & 255) === 255 &&
+            (!lighting || (state.data[Op.AMBIENTALPHA] & 255) === 255) &&
+            (!textured || !state.texture.hasAlpha || (this.enableColors && state.texture.effect === TextureEffect.Decal));
+        // Unit source and zero destination are exactly the source. The shader
+        // still performs the GE tests, dithering and native color quantization.
+        const overwrite = !preciseBlend && !colorMask && logicOp === 3 && (fixedOverwrite || opaqueSourceOver);
         const blending = blend.enabled && !overwrite;
         const nativeBlend = !blending || (preciseBlend && (isSprite || alphaTriangles || alphaLines)) ? undefined :
             nativeColorBlend(state, preciseBlend, fastBlend16Bit);

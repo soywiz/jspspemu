@@ -1042,6 +1042,59 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('replaces RGBA4444 with opaque lit source-over fragments without reading the destination', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTY1] = data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(32);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        const affine = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
+        state.worldMatrix.set(affine);
+        state.viewMatrix.set(affine);
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.PSM] = PixelFormat.RGBA_4444;
+        data[Op.ALPHA] = 0x32;
+        data[Op.MATERIALUPDATE] = 7; // With no vertex color the material stays in use.
+        data[Op.MATERIALALPHA] = data[Op.AMBIENTALPHA] = 255;
+        data[Op.AMBIENTCOLOR] = data[Op.MATERIALAMBIENT] = 0xffffff;
+        data[Op.TFUNC] = 0;
+        for (let i = 0; i < 256; i++) memory.sw(Memory.MAIN_OFFSET + 0x100 + i * 4, 0x80006955);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            const layer = () => {
+                const vertices = Float32Array.of(0,0, -.5,-.5,0, 1,0, .5,-.5,0, 0,1, -.5,.5,0);
+                buffer.addVertices(new Uint8Array(vertices.buffer), 3, vertices.byteLength);
+                return buffer.createBatch(state, PrimitiveType.Triangles);
+            };
+            for (const [ambientAlpha, useTextureAlpha] of [[255, false], [128, false], [255, true]] as const) {
+                buffer.reset();
+                data[Op.TEXTUREMAPENABLE] = data[Op.LIGHTINGENABLE] = data[Op.ALPHABLENDENABLE] = 0;
+                data[Op.MATERIALAMBIENT] = 0xff0000;
+                const background = layer();
+                data[Op.AMBIENTALPHA] = ambientAlpha;
+                data[Op.TEXTUREMAPENABLE] = data[Op.LIGHTINGENABLE] = data[Op.ALPHABLENDENABLE] = 1;
+                data[Op.MATERIALAMBIENT] = 0xffffff;
+                data[Op.TFUNC] = useTextureAlpha ? 0x100 : 0;
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, layer()]);
+                driver.preciseBlending = true;
+                await driver.drawBatchesTransfer(transfer);
+                const reference = await pixels(driver);
+                assert.equal(reference(20, 32), ambientAlpha === 255 && !useTextureAlpha ? 0x006655 : 0x773322);
+                driver.preciseBlending = false;
+                copies = 0;
+                await driver.drawBatchesTransfer(transfer);
+                assert.equal(copies, ambientAlpha === 255 && !useTextureAlpha ? 0 : 1);
+                const actual = await pixels(driver);
+                assert.equal(actual(20, 32), reference(20, 32));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('adds dithered source alpha in 4444 and adds or subtracts it in 565 without copies in fast mode', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
