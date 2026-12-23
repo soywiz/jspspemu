@@ -240,6 +240,7 @@ interface BatchRenderer extends TransferRenderer {
     captureTexture(texture: TextureState, endRow?: number, skipWrappedRow?: boolean, firstRow?: number): ResidentTextureSource | undefined;
     readonly fastMeshBatching?: boolean;
     readonly enableBilinear?: boolean;
+    readonly enableColors?: boolean;
     readonly fastTextureScale?: number;
 }
 

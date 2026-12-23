@@ -312,11 +312,20 @@ export abstract class Memory {
         this.cpuVramWriteIndex = mergeVramRange(this.cpuVramWrites, start, end, this.cpuVramWriteIndex);
     }
 
-    hasCpuVramWrites(start: number, size: number) {
+    hasCpuVramWrites(start: number, size: number, pitch = 0, visible = 0) {
         const ranges = this.cpuVramWrites, end = start + size;
         if (!ranges.length || ranges[0].start >= end || ranges[ranges.length - 1].end <= start) return false;
         // Framebuffer queries run per draw. Touching the boundary is not an overlap.
-        return ranges[firstVramRangeEndingAtLeast(ranges, start + 1)].start < end;
+        const index = firstVramRangeEndingAtLeast(ranges, start + 1);
+        if (pitch <= visible) return ranges[index].start < end;
+        // LCD scanout can ignore a run wholly in one row's padding. Keep
+        // those bytes dirty for a subsequent GE bind, texture read or save.
+        for (let i = index; i < ranges.length && ranges[i].start < end; i++) {
+            const first = Math.max(start, ranges[i].start);
+            const column = (first - start) % pitch;
+            if (column < visible || Math.min(end, ranges[i].end) - first > pitch - column) return true;
+        }
+        return false;
     }
 
     cpuVramWritesCover(start: number, size: number) {

@@ -5,12 +5,95 @@ import {GpuState, NumericEnum, TestFunctionEnum, TextureEffect, TextureMapMode, 
 import {ProjectedSpriteBuffer} from './gpu_sprite';
 import {hasIdentityWorldView} from './gpu_vertex';
 
-function stripVertices(memory: Memory, address: number) {
-    if (Memory.isVramAddress(address) || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < 20) return;
-    return memory.readGeBytes(address, 20).slice();
+function stripVertices(memory: Memory, address: number, size = 20) {
+    if (Memory.isVramAddress(address) || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < size) return;
+    return memory.readGeBytes(address, size).slice();
 }
 
 const projectedStrip = new ProjectedSpriteBuffer();
+
+// Two-to-one reductions read four texels for the host sample retained by pack().
+// Keep the two separate GE truncations, even when both axes use the same weight.
+function bilinearByte(src: Uint8Array, i: number, pitch: number, fx: number, fy: number) {
+    const top = (src[i] * (16 - fx) + src[i + 4] * fx) >> 4;
+    const bottom = (src[i + pitch] * (16 - fx) + src[i + pitch + 4] * fx) >> 4;
+    return (top * (16 - fy) + bottom * fy) >> 4;
+}
+
+export function isTileReduction(state: GpuState) {
+    return state.frameBuffer.width === 256 && (state.frameBuffer.lowAddress & 1023) === 960 &&
+        state.drawPixelFormat === PixelFormat.RGBA_8888 && state.isTextured && state.blending.enabled &&
+        (state.data[Op.ALPHA] & 0xffffff) === 0xa2 && state.texture.filterMinification === 1;
+}
+
+// Combine small RAM tiles in submission order, or reduce a disjoint square
+// of the resulting VRAM image. Each draw uses source alpha and fixed 0 or 1.
+function reduceSpriteTiles(memory: Memory, state: GpuState, format: VertexInfo, scale: number, count: number) {
+    const {texture, frameBuffer, depthTest, data, clipPlane, viewport, offset, projectionMatrix: p} = state;
+    const mip = texture.mipmap, through = format.transform2D;
+    const add = data[Op.DFIX] & 0xffffff;
+    if (!Number.isInteger(scale) || scale < 1 || count < 2 || count > 32 || (count & 1) ||
+        texture.pixelFormat !== PixelFormat.RGBA_8888 || texture.hasAlpha || texture.filterMagnification !== 1 ||
+        texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || state.fog.enabled || state.lightning.enabled ||
+        (add && add !== 0xffffff) || (depthTest.enabled && (depthTest.func !== TestFunctionEnum.Always ||
+            !depthTest.mask || depthTest.minZ !== 0 || depthTest.maxZ !== 65535))) return;
+    const base = Memory.DEFAULT_FRAME_ADDRESS + (frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16));
+    const pitch = mip.rowStride * 4;
+    const vertices = stripVertices(memory, state.vertexAddress, count * 10);
+    if (!vertices) return;
+    const starts: number[] = [];
+    let size = 16, y = 0;
+    if (through) {
+        if (count !== 2 || texture.effect !== TextureEffect.Modulate || mip.address !== base ||
+            pitch !== 1024 || mip.textureWidth !== 16 || mip.textureHeight !== 16) return;
+        const [u,v,x,top,,u2,v2,right,bottom] = new Uint16Array(vertices.buffer);
+        size = 8;
+        if (x || u || v || top < 16 || right !== size || bottom !== top + size || u2 !== 16 || v2 !== 16) return;
+        y = top;
+        starts.push(0);
+    } else {
+        if (texture.effect !== TextureEffect.Replace || texture.scaleU !== 1 || texture.scaleV !== 1 ||
+            texture.offsetU || texture.offsetV || mip.textureWidth !== 128 || mip.textureHeight !== 128 || pitch !== 512 ||
+            mip.address < Memory.MAIN_OFFSET || mip.address + 128 * pitch > Memory.MAIN_OFFSET + memory.mainRamSize ||
+            !hasIdentityWorldView(state) || p[3] || p[7] || p[11] || p[15] !== 1) return;
+        const {x, y, width, height} = viewport;
+        const corners = projectedStrip.expand(vertices, format, p, {x,y,width,height,offsetX: offset.x,offsetY: offset.y});
+        const stride = ProjectedSpriteBuffer.stride / 4;
+        for (let i = 0; i < corners.length; i += stride * 4) {
+            const j = i + stride;
+            const u = corners[i + 3] / 256, v = corners[i + 4] / 256;
+            if (Math.round(corners[i] * width + x - offset.x) !== 0 || Math.round(corners[i + 1] * height + y - offset.y) !== 0 ||
+                Math.round(corners[j] * width + x - offset.x) !== size || Math.round(corners[j + 1] * height + y - offset.y) !== size ||
+                !(Math.abs(corners[j + 2]) <= 1) || !Number.isInteger(u) || !Number.isInteger(v) ||
+                u < 0 || u > 96 || v < 0 || v > 96 || corners[j + 3] / 256 !== u + 32 || corners[j + 4] / 256 !== v + 32) return;
+            starts.push(v * pitch + u * 4);
+        }
+    }
+    const dst = base + y * 1024;
+    const bytes = (size - 1) * 1024 + size * 4;
+    if (clipPlane.left || clipPlane.top > y || clipPlane.drawRight < size - 1 || clipPlane.drawBottom < y + size - 1 ||
+        dst + bytes > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE) return;
+    const src = memory.readBytes(mip.address, (mip.textureHeight - 1) * pitch + mip.textureWidth * 4);
+    const target = memory.getPointerU8Array(dst, bytes);
+    const weight = Math.floor((Math.floor(scale / 2) + 0.5) * 32 / scale) - 8;
+    const rgb = through ? data[Op.MATERIALAMBIENT] : 0xffffff, alpha = data[Op.MATERIALALPHA] & 255;
+    for (const start of starts) {
+        for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
+            const input = start + row * pitch * 2 + col * 8, out = row * 1024 + col * 4;
+            for (let c = 0; c < 3; c++) {
+                const sample = bilinearByte(src, input + c, pitch, weight, weight);
+                const color = (sample * (((rgb >>> (8 * c)) & 255) + 1)) >> 8;
+                target[out + c] = Math.min(255, Math.round(color * alpha / 255) + (add ? target[out + c] : 0));
+            }
+        }
+    }
+    for (let row = 0; row < size; row++) {
+        const start = dst + row * 1024;
+        memory.markVramWrite(start, size * 4);
+        memory.invalidateDataRange.dispatch(start, start + size * 4);
+    }
+    return vertices;
+}
 
 // Small reduction passes immediately copied to RAM would otherwise require a
 // synchronous GPU read for each strip. Evaluate just the samples kept by pack().
@@ -73,10 +156,7 @@ function reduceVramStrip(memory: Memory, state: GpuState, format: VertexInfo, sc
             const source = (v[row] >> 4) * 2048 + (u[col] >> 4) * 4;
             const out = row * 64 + col * 4, old = row * 1024 + col * 4;
             for (let c = 0; c < 3; c++) {
-                const a = source + c, b = a + 2048;
-                const top = (src[a] * (16 - fx) + src[a + 4] * fx) >> 4;
-                const bottom = (src[b] * (16 - fx) + src[b + 4] * fx) >> 4;
-                const sample = (top * (16 - fy) + bottom * fy) >> 4;
+                const sample = bilinearByte(src, source + c, 2048, fx, fy);
                 output[out + c] = multiply ? Math.round(sample * target[old + c] / 255) : sample;
             }
             output[out + 3] = target[old + 3];
@@ -94,14 +174,16 @@ function reduceVramStrip(memory: Memory, state: GpuState, format: VertexInfo, sc
 // Some effects use the last 64 bytes of each 1024-byte VRAM row as a
 // temporary strip, switching between 16-bit and 32-bit views on every draw.
 // Copy the actual columns instead of resolving an entire page at each switch.
-export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInfo, bilinearScale = 0) {
+export function copyVramStrip(memory: Memory, state: GpuState, vertex: VertexInfo, bilinearScale = 0, count = 2) {
     const {data, texture, frameBuffer} = state;
     const short = (NumericEnum.Short << 7) | NumericEnum.Short;
     const type = data[Op.VERTEXTYPE] & 0xffffff;
     if ((type & 0x7fffff) !== short || !state.isTextured || texture.swizzled ||
-        texture.effect !== TextureEffect.Replace || texture.fragment2X ||
+        texture.fragment2X ||
         state.dithering.enabled || state.logicOp.enabled || state.stencil.enabled ||
         state.alphaTest.enabled || state.colorTest.enabled || (data[Op.PMSKC] & 0xffffff)) return;
+    if (bilinearScale && isTileReduction(state)) return reduceSpriteTiles(memory, state, vertex, bilinearScale, count);
+    if (count !== 2 || texture.effect !== TextureEffect.Replace) return;
     if (type === short) return reduceVramStrip(memory, state, vertex, bilinearScale);
     if (texture.filterMinification || texture.filterMagnification || state.blending.enabled || state.depthTest.enabled) return;
 

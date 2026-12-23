@@ -846,7 +846,8 @@ export class Framebuffer {
         const source = this.surfaces.get(address);
         const target = source?.target;
         if (!source || !target || target.stride !== frame.bufferWidth || target.format !== frame.pixelFormat ||
-            this.memory.hasCpuVramWrites(target.address, scanoutSize(target))) return false;
+            this.memory.hasCpuVramWrites(target.address, scanoutSize(target), target.stride * target.bytes,
+                Math.min(target.width, lcdWidth) * target.bytes)) return false;
         // The GE may already be drawing an effect or the next back buffer.
         // A CPU read resolves a snapshot into RAM but leaves its GPU image intact.
         if (!source.scanoutValid) {

@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
-import { copyGeTransfer, copyVramStrip, geUploadRange, transferUsesVram } from './gpu_transfer';
+import { copyGeTransfer, copyVramStrip, geUploadRange, isTileReduction, transferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -492,11 +492,15 @@ export class PspGpuList {
 			switch (op) {
 				case Op.PRIM: {
                     const tile = this.gpu.drawBuffer.screenTile(state, param3(p, 16), param16(p, 0), this.vertexInfo);
+                    // Finish any earlier users of the scratch page before a
+                    // RAM texture reduction writes it directly on the GE worker.
+                    const reduction = param3(p, 16) === PrimitiveType.Sprites && !tile && isTileReduction(state) &&
+                        this.gpu.fastReductionScale && !this.gpu.canCopyVramStrip;
                     // A change to any texture range ends the batch. Indexed
                     // meshes also invalidate the check when adding a target.
                     // A tile only checks part of the image, so never reuse its result.
-                    if (tile || !this.batchTextureChecked) {
-                        if (this.gpu.textureReadsRenderTarget(state, false, tile?.footprint)) {
+                    if (reduction || tile || !this.batchTextureChecked) {
+                        if (reduction || this.gpu.textureReadsRenderTarget(state, false, tile?.footprint)) {
                             this.finishPrimBatch();
                             if (this.gpu.renderBarrier(this)) {
                                 // Retry this instruction once WebGPU has made the texture visible in VRAM.
@@ -743,9 +747,8 @@ export class PspGpuList {
 
         const drawType = DRAW_TYPE_CONV[primitiveType];
 
-        if (primitiveType === PrimitiveType.Sprites && vertexCount === 2 && !tile && this.gpu.canCopyVramStrip) {
-            const renderer = this.gpu.drawBuffer.renderer!;
-            const vertices = copyVramStrip(this.memory, state, vertexInfo, renderer.enableBilinear ? renderer.fastTextureScale : 0);
+        if (primitiveType === PrimitiveType.Sprites && (vertexCount === 2 || isTileReduction(state)) && !tile && this.gpu.canCopyVramStrip) {
+            const vertices = copyVramStrip(this.memory, state, vertexInfo, this.gpu.fastReductionScale, vertexCount);
             if (vertices) {
                 this.continuation.remember(vertexInfo, vertices, vertexSize, vertexCount);
                 state.vertexAddress += vertices.length;
@@ -1324,6 +1327,11 @@ export class PspGpu implements Component {
         const list = this.listRunner.current;
         if (list && list.status !== DisplayListStatus.Completed) return false;
         return !this.renderPending && !this.batches.length && this.remainingBoundingWork <= 0;
+    }
+
+    get fastReductionScale() {
+        const renderer = this.drawBuffer.renderer;
+        return renderer?.enableBilinear && renderer.enableColors !== false ? renderer.fastTextureScale : 0;
     }
 
     get canCopyVramStrip() {

@@ -2352,6 +2352,15 @@ describe('gpu', () => {
         assert.ok(surface.scanoutValid && surface.scanoutDirty);
         frame.invalidateScanout(start, end, scratch, pitch, 64);
         assert.ok(surface.scanoutValid && surface.scanoutDirty);
+        const memory = new TestMemory(address + target.size);
+        Object.assign(frame, {memory, displayAddresses: [], presented: surface});
+        surface.scanoutDirty = false;
+        const display = {address, bufferWidth: 512, pixelFormat: target.format};
+        for (let row = start; row < end; row += pitch) memory.markVramWrite(row, 64);
+        assert.ok(frame.presentDisplay(display));
+        assert.ok(memory.hasCpuVramWrites(address, target.size));
+        memory.markVramWrite(start + 64, 1);
+        assert.ok(!frame.presentDisplay(display));
         for (const [left, stride, bytes] of [[start - 2, pitch, 64], [start, pitch, 68], [start, 512, 64], [start, pitch, 0]]) {
             surface.scanoutValid = surface.scanoutDirty = true;
             frame.invalidateScanout(left, end, undefined, stride, bytes);
@@ -5380,6 +5389,81 @@ describe('gpu', () => {
             assert.equal(draw(), undefined);
             data[mode] = old;
         }
+    });
+
+    it('reduces overlapping exposure sprites in order and preserves stencil through the final transfer', () => {
+        const {memory} = createSharedMemory(undefined, 0x20000);
+        const state = new GpuState(), data = state.data;
+        const scratch = Memory.DEFAULT_FRAME_ADDRESS + 0x883c0, image = Memory.MAIN_OFFSET + 0x10000;
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        state.projectionMatrix.set([2,0,0,0, 0,-2,0,0, 0,0,2,0, -1,1,-1,1]);
+        data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        data[GpuOpCodes.VIEWPORTX2] = data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        data[GpuOpCodes.OFFSETX] = 1808 * 16;
+        data[GpuOpCodes.OFFSETY] = 1912 * 16;
+        data[GpuOpCodes.VERTEXTYPE] = 0x102;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = 0x10000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x80080;
+        data[GpuOpCodes.TEXSCALEU] = data[GpuOpCodes.TEXSCALEV] = float24(1);
+        data[GpuOpCodes.TSIZE0] = 0x707;
+        data[GpuOpCodes.TFLT] = data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFUNC] = TextureEffect.Replace;
+        data[GpuOpCodes.FRAMEBUFPTR] = 0x883c0;
+        data[GpuOpCodes.FRAMEBUFWIDTH] = 256;
+        data[GpuOpCodes.PSM] = data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.SCISSOR2] = 479 | (271 << 10);
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xa2;
+        data[GpuOpCodes.MATERIALALPHA] = 16;
+        state.vertexAddress = Memory.MAIN_OFFSET + 0x400;
+        const vertices = memory.getPointerU16Array(state.vertexAddress | 0x40000000, 40);
+        vertices.set([0,0,0,0,16384, 8192,8192,1092,1927,16384,
+            24576,24576,0,0,16384, 32768,32768,1092,1927,16384]);
+        const draw = (count = 2, scale = 4) => copyVramStrip(memory, state, new VertexInfo().setState(state), scale, count);
+        memory.sw(scratch, 0x6aabcdef);
+        memory.sw(image + 516, 0xffffff);
+        memory.sw(image + 65532, 0xff);
+        // The last tap contributes 143 after two truncations at 12/16.
+        // Blending with alpha 16 rounds that to 9 per channel.
+        assert.equal(draw()?.length, 20);
+        assert.equal(memory.lwu(scratch), 0x6a090909);
+        data[GpuOpCodes.DFIX] = 0xffffff;
+        vertices[18] = 2400;
+        assert.equal(draw(4), undefined);
+        assert.equal(memory.lwu(scratch), 0x6a090909);
+        vertices[18] = 1927;
+        assert.equal(draw(4)?.length, 40);
+        assert.equal(memory.lwu(scratch), 0x6a121212);
+        assert.equal(memory.lwu(scratch + 15 * 1024 + 60), 9);
+
+        data[GpuOpCodes.DFIX] = 0;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        data[GpuOpCodes.TEXADDR0] = 0x883c0;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x40100;
+        data[GpuOpCodes.TSIZE0] = 0x404;
+        data[GpuOpCodes.TFUNC] = TextureEffect.Modulate;
+        data[GpuOpCodes.MATERIALALPHA] = 128;
+        data[GpuOpCodes.MATERIALAMBIENT] = 0x407fff;
+        vertices.set([0,0,0,32,0, 16,16,8,40,0]);
+        const end = scratch + 32 * 1024;
+        memory.sw(scratch, 0);
+        memory.sw(scratch + 1028, 0xffffff);
+        memory.sw(end, 0x34223344);
+        memory.sw(end + 32, 123);
+        assert.equal(draw()?.length, 20);
+        assert.equal(memory.lwu(end), 0x34122448);
+        assert.equal(memory.lwu(end + 32), 123);
+        assert.equal(draw(2, 0), undefined);
+        assert.equal(draw(4), undefined);
+        vertices[3] = 8;
+        assert.equal(draw(), undefined);
+        vertices[3] = 32;
+        data[GpuOpCodes.TFUNC] |= 256;
+        assert.equal(draw(), undefined);
     });
 
     it('copies narrow VRAM sprite strips with indexed depth, protected alpha and changing pixel widths', () => {
