@@ -14,23 +14,99 @@ import {ChannelUnitContext} from "../../src/me/atrac3plus/Atrac3PlusDtos";
 import {assert, describe, it} from "../@microtest";
 
 describe('ATRAC3plus decoding', () => {
+    function atracImports(emu: Emulator, thread: Thread) {
+        const module = emu.context.moduleManager.getByName('sceAtrac3plus');
+        emu.context.threadManager.dispatchEnabled = false;
+        return (nid: number, ...args: number[]) => {
+            args.forEach((value, i) => thread.state.setGPR(4 + i, value));
+            const fn = module.getByNid(nid);
+            assert.ok(fn, nid.toString(16));
+            fn.call(emu.context, thread.state);
+            return thread.state.V0 >>> 0;
+        };
+    }
+
+    it('decodes tagged AA3 from both a complete file and a refilled ring', async () => {
+        const riff = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/audio/atrac/sample.at3'));
+        const bytes = 376, file = new Uint8Array(96 + 4 * bytes);
+        file.set([69, 65, 51, 0, 0, 96, 255, 255]); // EA3
+        file.set([1, 0, 0x28, 0x2e], 32);
+        file.set(riff.subarray(96, 96 + 4 * bytes), 96);
+        const emu = new Emulator();
+        emu.start();
+        try {
+            const {memory, threadManager} = emu.context;
+            const base = 0x08810000, result = base + 4096;
+            const thread = threadManager.create('AA3 playback', base, 0x20);
+            const call = atracImports(emu, thread);
+            const full = 0x5622b7c1, half = 0x5dd66588;
+            memory.writeUint8Array(base, file);
+            assert.equal(call(half, base, 200, 150, file.length), SceKernelErrors.ATRAC_ERROR_INCORRECT_READ_SIZE);
+            assert.equal(call(full, base, 9, file.length, 0), 0x80631004);
+            assert.equal(call(full, base, file.length, 90, 0), 0x80631004);
+            for (const [offset, value, error] of [[6, 0, 0x80631003], [32, 2, 0x80631003], [34, 0x20, 0x80631005]]) {
+                memory.sb(base + offset, value);
+                assert.equal(call(full, base, file.length, file.length, 0), error);
+                memory.sb(base + offset, file[offset]);
+            }
+            const tag = 10 + 129 + 16;
+            memory.memset(base, 0, tag);
+            memory.writeUint8Array(base, new Uint8Array([101, 97, 51, 4, 0, 0, 0, 0, 1, 1])); // ea3
+            memory.writeUint8Array(base + tag, file.subarray(0, 96));
+            assert.equal(call(full, base, tag + 96, tag + file.length, 0), 0x80631002);
+            memory.sb(base + 3, 3);
+            memory.sb(base + 9, 0x81);
+            assert.equal(call(full, base, tag + 96, tag + file.length, 0), 0x80631003);
+            memory.sb(base + 9, 1);
+            const header = tag + 96;
+            const streamed = call(half, base, header, header + bytes * 2, tag + file.length);
+            assert.equal(streamed, 0);
+            memory.writeUint8Array(base + 8192, file);
+            const loaded = call(full, base + 8192, file.length, file.length, 0);
+            assert.equal(loaded, 1);
+            const decode = (id: number, frame: number) => {
+                const pcm = Stream.fromSize(2048 * 4), out = Stream.fromSize(12);
+                emu.context.atrac!.sceAtracDecodeData(id, pcm, out, out, out, thread);
+                out.position = pcm.position = 0;
+                assert.equal(out.readInt32(), frame === 0 ? 1680 : 2048);
+                assert.equal(out.readInt32(), Number(frame === 2));
+                return pcm.readInt16();
+            };
+            for (let frame = 0; frame < 3; frame++) {
+                if (frame < 2) {
+                    assert.equal(call(0x5d268707, streamed, result, result + 4, result + 8), 0);
+                    const offset = memory.lwu(result + 8);
+                    assert.equal(offset, header + 2 * bytes * frame);
+                    assert.equal(memory.lwu(result + 4), 2 * bytes);
+                    memory.writeUint8Array(memory.lwu(result), file.subarray(offset - tag, offset - tag + 2 * bytes));
+                    assert.equal(call(0x7db31251, streamed, 2 * bytes), 0);
+                }
+                const sample = decode(loaded, frame);
+                assert.equal(decode(streamed, frame), sample);
+                if (frame === 2) assert.ok(Math.abs(sample - 484) <= 2);
+            }
+            // A joint stereo ATRAC3 file has a different frame-size encoding.
+            file.set([0, 2, 0x20, 0x18], 32);
+            memory.writeUint8Array(base, file.subarray(0, 96));
+            const joint = call(half, base, 96, 96 + 2 * 192, 96 + 4 * 192);
+            const track = emu.context.atrac!.getAtrac(joint);
+            assert.equal(track.codec, 0x1001);
+            assert.equal(track.info.atracBytesPerFrame, 192);
+            assert.equal(track.info.atracCodingMode, 1);
+            assert.equal(track.firstValidSample, 1093);
+        } finally {
+            emu.stop();
+        }
+    });
+
     it('decodes consecutive raw ATRAC3 and ATRAC3+ frames through the low-level imports', async () => {
         const emu = new Emulator();
         emu.start();
         try {
-            const {memory, threadManager, moduleManager} = emu.context;
+            const {memory, threadManager} = emu.context;
             const params = 0x08810000, source = params + 0x100, pcm = params + 0x2000;
             const consumed = params + 16, written = params + 20;
-            const {state} = threadManager.create('atrac raw', params, 0x20);
-            threadManager.dispatchEnabled = false;
-            const module = moduleManager.getByName('sceAtrac3plus');
-            const call = (nid: number, ...args: number[]) => {
-                args.forEach((value, i) => state.setGPR(4 + i, value));
-                const fn = module.getByNid(nid);
-                assert.ok(fn);
-                fn.call(emu.context, state);
-                return state.V0 >>> 0;
-            };
+            const call = atracImports(emu, threadManager.create('atrac raw', params, 0x20));
             const init = 0x1575d64b, decode = 0x0c116e1b;
             assert.equal(call(init, -1, params), SceKernelErrors.ATRAC_ERROR_BAD_ATRACID);
             assert.equal(call(decode, -1, source, consumed, pcm, written), SceKernelErrors.ATRAC_ERROR_BAD_ATRACID);

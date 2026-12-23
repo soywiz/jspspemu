@@ -97,9 +97,21 @@ export class sceAtrac3plus {
         return this.setDataAndGetId(dataPtr, readSize, bufferSize, thread, true);
     }
 
-    private setDataAndGetId(dataPtr: number, readSize: number, bufferSize: number, thread: Thread, mono = false) {
+    @nativeFunction(0x5622B7C1, 250)
+    @U32 sceAtracSetAA3DataAndGetID(@U32 dataPtr: number, @U32 bufferSize: number, @U32 fileSize: number,
+        @U32 _unused: number, @THREAD thread: Thread) {
+        return this.setDataAndGetId(dataPtr, bufferSize, bufferSize, thread, false, fileSize);
+    }
+
+    @nativeFunction(0x5DD66588, 250)
+    @U32 sceAtracSetAA3HalfwayBufferAndGetID(@U32 dataPtr: number, @U32 readSize: number, @U32 bufferSize: number,
+        @U32 fileSize: number, @THREAD thread: Thread) {
+        return this.setDataAndGetId(dataPtr, readSize, bufferSize, thread, false, fileSize);
+    }
+
+    private setDataAndGetId(dataPtr: number, readSize: number, bufferSize: number, thread: Thread, mono = false, aa3FileSize?: number) {
         if (readSize > bufferSize) return SceKernelErrors.ATRAC_ERROR_INCORRECT_READ_SIZE;
-        const track = this.readTrack(dataPtr, readSize, bufferSize);
+        const track = this.readTrack(dataPtr, readSize, bufferSize, aa3FileSize);
         if (typeof track === "number") return track;
         if (mono && track.info.atracChannels !== 1) return SceKernelErrors.ATRAC_ERROR_NOT_MONO;
         const id = this.sceAtracGetAtracID(track.codec);
@@ -161,16 +173,58 @@ export class sceAtrac3plus {
         return thread.delay(initializationTime + discardedFrames * frameTime, AcceptCallbacks.NO, result);
     }
 
-    private readTrack(address: number, size: number, capacity: number) {
+    private readAA3Header(data: Uint8Array, fileSize: number, info: AtracFileInfo) {
+        let offset = 0;
+        if (data.length < 10) return SceKernelErrors.ATRAC_AA3_SIZE_TOO_SMALL;
+        const tag = String.fromCharCode(data[0], data[1], data[2]);
+        if (tag === 'ea3' || tag === 'ID3') {
+            if (data[3] !== 3 || data[4] !== 0) return SceKernelErrors.ATRAC_AA3_INVALID_VERSION;
+            // ID3 tag lengths use seven bits per byte, excluding the tag header.
+            for (let i = 6; i < 10; i++) {
+                if (data[i] & 0x80) return SceKernelErrors.ATRAC_AA3_INVALID_DATA;
+                offset = offset * 128 + data[i];
+            }
+            offset += 10;
+            if (data[offset] === 0) offset += 16;
+        }
+        if (offset + 36 > data.length) return SceKernelErrors.ATRAC_AA3_SIZE_TOO_SMALL;
+        const view = new DataView(data.buffer, data.byteOffset + offset, data.length - offset);
+        if ((view.getUint32(0) >>> 8) !== 0x454133 || view.getUint16(6) !== 0xffff) return SceKernelErrors.ATRAC_AA3_INVALID_DATA;
+        const header = view.getUint16(4);
+        if (header < 36) return SceKernelErrors.ATRAC_AA3_INVALID_DATA;
+        offset += header;
+        if (offset > data.length || offset > fileSize) return SceKernelErrors.ATRAC_AA3_SIZE_TOO_SMALL;
+        const params = view.getUint32(32);
+        if ((params >>> 24) > 1) return SceKernelErrors.ATRAC_AA3_INVALID_DATA;
+        const plus = (params >>> 24) === 1;
+        if ((params & 0xe000) !== 0x2000 || (plus && (params & 0x1c00) !== 0x800)) {
+            return SceKernelErrors.ATRAC_AA3_BAD_CODEC_PARAMS;
+        }
+        info.atracBytesPerFrame = ((params & 0x3ff) + Number(plus)) * 8;
+        info.atracCodingMode = plus ? 0 : (params >>> 17) & 1;
+        if (!plus && atrac3Mode(info) === undefined) return SceKernelErrors.ATRAC_AA3_BAD_CODEC_PARAMS;
+        const codec = plus ? CodecType.PSP_MODE_AT_3_PLUS : CodecType.PSP_MODE_AT_3;
+        info.inputFileDataOffset = offset;
+        info.inputFileSize = fileSize;
+        info.inputDataSize = fileSize - offset;
+        const frames = Math.floor(info.inputDataSize / info.atracBytesPerFrame);
+        if (frames < 2) return SceKernelErrors.ATRAC_AA3_SIZE_TOO_SMALL;
+        info.atracSampleOffset = this.getMaxSamples(codec);
+        info.atracEndSample = (frames - 1) * info.atracSampleOffset - decoderDelay(codec) - 1;
+        return codec;
+    }
+
+    private readTrack(address: number, size: number, capacity: number, aa3FileSize?: number) {
         const memory = this.context.memory;
-        if (size >= 0 && size < 12) return Atrac3plusConstants.ERROR_ATRAC_INVALID_SIZE;
+        if (aa3FileSize === undefined && size >= 0 && size < 12) return Atrac3plusConstants.ERROR_ATRAC_INVALID_SIZE;
         if (!memory.isValidAddress(address)) return Atrac3plusConstants.ERROR_ATRAC_UNKNOWN_FORMAT;
         const available = memory.availableAfterAddress(address);
         const length = size < 0 ? available : Math.min(size, available);
         const stream = memory.getPointerStream(address, length)!;
         const info = new AtracFileInfo();
-        const codec = Atrac3PlusUtil.analyzeRiffFile(stream.clone(), 0, length, info);
-        if (codec < 0) return codec;
+        const codec = aa3FileSize === undefined ? Atrac3PlusUtil.analyzeRiffFile(stream.clone(), 0, length, info) :
+            this.readAA3Header(stream.clone().readBytes(length), aa3FileSize, info);
+        if (codec !== CodecType.PSP_MODE_AT_3 && codec !== CodecType.PSP_MODE_AT_3_PLUS) return codec;
         if (codec === CodecType.PSP_MODE_AT_3 && atrac3Mode(info) === undefined) return SceKernelErrors.ATRAC_ERROR_BAD_CODEC_PARAMS;
         const samplesPerFrame = this.getMaxSamples(codec as CodecType);
         const declaredSamples = Math.floor(info.inputDataSize / info.atracBytesPerFrame) * samplesPerFrame;
