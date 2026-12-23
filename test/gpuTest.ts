@@ -19,7 +19,7 @@ import {Effect} from "../src/core/gpu/webgpu/shaders";
 import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
-import {clipPrimitives, GeClipCache} from "../src/core/gpu/gpu_clipping";
+import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
@@ -6332,6 +6332,43 @@ describe('gpu', () => {
         });
     });
 
+    it('discards projected patches only when a whole mesh lies beyond a common GE clip plane', () => {
+        const patches = new PatchBuffer(), state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        state.data[GpuOpCodes.PATCHDIVISION] = 0x1010;
+        const xyz = Float32Array.from({length: 48}, (_, i) =>
+            i % 3 === 0 ? ((i / 3) & 3) - 1 : i % 3 === 1 ? (i / 12 | 0) - 2 : 0);
+        const draw = () => patches.tessellate(state, new VertexInfo().setState(state), new Uint8Array(xyz.buffer), 4, 4);
+        const mesh = draw();
+        assert.equal(mesh.bounds?.join(','), '-1,-2,0,2,1,0');
+        const format = new VertexInfo();
+        state.data[GpuOpCodes.VERTEXTYPE] = mesh.vertexType;
+        format.setState(state);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        for (let axis = 0; axis < 3; axis++) {
+            for (const sign of [-1, 1]) {
+                matrix[12 + axis] = sign * 4;
+                assert.ok(patchOutsideClipVolume(matrix, mesh.bounds!));
+                const exact = clipPrimitives(state, matrix, format, mesh.vertices, mesh.primitive, new Uint32Array(mesh.elements));
+                assert.equal(exact?.indices.length, 0);
+            }
+            matrix[12 + axis] = 0;
+        }
+        matrix[0] = -1;
+        matrix[12] = 3;
+        assert.ok(!patchOutsideClipVolume(matrix, mesh.bounds!));
+        matrix[12] += 0.00001;
+        assert.ok(!patchOutsideClipVolume(matrix, mesh.bounds!));
+        matrix[12] = 4;
+        assert.ok(patchOutsideClipVolume(matrix, mesh.bounds!));
+        matrix[3] = 2;
+        assert.ok(!patchOutsideClipVolume(matrix, mesh.bounds!));
+        matrix[3] = NaN;
+        assert.ok(!patchOutsideClipVolume(matrix, mesh.bounds!));
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7 | 1 << 23;
+        assert.equal(draw().bounds, undefined);
+    });
+
     it('keeps a full frame of mixed-density projected patches across GE lists', () => {
         const patches = new PatchBuffer(), state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7 | ColorEnum.Color8888 << 2 | NumericEnum.Float;
@@ -6374,6 +6411,10 @@ describe('gpu', () => {
 
         const centers: number[] = [];
         gpu.onDrawBatches.add((buffer, batches) => {
+            for (const local of [false, true]) {
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, local);
+                assert.equal(transfer.batches.map(batch => batch.patchBounds?.join(',')).join(';'), '0,0,0,12,12,0;100,0,0,112,12,0');
+            }
             const data = new DataView(buffer.getData().buffer);
             for (const batch of batches) {
                 const state = new GpuState();

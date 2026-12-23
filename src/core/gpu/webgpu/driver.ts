@@ -15,7 +15,7 @@ import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxT
     isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
-import {clipPrimitives, GeClipCache, projectLines, projectTriangles} from '../gpu_clipping';
+import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
@@ -1029,6 +1029,11 @@ export class WebGpuPspDrawDriver {
             }
         }
         if (!vs.hasPosition) return;
+        // An invisible patch still updates the GE's carried UV and normal above.
+        if (mesh && batch.patchBounds && patchOutsideClipVolume(this.transformMatrix, batch.patchBounds)) {
+            this.clipCache.forget(slot);
+            return;
+        }
         const cacheClip = mesh && !pullStrip && drawIndices.length > 16;
         if (!cacheClip) this.clipCache.forget(slot);
         const filtered = pullStrip ? undefined : cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :

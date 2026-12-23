@@ -7,6 +7,7 @@ import {rasterizeThroughLines, rasterizeThroughTriangles} from './gpu_patch_rast
 import {MorphVertexBuffer} from './gpu_morph';
 import {ColorEnum, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, TextureMapMode, VertexInfo} from './gpu_state';
 import {readVertexComponent} from './gpu_vertex';
+import {vertexBounds} from './gpu_clipping';
 
 const controlPointSize = 9; // XYZ, UV, RGBA
 const maxPatchVertices = 65536;
@@ -20,6 +21,7 @@ interface PatchMesh {
     elements: Uint16Array;
     primitive: PrimitiveType;
     vertexType: number;
+    bounds?: Float32Array;
 }
 
 function patchParameter(step: number, divisions: number) {
@@ -151,7 +153,7 @@ export class PatchBuffer {
     private cachedBytes = 0;
 
     private remember(key: string, controls: Uint8Array, mesh: PatchMesh) {
-        const size = controls.byteLength + mesh.vertices.byteLength + mesh.elements.byteLength;
+        const size = controls.byteLength + mesh.vertices.byteLength + mesh.elements.byteLength + (mesh.bounds?.byteLength ?? 0);
         if (size > maxCacheBytes) return;
         const previous = this.meshes.get(key);
         if (previous) {
@@ -168,7 +170,7 @@ export class PatchBuffer {
     }
 
     tessellate(state: GpuState, source: VertexInfo, input: Uint8Array, uCount: number, vCount: number,
-               indices?: Uint8Array | Uint16Array, spline?: {uEdges: number, vEdges: number}) {
+               indices?: Uint8Array | Uint16Array, spline?: {uEdges: number, vEdges: number}): PatchMesh {
         if (source.realMorphingVertexCount > 1) {
             this.morph ??= new MorphVertexBuffer();
             input = this.morph.blend(input, source, state);
@@ -319,7 +321,9 @@ export class PatchBuffer {
                 return {vertices: pixels, elements: points, primitive: PrimitiveType.Points, vertexType: format.value};
             }
         }
-        const mesh = {vertices, elements, primitive, vertexType: format.value};
+        // Bound the actual quantized geometry once, independently of the camera.
+        const bounds = key && primitive === PrimitiveType.Triangles ? vertexBounds(format, vertices, maxPatchVertices) : undefined;
+        const mesh = {vertices, elements, primitive, vertexType: format.value, bounds};
         if (key) this.remember(key, controls, mesh);
         return mesh;
     }

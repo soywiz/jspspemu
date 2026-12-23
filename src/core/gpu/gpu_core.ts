@@ -1018,6 +1018,7 @@ export class PspGpuList {
 		this.gpu.drawBuffer.addVerticesIndicesList(patch.elements);
 		const batch = this.gpu.drawBuffer.createBatch(state, patch.primitive);
 		batch.stateData[Op.VERTEXTYPE] = patch.vertexType;
+		batch.patchBounds = patch.bounds;
 		this.gpu.queueBatch(batch);
 		if (dumpFrameCommands) dumpFrameCommandsList.push(`<BATCH:${batch.indexCount}>`);
 		this.stats.vertexCount += count;

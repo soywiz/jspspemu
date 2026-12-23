@@ -75,14 +75,14 @@ function clipPositionReader(vertex: VertexInfo, input: Uint8Array) {
     }
 }
 
-function vertexBounds(vertex: VertexInfo, input: Uint8Array) {
+export function vertexBounds(vertex: VertexInfo, input: Uint8Array, boxSize = verticesPerBox) {
     const count = Math.floor(input.length / vertex.size);
-    const bounds = new Float32Array(Math.ceil(count / verticesPerBox) * 6);
+    const bounds = new Float32Array(Math.ceil(count / boxSize) * 6);
     const position = clipPositionReader(vertex, input);
-    for (let first = 0, box = 0; first < count; first += verticesPerBox, box += 6) {
+    for (let first = 0, box = 0; first < count; first += boxSize, box += 6) {
         let minX = Infinity, minY = Infinity, minZ = Infinity;
         let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        const end = Math.min(first + verticesPerBox, count);
+        const end = Math.min(first + boxSize, count);
         for (let index = first; index < end; index++) {
             const start = index * vertex.size + vertex.positionOffset;
             const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
@@ -93,6 +93,37 @@ function vertexBounds(vertex: VertexInfo, input: Uint8Array) {
         bounds[box + 3] = maxX; bounds[box + 4] = maxY; bounds[box + 5] = maxZ;
     }
     return bounds;
+}
+
+function maxRowSum(matrix: Float32Array) {
+    let magnitude = 0;
+    for (let row = 0; row < 4; row++) {
+        const terms = Math.abs(matrix[row]) + Math.abs(matrix[row + 4]) + Math.abs(matrix[row + 8]) + Math.abs(matrix[row + 12]);
+        magnitude = Math.max(magnitude, terms);
+    }
+    return magnitude;
+}
+
+export function patchOutsideClipVolume(matrix: Float32Array, bounds: Float32Array) {
+    const minX = bounds[0], minY = bounds[1], minZ = bounds[2];
+    const maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
+    const magnitude = Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ) * maxRowSum(matrix);
+    // Fall back to the GE transform on non-finite, underflow or overflow cases.
+    if (!(magnitude >= 2 ** -110 && magnitude < 2 ** 127)) return false;
+    const margin = magnitude / 4096;
+    // Even the corner furthest inside a plane must be strictly outside it.
+    // Different vertices outside different planes can still form a visible triangle.
+    for (let axis = 0; axis < 3; axis++) {
+        for (let sign = -1; sign <= 1; sign += 2) {
+            const a = matrix[3] + sign * matrix[axis];
+            const b = matrix[7] + sign * matrix[axis + 4];
+            const c = matrix[11] + sign * matrix[axis + 8];
+            const d = matrix[15] + sign * matrix[axis + 12];
+            const maximum = a * (a < 0 ? minX : maxX) + b * (b < 0 ? minY : maxY) + c * (c < 0 ? minZ : maxZ) + d;
+            if (maximum < -margin) return true;
+        }
+    }
+    return false;
 }
 
 function boxInside(matrix: Float32Array, bounds: Float32Array, box: number, matrixMagnitude: number) {
@@ -135,11 +166,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const guard = !sprites ? 0.99 * Math.min(
         (Math.min(viewport.x, guardBandLimit - viewport.x) - 1) / Math.abs(viewport.width),
         (Math.min(viewport.y, guardBandLimit - viewport.y) - 1) / Math.abs(viewport.height)) : 0;
-    let matrixMagnitude = 0;
-    for (let row = 0; row < 4; row++) {
-        const terms = Math.abs(matrix[row]) + Math.abs(matrix[row + 4]) + Math.abs(matrix[row + 8]) + Math.abs(matrix[row + 12]);
-        matrixMagnitude = Math.max(matrixMagnitude, terms);
-    }
+    const matrixMagnitude = maxRowSum(matrix);
     let firstUnchecked = 0;
     const vertexCount = Math.floor(input.length / vertex.size);
     if (bounds && safeViewport) {

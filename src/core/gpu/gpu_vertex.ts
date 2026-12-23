@@ -196,6 +196,7 @@ export interface OptimizedBatchTransfer {
 	stateOffset: number;
     localState?: Uint32Array;
     screenTile?: boolean;
+    patchBounds?: Float32Array;
 	immediate?: boolean;
 	immediateColorPlane?: ImmediateColorPlane;
 	primType: PrimitiveType;
@@ -466,6 +467,7 @@ export class OptimizedDrawBufferTransfer {
 				stateOffset: local ? -1 : packContext(batch.stateData),
                 localState: local ? batch.stateData : undefined,
                 screenTile: batch.screenTile,
+                patchBounds: batch.patchBounds,
 				immediate: batch.immediate,
 				immediateColorPlane: batch.immediateColorPlane,
 				primType: batch.primType,
@@ -859,6 +861,7 @@ export class OptimizedDrawBuffer {
 export class OptimizedBatch {
 	public stateData:Uint32Array;
     screenTile?: boolean;
+    patchBounds?: Float32Array;
 	public immediate?: boolean;
 	public immediateColorPlane?: ImmediateColorPlane;
 	public textureData:Uint8Array|null = null;
