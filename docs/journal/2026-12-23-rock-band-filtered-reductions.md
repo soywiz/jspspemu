@@ -16,4 +16,4 @@ The tutorial now responds to Start and was exited cleanly. Quick Play loaded I W
 
 - Date — 2026-12-23
 - Provider — OpenAI
-- Model — Unavailable (not exposed by runtime)
+- Model — gpt-6.2-sol

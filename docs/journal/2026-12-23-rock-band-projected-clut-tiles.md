@@ -18,4 +18,4 @@ A 4× Chrome retest of slot 1 averaged 37.4 FPS over 8.5 seconds and showed the 
 
 - Date — 2026-12-23
 - Provider — OpenAI
-- Model — Unavailable (not exposed by runtime)
+- Model — gpt-6.2-sol

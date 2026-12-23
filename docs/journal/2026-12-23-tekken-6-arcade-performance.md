@@ -8,4 +8,4 @@ The original snow state resumes after the round at 59.7 FPS. Restarting Arcade s
 
 - Date — 2026-12-23
 - Provider — OpenAI
-- Model — Unavailable (not exposed by runtime)
+- Model — gpt-6.2-sol

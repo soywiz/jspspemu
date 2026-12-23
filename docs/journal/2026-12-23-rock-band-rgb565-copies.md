@@ -14,4 +14,4 @@ Chrome at 4× loaded the same state during I Was Wrong. The note lane displayed 
 
 - Date — 2026-12-23
 - Provider — OpenAI
-- Model — Unavailable (not exposed by runtime)
+- Model — gpt-6.2-sol
