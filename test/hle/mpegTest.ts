@@ -679,6 +679,63 @@ describe('MPEG AVC YCbCr', () => {
         }
     });
 
+    it('decodes into a mode 2 picture descriptor and exports planar Y, Cb and Cr through the PSP import', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager, moduleManager} = emulator.context;
+            const handle = 0x08810000, source = 0x08900000, output = 0x08901000, tiled = 0x08902000;
+            const width = 48, height = 32, pixels = width * height;
+            const thread = threadManager.create('Planar movie', handle, 0x20);
+            threadManager.dispatchEnabled = false;
+            const module = moduleManager.getByName('sceMpeg');
+            const mpeg = module.getInstance(sceMpeg)!;
+            assert.equal(mpeg.sceMpegCreate(handle, 0x08820000, sceMpeg.MPEG_MEMSIZE, 0, width, 0, 0, thread), 0);
+            const size = () => memory.getPointerStream(handle + 4, 4)!;
+            assert.equal(mpeg.sceMpegAvcQueryYCbCrSize(handle, 2, width, height, size()), 0);
+            assert.equal(memory.readUInt32(handle + 4), 128);
+            memory.writeInt32(source + 128, 1234);
+            assert.equal(mpeg.sceMpegAvcInitYCbCr(handle, 2, width, height, source), 0);
+            for (let i = 16; i < 48; i += 4) assert.equal(memory.readUInt32(source + i), 2);
+            assert.equal(mpeg.sceMpegAvcQueryYCbCrSize(handle, 3, width, height, size()), 0);
+            assert.equal(memory.readUInt32(handle + 4), pixels * 3 / 2);
+            assert.equal(mpeg.sceMpegAvcInitYCbCr(handle, 3, width, height, output), 0);
+            assert.equal(memory.readUInt32(output), 0x10101010);
+            assert.equal(memory.readUInt32(output + pixels), 0x80808080);
+            const y = Uint8Array.from({length: pixels}, (_, i) => i * 7);
+            const cb = Uint8Array.from({length: pixels / 4}, (_, i) => i + 17);
+            const cr = Uint8Array.from({length: pixels / 4}, (_, i) => 255 - i);
+            const frame = {width, height, rgba: new Uint8Array(0), yuv: {y, cb, cr}};
+            mpeg['getMpeg'](handle)!.decoder = {flush: () => frame, close: () => {}} as unknown as OpenH264Decoder;
+            memory.writeInt32(handle + 8, source);
+            assert.equal(mpeg.sceMpegAvcDecodeStopYCbCr(handle, memory.getPointerStream(handle + 8, 4), size()), 0);
+            assert.equal(memory.readUInt32(handle + 4), 1);
+            assert.equal(memory.readUInt32(source + 128), 1234);
+            const fn = module.getByNid(0xF5E7EA31);
+            assert.ok(fn);
+            const convert = (src: number, dst: number) => {
+                for (const [i, arg] of [handle, dst, src, 0].entries()) thread.state.setGPR(4 + i, arg);
+                fn.call(emulator.context, thread.state);
+                return thread.state.V0 >>> 0;
+            };
+            const lastWord = 0x09fffffc;
+            memory.writeInt32(lastWord, 42);
+            assert.equal(convert(source, lastWord), SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
+            assert.equal(memory.readUInt32(lastWord), 42);
+            assert.equal(mpeg.sceMpegAvcInitYCbCr(handle, 1, width, height, tiled), 0);
+            assert.equal(mpeg.sceMpegAvcCopyYCbCr(handle, tiled, source), 0);
+            for (const src of [source, tiled]) {
+                memory.memset(output, 0, pixels * 3 / 2);
+                assert.equal(convert(src, output), width << 16 | height);
+                assert.equal(memory.readBytes(output, pixels * 3 / 2).join(), [...y, ...cb, ...cr].join());
+            }
+            memory.writeInt32(source + 48, 9);
+            assert.equal(convert(source, output), SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('converts a macroblock range from the caller’s YCbCr buffer and preserves the destination stride', () => {
         const emulator = new Emulator();
         emulator.start();

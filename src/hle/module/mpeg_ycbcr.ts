@@ -9,15 +9,28 @@ function planeSizes(width: number, height: number) {
     return [even, odd, even, odd, even >> 1, odd >> 1, even >> 1, odd >> 1];
 }
 
-export function getAvcYCbCrSize(width: number, height: number) {
+export function getAvcYCbCrSize(width: number, height: number, mode = 1) {
+    if (mode === 2) return HEADER_SIZE;
+    if (mode === 3 && width > 0 && width <= 480 && height > 0 && height <= 272) return width * height * 3 >> 1;
+    if (mode !== 1) return 0;
     if (width <= 16 || width > 480 || height <= 0 || height > 272 || ((width | height) & 15)) return 0;
     return HEADER_SIZE + (width * height * 3 >> 1);
 }
 
-export function initAvcYCbCr(memory: Memory, address: number, width: number, height: number, length: number) {
-    if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < length) return false;
+export function initAvcYCbCr(memory: Memory, address: number, width: number, height: number, mode: number) {
+    const length = getAvcYCbCrSize(width, height, mode);
+    if (!length || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < length) return false;
+    if (mode === 3) {
+        memory.memset(address, 16, width * height);
+        memory.memset(address + width * height, 128, length - width * height);
+        return true;
+    }
     memory.memset(address, 0, HEADER_SIZE);
     const pointers = memory.getPointerStream(address + 16, 32)!;
+    if (mode === 2) {
+        for (let i = 0; i < 8; i++) pointers.writeUInt32(2);
+        return true;
+    }
     const sizes = planeSizes(width, height);
     let plane = address + HEADER_SIZE;
     for (const index of [0, 2, 4, 6, 1, 3, 5, 7]) {
@@ -41,12 +54,20 @@ function getPlanes(memory: Memory, address: number, width: number, height: numbe
     return {planes, pointers};
 }
 
-export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame) {
+export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame, pictures?: AvcFrame[], index = 0) {
     const {yuv} = frame;
     if (!yuv) return false;
     const width = (frame.width + 15) & ~15;
     const height = (frame.height + 15) & ~15;
     if (!getAvcYCbCrSize(width, height)) return false;
+    // Mode 2 references the Media Engine's output slot instead of owning eight planes.
+    if (pictures && memory.isValidAddress(address) && memory.availableAfterAddress(address) >= 52 &&
+        memory.readUInt32(address + 16) === 2) {
+        memory.getPointerStream(address, 16)!.writeUInt32(height >> 4).writeUInt32(width >> 4).writeUInt32(0).writeUInt32(0);
+        memory.writeInt32(address + 48, index);
+        pictures[index] = frame;
+        return true;
+    }
     const buffers = getPlanes(memory, address, width, height);
     if (!buffers) return false;
     const {planes, pointers} = buffers;
@@ -84,8 +105,16 @@ function finishAvcYCbCr(memory: Memory, address: number, width: number, height: 
     }
 }
 
-export function copyAvcYCbCr(memory: Memory, destination: number, source: number) {
+function referencedPicture(memory: Memory, address: number, pictures: AvcFrame[]) {
+    return memory.availableAfterAddress(address) >= 52 ? pictures[memory.readUInt32(address + 48)] : undefined;
+}
+
+export function copyAvcYCbCr(memory: Memory, destination: number, source: number, pictures: AvcFrame[]) {
     if (!memory.isValidAddress(source) || memory.availableAfterAddress(source) < 48) return false;
+    if (memory.readUInt32(source + 16) === 2) {
+        const picture = referencedPicture(memory, source, pictures);
+        return !!picture && writeAvcYCbCr(memory, destination, picture);
+    }
     const height = memory.readUInt32(source) * 16;
     const width = memory.readUInt32(source + 4) * 16;
     if (!getAvcYCbCrSize(width, height)) return false;
@@ -99,8 +128,79 @@ export function copyAvcYCbCr(memory: Memory, destination: number, source: number
     return true;
 }
 
-export function convertAvcYCbCr(memory: Memory, address: number, x: number, y: number, width: number, height: number) {
+function planarPicture(memory: Memory, address: number, pictures: AvcFrame[]) {
     if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < 48) return;
+    if (memory.readUInt32(address + 16) === 2) return referencedPicture(memory, address, pictures);
+    const width = memory.readUInt32(address + 4) * 16;
+    const height = memory.readUInt32(address) * 16;
+    if (!getAvcYCbCrSize(width, height)) return;
+    const buffers = getPlanes(memory, address, width, height);
+    if (!buffers) return;
+    const y = new Uint8Array(width * height);
+    const cb = new Uint8Array(y.length >> 2), cr = new Uint8Array(y.length >> 2);
+    // Read guest-owned mode 1 tiles, including any edits since decode.
+    for (let tile = 0; tile < width; tile += 16) {
+        const column = (tile >> 4) & 1;
+        const offset = (tile >> 5) * (height >> 1) * 16;
+        for (let row = 0; row < height; row++) {
+            const plane = buffers.planes[column + (row & 1) * 2];
+            const src = offset + (row >> 1) * 16;
+            y.set(plane.subarray(src, src + 16), row * width + tile);
+        }
+        for (let row = 0; row < height >> 1; row++) {
+            const plane = buffers.planes[4 + column + (row & 1) * 2];
+            const src = (offset >> 1) + (row >> 1) * 16;
+            const dst = (row * width + tile) >> 1;
+            for (let i = 0; i < 8; i++) {
+                cb[dst + i] = plane[src + i * 2];
+                cr[dst + i] = plane[src + i * 2 + 1];
+            }
+        }
+    }
+    return {width, height, yuv: {y, cb, cr}};
+}
+
+export function exportAvcYuv420(memory: Memory, destination: number, source: number, pictures: AvcFrame[]) {
+    const frame = planarPicture(memory, source, pictures);
+    if (!frame?.yuv || !memory.isValidAddress(destination)) return;
+    const {width, height, yuv} = frame;
+    // The last 16-pixel column of a 112 mod 128 picture gets a partner.
+    const stride = (width & 0x70) === 0x70 ? width + 16 : width;
+    const length = stride * height * 3 >> 1;
+    if ((width | height) & 1 || memory.availableAfterAddress(destination) < length) return;
+    const output = memory.getPointerU8Array(destination, length);
+    let offset = 0;
+    for (const plane of [yuv.y, yuv.cb, yuv.cr]) {
+        const shift = plane === yuv.y ? 0 : 1;
+        if (stride === width) {
+            output.set(plane, offset);
+            offset += plane.length;
+        } else {
+            const row = width >> shift;
+            for (let i = 0; i < plane.length; i += row) {
+                output.set(plane.subarray(i, i + row), offset);
+                offset += stride >> shift;
+            }
+        }
+    }
+    memory.invalidateDataRange.dispatch(destination, destination + length);
+    return (stride << 16) | height;
+}
+
+export function convertAvcYCbCr(memory: Memory, address: number, x: number, y: number, width: number, height: number,
+        pictures: AvcFrame[]) {
+    if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < 48) return;
+    if (memory.readUInt32(address + 16) === 2) {
+        const frame = referencedPicture(memory, address, pictures);
+        if (!frame || x + width > frame.width || y + height > frame.height) return;
+        if (width === frame.width && height === frame.height) return frame;
+        const rgba = new Uint8Array(width * height * 4);
+        for (let row = 0; row < height; row++) {
+            const start = ((row + y) * frame.width + x) * 4;
+            rgba.set(frame.rgba.subarray(start, start + width * 4), row * width * 4);
+        }
+        return {width, height, rgba};
+    }
     const sourceHeight = memory.readUInt32(address) * 16;
     const sourceWidth = memory.readUInt32(address + 4) * 16;
     if (!getAvcYCbCrSize(sourceWidth, sourceHeight) || x + width > sourceWidth || y + height > sourceHeight) return;
