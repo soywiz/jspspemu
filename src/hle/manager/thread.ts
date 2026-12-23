@@ -605,10 +605,9 @@ export class Thread {
 
 	runStep() {
         if (this.manager.current !== this) {
-            if (this.manager.current) this.manager.clock.advance(1150);
+            this.manager.switchTo(this);
             this.state.clearLoadLink();
         }
-		this.manager.current = this;
 		this.preemptionCount++;
         // Count guest work only. A syscall ending the slice can unwind via CpuBreakException.
         const clock = this.manager.clock;
@@ -672,6 +671,26 @@ export class ThreadManager implements Component {
     readonly alarms: AlarmManager;
     readonly vtimers: VTimerManager;
     private interruptIdleThread?: Thread;
+    private idleSince?: number;
+    private vfpuOwner?: number;
+    private counters?: {idleMicroseconds: number, idleWakes: number, threadSwitches: number, vfpuSwitches: number};
+
+    // Older save states predate system-wide accounting.
+    get systemCounters() {
+        return this.counters ??= {idleMicroseconds: 0, idleWakes: 0, threadSwitches: 0, vfpuSwitches: 0};
+    }
+
+    switchTo(thread: Thread) {
+        if (this.current) {
+            this.clock.advance(1150);
+            this.systemCounters.threadSwitches++;
+        }
+        if (thread.attributes & PspThreadAttributes.Vfpu) {
+            if (this.vfpuOwner !== undefined && this.vfpuOwner !== thread.id) this.systemCounters.vfpuSwitches++;
+            this.vfpuOwner = thread.id;
+        }
+        this.current = thread;
+    }
 
     nextReadyOrder() { return this.readyOrder++; }
 
@@ -810,6 +829,14 @@ export class ThreadManager implements Component {
         ThreadManager.scheduled.delete(this);
         if (!this.running || ThreadManager.snapshotPauses.has(this)) return;
         this.clock.leaveIdle();
+        if (this.idleSince !== undefined) {
+            const elapsed = this.clock.microseconds - this.idleSince;
+            if (elapsed > 0) {
+                this.systemCounters.idleMicroseconds += elapsed;
+                this.systemCounters.idleWakes++;
+            }
+            this.idleSince = undefined;
+        }
         const start = window.performance.now();
         if (this.clock.waitForPlayback(start)) return;
 
@@ -872,7 +899,10 @@ export class ThreadManager implements Component {
         }
         if (this.hostPending) return;
         if (this.exitWhenThreadsFinish && !this.threads.elements.length) this.exitGame();
-        else this.clock.idle();
+        else {
+            this.idleSince = this.clock.microseconds;
+            this.clock.idle();
+        }
     }
 
 	private runThreadStep(thread: Thread) {

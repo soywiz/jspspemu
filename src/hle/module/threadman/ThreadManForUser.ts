@@ -439,6 +439,24 @@ export class ThreadManForUser {
         return current.rescheduleAfterWake(thread.running && thread.priority < current.priority);
 	}
 
+    @nativeFunction(0x627E6F3A, 150)
+    @I32 sceKernelReferSystemStatus(@PTR output: Stream | null) {
+        if (!output || output.available < 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const size = Math.min(output.clone().readUInt32(), SYSTEM_STATUS_SIZE);
+        if (size > output.available) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (!size) return 0;
+        const counters = this.context.threadManager.systemCounters;
+        const status = size === SYSTEM_STATUS_SIZE ? output : Stream.fromSize(SYSTEM_STATUS_SIZE);
+        status.writeUInt32(SYSTEM_STATUS_SIZE);
+        status.writeUInt32(0); // Normal operation.
+        status.writeInt64(Integer64.fromNumber(Math.floor(counters.idleMicroseconds)));
+        status.writeUInt32(counters.idleWakes);
+        status.writeUInt32(counters.threadSwitches);
+        status.writeUInt32(counters.vfpuSwitches);
+        if (status !== output) output.writeBytes(status.sliceWithLength(0, size).readBytes(size));
+        return 0;
+    }
+
     // Retail PSP firmware exposes no profiling register block.
     @nativeFunction(0x64D4540E, 150)
     @U32 sceKernelReferThreadProfiler() { return 0; }
@@ -553,6 +571,7 @@ export class ThreadManForUser {
 	}
 }
 
+const SYSTEM_STATUS_SIZE = 28;
 const THREAD_RUN_STATUS_SIZE = 44;
 const THREAD_STATUS_FIELDS_SIZE = 104;
 

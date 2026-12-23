@@ -4,6 +4,7 @@ import {AcceptCallbacks, CpuBreakException, LoggerLevel, loggerPolicies} from ".
 import {InterruptHandler, PspInterrupts} from "../../src/core/interrupt";
 import {sceRtc} from "../../src/hle/module/sceRtc";
 import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
+import {PspThreadAttributes} from "../../src/hle/manager/thread";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {ThreadManForUser} from "../../src/hle/module/threadman/ThreadManForUser_callbacks";
 import {assert, describe, it, Object_definePropertyTemporarilly} from "../@microtest";
@@ -119,6 +120,66 @@ describe('thread wait release', () => {
 });
 
 describe('thread polling', () => {
+    it('reports a normal system status over a dirty stack and counts real thread switches', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const status = emulator.context.moduleManager.getByName('ThreadManForUser').getByNid(0x627E6F3A);
+            assert.ok(status);
+            const caller = manager.create('user_main', 0, 0x20, 0x1000, PspThreadAttributes.Vfpu);
+            const peer = manager.create('peer', 0, 0x20, 0x1000, PspThreadAttributes.Vfpu);
+            caller.id = manager.threadUids.allocate(caller);
+            peer.id = manager.threadUids.allocate(peer);
+            const address = caller.stackPartition.low + 0x14;
+            const memory = emulator.memory;
+            const query = (size: number) => {
+                memory.memset(address - 4, 0xff, 36);
+                memory.sw(address, size);
+                caller.state.setGPR(4, address);
+                status.call(emulator.context, caller.state);
+                assert.equal(caller.state.V0, 0);
+                assert.equal(memory.lwu(address - 4), 0xffffffff);
+                assert.equal(memory.lwu(address + 28), 0xffffffff);
+            };
+            caller.kernelEntry = peer.kernelEntry = () => manager.clock.advanceMicroseconds(20);
+            caller.runStep();
+            query(28);
+            assert.equal(memory.lwu(address), 28);
+            assert.equal(memory.lwu(address + 4), 0);
+            assert.equal(memory.lwu(address + 20), 0);
+            peer.runStep();
+            peer.runStep();
+            caller.runStep();
+            query(28);
+            assert.equal(memory.lwu(address + 20), 2);
+            assert.equal(memory.lwu(address + 24), 2);
+            query(8);
+            assert.equal(memory.lwu(address), 28);
+            assert.equal(memory.lwu(address + 4), 0);
+            assert.equal(memory.lwu(address + 8), 0xffffffff);
+            // Finish the initial idle interval and advance to a guest timer without a host sleep.
+            manager.clock.setFastForward(true);
+            manager.clock.schedule(500, () => {});
+            manager.eventOcurredCallback();
+            query(28);
+            const idle = memory.lwu(address + 8), wakes = memory.lwu(address + 16);
+            manager.eventOcurredCallback();
+            query(28);
+            assert.equal(memory.lwu(address + 8) - idle, 500);
+            assert.equal(memory.lwu(address + 12), 0);
+            assert.equal(memory.lwu(address + 16) - wakes, 1);
+            const module = new ThreadModule(emulator.context);
+            assert.equal(module.sceKernelReferSystemStatus(null), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+            const short = Stream.fromSize(12);
+            short.slice().writeUInt32(28);
+            assert.equal(module.sceKernelReferSystemStatus(short), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+            assert.equal(short.position, 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('advances guest time for status polling and rotation without a ready peer', () => {
         const emulator = new Emulator();
         emulator.start();
