@@ -708,6 +708,57 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('inlines scaled vector conversions with PSP NaNs, rounding, saturation and overlapping lanes', async () => {
+        const words = [
+            0xd2008088, // vf2in.q C200, C000, 0
+            0xd23f8489, // vf2iz.q C210, C100, 31
+            0xd240808a, // vf2iu.q C220, C000, 0
+            0xd260808b, // vf2id.q C230, C000, 0
+            0xd29f848c, // vi2f.q C300, C100, 31
+            0xde000100, // mask the first destination lane
+            0xd220808d, // vf2iz.q C310, C000, 0
+            0xd241060e, // vf2iu.s S320, S120, 1
+            0x03e00008, // jr ra
+            0xd281a081, // vi2f.q C010, R000, 1 overwrites its second input
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr[0] = 2.5;
+            state.vfpr[32] = -1.5;
+            state.vfpr[64] = -2.5;
+            state.vfpr_i[96] = 0xff800123;
+            state.vfpr_i[1] = -45;
+            state.vfpr[4] = Infinity;
+            state.vfpr[36] = -Infinity;
+            state.vfpr[68] = 3;
+            state.vfpr[100] = -0.5;
+            state.vfpr_i[6] = 1;
+            state.vfpr_i[13] = 77;
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        const convert = state.vfpuScaledConvert.bind(state), destinations: number[] = [];
+        state.vfpuScaledConvert = (...args) => { destinations.push(args[0]); convert(...args); };
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+        const column = (reg: number) => [0, 32, 64, 96].map(row => state.vfpr_i[reg + row]).join();
+        assert.equal(column(8), '2,-2,-2,2147483647');
+        assert.equal(column(9), '2147483647,-2147483648,2147483647,-1073741824');
+        assert.equal(column(10), '3,-1,-2,2147483647');
+        assert.equal(column(11), '2,-2,-3,2147483647');
+        assert.equal(state.vfpr_i[13], 77);
+        assert.equal(state.vfpr_i[14], 0);
+        assert.equal(state.vfpr[33], -22.5);
+        assert.equal(destinations.join(), '13');
+    });
+
     it('checks inherited VFPU prefixes at entry and across links including branch delay slots', async () => {
         const words = [
             0x66048088, // vhdp.q S200, C000, C100

@@ -245,13 +245,50 @@ class BlockEmitter {
         return code;
     }
 
-    private vectorOperand(reg: number, keepSign = false) {
-        // Dots flush to +0. Add, subtract and multiply preserve the zero sign.
+    private vectorFloat(reg: number, keepSign = false) {
+        // Dots and conversions flush to +0. Arithmetic preserves the zero sign.
         return [
             ...this.read(vfpuBase + reg), Op.LocalTee, 2, ...(keepSign ? [...get(2), ...signBit, Op.And] : constant(0)),
             ...get(2), ...constant(0x7f800000), Op.And, Op.Select,
-            Op.F32ReinterpretI32, Op.F64PromoteF32,
+            Op.F32ReinterpretI32,
         ];
+    }
+
+    private vectorOperand(reg: number, keepSign = false) {
+        return [...this.vectorFloat(reg, keepSign), Op.F64PromoteF32];
+    }
+
+    private storeVector(code: number[], d: readonly number[]) {
+        // Pop address/value pairs only after reading all inputs, including
+        // scales and rows that overlap a destination column.
+        for (let lane = d.length - 1; lane >= 0; lane--) code.push(Op.Store, 2, ...this.offsets[vfpuBase + d[lane]]);
+        return code;
+    }
+
+    private vectorConvert(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size, IMM5: shift} = di.instruction;
+        const op = di.type.name, toFloat = op === 'vi2f';
+        const code: number[] = [];
+        // A power of two preserves the significand. Any f32 overflow here
+        // will saturate to the same signed integer as a double intermediate.
+        const exponent = 127 + (toFloat ? -shift : shift);
+        const scale = shift ? [...constant(exponent << 23), Op.F32ReinterpretI32, Op.F32Mul] : [];
+        for (const reg of getVectorRegs(VS, size)) {
+            code.push(Op.Const, 0);
+            if (toFloat) {
+                code.push(...this.read(vfpuBase + reg), Op.F32ConvertI32S, ...scale, Op.I32ReinterpretF32);
+                continue;
+            }
+            code.push(...this.vectorFloat(reg), ...scale);
+            if (op === 'vf2in') code.push(Op.F32Nearest);
+            if (op === 'vf2iu') code.push(Op.F32Ceil);
+            if (op === 'vf2id') code.push(Op.F32Floor);
+            // i32.trunc_sat_f32_s gives zero for NaN. PSP gives INT_MAX
+            // for either sign of NaN. Local 2 still holds the input bits.
+            code.push(Op.Misc, 0, ...constant(0x7fffffff), ...get(2), ...constant(0x7fffffff), Op.And,
+                ...constant(0x7f800000), Op.LeU, Op.Select);
+        }
+        return this.storeVector(code, getVectorRegs(VD, size));
     }
 
     private vectorArithmetic(di: DecodedInstruction) {
@@ -262,8 +299,6 @@ class BlockEmitter {
         const code: number[] = [];
         for (let lane = 0; lane < size; lane++) {
             const a = s[lane], b = name === 'vscl' ? VT : t[lane];
-            // Leave all address/value pairs on the stack until the last read.
-            // Either source, including the scale, can alias an earlier output.
             code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op,
                 Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001));
             if (op === Op.F64Mul) {
@@ -274,8 +309,7 @@ class BlockEmitter {
                 ...get(2), ...signBit, Op.And, ...get(4), ...biasedExponent, ...constant(minNormalExponent), Op.GeU,
                 Op.Select, Op.End);
         }
-        for (let lane = size - 1; lane >= 0; lane--) code.push(Op.Store, 2, ...this.offsets[vfpuBase + d[lane]]);
-        return code;
+        return this.storeVector(code, d);
     }
 
     private vectorDot(di: DecodedInstruction, fallback: number[]) {
@@ -339,6 +373,7 @@ class BlockEmitter {
                 case 'vmov': case 'vzero': case 'vone': fast = this.vectorMove(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
+                case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
                 default: return fallback;
             }
             if (prefixesClear) return fast;
@@ -464,6 +499,7 @@ class BlockEmitter {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
                 case 'vmov': case 'vzero': case 'vone': case 'vfim':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl':
+                case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
                 case 'vdot': case 'vhdp': prefixesClear = true; break;
             }
             body.push(...bytes);
