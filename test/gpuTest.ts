@@ -2976,6 +2976,36 @@ describe('gpu', () => {
         texture.release();
     });
 
+    it('keeps a color suffix and a translated depth prefix resident in the same texture row', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, address = base + 0x170000;
+        const rows = 272, pitch = 512 * 4, format = PixelFormat.RGBA_8888;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        memory.setEdramTranslation(0x1000);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, surfaces: new Map(), depthStride: 512, depthOffset: 0x1c0000, endDepthRow: 160, endDepthColumn: 256,
+            depthWrites: new Map(), colorWrites: new Map(), decodeDepth: [], capacity: rows, restoreRGBA: {},
+        });
+        const pixels = Uint32Array.from({length: 512 * rows * 2}, (_, i) =>
+            i < 512 * rows ? (0xff000000 | i) : (i * 13 + 19) & 0xffff);
+        let reads = 0;
+        const scene = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame.storeColor({address, stride: 512, width: 512, rows, format, bytes: 4}, scene, 0, rows);
+        frame.storeDepth(0x1c0000, 512, scene);
+        scene.release();
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXADDR0] = 0x170000;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = format;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        const captured = frame.captureTexture(state.texture, 171)!;
+        assert.equal(reads, 0);
+        const bytes: Uint8Array = captured.read().subarray(0, pitch * 171);
+        const expected = memory.readBytes(address, bytes.length);
+        assert.equal(bytes.findIndex((v, i) => v !== expected[i]), -1);
+        captured.release();
+    });
+
     it('keeps intact depth rows behind a color effect and merges a split row through RAM', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, rows = 272, width = 256, pitch = width * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

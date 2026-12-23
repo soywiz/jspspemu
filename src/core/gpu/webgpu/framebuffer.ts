@@ -1194,8 +1194,11 @@ export class Framebuffer {
         };
         if (stride === width) for (const write of this.colorWrites.values()) {
             const {target, snapshot, pending} = write;
-            if (target.width !== target.stride || (target.bytes === bytes && target.stride === width) ||
-                pending.end <= address || pending.start >= limit) continue;
+            if (target.width !== target.stride || pending.end <= address || pending.start >= limit) continue;
+            const samePitch = target.bytes === bytes && target.stride === width;
+            // captureTexture already collected whole rows of the matching image.
+            // A scissored depth bank can leave just the color suffix resident.
+            if (samePitch && (!pending.overwritten || target.format !== format || (address - target.address) % pitch)) continue;
             const rowBytes = target.stride * target.bytes, rows = pitch / rowBytes;
             if (pitch < rowBytes) {
                 // Several texture rows fit inside one older render target row.
@@ -1229,6 +1232,10 @@ export class Framebuffer {
                 let left = Math.ceil((range.start - address) / bytes);
                 const right = Math.floor((range.end - address) / bytes);
                 while (left < right) {
+                    if (samePitch && !(left % width) && right - left >= width) {
+                        left += Math.floor((right - left) / width) * width;
+                        continue;
+                    }
                     const first = Math.floor(left / width);
                     // All complete rows use the same strips. A shifted pass
                     // can put the tail and head of a source row at opposite edges.
