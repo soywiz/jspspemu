@@ -1014,6 +1014,14 @@ export class OptimizedBatch {
             // Screen reductions can flip V and round adjacent tile widths
             // differently. Both endpoints still bound the vertical samples.
             const bottom = Math.max(first, v);
+            // A nearest, pixel-aligned copy samples at the texel center.
+            // The row immediately below the LCD can belong to another target.
+            if (!repeat && nearest && (clampedColor || texture.pixelFormat === PixelFormat.RGBA_5650) &&
+                right <= 512 && width > 0 && !top && !first && v === height && height > 0 && height <= 272 &&
+                view.getUint16(uv + stride, true) - view.getUint16(uv, true) === width) {
+                last = Math.max(last, v);
+                continue;
+            }
             // Offset tiles of a wrapped 2:1 reduction can only tap the
             // LCD rows and their bilinear margin. captureTexture also
             // keeps the last row for samples crossing the top edge.
@@ -1036,13 +1044,6 @@ export class OptimizedBatch {
                 if (right <= 512 && top >= 0 && height <= 512 && first < v && v - first <= 2 * (height - top) &&
                     (top > 0 || v < height)) {
                     last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
-                    continue;
-                }
-                // An exact nearest copy into either half of a wide target
-                // never samples the following framebuffer.
-                if (nearest && !top && !first && v === height && height <= 272 &&
-                    view.getUint16(uv + stride, true) - view.getUint16(uv, true) === width) {
-                    last = Math.max(last, v);
                     continue;
                 }
             }

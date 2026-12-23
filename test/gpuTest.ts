@@ -3663,6 +3663,19 @@ describe('gpu', () => {
         data[GpuOpCodes.TFLT] = 0;
         sprites[16] = 35;
         assert.equal(run(sprites, true), 256 * 2048);
+
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        const copy = Uint16Array.of(0,0,0,0,0, 64,272,64,272,0, 64,0,64,0,0, 128,272,128,272,0);
+        run(copy, true);
+        assert.equal(rows, 272);
+        data[GpuOpCodes.TFLT] = 0x101;
+        run(copy, true);
+        assert.equal(rows, 274);
+        data[GpuOpCodes.TFLT] = 0;
+        copy[6] = 273;
+        run(copy, true);
+        assert.equal(rows, undefined);
     });
 
     it('keeps nearest CLUT32 sprite copies on the GPU when only the sampled rows are resident', () => {
