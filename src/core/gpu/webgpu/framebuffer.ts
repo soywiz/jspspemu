@@ -188,7 +188,7 @@ interface SnapshotRows {
     packed16?: {base: number; format: PixelFormat; runs?: Uint32Array};
     reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
-    depth?: {stride: number; translation: number; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
+    depth?: {stride: number; translation: number; linear?: boolean; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
     offset: number;
     first: number;
     end: number;
@@ -371,7 +371,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 } else if (depth) {
                     // A queued texture retains the translation active when drawn.
                     for (let i = 0; i < width; i++) {
-                        const sample = depthSampleIndex((start + i) * this.bytes, depth.translation);
+                        const sample = depth.linear ? start + i : depthSampleIndex((start + i) * this.bytes, depth.translation);
                         const z = source.length / 2 + Math.floor(sample / depth.stride) * drawWidth + sample % depth.stride;
                         pixels[destination + i] = this.bytes === 2 ? source[z] : source[z] | (source[z + 1] << 16);
                     }
@@ -538,6 +538,7 @@ fn decode16(@builtin(global_invocation_id) id: vec3u) {
 // A physical texture sees one or two depth samples per texel in eDRAM
 // order. Match Memory.mapVramAddress for mirror 3 at the captured width.
 override depthTranslation: u32 = 0x400u;
+override linearDepth: bool = false;
 @compute @workgroup_size(8, 8)
 fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
     // Each workgroup covers 16 depth samples per row. Only the snapshot
@@ -545,10 +546,13 @@ fn decodeDepth(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups
     let index = id.y * (groups.x * 8u) + id.x;
     let z = arrayLength(&restorePixels) * 4u / ${snapshotBytesPerPixel}u + id.y * 512u + 2u * id.x;
     let address = 4u * index;
-    let mask = depthTranslation - 32u;
-    let bank = address & mask;
-    let rotated = ((bank << 1u) | (bank >> (firstLeadingBit(depthTranslation) - 6u))) & mask;
-    let physical = ((address & ~mask) | rotated) ^ ((depthTranslation << 3u) | 0x40u);
+    var physical = address;
+    if !linearDepth {
+        let mask = depthTranslation - 32u;
+        let bank = address & mask;
+        let rotated = ((bank << 1u) | (bank >> (firstLeadingBit(depthTranslation) - 6u))) & mask;
+        physical = ((address & ~mask) | rotated) ^ ((depthTranslation << 3u) | 0x40u);
+    }
     if decodeFormat == ${PixelFormat.RGBA_8888}u {
         pixels[physical / 4u] = restorePixels[z] | (restorePixels[z + 1u] << 16u);
     } else {
@@ -617,6 +621,7 @@ export class Framebuffer {
     private readonly decode565?: GPUComputePipeline;
     private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline[];
+    private readonly decodeLinearDepth: GPUComputePipeline[] = [];
     private readonly clutPipelines: GPUComputePipeline[] = [];
     private stripReadback?: GPUBuffer;
     private transferReadback?: GPUBuffer;
@@ -968,6 +973,26 @@ export class Framebuffer {
         }
     }
 
+    private captureDepthColor(texture: TextureState, endRow?: number, skipWrappedRow = false) {
+        const {mipmap, wrapV, pixelFormat} = texture;
+        const {address, rowStride, sampledWidth, sampledHeight} = mipmap;
+        const mirror = Memory.EDRAM_SIZE * 3;
+        if (!this.decodeDepth || (address & mirror) !== mirror || rowStride !== drawWidth || !sampledWidth) return;
+        const rows = endRow ?? sampledHeight;
+        if (rows < sampledHeight && wrapV === WrapMode.Repeat && !skipWrappedRow) return;
+        const base = Memory.DEFAULT_FRAME_ADDRESS + (address & (Memory.EDRAM_SIZE - 1));
+        for (const [pending, depth] of this.depthWrites) {
+            if (base !== depth.base || depth.stride !== rowStride || rows > depth.rows ||
+                pending.writtenRowBytes !== pending.rowBytes || !this.memory.hasPendingVramWrite(base, pending)) continue;
+            // Mirror 3 presents the original depth words in texture order.
+            const source = {stride: depth.stride, translation: depth.translation, linear: true,
+                decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, pixelFormat, true)};
+            return new ResidentFramebufferTexture([{snapshot: depth.snapshot, depth: source,
+                offset: 0, first: 0, end: rows, x: 0, width: sampledWidth}],
+                sampledWidth, sampledHeight, rowStride, pixelFormat, this.memory, address, undefined, rows);
+        }
+    }
+
     // Filtering past a depth target can reach a packed color surface. Freeze
     // the mirror permutation while the original eDRAM translation is active.
     private captureDepthMargin(address: number, first: number, end: number): SnapshotRows | undefined {
@@ -1172,7 +1197,11 @@ export class Framebuffer {
             return this.captureHalfwordClut(texture, firstRow === undefined ? undefined : endRow, firstRow);
         }
         if (format === PixelFormat.PALETTE_T32) return this.captureColorClut(texture, endRow, firstRow);
-        if (format > PixelFormat.RGBA_8888 || (mip.address & Memory.EDRAM_SIZE)) return;
+        if (format > PixelFormat.RGBA_8888) return;
+        if (mip.address & Memory.EDRAM_SIZE) {
+            if (format === PixelFormat.RGBA_5650) return this.captureDepthColor(texture, endRow, skipWrappedRow);
+            return;
+        }
         const address = this.memory.mapVramAddress(mip.address);
         const {rowStride: stride, sampledWidth: width, sampledHeight: height} = mip;
         const capturedRows = endRow ?? height;
@@ -1459,11 +1488,13 @@ export class Framebuffer {
         }
     }
 
-    private decodeDepthRows(encoder: GPUCommandEncoder, depth: DepthWrite, format = PixelFormat.RGBA_8888) {
+    private decodeDepthRows(encoder: GPUCommandEncoder, depth: DepthWrite, format = PixelFormat.RGBA_8888, linear = false) {
         const {translation, snapshot, stride, rows} = depth;
-        const key = translation === 0x400 ? format : translation + format;
-        const pipeline = this.decodeDepth![key] ??= this.device.createComputePipeline({layout: 'auto',
-            compute: {module: this.transferModule, entryPoint: 'decodeDepth', constants: {decodeFormat: format, depthTranslation: translation}}});
+        const key = linear || translation === 0x400 ? format : translation + format;
+        const pipelines = linear ? this.decodeLinearDepth : this.decodeDepth!;
+        const pipeline = pipelines[key] ??= this.device.createComputePipeline({layout: 'auto',
+            compute: {module: this.transferModule, entryPoint: 'decodeDepth',
+                constants: {decodeFormat: format, depthTranslation: translation, linearDepth: Number(linear)}}});
         return this.decodePackedRows(encoder, snapshot, rows, pipeline, stride / 2);
     }
 

@@ -3,8 +3,9 @@ import {create as createMemory, Memory, TestMemory} from '../src/core/memory';
 import {PixelConverter, PixelFormat} from '../src/core/pixelformat';
 import {GpuOpCodes} from '../src/core/gpu/gpu_opcodes';
 import {copyGeTransfer} from '../src/core/gpu/gpu_transfer';
-import {GpuState} from '../src/core/gpu/gpu_state';
+import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
+import {getResidentTexture, OptimizedDrawBuffer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {MathFloat} from '../src/global/math';
 import {GPUBufferUsage, GPUMapMode, GPUTextureUsage} from '../src/core/gpu/webgpu/flags';
 import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/framebuffer';
@@ -1116,6 +1117,74 @@ describe('WebGPU framebuffer restore', () => {
             }
             memory.reset();
         } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
+    it('samples a mirrored depth snapshot as RGB565 in a nearest sprite reduction', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
+        const rows = 272, count = rows * drawWidth, offset = 0x110000;
+        const read = device.createBuffer({size: count * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const plane = drawWidth * frame.capacity;
+            const native = Uint16Array.from({length: count}, (_, i) => Math.imul(i, 0x1357));
+            const storage = device.createBuffer({size: plane * snapshotBytesPerPixel,
+                usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            new Uint32Array(storage.getMappedRange(), plane * 4, count).set(native);
+            storage.unmap();
+            let downloads = 0;
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                const pixels = new Uint32Array(2 * plane);
+                pixels.set(native, plane);
+                return pixels;
+            }, () => storage.destroy(), storage);
+            frame['depthOffset'] = offset;
+            frame['depthStride'] = drawWidth;
+            frame['endDepthRow'] = rows;
+            frame['storeDepth'](offset, drawWidth, snapshot);
+            snapshot.release();
+
+            const state = new GpuState();
+            const data = state.data;
+            data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+            data[GpuOpCodes.TEXADDR0] = 0x600000 + offset;
+            data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+            data[GpuOpCodes.TSIZE0] = 0x0909;
+            data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+            data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+            const draw = new OptimizedDrawBuffer(memory);
+            draw.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+            const vertices = Int16Array.of(0, 0, 0, 0, 0, 30, rows, 16, 128, 0);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            const batch = draw.createBatch(state, PrimitiveType.Sprites);
+            const source = getResidentTexture(batch) as ReturnType<Framebuffer['captureTexture']>;
+            assert.ok(source);
+            assert.equal(downloads, 0);
+
+            const encoder = device.createCommandEncoder();
+            const viewDevice = {queue: device.queue, createTexture: (desc: GPUTextureDescriptor) =>
+                device.createTexture({...desc, usage: desc.usage | GPUTextureUsage.COPY_SRC})};
+            source!.upload(viewDevice as GPUDevice, encoder, stats);
+            encoder.copyTextureToBuffer({texture: source!['texture']!}, {buffer: read, bytesPerRow: drawWidth * 4}, [drawWidth, rows]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const expected = PixelConverter.decode(PixelFormat.RGBA_5650, new Uint8Array(native.buffer), new Uint32Array(count));
+            assert.equal(new Uint32Array(read.getMappedRange()).findIndex((pixel, i) => pixel !== expected[i]), -1);
+            assert.equal(downloads, 0);
+            const saved = new Uint16Array(source!.read().buffer, 0, count);
+            assert.equal(saved.findIndex((value, i) => value !== native[i]), -1);
+            assert.equal(downloads, 1);
+            releaseResidentTexture(batch);
+            memory.reset();
+        } finally {
+            read.destroy();
             frame.dispose();
             device.destroy();
         }

@@ -909,7 +909,8 @@ export class OptimizedBatch {
             const copyRows = primType === PrimitiveType.TriangleStrip && scale
                 ? this.nearestStripRows(state, scale) : blitRows;
             const rows = renderer && (footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state));
-            const skipWrappedRow = footprint?.filtered ? footprint.wrappedRow === undefined : copyRows !== undefined;
+            const skipWrappedRow = footprint?.filtered ? footprint.wrappedRow === undefined :
+                copyRows !== undefined || (typeof rows === 'object' && rows.skipWrappedRow === true);
             const resident = renderer?.captureTexture(state.texture, typeof rows === 'object' ? rows.end : rows,
                 skipWrappedRow, typeof rows === 'object' ? rows.first : undefined);
             if (resident) residentTextures.set(this, resident);
@@ -983,8 +984,10 @@ export class OptimizedBatch {
         const indexedCopy = texture.pixelFormat === PixelFormat.PALETTE_T32 && nearest;
         const depthClut = texture.pixelFormat === PixelFormat.PALETTE_T16 &&
             (mip.address & (3 * Memory.EDRAM_SIZE)) === 3 * Memory.EDRAM_SIZE;
+        const depthColor = nearest && texture.pixelFormat === PixelFormat.RGBA_5650 &&
+            (mip.address & (3 * Memory.EDRAM_SIZE)) === 3 * Memory.EDRAM_SIZE;
         const colorClut = texture.pixelFormat === PixelFormat.PALETTE_T16 && !(mip.address & Memory.EDRAM_SIZE);
-        if (repeat && ((!indexedCopy && !depthClut && !colorClut && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
+        if (repeat && ((!indexedCopy && !depthClut && !depthColor && !colorClut && texture.pixelFormat !== PixelFormat.RGBA_8888) ||
             (mip.address & (Memory.EDRAM_SIZE - 1)) + mip.sizeInBytes > Memory.EDRAM_SIZE)) return;
         // The first two vertices of each expanded sprite are the GE
         // endpoints. Positive power-of-two spans give an exact reciprocal.
@@ -1009,6 +1012,14 @@ export class OptimizedBatch {
             const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
             const width = right - x, height = view.getInt16(pos + stride + 2, true);
             const top = view.getInt16(pos + 2, true);
+            if (depthColor) {
+                // Nearest reduction of an upright depth sprite. Its final
+                // pixel center is inside the source edge at every host scale.
+                if (x < 0 || right > 512 || width <= 0 || top || first ||
+                    height <= 0 || v < height || v > 272) return;
+                last = Math.max(last, v);
+                continue;
+            }
             // Clipping an offset 1:1 copy at a screen edge only removes
             // texels. A nearest lookup needs no taps in the following surface.
             if ((indexedCopy || (colorClut && nearest && !repeat)) && x >= -512 && right <= 1024 && top >= -512 && height <= 1024 &&
@@ -1090,7 +1101,8 @@ export class OptimizedBatch {
                 last = Math.max(last, repeat && nearest ? v : Math.min(mip.sampledHeight, v + 2));
             } else return;
         }
-        if (colorClut || indexedCopy) return {first: earliest, end: last};
+        if (depthColor) return {first: 0, end: last, skipWrappedRow: true};
+        if (colorClut || indexedCopy) return {first: earliest, end: last, skipWrappedRow: false};
         return last;
     }
 
