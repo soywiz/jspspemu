@@ -1697,6 +1697,14 @@ export class Framebuffer {
             {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
     }
 
+    prepareDisplayOverwrite(rect: Rect) {
+        const target = this.target;
+        if (target?.format === PixelFormat.RGBA_5650 && target.width === lcdWidth && target.rows === drawHeight &&
+            !rect.x && !rect.y && rect.width === lcdWidth * this.ratio && rect.height === drawHeight * this.ratio) {
+            this.validColorRows = undefined;
+        }
+    }
+
     ensureColorRows(y: number, height: number, encoder?: GPUCommandEncoder) {
         const target = this.target, valid = this.validColorRows;
         if (!target || !valid) return;

@@ -1542,10 +1542,11 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    for (const [label, grid, pageX] of [
+    for (const [label, grid, pageX, clipped] of [
         ['a single row of RGB5551 slices', false, 0],
         ['a modulated RGB565 grid with trailing texture rows', true, 0],
         ['the second RGB565 page of a wide framebuffer', false, 480],
+        ['a wide RGB565 page with the last column clipped', false, 480, true],
     ] as const) it('keeps subpixels until invalidation in a tiled LCD copy using ' + label, async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
@@ -1592,6 +1593,8 @@ describe('WebGPU scaled edges', () => {
             if (pageX) {
                 data[Op.FRAMEBUFWIDTH] = 0x040400;
                 data[Op.SCISSOR2] = data[Op.REGION2] = 0xfffff;
+                if (clipped) data[Op.SCISSOR2] = (pageX + 478) | (271 << 10);
+                memory.sh(Memory.DEFAULT_FRAME_ADDRESS + (pageX + 479) * 2, 0x001f);
                 data[Op.PSM] = PixelFormat.RGBA_5650;
                 data[Op.TFUNC] = 3;
                 for (let x = 2; x < vertices.length; x += 5) vertices[x] += pageX;
@@ -1600,10 +1603,17 @@ describe('WebGPU scaled edges', () => {
             const batch = buffer.createBatch(state, PrimitiveType.Sprites);
             const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
             releaseResidentTexture(batch);
+            let restores = 0;
+            const readDisplay = memory.readDisplay.bind(memory);
+            memory.readDisplay = (...args) => { restores++; return readDisplay(...args); };
             await driver.drawBatchesTransfer(transfer);
             const color = await pixels(driver);
             assert.equal(color(0, 0), 0x0000ff);
             assert.equal(color(1, 0), 0x00ff00);
+            if (pageX) {
+                assert.equal(restores, clipped ? 1 : 0);
+                assert.equal(memory.lhu(Memory.DEFAULT_FRAME_ADDRESS + (pageX + 479) * 2), clipped ? 0x001f : 0);
+            }
             // A later CPU write invalidates the live view. Replay the queued native data.
             memory.sw(address, 0xffffffff);
             await driver.drawBatchesTransfer(transfer);

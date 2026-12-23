@@ -1292,6 +1292,12 @@ export class WebGpuPspDrawDriver {
         const nibble = framebufferStencilBits === 4 ? this.unconditionalStencilStep() : 0;
         const wrap = throughSprite && !depth && !state.clearing && this.frame.colorStride < drawWidth;
         const regions = this.regions(wrap, pageX);
+        // A gapless, opaque LCD copy replaces the entire RGB565 page. Restoring
+        // its previous contents would resolve VRAM and expand it on the CPU.
+        if (displayCopy && !colorMask && logicOp === 3 && !vs.hasWeight && !vs.hasIndex &&
+            pageX !== undefined && regions.length === 1 && elements.length * 2 * vs.size === input.length * 3) {
+            this.frame.prepareDisplayOverwrite(regions[0].rect);
+        }
         const groupSprites = throughSprite && !this.preciseBlending && !nibble && !texturePlanes && regions[0]?.left === 0 &&
             (feedback ? !wrap && !morph && vs.position === NumericEnum.Short && elements.length > 6 &&
                 regions.length === 1 && !regions[0].row : wrap);
