@@ -14,7 +14,7 @@ const sourceLatch = vfpuBase + 128;
 const scratchWords = sourceLatch + 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
-const i32 = 0x7f, voidType = 0x40;
+const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
 
@@ -241,6 +241,37 @@ class BlockEmitter {
         return code;
     }
 
+    private dotOperand(reg: number) {
+        // As in CpuState.vfpuDot, flush both signed zeros and subnormals to +0.
+        return [
+            ...this.read(vfpuBase + reg), Op.LocalTee, 2, ...constant(0),
+            ...get(2), ...constant(0x7f800000), Op.And, Op.Select,
+            Op.F32ReinterpretI32, Op.F64PromoteF32,
+        ];
+    }
+
+    private vectorDot(di: DecodedInstruction, fallback: number[]) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
+        const count = di.type.name === 'vhdp' ? size - 1 : size;
+        const code: number[] = [];
+        // Accumulate left to right in double precision, rounding only on store.
+        for (let lane = 0; lane < size; lane++) {
+            if (lane < count) code.push(...this.dotOperand(s[lane]), ...this.dotOperand(t[lane]), Op.F64Mul);
+            else code.push(...this.dotOperand(t[lane]));
+            if (lane) code.push(Op.F64Add);
+        }
+        // Only accept finite sums with |sum| >= 2^-126. Check the biased f64
+        // exponent in one unsigned comparison. Leave overlapping inputs intact
+        // until we know the PSP cancellation and exception helper isn't needed.
+        const minExponent = 1023 - 126;
+        code.push(Op.LocalTee, 4, Op.I64ReinterpretF64, Op.I64Const, 52, Op.I64ShrU, Op.I32WrapI64,
+            ...constant(0x7ff), Op.And, ...constant(minExponent), Op.Sub, ...constant(0x7ff - minExponent), Op.LtU,
+            Op.If, voidType, ...this.write(vfpuBase + VD, [...get(4), Op.F32DemoteF64], Op.F32Store),
+            Op.Else, ...fallback, Op.End);
+        return code;
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
                         prefixesClear = false): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
@@ -274,7 +305,11 @@ class BlockEmitter {
         }
         if (prefixesClear && (op === 'vmov' || op === 'vzero' || op === 'vone')) return this.vectorMove(di);
         const vector = vectorIndex.get(op);
-        if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
+        if (vector !== undefined) {
+            const fallback = transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
+            if (prefixesClear && (op === 'vdot' || op === 'vhdp')) return this.vectorDot(di, fallback);
+            return fallback;
+        }
         switch (op) {
             // VFPU operations have already completed. Keep the instruction
             // in the cycle count and the PC gap between VCMP and MFVC.
@@ -404,7 +439,7 @@ class BlockEmitter {
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget on a table collision or when the whole block will not fit.
         return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
-            1, 2, i32, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
+            2, 2, i32, 1, f64, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
         ]};

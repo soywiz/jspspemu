@@ -708,6 +708,54 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('inlines normal fast dots and delegates prefixes, cancellation, tiny and non-finite results', async () => {
+        const words = [
+            0x64848008, // vdot.t S200, C000, C100 with an inherited mask
+            0x64848009, // vdot.t with cancellation in the first three lanes
+            0x6604808a, // vhdp.q ignores NaN in the last source lane
+            0x6485818b, // vdot.q, subnormal input multiplied by a large value
+            0x6484028c, // vdot.p, exact zero
+            0x6486038d, // vdot.p, subnormal result
+            0x6484808e, // vdot.q, NaN
+            0xde000100, // vpfxd [M, , , ]
+            0x6604808f, // vhdp.q with a masked destination
+            0x03e00008, // jr ra
+            0x64848000, // vdot.t, overwrite the first source in the delay slot
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr.set([2 ** 24, 2 ** -127, 1, 2 ** -126, 1, 2 ** 127, 0.5]);
+            state.vfpr[34] = -1;
+            state.vfpr[35] = 0;
+            state.vfpr[37] = 4;
+            state.vfpr[64] = -(2 ** 24);
+            state.vfpr[65] = state.vfpr[97] = 0;
+            state.vfpr_i[96] = 0x7f800123;
+            state.vfpr[8] = state.vfpr[15] = 42;
+            state.setVpfxd(1 << 8);
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        const dot = state.vfpuDot.bind(state), destinations: number[] = [];
+        state.vfpuDot = (...args) => { destinations.push(args[0]); dot(...args); };
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+        assert.equal(state.vfpr[0], 1);
+        assert.equal(state.vfpr[8], 42);
+        assert.equal(state.vfpr[9], 1);
+        assert.equal(state.vfpr[10], 2);
+        assert.equal(state.vfpr[11], 4);
+        assert.equal(state.vfpr[15], 42);
+        assert.equal(destinations.join(), '8,12,13,14,15');
+    });
+
     it('groups independent VHDP.Q rows while preserving scalar order, prefixes and budget', async () => {
         const rows = (vd: number, vs: number) => [0, 1, 2, 3].map(row =>
             0x66008080 | ((4 + row) << 16) | (vs << 8) | (vd + 32 * row));
@@ -747,8 +795,10 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
         assert.equal(state.vfpr[12], 1);
         assert.equal(state.vfpr[44], 8);
+        // Aliased rows execute as four ordered inline dots, never a fused transform.
+        assert.equal([16, 48, 80, 112].map(i => state.vfpr[i]).join(), '4,11,25,53');
         assert.equal(state.vfpr[116], 0);
-        assert.equal(destinations.join(), '12,44,76,108,16,48,80,112,20,52,84,116');
+        assert.equal(destinations.join(), '12,44,76,108,20,52,84,116');
     });
 
     it('links vertex color conversions and conditional moves through a packed delay slot', async () => {
