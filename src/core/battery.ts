@@ -1,11 +1,13 @@
 export class Battery {
+    static readonly capacityMAh = 1800;
+    static readonly lowPercent = 12;
+    static readonly suspendPercent = 4;
 	public charging: boolean = true
 	public level: number = 1
 	public lifetime: number = 3 * 3600
 	
-	get isLowBattery() {
-		return this.level < 0.22;
-	}
+    get percent() { return Math.floor(this.level * 100); }
+    get isLowBattery() { return this.percent <= Battery.lowPercent; }
 	
 	get chargingType() {
 		return <ChargingEnum>(+this.charging);

@@ -96,16 +96,19 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceCcc);
 	manager.registerModule(sceClockgen);
 	manager.registerModule(sceCtrl);
+    manager.registerAlias('sceCtrl_driver', 'sceCtrl');
 	manager.registerModule(sceDeflt);
 	manager.registerModule(sceDisplay);
     manager.registerAlias('sceDisplay_driver', 'sceDisplay');
 	manager.registerModule(sceDmac);
 	manager.registerModule(sceGe_user);
 	manager.registerModule(sceHprm);
+    manager.registerAlias('sceHprm_driver', 'sceHprm');
 	manager.registerModule(sceHttp);
 	manager.registerModule(sceParseHttp);
 	manager.registerModule(sceParseUri);
 	manager.registerModule(sceImpose);
+    manager.registerAlias('sceImpose_driver', 'sceImpose');
 	manager.registerModule(sceJpeg);
     manager.registerModule(sceUsbCam);
 	manager.registerModule(sceLibFont);
@@ -130,6 +133,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceNpService);
 	manager.registerModule(sceOpenPSID);
 	manager.registerModule(scePower);
+    manager.registerAlias('scePower_driver', 'scePower');
 	manager.registerModule(scePsmf);
 	manager.registerModule(scePsmfPlayer);
 	manager.registerModule(scePspNpDrm_user);

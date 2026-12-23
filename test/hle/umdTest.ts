@@ -1,5 +1,5 @@
 import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
-import {getMemoryInstance} from '../../src/core/memory';
+import {getMemoryInstance, Memory} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {ModuleManager} from '../../src/hle/manager/module';
@@ -8,6 +8,43 @@ import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 
 describe('PSP peripheral and system dialog imports', () => {
+    it('shares controller and GE operations with firmware driver imports', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, threadManager, moduleManager} = emulator.context;
+            const address = 0x08810000;
+            const {state} = threadManager.create('device imports', address, 0x20);
+            const call = (lib: string, nid: number, ...args: number[]) => {
+                args.forEach((value, i) => state.setGPR(4 + i, value));
+                const fn = moduleManager.getByName(lib).getByNid(nid);
+                assert.ok(fn, lib + ' ' + nid.toString(16));
+                fn.call(emulator.context, state);
+                return state.V0 >>> 0;
+            };
+            call('sceCtrl_driver', 0x28e71a16, 1);
+            assert.equal(call('sceCtrl', 0xf8ec18bd, address), 0);
+            assert.equal(memory.lw(address), 1);
+            assert.equal(call('sceCtrl', 0xf6e94ea3, 0), 1);
+            assert.equal(call('sceCtrl_driver', 0x6d74bf08, 12), SceKernelErrors.ERROR_INVALID_VALUE);
+            for (const nid of [0xc4aad55f, 0x2ba616af, 0x454455ac, 0xd073eca4, 0x9f3038ac, 0xbe30ced0]) {
+                assert.equal(call('sceCtrl_driver', nid, address, -1), SceKernelErrors.ERROR_INVALID_SIZE);
+            }
+            for (const lib of ['sceGe_user', 'sceGe_driver']) {
+                assert.equal(call(lib, 0x547ec5f0), Memory.EDRAM_SIZE);
+                assert.equal(call(lib, 0x5d28a52b), Memory.EDRAM_SIZE);
+                assert.equal(call(lib, 0xafe6c9ef, 0, 0, 0, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+                assert.equal(call(lib, 0x4b9554eb, -1, 1), call(lib, 0x03444eb4, -1, 1));
+            }
+            for (const nid of [0xd8633888, 0x2444ec4d, 0xd4d665c9, 0x1f226ba9, 0x1dda69ce]) {
+                assert.equal(call('sceGe_driver', nid, 1024), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(call('sceGe_driver', nid, Memory.EDRAM_SIZE), 0);
+            }
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('round-trips the UMD popup mode and clears only an aligned remote latch', () => {
         const emulator = new Emulator();
         emulator.start();
@@ -15,10 +52,11 @@ describe('PSP peripheral and system dialog imports', () => {
             const context = emulator.context;
             const memory = context.memory;
             const state = new CpuState(memory, new SyscallManager(context), new CpuConfig());
-            const call = (name: string, nid: number, arg = 0) => {
+            const call = (name: string, nid: number, arg = 0, second = 0) => {
                 const fn = context.moduleManager.getByName(name).getByNid(nid);
                 assert.ok(fn);
                 state.setGPR(4, arg);
+                state.setGPR(5, second);
                 state.setGPR(2, -1);
                 fn.call(context, state);
                 return state.V0 >>> 0;
@@ -29,12 +67,37 @@ describe('PSP peripheral and system dialog imports', () => {
                 assert.equal(call('sceImpose', 0xE0887BC8), mode);
             }
             const address = 0x08810004;
-            for (const nid of [0x2BCEC83E, 0x40D2F9F0]) {
+            assert.equal(call('sceImpose', 0x8f6e3518), 0);
+            assert.equal(call('sceImpose', 0x967f6d4a, 90), 0);
+            assert.equal(call('sceImpose_driver', 0x8f6e3518), 90);
+            assert.equal(call('sceImpose', 0x9ba61b49), 0);
+            context.battery.charging = false;
+            context.battery.level = 0.5;
+            for (const nid of [0x5557f4e2, 0xebc850ac, 0x4d849b71, 0xa516434b, 0x869eb4a8]) {
+                memory.memset(address, 255, 8);
+                assert.equal(call('sceImpose_driver', nid, address, address + 4), 0);
+                assert.equal(memory.lw(address), 0);
+                assert.equal(memory.lw(address + 4), 2);
+            }
+            assert.equal(call('scePower', 0xfd18a0ff), 1800);
+            assert.equal(call('scePower', 0x94f5a53f), 900);
+            assert.equal(call('scePower', 0xb999184c), 216);
+            assert.equal(call('scePower', 0xe8e4e204), 72);
+            assert.equal(call('scePower', 0x78a1a796), 0);
+            context.battery.level = 0.12;
+            assert.equal(context.battery.isLowBattery, true);
+            context.battery.level = 0.04;
+            assert.equal(call('scePower', 0x78a1a796), 1);
+            assert.equal(call('scePower', 0xa85880d0), 0);
+            assert.equal(call('scePower_driver', 0x766cd857, -2, 1), SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT);
+            assert.equal(call('scePower', 0x315b8cb6, -1), SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT);
+            for (const nid of [0x208db1bd, 0x219c58f1, 0x7e69eda4]) assert.equal(call('sceHprm', nid), 0);
+            for (const nid of [0x2BCEC83E, 0x40D2F9F0, 0xe9b776be, 0xa3a87975, 0x5fc5e53b, 0x605dea7a, 0xa6e8d4f0, 0x8c728076, 0xf0aa1fb9]) {
                 memory.memset(address - 4, 0xcc, 24);
                 assert.equal(call('sceHprm', nid, 0), 0);
                 assert.equal(call('sceHprm', nid, address + 1), 0);
                 assert.equal(memory.lwu(address), 0xcccccccc);
-                assert.equal(call('sceHprm', nid, address), 0);
+                assert.equal(call('sceHprm_driver', nid, address), 0);
                 for (let i = 0; i < 16; i++) assert.equal(memory.lbu(address + i), 0);
                 assert.equal(memory.lbu(address - 1), 0xcc);
                 assert.equal(memory.lbu(address + 16), 0xcc);

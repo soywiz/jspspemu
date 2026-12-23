@@ -1,5 +1,7 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {EmulatorContext} from "../../emu/context";
+import {Battery} from "../../core/battery";
+import {Memory} from "../../core/memory";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
@@ -47,6 +49,7 @@ export class scePower {
     }
 
     @nativeFunction(0x04B7766E, 150)
+    @nativeFunction(0x766CD857, 660)
     @I32 scePowerRegisterCallback(@I32 slotIndex: number, @I32 callbackId: number) {
         if (slotIndex < -1 || slotIndex >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
         if (slotIndex >= USER_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_PRIVATE_SLOT;
@@ -61,6 +64,7 @@ export class scePower {
     }
 
     @nativeFunction(0xDB9D28DD, 150)
+    @nativeFunction(0x315B8CB6, 660)
     @nativeFunction(0xDFA8BAF8, 150)
     @I32 scePowerUnregisterCallback(@I32 slotIndex: number) {
         if (slotIndex < 0 || slotIndex >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
@@ -135,8 +139,33 @@ export class scePower {
         return 0;
     }
 
-	@nativeFunction(0x2085D15D, 150)
-    @I32 scePowerGetBatteryLifePercent() { return (this.context.battery.level * 100) | 0; }
+    @nativeFunction(0xA85880D0, 630)
+    @I32 scePowerCheckWlanCoexistenceClock() {
+        return Number(this.context.memory.mainRamSize > Memory.STANDARD_RAM_SIZE);
+    }
+
+    @nativeFunction(0x442BFBAC, 150)
+    @I32 scePowerGetBacklightMaximum() { return 4; }
+
+    @nativeFunction(0xFD18A0FF, 150)
+    @I32 scePowerGetBatteryFullCapacity() { return Battery.capacityMAh; }
+
+    @nativeFunction(0x94F5A53F, 150)
+    @I32 scePowerGetBatteryRemainCapacity() {
+        return Math.floor(this.context.battery.percent * Battery.capacityMAh / 100);
+    }
+
+    @nativeFunction(0xB999184C, 150)
+    @I32 scePowerGetLowBatteryCapacity() { return Battery.lowPercent * Battery.capacityMAh / 100; }
+
+    @nativeFunction(0xE8E4E204, 150)
+    @I32 scePowerGetForceSuspendCapacity() { return Battery.suspendPercent * Battery.capacityMAh / 100; }
+
+    @nativeFunction(0x78A1A796, 150)
+    @I32 scePowerIsSuspendRequired() { return Number(this.context.battery.percent <= Battery.suspendPercent); }
+
+    @nativeFunction(0x2085D15D, 150)
+    @I32 scePowerGetBatteryLifePercent() { return this.context.battery.percent; }
 	
 	@nativeFunction(0x87440F5E, 150)
     @I32 scePowerIsPowerOnline() { return +this.context.battery.charging; }

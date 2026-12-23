@@ -32,6 +32,8 @@ export class sceCtrl {
     }
 
     @nativeFunction(0x3A622550, 150)
+    @nativeFunction(0xC4AAD55F, 371)
+    @nativeFunction(0x2BA616AF, 660)
     @U32 sceCtrlPeekBufferPositive(@PTR output: Stream | null, @I32 count: number) {
         return this.peekSamples(output, count, false);
     }
@@ -42,6 +44,10 @@ export class sceCtrl {
     }
 
     @nativeFunction(0x1F803938, 150)
+    @nativeFunction(0x454455AC, 371)
+    @nativeFunction(0xD073ECA4, 620)
+    @nativeFunction(0x9F3038AC, 639)
+    @nativeFunction(0xBE30CED0, 660)
     @U32 sceCtrlReadBufferPositive(@THREAD thread: Thread, @PTR output: Stream | null, @I32 count: number) {
         return this.readSamples(thread, output, count, false);
     }
@@ -52,6 +58,7 @@ export class sceCtrl {
     }
 
 	@nativeFunction(0x6A2774F3, 150)
+    @nativeFunction(0x6D74BF08, 371)
     @U32 sceCtrlSetSamplingCycle(@I32 samplingCycle: number) {
         if (samplingCycle !== 0 && (samplingCycle < 5555 || samplingCycle > 20000)) return SceKernelErrors.ERROR_INVALID_VALUE;
         return this.context.controller.setSamplingCycle(samplingCycle);
@@ -64,6 +71,8 @@ export class sceCtrl {
     }
 
 	@nativeFunction(0x1F4011E6, 150)
+    @nativeFunction(0xF6E94EA3, 150)
+    @nativeFunction(0x28E71A16, 371)
     @U32 sceCtrlSetSamplingMode(@I32 samplingMode: number) {
         if (samplingMode !== 0 && samplingMode !== 1) return SceKernelErrors.ERROR_INVALID_MODE;
         const controller = this.context.controller;
@@ -73,6 +82,7 @@ export class sceCtrl {
     }
 
     @nativeFunction(0xDA6B76A1, 150)
+    @nativeFunction(0xF8EC18BD, 150)
     @U32 sceCtrlGetSamplingMode(@PTR output: Stream | null) {
         if (output && output !== Stream.INVALID && output.available >= 4) output.writeInt32(this.context.controller.samplingMode);
         return 0;

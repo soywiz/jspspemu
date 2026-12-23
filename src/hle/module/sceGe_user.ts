@@ -46,6 +46,9 @@ export class sceGe_user {
 	}
 
 	@nativeFunction(0xAB49E76A, 150)
+    @nativeFunction(0x7E2381D2, 600)
+    @nativeFunction(0xD8A53104, 630)
+    @nativeFunction(0xAFE6C9EF, 660)
     @U32 sceGeListEnQueue(@U32 start: number, @U32 stall: number, @I32 callbackId: number, @PTR argsPtr: Stream | null, @THREAD thread: Thread) {
 		if (!this.context.memory.isValidAddress(start)) return SceKernelErrors.ERROR_INVALID_POINTER;
 		const result = this.context.ge.listEnqueue(start, stall, callbackId, argsPtr, false, this.context.compiledSdkVersion);
@@ -113,6 +116,9 @@ export class sceGe_user {
 	}
 
 	@nativeFunction(0x03444EB4, 150)
+    @nativeFunction(0x23E9F5FA, 600)
+    @nativeFunction(0xFEEC36F7, 630)
+    @nativeFunction(0x4B9554EB, 660)
     @U32 sceGeListSync(@I32 displayListId: number, @I32 syncType: SyncType, @THREAD thread: Thread) {
         const result = this.context.ge.listSync(displayListId, syncType, this.waitError(thread));
         return this.waitForSync(thread, 'sceGeListSync', result, Compensate.NO);
@@ -179,13 +185,9 @@ export class sceGe_user {
 	}
 
 	@nativeFunction(0x1F6752AD, 150)
-	@U32 sceGeEdramGetSize() {
-		return Memory.EDRAM_SIZE;
-	}
-}
-
-export class sceGe_driver {
-	@nativeFunction(0x1F6752AD, 150)
+    @nativeFunction(0xF489E74B, 600)
+    @nativeFunction(0x670F15ED, 630)
+    @nativeFunction(0x5D28A52B, 660)
 	@U32 sceGeEdramGetSize() {
 		return Memory.EDRAM_SIZE;
 	}
@@ -195,11 +197,18 @@ export class sceGe_driver {
 		return Memory.EDRAM_SIZE;
 	}
 
-	@nativeFunction(0xD8633888, 150)
+    @nativeFunction(0x1DDA69CE, 395)
+    @nativeFunction(0x1F226BA9, 501)
+    @nativeFunction(0xD4D665C9, 600)
+    @nativeFunction(0x2444EC4D, 630)
+    @nativeFunction(0xD8633888, 660)
 	@I32 sceGeEdramSetSize(@U32 size: number) {
 		return size === Memory.EDRAM_SIZE ? 0 : SceKernelErrors.ERROR_INVALID_SIZE;
 	}
 }
+
+// Keep the distinct module identity used in persistent states. Both use context.ge.
+export class sceGe_driver extends sceGe_user { }
 
 class CallbackData extends Struct {
 	@StructUInt32 signalFunction: number = 0 // GE callback for the signal interrupt alias void function(int id, void *arg) PspGeCallback;
