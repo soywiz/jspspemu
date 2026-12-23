@@ -99,6 +99,51 @@ describe('ATRAC3plus decoding', () => {
         }
     });
 
+    it('reads a wrapped ATRAC packet after the guest completes an outstanding refill', async () => {
+        const file = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/audio/atrac/sample.at3'));
+        const emu = new Emulator();
+        emu.start();
+        try {
+            const {memory, threadManager} = emu.context;
+            const thread = threadManager.create('ATRAC ring', 0x08810000, 0x20);
+            const call = atracImports(emu, thread);
+            const ring = 0x08810000, linear = ring + 0x10000, result = ring + 0x1000;
+            const bytes = 376, tail = 76, capacity = 96 + bytes * 2 + tail;
+            memory.writeUint8Array(ring, file.subarray(0, capacity));
+            memory.writeUint8Array(linear, file);
+            const streamed = call(0x0fae370e, ring, capacity, capacity);
+            const loaded = call(0x7a20e7af, linear, file.length);
+            assert.equal(streamed, 0);
+            assert.equal(loaded, 1);
+            const decode = (id: number) => {
+                const out = Stream.fromSize(2048 * 4), info = Stream.fromSize(12);
+                emu.context.atrac!.sceAtracDecodeData(id, out, info, info, info, thread);
+                info.position = 0;
+                const count = info.readInt32();
+                assert.ok(count > 0);
+                out.position = 0;
+                return out.readBytes(count * 4);
+            };
+            const compareFrame = () => {
+                const actual = decode(streamed), expected = decode(loaded);
+                assert.equal(actual.length, expected.length);
+                assert.equal(actual.findIndex((value, i) => value !== expected[i]), -1);
+            };
+            compareFrame();
+            assert.equal(call(0x5d268707, streamed, result, result + 4, result + 8), 0);
+            assert.equal(memory.lwu(result), ring + tail);
+            assert.equal(memory.lwu(result + 8), capacity);
+            const refill = bytes * 2 - tail;
+            memory.memset(ring + tail, 0xff, refill);
+            assert.equal(call(0x7db31251, streamed, refill), 0);
+            memory.writeUint8Array(ring + tail, file.subarray(capacity, capacity + refill));
+            compareFrame();
+            compareFrame();
+        } finally {
+            emu.stop();
+        }
+    });
+
     it('decodes consecutive raw ATRAC3 and ATRAC3+ frames through the low-level imports', async () => {
         const emu = new Emulator();
         emu.start();

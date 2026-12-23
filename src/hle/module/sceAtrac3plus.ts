@@ -117,7 +117,7 @@ export class sceAtrac3plus {
         const id = this.sceAtracGetAtracID(track.codec);
         if (!this.hasById(id)) return id;
         const atrac = this.getAtrac(id);
-        const error = this.setTrack(atrac, track.info, track.data, dataPtr, track.capacity, mono);
+        const error = this.setTrack(atrac, track.info, track.stored, dataPtr, track.capacity, mono);
         if (error) {
             this.sceAtracReleaseAtracID(id);
             return this.waitForDecoderSetup(thread, atrac, error);
@@ -153,7 +153,7 @@ export class sceAtrac3plus {
         if (typeof track === "number") return track;
         if (track.codec !== id.codec) return 0x80630007;
         // On an existing ID the decoder is configured even when MOut reports stereo input.
-        const error = this.setTrack(id, track.info, track.data, dataPtr, track.capacity, mono);
+        const error = this.setTrack(id, track.info, track.stored, dataPtr, track.capacity, mono);
         return this.waitForDecoderSetup(thread, id, error);
     }
 
@@ -235,11 +235,10 @@ export class sceAtrac3plus {
         }
         const offset = info.inputFileDataOffset;
         const stored = Math.max(0, Math.min(info.inputDataSize, length - offset));
-        const data = stream.sliceWithLength(offset, stored).readBytes(stored);
-        return {codec: codec as CodecType, info, data, capacity: capacity < 0 ? available : Math.min(capacity, available)};
+        return {codec: codec as CodecType, info, stored, capacity: capacity < 0 ? available : Math.min(capacity, available)};
     }
 
-    private setTrack(id: AtracID, info: AtracFileInfo, data: Uint8Array, address: number, capacity: number, mono: boolean) {
+    private setTrack(id: AtracID, info: AtracFileInfo, stored: number, address: number, capacity: number, mono: boolean) {
         id.lowLevel = false;
         id.info = info;
         id.monoOutput = mono;
@@ -247,16 +246,11 @@ export class sceAtrac3plus {
         id.guestCapacity = capacity;
         id.guestReadOffset = info.inputFileDataOffset;
         id.streamed = capacity < info.inputFileDataOffset + info.inputDataSize;
-        if (id.streamed) {
-            id.data = new Uint8Array(Math.min(capacity, info.inputDataSize));
-            id.data.set(data);
-        } else {
-            // A game can fill a linear ATRAC buffer asynchronously after registering it.
-            id.data = this.context.memory.getPointerU8Array(address + info.inputFileDataOffset, info.inputDataSize);
-        }
-        id.dataMem = new Uint8ArrayMem(id.data);
+        // Guest I/O can finish after registration or AddStreamData. Keep a live view of the primary buffer.
+        id.dataMem = new Uint8ArrayMem(id.streamed ? this.context.memory.getPointerU8Array(address, capacity) :
+            this.context.memory.getPointerU8Array(address + info.inputFileDataOffset, info.inputDataSize));
         id.startAddr = id.readAddr = id.currentFrame = 0;
-        id.endAddr = data.length;
+        id.endAddr = stored;
         id.loopByteOffset = 0;
         if (id.bufferState === AtracBufferState.StreamingLoopWithTrailer) {
             id.secondBufferAddress = id.secondBufferCapacity = 0;
@@ -574,8 +568,6 @@ export class sceAtrac3plus {
         if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < bytesToAdd) {
             return SceKernelErrors.ERROR_INVALID_POINTER;
         }
-        const input = memory.getPointerU8Array(address, bytesToAdd);
-        if (atrac.streamed) this.copyStreamBytes(atrac, atrac.endAddr, input);
         atrac.endAddr += bytesToAdd;
         atrac.includeSecondBuffer();
         if (atrac.context && !atrac.streamed && atrac.endAddr >= atrac.info.inputDataSize) {
@@ -583,14 +575,6 @@ export class sceAtrac3plus {
         }
 		return 0;
 	}
-
-    private copyStreamBytes(id: AtracID, fileOffset: number, input: Uint8Array) {
-        const capacity = id.data.length;
-        const offset = ((fileOffset % capacity) + capacity) % capacity;
-        const firstSize = Math.min(input.length, capacity - offset);
-        id.data.set(input.subarray(0, firstSize), offset);
-        id.data.set(input.subarray(firstSize));
-    }
 
 	@nativeFunction(0x5D268707, 150)
 	@U32 sceAtracGetStreamDataInfo(
@@ -657,7 +641,6 @@ export class sceAtrac3plus {
             id.guestReadOffset = 0;
             if (firstBytes) {
                 const writeOffset = reset.fileOffset - id.info.inputFileDataOffset;
-                this.copyStreamBytes(id, writeOffset, memory.getPointerU8Array(reset.writeAddress, firstBytes));
                 id.endAddr = writeOffset + firstBytes;
             }
             id.includeSecondBuffer();
@@ -731,6 +714,15 @@ export class sceAtrac3plus {
             if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < bytes) return -1;
             data = new Uint8ArrayMem(memory.getPointerU8Array(address, bytes));
             readOffset = 0;
+        } else if (id.streamed) {
+            // The ring wraps at the last complete packet, independently of the logical file position.
+            readOffset = id.guestReadOffset;
+            if (readOffset < 0 || readOffset + bytes > id.guestCapacity) return -1;
+            // Older save states stored a detached copy of the ring alongside dataMem.
+            if (id.data) {
+                id.data = undefined;
+                id.dataMem = data = new Uint8ArrayMem(this.context.memory.getPointerU8Array(id.guestBuffer, id.guestCapacity));
+            }
         }
         return this.decodePacket(id, data, readOffset, output);
     }
@@ -876,7 +868,7 @@ class AtracID {
     secondBufferAddress = 0;
     secondBufferCapacity = 0;
     secondPlaybackEnd = 0;
-    data: Uint8Array = new Uint8Array(0)
+    data?: Uint8Array;
     // @ts-ignore
     dataMem: IMemory
     startAddr: Int = 0
@@ -979,7 +971,7 @@ class AtracID {
         const next = guestOffset + primaryBytes;
         const offset = next >= end ? next - end : next;
         const space = next >= end ? end - primaryBytes : end - next;
-        const free = this.data.length - primaryBytes;
+        const free = Math.min(this.guestCapacity, this.info.inputDataSize) - primaryBytes;
         return {bufferOffset: offset, writable: Math.max(0, Math.min(remaining, space, free)), fileOffset};
     }
 
