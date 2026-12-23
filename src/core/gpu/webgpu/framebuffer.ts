@@ -162,12 +162,18 @@ interface ColorSurface {
     attachment: GPURenderPassColorAttachment;
     packGroups: Map<GPUBuffer, GPUBindGroup>;
     packDepth?: GPUTexture;
-    restoreGroup?: GPUBindGroup;
     resolveGroup?: GPUBindGroup;
     stencil?: GPUBuffer;
     scanoutValid?: boolean;
     scanoutDirty?: boolean;
     write?: ColorWrite;
+}
+
+interface ColorRestoreBuffers {
+    pixels: GPUBuffer;
+    rows: GPUBuffer;
+    unusedStencil: GPUBuffer;
+    groups: WeakMap<ColorSurface, GPUBindGroup>;
 }
 
 interface DepthSurface {
@@ -631,9 +637,8 @@ export class Framebuffer {
     private decodedPipeline?: GPUComputePipeline;
     private decodedPixels?: GPUBuffer;
     private decodedSource?: FramebufferSnapshot;
-    private restorePixels?: GPUBuffer;
-    private restoreRows?: GPUBuffer;
-    private unusedStencil?: GPUBuffer;
+    private colorRestore?: ColorRestoreBuffers;
+    private earlyColorRestore?: ColorRestoreBuffers;
     private readonly restoreRowData = new Uint32Array(8);
     private readonly resolve?: GPURenderPipeline;
     private readonly transferModule: GPUShaderModule;
@@ -668,6 +673,7 @@ export class Framebuffer {
     private stagedNoWrites = false;
     private disposed = false;
     allowLazyReadback = true;
+    allowEarlyColorRestore = false;
 
     constructor(private device: GPUDevice, private context: GPUCanvasContext, private memory: Memory,
                 private stats: GpuStats, readonly ratio: number, supersample: boolean, private lazyReadback?: LazyFramebufferReadback,
@@ -1651,7 +1657,7 @@ export class Framebuffer {
             target.width === target.stride && target.size <= this.uploadPixels.byteLength) {
             const data = new Uint8Array(this.uploadPixels.buffer, 0, target.size);
             data.set(this.memory.readBytes(target.address, target.size));
-            this.device.queue.writeBuffer(this.prepareColorRestore(), 0, data);
+            this.device.queue.writeBuffer(this.prepareColorRestore().pixels, 0, data);
             this.stats.webgpuUploadBytes += data.byteLength;
             this.dispatchColorRestore(target, encoder, 0, 0, target.width, target.rows);
             return;
@@ -1687,7 +1693,7 @@ export class Framebuffer {
         for (let row = 0; row < rows; row++) {
             data.set(this.memory.readBytes(dirty.start + row * pitch, dirty.rowBytes), row * dirty.rowBytes);
         }
-        this.device.queue.writeBuffer(this.prepareColorRestore(), 0, data);
+        this.device.queue.writeBuffer(this.prepareColorRestore().pixels, 0, data);
         this.stats.webgpuUploadBytes += data.byteLength;
         // WebGPU requires a full stencil aspect copy. Preserve the live
         // samples around the patch, including any earlier draws.
@@ -1875,7 +1881,8 @@ export class Framebuffer {
         return false;
     }
 
-    private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows) {
+    private restoreColorFromSnapshots(target: ColorTarget, encoder: GPUCommandEncoder, firstRow = 0, endRow = target.rows,
+                                      early = false) {
         const pipeline = this.restoreRGBA;
         const rgb565 = target.format === PixelFormat.RGBA_5650;
         if (!pipeline || !this.allowLazyReadback || (!rgb565 && target.stride !== target.width)) return false;
@@ -1917,7 +1924,11 @@ export class Framebuffer {
         for (const [pending, depth] of this.depthWrites) {
             for (const range of this.memory.pendingVramRanges(pending, address, end)) {
                 const first = (range.start + 3) & ~3, last = range.end & ~3;
-                if (first < last) sources.push({snapshot: depth.snapshot, start: first, end: last, sourceOffset: first - depth.base, depth});
+                if (first < last) {
+                    // Depth conversions share a buffer ordered by the draw submission.
+                    if (early) return false;
+                    sources.push({snapshot: depth.snapshot, start: first, end: last, sourceOffset: first - depth.base, depth});
+                }
             }
         }
         if (!sources.length) return false;
@@ -1929,7 +1940,8 @@ export class Framebuffer {
             rows.push({start, end: start + rowBytes, offset: (row - firstRow) * rowBytes});
         }
         if (!sources.some(source => rows.some(row => row.start < source.end && source.start < row.end))) return false;
-        const pixels = this.prepareColorRestore();
+        const restore = this.prepareColorRestore(early);
+        const pixels = restore.pixels;
         const uploadGap = (first: number, last: number, offset: number) => {
             if (first === last) return;
             const bytes = this.memory.readBytes(first, last - first);
@@ -1958,35 +1970,44 @@ export class Framebuffer {
         } finally {
             for (const {snapshot} of sources) snapshot.release();
         }
-        this.dispatchColorRestore(target, encoder, 0, firstRow, target.width, endRow - firstRow);
+        this.dispatchColorRestore(target, encoder, 0, firstRow, target.width, endRow - firstRow, false, restore);
         return true;
     }
 
-    private prepareColorRestore() {
-        if (!this.restorePixels) {
-            this.restorePixels = this.device.createBuffer({size: drawWidth * this.capacity * 4,
-                usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE});
-            this.restoreRows = this.device.createBuffer({size: this.restoreRowData.byteLength,
-                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
-            this.unusedStencil = this.device.createBuffer({size: 4, usage: GPUBufferUsage.STORAGE});
-            this.stats.webgpuBufferCount += 3;
-        }
-        return this.restorePixels;
+    private prepareColorRestore(early = false) {
+        const existing = early ? this.earlyColorRestore : this.colorRestore;
+        if (existing) return existing;
+        const buffers: ColorRestoreBuffers = {
+            pixels: this.device.createBuffer({size: drawWidth * this.capacity * 4,
+                usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE}),
+            rows: this.device.createBuffer({size: this.restoreRowData.byteLength,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST}),
+            unusedStencil: this.device.createBuffer({size: 4, usage: GPUBufferUsage.STORAGE}),
+            groups: new WeakMap(),
+        };
+        if (early) this.earlyColorRestore = buffers;
+        else this.colorRestore = buffers;
+        this.stats.webgpuBufferCount += 3;
+        return buffers;
     }
 
     private dispatchColorRestore(target: ColorTarget, encoder: GPUCommandEncoder, x: number, y: number, width: number, rows: number,
-                                 stencilOnly = false) {
-        const pixels = this.restorePixels!, pipeline = this.restoreRGBA!, stencil = this.surface.stencil;
-        this.surface.restoreGroup ??= this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
-            {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: this.surface.attachment.view},
-            {binding: 7, resource: {buffer: stencil ?? this.unusedStencil!}}, {binding: 8, resource: {buffer: this.restoreRows!}},
-        ]});
+                                 stencilOnly = false, restore = this.prepareColorRestore()) {
+        const {pixels, groups} = restore, pipeline = this.restoreRGBA!, stencil = this.surface.stencil;
+        let group = groups.get(this.surface);
+        if (!group) {
+            group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+                {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: this.surface.attachment.view},
+                {binding: 7, resource: {buffer: stencil ?? restore.unusedStencil}}, {binding: 8, resource: {buffer: restore.rows}},
+            ]});
+            groups.set(this.surface, group);
+        }
         const height = rows * this.ratio;
         this.restoreRowData.set([x * this.ratio, y * this.ratio, width, height, target.format, +stencilOnly]);
-        this.device.queue.writeBuffer(this.restoreRows!, 0, this.restoreRowData);
+        this.device.queue.writeBuffer(restore.rows, 0, this.restoreRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(pipeline);
-        pass.setBindGroup(0, this.surface.restoreGroup);
+        pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(Math.ceil(width * this.ratio / 32), Math.ceil(height / 8));
         pass.end();
         if (target.bytes === 4 && this.ratio === 1 && width === drawWidth) {
@@ -2004,15 +2025,38 @@ export class Framebuffer {
         }
     }
 
+    private restoreRemainingColorRows(target: ColorTarget, first: number, neededEnd: number) {
+        if (!this.allowEarlyColorRestore || !this.allowLazyReadback || !this.restoreRGBA || this.ratio <= 1 ||
+            target.format !== PixelFormat.RGBA_5650 || target.width !== target.stride || target.width > drawWidth / 2) return false;
+        const pitch = target.stride * target.bytes;
+        const start = target.address + first * pitch, end = target.address + neededEnd * pitch;
+        if (![...this.colorWrites.keys()].some(write =>
+            write.start < end && start < write.end && this.memory.pendingVramRanges(write, start, end).length)) return false;
+        // Earlier draws in the pending encoder only use the valid rows.
+        // Restore the remaining rows ahead of those draws using their own
+        // buffers, so an inline restore already encoded there stays intact.
+        const encoder = this.device.createCommandEncoder();
+        if (!this.restoreColorFromSnapshots(target, encoder, first, target.rows, true)) return false;
+        this.device.queue.submit([encoder.finish()]);
+        return true;
+    }
+
     ensureColorRows(y: number, height: number, encoder?: GPUCommandEncoder) {
         const target = this.target, valid = this.validColorRows;
         if (!target || !valid) return;
         const first = Math.min(target.rows, Math.floor(y / this.ratio));
         const end = Math.min(target.rows, Math.ceil((y + height) / this.ratio));
         if (first === end) return;
+        const empty = valid.first >= valid.end;
+        if (end > valid.end && (empty || first >= valid.first) && this.restoreRemainingColorRows(target, empty ? first : valid.end, end)) {
+            valid.first = Math.min(first, valid.first);
+            valid.end = target.rows;
+            if (valid.first === 0) this.validColorRows = undefined;
+            return;
+        }
         // Earlier draws in this encoder only accessed the valid interval.
         // Queue uploads of its missing rows cannot overwrite those draws.
-        if (valid.first >= valid.end) {
+        if (empty) {
             // Before the first render pass the actual draw bounds can be
             // much tighter than the scissor used when binding the target.
             if (!encoder || !this.restoreColorFromSnapshots(target, encoder, first, end)) {
@@ -2462,10 +2506,11 @@ export class Framebuffer {
             this.decodedPixels.destroy();
             this.stats.webgpuBufferCount--;
         }
-        if (this.restorePixels) {
-            this.restorePixels.destroy();
-            this.restoreRows!.destroy();
-            this.unusedStencil!.destroy();
+        for (const restore of [this.colorRestore, this.earlyColorRestore]) {
+            if (!restore) continue;
+            restore.pixels.destroy();
+            restore.rows.destroy();
+            restore.unusedStencil.destroy();
             this.stats.webgpuBufferCount -= 3;
         }
     }

@@ -920,6 +920,7 @@ export class WebGpuPspDrawDriver {
     private async render(transfer: BatchesTransfer, sync: boolean, next?: GpuState) {
         if (this.frame.ratio !== this.getScaleRatio()) this.resize();
         this.frame.allowLazyReadback = this.enableLazyReadback;
+        this.frame.allowEarlyColorRestore = sync && !this.preciseBlending;
         const {buffer, data} = transfer;
         const batches = sync && !this.preciseBlending && this.drawRatio === 1 && !this.presentOnSubmit
             ? groupScreenTiles(transfer, this.state) : transfer.batches;
@@ -955,6 +956,7 @@ export class WebGpuPspDrawDriver {
                     // draws still use their own 272-row VRAM range and scissor.
                     this.resize(rows);
                     this.frame.allowLazyReadback = this.enableLazyReadback;
+                    this.frame.allowEarlyColorRestore = !this.preciseBlending;
                 }
                 if (submit || grow) this.commands.begin(this.frame);
                 this.commands.selectTarget(state, writesDepth, pageX);
