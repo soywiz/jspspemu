@@ -15,6 +15,20 @@ export interface GameInfo {
 const maxSfo = 256 * 1024;
 const maxIcon = 1024 * 1024;
 
+// Choose the layout before allocating partitions or sharing memory with the GE.
+export async function requiresExtendedRam(source: AsyncStream) {
+    try {
+        const params = await (await resources(source))?.(PbpNames.ParamSfo, maxSfo);
+        if (!params) return false;
+        const fields = Psf.fromStream(Stream.fromArrayBuffer(params)).entriesByName;
+        // The PS3 HD edition of Monster Hunter Portable 3rd omits MEMSIZE.
+        return fields.MEMSIZE === 1 || fields.DISC_ID === 'NPJB40001';
+    } catch {
+        // Leave format and read errors to the regular loader.
+        return false;
+    }
+}
+
 function png(image?: ArrayBuffer) {
     if (!image || image.byteLength < 24) return;
     const header = new DataView(image);

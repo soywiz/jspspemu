@@ -2,6 +2,8 @@ import './global';
 import {PspControllerContributor} from '../core/controller';
 import {OptimizedDrawBufferTransfer, type DisplayFrameState} from '../core/gpu/gpu_vertex';
 import {createSharedMemory} from '../core/memory';
+import {requiresExtendedRam} from '../format/game_info';
+import {type AsyncStream, BufferedAsyncStream, FileAsyncStream, UrlAsyncStream} from '../global/stream';
 import {Microtask} from '../global/utils';
 import {ButtonPreference} from '../hle/structs';
 import {EmulatorUI} from '../ui/emulator_ui';
@@ -16,13 +18,28 @@ Microtask.useMessageChannel = true;
 const reply = (message: EmulatorWorkerReply, transfer: Transferable[] = []) => self.postMessage(message, {transfer});
 const describeError = (error: unknown) => error instanceof Error ? error.message : String(error);
 let runtime: WorkerRuntime | undefined;
+let prepared: {stream: AsyncStream; url: string} | undefined;
 
-self.addEventListener('message', (event: MessageEvent<EmulatorWorkerRequest>) => {
+self.addEventListener('message', async (event: MessageEvent<EmulatorWorkerRequest>) => {
     const request = event.data;
-    if (request.kind === 'start') {
+    if (request.kind === 'prepare') {
+        // Keep the open stream here so URL launches probe and boot from one download.
         try {
+            const source = request.source;
+            const stream = typeof source === 'string' ? await UrlAsyncStream.fromUrlAsync(source)
+                : new BufferedAsyncStream(new FileAsyncStream(source));
+            const extendedRam = await requiresExtendedRam(stream);
+            prepared = {stream, url: typeof source === 'string' ? source : '.'};
+            reply({kind: 'result', id: request.id, slots: [], extendedRam});
+        } catch (error) {
+            reply({kind: 'result', id: request.id, slots: [], error: describeError(error)});
+        }
+    } else if (request.kind === 'start') {
+        try {
+            if (!prepared) throw new Error('Missing boot stream.');
             runtime = new WorkerRuntime(request);
-            void runtime.start(request);
+            void runtime.start(request, prepared.stream, prepared.url);
+            prepared = undefined;
         } catch (error) {
             reply({kind: 'result', id: request.id, slots: [], error: describeError(error)});
         }
@@ -53,7 +70,7 @@ class WorkerRuntime {
     constructor(private launch: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
         this.mailbox = new GeListMailbox(launch.mailbox);
         this.input = new SharedInputContributor(new WorkerInput(launch.input));
-        const {memory} = createSharedMemory(launch.ram);
+        const {memory} = createSharedMemory(launch.ram, launch.mainRamSize);
         const emulator = this.emulator = new Emulator(memory);
         if (launch.saves) emulator.saveMirror = workerSaveMirror(launch.saves);
         emulator.canvas = launch.canvas;
@@ -198,10 +215,9 @@ class WorkerRuntime {
         reply({kind: 'dismissDialog'});
     }
 
-    async start(request: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
+    async start(request: Extract<EmulatorWorkerRequest, {kind: 'start'}>, stream: AsyncStream, url: string) {
         try {
-            if (typeof request.source === 'string') await this.emulator.downloadAndExecuteAsync(request.source);
-            else await this.emulator.executeFileAsync(request.source);
+            await this.emulator.loadAndExecuteAsync(stream, url);
             if (this.failure) throw this.failure;
             this.result(request.id, undefined, this.emulator.context.gameTitle);
         } catch (error) {
@@ -209,7 +225,7 @@ class WorkerRuntime {
         }
     }
 
-    handle(request: Exclude<EmulatorWorkerRequest, {kind: 'start'}>) {
+    handle(request: Exclude<EmulatorWorkerRequest, {kind: 'prepare' | 'start'}>) {
         switch (request.kind) {
             case 'audioDone':
                 this.sounds.get(request.token)?.();

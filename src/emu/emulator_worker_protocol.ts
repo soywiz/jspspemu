@@ -6,7 +6,8 @@ import type {PspLanguages} from '../hle/structs';
 import type {SystemMessageOptions, SystemMessageResult} from './context';
 
 export type EmulatorWorkerRequest =
-    {kind: 'start'; id: number; source: string | File; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
+    {kind: 'prepare'; id: number; source: string | File} |
+    {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
         saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'refreshSlots'; id: number} |
@@ -23,7 +24,7 @@ export type EmulatorWorkerReply =
     {kind: 'cameraRequest'; request?: CameraRequest} |
     {kind: 'cameraFrameReceived'} |
     {kind: 'stateSlots'; slots: number[]} |
-    {kind: 'result'; id: number; slots: number[]; title?: string; error?: string} |
+    {kind: 'result'; id: number; slots: number[]; title?: string; extendedRam?: boolean; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |
     {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean; guestMs: number} |
     {kind: 'dialog'; token: number; message: string; options: Omit<SystemMessageOptions, 'signal'>} |

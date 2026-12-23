@@ -8,6 +8,7 @@ export function ref() { } // Workaround to allow typescript to include this modu
 import {BufferedAsyncStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../../src/global/stream";
 import {ArrayBufferUtils, WaitingThreadInfo} from "../../src/global/utils";
 import {Iso, SECTOR_SIZE} from "../../src/format/iso";
+import {Psf} from "../../src/format/psf";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {FileManager, HleFile} from "../../src/hle/manager/file";
@@ -459,6 +460,29 @@ describe('iso', () => {
             assert.equal(file.cursor, cursor);
             assert.equal(file.entry.blockSize, blockSize);
             assert.equal(new Uint8Array(await file.entry.readChunkAsync(file.cursor, 24)).join(','), expected);
+        }
+    });
+
+    it('selects RAM from PARAM.SFO before boot and returns to standard RAM on the next disc', async () => {
+        const image = new Uint8Array(isoData);
+        const stream = new MemoryAsyncStream(image.buffer);
+        const sfo = (await Iso.fromStreamAsync(stream)).get('PSP_GAME/PARAM.SFO');
+        const emulator = new Emulator();
+        const boot = async (discId: string, memsize?: number) => {
+            const params = Psf.encode({TITLE: {value: 'Test'}, DISC_ID: {value: discId},
+                ...(memsize === undefined ? {} : {MEMSIZE: {value: memsize}})});
+            assert.ok(params.byteLength <= sfo.size);
+            image.set(new Uint8Array(params), sfo.extent * SECTOR_SIZE);
+            await emulator.loadAndExecuteAsync(stream, 'cube.iso');
+            return emulator.memory.mainRamSize / 1048576;
+        };
+        try {
+            assert.equal(await boot('NPJB40001'), 64);
+            assert.equal(await boot('ULJM05800', 0), 32);
+            assert.equal(await boot('TEST00001', 1), 64);
+            assert.equal(await boot('TEST00002'), 32);
+        } finally {
+            emulator.stop();
         }
     });
 

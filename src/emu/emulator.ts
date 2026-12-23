@@ -11,6 +11,7 @@ import {
 import {EmulatorContext} from "./context";
 import {MathUtils} from "../global/math";
 import {getMemoryInstance, Memory} from "../core/memory";
+import {requiresExtendedRam} from "../format/game_info";
 import {PspRtc} from "../core/rtc";
 import {InterruptManager} from "../core/interrupt";
 import {PspAudio} from "../core/audio";
@@ -136,9 +137,10 @@ export class Emulator {
         });
     }
 
+    private readonly automaticRam: boolean;
 	constructor(memory?: Memory, private readonly storageKey = 'psp_storage', private readonly followHostTime = false) {
-		if (!memory) memory = getMemoryInstance();
-		this.memory = memory;
+        this.automaticRam = !memory;
+        this.memory = memory ?? getMemoryInstance();
 	}
 
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
@@ -384,12 +386,12 @@ export class Emulator {
         this.startRuntime(false);
     }
 
-    private startRuntime(replaceProgram: boolean) {
+    private startRuntime(replaceProgram: boolean, mainRamSize?: number) {
         const previous = replaceProgram ? this.context : undefined;
         const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
         this.stop()
+        this.memory.reset(mainRamSize)
         if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
-        this.memory.reset()
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
         this.context.camera = this.camera;
@@ -759,7 +761,10 @@ export class Emulator {
 		this.loadIcon0(Stream.fromArray([]));
 		this.loadPic1(Stream.fromArray([]));
 		try {
-            this.start()
+            const mainRamSize = this.automaticRam
+                ? (await requiresExtendedRam(asyncStream) ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE)
+                : this.memory.mainRamSize;
+            this.startRuntime(false, mainRamSize);
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));

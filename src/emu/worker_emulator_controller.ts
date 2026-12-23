@@ -5,7 +5,7 @@ import {SceCtrlData} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
 import {GpuStats} from '../core/gpu/gpu_stats';
 import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
-import {allocateWorkerRam} from '../core/memory';
+import {allocateWorkerRam, Memory} from '../core/memory';
 import {Signal0} from '../global/utils';
 import type {PspLanguages} from '../hle/structs';
 import {Config} from '../hle/config';
@@ -232,7 +232,6 @@ export class WorkerEmulatorController implements DebugRenderer {
             worker.onerror = event => this.fail(session, new Error(event.message || 'The emulator worker stopped.'));
             worker.onmessageerror = () => this.fail(session, new Error('Could not read the emulator worker reply.'));
         }
-        const ram = allocateWorkerRam(backend === 'javascript' && this.cpuConfig.vfpuPrecision === 'fast');
         const channel = new MessageChannel();
         this.webgpuCanvas.width = this.width;
         this.webgpuCanvas.height = this.height;
@@ -243,7 +242,10 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.touch.register();
         this.sampleInput();
         try {
-            await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram,
+            const {extendedRam} = await this.request(cpu, session.cpuReplies, {kind: 'prepare', source}, []);
+            const mainRamSize = extendedRam ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE;
+            const ram = allocateWorkerRam(backend === 'javascript' && this.cpuConfig.vfpuPrecision === 'fast', mainRamSize);
+            await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram, mainRamSize,
                 mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
             this.geReady = true;
             this.redrawLastTransfer();
@@ -257,7 +259,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 saves = port2;
                 transfer.push(port2);
             }
-            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', source, backend, saves,
+            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);

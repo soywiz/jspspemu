@@ -249,6 +249,7 @@ export abstract class Memory {
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
 	static readonly STANDARD_RAM_SIZE = 32 * 1024 * 1024;
+    static readonly EXTENDED_RAM_SIZE = 64 * 1024 * 1024;
 
 	get mainRamSize() { return Memory.STANDARD_RAM_SIZE; }
 
@@ -796,7 +797,7 @@ export abstract class Memory {
 		return new Stream(this.getPointerDataView(address, size));
 	}
 
-	abstract reset(): this
+	abstract reset(mainRamSize?: number): this
 
 	copy(from: number, to: number, length: number) {
 		if (length <= 0) return;
@@ -986,9 +987,21 @@ class FastMemory extends Memory {
         };
     }
 
-	reset() {
+	reset(mainRamSize = this.mainRamSize) {
         this.clearVramWrites();
-	    this.s8.fill(0)
+        if (mainRamSize !== this.mainRamSize) {
+            // The main-thread renderer retains this Memory instance between boots.
+            if (!(this.buffer instanceof ArrayBuffer)) throw new Error('Cannot resize shared guest memory.');
+            const size = Memory.MAIN_OFFSET + mainRamSize + 4;
+            const buffer = new ArrayBuffer(guestMemoryBase + size);
+            this.size = size;
+            this.wasmLayout = undefined;
+            this.triedWasmMemory = false;
+            this.setBuffer(buffer);
+            if (this.directRamEnd) this.directRamEnd = size - 4;
+        } else {
+            this.s8.fill(0);
+        }
         return this
     }
 
@@ -1184,11 +1197,12 @@ class LowMemory extends Memory {
 		this.mainmem = new LowMemorySegment('mainmem', Memory.MAIN_OFFSET, new ArrayBuffer(mainRamSize));
 	}
 
-    reset() {
+    reset(mainRamSize = this.mainRamSize) {
         this.clearVramWrites();
 	    this.scratchpad.u8.fill(0)
         this.videomem.u8.fill(0)
-        this.mainmem.u8.fill(0)
+        if (this.mainRamSize === mainRamSize) this.mainmem.u8.fill(0);
+        else this.mainmem = new LowMemorySegment('mainmem', Memory.MAIN_OFFSET, new ArrayBuffer(mainRamSize));
         return this
     }
 
@@ -1310,8 +1324,8 @@ const guestLengths = new WeakMap<ArrayBufferLike, number>();
 export function workerWasmMemory(memory: Memory) { return workerMemories.get(memory); }
 export function savedBufferLength(buffer: ArrayBufferLike) { return guestLengths.get(buffer) ?? buffer.byteLength; }
 
-export function allocateWorkerRam(useWasm: boolean) {
-    const bytes = guestMemoryBase + Memory.MAIN_OFFSET + Memory.STANDARD_RAM_SIZE + 4;
+export function allocateWorkerRam(useWasm: boolean, mainRamSize = Memory.STANDARD_RAM_SIZE) {
+    const bytes = guestMemoryBase + Memory.MAIN_OFFSET + mainRamSize + 4;
     if (useWasm && typeof WebAssembly !== 'undefined') {
         const pages = Math.ceil(bytes / 65536);
         try {

@@ -46,7 +46,7 @@ async function receive(request: GpuWorkerRequest) {
                 break;
             case 'initLists': {
                 Microtask.useMessageChannel = true;
-                const {memory: ram} = createSharedMemory(request.ram);
+                const {memory: ram} = createSharedMemory(request.ram, request.mainRamSize);
                 const mailbox = new GeListMailbox(request.mailbox);
                 const port = request.port;
                 const reply = (message: GeRendererReply) => port.postMessage(message);

@@ -20,7 +20,7 @@ export type GpuWorkerStats = Omit<GpuStats, 'onStats' | 'updateAndReset'>;
 
 export type GpuWorkerControl =
     {kind: 'init'; canvas: OffscreenCanvas; shared: SharedArrayBuffer} |
-    {kind: 'initLists'; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; port: MessagePort} |
+    {kind: 'initLists'; canvas: OffscreenCanvas; mainRamSize: number; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; port: MessagePort} |
     {kind: 'reset'} |
     {kind: 'present'; frame: DisplayFrameBuffer} |
     {kind: 'presentation'; settings: PresentationSettings} |

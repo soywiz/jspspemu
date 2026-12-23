@@ -1,6 +1,6 @@
 
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
-import {createSharedMemory, getMemoryInstance, Memory} from "../src/core/memory";
+import {allocateWorkerRam, createSharedMemory, getMemoryInstance, Memory} from "../src/core/memory";
 import {assert, before, after, it, describe} from "./@microtest";
 
 export function ext() { }
@@ -8,6 +8,18 @@ export function ext() { }
 const memory = getMemoryInstance()
 
 describe('memory', function () {
+    it('shares the last word of extended RAM between CPU and GE with either worker allocation', () => {
+        const size = 64 * 1024 * 1024;
+        for (const wasm of [false, true]) {
+            const ram = allocateWorkerRam(wasm, size);
+            const cpu = createSharedMemory(ram, size).memory;
+            const ge = createSharedMemory(ram, size).memory;
+            cpu.sw(0x0bfffffc, 0x12345678);
+            assert.equal(ge.lw(0x0bfffffc), 0x12345678);
+            assert.equal(ge.mainRamSize, size);
+        }
+    });
+
     it('stores command words in physical VRAM without bank translation and observes ownership within a run', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS, alias = base | 0x40000000;
