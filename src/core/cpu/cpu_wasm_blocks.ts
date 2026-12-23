@@ -257,8 +257,17 @@ class BlockEmitter {
         ];
     }
 
-    private vectorOperand(reg: number, keepSign = false) {
+    private vectorOperand(reg: number | undefined, keepSign = false) {
+        if (reg === undefined) return [...constant(0), Op.F32ReinterpretI32, Op.F64PromoteF32];
         return [...this.vectorFloat(reg, keepSign), Op.F64PromoteF32];
+    }
+
+    private vectorLanes(reg: number, size: VectorSize, mask: number) {
+        const lanes = getVectorRegs(reg, size);
+        if (mask === 0xe4) return lanes;
+        // Only a constant +0 may omit the register read. Still emit the
+        // operation so signed zero and zero times infinity behave normally.
+        return lanes.map((_, i) => mask & (1 << (12 + i)) ? undefined : lanes[(mask >>> (i * 2)) & 3]);
     }
 
     private storeVector(code: number[], d: readonly number[]) {
@@ -294,18 +303,19 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size));
     }
 
-    private vectorArithmetic(di: DecodedInstruction, swizzle = 0xe4) {
+    private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
         const op = name === 'vadd' ? Op.F64Add : name === 'vsub' ? Op.F64Sub : Op.F64Mul;
-        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size), d = getVectorRegs(VD, size);
+        const s = this.vectorLanes(VS, size, source), t = this.vectorLanes(VT, size, target), d = getVectorRegs(VD, size);
         const code: number[] = [];
         for (let lane = 0; lane < size; lane++) {
-            const a = s[lane], b = name === 'vscl' ? VT : t[(swizzle >>> (lane * 2)) & 3];
+            const a = s[lane], b = name === 'vscl' ? VT : t[lane];
             code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op,
                 Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001));
             if (op === Op.F64Mul) {
-                code.push(...this.read(vfpuBase + a), ...this.read(vfpuBase + b), Op.Xor, ...signBit, Op.And, Op.Or);
+                code.push(...(a === undefined ? constant(0) : this.read(vfpuBase + a)),
+                    ...(b === undefined ? constant(0) : this.read(vfpuBase + b)), Op.Xor, ...signBit, Op.And, Op.Or);
             }
             // vfpuArithmeticBits tests for underflow before f32 rounding.
             code.push(Op.Else, ...get(4), Op.F32DemoteF64, Op.I32ReinterpretF32, Op.LocalTee, 2,
@@ -315,27 +325,38 @@ class BlockEmitter {
         return this.storeVector(code, d);
     }
 
-    private swizzledPair(prefix: DecodedInstruction, op: DecodedInstruction, prefixesClear?: boolean) {
-        const mask = prefix.instruction.IDATA & 0xfffff;
-        if (mask > 0xff) return; // constants, absolute values and negation need the helper
-        const move = prefix.type.name === 'vpfxs';
+    private prefixedVector(prefix: DecodedInstruction, second: DecodedInstruction | undefined,
+                           op: DecodedInstruction, prefixesClear?: boolean) {
         const name = op.type.name;
-        if (move ? name !== 'vmov' : name !== 'vadd' && name !== 'vsub' && name !== 'vmul') return;
+        if (name !== 'vmov' && name !== 'vadd' && name !== 'vsub' && name !== 'vmul' && name !== 'vdot') return;
+        const s = prefix.type.name === 'vpfxs' ? prefix.instruction.IDATA & 0xfffff : 0xe4;
+        const t = prefix.type.name === 'vpfxt' ? prefix.instruction.IDATA & 0xfffff :
+            second ? second.instruction.IDATA & 0xfffff : 0xe4;
+        if (name === 'vmov' && (s > 0xff || second || prefix.type.name !== 'vpfxs')) return;
         const size = op.instruction.ONE_TWO;
-        for (let i = 0; i < size; i++) {
-            if (((mask >>> (i * 2)) & 3) >= size) return;
+        for (const mask of [s, t]) {
+            if (mask & 0xf0f00) return; // negate or absolute
+            for (let i = 0; i < 4; i++) {
+                const index = (mask >>> (i * 2)) & 3;
+                const literal = mask & (1 << (12 + i));
+                if (i < size) {
+                    if (literal ? index !== 0 : index >= size) return;
+                } else if (name === 'vdot' && (literal || index !== i)) return; // extra dot terms
+            }
         }
-        const fast = move ? this.vectorMove(op, mask) : this.vectorArithmetic(op, mask);
-        if (prefixesClear) return fast;
-        // A mask or another source prefix may have arrived on a branch.
-        // Replay both instructions together in that case.
+        // A linked block may inherit a destination mask. Replay the original
+        // sequence in that case and for exceptional dot products.
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
-        return [...this.read(useVectorHelper), Op.If, voidType, ...call(prefix), ...call(op), Op.Else, ...fast, Op.End];
+        const fallback = [...call(prefix), ...(second ? call(second) : []), ...call(op)];
+        const fast = name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ?
+            this.vectorDot(op, fallback, s, t) : this.vectorArithmetic(op, s, t);
+        if (prefixesClear) return fast;
+        return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
     }
 
-    private vectorDot(di: DecodedInstruction, fallback: number[]) {
+    private vectorDot(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
-        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
+        const s = this.vectorLanes(VS, size, source), t = this.vectorLanes(VT, size, target);
         const count = di.type.name === 'vhdp' ? size - 1 : size;
         const code: number[] = [];
         // Accumulate left to right in double precision, rounding only on store.
@@ -509,12 +530,16 @@ class BlockEmitter {
             }
             if (count <= 62 && prefixesClear !== false && instructions[j + 1] &&
                 (di.type.name === 'vpfxs' || di.type.name === 'vpfxt')) {
-                const pair = this.swizzledPair(di, instructions[j + 1], prefixesClear);
-                if (pair) {
-                    body.push(...pair);
+                const next = instructions[j + 1];
+                const second = di.type.name === 'vpfxs' && next.type.name === 'vpfxt' ? next : undefined;
+                const length = second ? 3 : 2;
+                const op = instructions[j + length - 1];
+                const sequence = op && count + length <= 64 && this.prefixedVector(di, second, op, prefixesClear);
+                if (sequence) {
+                    body.push(...sequence);
                     prefixesClear = true;
-                    count += 2;
-                    j++;
+                    count += length;
+                    j += length - 1;
                     continue;
                 }
             }

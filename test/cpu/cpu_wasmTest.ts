@@ -761,6 +761,92 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr[44], 4);
     });
 
+    it('folds paired zero and lane prefixes into dots and adds with the full instruction budget', async () => {
+        const words = [
+            0xdc0020e0, 0xdd0020e0, // [x,0,z,w] on both inputs
+            0x64848008, // vdot.t S200, C000, C100
+            0xdc00b020, 0xdd00c004, // [0,0,z,0] + [x,y,0,0]
+            0x60048084, // vadd.q C100, C000, C100
+            0xdc0020e0, 0xdd0020e0,
+            0x64848009, // cancellation needs both original prefixes
+            0xdc00001b, 0xdd0000e4,
+            0x60048080, // vadd.q C000, C000[w,z,y,x], C100
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(0);
+            state.vfpr[0] = 2;
+            state.vfpr[32] = NaN;
+            state.vfpr[64] = 3;
+            state.vfpr[96] = 1;
+            state.vfpr[4] = -4.5;
+            state.vfpr[36] = -0;
+            state.vfpr[68] = 5;
+            state.vfpr[8] = 42;
+            if (masked) state.setVpfxd(1 << 8);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const setS = state.setVpfxs.bind(state), setT = state.setVpfxt.bind(state);
+        const writes: string[] = [];
+        state.setVpfxs = value => { writes.push('s'); setS(value); };
+        state.setVpfxt = value => { writes.push('t'); setT(value); };
+        for (const masked of [false, true]) {
+            reset(masked);
+            assert.equal(blocks.execute(state, words.length - 1), false);
+            assert.equal(state.PC, entry);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+masked]);
+            assert.equal(state.vfpr[8], masked ? 42 : 6);
+            assert.equal(state.vfpr[9], 0);
+            assert.equal(state.vfpr[96], 2);
+        }
+        assert.equal(writes.join(), 's,t,s,t,s,t');
+    });
+
+    it('preserves zero products with infinities and leaves extra dot lanes and nonzero constants to the helper', async () => {
+        const words = [
+            0xdc0010e4, 0xdd0000e4, // [0,y,z,w] and [x,y,z,w]
+            0x64048088, // vmul.q C200, C000, C100
+            0xdc000024, 0xdd000024, // [x,y,z,x] selects an extra dot term
+            0x64848009, // vdot.t S210, C000, C100
+            0xdc0010e5, 0xdd0000e4, // first lane is constant 1
+            0x6084808a, // vsub.q C220, C000, C100
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (input: number) => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr[0] = 3;
+            state.vfpr[4] = input;
+        };
+        const inputs = [-Infinity, 2];
+        const expected = inputs.map(value => {
+            reset(value);
+            state.getFunction(entry).execute(state);
+            return state.vfpr_i.join();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const setS = state.setVpfxs.bind(state), writes: number[] = [];
+        state.setVpfxs = value => { writes.push(value & 0xfffff); setS(value); };
+        for (const [i, value] of inputs.entries()) {
+            reset(value);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.vfpr_i.join(), expected[i]);
+        }
+        assert.equal(writes.join(), [0x24, 0x10e5, 0x24, 0x10e5].join());
+    });
+
     it('inlines scaled vector conversions with PSP NaNs, rounding, saturation and overlapping lanes', async () => {
         const words = [
             0xd2008088, // vf2in.q C200, C000, 0
