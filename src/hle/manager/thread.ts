@@ -673,11 +673,17 @@ export class ThreadManager implements Component {
     private interruptIdleThread?: Thread;
     private idleSince?: number;
     private vfpuOwner?: number;
-    private counters?: {idleMicroseconds: number, idleWakes: number, threadSwitches: number, vfpuSwitches: number};
+    private static newCounters() {
+        return {idleMicroseconds: 0, idleWakes: 0, threadSwitches: 0, vfpuSwitches: 0};
+    }
+
+    // StateBindings needs the same anchor whether or not an idle interval
+    // happened to finish before the game was bound to this launch.
+    private counters = ThreadManager.newCounters();
 
     // Older save states predate system-wide accounting.
     get systemCounters() {
-        return this.counters ??= {idleMicroseconds: 0, idleWakes: 0, threadSwitches: 0, vfpuSwitches: 0};
+        return this.counters ??= ThreadManager.newCounters();
     }
 
     switchTo(thread: Thread) {

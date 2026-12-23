@@ -106,6 +106,22 @@ describe('save states', () => {
         assert.equal(legacy.memory.lw(last), 456);
     });
 
+    it('restores scheduler counters when only the saving launch polled them before binding', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            original.context.threadManager.systemCounters.threadSwitches = 41;
+            const bindings = new StateBindings(original.context, original.emulator['stateReferences']());
+            const bytes = encodeState(original.context, bindings, 'counters', 0, false);
+            decodeState(bytes, restored.bindings, 'counters').restore();
+            assert.equal(restored.context.threadManager.systemCounters.threadSwitches, 41);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
     it('rebinds the initialized HLE modules to a fresh runtime', () => {
         const original = freshHleRuntime();
         const restored = freshHleRuntime();
