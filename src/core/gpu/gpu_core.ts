@@ -410,6 +410,11 @@ export class PspGpuList {
         return this.pendingFinish !== null && this.finishWaitingForHost;
     }
 
+    get canReuseCommandBuffer() {
+        return this.pendingFinish !== null && !this.pendingSignals.size &&
+            (this.finishAwaitingRender || this.gpu.interrupts.isInTransit(this.pendingFinish));
+    }
+
     private finishAwaitingRender = false;
 
     private raiseFinish(handler: InterruptHandler) {
@@ -1151,8 +1156,11 @@ class PspGpuListRunner {
 	}
 
 	hasDuplicate(start4: number, stackAddress: number) {
-		return this.runningLists.some(list => list.start4 === start4 ||
-			(stackAddress !== 0 && list.started && list.stackAddress === stackAddress));
+        // FINISH has consumed all commands. Delivery latency must not prevent
+        // the next vblank from queuing the same buffer. Keep the old list linked
+        // for its callback, which again counts as busy once the CPU enters it.
+        return this.runningLists.some(list => (list.start4 === start4 ||
+            (stackAddress !== 0 && list.started && list.stackAddress === stackAddress)) && !list.canReuseCommandBuffer);
 	}
 
 	schedule() {

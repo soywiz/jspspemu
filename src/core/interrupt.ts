@@ -57,6 +57,9 @@ export class InterruptManager {
 	queue = <InterruptHandler[]>[];
     private activeHandler?: InterruptHandler;
     get currentInterrupt() { return this.activeHandler?.interrupt; }
+    // Local handlers enter synchronously. A worker can publish an interrupt
+    // before the CPU has had a chance to enter its callback.
+    isInTransit(_handler: InterruptHandler) { return false; }
     private interruptPending = false;
     interruptSequence = 0;
     stateForInterrupt?: () => CpuState;

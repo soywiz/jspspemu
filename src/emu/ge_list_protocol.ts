@@ -139,6 +139,10 @@ export class GeListMailbox {
         Atomics.store(this.words, ReplyWord.InterruptSequence, 0);
     }
 
+    isInterruptPending(sequence: number) {
+        return Atomics.load(this.words, ReplyWord.InterruptSequence) === sequence;
+    }
+
     takeInterrupt(expected?: number) {
         const sequence = Atomics.load(this.words, ReplyWord.InterruptSequence);
         if (!sequence || (expected !== undefined && sequence !== expected)) return;

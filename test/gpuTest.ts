@@ -1520,6 +1520,68 @@ describe('gpu', () => {
         }
     });
 
+    it('allows list reuse before worker FINISH delivery but keeps active callbacks and queued duplicates busy', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const processor = new GeListProcessor(memory, new GpuStats(), mailbox, () => {}, async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const submit = () => processor.gpu.listEnqueue(start, start, 0, null, false, 0x06000000);
+        const busy = SceKernelErrors.ERROR_BUSY;
+        try {
+            processor.handle({kind: 'callback', callback: {id: 0, signalFunction: 0, signalArgument: 0,
+                finishFunction: start + 64, finishArgument: 0}});
+            memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24 | 1);
+            memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+            const first = submit();
+            assert.equal(submit(), busy);
+            assert.equal(processor.gpu.updateStallAddr(first, start + 8), 0);
+            const second = submit();
+            assert.ok(second !== busy && second !== first, 'FINISH is still waiting in the CPU mailbox');
+            assert.equal(submit(), busy);
+            const interrupt = mailbox.takeInterrupt()!;
+            assert.equal(interrupt.token, 1);
+            processor.handle({kind: 'interruptDone', sequence: interrupt.sequence, vram});
+            memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24 | 2);
+            assert.equal(processor.gpu.updateStallAddr(second, start + 8), 0);
+            const next = mailbox.takeInterrupt()!;
+            assert.equal(next.token, 2);
+            assert.equal(submit(), busy);
+            processor.handle({kind: 'interruptDone', sequence: next.sequence, vram});
+            assert.ok(processor.gpu.isIdle);
+        } finally {
+            processor.close();
+        }
+    });
+
+    it('allows the next frame to queue a consumed command buffer during host rendering', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const processor = new GeListProcessor(memory, new GpuStats(), GeListMailbox.create(),
+            () => {}, async () => {}, () => {});
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const gpu = processor.gpu;
+        const submit = () => gpu.listEnqueue(start, start, -1, null, false, 0x06000000);
+        try {
+            memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+            memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+            const first = submit();
+            gpu.queueBatch(gpu.drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles));
+            assert.equal(gpu.updateStallAddr(first, start + 8), 0);
+            assert.ok(gpu.renderPending);
+            const second = submit();
+            assert.ok(second !== SceKernelErrors.ERROR_BUSY && second !== first, 'host rendering held the FINISH buffer');
+            assert.equal(submit(), SceKernelErrors.ERROR_BUSY);
+            await Promise.resolve();
+            await Promise.resolve();
+            Microtask.execute();
+            assert.equal(gpu.currentList?.id, second);
+            assert.equal(gpu.updateStallAddr(second, start + 8), 0);
+            assert.ok(gpu.isIdle);
+        } finally {
+            processor.close();
+        }
+    });
+
     it('lets a blocked list enqueue reach the GE between render barriers', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create(), worker = new GeListMailbox(mailbox.buffer);

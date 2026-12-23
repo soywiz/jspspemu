@@ -18,6 +18,10 @@ class GeWorkerInterrupts extends InterruptManager {
 
     constructor(readonly mailbox: GeListMailbox, private reply: (message: GeListReply) => void) { super(); }
 
+    override isInTransit(handler: InterruptHandler) {
+        return this.pending?.handler === handler && this.mailbox.isInterruptPending(this.pending.sequence);
+    }
+
     execute() {
         if (this.pending || !this.enabled) return;
         while (this.queue.length) {
