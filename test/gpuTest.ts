@@ -183,6 +183,17 @@ describe('gpu', () => {
         c.textureData = image.slice();
         assert.equal(order(), '0,1,2,3');
         c.textureData = image;
+        const resident = {retain() {}, release() {}, read: () => image.slice()};
+        draw.setRenderer({captureTexture: () => resident});
+        state.data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 8;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        const residentTile = tile(next);
+        residentTile.textureData = null;
+        const mixed = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [a,residentTile,c,d], true);
+        assert.equal(groupScreenTiles(mixed, new GpuState()).map(batch => mixed.batches.indexOf(batch)).join(), '0,2,1,3');
+        mixed.batches.forEach(releaseResidentTexture);
+        releaseResidentTexture(residentTile);
         c.screenTile = false;
         assert.equal(order(), '0,1,2,3');
     });

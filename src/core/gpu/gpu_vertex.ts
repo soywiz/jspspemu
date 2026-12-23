@@ -893,7 +893,7 @@ export class OptimizedBatch {
 		public indexLow: number, public indexHigh: number, footprint?: TextureFootprint
 	) {
 		this.stateData = captureContext(drawBuffer, state);
-        if (footprint && !footprint.filtered) this.screenTile = true;
+        if (footprint) this.screenTile = true;
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();

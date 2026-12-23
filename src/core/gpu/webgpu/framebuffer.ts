@@ -3,7 +3,7 @@ import {Memory} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
-import {batchState, type BatchesTransfer, type ResidentTextureSource} from '../gpu_vertex';
+import {batchState, getResidentTexture, type BatchesTransfer, type ResidentTextureSource} from '../gpu_vertex';
 import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
@@ -79,21 +79,27 @@ function sameTarget(a: ColorTarget, b: ColorTarget) {
 
 // Two independent tile passes may be interleaved by the guest. Keep the
 // original order within each target, including the final carried vertex and
-// framebuffer. The texture must already be a single immutable transfer range.
+// framebuffer. Use one immutable RAM range and any retained GPU snapshots.
 export function groupScreenTiles({batches, buffer}: BatchesTransfer, state: GpuState) {
     let ordered: typeof batches | undefined;
     for (let start = 0; start < batches.length;) {
         const source = batches[start];
-        if (!source.screenTile || source.textureHigh === source.textureLow) {
+        if (!source.screenTile) {
             start++;
             continue;
         }
         let first: ColorTarget | undefined, second: ColorTarget | undefined;
+        let ramSource: typeof source | undefined;
         const a: typeof batches = [], b: typeof batches = [];
         let end = start, firstRun = 0, prefix = 0;
         for (; end < batches.length; end++) {
             const batch = batches[end];
-            if (!batch.screenTile || batch.textureLow !== source.textureLow || batch.textureHigh !== source.textureHigh) break;
+            if (!batch.screenTile) break;
+            if (!getResidentTexture(batch)) {
+                if (batch.textureHigh === batch.textureLow ||
+                    (ramSource && (batch.textureLow !== ramSource.textureLow || batch.textureHigh !== ramSource.textureHigh))) break;
+                ramSource ??= batch;
+            }
             state.writeData(batchState(buffer, batch));
             if (state.depthTest.enabled || state.stencil.enabled || state.vertex.normal || state.lightning.enabled) break;
             const target = colorTarget(state);
