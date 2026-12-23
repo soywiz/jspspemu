@@ -295,13 +295,61 @@ export function zlib_inflate(data: Uint8Array, maxOutputLength: number): Uint8Ar
     if (trailerOffset + 4 > data.length) throw new Error('missing zlib checksum')
     const expected = new DataView(data.buffer, data.byteOffset + trailerOffset, 4).getUint32(0)
 
-    let a = 1, b = 0
-    for (let index = 0; index < output.length; index++) {
-        a += output[index]
+    if (adler32(1, output) !== expected) throw new Error('invalid zlib checksum')
+    return output
+}
+
+export function adler32(seed: number, data: Uint8Array) {
+    let a = seed & 0xffff, b = seed >>> 16
+    for (let index = 0; index < data.length; index++) {
+        a += data[index]
         if (a >= 65521) a -= 65521
         b += a
     }
-    const checksum = (((b % 65521) << 16) | a) >>> 0
-    if (checksum !== expected) throw new Error('invalid zlib checksum')
+    return (((b % 65521) << 16) | (a % 65521)) >>> 0
+}
+
+const crc32Table = Uint32Array.from({length: 256}, (_value, byte) => {
+    for (let bit = 0; bit < 8; bit++) {
+        byte = (byte >>> 1) ^ ((byte & 1) ? 0xedb88320 : 0)
+    }
+    return byte
+})
+
+export function crc32(data: Uint8Array) {
+    let crc = -1
+    for (let index = 0; index < data.length; index++) {
+        crc = (crc >>> 8) ^ crc32Table[(crc ^ data[index]) & 0xff]
+    }
+    return ~crc >>> 0
+}
+
+// The PSP passes a pointer with no input length. Locate the trailer from
+// the end of the first DEFLATE stream, even if other data follows it.
+export function gzip_inflate(data: Uint8Array, maxOutputLength: number) {
+    const flags = data[3]
+    if (data.length < 18 || data[0] !== 0x1f || data[1] !== 0x8b || data[2] !== 8 || (flags & 0xe0)) {
+        throw new Error('invalid gzip header')
+    }
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    let offset = 10
+    if (flags & 4) offset += 2 + view.getUint16(offset, true)
+    for (const flag of [8, 16]) {
+        if (!(flags & flag)) continue
+        const end = data.indexOf(0, offset)
+        if (end < 0) throw new Error('unterminated gzip header field')
+        offset = end + 1
+    }
+    if (flags & 2) {
+        if (view.getUint16(offset, true) !== (crc32(data.subarray(0, offset)) & 0xffff)) {
+            throw new Error('invalid gzip header checksum')
+        }
+        offset += 2
+    }
+    const inflate = new RawInflate(data.subarray(offset), maxOutputLength)
+    const output = inflate.decompress()
+    offset += inflate.ip
+    if (offset + 8 > data.length || view.getUint32(offset + 4, true) !== output.length ||
+        view.getUint32(offset, true) !== crc32(output)) throw new Error('invalid gzip trailer')
     return output
 }

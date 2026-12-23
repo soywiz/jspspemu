@@ -1,4 +1,4 @@
-import {deflateSync} from 'node:zlib';
+import {deflateRawSync, deflateSync, gzipSync} from 'node:zlib';
 import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
 import {getMemoryInstance} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
@@ -14,20 +14,62 @@ describe('sceDeflt', () => {
         const syscalls = new SyscallManager(context);
         const modules = new ModuleManager(context);
         registerModulesAndSyscalls(syscalls, modules);
-        const decompress = modules.getByName('sceDeflt').getByNid(0xA9E4FB28);
         const state = new CpuState(memory, syscalls, new CpuConfig());
         const src = 0x08810000;
         const dst = 0x08820000;
         const crc = 0x08830000;
-        return {memory, src, dst, crc, call(size: number, checksumAddress: number) {
-            state.setGPR(4, dst);
-            state.setGPR(5, size);
-            state.setGPR(6, src);
-            state.setGPR(7, checksumAddress);
-            decompress.call(context, state);
+        const invoke = (library: string, nid: number, ...args: number[]) => {
+            args.forEach((value, i) => state.setGPR(4 + i, value));
+            modules.getByName(library).getByNid(nid).call(context, state);
             return state.V0 >>> 0;
+        };
+        return {memory, src, dst, crc, invoke, call(size: number, checksumAddress: number, nid = 0xA9E4FB28) {
+            return invoke('sceDeflt', nid, dst, size, src, checksumAddress);
         }};
     }
+
+    it('decodes raw DEFLATE and gzip with optional fields and checks output bounds', () => {
+        const {memory, src, dst, crc, call, invoke} = setup();
+        const payload = Buffer.from('123456789');
+        const gzip = gzipSync(payload);
+        // Fixed header with FEXTRA, FNAME, FCOMMENT and FHCRC (low CRC-32 bits 0xf436).
+        const named = Buffer.concat([Buffer.from([31, 139, 8, 30, 0, 0, 0, 0, 0, 3, 2, 0, 45, 46]),
+            Buffer.from('sample.txt\0comment\0'), Buffer.from([0x36, 0xf4]), gzip.subarray(10)]);
+        for (const [nid, stream] of [[0x44054e03, deflateRawSync(payload)], [0x6dbcf897, gzip], [0x6dbcf897, named]] as const) {
+            memory.writeUint8Array(src, stream);
+            assert.equal(invoke('sceDeflt', 0x1b5b82bc, src), Number(nid === 0x6dbcf897));
+            memory.memset(dst, 0xca, 16);
+            memory.sw(crc, 55);
+            assert.equal(call(8, crc, nid), SceKernelErrors.ERROR_INVALID_SIZE);
+            assert.equal(memory.lwu(crc), 55);
+            assert.equal(memory.readUInt8(dst), 0xca);
+            assert.equal(call(9, crc, nid), 9);
+            assert.equal(memory.lwu(crc), 0xcbf43926);
+            assert.equal(Buffer.from(memory.readBytes(dst, 9)).toString(), payload.toString());
+            assert.equal(memory.readUInt8(dst + 9), 0xca);
+        }
+        for (const index of [2, 3, 33, named.length - 8, named.length - 4]) {
+            const bad = Buffer.from(named);
+            bad[index] ^= 0x80;
+            memory.writeUint8Array(src, bad);
+            memory.sw(dst, 77);
+            assert.equal(call(9, 0, 0x6dbcf897), SceKernelErrors.ERROR_INVALID_FORMAT);
+            assert.equal(memory.lw(dst), 77);
+        }
+        assert.equal(invoke('sceDeflt', 0x1b5b82bc, 0), 0);
+    });
+
+    it('continues Adler-32 with the caller seed and rejects out-of-range data', () => {
+        const {memory, src, invoke} = setup();
+        memory.writeUint8Array(src, Buffer.from('Wikipedia'));
+        const adler = (seed: number, ptr: number, size: number) => invoke('sceAdler', 0x9702ef11, seed, ptr, size);
+        const first = adler(1, src, 4);
+        assert.equal(adler(first, src + 4, 5), 0x11e60398);
+        assert.equal(adler(1, src, 9), 0x11e60398);
+        assert.equal(adler(first, src, 0), first);
+        assert.equal(adler(1, src, 0xffffffff), 0xffffffff);
+        assert.equal(adler(1, 0, 9), 0xffffffff);
+    });
 
     it('decompresses one stream from guest memory and returns its CRC-32', () => {
         const {memory, src, dst, crc, call} = setup();
