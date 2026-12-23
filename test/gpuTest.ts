@@ -727,6 +727,42 @@ describe('gpu', () => {
         assert.equal(batch.mipmapData?.[0]?.[0], 0x66);
     });
 
+    it('waits for the matching VRAM transfer before acknowledging a CPU read and resuming a draw', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const worker = new GeListProcessor(memory, new GpuStats(), mailbox, () => {}, async () => {}, () => {});
+        const start = Memory.DEFAULT_FRAME_ADDRESS + 0x1000;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        let release!: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        let mapped = false, consumed = false;
+        const pending = memory.deferVramWrite(start, 64, 64, dst => {
+            if (dst) { consumed = true; dst.fill(mapped ? 25 : 0); }
+        });
+        pending.prepareRead = () => ready;
+        try {
+            worker.gpu.queueBatch(worker.gpu.drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles));
+            worker.gpu.finishRenderTargetWrites();
+            const read = worker.handle({kind: 'command', sequence: 1, vram,
+                command: {kind: 'accessVram', start: start + 8, size: 4, writing: false}});
+            await Promise.resolve();
+            await Promise.resolve();
+            assert.ok(!consumed);
+            assert.ok(worker.gpu.renderPending);
+            mapped = true;
+            release();
+            await read;
+            assert.ok(consumed);
+            assert.equal(memory.lbu(start + 8), 25);
+            assert.equal(mailbox.wait(1), 0);
+            await Promise.resolve();
+            assert.ok(!worker.gpu.renderPending);
+        } finally {
+            release();
+            worker.close();
+        }
+    });
+
     it('keeps submitted GE instructions when the CPU reuses their RAM, but reads stalled lists live', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

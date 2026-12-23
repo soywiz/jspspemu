@@ -106,6 +106,7 @@ export class GeListProcessor {
     private readonly drawWaits = new Set<number>();
     private snapshot?: {sequence: number; timer: ReturnType<typeof setTimeout>};
     private resumeStart?: number;
+    private pendingRead?: Promise<void>;
     private readonly vramPages: Uint8Array;
     private commandBuffer = new Uint32Array(0);
     readonly gpu: WorkerGpu;
@@ -120,7 +121,9 @@ export class GeListProcessor {
         this.gpu.register();
         this.gpu.onDrawBatches.add((buffer, batches) => {
             void this.draw(buffer, batches)
-                .catch(error => this.reportError(error)).finally(() => {
+                .catch(error => this.reportError(error)).finally(async () => {
+                    // Finish the CPU read before the next list can reuse the destination.
+                    if (this.pendingRead) await this.pendingRead;
                     this.gpu.flushStallWrites();
                     this.publishPendingVram();
                     this.resumeAfterDraw();
@@ -155,12 +158,22 @@ export class GeListProcessor {
         this.mailbox.clearInterrupt();
     }
 
-    handle(request: GeListRequest) {
+    async handle(request: GeListRequest) {
         try {
             this.gpu.flushStallWrites();
             switch (request.kind) {
                 case 'command':
                     this.updateVram(request.vram);
+                    if (request.command.kind === 'accessVram' && !request.command.writing &&
+                        (this.gpu.renderPending || this.gpu.canDeferVramStores)) {
+                        const {start, size, rows} = request.command;
+                        const ready = this.memory.prepareVramRead(start, size, rows);
+                        if (ready) {
+                            this.pendingRead = ready;
+                            try { await ready; }
+                            finally { this.pendingRead = undefined; }
+                        }
+                    }
                     if (request.command.kind === 'stall') {
                         this.updateStalls(request.sequence, request.command.id, request.command.address);
                     } else this.mailbox.publish(request.sequence, this.command(request.command));

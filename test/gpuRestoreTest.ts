@@ -242,6 +242,61 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('maps recurring compact RGBA transfers without downloading the source surface', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory(0x1000);
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 1, false, {} as LazyFramebufferReadback);
+        const dst = Memory.DEFAULT_FRAME_ADDRESS + 0x80000;
+        let downloads = 0, released = 0;
+        const transfer = (color: number) => {
+            const pixels = new Uint32Array(drawWidth * 17);
+            for (let y = 0; y < 16; y++) pixels.fill(color + y, (y + 1) * drawWidth + 32, (y + 1) * drawWidth + 48);
+            const buffer = device.createBuffer({size: pixels.byteLength, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            new Uint32Array(buffer.getMappedRange()).set(pixels);
+            buffer.unmap();
+            const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; },
+                () => { released++; buffer.destroy(); }, buffer);
+            frame['deferVramCopy'](snapshot, (drawWidth + 32) * 4, dst, 64, 64, 16);
+            snapshot.release();
+        };
+        try {
+            transfer(0xff001100);
+            await memory.prepareVramRead(dst, 4);
+            assert.equal(memory.lw(dst) >>> 0, 0xff001100);
+            assert.equal(downloads, 1);
+            transfer(0xdeadbe00);
+            memory.invalidateVramRanges([{start: dst + 4, end: dst + 8}]);
+            memory.sw(dst + 4, 0x12345678);
+            assert.equal(memory.prepareVramRead(dst + 4, 4), undefined);
+            const waiting = memory.prepareVramRead(dst + 1020, 4);
+            assert.ok(waiting);
+            await waiting;
+            assert.equal(memory.lw(dst + 1020) >>> 0, 0xdeadbe0f);
+            assert.equal(memory.lw(dst) >>> 0, 0xdeadbe00);
+            assert.equal(memory.lw(dst + 4), 0x12345678);
+            assert.equal(downloads, 1);
+            transfer(0x11223000);
+            // A synchronous reader can win the race with a map.
+            const late = memory.prepareVramRead(dst, 4);
+            assert.equal(memory.lw(dst + 64), 0x11223001);
+            await late;
+            assert.equal(downloads, 2);
+            transfer(0x40102000);
+            const cancelled = memory.prepareVramRead(dst, 4);
+            frame['transferReadback']!.destroy();
+            await cancelled;
+            assert.equal(memory.lw(dst), 0x40102000);
+            assert.equal(downloads, 3);
+            assert.equal(released, 4);
+        } finally {
+            memory.reset();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('rebinds a pitched TRXKICK copy with an intervening CPU upload on the GPU', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

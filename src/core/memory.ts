@@ -52,6 +52,7 @@ interface PendingVramWrite {
     finish: (destination?: Uint8Array) => void;
     readColor?: (address: number, size: 1 | 4) => number | undefined;
     readHalfword?: (address: number) => number | undefined;
+    prepareRead?: () => Promise<void> | undefined;
     overwritten?: VramRange[];
 }
 
@@ -513,6 +514,16 @@ export abstract class Memory {
 
     readVramRange(start: number, size: number, rows?: DisplayRows) {
         this.resolveVramWrites(start, size, false, 'view', rows);
+    }
+
+    // At a worker barrier we can wait for an in-flight copy before falling
+    // back to a synchronous download. Ignore padding and newer CPU stores.
+    prepareVramRead(start: number, size: number, rows?: DisplayRows) {
+        for (const write of this.pendingVramWrites.keys()) {
+            if (write.prepareRead && hasPendingVramBytes(Math.max(start, write.start), Math.min(start + size, write.end), write, rows)) {
+                return write.prepareRead();
+            }
+        }
     }
 
     protected resolveVramWrites(start: number, size: number, includeOverwritten = false,

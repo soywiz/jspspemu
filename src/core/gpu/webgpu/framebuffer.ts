@@ -14,6 +14,7 @@ export const drawWidth = 512;
 export const lcdWidth = 480;
 export const drawHeight = 272;
 export const depthFormat = 'depth24plus-stencil8';
+const maxTransferReadback = 4096;
 
 // REGION2 is inclusive. A scissor may cover only a small portion of this
 // target or extend a pixel past it. Keep the LCD size as the default.
@@ -611,6 +612,8 @@ export class Framebuffer {
     private readonly decodeDepth?: GPUComputePipeline[];
     private readonly clutPipelines: GPUComputePipeline[] = [];
     private stripReadback?: GPUBuffer;
+    private transferReadback?: GPUBuffer;
+    private recentTransferRead?: {widthBytes: number; height: number; frame: number};
     private depthMask?: {pipeline: GPUComputePipeline; buffer: GPUBuffer; data: Uint32Array<ArrayBuffer>};
     private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
@@ -1715,10 +1718,30 @@ export class Framebuffer {
         return true;
     }
 
+    // Predict the shape only. Each copy uses the current immutable RGBA
+    // snapshot, including its stencil byte, and has its own CPU result.
+    private async mapTransfer(source: GPUBuffer, offset: number, widthBytes: number, height: number) {
+        if (!this.transferReadback) {
+            this.transferReadback = this.device.createBuffer({size: maxTransferReadback, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            this.stats.webgpuBufferCount++;
+        }
+        const staging = this.transferReadback;
+        const encoder = this.device.createCommandEncoder();
+        for (let y = 0; y < height; y++) {
+            encoder.copyBufferToBuffer(source, offset + y * drawWidth * 4, staging, y * widthBytes, widthBytes);
+        }
+        this.device.queue.submit([encoder.finish()]);
+        const size = widthBytes * height;
+        await staging.mapAsync(GPUMapMode.READ, 0, size);
+        try { return new Uint8Array(staging.getMappedRange(0, size)).slice(); }
+        finally { staging.unmap(); }
+    }
+
     private deferVramCopy(snapshot: FramebufferSnapshot, offset: number, dst: number, dstPitch: number,
                           widthBytes: number, height: number, packed16?: SnapshotRows['packed16']) {
         const transfers = this.transfers ??= new Map();
         const size = (height - 1) * dstPitch + widthBytes;
+        let mapped: Uint8Array | undefined;
         const copy = snapshot.retain((destination, pixels) => {
             if (packed16) {
                 const words = new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
@@ -1738,8 +1761,23 @@ export class Framebuffer {
         });
         const pending = this.memory.deferVramWrite(dst, size, dstPitch, destination => {
             transfers.delete(pending);
-            copy(destination);
+            if (destination && mapped) destination.set(mapped);
+            copy(mapped ? undefined : destination);
         }, dst, {writtenRowBytes: widthBytes, replaceOverlaps: true});
+        if (snapshot.buffer && !packed16 && widthBytes === dstPitch && size <= maxTransferReadback && height <= 32 &&
+            !((offset | widthBytes) & 3)) {
+            const last = this.recentTransferRead;
+            let ready: Promise<void> | undefined;
+            if (last && last.widthBytes === widthBytes && last.height === height &&
+                this.stats.presentedFrames - last.frame <= 4 && (!this.transferReadback || this.transferReadback.mapState === 'unmapped')) {
+                ready = this.mapTransfer(snapshot.buffer, offset, widthBytes, height).then(bytes => { mapped = bytes; },
+                    () => { /* A cancelled map leaves the synchronous snapshot path available. */ });
+            }
+            pending.prepareRead = () => {
+                this.recentTransferRead = {widthBytes, height, frame: this.stats.presentedFrames};
+                return ready;
+            };
+        }
         transfers.set(pending, {snapshot, offset, packed16});
     }
 
@@ -2338,6 +2376,10 @@ export class Framebuffer {
         this.stats.webgpuBufferCount -= 3;
         if (this.stripReadback) {
             this.stripReadback.destroy();
+            this.stats.webgpuBufferCount--;
+        }
+        if (this.transferReadback) {
+            this.transferReadback.destroy();
             this.stats.webgpuBufferCount--;
         }
         if (this.depthMask) {

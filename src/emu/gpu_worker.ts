@@ -90,7 +90,7 @@ async function receive(request: GpuWorkerRequest) {
                             present(data.frame);
                             reply({kind: 'hostDrawDone', sequence: data.sequence});
                         } else {
-                            listProcessor!.handle(data);
+                            return listProcessor!.handle(data);
                         }
                     }).catch(error => reply({kind: 'error', message: String(error)}));
                 };
