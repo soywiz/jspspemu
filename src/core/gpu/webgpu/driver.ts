@@ -188,7 +188,8 @@ function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uin
     if (span <= width && extent === width && a.u % width === 0) return {sliceEnd: Math.max(a.u, b.u) / width};
 }
 
-export function throughVertexBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number, count = 6) {
+export function throughVertexBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number,
+                                    count = 6, points = false) {
     if (!count || first + count > indices.length || (format.position !== NumericEnum.Short && format.position !== NumericEnum.Float)) return;
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (let i = first; i < first + count; i++) {
@@ -202,6 +203,9 @@ export function throughVertexBounds(view: DataView, format: VertexInfo, indices:
         top = Math.min(top, y);
         bottom = Math.max(bottom, y);
     }
+    // Through points snap to the pixel center and cover the entire PSP pixel.
+    if (points) return {left: Math.floor(left) * ratio, right: (Math.floor(right) + 1) * ratio,
+        top: Math.floor(top) * ratio, bottom: (Math.floor(bottom) + 1) * ratio};
     return {left: Math.floor(left * ratio), right: Math.ceil(right * ratio),
         top: Math.floor(top * ratio), bottom: Math.ceil(bottom * ratio)};
 }
@@ -256,8 +260,9 @@ export function clipProjectedSpriteRows(rect: Rect, vertices: ArrayBufferView, s
 }
 
 // Adjacent upright sprites copy a complete LCD page in row-major order.
-// Matching UVs and gapless rows keep every sample inside the live page.
-function copiesDisplay(input: Uint8Array, format: VertexInfo) {
+// Compare UVs to page-local positions. A second LCD page can start
+// halfway along the framebuffer while still sampling from texel zero.
+function copiesDisplay(input: Uint8Array, format: VertexInfo, pageX = 0) {
     const stride = format.size;
     if (format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
         input.byteLength % (4 * stride)) return false;
@@ -265,14 +270,14 @@ function copiesDisplay(input: Uint8Array, format: VertexInfo) {
     let left = 0, top = 0, bottom = 0, width = 0;
     for (let base = 0; base < input.byteLength; base += 4 * stride) {
         const pos = base + format.positionOffset, uv = base + format.textureOffset;
-        const x = view.getInt16(pos, true);
+        const x = view.getInt16(pos, true) - pageX;
         if (x === 0 && left) {
             if (width && width !== left) return false;
             width = left;
             left = 0;
             top = bottom;
         }
-        const right = view.getInt16(pos + stride, true);
+        const right = view.getInt16(pos + stride, true) - pageX;
         const y = view.getInt16(pos + stride + 2, true);
         if (!left) bottom = y;
         if (right <= left || x !== left || bottom <= top || y !== bottom || view.getInt16(pos + 2, true) !== top ||
@@ -1172,7 +1177,7 @@ export class WebGpuPspDrawDriver {
                 (format === PixelFormat.RGBA_5650 && texture.effect === TextureEffect.Modulate && !vs.hasColor &&
                     (state.data[Op.MATERIALAMBIENT] & 0xffffff) === 0xffffff)) &&
             !texture.filterMinification && !texture.filterMagnification && !(effects & Effect.ScaledSprite) &&
-            copiesDisplay(input, vs) ? this.frame.displayCopyView(spriteMip.address, resident) : undefined;
+            copiesDisplay(input, vs, pageX) ? this.frame.displayCopyView(spriteMip.address, resident) : undefined;
         const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped, data, batch,
             displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
@@ -1309,14 +1314,15 @@ export class WebGpuPspDrawDriver {
                 viewport.y - offset.y + region.row, ratio);
             if (!writtenRows.height) return;
         }
-        // Post-processing strips often keep the LCD scissor on much smaller
+        // Probes and post-processing strips often keep the LCD scissor on much smaller
         // targets. Limit VRAM ownership, leaving the actual scissor unchanged.
-        if (primType === PrimitiveType.TriangleStrip && vs.transform2D && !this.preciseBlending &&
+        if ((primType === PrimitiveType.TriangleStrip || point) && vs.transform2D && !this.preciseBlending &&
             !batch.immediate && !vs.hasWeight && !morph && !rasterized && !texturePlanes &&
             drawIndices.length <= 128 && regions.length === 1 && regions[0].left === 0) {
             const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-            const bounds = throughVertexBounds(view, vs, drawIndices, 0, ratio, drawIndices.length);
+            const bounds = throughVertexBounds(view, vs, drawIndices, 0, ratio, drawIndices.length, point);
             writtenRows = clipWrappedSprite(regions[0].rect, bounds, 0, 0);
+            if (point && !writtenRows) return;
         }
         // A HUD quad can have a scissor wider than the LCD. Through sprites
         // have no horizontal bias. Exclude expanded or projected triangles.

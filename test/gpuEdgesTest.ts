@@ -54,6 +54,44 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps a through point with a screen-sized scissor out of the next live surface', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;
+        const scene = address + 0x4c000;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        data[Op.FRAMEBUFPTR] = scene & 0xffffff;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
+        try {
+            driver.preciseBlending = false;
+            const frame = driver['frame'];
+            data[Op.MATERIALAMBIENT] = 0xff00;
+            const sprite = Int16Array.of(0,0,0, 480,272,0);
+            buffer.addSpriteVertices(new Uint8Array(sprite.buffer), 2, new VertexInfo().setState(state));
+            const background = buffer.createBatch(state, PrimitiveType.Sprites);
+            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background]));
+            const original = frame['surface'];
+            buffer.reset();
+            data[Op.FRAMEBUFPTR] = 0;
+            data[Op.SCISSOR1] = 480;
+            data[Op.SCISSOR2] = data[Op.REGION2] = 991 | (271 << 10);
+            data[Op.MATERIALAMBIENT] = 0xff;
+            const point = Int16Array.of(480,7,0);
+            buffer.addVertices(new Uint8Array(point.buffer), 1, point.byteLength);
+            const probe = buffer.createBatch(state, PrimitiveType.Points);
+            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [probe]));
+            assert.equal(frame['surface'].write!.firstRow, 7);
+            assert.equal(frame['surface'].write!.endRow, 8);
+            assert.equal(memory.lwu(address + (7 * 512 + 480) * 4) & 0xffffff, 0xff);
+            // The mapped readback path may have resolved the native bytes.
+            // The point must still leave the original scaled scanout valid.
+            assert.ok(original.scanoutValid);
+            assert.equal(memory.lwu(scene) & 0xffffff, 0xff00);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps through strips with a full LCD scissor out of adjacent VRAM', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS;
@@ -1504,8 +1542,11 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    for (const grid of [false, true]) it('keeps subpixels until invalidation in a tiled LCD copy using ' +
-        (grid ? 'a modulated RGB565 grid with trailing texture rows' : 'a single row of RGB5551 slices'), async () => {
+    for (const [label, grid, pageX] of [
+        ['a single row of RGB5551 slices', false, 0],
+        ['a modulated RGB565 grid with trailing texture rows', true, 0],
+        ['the second RGB565 page of a wide framebuffer', false, 480],
+    ] as const) it('keeps subpixels until invalidation in a tiled LCD copy using ' + label, async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory, false);
@@ -1548,6 +1589,13 @@ describe('WebGPU scaled edges', () => {
                 0,0,0,0,0, 240,136,240,136,0, 240,0,240,0,0, 480,136,480,136,0,
                 0,136,0,136,0, 240,272,240,272,0, 240,136,240,136,0, 480,272,480,272,0
             ) : Int16Array.of(0,0,0,0,0, 120,272,120,272,0, 120,0,120,0,0, 480,272,480,272,0);
+            if (pageX) {
+                data[Op.FRAMEBUFWIDTH] = 0x040400;
+                data[Op.SCISSOR2] = data[Op.REGION2] = 0xfffff;
+                data[Op.PSM] = PixelFormat.RGBA_5650;
+                data[Op.TFUNC] = 3;
+                for (let x = 2; x < vertices.length; x += 5) vertices[x] += pageX;
+            }
             buffer.addSpriteVertices(new Uint8Array(vertices.buffer), vertices.length / 5, new VertexInfo().setState(state));
             const batch = buffer.createBatch(state, PrimitiveType.Sprites);
             const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
