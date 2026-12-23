@@ -1179,15 +1179,26 @@ export class WebGpuPspDrawDriver {
             }
         }
         const factor = (effects & Effect.Magnify) && this.textureScaling === 'xbrz' ? (this.visibleWidth > 960 ? 4 : 2) : 0;
-        const displayCopy = resident && spriteTexturePlane && !this.preciseBlending && this.frame.ratio > 1 &&
-            !blending && !feedback && !depth && !state.stencil.enabled && !state.alphaTest.enabled && !state.colorTest.enabled &&
-            ((!texture.hasAlpha && (texture.effect === TextureEffect.Decal || texture.effect === TextureEffect.Replace)) ||
-                // White modulation is an RGB copy. RGB565 discards the texture alpha.
-                (format === PixelFormat.RGBA_5650 && texture.effect === TextureEffect.Modulate && !vs.hasColor &&
-                    (state.data[Op.MATERIALAMBIENT] & 0xffffff) === 0xffffff)) &&
-            !texture.filterMinification && !texture.filterMagnification && !(effects & Effect.ScaledSprite) &&
-            copiesDisplay(input, vs, pageX) ? this.frame.displayCopyView(spriteMip.address, resident) : undefined;
-        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped, data, batch,
+        let displayCopy: GPUTextureView | undefined;
+        if (resident && spriteTexturePlane && !this.preciseBlending && this.frame.ratio > 1 && !feedback && !depth &&
+            !state.alphaTest.enabled && !state.colorTest.enabled && !(effects & Effect.ScaledSprite)) {
+            const white = texture.effect === TextureEffect.Modulate && !vs.hasColor &&
+                (state.data[Op.MATERIALAMBIENT] & 0xffffff) === 0xffffff;
+            const nearest = !blending && !state.stencil.enabled && !texture.filterMinification && !texture.filterMagnification &&
+                ((!texture.hasAlpha && (texture.effect === TextureEffect.Decal || texture.effect === TextureEffect.Replace)) ||
+                    (format === PixelFormat.RGBA_5650 && white));
+            // An opaque source-over grid samples exactly at texel centers.
+            // Keep the original stencil operation and dither on the destination.
+            const opaque = white && !texture.hasAlpha && !texture.fragment2X && blending && alphaBlend &&
+                (state.data[Op.MATERIALALPHA] & 255) === 255 && !vs.hasWeight && !vs.hasIndex &&
+                texture.filterMinification === 1 && texture.filterMagnification === 1 &&
+                (!state.stencil.enabled || (state.stencil.func === TestFunctionEnum.Always &&
+                    state.stencil.zpass === StencilOperationEnum.Replace));
+            if ((nearest || opaque) && copiesDisplay(input, vs, pageX)) {
+                displayCopy = this.frame.displayCopyView(spriteMip.address, resident);
+            }
+        }
+        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped && !displayCopy, data, batch,
             displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
             new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
@@ -1303,7 +1314,7 @@ export class WebGpuPspDrawDriver {
         const regions = this.regions(wrap, pageX);
         // A gapless, opaque LCD copy replaces the entire RGB565 page. Restoring
         // its previous contents would resolve VRAM and expand it on the CPU.
-        if (displayCopy && !colorMask && logicOp === 3 && !vs.hasWeight && !vs.hasIndex &&
+        if (displayCopy && !blending && !colorMask && logicOp === 3 && !vs.hasWeight && !vs.hasIndex &&
             pageX !== undefined && regions.length === 1 && elements.length * 2 * vs.size === input.length * 3) {
             this.frame.prepareDisplayOverwrite(regions[0].rect);
         }

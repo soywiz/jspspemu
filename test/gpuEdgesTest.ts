@@ -1560,11 +1560,12 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    for (const [label, grid, pageX, clipped] of [
+    for (const [label, grid, pageX, clipped, filtered] of [
         ['a single row of RGB5551 slices', false, 0],
         ['a modulated RGB565 grid with trailing texture rows', true, 0],
         ['the second RGB565 page of a wide framebuffer', false, 480],
         ['a wide RGB565 page with the last column clipped', false, 480, true],
+        ['a filtered opaque RGB5551 grid with stencil replacement', true, 0, false, true],
     ] as const) it('keeps subpixels until invalidation in a tiled LCD copy using ' + label, async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
@@ -1596,6 +1597,15 @@ describe('WebGPU scaled edges', () => {
             data[Op.MATERIALAMBIENT] = 0xffffff;
             data[Op.MATERIALALPHA] = 255;
             data[Op.PSM] = grid ? PixelFormat.RGBA_5650 : PixelFormat.RGBA_5551;
+            if (filtered) {
+                data[Op.PSM] = PixelFormat.RGBA_5551;
+                data[Op.TFUNC] = 0;
+                data[Op.TFLT] = data[Op.TWRAP] = 0x101;
+                data[Op.ALPHABLENDENABLE] = data[Op.STENCILTESTENABLE] = 1;
+                data[Op.ALPHA] = 0x32;
+                data[Op.STST] = 0xffff01;
+                data[Op.SOP] = 0x020000;
+            }
             if (grid) {
                 // A 512×512 texture extends into a second page below the visible image.
                 const extra = new FramebufferSnapshot(() => new Uint32Array(512 * 128), () => {}, packed);
@@ -1628,6 +1638,7 @@ describe('WebGPU scaled edges', () => {
             const color = await pixels(driver);
             assert.equal(color(0, 0), 0x0000ff);
             assert.equal(color(1, 0), 0x00ff00);
+            if (filtered) assert.equal(memory.lhu(Memory.DEFAULT_FRAME_ADDRESS) & 0x8000, 0x8000);
             if (pageX) {
                 assert.equal(restores, clipped ? 1 : 0);
                 assert.equal(memory.lhu(Memory.DEFAULT_FRAME_ADDRESS + (pageX + 479) * 2), clipped ? 0x001f : 0);
