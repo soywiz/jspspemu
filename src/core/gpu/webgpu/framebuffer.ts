@@ -609,6 +609,7 @@ export class Framebuffer {
     private readonly decode16: GPUComputePipeline[] = [];
     private readonly decodeDepth?: GPUComputePipeline[];
     private readonly clutPipelines: GPUComputePipeline[] = [];
+    private stripReadback?: GPUBuffer;
     private depthMask?: {pipeline: GPUComputePipeline; buffer: GPUBuffer; data: Uint32Array<ArrayBuffer>};
     private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
@@ -1589,6 +1590,32 @@ export class Framebuffer {
         return true;
     }
 
+    // A projected reduction reads the current scene and modifies a narrow
+    // strip in a separate page. The strip and the pixels between successive
+    // rows can belong to different immutable snapshots.
+    prepareStripReadback(next: GpuState) {
+        const {target, surface: {write}} = this;
+        if (!this.allowLazyReadback || !write?.snapshot.buffer || !target ||
+            target.format !== PixelFormat.RGBA_8888 || target.address !== next.texture.mipmap.address ||
+            target.width !== drawWidth || target.rows !== drawHeight || this.capacity !== drawHeight ||
+            !this.memory.hasPendingVramWrite(write.start, write.pending)) return;
+        const scratch = Memory.DEFAULT_FRAME_ADDRESS + (next.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16));
+        const end = scratch + 127 * 1024 + 64;
+        const sources = [write.snapshot];
+        for (const {start, pending, snapshot} of this.colorWrites.values()) {
+            if (start < end && pending.end > scratch && !sources.includes(snapshot)) sources.push(snapshot);
+        }
+        if (this.transfers) for (const [pending, {snapshot}] of this.transfers) {
+            if (pending.start < end && pending.end > scratch && !sources.includes(snapshot)) sources.push(snapshot);
+        }
+        const size = drawWidth * drawHeight * 4;
+        if (!this.stripReadback) {
+            this.stripReadback = this.device.createBuffer({size: size * 3, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            this.stats.webgpuBufferCount++;
+        }
+        return FramebufferSnapshot.mapColors(this.device, this.stripReadback, sources, size);
+    }
+
     applyDepthMask(scene: number, depth: number, scratch: number, clut: TextureState['clut']) {
         const {target, memory, device, lazyReadback} = this;
         const {write, stencil} = this.surface;
@@ -2266,6 +2293,10 @@ export class Framebuffer {
         this.mapped.destroy();
         this.packRows.destroy();
         this.stats.webgpuBufferCount -= 3;
+        if (this.stripReadback) {
+            this.stripReadback.destroy();
+            this.stats.webgpuBufferCount--;
+        }
         if (this.depthMask) {
             this.depthMask.buffer.destroy();
             this.stats.webgpuBufferCount--;

@@ -4,7 +4,7 @@ import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
     TextureEffect, TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
-import type {VramTransfer} from '../gpu_transfer';
+import {isProjectedStripReduction, type VramTransfer} from '../gpu_transfer';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
@@ -821,7 +821,7 @@ export class WebGpuPspDrawDriver {
     private redrawRequested = false;
     private requestedSize?: {width: number; height: number};
 
-    async drawBatchesTransfer(transfer: BatchesTransfer) {
+    async drawBatchesTransfer(transfer: BatchesTransfer, next?: GpuState) {
         try {
             while (this.pending) await this.pending;
             if (this.disposed) return;
@@ -833,7 +833,7 @@ export class WebGpuPspDrawDriver {
         this.lastTransferNormal.set(this.carriedNormal);
         this.lastTransferTexcoord.set(this.carriedTexcoord);
         try {
-            await (this.pending = this.render(transfer, true));
+            await (this.pending = this.render(transfer, true, next));
             if (this.failure) throw this.failure;
         } finally {
             this.pending = undefined;
@@ -850,7 +850,7 @@ export class WebGpuPspDrawDriver {
         }
     }
 
-    private async render(transfer: BatchesTransfer, sync: boolean) {
+    private async render(transfer: BatchesTransfer, sync: boolean, next?: GpuState) {
         if (this.frame.ratio !== this.getScaleRatio()) this.resize();
         this.frame.allowLazyReadback = this.enableLazyReadback;
         const {buffer, data} = transfer;
@@ -899,6 +899,8 @@ export class WebGpuPspDrawDriver {
         if (sync && count > 0) {
             const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
             if (pending) await pending;
+            if (next && !this.disposed && this.fastTextureScale && this.enableBilinear && this.enableColors &&
+                isProjectedStripReduction(next)) await this.frame.prepareStripReadback(next);
         }
         this.onDraw.dispatch();
     }

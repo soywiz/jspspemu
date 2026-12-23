@@ -95,17 +95,27 @@ function reduceSpriteTiles(memory: Memory, state: GpuState, format: VertexInfo, 
     return vertices;
 }
 
+// Schedule the likely read at a barrier. Execution below also validates
+// the projection and the actual vertex and sample coordinates.
+export function isProjectedStripReduction(state: GpuState) {
+    const {texture, frameBuffer} = state;
+    const mip = texture.mipmap;
+    return (state.data[Op.VERTEXTYPE] & 0xffffff) === short &&
+        state.drawPixelFormat === PixelFormat.RGBA_8888 && state.isTextured &&
+        frameBuffer.width === 256 && (frameBuffer.lowAddress & 1008) === 960 &&
+        texture.pixelFormat === PixelFormat.RGBA_8888 && mip.rowStride === 512 &&
+        mip.textureWidth === 512 && mip.textureHeight === 512 && mip.address >= Memory.DEFAULT_FRAME_ADDRESS &&
+        mip.address + 512 * 512 * 4 <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE && texture.filterMinification === 1 &&
+        texture.filterMagnification === 1 && texture.effect === TextureEffect.Replace;
+}
+
 // Small reduction passes immediately copied to RAM would otherwise require a
 // synchronous GPU read for each strip. Evaluate just the samples kept by pack().
 function reduceVramStrip(memory: Memory, state: GpuState, format: VertexInfo, scale: number) {
     const {texture, frameBuffer, depthTest, data, viewport, offset, clipPlane, projectionMatrix: p} = state;
     const mip = texture.mipmap, multiply = state.blending.enabled;
     const dst = Memory.DEFAULT_FRAME_ADDRESS + (frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16));
-    if (!scale || !Number.isInteger(scale) || state.drawPixelFormat !== PixelFormat.RGBA_8888 ||
-        frameBuffer.width !== 256 || (dst & 1023) !== 960 || texture.pixelFormat !== PixelFormat.RGBA_8888 ||
-        mip.address < Memory.DEFAULT_FRAME_ADDRESS || mip.address + 512 * 512 * 4 > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
-        mip.rowStride !== 512 || mip.textureWidth !== 512 || mip.textureHeight !== 512 ||
-        texture.filterMinification !== 1 || texture.filterMagnification !== 1 ||
+    if (!scale || !Number.isInteger(scale) || !isProjectedStripReduction(state) ||
         texture.textureMapMode !== TextureMapMode.GU_TEXTURE_COORDS || texture.scaleU !== 1 || texture.scaleV !== 1 ||
         texture.offsetU !== 0 || texture.offsetV !== 0 || state.fog.enabled || state.lightning.enabled ||
         (depthTest.enabled && (depthTest.func !== TestFunctionEnum.Always || !depthTest.mask ||

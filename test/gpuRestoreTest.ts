@@ -11,6 +11,54 @@ import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/fra
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 
 describe('WebGPU framebuffer restore', () => {
+    it('maps complete color copies together without replacing concurrent reads or partial snapshots', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const size = 512 * 272 * 4;
+        const read = device.createBuffer({size: size * 3, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        let downloads = 0, released = 0;
+        const create = (color: number, full = true) => {
+            const buffer = device.createBuffer({size: size * snapshotBytesPerPixel / 4, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            new Uint32Array(buffer.getMappedRange()).fill(color);
+            buffer.unmap();
+            return new FramebufferSnapshot(() => { downloads++; return new Uint32Array([color]); },
+                () => { released++; buffer.destroy(); }, buffer, undefined, undefined, full);
+        };
+        const first = create(0xd4c3b2a1), second = create(0xff001122), last = create(0x00123456), partial = create(7, false);
+        const group = [first, second, last, partial];
+        try {
+            const waiting = FramebufferSnapshot.mapColors(device, read, group, size);
+            const immediate = second.readPixels();
+            last.release();
+            assert.equal(released, 0);
+            await waiting;
+            assert.equal(released, 1);
+            assert.equal(first.readPixels()[size / 4 - 1], 0xd4c3b2a1);
+            assert.equal(second.readPixels() === immediate, true);
+            assert.equal(downloads, 1);
+            assert.equal(partial.readPixels()[0], 7);
+            assert.equal(downloads, 2);
+            assert.equal(read.mapState, 'unmapped');
+            // Closing a running player cancels its pending map. The original
+            // snapshot must remain readable and release its buffer once.
+            const cancelled = create(123);
+            const inFlight = FramebufferSnapshot.mapColors(device, read, [cancelled], size);
+            read.destroy();
+            await inFlight;
+            assert.equal(cancelled.readPixels()[0], 123);
+            assert.equal(downloads, 3);
+            cancelled.release();
+            assert.equal(released, 2);
+        } finally {
+            first.release();
+            second.release();
+            partial.release();
+            read.destroy();
+            device.destroy();
+        }
+    });
+
     it('applies depth CLUT strips to resident stencil and preserves the final scratch copy without reading the scene', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

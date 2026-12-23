@@ -56,9 +56,9 @@ async function receive(request: GpuWorkerRequest) {
                     mailbox.publishFrame(stats.presentedFrames, shown, stats.generatedFrames);
                 };
                 const createLists = () => {
-                    const lists = new GeListProcessor(ram, stats, mailbox, reply,
+                    const lists: GeListProcessor = new GeListProcessor(ram, stats, mailbox, reply,
                         (buffer, batches) => driver.drawBatchesTransfer(
-                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true)), present);
+                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, true), lists.gpu.state), present);
                     lists.gpu.drawBuffer.setRenderer(driver);
                     return lists;
                 };

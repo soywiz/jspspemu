@@ -86,9 +86,39 @@ export class FramebufferSnapshot {
 
     constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer,
                 private probeDepth?: (x: number, y: number) => number | undefined,
-                private probeColor?: (x: number, y: number, channel?: number) => number | undefined) {}
+                private probeColor?: (x: number, y: number, channel?: number) => number | undefined,
+                private fullColorOnly = false) {}
 
     readPixels() { return this.pixels ??= this.read(); }
+
+    // At a GE read barrier the worker can yield while the host finishes a
+    // group of draws. Keep snapshots immutable if another read wins the race.
+    static async mapColors(device: GPUDevice, staging: GPUBuffer, sources: FramebufferSnapshot[], size: number) {
+        if (staging.mapState !== 'unmapped') return;
+        const snapshots = sources.filter(s => s.fullColorOnly && s.buffer && !s.pixels &&
+            s.buffer.size === size / 4 * snapshotBytesPerPixel);
+        if (!snapshots.length || snapshots.length * size > staging.size) return;
+        const encoder = device.createCommandEncoder();
+        snapshots.forEach((s, i) => encoder.copyBufferToBuffer(s.buffer!, 0, staging, size * i, size));
+        device.queue.submit([encoder.finish()]);
+        snapshots.forEach(s => s.keep());
+        try {
+            let bytes: ArrayBuffer;
+            try {
+                await staging.mapAsync(GPUMapMode.READ, 0, size * snapshots.length);
+                bytes = staging.getMappedRange(0, size * snapshots.length);
+            } catch {
+                // Disposal can cancel the map or destroy a just-mapped
+                // buffer. Readers still have the synchronous download.
+                return;
+            }
+            try {
+                snapshots.forEach((s, i) => s.pixels ??= new Uint32Array(bytes, i * size, size / 4).slice());
+            } finally { staging.unmap(); }
+        } finally {
+            snapshots.forEach(s => s.release());
+        }
+    }
 
     // The staging buffer can already be recycled. Only compare pixels that
     // have actually been downloaded, without starting another GPU readback.
@@ -261,7 +291,10 @@ export class LazyFramebufferReadback {
             this.rowData.set([y, 1, 0, Number(alpha)]);
             return this.readRegion(buffer, x, Number(alpha), 1, 1)[alpha ? 0 : channel];
         } : undefined;
-        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer), buffer, probe, color)};
+        const fullColorOnly = !rows.depthRows && !rows.firstColorRow && rows.columns === this.canvas.width &&
+            rows.columns * rows.colorRows * snapshotBytesPerPixel === size;
+        return {buffer, snapshot: new FramebufferSnapshot(() => this.download(buffer, rows), () => this.available.push(buffer),
+            buffer, probe, color, fullColorOnly)};
     }
 
     private readRegion(buffer: GPUBuffer, x: number, y: number, columns: number, readRows: number) {
