@@ -228,7 +228,7 @@ class BlockEmitter {
         return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
     }
 
-    private vectorMove(di: DecodedInstruction) {
+    private vectorMove(di: DecodedInstruction, swizzle = 0xe4) {
         const {VD, VS, ONE_TWO: size} = di.instruction;
         const to = getVectorRegs(VD, size);
         const code: number[] = [];
@@ -236,7 +236,10 @@ class BlockEmitter {
             // Read every input first, including on self-moves. A later invalid
             // unpack swizzle can observe the last latched word in each lane.
             const from = getVectorRegs(VS, size);
-            for (let i = 0; i < size; i++) code.push(...this.write(sourceLatch + i, this.read(vfpuBase + from[i])));
+            for (let i = 0; i < size; i++) {
+                const lane = (swizzle >>> (i * 2)) & 3;
+                code.push(...this.write(sourceLatch + i, this.read(vfpuBase + from[lane])));
+            }
             for (let i = 0; i < size; i++) code.push(...this.write(vfpuBase + to[i], this.read(sourceLatch + i)));
         } else {
             const bits = constant(di.type.name === 'vone' ? 0x3f800000 : 0);
@@ -291,14 +294,14 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size));
     }
 
-    private vectorArithmetic(di: DecodedInstruction) {
+    private vectorArithmetic(di: DecodedInstruction, swizzle = 0xe4) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
         const op = name === 'vadd' ? Op.F64Add : name === 'vsub' ? Op.F64Sub : Op.F64Mul;
         const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size), d = getVectorRegs(VD, size);
         const code: number[] = [];
         for (let lane = 0; lane < size; lane++) {
-            const a = s[lane], b = name === 'vscl' ? VT : t[lane];
+            const a = s[lane], b = name === 'vscl' ? VT : t[(swizzle >>> (lane * 2)) & 3];
             code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op,
                 Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001));
             if (op === Op.F64Mul) {
@@ -310,6 +313,24 @@ class BlockEmitter {
                 Op.Select, Op.End);
         }
         return this.storeVector(code, d);
+    }
+
+    private swizzledPair(prefix: DecodedInstruction, op: DecodedInstruction, prefixesClear?: boolean) {
+        const mask = prefix.instruction.IDATA & 0xfffff;
+        if (mask > 0xff) return; // constants, absolute values and negation need the helper
+        const move = prefix.type.name === 'vpfxs';
+        const name = op.type.name;
+        if (move ? name !== 'vmov' : name !== 'vadd' && name !== 'vsub' && name !== 'vmul') return;
+        const size = op.instruction.ONE_TWO;
+        for (let i = 0; i < size; i++) {
+            if (((mask >>> (i * 2)) & 3) >= size) return;
+        }
+        const fast = move ? this.vectorMove(op, mask) : this.vectorArithmetic(op, mask);
+        if (prefixesClear) return fast;
+        // A mask or another source prefix may have arrived on a branch.
+        // Replay both instructions together in that case.
+        const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
+        return [...this.read(useVectorHelper), Op.If, voidType, ...call(prefix), ...call(op), Op.Else, ...fast, Op.End];
     }
 
     private vectorDot(di: DecodedInstruction, fallback: number[]) {
@@ -485,6 +506,17 @@ class BlockEmitter {
                     if (target) count += 2;
                 }
                 break;
+            }
+            if (count <= 62 && prefixesClear !== false && instructions[j + 1] &&
+                (di.type.name === 'vpfxs' || di.type.name === 'vpfxt')) {
+                const pair = this.swizzledPair(di, instructions[j + 1], prefixesClear);
+                if (pair) {
+                    body.push(...pair);
+                    prefixesClear = true;
+                    count += 2;
+                    j++;
+                    continue;
+                }
             }
             if (di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
                 body.push(...transfer(Transfer.HomogeneousDots, di.instruction.VD, constant(di.instruction.IDATA)));

@@ -708,6 +708,59 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
+    it('folds adjacent lane selectors into arithmetic and moves without bypassing masks or invalid lanes', async () => {
+        const words = [
+            0xdd0000ff, // vpfxt [w,w,w,w]
+            0x60048084, // vadd.q C100, C000, C100
+            0xdd000000, // vpfxt [x,x,x,x]
+            0x64048085, // vmul.q C110, C000, C100
+            0xdd0000ff, // w is invalid for a pair
+            0x60840086, // vsub.p C120, C000, C100
+            0xdc00001b, // vpfxs [w,z,y,x]
+            0xd0008080, // vmov.q C000, C000
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(0);
+            for (let i = 0; i < 4; i++) {
+                state.vfpr[i * 32] = 1 + i;
+                state.vfpr[i * 32 + 4] = 5 + i;
+            }
+            if (masked) state.setVpfxd(1 << 8);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const setS = state.setVpfxs.bind(state), setT = state.setVpfxt.bind(state);
+        const writes: string[] = [];
+        state.setVpfxs = value => { writes.push('s'); setS(value); };
+        state.setVpfxt = value => { writes.push('t'); setT(value); };
+        for (const masked of [false, true]) {
+            reset(masked);
+            assert.equal(blocks.execute(state, words.length - 1), false);
+            assert.equal(state.PC, entry);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+masked]);
+            assert.equal(state.vfpr[4], masked ? 5 : 9);
+            assert.equal(state.vfpr[101], masked ? 20 : 36);
+            assert.equal(state.vfpr[0], 4);
+            assert.equal(state.vfpr[96], 1);
+        }
+        assert.equal(writes.join(), 't,t,t');
+        // An invalid unpack selector recovers the first word of the reversed move.
+        state.vfpr[0] = 0;
+        setS(3);
+        state.vfpuPackedConvert(12, 0, VectorSize.Single, VfpuPackOperation.SignedShortToInt);
+        assert.equal(state.vfpr[44], 4);
+    });
+
     it('inlines scaled vector conversions with PSP NaNs, rounding, saturation and overlapping lanes', async () => {
         const words = [
             0xd2008088, // vf2in.q C200, C000, 0
