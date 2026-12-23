@@ -71,6 +71,8 @@ import {FileNotFoundError} from "../hle/vfs/errors";
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
 const stateRoot = 'PSP/SAVESTATES/';
+const virtualGameDirectory = 'ms0:/PSP/GAME/virtual';
+const discGameDirectory = 'disc0:/PSP_GAME/USRDIR';
 type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
 
 export class Emulator {
@@ -253,7 +255,12 @@ export class Emulator {
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
+                    const launchDirectory = this.fileManager.cwd.path;
                     checkpoint.restore();
+                    // Older states recorded the virtual homebrew path even for UMD boots.
+                    if (launchDirectory === discGameDirectory && this.fileManager.cwd.path === virtualGameDirectory) {
+                        this.fileManager.cwd = new Uri(launchDirectory);
+                    }
                     this.camera.close();
                     context.camera = this.camera;
                     context.usbCam?.restoreCamera();
@@ -665,7 +672,7 @@ export class Emulator {
                 mountableVfs.mountFileData('/PSP/GAME/virtual/EBOOT.ELF', executableArrayBuffer)
                 const elfStream = Stream.fromArrayBuffer(executableArrayBuffer)
 
-                if (!replacing) this.fileManager.cwd = new Uri('ms0:/PSP/GAME/virtual');
+                if (!replacing) this.fileManager.cwd = new Uri(pathToFile.startsWith('disc0:') ? discGameDirectory : virtualGameDirectory);
                 const argument = guestArguments ?? new TextEncoder().encode(pathToFile + '\0');
                 const argumentsPartition = this.memoryManager.userPartition.allocateLow(Math.max(0x4000, argument.length));
                 this.memory.getPointerU8Array(argumentsPartition.low, argument.length).set(argument);

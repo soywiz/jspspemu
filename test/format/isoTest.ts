@@ -11,7 +11,7 @@ import {Iso, SECTOR_SIZE} from "../../src/format/iso";
 import {Psf} from "../../src/format/psf";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
-import {FileManager, HleFile} from "../../src/hle/manager/file";
+import {FileManager, HleFile, Uri} from "../../src/hle/manager/file";
 import type {Thread} from "../../src/hle/manager/thread";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
@@ -70,6 +70,52 @@ describe('iso', () => {
             const id = open('PSP_GAME/PARAM.SFO');
             assert.equal(await collectIoResult(io, thread, id), id);
             assert.equal(io.getFileById(id).entry.size, iso.get('PSP_GAME/PARAM.SFO').size);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('requires a thread working directory for relative disc opens and snapshots it for async I/O', async () => {
+        const emulator = new Emulator();
+        try {
+            await emulator.loadAndExecuteAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)), 'cube.iso');
+            const io = new IoFileMgrForUser(emulator.context);
+            const reader = emulator.context.threadManager.create('reader', 0, 0x20, 0x2000);
+            const other = emulator.context.threadManager.create('other', 0, 0x20, 0x2000);
+            const open = (thread: Thread, path: string) => io.sceIoOpen(path, FileOpenFlags.Read, 0, thread);
+            assert.equal(await open(reader, 'optional.vag'), SceKernelErrors.ERROR_KERNEL_NOCWD);
+            assert.equal(await open(reader, 'disc0:/optional.vag'), SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND);
+            const missing = io.sceIoOpenAsync('PARAM.SFO', FileOpenFlags.Read, 0, reader);
+            assert.ok(io.hasFileById(missing));
+            assert.equal(io.sceIoChdir('disc0:/PSP_GAME', reader), 0);
+            assert.equal(await collectIoResult(io, reader, missing), SceKernelErrors.ERROR_KERNEL_NOCWD);
+            assert.equal(io.hasFileById(missing), false);
+            assert.equal(await open(other, 'PARAM.SFO'), SceKernelErrors.ERROR_KERNEL_NOCWD);
+            assert.equal(await open(reader, 'optional.vag'), SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND);
+            const id = io.sceIoOpenAsync('PARAM.SFO', FileOpenFlags.Read, 0, reader);
+            assert.equal(io.sceIoChdir('SYSDIR', reader), 0);
+            assert.equal(await collectIoResult(io, reader, id), id);
+            const handle = await open(reader, 'EBOOT.BIN');
+            assert.ok(typeof handle === 'number' && io.hasFileById(handle));
+            reader.stop('test');
+            assert.equal(await open(reader, 'EBOOT.BIN'), SceKernelErrors.ERROR_KERNEL_NOCWD);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('keeps the disc launch directory when restoring a state with the old virtual loader path', async () => {
+        const emulator = new Emulator();
+        try {
+            await emulator.loadAndExecuteAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)), 'cube.iso');
+            const files = emulator.context.fileManager;
+            const initial = files.cwd;
+            files.cwd = new Uri('ms0:/PSP/GAME/virtual');
+            await emulator.saveState();
+            files.cwd = initial;
+            await emulator.loadState();
+            assert.equal(files.cwd.path, 'disc0:/PSP_GAME/USRDIR');
+            assert.equal(files.resolveGuestPath('optional.vag'), undefined);
         } finally {
             emulator.stop();
         }

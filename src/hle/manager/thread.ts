@@ -40,6 +40,7 @@ import {EventFlagManager} from "./eventflag";
 import {KernelClock} from "./kernelclock";
 import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
 import {KernelWaitQueue} from "./waitqueue";
+import type {Uri} from "./file";
 
 const console = logger.named('hle.thread');
 
@@ -136,6 +137,7 @@ export class Thread {
             Thread.cancelDeviceWork({stopTimer, cancel})));
     });
     id: number = 0;
+    workingDirectory?: Uri;
 	initialPriority: number = 10;
 	entryPoint: number = 0;
 	priority: number = 10;
@@ -573,6 +575,7 @@ export class Thread {
     }
 
     stop(reason: string) {
+        this.workingDirectory = undefined;
         this.info?.cancel?.();
         for (const frame of this.callbackFrames) frame.info?.cancel?.();
         if (this.callbackFrames.length) this.state = this.callbackFrames[0].state;

@@ -49,6 +49,10 @@ export class IoFileMgrForUser {
     private static readonly publishRead = registerStateCallback('io.publishRead', (
         {resolve, result}: {resolve: (result: number) => void, result: number},
     ) => resolve(result));
+    private static readonly missingCwd = registerStateCallback('io.missingCwd', (_unused: undefined, operation: FileOperation) => {
+        operation.closeOnCollect = true;
+        return Integer64.fromInt(SceKernelErrors.ERROR_KERNEL_NOCWD | 0);
+    });
     private static readonly openAsyncOperation = registerStateCallback('io.openAsyncOperation', (
         {module, path, flags, mode, thread, file, id}: {module: IoFileMgrForUser, path: string, flags: FileOpenFlags,
             mode: FileMode, thread: Thread, file: HleFile, id: number}, operation: FileOperation,
@@ -284,16 +288,17 @@ export class IoFileMgrForUser {
 	@nativeFunction(0x109F50BC, 150)
 	@I32 sceIoOpen(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode, @THREAD thread: Thread) {
         if (!filename) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+        const uri = this.context.fileManager.resolveGuestPath(filename, thread.workingDirectory);
         const waitError = this.waitError(thread);
         if (waitError) {
-            const device = this.context.fileManager.cwd.append(new Uri(filename)).device.toLowerCase();
-            return device === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
+            return uri?.device.toLowerCase() === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
         }
-        const guest = this.openGuestDriver(thread, this.context.fileManager.cwd.append(new Uri(filename)), flags, mode);
+        if (!uri) return SceKernelErrors.ERROR_KERNEL_NOCWD;
+        const guest = this.openGuestDriver(thread, uri, flags, mode);
         if (guest !== undefined) return guest;
         let file: HleFile | undefined;
         try {
-            file = this.context.fileManager.openImmediate(filename, flags, mode);
+            file = this.context.fileManager.openImmediate(uri.path, flags, mode);
         } catch (error) {
             return this.pathError(error);
         }
@@ -302,7 +307,7 @@ export class IoFileMgrForUser {
                 IoFileMgrForUser.cancelOpen(file));
         }
         if (file) return this.asyncIo.register(file);
-		return this.openFile(filename, flags, mode).thenFast(result => {
+		return this.openFile(uri.path, flags, mode).thenFast(result => {
             const str = sprintf('IoFileMgrForUser.sceIoOpen("%s", %d(%s), 0%o)', filename, flags, setToString(FileOpenFlags, flags), mode);
             if (result == SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) {
 				log.error(str, result);
@@ -329,16 +334,17 @@ export class IoFileMgrForUser {
 	@I32 sceIoOpenAsync(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode, @THREAD thread: Thread) {
         if (!filename) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
         const files = this.context.fileManager;
-        const uri = files.cwd.append(new Uri(filename));
+        const uri = files.resolveGuestPath(filename, thread.workingDirectory);
         let device;
         try {
-            device = files.getDevice(uri.device);
+            if (uri) device = files.getDevice(uri.device);
         } catch (error) {
             return this.pathError(error);
         }
-        const file = new HleFile(new VfsEntry(), flags, device.name);
+        const file = new HleFile(new VfsEntry(), flags, device?.name);
         const id = this.asyncIo.register(file);
-        const operation = IoFileMgrForUser.openAsyncOperation({module: this, path: uri.path, flags, mode, thread, file, id});
+        const operation = uri ? IoFileMgrForUser.openAsyncOperation({module: this, path: uri.path, flags, mode, thread, file, id})
+            : IoFileMgrForUser.missingCwd(undefined);
         const result = this.asyncIo.start(id, file, thread, 500, operation, false, id);
         if (result !== id) this.asyncIo.close(id, file, thread);
         return result;
@@ -623,10 +629,16 @@ export class IoFileMgrForUser {
         }
     }
 
+    private guestPath(path: string) {
+        return this.context.fileManager.resolveGuestPath(path, this.context.threadManager?.current?.workingDirectory)?.path;
+    }
+
 	@nativeFunction(0xACE946E8, 150)
 	@I32 sceIoGetstat(@STRING fileName: string, @PTR sceIoStatPointer: Stream): any {
         if (/^[^:]+:\/*$/.test(fileName)) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
-        return PromiseFast.resolve().thenFast(() => this.context.fileManager.getStatAsync(fileName))
+        const path = this.guestPath(fileName);
+        if (!path) return SceKernelErrors.ERROR_KERNEL_NOCWD;
+        return PromiseFast.resolve().thenFast(() => this.context.fileManager.getStatAsync(path))
             .thenFast(stat => {
                 if (!sceIoStatPointer || sceIoStatPointer === Stream.INVALID) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
                 this.writeStat(sceIoStatPointer, stat);
@@ -635,15 +647,18 @@ export class IoFileMgrForUser {
 	}
 
 	@nativeFunction(0x55F4717D, 150)
-	@I32 sceIoChdir(@STRING path: string) {
+	@I32 sceIoChdir(@STRING path: string, @THREAD thread: Thread) {
 		log.info(sprintf('IoFileMgrForUser.sceIoChdir("%s")', path));
-		try {
-			this.context.fileManager.chdir(path);
-			return 0;
-		} catch (e) {
-			log.error(e);
-			return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
-		}
+        const files = this.context.fileManager;
+        const directory = files.resolveGuestPath(path.replace(/^\/+/, ''), thread.workingDirectory);
+        if (!directory) return SceKernelErrors.ERROR_KERNEL_NOCWD;
+        try {
+            files.getDevice(directory.device);
+            thread.workingDirectory = directory;
+            return 0;
+        } catch (error) {
+            return this.pathError(error);
+        }
 	}
 
     @nativeFunction(0xB8A740F4, 150)
@@ -654,7 +669,8 @@ export class IoFileMgrForUser {
         if (!(change & 3)) return 0;
         const stat = SceIoStat.struct.read(input);
         const readOnly = change & 2 ? !!(stat.attributes & 1) : !(stat.mode & 0o222);
-        return this.pathOperation(this.context.fileManager.setReadOnlyAsync(path, readOnly));
+        const name = this.guestPath(path);
+        return name ? this.pathOperation(this.context.fileManager.setReadOnlyAsync(name, readOnly)) : SceKernelErrors.ERROR_KERNEL_NOCWD;
     }
 
 	/*
@@ -702,23 +718,29 @@ export class IoFileMgrForUser {
 
 	@nativeFunction(0x06A70004, 150)
 	@I32 sceIoMkdir(@STRING path: string, @I32 accessMode: number) {
-		return this.pathOperation(this.context.fileManager.mkdirAsync(path));
+        const name = this.guestPath(path);
+        return name ? this.pathOperation(this.context.fileManager.mkdirAsync(name)) : SceKernelErrors.ERROR_KERNEL_NOCWD;
 	}
 
     @nativeFunction(0x1117C65F, 150)
     @I32 sceIoRmdir(@STRING path: string) {
-        return this.pathOperation(this.context.fileManager.rmdirAsync(path));
+        const name = this.guestPath(path);
+        return name ? this.pathOperation(this.context.fileManager.rmdirAsync(name)) : SceKernelErrors.ERROR_KERNEL_NOCWD;
     }
 
     @nativeFunction(0xF27A9C51, 150)
     @I32 sceIoRemove(@STRING path: string) {
-        return this.pathOperation(this.context.fileManager.removeAsync(path));
+        const name = this.guestPath(path);
+        return name ? this.pathOperation(this.context.fileManager.removeAsync(name)) : SceKernelErrors.ERROR_KERNEL_NOCWD;
     }
 
     @nativeFunction(0x779103A0, 150)
     @I32 sceIoRename(@STRING from: string, @STRING to: string) {
         try {
-            return this.pathOperation(this.context.fileManager.renameAsync(from, to));
+            if (!from || !to) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+            const source = this.guestPath(from), target = this.guestPath(to);
+            if (!source || !target) return SceKernelErrors.ERROR_KERNEL_NOCWD;
+            return this.pathOperation(this.context.fileManager.renameAsync(source, target));
         } catch (error) {
             return this.pathError(error);
         }
@@ -735,8 +757,10 @@ export class IoFileMgrForUser {
 	@nativeFunction(0xB29DDF9C, 150)
 	@U32 sceIoDopen(@STRING path: string) {
 		if (!path) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
+        const name = this.guestPath(path);
+        if (!name) return SceKernelErrors.ERROR_KERNEL_NOCWD;
 		log.log(`sceIoDopen("${path}")`);
-		return PromiseFast.fromPromise(this.context.fileManager.openDirectoryAsync(path)).thenFast((directory) => {
+		return PromiseFast.fromPromise(this.context.fileManager.openDirectoryAsync(name)).thenFast((directory) => {
 			log.log(`opened directory "${path}"`);
 			return this.directoryUids.allocate(directory);
 		}).catch((error) => {

@@ -100,6 +100,15 @@ export class FileManager {
 	private devices: StringDictionary<Device> = {};
 	cwd: Uri = new Uri('ms0:/');
 
+    // Keep the launch directory for homebrew and PSPLink. On a disc boot
+    // the loader's default path is not a guest thread's working directory.
+    resolveGuestPath(name: string, directory?: Uri) {
+        const path = new Uri(name);
+        if (path.isAbsolute) return this.cwd.append(path);
+        const base = directory ?? (isUmdDevice(this.cwd.device) ? undefined : this.cwd);
+        return base?.append(path);
+    }
+
 	chdir(cwd:string) {
 		// The kernel resolves paths without a device prefix relative to the current directory.
 		this.cwd = this.cwd.append(new Uri(cwd.replace(/^\/+/, '')));
