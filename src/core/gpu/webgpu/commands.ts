@@ -72,7 +72,7 @@ export function rgbWriteMask(mask: number) {
 
 export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16Bit: boolean = defaultFastBlend16Bit):
     {component: GPUBlendComponent; constant?: number; alphaAdd?: boolean; doubleAlphaAdd?: boolean;
-        scaleDestination?: boolean; fixedSource?: number; clearStencilOnDepthFail?: boolean} | undefined {
+        scaleDestination?: boolean; fixedSource?: number; clearStencilOnDepthFail?: boolean; stencilBlend?: boolean} | undefined {
     const {blending, data} = state;
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. On RGB565 restrict this
@@ -127,6 +127,13 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     // Seed attachment alpha once from PSP stencil. When stencil is disabled,
     // overlapping fragments must keep that alpha while blending into live RGB.
     const stencil = state.stencil;
+    if (!precise && !mask && !stencil.enabled && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
+        equation === GuBlendingEquation.Add && functionSource === GuBlendingFactor.GU_DST_ALPHA &&
+        functionDestination === GuBlendingFactor.GU_FIX && (unitDestination || !(data[Op.DFIX] & 0xffffff))) {
+        // The shader scales the source with the original GE integer formula.
+        // With a zero or unit destination, WebGPU can complete the sum exactly.
+        return {component: {operation: 'add', srcFactor: 'one', dstFactor: unitDestination ? 'one' : 'zero'}, stencilBlend: true};
+    }
     if (!precise && !stencil.enabled && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
         equation === GuBlendingEquation.Add && functionSource === GuBlendingFactor.GU_DST_ALPHA &&
         functionDestination === GuBlendingFactor.GU_ONE_MINUS_DST_ALPHA) {
@@ -189,12 +196,12 @@ export interface PipelineState {
 // stay dynamic so lighting, fog and filtering can share a pipeline.
 const meshRequired = Effect.Triangle | Effect.Textured;
 const spriteRequired = Effect.Through | Effect.Sprite | Effect.Textured | Effect.SpritePlane;
-const commonEffects = Effect.Depth | Effect.ClampDepth | Effect.Magnify;
+const commonEffects = Effect.Depth | Effect.ClampDepth | Effect.Magnify | Effect.StencilBlend;
 const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog | Effect.CullStrip | Effect.Projection;
 const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
 const shaderConstants = {
-    mesh: {effectMask: meshEffects, requiredEffects: meshRequired},
-    sprite: {effectMask: spriteEffects, requiredEffects: spriteRequired},
+    mesh: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired},
+    sprite: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired},
 };
 
 function readsDestinationAlpha(blend?: GPUBlendComponent) {

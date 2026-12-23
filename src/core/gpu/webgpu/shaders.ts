@@ -7,7 +7,7 @@ export enum Effect {
     Feedback = 32768, Dither = 65536, Depth = 131072, ClampDepth = 262144, CullStrip = 524288, ScaledSprite = 1048576,
     Magnify = 2097152, MaskedSprite = 4194304, DoubleAlphaAdd = 8388608, FixedSource = 16777216,
     StripUV = 33554432, AtlasQuads = 67108864, StripBias = 134217728, AlphaAdd = 268435456,
-    CenteredLine = 536870912, ScaleDestination = 1073741824,
+    CenteredLine = 536870912, ScaleDestination = 1073741824, StencilBlend = 2147483648,
 }
 
 export const geShader = /* wgsl */ `
@@ -867,7 +867,10 @@ struct Fragment {
         if (p.colorTest.x == 0 || equal != (p.colorTest.x == 2)) { discard; }
     }
     var dest = vec3i(0);
-    if (has(Feedback)) {
+    if (has(StencilBlend)) {
+        let alpha = i32(textureLoad(previousStencil,vec2i(v.position.xy),0).x);
+        rgb = term(rgb, vec3i(alpha));
+    } else if (has(Feedback)) {
         let xy = vec2i(v.position.xy);
         dest = vec3i(round(textureLoad(previousColor,xy,0).rgb * 255.0));
         var alpha = 0;

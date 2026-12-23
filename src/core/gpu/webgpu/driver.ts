@@ -1059,7 +1059,10 @@ export class WebGpuPspDrawDriver {
             factor === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_DST_ALPHA;
         const blendReadsStencil = blendFramebuffer && framebufferStencilBits > 0 && blend.equation <= GuBlendingEquation.ReverseSubstract &&
             (usesDestAlpha(blend.functionSource) || usesDestAlpha(blend.functionDestination));
-        const feedback = blendFramebuffer || (writesColor && !blending && (logicOp !== 3 || rgbWriteMask(colorMask) === undefined));
+        const stencilOnlyBlend = !!nativeBlend?.stencilBlend;
+        const feedback = stencilOnlyBlend || blendFramebuffer ||
+            (writesColor && !blending && (logicOp !== 3 || rgbWriteMask(colorMask) === undefined));
+        const colorFeedback = feedback && !stencilOnlyBlend;
 
         const textureProjection = textured && !vs.transform2D && state.texture.textureMapMode === TextureMapMode.GU_TEXTURE_MATRIX;
         const morph = vs.realMorphingVertexCount > 1;
@@ -1295,7 +1298,8 @@ export class WebGpuPspDrawDriver {
         if (image) params.int('mip', texture.mipmapMaxLevel, texture.levelMode,
             biases ? geometry.plane : texture.mipmapBias, (texture.filterMinification >>> 1) & 1);
         if (image) effects |= Effect.Textured;
-        if (feedback) effects |= Effect.Feedback;
+        if (colorFeedback) effects |= Effect.Feedback;
+        if (stencilOnlyBlend) effects |= Effect.StencilBlend;
         if (nativeBlend?.alphaAdd) effects |= Effect.AlphaAdd;
         if (nativeBlend?.doubleAlphaAdd) effects |= Effect.DoubleAlphaAdd;
         if (nativeBlend?.scaleDestination) effects |= Effect.ScaleDestination;
@@ -1345,7 +1349,7 @@ export class WebGpuPspDrawDriver {
             PixelFormat.RGBA_8888, Number(blendReadsStencil), mirrorAlpha, Number(clearStencil));
         const rgb = (name: 'fixSource' | 'fixDest' | 'writeMask' | 'textureEnv', value: number) =>
             params.int(name, value & 255, (value >>> 8) & 255, (value >>> 16) & 255);
-        if (feedback) {
+        if (colorFeedback) {
             params.int('blend', blend.functionSource, blend.functionDestination, blendFramebuffer ? blend.equation : -1, logicOp);
             rgb('fixSource', state.data[Op.SFIX]);
             rgb('fixDest', state.data[Op.DFIX]);
@@ -1454,7 +1458,7 @@ export class WebGpuPspDrawDriver {
                 }
             }
         }
-        const projected = feedback && mesh && triangle && ratio > 1 && !this.preciseBlending &&
+        const projected = colorFeedback && mesh && triangle && ratio > 1 && !this.preciseBlending &&
             viewport.width && viewport.height && Math.abs(viewport.x) <= 4096 && Math.abs(viewport.y) <= 4096 &&
             regions.length === 1 && !regions[0].left && !regions[0].row
             ? this.projectedFeedbackBounds(input, vs, elements, ratio) : undefined;
@@ -1484,7 +1488,7 @@ export class WebGpuPspDrawDriver {
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;
                 if (!rect) continue;
                 params.float('pixel', ratio, this.frame.height, left, -row);
-                if (feedback && !copiedDestination) this.commands.feedback(rect, blendReadsStencil);
+                if (colorFeedback && !copiedDestination) this.commands.feedback(rect, blendReadsStencil);
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
                 else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip, writtenRows);
                 if (reference === undefined) {
@@ -1502,10 +1506,11 @@ export class WebGpuPspDrawDriver {
         };
         // A non-overlapping grid reads the same destination in every triangle.
         // Share one copy while keeping the GE blend equation and dither order.
-        const sharedFeedback = feedback && (!!groupedBounds || (mesh && !this.preciseBlending &&
+        const sharedFeedback = colorFeedback && (!!groupedBounds || (mesh && !this.preciseBlending &&
             primType === PrimitiveType.TriangleStrip && !texturePlanes && !nibble &&
             isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix)));
-        if (feedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
+        if (stencilOnlyBlend) this.commands.copyDepthStencil(true);
+        if (colorFeedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
             !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
             vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&
             drawThroughStrip(input, vs, elements, draw)) return;
@@ -1539,7 +1544,7 @@ export class WebGpuPspDrawDriver {
                 group.push({start, rect});
             }
             flush();
-        } else if ((feedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
+        } else if ((colorFeedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
             if (rasterized?.lineEnds) {
                 let start = 0;
                 for (const end of rasterized.lineEnds) {

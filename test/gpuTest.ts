@@ -7132,7 +7132,14 @@ describe('gpu', () => {
         assert.equal(blend?.dstFactor, 'one');
         assert.equal(pipelineState(state, PrimitiveType.TriangleStrip, blend).writeMask, 15);
         assert.equal(nativeColorBlend(state, true), undefined);
-        for (const [op, value] of [[GpuOpCodes.STENCILTESTENABLE, 0], [GpuOpCodes.SOP, 0],
+        data[GpuOpCodes.STENCILTESTENABLE] = 0;
+        const readOnly = nativeColorBlend(state, false);
+        assert.ok(readOnly?.stencilBlend);
+        assert.equal(readOnly?.component.srcFactor, 'one');
+        assert.equal(readOnly?.component.dstFactor, 'one');
+        assert.equal(pipelineState(state, PrimitiveType.TriangleStrip, readOnly?.component).writeMask, 7);
+        data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        for (const [op, value] of [[GpuOpCodes.SOP, 0],
             [GpuOpCodes.SOP, 0x020100], [GpuOpCodes.SOP, 0x020001], [GpuOpCodes.PMSKA, 1],
             [GpuOpCodes.PMSKC, 0xff], [GpuOpCodes.DFIX, 0xfffffe], [GpuOpCodes.ALPHA, 0x1a4],
             [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.PSM, PixelFormat.RGBA_5551]]) {

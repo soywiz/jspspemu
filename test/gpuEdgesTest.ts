@@ -919,6 +919,54 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    for (const destination of [0, 0xffffff]) it(`reuses read-only destination stencil with a ${destination ? 'unit' : 'zero'} destination factor`, async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TFLT] = 0;
+        data[Op.SOP] = 0x020000;
+        data[Op.ALPHA] = 0xa4;
+        data[Op.DFIX] = destination;
+        const layer = (reference: number, blend: boolean, vertices: Int16Array) => {
+            data[Op.STENCILTESTENABLE] = Number(!blend);
+            data[Op.STST] = 0xff0001 | (reference << 8);
+            data[Op.ALPHABLENDENABLE] = Number(blend);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), vertices.length / 5, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            layer(64, false, Int16Array.of(0, 0, 0, 0, 0, 2, 2, 8, 8, 0)),
+            layer(128, false, Int16Array.of(0, 0, 8, 0, 0, 2, 2, 12, 8, 0)),
+            layer(0, true, Int16Array.of(2, 2, 0, 0, 0, 10, 10, 10, 8, 0, 2, 2, 4, 0, 0, 10, 10, 12, 8, 0)),
+        ]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'];
+            const feedback = commands.feedback.bind(commands), copyStencil = commands.copyDepthStencil.bind(commands);
+            let colorCopies = 0, stencilCopies = 0;
+            commands.feedback = (rect, stencil) => { colorCopies++; feedback(rect, stencil); };
+            commands.copyDepthStencil = needed => { stencilCopies++; copyStencil(needed); };
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            const reference = await pixels(driver);
+            assert.equal(reference(1, 1), destination ? 0x0040ff : 0x004000);
+            assert.equal(reference(5, 1), destination ? 0x0080ff : 0x004000);
+            assert.equal(reference(9, 1), destination ? 0x00ffff : 0x008000);
+            assert.equal(reference(11, 1), destination ? 0x0080ff : 0x008000);
+            assert.equal(colorCopies, 2);
+
+            driver.preciseBlending = false;
+            colorCopies = stencilCopies = 0;
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal(colorCopies, 0);
+            assert.equal(stencilCopies, 1);
+            const actual = await pixels(driver);
+            for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) assert.equal(actual(x, y), reference(x, y));
+        } finally {
+            driver.dispose();
+        }
+    });
+
     for (const inverse of [false, true]) it(`clears stencil on occluded additive fragments with inverse alpha ${inverse}`, async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
