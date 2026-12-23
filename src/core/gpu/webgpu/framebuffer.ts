@@ -146,6 +146,7 @@ interface ColorWrite {
     snapshot: FramebufferSnapshot;
     firstRow: number;
     endRow: number;
+    clutBands?: WeakMap<Uint8Array, Map<string, ResidentFramebufferTexture>>;
 }
 
 interface ColorSurface {
@@ -1039,15 +1040,30 @@ export class Framebuffer {
         const wrapFilter = texture.wrapV === WrapMode.Repeat && linear;
         const rows = wrapFilter ? sampledHeight : endRow ?? sampledHeight;
         const physical = this.memory.mapVramAddress(address);
-        for (const {target, snapshot, start, pending, firstRow, endRow: limit} of this.colorWrites.values()) {
+        for (const write of this.colorWrites.values()) {
+            const {target, snapshot, start, pending, firstRow, endRow: limit} = write;
             if (target.format !== PixelFormat.RGBA_8888 || target.stride !== rowStride || target.width < sampledWidth) continue;
             const y = (physical - target.address) / (rowStride * 4);
             // An exact nearest sprite may use an interior band. Keep its
             // original V coordinates while skipping untouched rows above it.
             if (!Number.isInteger(y) || y + first < firstRow || y + rows > limit ||
                 !this.memory.hasPendingVramWrite(start, pending)) continue;
-            return this.captureClut(texture, [{snapshot, offset: (y + first) * drawWidth,
-                first, end: rows, x: 0, width: sampledWidth}], rows, false, first);
+            // Adjacent sprites often sample the same rows with alternating
+            // channel shifts. Share only while both snapshots are alive.
+            const palettes = write.clutBands ??= new WeakMap();
+            const {snapshot: palette, cmode} = texture.clut;
+            let bands = palettes.get(palette);
+            if (!bands) palettes.set(palette, bands = new Map());
+            const key = `${y}:${sampledHeight}:${first}:${rows}:${cmode}:${+texture.hasAlpha}`;
+            const cached = bands.get(key);
+            if (cached) {
+                cached.retain();
+                return cached;
+            }
+            const source = this.captureClut(texture, [{snapshot, offset: (y + first) * drawWidth,
+                first, end: rows, x: 0, width: sampledWidth}], rows, false, first, () => bands.delete(key));
+            bands.set(key, source);
+            return source;
         }
 
         // A 16-bit pass can replace just the first columns of an 8888
@@ -1100,7 +1116,8 @@ export class Framebuffer {
         }
     }
 
-    private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number, wrapLast = false, firstRow = 0) {
+    private captureClut(texture: TextureState, strips: SnapshotRows[], capturedRows: number, wrapLast = false, firstRow = 0,
+                        dispose?: () => void) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
         const {pixelFormat, snapshot: bytes, shift, mask, indexOffset} = texture.clut;
         const palette = PixelConverter.decode(pixelFormat, bytes, new Uint32Array(bytes.length / PixelConverter.getSizeInBytes(pixelFormat, 1)),
@@ -1117,7 +1134,7 @@ export class Framebuffer {
             strip.clut = {pipeline, colors, shift};
         }
         return new ResidentFramebufferTexture(strips, sampledWidth, sampledHeight, rowStride, texture.pixelFormat,
-            this.memory, address, undefined, capturedRows, wrapLast, firstRow);
+            this.memory, address, dispose, capturedRows, wrapLast, firstRow);
     }
 
     // A queued batch owns a native snapshot. Use the higher-resolution

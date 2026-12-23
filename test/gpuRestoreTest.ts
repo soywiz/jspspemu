@@ -1088,6 +1088,18 @@ describe('WebGPU framebuffer restore', () => {
                 const expected = PixelConverter.decode(PixelFormat.PALETTE_T32, new Uint8Array(indices.buffer),
                     new Uint32Array(indices.length), state.texture.hasAlpha, palette, clut.indexOffset, shift, clut.mask);
                 const source = (band ? frame.captureTexture(state.texture, endRow, false, firstRow) : frame.captureTexture(state.texture))!;
+                if (band) {
+                    const sibling = frame.captureTexture(state.texture, endRow, false, firstRow)!;
+                    assert.ok(sibling === source);
+                    sibling.release();
+                    const shorter = frame.captureTexture(state.texture, endRow - 1, false, firstRow)!;
+                    assert.ok(shorter !== source);
+                    shorter.release();
+                    clut.restore(clut.snapshot);
+                    const updated = frame.captureTexture(state.texture, endRow, false, firstRow)!;
+                    assert.ok(updated !== source);
+                    updated.release();
+                }
                 palette.fill(0);
                 source.upload(device, encoder, stats);
                 const read = device.createBuffer({size: expected.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
