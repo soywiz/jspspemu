@@ -364,7 +364,7 @@ export class CpuState extends Instruction {
 	vfpr: Float32Array = new Float32Array(this.vfpr_Buffer);
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
 	vfprc = new Int32Array(initialVfpuControl);
-    private readonly vfpuSourceLatch = new Int32Array(4);
+    private vfpuSourceLatch: Int32Array = new Int32Array(4);
     private vfpuBranchPreviousCc = 0;
     private vfpuBranchWritePc = -1;
     private vfpuReadPreviousCc = 0;
@@ -875,30 +875,34 @@ export class CpuState extends Instruction {
     // original arrays for callbacks, snapshots and the next scheduler slice.
     withWorkerRegisters<T>(views: {
         gpr: Int32Array, gpr_f: Float32Array, fpr_i: Int32Array, fpr: Float32Array,
-        vfpr_i: Int32Array, vfpr: Float32Array,
+        vfpr_i: Int32Array, vfpr: Float32Array, vfpuSourceLatch: Int32Array,
     }, run: () => T): T {
-        const {gpr, gpr_f, fpr_i, fpr, vfpr_i, vfpr} = this;
+        const {gpr, gpr_f, fpr_i, fpr, vfpr_i, vfpr, vfpuSourceLatch} = this;
         views.gpr.set(gpr);
         views.fpr_i.set(fpr_i);
         views.vfpr_i.set(vfpr_i);
+        views.vfpuSourceLatch.set(vfpuSourceLatch);
         this.gpr = views.gpr;
         this.gpr_f = views.gpr_f;
         this.fpr_i = views.fpr_i;
         this.fpr = views.fpr;
         this.vfpr_i = views.vfpr_i;
         this.vfpr = views.vfpr;
+        this.vfpuSourceLatch = views.vfpuSourceLatch;
         try {
             return run();
         } finally {
             gpr.set(this.gpr);
             fpr_i.set(this.fpr_i);
             vfpr_i.set(this.vfpr_i);
+            vfpuSourceLatch.set(this.vfpuSourceLatch);
             this.gpr = gpr;
             this.gpr_f = gpr_f;
             this.fpr_i = fpr_i;
             this.fpr = fpr;
             this.vfpr_i = vfpr_i;
             this.vfpr = vfpr;
+            this.vfpuSourceLatch = vfpuSourceLatch;
         }
     }
 

@@ -1,6 +1,7 @@
 import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
@@ -526,6 +527,51 @@ describe('shared worker CPU blocks', () => {
         assert.equal(blocks.execute(state, words.length), true);
         assert.equal(state.PC, state.RA);
         assert.equal(state.vfpr_i.join(), expected);
+    });
+
+    it('inlines moves after prefix consumption and preserves overlapping lanes and the unpack latch', async () => {
+        const words = [
+            0xd0008884, // vmov.q C100, C200 with a mask inherited at block entry
+            0xd0068085, // vzero.q C110
+            0xde000100, // vpfxd [M, , , ]
+            0xd0078085, // vone.q C110, first lane masked
+            0xd000a081, // vmov.q C010, R000 (first write aliases the second input)
+            0x03e00008, // jr ra
+            0xd0078086, // vone.q C120
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(2);
+            state.vfpr_i.set([0x80000007, 0x80000000, 0x7f800123, 0x01000000]);
+            state.vfpr[8] = 3;
+            state.setVpfxd(1 << 8);
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        let moves = 0, fills = 0;
+        const move = state.vfpuMove.bind(state), fill = state.initVfpuVector.bind(state);
+        state.vfpuMove = (...args) => { moves++; move(...args); };
+        state.initVfpuVector = (...args) => { fills++; fill(...args); };
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.vfpr_i.join(), expected);
+        assert.equal(state.vfpr[4], 2);
+        assert.equal(state.vfpr[5], 0);
+        assert.equal(state.vfpr[37], 1);
+        assert.equal(state.vfpr_i[33] >>> 0, 0x80000000);
+        assert.equal(state.vfpr_i[65], 0x7f800123);
+        state.vfpr_i[0] = 0;
+        state.setVpfxs(3);
+        state.vfpuPackedConvert(12, 0, VectorSize.Single, VfpuPackOperation.SignedShortToInt);
+        assert.equal(state.vfpr_i[12], 7 << 16);
+        assert.equal(state.vfpr_i[44] >>> 0, 0x80000000);
+        assert.equal(moves, 1);
+        assert.equal(fills, 1);
     });
 
     it('sorts VFPU pairs in linked blocks with overlapping lanes, signed zeroes and masks', async () => {

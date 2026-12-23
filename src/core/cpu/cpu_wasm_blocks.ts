@@ -10,7 +10,8 @@ import {branchComparisons, constant, field, immediateBinary, immediateShift, Op,
 const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
 const useScalarHelper = remaining + 1;
 const vfpuBase = useScalarHelper + 1;
-const scratchWords = vfpuBase + 128;
+const sourceLatch = vfpuBase + 128;
+const scratchWords = sourceLatch + 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const i32 = 0x7f, voidType = 0x40;
@@ -223,7 +224,25 @@ class BlockEmitter {
         return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
     }
 
-    private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction): number[] | undefined {
+    private vectorMove(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const to = getVectorRegs(VD, size);
+        const code: number[] = [];
+        if (di.type.name === 'vmov') {
+            // Read every input first, including on self-moves. A later invalid
+            // unpack swizzle can observe the last latched word in each lane.
+            const from = getVectorRegs(VS, size);
+            for (let i = 0; i < size; i++) code.push(...this.write(sourceLatch + i, this.read(vfpuBase + from[i])));
+            for (let i = 0; i < size; i++) code.push(...this.write(vfpuBase + to[i], this.read(sourceLatch + i)));
+        } else {
+            const bits = constant(di.type.name === 'vone' ? 0x3f800000 : 0);
+            for (const lane of to) code.push(...this.write(vfpuBase + lane, bits));
+        }
+        return code;
+    }
+
+    private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
+                        prefixesClear = false): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
         if (!di.instruction.IDATA) return [];
@@ -253,6 +272,7 @@ class BlockEmitter {
             !next.type.isBreak && next.type.name !== 'eret') {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
         }
+        if (prefixesClear && (op === 'vmov' || op === 'vzero' || op === 'vone')) return this.vectorMove(di);
         const vector = vectorIndex.get(op);
         if (vector !== undefined) return transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
         switch (op) {
@@ -349,10 +369,13 @@ class BlockEmitter {
         const pc = instructions[start].PC;
         const body: number[] = [];
         let count = 0, target: number[] | undefined;
+        // Every entry may inherit prefixes, even a direct link. Only rely on
+        // consumption by an earlier instruction on this straight-line path.
+        let prefixesClear = false;
         for (let j = start; j < instructions.length && count < 64; j++) {
             const di = instructions[j];
             if (di.type.hasDelayedBranch) {
-                const delay = instructions[j + 1] && this.instruction(instructions[j + 1]);
+                const delay = instructions[j + 1] && this.instruction(instructions[j + 1], undefined, undefined, prefixesClear);
                 if (delay) {
                     target = this.branch(di, delay, body);
                     if (target) count += 2;
@@ -361,12 +384,19 @@ class BlockEmitter {
             }
             if (di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
                 body.push(...transfer(Transfer.HomogeneousDots, di.instruction.VD, constant(di.instruction.IDATA)));
+                prefixesClear = true;
                 count += 4;
                 j += 3;
                 continue;
             }
-            const bytes = this.instruction(di, instructions[j + 1], j > start ? instructions[j - 1] : undefined);
+            const bytes = this.instruction(di, instructions[j + 1], j > start ? instructions[j - 1] : undefined, prefixesClear);
             if (!bytes) break;
+            switch (di.type.name) {
+                case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
+                case 'vmov': case 'vzero': case 'vone': case 'vfim':
+                case 'vadd': case 'vsub': case 'vmul': case 'vscl':
+                case 'vdot': case 'vhdp': prefixesClear = true; break;
+            }
             body.push(...bytes);
             count++;
         }
@@ -463,12 +493,13 @@ export class WasmBlockCache {
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
         this.fpr = this.registers.subarray(32, 64);
-        const vectorBits = this.registers.subarray(vfpuBase);
+        const vectorBits = this.registers.subarray(vfpuBase, sourceLatch);
         const floats = new Float32Array(ram.buffer, this.fpr.byteOffset, 32);
         this.views = {
             gpr: this.gpr, gpr_f: new Float32Array(ram.buffer, this.gpr.byteOffset, 32),
             fpr_i: this.fpr, fpr: floats,
             vfpr_i: vectorBits, vfpr: new Float32Array(ram.buffer, vectorBits.byteOffset, vectorBits.length),
+            vfpuSourceLatch: this.registers.subarray(sourceLatch),
         };
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
