@@ -44,6 +44,13 @@ class UmdBlockDevice extends VfsEntryStream {
     get blockSize() { return SECTOR_SIZE; }
     get size() { return Math.floor(super.size / SECTOR_SIZE) * SECTOR_SIZE; }
 
+    ioctl(command: number, input: Stream | null, output: Stream | null, offset = 0) {
+        if (command !== 0x01D20001) return super.ioctl(command, input, output, offset);
+        if (!output || output.available < 4) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        output.writeUInt32(offset / SECTOR_SIZE);
+        return 0;
+    }
+
     readChunkAsync(offset: number, length: number) {
         const available = Math.min(length, this.size - offset);
         return available > 0 ? super.readChunkAsync(offset, available) : PromiseFast.resolve(new ArrayBuffer(0));

@@ -1,6 +1,7 @@
 ﻿import {AcceptCallbacks, logger, PromiseFast, setToString, sprintf, UidCollection} from "../../../global/utils";
 import {Stream} from "../../../global/stream";
 import {Integer64} from "../../../global/int64";
+import {SECTOR_SIZE} from "../../../format/iso";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
@@ -19,6 +20,9 @@ import {registerStateCallback, registerStateTypes} from "../../../global/state_c
 //const console = logger.named('module.IoFileMgrForUser');
 const log = logger.named('module.IoFileMgrForUser');
 const UMD_BYTES_PER_US = 4.2;
+const UMD_SECTOR_SEEK = 0x01F100A6;
+const UMD_SECTOR_READ = 0x01F30003;
+const UMD_SEEK_US = 15_100;
 
 const enum DriverFunction { Init, Exit, Open, Close, Read, Write }
 
@@ -76,8 +80,8 @@ export class IoFileMgrForUser {
         return module.write(file, data).thenFast(result => Integer64.fromInt(result | 0));
     });
     private static readonly seekAsyncOperation = registerStateCallback('io.seekAsyncOperation', (
-        {module, file, offset, whence}: {module: IoFileMgrForUser, file: HleFile, offset: number, whence: SeekAnchor},
-    ) => Integer64.fromNumber(module.seekFile(file, offset, whence)));
+        {module, file, offset, whence, sectorIoctl}: {module: IoFileMgrForUser, file: HleFile, offset: number, whence: SeekAnchor, sectorIoctl?: boolean},
+    ) => Integer64.fromNumber(module.seekFile(file, offset, whence, sectorIoctl)));
     private static readonly notifyAsyncCompletion = registerStateCallback('io.notifyAsyncCompletion', (
         {callbacks, callback, id, argument}: {callbacks: CallbackManager, callback: Callback, id: number, argument: number},
     ) => {
@@ -197,23 +201,51 @@ export class IoFileMgrForUser {
 
     @nativeFunction(0x63632449, 150)
     @I32 sceIoIoctl(@I32 fd: number, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number,
-        @U32 outputPointer: number, @I32 outputLength: number) {
-        const file = this.getFileById(fd);
-        if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
-        if (this.asyncIo.busy(file)) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
-        const input = this.deviceBuffer(inputPointer, inputLength);
-        const output = this.deviceBuffer(outputPointer, outputLength);
-        const result = this.ioctl(file, command, input, output);
-        return result instanceof PromiseFast ? result.catch(error => this.pathError(error)) : result;
+        @U32 outputPointer: number, @I32 outputLength: number, @THREAD thread: Thread) {
+        return this.dispatchIoctl(fd, command, inputPointer, inputLength, outputPointer, outputLength, thread, false);
     }
 
     @nativeFunction(0xE95A012B, 150)
     @I32 sceIoIoctlAsync(@I32 fd: number, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number,
         @U32 outputPointer: number, @I32 outputLength: number, @THREAD thread: Thread) {
+        return this.dispatchIoctl(fd, command, inputPointer, inputLength, outputPointer, outputLength, thread, true);
+    }
+
+    private dispatchIoctl(fd: number, command: number, inputPointer: number, inputLength: number,
+        outputPointer: number, outputLength: number, thread: Thread, asynchronous: boolean) {
         const file = this.getFileById(fd);
         if (!file) return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+        if (this.asyncIo.busy(file)) return SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY;
+        if (file.onUmd && file.entry.blockSize === SECTOR_SIZE) {
+            if (command === UMD_SECTOR_SEEK) {
+                // Some callers declare just the first word of the 16-byte seek packet.
+                const packet = inputLength >= 4 && this.deviceBuffer(inputPointer, 16);
+                if (!packet) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+                const offset = packet.readInt64().getNumber();
+                const whence = packet.skipThis(4).readUInt32();
+                if (asynchronous) return this.asyncIo.start(fd, file, thread, UMD_SEEK_US,
+                    IoFileMgrForUser.seekAsyncOperation({module: this, file, offset, whence, sectorIoctl: true}));
+                const error = this.waitError(thread);
+                if (error) return error;
+                const result = this.seekFile(file, offset, whence, true);
+                return result < 0 ? result >>> 0 : thread.delay(UMD_SEEK_US, AcceptCallbacks.NO);
+            }
+            if (command === UMD_SECTOR_READ) {
+                // Both lengths describing the transfer are in sectors. Check the actual RAM span in bytes.
+                const count = inputLength >= 4 && this.deviceBuffer(inputPointer, 4)?.readUInt32();
+                if (!count || count > outputLength || this.bufferError(outputPointer, this.readByteLength(file, count))) {
+                    return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+                }
+                return asynchronous ? this.sceIoReadAsync(thread, fd, outputPointer, count)
+                    : this.sceIoRead(fd, outputPointer, count, thread);
+            }
+        }
         const input = this.deviceBuffer(inputPointer, inputLength);
         const output = this.deviceBuffer(outputPointer, outputLength);
+        if (!asynchronous) {
+            const result = this.ioctl(file, command, input, output);
+            return result instanceof PromiseFast ? result.catch(error => this.pathError(error)) : result;
+        }
         return this.asyncIo.start(fd, file, thread, 100, () => {
             const result = this.ioctl(file, command, input, output);
             return result instanceof PromiseFast ? result.thenFast(value => Integer64.fromInt(value)) : Integer64.fromInt(result);
@@ -463,16 +495,30 @@ export class IoFileMgrForUser {
         return 0;
     }
 
+    private nextRawSector?: number;
+
+    private umdReadTime(file: HleFile, length: number) {
+        const transfer = length / UMD_BYTES_PER_US;
+        if (file.entry.blockSize !== SECTOR_SIZE || !length) return transfer;
+        // Model the drive head separately from the logical cursor. A cold read or
+        // a long jump needs positioning time even when the host has the ISO cached.
+        const sector = file.cursor / SECTOR_SIZE;
+        const reposition = this.nextRawSector === undefined || Math.abs(sector - this.nextRawSector) > 100;
+        this.nextRawSector = sector + length / SECTOR_SIZE;
+        return reposition ? Math.max(100_000, transfer) : transfer;
+    }
+
     private read(file: HleFile, address: number, length: number) {
         const offset = file.cursor;
         const manager = this.context.threadManager;
         const start = manager.clock.eventMicroseconds;
+        const transfer = file.onUmd ? this.umdReadTime(file, length) : 0;
         return file.entry.readChunkAsync(offset, length).thenFast(data => {
             const result = this.finishRead(file, address, offset, data);
             // A cached level can otherwise finish loading before the previous scene fades out.
             // Charge only the outstanding transfer time and skip tiny header reads.
             if (!file.onUmd || data.byteLength <= 0x100 || !manager.running) return result;
-            const remaining = start + data.byteLength / UMD_BYTES_PER_US - manager.clock.eventMicroseconds;
+            const remaining = start + transfer - manager.clock.eventMicroseconds;
             if (remaining <= 0) return result;
             return new PromiseFast<number>(resolve => {
                 manager.clock.schedule(remaining, IoFileMgrForUser.publishRead({resolve, result}));
@@ -499,7 +545,7 @@ export class IoFileMgrForUser {
         // A cached UMD read still occupies the drive. Publishing it immediately
         // can let a level load finish before its sound banks are ready.
         // AsyncIo counts host I/O against this deadline in guest microseconds.
-        const transferUs = file.onUmd ? byteLength / UMD_BYTES_PER_US : byteLength / 100;
+        const transferUs = file.onUmd ? this.umdReadTime(file, byteLength) : byteLength / 100;
         return this.asyncIo.start(fileId, file, thread, Math.max(100, transferUs),
             IoFileMgrForUser.readAsyncOperation({module: this, file, thread, address: outputPointer, length: byteLength}));
 	}
@@ -758,7 +804,7 @@ export class IoFileMgrForUser {
         return this.seekFile(file, offset, whence);
     }
 
-    private seekFile(file: HleFile, offset: number, whence: number) {
+    private seekFile(file: HleFile, offset: number, whence: number, sectorIoctl = false) {
         const blockSize = file.entry.blockSize;
         offset *= blockSize;
         let position: number;
@@ -775,9 +821,10 @@ export class IoFileMgrForUser {
             default:
                 return SceKernelErrors.ERROR_KERNEL_INVALID_SEEK_ANCHOR | 0;
 		}
+        if (sectorIoctl && (position < 0 || position > file.entry.size)) return SceKernelErrors.ERROR_ERRNO_INVALID_FILE_SIZE | 0;
         if (position < 0 || position > 0xffffffff * blockSize) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT | 0;
         file.cursor = position;
-		return position / blockSize;
+        return sectorIoctl ? 0 : position / blockSize;
 	}
 }
 

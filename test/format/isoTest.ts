@@ -6,7 +6,7 @@ import {assert, before, after, it, describe} from "../@microtest";
 export function ref() { } // Workaround to allow typescript to include this module
 
 import {BufferedAsyncStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../../src/global/stream";
-import {ArrayBufferUtils} from "../../src/global/utils";
+import {ArrayBufferUtils, WaitingThreadInfo} from "../../src/global/utils";
 import {Iso, SECTOR_SIZE} from "../../src/format/iso";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
@@ -104,6 +104,57 @@ describe('iso', () => {
         }
     });
 
+    it('seeks, reads and tells in sectors through raw UMD ioctls', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('UMD ioctl', 0, 0x20, 0x3000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const fd = await io.sceIoOpen('umd1:', FileOpenFlags.Read, 0, thread);
+            if (typeof fd !== 'number' || !io.hasFileById(fd)) throw new Error('Failed to open umd1:');
+            const arg = thread.stackPartition.low + 1, out = thread.stackPartition.low + 64;
+            const memory = emulator.memory;
+            const seek = 0x01F100A6, read = 0x01F30003, tell = 0x01D20001;
+            const request = (offset: number, anchor: SeekAnchor) => memory.getPointerStream(arg, 16)!
+                .writeInt32(offset).writeInt32(offset < 0 ? -1 : 0).writeUInt32(123).writeUInt32(anchor);
+            const lba = iso.get('PSP_GAME/PARAM.SFO').extent;
+            request(lba, SeekAnchor.Set);
+            const wait = io.sceIoIoctl(fd, seek, arg, 4, 0, 0, thread);
+            if (!(wait instanceof WaitingThreadInfo)) throw new Error('Raw UMD seek did not wait for the drive');
+            const start = manager.clock.microseconds;
+            assert.equal(await wait.promise, 0);
+            assert.ok(manager.clock.microseconds - start >= 15_000);
+            request(1, SeekAnchor.Set);
+            const cold = manager.clock.microseconds;
+            assert.equal(await io.sceIoIoctl(fd, read, arg, 4, out, 1, thread), 1);
+            assert.ok(manager.clock.microseconds - cold >= 99_999);
+            assert.equal(memory.readUInt32(out), 0x46535000);
+            assert.equal(io.sceIoIoctl(fd, tell, 0, 0, out, 4, thread), 0);
+            assert.equal(memory.readUInt32(out), lba + 1);
+            request(-1, SeekAnchor.Cursor);
+            assert.equal(io.sceIoIoctlAsync(fd, seek, arg, 16, 0, 0, thread), 0);
+            assert.equal(io.sceIoIoctl(fd, tell, 0, 0, out, 4, thread), SceKernelErrors.ERROR_KERNEL_ASYNC_BUSY);
+            assert.equal(await collectIoResult(io, thread, fd), 0);
+            request(1, SeekAnchor.Set);
+            assert.equal(io.sceIoIoctlAsync(fd, read, arg, 4, out, 1, thread), 0);
+            assert.equal(await collectIoResult(io, thread, fd), 1);
+            assert.equal(memory.readUInt32(out), 0x46535000);
+            const invalid = SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+            assert.equal(io.sceIoIoctl(fd, read, arg, 4, out, 0, thread), invalid);
+            assert.equal(io.sceIoIoctl(fd, read, arg, 4, 0, 1, thread), invalid);
+            assert.equal(io.sceIoIoctl(fd, seek, arg, 3, 0, 0, thread), invalid);
+            request(1, SeekAnchor.End);
+            assert.equal(io.sceIoIoctl(fd, seek, arg, 16, 0, 0, thread), SceKernelErrors.ERROR_ERRNO_INVALID_FILE_SIZE);
+            assert.equal(io.sceIoLseek32(fd, 0, SeekAnchor.Cursor), lba + 1);
+            assert.equal(io.sceIoClose(fd, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('opens zero-padded and unnumbered UMD devices asynchronously in sectors', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();
@@ -152,11 +203,11 @@ describe('iso', () => {
                 assert.ok(readTime >= Math.floor(bytes / 4.2), `${path} blocking read completed after ${readTime} us`);
 
                 // Only half the request is available at EOF. Host I/O has already
-                // consumed more than the transfer time for those bytes.
+                // consumed both the transfer time and any raw drive repositioning.
                 const tail = io.sceIoLseek32(handle, -length / 2, SeekAnchor.End);
                 assert.ok(tail >= 0);
                 const pending = io.sceIoRead(handle, thread.stackPartition.low, length, thread);
-                manager.clock.advanceMicroseconds(20_000);
+                manager.clock.advanceMicroseconds(path === 'umd0:' ? 120_000 : 20_000);
                 const ready = manager.clock.microseconds;
                 assert.equal(await pending, length / 2);
                 assert.ok(manager.clock.microseconds - ready < 1000, `${path} charged the transfer twice`);
@@ -250,8 +301,8 @@ describe('iso', () => {
             if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD file');
             const output = thread.stackPartition.low;
             const startSectorCommand = 0x01020006;
-            assert.equal(io.sceIoIoctl(handle, startSectorCommand, 0, 0, output, 3), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
-            assert.equal(io.sceIoIoctl(handle, startSectorCommand, 0, 0, output, 4), 0);
+            assert.equal(io.sceIoIoctl(handle, startSectorCommand, 0, 0, output, 3, thread), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            assert.equal(io.sceIoIoctl(handle, startSectorCommand, 0, 0, output, 4, thread), 0);
             assert.equal(emulator.memory.readUInt32(output), iso.get(path).extent);
             assert.equal(io.sceIoClose(handle, thread), 0);
         } finally {
@@ -272,11 +323,11 @@ describe('iso', () => {
             const output = thread.stackPartition.low;
             const getOffset = 0x01020004;
             assert.equal(io.sceIoLseek32(handle, 19, SeekAnchor.Set), 19);
-            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 3), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
-            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 4), 0);
+            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 3, thread), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 4, thread), 0);
             assert.equal(emulator.memory.readUInt32(output), 19);
             assert.equal(await io.sceIoRead(handle, output, 8, thread), 8);
-            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 4), 0);
+            assert.equal(io.sceIoIoctl(handle, getOffset, 0, 0, output, 4, thread), 0);
             assert.equal(emulator.memory.readUInt32(output), 27);
             assert.equal(io.sceIoClose(handle, thread), 0);
         } finally {
