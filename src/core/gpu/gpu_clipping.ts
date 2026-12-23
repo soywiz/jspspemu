@@ -95,22 +95,30 @@ export function vertexBounds(vertex: VertexInfo, input: Uint8Array, boxSize = ve
     return bounds;
 }
 
-function maxRowSum(matrix: Float32Array) {
+function maxLinearRowSum(matrix: Float32Array) {
     let magnitude = 0;
     for (let row = 0; row < 4; row++) {
-        const terms = Math.abs(matrix[row]) + Math.abs(matrix[row + 4]) + Math.abs(matrix[row + 8]) + Math.abs(matrix[row + 12]);
+        const terms = Math.abs(matrix[row]) + Math.abs(matrix[row + 4]) + Math.abs(matrix[row + 8]);
         magnitude = Math.max(magnitude, terms);
     }
     return magnitude;
 }
 
+function maxTranslation(matrix: Float32Array) {
+    return Math.max(Math.abs(matrix[12]), Math.abs(matrix[13]), Math.abs(matrix[14]), Math.abs(matrix[15]));
+}
+
+function clipMargin(position: number, linear: number, translation: number) {
+    // The fourth input is always 1. Bound the absolute terms of each row
+    // before cancellation, without multiplying the translation by XYZ.
+    const magnitude = position * linear + translation;
+    return magnitude >= 2 ** -110 && magnitude < 2 ** 127 ? magnitude / 4096 : Infinity;
+}
+
 export function patchOutsideClipVolume(matrix: Float32Array, bounds: Float32Array) {
     const minX = bounds[0], minY = bounds[1], minZ = bounds[2];
     const maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
-    const magnitude = Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ) * maxRowSum(matrix);
-    // Fall back to the GE transform on non-finite, underflow or overflow cases.
-    if (!(magnitude >= 2 ** -110 && magnitude < 2 ** 127)) return false;
-    const margin = magnitude / 4096;
+    const margin = clipMargin(Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ), maxLinearRowSum(matrix), maxTranslation(matrix));
     // Even the corner furthest inside a plane must be strictly outside it.
     // Different vertices outside different planes can still form a visible triangle.
     for (let axis = 0; axis < 3; axis++) {
@@ -126,10 +134,10 @@ export function patchOutsideClipVolume(matrix: Float32Array, bounds: Float32Arra
     return false;
 }
 
-function boxInside(matrix: Float32Array, bounds: Float32Array, box: number, matrixMagnitude: number) {
+function boxInside(matrix: Float32Array, bounds: Float32Array, box: number, linear: number, translation: number) {
     const minX = bounds[box], minY = bounds[box + 1], minZ = bounds[box + 2];
     const maxX = bounds[box + 3], maxY = bounds[box + 4], maxZ = bounds[box + 5];
-    const margin = Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ) * matrixMagnitude / 4096;
+    const margin = clipMargin(Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ), linear, translation);
     // Clip space accepts points where w ± x, w ± y and w ± z are all positive.
     // Each plane reaches its minimum at the corner selected by the signs of its coefficients.
     for (let axis = 0; axis < 3; axis++) {
@@ -166,12 +174,12 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const guard = !sprites ? 0.99 * Math.min(
         (Math.min(viewport.x, guardBandLimit - viewport.x) - 1) / Math.abs(viewport.width),
         (Math.min(viewport.y, guardBandLimit - viewport.y) - 1) / Math.abs(viewport.height)) : 0;
-    const matrixMagnitude = maxRowSum(matrix);
+    const linear = maxLinearRowSum(matrix), translation = maxTranslation(matrix);
     let firstUnchecked = 0;
     const vertexCount = Math.floor(input.length / vertex.size);
     if (bounds && safeViewport) {
         while (firstUnchecked < vertexCount &&
-            boxInside(matrix, bounds, firstUnchecked / verticesPerBox * 6, matrixMagnitude)) firstUnchecked += verticesPerBox;
+            boxInside(matrix, bounds, firstUnchecked / verticesPerBox * 6, linear, translation)) firstUnchecked += verticesPerBox;
         if (firstUnchecked >= vertexCount) return;
     }
 
@@ -185,14 +193,14 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     let coordinates: Float32Array | undefined;
     for (let index = firstUnchecked; index < flags.length; index++) {
         if (index !== firstUnchecked && bounds && safeViewport && index % verticesPerBox === 0 &&
-            boxInside(matrix, bounds, index / verticesPerBox * 6, matrixMagnitude)) {
+            boxInside(matrix, bounds, index / verticesPerBox * 6, linear, translation)) {
             index += verticesPerBox - 1;
             continue;
         }
         const start = index * vertex.size + vertex.positionOffset;
         const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
         if (safeViewport) {
-            const mask = coarseClipMask(matrix, x, y, z, matrixMagnitude, guard, depthClamp);
+            const mask = coarseClipMask(matrix, x, y, z, linear, translation, guard, depthClamp);
             if (mask === 0) continue;
             if (mask > 0) {
                 flags[index] = mask;
@@ -426,10 +434,11 @@ export function projectTriangles(state: GpuState, matrix: Float32Array, format: 
     return {vertices: output.subarray(0, dest), fog: fog?.subarray(0, dest / format.size)};
 }
 
-function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, matrixMagnitude: number, guard: number, depthClamp: boolean) {
+function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, linear: number, translation: number,
+                        guard: number, depthClamp: boolean) {
     // Use the full float24 transform whenever rounding could change a plane
     // comparison. The magnitude bound includes terms that cancel in the dot.
-    const margin = Math.max(Math.abs(x), Math.abs(y), Math.abs(z), 1) * matrixMagnitude / 4096;
+    const margin = clipMargin(Math.max(Math.abs(x), Math.abs(y), Math.abs(z), 1), linear, translation);
     const cx = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
     const cy = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
     const cz = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];

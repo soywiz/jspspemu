@@ -2386,6 +2386,18 @@ describe('gpu', () => {
             assert.equal(result?.indices.join(), '1,2,3,0,3,4');
             assert.equal(result?.crossesNear, true);
             assert.equal(transforms, 0);
+            // Moving the mesh and camera together should not inflate the
+            // rounding margin by the product of both translations.
+            for (let i = 0; i < mesh.length; i += 3) mesh[i] += 512;
+            matrix[12] = -512;
+            assert.equal(clip()?.indices.join(), '1,2,3,0,3,4');
+            assert.equal(transforms, 0);
+            const box = Float32Array.of(513.5,-0.5,0, 513.5,0.5,0);
+            assert.ok(patchOutsideClipVolume(matrix, box));
+            box[0] = 513;
+            assert.ok(!patchOutsideClipVolume(matrix, box));
+            for (let i = 0; i < mesh.length; i += 3) mesh[i] -= 512;
+            matrix[12] = 0;
             mesh[0] = 1;
             assert.equal(clip()?.indices, indices);
             assert.ok(transforms > 0);
