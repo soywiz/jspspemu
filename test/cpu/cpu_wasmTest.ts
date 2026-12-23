@@ -1,5 +1,6 @@
 import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
@@ -60,6 +61,46 @@ describe('shared worker CPU blocks', () => {
         memory.setDataCacheEnabled(false);
         state.icache.invalidateRange(entry + 16, entry + 20);
         assert.equal(blocks.execute(state, 100), false);
+    });
+
+    it('shares register views across worker blocks and JS, restoring them on nested execution and errors', async () => {
+        const {state, clock} = setup([
+            0x24420001, // addiu v0, v0, 1
+            0x44820000, // mtc1 v0, f0
+            0x03e00008, // jr ra
+            0x48e20000, // mtv v0, S000
+        ]);
+        state.getFunction(entry).execute(state);
+        await state.icache.blocks!.flush();
+        const child = state.clone();
+        Object.defineProperty(child, 'kernelClock', {value: clock});
+        child.RA += 4;
+        const original = [state.gpr_f, state.fpr, state.fpr_i, state.vfpr, state.vfpr_i];
+        const nested = new Error('nested exit'), done = new Error('end of slice');
+        child.getFunction(child.RA).run = () => { throw nested; };
+        let returns = 0;
+        state.getFunction(state.RA).run = () => {
+            assert.equal(state.vfpr.buffer, state.gpr_f.buffer);
+            assert.equal(state.fpr.buffer, state.gpr_f.buffer);
+            assert.equal(state.fpr_i[0], state.V0);
+            assert.equal(state.vfpr_i[0], state.V0);
+            if (++returns === 2) throw done;
+            child.setPC(entry);
+            child.V0 = 12;
+            try { CpuExecutor.executeAtPC(child); } catch (error) { assert.equal(error, nested); }
+            assert.equal(child.V0, 13);
+            assert.equal(state.V0, 2);
+            state.gpr_f[2] = 1;
+            state.setPC(entry);
+        };
+        state.setPC(entry);
+        const error = await assert.catchExceptionAsync(() => CpuExecutor.executeAtPC(state));
+        assert.equal(error, done);
+        assert.equal(returns, 2);
+        assert.equal(state.V0, 0x3f800001);
+        assert.equal(state.fpr_i[0], state.V0);
+        assert.equal(state.vfpr_i[0], state.V0);
+        [state.gpr_f, state.fpr, state.fpr_i, state.vfpr, state.vfpr_i].forEach((view, i) => assert.equal(view, original[i]));
     });
 
     it('keeps unordered scalar comparisons linked through a nop and a likely branch', async () => {

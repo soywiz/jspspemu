@@ -349,15 +349,15 @@ export class CpuState extends Instruction {
 
 	insideInterrupt: boolean = false;
     readonly wasmRegisters?: WebAssembly.Memory;
-    readonly gpr_f: Float32Array;
+    gpr_f: Float32Array;
 
     jumpCall: InvalidatableCpuFunction | null = null
 
 	temp = new Array(16);
 
 	fpr_Buffer = new ArrayBuffer(32 * 4);
-	fpr = new Float32Array(this.fpr_Buffer);
-	fpr_i = new Int32Array(this.fpr_Buffer);
+	fpr: Float32Array = new Float32Array(this.fpr_Buffer);
+	fpr_i: Int32Array = new Int32Array(this.fpr_Buffer);
 	//fpr: Float32Array = new Float32Array(32);
 
 	vfpr_Buffer = new ArrayBuffer(128 * 4);
@@ -870,6 +870,37 @@ export class CpuState extends Instruction {
 	}
 
 	private gpr: Int32Array;
+
+    // Both code generators use these views synchronously. Keep the thread's
+    // original arrays for callbacks, snapshots and the next scheduler slice.
+    withWorkerRegisters<T>(views: {
+        gpr: Int32Array, gpr_f: Float32Array, fpr_i: Int32Array, fpr: Float32Array,
+        vfpr_i: Int32Array, vfpr: Float32Array,
+    }, run: () => T): T {
+        const {gpr, gpr_f, fpr_i, fpr, vfpr_i, vfpr} = this;
+        views.gpr.set(gpr);
+        views.fpr_i.set(fpr_i);
+        views.vfpr_i.set(vfpr_i);
+        this.gpr = views.gpr;
+        this.gpr_f = views.gpr_f;
+        this.fpr_i = views.fpr_i;
+        this.fpr = views.fpr;
+        this.vfpr_i = views.vfpr_i;
+        this.vfpr = views.vfpr;
+        try {
+            return run();
+        } finally {
+            gpr.set(this.gpr);
+            fpr_i.set(this.fpr_i);
+            vfpr_i.set(this.vfpr_i);
+            this.gpr = gpr;
+            this.gpr_f = gpr_f;
+            this.fpr_i = fpr_i;
+            this.fpr = fpr;
+            this.vfpr_i = vfpr_i;
+            this.vfpr = vfpr;
+        }
+    }
 
     withWasmRegisters(scratch: Int32Array, run: () => number) {
         scratch.set(this.gpr);

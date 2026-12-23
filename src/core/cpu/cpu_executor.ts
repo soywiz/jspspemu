@@ -21,21 +21,27 @@ export class CpuExecutor {
                     state.checkCycles(1);
                 }
             } else {
-                // Every compiled block in this dispatch runs on the same guest clock.
-                const clock = state.kernelClock;
-                // noinspection InfiniteLoopJS
-                while (true) {
-                    if (clock && state.icache.blocks?.execute(state, Math.min(2048, clock.cyclesUntilDeadline))) continue;
-                    const linked = state.jumpCall;
-                    const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
-                    next.run(state, clock);
+                const blocks = state.icache.blocks;
+                if (blocks && state.kernelClock && state.canRunWasmBlocks) {
+                    return blocks.withRegisters(state, () => CpuExecutor.dispatch(state));
                 }
+                CpuExecutor.dispatch(state);
             }
         } catch (e) {
             if (InterruptBreakException.is(e)) return;
             throw e;
         } finally {
             state.executionDeadline = previousDeadline;
+        }
+    }
+
+    private static dispatch(state: CpuState) {
+        const clock = state.kernelClock;
+        while (true) {
+            if (clock && state.icache.blocks?.execute(state, Math.min(2048, clock.cyclesUntilDeadline))) continue;
+            const linked = state.jumpCall;
+            const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
+            next.run(state, clock);
         }
     }
 

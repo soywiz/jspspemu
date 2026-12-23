@@ -432,8 +432,9 @@ function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[], link
 }
 
 // Only the CPU worker enters this dispatcher. It shares RAM with the GE but
-// copies registers at the JS boundary so every guest thread keeps its own state.
+// copies registers at scheduler boundaries so each guest thread keeps its own state.
 export class WasmBlockCache {
+    private static readonly inUse = new WeakSet<ArrayBufferLike>();
     private readonly link = supportsWasmTailCalls();
     private readonly table = new WebAssembly.Table({initial: slots, element: 'anyfunc'});
     private readonly entries = new Uint32Array(slots);
@@ -448,8 +449,7 @@ export class WasmBlockCache {
     private readonly registers: Int32Array;
     private readonly gpr: Int32Array;
     private readonly fpr: Int32Array;
-    private readonly vectorBits: Int32Array;
-    private readonly vectorFloats: Float32Array;
+    private readonly views;
     private readonly pages: number;
     private readonly run: (pc: number, budget: number) => number;
     private pending: Block[] = [];
@@ -463,9 +463,13 @@ export class WasmBlockCache {
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
         this.fpr = this.registers.subarray(32, 64);
-        this.vectorBits = this.registers.subarray(vfpuBase);
-        this.vectorFloats = new Float32Array(ram.buffer, this.vectorBits.byteOffset, this.vectorBits.length);
+        const vectorBits = this.registers.subarray(vfpuBase);
         const floats = new Float32Array(ram.buffer, this.fpr.byteOffset, 32);
+        this.views = {
+            gpr: this.gpr, gpr_f: new Float32Array(ram.buffer, this.gpr.byteOffset, 32),
+            fpr_i: this.fpr, fpr: floats,
+            vfpr_i: vectorBits, vfpr: new Float32Array(ram.buffer, vectorBits.byteOffset, vectorBits.length),
+        };
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
         this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
@@ -638,36 +642,39 @@ export class WasmBlockCache {
         }
     }
 
-    execute(state: CpuState, budget: number) {
+    // Interrupts can synchronously re-enter the executor. A nested dispatch
+    // must not borrow a second thread's live registers, even via another cache.
+    withRegisters<T>(state: CpuState, run: () => T): T {
+        const buffer = this.registers.buffer;
+        if (WasmBlockCache.inUse.has(buffer)) return run();
+        WasmBlockCache.inUse.add(buffer);
+        this.active = state;
+        try {
+            return state.withWorkerRegisters(this.views, run);
+        } finally {
+            this.active = undefined;
+            WasmBlockCache.inUse.delete(buffer);
+        }
+    }
+
+    execute(state: CpuState, budget: number): boolean {
         const pc = state.PC;
         if (this.disabled || !pc || budget < 1) return false;
         if (this.entries[slot(pc)] !== pc && (!this.displaced.size || !this.promote(pc))) return false;
         if (!state.canRunWasmBlocks) return false;
+        if (this.active !== state) {
+            if (WasmBlockCache.inUse.has(this.registers.buffer)) return false;
+            return this.withRegisters(state, () => this.execute(state, budget));
+        }
         const r = this.registers;
-        this.fpr.set(state.fpr_i);
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
         r[useScalarHelper] = +!state.fastScalar;
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
-        // JS arithmetic helpers and native transfers must see the same lanes.
-        // Restore the thread's own views before returning to the scheduler.
-        const bits = state.vfpr_i, floats = state.vfpr;
-        this.vectorBits.set(bits);
-        state.vfpr_i = this.vectorBits;
-        state.vfpr = this.vectorFloats;
-        this.active = state;
-        let next: number;
-        try { next = state.withWasmRegisters(this.gpr, () => this.run(pc, budget)); }
-        finally {
-            this.active = undefined;
-            state.vfpr_i = bits;
-            state.vfpr = floats;
-            bits.set(this.vectorBits);
-        }
+        const next = this.run(pc, budget);
         const elapsed = budget - r[remaining];
         if (!elapsed) return false;
-        state.fpr_i.set(this.fpr);
         state.LO = r[lo];
         state.HI = r[hi];
         state.fcr31_cc = !!r[cc];
