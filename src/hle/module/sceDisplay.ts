@@ -14,6 +14,9 @@ export class sceDisplay {
 
 	private initialized = false;
 	private hcountOffset = 0;
+    private brightness = 84;
+    private resumeMode = 0;
+    private holdMode = 0;
 
 	@nativeFunction(0x0E20F177, 150)
     @U32 sceDisplaySetMode(@U32 mode: number, @U32 width: number, @U32 height: number, @THREAD thread: Thread) {
@@ -64,6 +67,7 @@ export class sceDisplay {
 	}
 
 	@nativeFunction(0x46F186C3, 150, {disableInsideInterrupt: true})
+    @nativeFunction(0xE38CA615, 660, {disableInsideInterrupt: true})
     @U32 sceDisplayWaitVblankStartCB(@THREAD thread: Thread) {
 		return this._waitVblankStartAsync(thread, AcceptCallbacks.YES);
 	}
@@ -157,10 +161,38 @@ export class sceDisplay {
 		return 0;
 	}
 
+    @nativeFunction(0x7ED59BC4, 150, {disableInsideInterrupt: true})
+    @nativeFunction(0x3552AB11, 660, {disableInsideInterrupt: true})
+    @U32 sceDisplaySetHoldMode(@U32 mode: number) {
+        this.holdMode = mode;
+        return 0;
+    }
+
+    @nativeFunction(0xA544C486, 150, {disableInsideInterrupt: true})
+    @nativeFunction(0x03F16FD4, 660, {disableInsideInterrupt: true})
+    @U32 sceDisplaySetResumeMode(@U32 mode: number) {
+        this.resumeMode = mode;
+        return 0;
+    }
+
+    @nativeFunction(0x996881D2, 660)
+    @U32 sceDisplay_driver_996881D2() {
+        // Type 1 LCD panel identifier queried by the VSH video player.
+        return 0x0103000B;
+    }
+
+    @nativeFunction(0x9E3C6DC6, 150)
+    @U32 sceDisplaySetBrightness(@I32 level: number, @I32 sync: number) {
+        if (level < 0 || level > 100) return SceKernelErrors.ERROR_INVALID_ARGUMENT;
+        if (sync !== 0 && sync !== 1) return SceKernelErrors.ERROR_INVALID_MODE;
+        this.brightness = level;
+        return 0;
+    }
+
     @nativeFunction(0x31C4BAA8, 150)
     @U32 sceDisplayGetBrightness(@U32 level: number, @U32 other: number) {
         if ((level | other) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
-        this.writeDisplayValue(level, 84);
+        this.writeDisplayValue(level, this.brightness ?? 84);
         this.writeDisplayValue(other, 0);
         return 0;
     }
@@ -168,7 +200,7 @@ export class sceDisplay {
     @nativeFunction(0xBF79F646, 150)
     @U32 sceDisplayGetResumeMode(@U32 mode: number) {
         if ((mode | 0) < 0) return SceKernelErrors.ERROR_PRIV_REQUIRED;
-        this.writeDisplayValue(mode, 0);
+        this.writeDisplayValue(mode, this.resumeMode ?? 0);
         return 0;
     }
 

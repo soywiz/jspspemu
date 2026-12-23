@@ -98,6 +98,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceCtrl);
 	manager.registerModule(sceDeflt);
 	manager.registerModule(sceDisplay);
+    manager.registerAlias('sceDisplay_driver', 'sceDisplay');
 	manager.registerModule(sceDmac);
 	manager.registerModule(sceGe_user);
 	manager.registerModule(sceHprm);
