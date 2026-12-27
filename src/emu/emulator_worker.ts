@@ -93,7 +93,7 @@ class WorkerRuntime {
         emulator.onStateSlotsChanged = () => reply({kind: 'stateSlots', slots: saveStateSlots.filter(slot => emulator.hasStateInSlot(slot))});
         emulator.captureDisplayFrame = () => this.displayFrame;
         emulator.prepareDisplaySave = () => this.prepareSave();
-        emulator.prepareDisplayRestore = () => this.prepareRestore();
+        emulator.prepareDisplayRestore = preserveVram => this.prepareRestore(preserveVram);
         emulator.restoreDisplayFrame = async frame => {
             if (frame) await this.ge?.restoreDisplay(frame);
             // Reattach while the restored guest is paused and its GE can still be idle.
@@ -187,9 +187,10 @@ class WorkerRuntime {
         return true;
     }
 
-    private async prepareRestore() {
+    private async prepareRestore(preserveVram = false) {
         const {context, gpu} = this.emulator;
         this.graphicsReady = false;
+        if (preserveVram && this.remote) this.ge!.flushVram();
         this.remote = false;
         context.setGeBackend();
         await this.ge!.reset(gpu);

@@ -449,12 +449,13 @@ describe('save states', () => {
         }
     });
 
-    it('drains worker graphics before replacing the program in shared memory', async () => {
+    it('preserves video memory after draining worker graphics during LoadExec', async () => {
         const emulator = new Emulator(createMemory());
         emulator.start();
         try {
             const previous = emulator.context;
             const address = 0x08001000;
+            const vram = Memory.DEFAULT_FRAME_ADDRESS + 0x400;
             emulator.memory.sb(address, 31);
             const files = new MemoryVfs();
             files.addFile('/replacement.elf', Uint8Array.of(0x7f, 0x45, 0x4c, 0x46).buffer);
@@ -465,13 +466,17 @@ describe('save states', () => {
                 assert.equal(emulator.context, previous);
                 assert.ok(!previous.threadManager.running);
                 assert.equal(emulator.memory.lbu(address), 31);
+                emulator.memory.sw(vram, 0x13572468);
                 prepared = true;
             };
             emulator['_loadAndExecuteAsync'] = async () => {
                 assert.ok(prepared);
                 assert.equal(emulator.memory.lbu(address), 0);
+                assert.equal(emulator.memory.lwu(vram), 0x13572468);
             };
             assert.equal(await previous.loadExec?.('host0:/replacement.elf', undefined), 0);
+            emulator.start();
+            assert.equal(emulator.memory.lwu(vram), 0);
         } finally {
             emulator.stop();
         }

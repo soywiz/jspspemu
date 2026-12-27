@@ -153,7 +153,7 @@ export class Emulator {
     captureDisplayFrame?: () => DisplayFrameState | undefined;
     restoreDisplayFrame?: (frame: DisplayFrameState | undefined) => void | Promise<void>;
     prepareDisplaySave?: () => Promise<boolean>;
-    prepareDisplayRestore?: () => Promise<void>;
+    prepareDisplayRestore?: (preserveVram?: boolean) => Promise<void>;
     onRuntimeStarted?: () => void;
     onStateSlotsChanged?: () => void;
     persistSaveStates = typeof indexedDB !== 'undefined';
@@ -403,8 +403,11 @@ export class Emulator {
         const previous = replaceProgram ? this.context : undefined;
         const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
         this.stop()
+        // LoadExec resets the kernel and CPU memory. Games can pass data to the new program in EDRAM.
+        const edram = previous && this.memory.readArrayBuffer(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
         this.memory.reset(mainRamSize)
         if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
+        if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
         this.context.camera = this.camera;
@@ -523,7 +526,7 @@ export class Emulator {
             if (this.stateOperationRunning) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
             // Stop the guest and drain the renderer before resetting the shared RAM.
             this.stop();
-            await this.prepareDisplayRestore();
+            await this.prepareDisplayRestore(true);
         }
         this.startRuntime(true);
         const directory = executable.path.lastIndexOf('/');
