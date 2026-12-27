@@ -193,8 +193,13 @@ export class ModuleManager {
     }
 
     getGuestModuleVersion(name: string) {
-        for (const [, module] of this.guestModules.entries()) {
-            if (module.moduleInfo.name === name) return module.moduleInfo.moduleVersion;
+        const id = this.findGuestModuleIdByName(name);
+        return id === undefined ? undefined : this.getGuestModule(id)?.moduleInfo.moduleVersion;
+    }
+
+    findGuestModuleIdByName(name: string) {
+        for (const [id, module] of this.guestModules.entries()) {
+            if (module.moduleInfo.name === name) return id;
         }
     }
 

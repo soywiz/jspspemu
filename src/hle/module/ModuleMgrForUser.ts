@@ -105,6 +105,10 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0x977DE386, 150)
+	@nativeFunction(0x24C5ABC2, 395)
+	@nativeFunction(0xC5A281C5, 501)
+	@nativeFunction(0xE3CCC6EA, 600)
+	@nativeFunction(0xFFB9B760, 630)
 	@nativeFunction(0x939E4270, 660)
 	@U32 sceKernelLoadModule(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
 		if (path === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
@@ -121,6 +125,28 @@ export class ModuleMgrForUser {
 		}
 		const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
 		return this.waitForModuleLoad('sceKernelLoadModule', path, () => this.readModuleFile(path), position === 1, thread, openUs);
+	}
+
+	@nativeFunction(0xA1A78C58, 150)
+	@U32 sceKernelLoadModuleForLoadExecVSHDisc(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+		return this.sceKernelLoadModule(path, flags, optionAddress, thread);
+	}
+
+	@nativeFunction(0xA4370E7C, 150)
+	@nativeFunction(0xBDFEEC4F, 150)
+	@nativeFunction(0xCCDE84A8, 501)
+	@nativeFunction(0x329C89DB, 150)
+	@nativeFunction(0x8909A807, 150)
+	@nativeFunction(0xD5DDAB1F, 150)
+	@nativeFunction(0xFE586962, 150)
+	@U32 sceKernelLoadModuleVSH(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+		return this.sceKernelLoadModule(path, flags, optionAddress, thread);
+	}
+
+	@nativeFunction(0xD86DD11B, 150)
+	@U32 sceKernelSearchModuleByName(@STRING name: string | null) {
+		if (name === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		return this.context.moduleManager.findGuestModuleIdByName(name) ?? SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
 	}
 
 	private getLoadPosition(optionAddress: number) {
@@ -223,6 +249,10 @@ export class ModuleMgrForUser {
 	}
 
 	@nativeFunction(0x50F0C1EC, 150)
+	@nativeFunction(0x63A3CAFB, 395)
+	@nativeFunction(0xBB8C8FDF, 501)
+	@nativeFunction(0xDF8FFFAB, 600)
+	@nativeFunction(0xE6BF3960, 630)
 	@nativeFunction(0x3FF74DF1, 660)
 	@U32 sceKernelStartModule(@I32 id: number, @I32 size: number, @U32 args: number, @U32 status: number, @U32 options: number, @THREAD thread: Thread) {
 		return this.runModuleEntry(true, id, size, args, status, options, thread);

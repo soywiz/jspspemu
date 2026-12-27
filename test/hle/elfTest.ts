@@ -17,6 +17,8 @@ import {ModuleMgrForUser} from "../../src/hle/module/ModuleMgrForUser";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {FileOpenFlags, VfsEntryStream} from "../../src/hle/vfs/vfs";
+import {MemoryVfs} from '../../src/hle/vfs/vfs_memory';
+import {syscallFixture} from './syscallFixture';
 import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
     ElfSectionHeader, ElfSectionHeaderFlags, ElfSectionHeaderType, ElfType} from "../../src/format/elf";
 
@@ -76,6 +78,55 @@ describe('elf', () => {
             emulator.stop();
         }
     });
+
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`loads, starts, finds and unloads PRXs through kernel firmware imports on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {fileManager, moduleManager, threadManager} = emulator.context;
+                const files = new MemoryVfs();
+                files.addFile('/child.prx', image);
+                fileManager.mount('host0', files);
+                const thread = threadManager.create('Kernel loader', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const kernel = 'ModuleMgrForKernel';
+                const path = thread.stackPartition.low, name = path + 64, status = name + 64;
+                memory.getPointerStream(path, 64)!.writeStringz('host0:/child.prx');
+                memory.getPointerStream(name, 64)!.writeStringz('startoptionschild');
+                const loadNids = [0x24C5ABC2, 0xC5A281C5, 0xE3CCC6EA, 0xFFB9B760,
+                    0xA1A78C58, 0xD5DDAB1F, 0xA4370E7C, 0xCCDE84A8, 0xFE586962, 0x329C89DB, 0x8909A807, 0xBDFEEC4F];
+                const startNids = [0x63A3CAFB, 0xBB8C8FDF, 0xDF8FFFAB, 0xE6BF3960];
+                const search = 0xD86DD11B;
+                const waitForCall = async (nid: number, ...args: number[]) => {
+                    call(kernel, nid, ...args);
+                    if (thread.waitingPromise) await thread.waitingPromise;
+                    return thread.state.V0 >>> 0;
+                };
+
+                assert.equal(call(kernel, search, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(call(kernel, search, name), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE);
+                for (const [index, nid] of loadNids.entries()) {
+                    const id = await waitForCall(nid, path, 0, 0);
+                    assert.equal(moduleManager.getGuestModule(id)?.moduleInfo.name, 'startoptionschild');
+                    assert.equal(call(kernel, search, name), id);
+                    if (index < startNids.length) {
+                        memory.sw(status, -1);
+                        assert.equal(await waitForCall(startNids[index], id, 0, 0, status, 0), id);
+                        assert.equal(memory.lw(status), 0);
+                        assert.equal(await waitForCall(0xE5D6087B, id, 0, 0, status, 0), 0);
+                    }
+                    assert.equal(call(kernel, 0x2E0911AA, id), id);
+                    assert.equal(call(kernel, search, name), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE);
+                }
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
 
     it('loads kernel PRXs from a disc into kernel RAM', async () => {
         const emulator = new Emulator();
