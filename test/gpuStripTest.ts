@@ -11,7 +11,7 @@ describe('WebGPU triangle strips', () => {
         const device = await adapter.requestDevice();
         try {
             // Call the vertex shader's index function directly, including rejected triangles.
-            const module = device.createShaderModule({code: geShader + `
+            const module = device.createShaderModule({code: geShader(false) + `
                 @group(0) @binding(3) var<storage, read_write> ids: array<u32>;
                 @compute @workgroup_size(1) fn check(@builtin(global_invocation_id) id: vec3u) {
                     ids[id.x] = stripVertex(id.x);
