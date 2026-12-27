@@ -690,6 +690,7 @@ export class Framebuffer {
     allowLazyReadback = true;
     allowEarlyColorRestore = false;
     allowDeferredStencil = false;
+    colorRevision = 0;
 
     constructor(private device: GPUDevice, private context: GPUCanvasContext, private memory: Memory,
                 private stats: GpuStats, readonly ratio: number, supersample: boolean, private lazyReadback?: LazyFramebufferReadback,
@@ -939,6 +940,7 @@ export class Framebuffer {
     }
 
     invalidateColor() {
+        this.colorRevision++;
         this.reloadColor = true;
         this.stencilRestored = false;
         this.depthSurface.pendingStencil = undefined;
@@ -1656,6 +1658,7 @@ export class Framebuffer {
         }
         const target = this.target;
         if (!target) {
+            if (restore) this.colorRevision++;
             this.saveStencil(this.depthSurface, encoder);
             return;
         }
@@ -1663,6 +1666,7 @@ export class Framebuffer {
         const validBeforeWrite = this.surface.scanoutValid;
         if (dirty) this.invalidateScanout(dirty.start, dirty.end, undefined, target.stride * target.bytes, dirty.rowBytes);
         if (!restore && !dirty) return;
+        this.colorRevision++;
         const {write, stencil} = this.surface;
         // If VRAM still points to this snapshot, those rows have not been
         // touched by the CPU or another render target since they were drawn.

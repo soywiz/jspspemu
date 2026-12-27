@@ -1492,6 +1492,12 @@ export class WebGpuPspDrawDriver {
                 left: bounds.left - 1, right: bounds.right + 1, top: bounds.top - 1, bottom: bounds.bottom + 1,
             }, 0, 0) : rect;
         };
+        // An RGB565 color mask preserves the packed bits it reads, even when
+        // the next triangle overlaps. With no blend or logic op reading the
+        // writable bits, the entire draw can share the original destination.
+        const sharedMask = colorFeedback && !this.preciseBlending && format === PixelFormat.RGBA_5650 &&
+            triangle && !blending && logicOp === 3;
+        const preservedMask = sharedMask ? colorMask : 0;
         let primitive = 0;
         const draw = (start: number, count: number, copiedDestination = false) => {
             if (texturePlanes) {
@@ -1521,10 +1527,11 @@ export class WebGpuPspDrawDriver {
                 if (colorFeedback && !copiedDestination) {
                     const copy = throughFeedbackRect(rect, start, count);
                     if (!copy) continue;
-                    this.commands.feedback(copy, blendReadsStencil);
+                    this.commands.feedback(copy, blendReadsStencil, preservedMask);
                 }
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
-                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip, writtenRows);
+                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip,
+                    writtenRows, preservedMask);
                 if (reference === undefined) {
                     // Clear sprites with varying alpha supply stencil values per pixel.
                     for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {
@@ -1538,14 +1545,9 @@ export class WebGpuPspDrawDriver {
                 }
             }
         };
-        // An RGB565 color mask preserves the packed bits it reads, even when
-        // the next triangle overlaps. With no blend or logic op reading the
-        // writable bits, the entire draw can share the original destination.
-        const sharedMask = colorFeedback && !this.preciseBlending && format === PixelFormat.RGBA_5650 &&
-            triangle && !blending && logicOp === 3;
         const boundedMask = sharedMask && !!projected?.bounds(0, elements.length);
         if (sharedMask && !boundedMask && texturePlanes && elements.length >= 6 && regions.length === 1) {
-            this.commands.feedback(regions[0].rect, false);
+            this.commands.feedback(regions[0].rect, false, preservedMask);
             for (let i = 0; i + 3 <= elements.length; i += 3) draw(i, 3, true);
             return merged?.skipped;
         }
@@ -1564,7 +1566,7 @@ export class WebGpuPspDrawDriver {
                     primitive += count / 3;
                     return;
                 }
-                this.commands.feedback(copy, blendReadsStencil);
+                this.commands.feedback(copy, blendReadsStencil, preservedMask);
                 for (let i = start; i < start + count; i += 3) draw(i, 3, true);
             } : draw;
             if (drawThroughStrip(input, vs, elements, drawGroup)) return;
@@ -1579,7 +1581,7 @@ export class WebGpuPspDrawDriver {
                 if (group.length === 1 || !texturePlanes) draw(first, count);
                 else {
                     const rect = clipWrappedSprite(scissor, projected.bounds(first, count), 0, 0)!;
-                    this.commands.feedback(rect, false);
+                    this.commands.feedback(rect, false, preservedMask);
                     for (const {start} of group) draw(start, 3, true);
                 }
                 group.length = 0;

@@ -292,6 +292,7 @@ export class Commands {
     private encoder!: GPUCommandEncoder;
     private pass?: GPURenderPassEncoder;
     private depthCopied = false;
+    private maskedFeedback?: {rect: Rect; mask: number; revision: number};
     private mirroredAlpha = false;
     private boundPipeline?: GPURenderPipeline;
     private boundImage?: GPUBindGroup;
@@ -368,6 +369,7 @@ export class Commands {
     begin(frame: Framebuffer, collectColorWrites = this.collectColorWrites) {
         if (this.frame !== frame) this.textures = new WeakMap();
         this.depthCopied = false;
+        this.maskedFeedback = undefined;
         this.frame = frame;
         this.collectColorWrites = collectColorWrites;
         this.encoder = this.device.createCommandEncoder();
@@ -429,12 +431,18 @@ export class Commands {
         return this.pass = pass;
     }
 
-    feedback(rect: Rect, stencil: boolean) {
-        this.endPass();
+    feedback(rect: Rect, stencil: boolean, preservedMask = 0) {
         const frame = this.frame;
+        const cached = this.maskedFeedback;
+        if (cached && !stencil && cached.mask === preservedMask && cached.revision === frame.colorRevision &&
+            rect.x >= cached.rect.x && rect.y >= cached.rect.y &&
+            rect.x + rect.width <= cached.rect.x + cached.rect.width &&
+            rect.y + rect.height <= cached.rect.y + cached.rect.height) return;
+        this.endPass();
         if (this.collectColorWrites) frame.ensureColorRows(rect.y, rect.height, this.encoder);
         const origin = [rect.x, rect.y];
         this.encoder.copyTextureToTexture({texture: frame.color, origin}, {texture: frame.previousColor, origin}, [rect.width,rect.height]);
+        this.maskedFeedback = !stencil && preservedMask ? {rect, mask: preservedMask, revision: frame.colorRevision} : undefined;
         if (stencil) this.copyDepthStencil(true);
     }
 
@@ -450,7 +458,10 @@ export class Commands {
     }
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number,
-         pullStrip = false, writtenRows = rect) {
+         pullStrip = false, writtenRows = rect, preservedMask = 0) {
+        if (this.maskedFeedback && count && (state.writeMask & 7) && this.maskedFeedback.mask !== preservedMask) {
+            this.maskedFeedback = undefined;
+        }
         const stencil = state.stencil;
         const writesStencil = !!(count && state.stencilWriteMask && stencil &&
             ((stencil.failOp && stencil.failOp !== 'keep') ||

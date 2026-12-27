@@ -824,6 +824,63 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('reuses masked RGB565 feedback between batches until the mask, pixels or bounds change', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const mask = 0x0fffff, otherMask = 0xf0ffff;
+        data[Op.VERTEXTYPE] = 0x80011c; // Through, RGBA8888, signed short positions.
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.FRAMEBUFWIDTH] = 0x040040;
+        data[Op.REGION2] = 63 | (63 << 10);
+        const quad = (protection: number, x: number, right: number, scissor: number, rgb: number) => {
+            data[Op.PMSKC] = protection;
+            data[Op.SCISSOR2] = scissor | (63 << 10);
+            const vertices = new Int16Array([[x,0], [x,40], [right,0], [right,40]].flatMap(([px,py]) =>
+                [rgb & 0xffff, 0xff00 | (rgb >>> 16), px,py,0,0]));
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            quad(0, 0, 64, 63, 0x1955aa),
+            quad(mask, 2, 36, 63, 0xff1234),
+            quad(mask, 3, 37, 63, 0x781234),
+            quad(0, 6, 40, 63, 0xf54ac0),
+            quad(mask, 3, 44, 63, 0x481234),
+            quad(otherMask, 2, 43, 19, 0x061234),
+            quad(otherMask, 2, 44, 63, 0x241234),
+        ]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = false;
+            const commands = driver['commands'];
+            const begin = commands.begin.bind(commands), feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            let reuse = false;
+            commands.begin = (frame, collectColorWrites) => {
+                begin(frame, collectColorWrites);
+                const encoder = commands['encoder'], copy = encoder.copyTextureToTexture.bind(encoder);
+                encoder.copyTextureToTexture = (source, destination, size) => {
+                    if (destination.texture === frame.previousColor) copies++;
+                    copy(source, destination, size);
+                };
+            };
+            commands.feedback = (rect, stencil, preservedMask) => feedback(rect, stencil, reuse ? preservedMask : 0);
+            await driver.drawBatchesTransfer(transfer);
+            const reference = await pixels(driver, 160);
+            assert.equal(copies, 5);
+            reuse = true;
+            copies = 0;
+            await driver.drawBatchesTransfer(transfer);
+            const actual = await pixels(driver, 160);
+            assert.equal(copies, 4);
+            assert.ok(reference(40, 40) !== reference(8, 40));
+            for (let y = 0; y < 160; y++) for (let x = 0; x < 176; x++) assert.equal(actual(x, y), reference(x, y));
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('shares masked RGB565 feedback across overlapping projected texture planes', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, address = Memory.MAIN_OFFSET + 0x100;
