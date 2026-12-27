@@ -62,8 +62,10 @@ describe('PSP audio input', () => {
             microphone.receive({token: oldToken, connected: true});
             assert.equal(microphone.connected, false);
             assert.equal(audio.sceAudioInput(64, 22050, destination, thread), 64);
+            // A guest wake can be due ahead of the microphone completion.
+            threadManager.clock.schedule(1, () => {});
             threadManager.clock.advanceMicroseconds(3000);
-            threadManager.clock.runDue();
+            while (threadManager.clock.runDue()) { }
             assert.ok(memory.readBytes(destination, 128).every(value => value === 0));
         } finally {
             emulator.stop();
