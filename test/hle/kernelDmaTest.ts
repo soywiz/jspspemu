@@ -1,3 +1,4 @@
+import type {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -10,6 +11,61 @@ const setup = 0xCE467D9B, setCallback = 0xD0358BE9, enqueue = 0x3BDEA96C, sync =
 describe('PSP kernel DMA', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`copies through DMACPlus kernel firmware imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const source = 0x08830000, destination = 0x88010000;
+                const aliases = [0xC7D33466, 0x558CDFAB, 0x70DB6434, 0x2C5FC1E3];
+                for (const [index, nid] of aliases.entries()) {
+                    memory.memset(source, 0x30 + index, 16);
+                    assert.equal(call('sceDmacplus_driver', nid, destination, source, 16), 0);
+                    assert.equal(memory.getPointerStream(destination, 16)!.readUInt8(), 0x30 + index);
+                }
+                assert.equal(call('sceDmac', 0x617F3FE6, destination, source, 16), SceKernelErrors.ERROR_PRIV_REQUIRED);
+                assert.equal(call('sceDmacplus_driver', 0x2C5FC1E3, destination, 0, 16), SceKernelErrors.ERROR_INVALID_POINTER);
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`copies linked system-controller buffers into Media Engine RAM on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {mediaEngine} = emulator.context;
+                const {memory, modules, call} = syscallFixture(interpreted, emulator.context);
+                const meMemory: Memory = Reflect.get(mediaEngine, 'memory');
+                const source = 0x08830000, list = source + 0x100;
+                const destination = call('sceMeMemory_driver', 0x92D3BAA1, 16);
+                assert.equal(destination, 0x10000);
+                memory.getPointerStream(source, 8)!.writeUInt32(0x12345678).writeUInt32(0xAACCDDEE);
+                const copy = (nid: number) => call('sceDmacplus_driver', nid, list);
+                const descriptors = memory.getPointerStream(list, 32)!;
+                const attributes = 0x02009004;
+                descriptors.writeUInt32(source).writeUInt32(destination).writeUInt32(list + 16).writeUInt32(attributes);
+                descriptors.writeUInt32(source + 4).writeUInt32(destination + 8).writeUInt32(0).writeUInt32(attributes);
+                memory.sw(destination, 0xA5A5A5A5);
+                assert.equal(copy(0x3438DA0B), 0);
+                assert.equal(meMemory.lwu(destination), 0x12345678);
+                assert.equal(meMemory.lwu(destination + 4), 0);
+                assert.equal(meMemory.lwu(destination + 8), 0xAACCDDEE);
+                assert.equal(memory.lwu(destination), 0xA5A5A5A5);
+                memory.getPointerStream(source, 4)!.writeUInt32(0x87654321);
+                assert.equal(copy(0x282CA0D7), 0);
+                assert.equal(meMemory.lwu(destination), 0x87654321);
+                memory.getPointerStream(source, 4)!.writeUInt32(0x00112233);
+                memory.sw(list + 24, list);
+                assert.equal(copy(0x282CA0D7), SceKernelErrors.ERROR_KERNEL_DMAC_INVALID_ARGUMENT);
+                assert.equal(meMemory.lwu(destination), 0x87654321);
+                assert.ok(!modules.findByName('sceDmacplus')?.getByNid(0x282CA0D7));
+            } finally {
+                emulator.stop();
+            }
+        });
         it(`queues transfers, handles timed waits and calls guest code on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

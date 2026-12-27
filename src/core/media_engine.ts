@@ -44,6 +44,7 @@ class MediaEngineMemory extends Memory {
     resetVme() { this.vme.fill(0); }
     get ramSize() { return this.ram.byteLength; }
     clearRam(address: number, size: number) { new Uint8Array(this.ram.buffer).fill(0, address, address + size); }
+    writeRam(address: number, data: Uint8Array) { new Uint8Array(this.ram.buffer).set(data, address); }
 
     private local(address: number, value?: number) {
         const physical = address & Memory.MASK;
@@ -123,6 +124,14 @@ export class MediaEngine implements WordMmio {
     freeMemory(address: number) {
         if (address === mediaCodecMemoryStart) return;
         this.heap?.childPartitions.find(block => block.allocated && block.low === address)?.deallocate();
+    }
+
+    isLocalRamRange(address: number, size: number) {
+        return size >= 0 && size <= this.memory.ramSize - (address & Memory.MASK);
+    }
+
+    writeLocalRam(address: number, data: Uint8Array) {
+        this.memory.writeRam(address & Memory.MASK, data);
     }
 
     setDmacPlusClock(enabled: boolean) {
