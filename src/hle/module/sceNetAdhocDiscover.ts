@@ -17,6 +17,7 @@ interface Discovery {
     wakeAt?: number;
     deadline?: number;
     host: boolean;
+    peerSince?: number;
     cancelWatch?: () => void;
 }
 
@@ -111,7 +112,17 @@ export class sceNetAdhocDiscover {
                 break;
             }
             case Phase.Connecting:
-                if (!ctl.transitioning && this.context.netManager.adhocPeers.length) return this.finish(operation, Result.PeerFound);
+                if (ctl.transitioning || !this.context.netManager.adhocPeers.length) {
+                    operation.peerSince = undefined;
+                    break;
+                }
+                // A direct channel can open and close within a single radio
+                // beacon. Give both control threads one beacon to see the peer
+                // before a successful Discover caller can immediately leave.
+                operation.peerSince ??= now;
+                if (now - operation.peerSince >= this.context.netManager.discoverySettleUs) {
+                    return this.finish(operation, Result.PeerFound);
+                }
                 break;
             case Phase.Stopping:
                 if (!ctl.transitioning && ctl.disconnected) {

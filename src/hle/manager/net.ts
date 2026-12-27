@@ -25,7 +25,46 @@ export interface AdhocPeer {
 	nickname: string;
 }
 
+export interface AdhocTransport {
+	scan(receive: (networks: AdhocNetwork[]) => void): () => void;
+	watch(group: string, available: (host: boolean) => void): () => void;
+	join(network: AdhocNetwork, create: boolean, byName: boolean): void;
+	send(packet: NetPacket, destination: Uint8Array): void;
+	close(): void;
+}
+
+export interface AdhocEndpoint extends AdhocPeer {
+	product: string;
+	network(value: AdhocNetwork): void;
+	peers(value: AdhocPeer[]): void;
+	packet(value: NetPacket): void;
+}
+
+// Browser resources must never become part of a save-state graph.
+const transports = new WeakMap<NetManager, AdhocTransport>();
+
 export class NetManager {
+	static adhocFactory?: (endpoint: AdhocEndpoint) => AdhocTransport;
+	private creating = false;
+
+	private transport() {
+		if (!NetManager.adhocFactory) return;
+		let transport = transports.get(this);
+		if (!transport) {
+			transport = NetManager.adhocFactory({
+				product: this.adhocProduct, mac: this.mac, nickname: this.adhocNickname,
+				network: value => this.adhocNetwork = value,
+				peers: value => this.setPeers(value),
+				packet: value => {
+					this._onmessageSignals[value.port]?.dispatch(value);
+					this.onPacket.dispatch(value);
+				},
+			});
+			transports.set(this, transport);
+		}
+		return transport;
+	}
+
 	inet?: sceNetInet;
 	infrastructureActive = false;
 	lan?: InetLan;
@@ -48,8 +87,12 @@ export class NetManager {
 	private readonly initialMac = randomLocalMac();
 	mac = this.initialMac;
 
+	get discoverySettleUs() {
+		return transports.has(this) ? 102400 : 0;
+	}
+
 	get hasActiveRelay() {
-		return !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 ||
+		return transports.has(this) || !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 ||
 			this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;
 	}
 
@@ -94,6 +137,14 @@ export class NetManager {
 	}
 
 	scanAdhocNetworks(receive: (networks: AdhocNetwork[]) => void) {
+		const transport = this.transport();
+		if (transport) {
+			const cancel = transport.scan(receive);
+			return () => {
+				cancel();
+				if (!this.cancelDiscoveryWatch && this.adhocGroup === undefined && transports.get(this) === transport) this.closeTransport();
+			};
+		}
 		const socket = this.openRelay(new URLSearchParams({scan: '1', product: this.adhocProduct}));
 		if (!socket) return;
 		this.scanSockets.add(socket);
@@ -113,6 +164,17 @@ export class NetManager {
 
 	watchAdhocDiscovery(group: string, available: (host: boolean) => void) {
 		this.cancelDiscoveryWatch?.();
+		const transport = this.transport();
+		if (transport) {
+			const stop = transport.watch(group, available);
+			const cancel = () => {
+				if (this.cancelDiscoveryWatch !== cancel) return;
+				this.cancelDiscoveryWatch = undefined;
+				stop();
+				if (this.adhocGroup === undefined) this.closeTransport();
+			};
+			return this.cancelDiscoveryWatch = cancel;
+		}
 		const socket = this.openRelay(new URLSearchParams({discover: group, product: this.adhocProduct}));
 		if (!socket) return;
 		socket.onmessage = ({data}) => {
@@ -139,6 +201,7 @@ export class NetManager {
 	}
 
 	joinAdhocGroup(group: string, network: AdhocNetwork | undefined, joinByName: boolean) {
+		this.creating = !network;
 		this.adhocGroup = group;
 		this.adhocNetwork = network ?? {group, channel: this.adhocChannel, bssid: randomLocalMac()};
 		this.joinByName = joinByName;
@@ -148,6 +211,8 @@ export class NetManager {
 
 	connectOnce() {
 		if (this.adhocGroup === undefined || this.cancelDiscovery || this.relayPaused || this.ws || this.reconnectTimer !== undefined) return;
+		const transport = this.transport();
+		if (transport && this.adhocNetwork) return transport.join(this.adhocNetwork, this.creating, this.joinByName);
 		const params = new URLSearchParams({
 			group: this.adhocGroup, mac: mac2string(this.mac), product: this.adhocProduct,
 			nickname: this.adhocNickname, channel: String(this.adhocNetwork?.channel ?? this.adhocChannel),
@@ -221,8 +286,15 @@ export class NetManager {
 		this.pauseAdhocTransport();
 	}
 
+	private closeTransport() {
+		const transport = transports.get(this);
+		transports.delete(this);
+		transport?.close();
+	}
+
 	pauseAdhocTransport() {
 		this.relayPaused = true;
+		this.closeTransport();
 		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = undefined;
 		const ws = this.ws;
@@ -240,6 +312,10 @@ export class NetManager {
 
 	send(port: number, type: string, toMac: Uint8Array, data: Uint8Array, sourcePort?: number) {
 		this.connectOnce();
+		const transport = transports.get(this);
+		if (transport && !this.relayPaused && !this.cancelDiscovery && this.adhocGroup !== undefined) {
+			return transport.send({port, type, mac: this.mac, payload: data, sourcePort}, toMac);
+		}
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 		//console.info('NetManager: send:', { type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toStringAll() });
 		this.ws.send(JSON.stringify({ type, port, sourcePort, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
@@ -254,7 +330,7 @@ function validMac(value: unknown): value is string {
 	return typeof value === 'string' && /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value);
 }
 
-function readAdhocNetwork(value: unknown): AdhocNetwork | undefined {
+export function readAdhocNetwork(value: unknown): AdhocNetwork | undefined {
 	if (!value || typeof value !== 'object') return;
 	const {group, channel, bssid, mode} = value as {group?: unknown; channel?: unknown; bssid?: unknown; mode?: unknown};
 	if (typeof group !== 'string' || !/^[a-zA-Z0-9]{0,8}$/.test(group) ||

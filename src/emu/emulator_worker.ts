@@ -1,4 +1,6 @@
 import './global';
+import {NetManager} from '../hle/manager/net';
+import {workerAdhoc} from './adhoc_port';
 import {PspControllerContributor} from '../core/controller';
 import {OptimizedDrawBufferTransfer, type DisplayFrameState} from '../core/gpu/gpu_vertex';
 import {createSharedMemory} from '../core/memory';
@@ -37,6 +39,7 @@ self.addEventListener('message', async (event: MessageEvent<EmulatorWorkerReques
     } else if (request.kind === 'start') {
         try {
             if (!prepared) throw new Error('Missing boot stream.');
+            NetManager.adhocFactory = request.adhoc ? workerAdhoc(request.adhoc) : undefined;
             runtime = new WorkerRuntime(request);
             void runtime.start(request, prepared.stream, prepared.url);
             prepared = undefined;

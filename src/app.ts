@@ -1,4 +1,6 @@
 import './emu/global';
+import { NetManager } from './hle/manager/net';
+import { InternetAdhoc } from './html5/adhoc';
 import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
@@ -376,6 +378,20 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
     backend.value = configuredBackend;
 }
 
+// Keep WebRTC on Window regardless of the selected CPU execution mode.
+const internetAdhoc = new URLSearchParams(location.search).get('adhoc') !== 'ws';
+if (internetAdhoc) NetManager.adhocFactory = endpoint => new InternetAdhoc(endpoint);
+const adhocTransport = element<HTMLSelectElement>('adhoc-transport');
+const applyAdhoc = element<HTMLButtonElement>('reload-for-adhoc');
+adhocTransport.value = internetAdhoc ? 'p2p' : 'ws';
+adhocTransport.onchange = () => applyAdhoc.hidden = (adhocTransport.value === 'p2p') === internetAdhoc;
+applyAdhoc.onclick = async () => {
+    if (playing && !await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
+    const url = new URL(location.href);
+    if (adhocTransport.value === 'ws') url.searchParams.set('adhoc', 'ws');
+    else url.searchParams.delete('adhoc');
+    location.assign(url);
+};
 const workersKey = 'jspspemu.workers';
 const workersAvailable = globalThis.crossOriginIsolated === true && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' &&
     typeof OffscreenCanvas !== 'undefined' && typeof element<HTMLCanvasElement>('canvas').transferControlToOffscreen === 'function';
