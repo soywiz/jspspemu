@@ -8,7 +8,11 @@ export class ModuleWrapper {
     private names: StringDictionary<NativeFunction> = {};
 	private nids: NumberDictionary<NativeFunction> = {};
 
-	constructor(public moduleName: string, private _modules: any[]) {
+	constructor(public moduleName: string, private _modules: any[], exports?: readonly NativeFunction[]) {
+        if (exports) {
+            exports.forEach(fn => this.registerNative(fn));
+            return;
+        }
 		_modules.forEach((_module) => {
 			if (typeof _module.natives != 'undefined') {
                 const natives: any[] = _module.natives;
@@ -47,6 +51,11 @@ export class ModuleWrapper {
     getInstance<T>(moduleClass: abstract new (...args: any[]) => T): T | undefined {
         return this._modules.find(module => module instanceof moduleClass);
     }
+
+    restrict(name: string, nids: readonly number[]) {
+        const exports = nids.map(nid => this.getByNid(nid)).filter(Boolean);
+        return new ModuleWrapper(name, this._modules, exports);
+    }
 }
 
 const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleWrapper>>();
@@ -55,6 +64,8 @@ export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<ModuleWrapper> = {};
     private aliases: StringDictionary<string> = {};
+    private readonly aliasNids: StringDictionary<readonly number[]> = {};
+    private readonly aliasWrappers: StringDictionary<ModuleWrapper> = {};
     private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
 
     get onModuleInitialized() {
@@ -95,7 +106,13 @@ export class ModuleManager {
     }
 
     findByName(name: string): ModuleWrapper | undefined {
-        name = this.aliases[name] ?? name;
+        const module = this.findRegistered(this.aliases[name] ?? name);
+        const nids = this.aliasNids[name];
+        if (!module || !nids) return module;
+        return this.aliasWrappers[name] ??= module.restrict(name, nids);
+    }
+
+    private findRegistered(name: string): ModuleWrapper | undefined {
         const _classes = this.names[name];
         if (!Array.isArray(_classes)) return undefined;
         const existing = this.moduleWrappers[name];
@@ -107,7 +124,12 @@ export class ModuleManager {
 
     get initializedModules() { return Object.keys(this.moduleWrappers); }
 
-    registerAlias(name: string, moduleName: string) { this.aliases[name] = moduleName; }
+    registerAlias(name: string, moduleName: string, nids?: readonly number[]) {
+        this.aliases[name] = moduleName;
+        delete this.aliasWrappers[name];
+        if (nids) this.aliasNids[name] = nids.slice();
+        else delete this.aliasNids[name];
+    }
 
     registerGuestModule(module: PspElfLoader) {
         const id = this.guestModules.allocate(module);

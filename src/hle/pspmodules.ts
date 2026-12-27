@@ -32,6 +32,7 @@ import * as sceMpeg from './module/sceMpeg';
 import * as sceMp4 from './module/sceMp4';
 import * as sceMpegbase from './module/sceMpegbase';
 import * as sceNet from './module/sceNet';
+import * as sceNetLibc from './module/sceNetLibc';
 import * as sceNetAdhoc from './module/sceNetAdhoc';
 import * as sceNetAdhocctl from './module/sceNetAdhocctl';
 import * as sceNetAdhocDiscover from './module/sceNetAdhocDiscover';
@@ -132,6 +133,11 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceMpegbase);
 	manager.registerAlias('sceMpegbase_driver', 'sceMpegbase');
 	manager.registerModule(sceNet);
+	manager.registerModule(sceNetLibc);
+	manager.registerAlias('sceNet_lib', 'sceNet', [
+		0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,
+		0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C,
+	]);
 	manager.registerModule(sceNetAdhoc);
 	manager.registerModule(sceNetAdhocctl);
 	manager.registerModule(sceNetAdhocDiscover);

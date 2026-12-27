@@ -19,4 +19,4 @@ The upstream parsers differ on malformed status lines, the HTTP header return va
 
 - Date: 2026-12-27
 - Provider: OpenAI
-- Exact model: Unavailable (not exposed by runtime)
+- Exact model: `gpt-6.2-sol`

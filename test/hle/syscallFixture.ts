@@ -33,5 +33,5 @@ export function syscallFixture(interpreted: boolean) {
         CpuExecutor.executeAtPCAsync(state);
         return state.V0 >>> 0;
     };
-    return {memory, state, call};
+    return {memory, state, modules, call};
 }

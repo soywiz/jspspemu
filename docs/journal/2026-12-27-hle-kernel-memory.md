@@ -19,4 +19,4 @@ The hardware profile exposes the generation implied by RAM size. Exact model ide
 
 - Date: 2026-12-27
 - Provider: OpenAI
-- Exact model: Unavailable (not exposed by runtime)
+- Exact model: `gpt-6.2-sol`

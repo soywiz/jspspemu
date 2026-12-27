@@ -28,6 +28,7 @@ import './hle/sysclibTest';
 import './hle/cccTest';
 import './hle/userHeapTest';
 import './hle/kernelMemoryTest';
+import './hle/netLibcTest';
 import './hle/fontTest';
 import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';

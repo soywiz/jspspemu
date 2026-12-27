@@ -21,4 +21,4 @@ The SFMT vectors come from the reference C library. There is no hardware-generat
 
 - Date: 2026-12-27
 - Provider: OpenAI
-- Exact model: Unavailable (not exposed by runtime)
+- Exact model: `gpt-6.2-sol`

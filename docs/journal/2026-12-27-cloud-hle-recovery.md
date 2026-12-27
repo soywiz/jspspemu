@@ -22,4 +22,4 @@ The cloud executor stopped starting before its changes could be handed off. The 
 
 - Date: 2026-12-27
 - Provider: OpenAI
-- Exact model: Unavailable (not exposed by runtime)
+- Exact model: `gpt-6.2-sol`
