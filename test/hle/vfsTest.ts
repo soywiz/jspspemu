@@ -18,6 +18,7 @@ import {ModuleManager} from "../../src/hle/manager/module";
 import {CpuConfig, CpuState, SyscallManager} from "../../src/core/cpu/cpu_core";
 import {getMemoryInstance} from "../../src/core/memory";
 import {EmulatorContext} from "../../src/emu/context";
+import {Emulator} from "../../src/emu/emulator";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {VfsError} from "../../src/hle/vfs/errors";
@@ -48,6 +49,67 @@ describe('vfs', async () => {
             state.setGPR(2, -1);
             sync.call(context, state);
             assert.equal(state.V0, 0);
+        }
+    });
+
+    it('assigns a filesystem alias and only removes that alias through sceIoUnassign', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {fileManager, moduleManager, threadManager, memory} = emulator.context;
+            const card = new MemoryVfs();
+            await card.writeAllAsync('/DATA.BIN', new Uint8Array([19, 84]).buffer);
+            fileManager.mount('fatms0', card);
+            const thread = threadManager.create('File device assignment', 0, 0x20, 0x2000);
+            const library = moduleManager.getByName('IoFileMgrForUser');
+            const assign = library.getByNid(0xB2A628C1);
+            const unassign = library.getByNid(0x6D08A871);
+            assert.ok(unassign);
+            assert.ok(moduleManager.getByName('IoFileMgrForKernel').getByNid(0x6D08A871));
+            const io = library.getInstance(IoFileMgrForUser)!;
+            const alias = thread.stackPartition.low;
+            const physical = alias + 32, filesystem = physical + 32;
+            memory.getPointerStream(physical, 32)!.writeStringz('msstor0p1:/');
+            memory.getPointerStream(filesystem, 32)!.writeStringz('fatms0:');
+            memory.getPointerStream(alias, 32)!.writeStringz('PFAT0:');
+            function assignCard(mode: number) {
+                for (const [index, value] of [alias, physical, filesystem, mode, 0, 0].entries()) {
+                    thread.state.setGPR(4 + index, value);
+                }
+                assign.call(emulator.context, thread.state);
+                assert.equal(thread.state.V0, 0);
+            }
+            function unassignCard() {
+                thread.state.setGPR(4, alias);
+                unassign.call(emulator.context, thread.state);
+                assert.equal(thread.state.V0, 0);
+            }
+
+            assignCard(0);
+            const handle = await io.sceIoOpen('pfat0:/DATA.BIN', FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Assigned alias did not open');
+            const asyncHandle = io.sceIoOpenAsync('pfat0:/DATA.BIN', FileOpenFlags.Read, 0, thread);
+            unassignCard();
+            assert.equal(await io.sceIoOpen('pfat0:/DATA.BIN', FileOpenFlags.Read, 0, thread), SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE);
+            assert.equal(new Uint8Array(await io.getFileById(handle).entry.readAllAsync()).join(','), '19,84');
+            const result = Stream.fromSize(8);
+            const deadline = performance.now() + 2000;
+            let pending = io.sceIoPollAsync(thread, asyncHandle, result);
+            while (pending === 1 && performance.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 1));
+                pending = io.sceIoPollAsync(thread, asyncHandle, result);
+            }
+            assert.equal(pending, 0);
+            assert.equal(result.slice().readUInt32(), asyncHandle);
+            assert.ok(await fileManager.getStatAsync('fatms0:/DATA.BIN'));
+            unassignCard();
+
+            assignCard(1);
+            assert.equal(await io.sceIoOpen('pfat0:/DATA.BIN', FileOpenFlags.Write, 0, thread), SceKernelErrors.ERROR_ERRNO_READ_ONLY);
+            assert.equal(await io.sceIoMkdir('pfat0:/saves', 0o777), SceKernelErrors.ERROR_ERRNO_READ_ONLY);
+            unassignCard();
+        } finally {
+            emulator.stop();
         }
     });
 

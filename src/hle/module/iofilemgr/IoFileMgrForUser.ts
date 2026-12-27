@@ -6,6 +6,7 @@ import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {HleDirectory, HleFile, Uri} from "../../manager/file";
+import type {Device} from "../../manager/file";
 import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
 import {FileMode, FileOpenFlags, VfsEntry, VfsStat} from "../../vfs/vfs";
 import {VfsError} from "../../vfs/errors";
@@ -54,9 +55,9 @@ export class IoFileMgrForUser {
         return Integer64.fromInt(SceKernelErrors.ERROR_KERNEL_NOCWD | 0);
     });
     private static readonly openAsyncOperation = registerStateCallback('io.openAsyncOperation', (
-        {module, path, flags, mode, thread, file, id}: {module: IoFileMgrForUser, path: string, flags: FileOpenFlags,
-            mode: FileMode, thread: Thread, file: HleFile, id: number}, operation: FileOperation,
-    ) => PromiseFast.resolve().thenFast(() => module.context.fileManager.openAsync(path, flags, mode)).thenFast(opened => {
+        {module, path, flags, mode, thread, file, id, device}: {module: IoFileMgrForUser, path: string, flags: FileOpenFlags,
+            mode: FileMode, thread: Thread, file: HleFile, id: number, device?: Device}, operation: FileOperation,
+    ) => PromiseFast.resolve().thenFast(() => module.context.fileManager.openAsync(path, flags, mode, device)).thenFast(opened => {
         if (!thread.manager.running) opened.close();
         else file.entry = opened.entry;
         return Integer64.fromInt(id);
@@ -288,7 +289,8 @@ export class IoFileMgrForUser {
 	@nativeFunction(0x109F50BC, 150)
 	@I32 sceIoOpen(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode, @THREAD thread: Thread) {
         if (!filename) return SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND;
-        const uri = this.context.fileManager.resolveGuestPath(filename, thread.workingDirectory);
+        const files = this.context.fileManager;
+        const uri = files.resolveGuestPath(filename, thread.workingDirectory);
         const waitError = this.waitError(thread);
         if (waitError) {
             return uri?.device.toLowerCase() === 'host0' && waitError === SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT ? -1 : waitError;
@@ -296,9 +298,11 @@ export class IoFileMgrForUser {
         if (!uri) return SceKernelErrors.ERROR_KERNEL_NOCWD;
         const guest = this.openGuestDriver(thread, uri, flags, mode);
         if (guest !== undefined) return guest;
+        let device: Device;
         let file: HleFile | undefined;
         try {
-            file = this.context.fileManager.openImmediate(uri.path, flags, mode);
+            device = files.getDevice(uri.device);
+            file = files.openImmediate(uri.path, flags, mode, device);
         } catch (error) {
             return this.pathError(error);
         }
@@ -307,7 +311,7 @@ export class IoFileMgrForUser {
                 IoFileMgrForUser.cancelOpen(file));
         }
         if (file) return this.asyncIo.register(file);
-		return this.openFile(uri.path, flags, mode).thenFast(result => {
+		return this.openFile(uri.path, flags, mode, device).thenFast(result => {
             const str = sprintf('IoFileMgrForUser.sceIoOpen("%s", %d(%s), 0%o)', filename, flags, setToString(FileOpenFlags, flags), mode);
             if (result == SceKernelErrors.ERROR_ERRNO_FILE_NOT_FOUND) {
 				log.error(str, result);
@@ -318,8 +322,8 @@ export class IoFileMgrForUser {
 		});
 	}
 
-	private openFile(filename: string, flags: FileOpenFlags, mode: FileMode) {
-		return PromiseFast.resolve().thenFast(() => this.context.fileManager.openAsync(filename, flags, mode))
+	private openFile(filename: string, flags: FileOpenFlags, mode: FileMode, device: Device) {
+		return PromiseFast.resolve().thenFast(() => this.context.fileManager.openAsync(filename, flags, mode, device))
 			.thenFast(file => {
 				return this.asyncIo.register(file);
 			})
@@ -343,7 +347,7 @@ export class IoFileMgrForUser {
         }
         const file = new HleFile(new VfsEntry(), flags, device?.name);
         const id = this.asyncIo.register(file);
-        const operation = uri ? IoFileMgrForUser.openAsyncOperation({module: this, path: uri.path, flags, mode, thread, file, id})
+        const operation = uri ? IoFileMgrForUser.openAsyncOperation({module: this, path: uri.path, flags, mode, thread, file, id, device})
             : IoFileMgrForUser.missingCwd(undefined);
         const result = this.asyncIo.start(id, file, thread, 500, operation, false, id);
         if (result !== id) this.asyncIo.close(id, file, thread);
@@ -359,12 +363,30 @@ export class IoFileMgrForUser {
 	}
 
 
-	@nativeFunction(0xB2A628C1, 150)
-	@I32 sceIoAssign(@STRING device1: string, @STRING device2: string, @STRING device3: string, @I32 mode: number, @PTR unk1Ptr: Stream, @I64 unk2: Integer64) {
-		// IoFileMgrForUser.sceIoAssign(Device1:'disc0:', Device2:'umd0:', Device3:'isofs0:', mode:1, unk1:0x00000000, unk2:0x0880001E)
-		log.warn(sprintf("sceIoAssign not implemented! %s -> %s -> %s", device1, device2, device3));
-		return 0;
-	}
+    @nativeFunction(0xB2A628C1, 150)
+    @I32 sceIoAssign(@STRING alias: string | null, @STRING physicalDevice: string | null, @STRING filesystem: string | null,
+        @I32 mode: number, @U32 arg: number, @I32 argSize: number, @THREAD thread: Thread) {
+        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!alias || !physicalDevice || !filesystem || (mode !== 0 && mode !== 1)) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        try {
+            this.context.fileManager.assignDevice(alias, filesystem, mode === 1);
+            return 0;
+        } catch (error) {
+            return this.pathError(error);
+        }
+    }
+
+    @nativeFunction(0x6D08A871, 150)
+    @I32 sceIoUnassign(@STRING alias: string | null, @THREAD thread: Thread) {
+        if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!alias) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        try {
+            this.context.fileManager.unassignDevice(alias);
+            return 0;
+        } catch (error) {
+            return this.pathError(error);
+        }
+    }
 
 	@nativeFunction(0x810C4BC3, 150)
 	@I32 sceIoClose(@I32 fileId: number, @THREAD thread: Thread) {

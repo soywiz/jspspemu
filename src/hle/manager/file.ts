@@ -8,7 +8,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 export class Device {
 	cwd: string = '';
 
-	constructor(public name: string, public vfs: Vfs) {
+	constructor(public name: string, public vfs: Vfs, readonly readOnly = false) {
 	}
 
 	devctlAsync(command: number, input: Stream | null, output: Stream | null) {
@@ -16,8 +16,20 @@ export class Device {
 	}
 
 	openAsync(uri: Uri, flags: FileOpenFlags, mode: FileMode) {
+		this.checkOpenFlags(uri, flags);
 		return this.vfs.openAsync(uri.pathWithoutDevice, flags, mode);
 	}
+
+    openImmediate(uri: Uri, flags: FileOpenFlags, mode: FileMode) {
+        this.checkOpenFlags(uri, flags);
+        return this.vfs.openImmediate(uri.pathWithoutDevice, flags, mode);
+    }
+
+    private checkOpenFlags(uri: Uri, flags: FileOpenFlags) {
+        if (this.readOnly && (flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate))) {
+            throw new VfsError(SceKernelErrors.ERROR_ERRNO_READ_ONLY, uri.path);
+        }
+    }
 
 	openDirectoryAsync(uri: Uri) {
 		return this.vfs.openDirectoryAsync(uri.pathWithoutDevice);
@@ -33,6 +45,13 @@ export class Device {
 }
 
 function isUmdDevice(name: string) { return /^(disc|umd)[01]$/.test(name); }
+function deviceKey(name: string) { return name.replace(/:\/*$/, '').toLowerCase(); }
+
+function assignmentKey(name: string) {
+    const key = deviceKey(name);
+    if (!key || /[:/\\]/.test(key)) throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, name);
+    return key;
+}
 
 export class HleFile {
 	cursor = 0;
@@ -98,6 +117,7 @@ export class Uri {
 
 export class FileManager {
 	private devices: StringDictionary<Device> = {};
+    private assignments?: Map<string, {device: string; readOnly: boolean}>;
 	cwd: Uri = new Uri('ms0:/');
 
     // Keep the launch directory for homebrew and PSPLink. On a disc boot
@@ -114,27 +134,43 @@ export class FileManager {
 		this.cwd = this.cwd.append(new Uri(cwd.replace(/^\/+/, '')));
 	}
 
-	getDevice(name: string) {
-		name = name.replace(/:\/*$/, '').toLowerCase();
+	getDevice(name: string, writable = false) {
+		name = deviceKey(name);
+        const assignment = this.assignments?.get(name);
+        const target = assignment?.device ?? name;
         // The raw UMD driver accepts an omitted unit or a decimal unit with leading zeroes.
-        let device = this.devices[name];
-        if (!device && /^umd0*[01]?$/.test(name)) {
-            device = this.devices[name.endsWith('1') ? 'umd1' : 'umd0'];
+        let device = Object.prototype.hasOwnProperty.call(this.devices, target) ? this.devices[target] : undefined;
+        if (!device && /^umd0*[01]?$/.test(target)) {
+            device = this.devices[target.endsWith('1') ? 'umd1' : 'umd0'];
         }
         if (!device) throw new VfsError(SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE, sprintf("Can't find device '%s'", name));
-		return device;
+		const readOnly = !!(assignment?.readOnly || device.readOnly);
+        if (readOnly && writable) throw new VfsError(SceKernelErrors.ERROR_ERRNO_READ_ONLY, name);
+        return readOnly && !device.readOnly ? new Device(device.name, device.vfs, true) : device;
 	}
 
-    openImmediate(name: string, flags: FileOpenFlags, mode: FileMode): HleFile | undefined {
+    assignDevice(alias: string, filesystem: string, readOnly: boolean) {
+        const key = assignmentKey(alias);
+        const fs = assignmentKey(filesystem).replace(/^isofs([01])$/, 'disc$1').replace(/^flashfat([0-3])$/, 'flash$1');
+        const device = this.getDevice(fs);
+        (this.assignments ??= new Map()).set(key, {device: device.name, readOnly: readOnly || device.readOnly});
+    }
+
+    unassignDevice(alias: string) {
+        const key = assignmentKey(alias);
+        this.assignments?.delete(key);
+    }
+
+    openImmediate(name: string, flags: FileOpenFlags, mode: FileMode, resolvedDevice?: Device): HleFile | undefined {
         const uri = this.cwd.append(new Uri(name));
-        const device = this.getDevice(uri.device);
-        const entry = device.vfs.openImmediate(uri.pathWithoutDevice, flags, mode);
+        const device = resolvedDevice ?? this.getDevice(uri.device);
+        const entry = device.openImmediate(uri, flags, mode);
         if (entry) return new HleFile(entry, flags, device.name);
     }
 
-	openAsync(name: string, flags: FileOpenFlags, mode: FileMode) {
+	openAsync(name: string, flags: FileOpenFlags, mode: FileMode, resolvedDevice?: Device) {
         const uri = this.cwd.append(new Uri(name));
-        const device = this.getDevice(uri.device);
+        const device = resolvedDevice ?? this.getDevice(uri.device);
         return device.openAsync(uri, flags, mode).thenFast(entry => {
             if (entry.isDirectory) {
                 entry.close();
@@ -171,7 +207,7 @@ export class FileManager {
 
     async mkdirAsync(path: string) {
         const uri = this.cwd.append(new Uri(path));
-        return await this.getDevice(uri.device).vfs.mkdirAsync(uri.pathWithoutDevice);
+        return await this.getDevice(uri.device, true).vfs.mkdirAsync(uri.pathWithoutDevice);
     }
 
     async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]) {
@@ -179,14 +215,14 @@ export class FileManager {
         if (files.some(({name}) => !name || name === '.' || name === '..' || /[\\/:\0]/.test(name))) {
             throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
         }
-        await this.getDevice(uri.device).vfs.writeDirectoryAsync(uri.pathWithoutDevice, files);
+        await this.getDevice(uri.device, true).vfs.writeDirectoryAsync(uri.pathWithoutDevice, files);
     }
 
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
         if (files.length === 0) return;
         const paths = files.map(file => this.cwd.append(new Uri(file.path)));
-        const vfs = this.getDevice(paths[0].device).vfs;
-        if (paths.some(path => this.getDevice(path.device).vfs !== vfs)) {
+        const vfs = this.getDevice(paths[0].device, true).vfs;
+        if (paths.some(path => this.getDevice(path.device, true).vfs !== vfs)) {
             throw new VfsError(SceKernelErrors.ERROR_KERNEL_CROSS_DEVICE, 'Atomic file replacement');
         }
         await vfs.replaceFilesAsync(files.map((file, index) => ({...file, path: paths[index].pathWithoutDevice})));
@@ -194,17 +230,17 @@ export class FileManager {
 
     async rmdirAsync(path: string, recursive = false) {
         const uri = this.cwd.append(new Uri(path));
-        return await this.getDevice(uri.device).vfs.rmdirAsync(uri.pathWithoutDevice, recursive);
+        return await this.getDevice(uri.device, true).vfs.rmdirAsync(uri.pathWithoutDevice, recursive);
     }
 
     async removeAsync(path: string) {
         const uri = this.cwd.append(new Uri(path));
-        return await this.getDevice(uri.device).vfs.deleteAsync(uri.pathWithoutDevice);
+        return await this.getDevice(uri.device, true).vfs.deleteAsync(uri.pathWithoutDevice);
     }
 
     async setReadOnlyAsync(path: string, readOnly: boolean) {
         const uri = this.cwd.append(new Uri(path));
-        return await this.getDevice(uri.device).vfs.setReadOnlyAsync(uri.pathWithoutDevice, readOnly);
+        return await this.getDevice(uri.device, true).vfs.setReadOnlyAsync(uri.pathWithoutDevice, readOnly);
     }
 
     renameAsync(from: string, to: string) {
@@ -213,8 +249,8 @@ export class FileManager {
         }
         const source = this.cwd.append(new Uri(from));
         const target = this.cwd.append(new Uri(to));
-        const vfs = this.getDevice(source.device).vfs;
-        if (vfs !== this.getDevice(target.device).vfs) {
+        const vfs = this.getDevice(source.device, true).vfs;
+        if (vfs !== this.getDevice(target.device, true).vfs) {
             throw new VfsError(SceKernelErrors.ERROR_KERNEL_CROSS_DEVICE, to);
         }
         return vfs.renameAsync(source.pathWithoutDevice, target.pathWithoutDevice);
