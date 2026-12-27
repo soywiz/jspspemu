@@ -10,13 +10,13 @@ import {Thread} from "../manager/thread";
 import {cancelAudioWait, outputSrc} from "../manager/audio";
 
 const mixerBlockSize = 64;
-const mixerBlockTime = mixerBlockSize * 1000000 / 44100;
+const defaultMixerBlockTime = mixerBlockSize * 1000000 / 44100;
 
 export class sceAudio {
 	private static readonly stopDriver = registerStateCallback('audio.stopDriver', (
 		{channel, driver, deadline}: {channel: Channel, driver: PspAudioChannel, deadline: number},
 	) => {
-		if (channel.allocated || channel.channel !== driver || channel.bufferEnd + mixerBlockTime > deadline) return;
+		if (channel.allocated || channel.channel !== driver || channel.bufferEnd + (channel.blockTime ?? defaultMixerBlockTime) > deadline) return;
 		driver.stop();
 		channel.channel = null;
 	});
@@ -93,7 +93,7 @@ export class sceAudio {
 		const driver = channel.channel;
 		if (!driver) return;
 		const clock = this.context.threadManager.clock;
-		const deadline = channel.bufferEnd + mixerBlockTime;
+		const deadline = channel.bufferEnd + (channel.blockTime ?? defaultMixerBlockTime);
 		const stop = sceAudio.stopDriver({channel, driver, deadline});
 		if (!channel.bufferSamples || deadline <= clock.microseconds) stop();
 		else clock.schedule(deadline - clock.microseconds, stop);
@@ -105,6 +105,16 @@ export class sceAudio {
 			if (!this.channels[index].allocated && this.channels[index].bufferEnd <= now) return index;
 		}
 		return -1;
+	}
+
+	@nativeFunction(0xA2BEAA6C, 150, {disableInsideInterrupt: true})
+	@nativeFunction(0x9DB844C6, 500, {disableInsideInterrupt: true})
+	@I32 sceAudioSetFrequency(@I32 frequency: number) {
+		if (frequency !== 44100 && frequency !== 48000) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
+		const audio = this.context.audio;
+		if (frequency !== audio.outputFrequency) this.mixerPhase = this.context.threadManager.clock.microseconds;
+		audio.outputFrequency = frequency;
+		return 0;
 	}
 
 	@nativeFunction(0x01562BA3, 150)
@@ -177,7 +187,7 @@ export class sceAudio {
 		const channel = this.channels[channelId];
 		const now = this.context.threadManager.clock.microseconds;
 		const blocks = Math.ceil(channel.bufferSamples / mixerBlockSize);
-		const remainingBlocks = Math.max(0, Math.ceil((channel.bufferEnd - now) / mixerBlockTime - 1e-10));
+		const remainingBlocks = Math.max(0, Math.ceil((channel.bufferEnd - now) / (channel.blockTime ?? defaultMixerBlockTime) - 1e-10));
 		const remaining = Math.max(0, channel.bufferSamples - Math.max(0, blocks - remainingBlocks) * mixerBlockSize);
 		return remaining + (channel.waiting ? channel.sampleCount : 0) + (includeNullSamples ? channel.nullSamples : 0);
 	}
@@ -252,6 +262,8 @@ export class sceAudio {
 			return count;
 		}
 
+		const frequency = this.context.audio.outputFrequency;
+		const mixerBlockTime = mixerBlockSize * 1000000 / frequency;
 		let firstBlock: number;
 		if (now >= this.mixerBusyUntil) {
 			// Starting the mixer reads one 64-sample block immediately.
@@ -262,8 +274,11 @@ export class sceAudio {
 		}
 		channel.bufferEnd = firstBlock + (Math.ceil(count / mixerBlockSize) - 1) * mixerBlockTime;
 		channel.bufferSamples = count;
+		channel.blockTime = mixerBlockTime;
 		this.mixerBusyUntil = Math.max(this.mixerBusyUntil, channel.bufferEnd + mixerBlockTime);
-		void this.startChannel(channel).playAsync(channel.numberOfChannels, buffer.slice().readInt16Array(samples),
+		const driver = this.startChannel(channel);
+		driver.frequency = frequency;
+		void driver.playAsync(channel.numberOfChannels, buffer.slice().readInt16Array(samples),
 			MathUtils.clamp01(channel.leftVolume / 32768), MathUtils.clamp01(channel.rightVolume / 32768));
 		return count;
 	}
@@ -282,7 +297,7 @@ export class sceAudio {
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		// A drain submitted before the first mixer interrupt can hand off that block immediately.
 		const blocks = Math.ceil(channel.bufferSamples / mixerBlockSize);
-		const wait = buffer ? delay : Math.max(0, Math.min(delay, (blocks - 1) * mixerBlockTime));
+		const wait = buffer ? delay : Math.max(0, Math.min(delay, (blocks - 1) * (channel.blockTime ?? defaultMixerBlockTime)));
 
 		channel.waiting = true;
 		let resolve!: (value: number) => void;
@@ -501,6 +516,7 @@ class Channel {
 	channel: PspAudioChannel|null = null;
 	bufferEnd = 0;
 	bufferSamples = 0;
+	blockTime?: number;
 	nullSamples = 0;
 	waiting = false;
 	leftVolume = 0;

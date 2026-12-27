@@ -25,10 +25,10 @@ export const cancelAudioWait = registerStateCallback('audio.cancelWait', (
     channel.waiting = false;
 });
 
-function queueSrc(channel: SrcChannel, now: number, volume: number, buffer: Stream) {
+function queueSrc(audio: PspAudio, channel: SrcChannel, now: number, volume: number, buffer: Stream) {
 	if (!channel.queuedUntil.length) channel.completion = true;
 	const count = channel.sampleCount;
-	channel.playbackEnd = Math.max(now, channel.playbackEnd) + count * 1000000 / channel.frequency;
+	channel.playbackEnd = Math.max(now, channel.playbackEnd) + count * 1000000 / (channel.frequency || audio.outputFrequency);
 	// The DMA frees a descriptor before the codec finishes playing its last samples.
 	channel.queuedUntil.push(channel.playbackEnd - 100);
 	if (volume >= 0) channel.volume = volume;
@@ -46,7 +46,7 @@ export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null
 	if (!channel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
 	if (channel.queuedUntil.length >= 2 || channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
 	if (buffer && buffer.available < channel.sampleCount * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
-	const result = buffer ? queueSrc(channel, now, volume, buffer) : 0;
+	const result = buffer ? queueSrc(audio, channel, now, volume, buffer) : 0;
 	// A second drain can arrive after the DMA descriptor was freed, while its final samples are still playing.
 	const deadline = channel.queuedUntil[0] ?? channel.playbackEnd;
 	if (deadline <= now) return 0;

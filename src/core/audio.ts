@@ -67,11 +67,15 @@ export interface SrcChannel {
 export class PspAudio implements Component {
     //private context: AudioContext = null;
     private lastId: number = 0;
+    private configuredOutputFrequency?: number;
     playingChannels = new SortedSet<PspAudioChannel>();
     srcChannel: SrcChannel | null = null;
 
     constructor() {
     }
+
+    get outputFrequency() { return this.configuredOutputFrequency ?? 44100; }
+    set outputFrequency(value: number) { this.configuredOutputFrequency = value; }
 
     createChannel(clocked = false) {
         return new PspAudioChannel(this.lastId++, this, clocked);
@@ -80,7 +84,7 @@ export class PspAudio implements Component {
     reserveSrcChannel(sampleCount: number, frequency: number) {
         const channel = this.createChannel(true);
         this.srcChannel = {
-            channel, sampleCount, frequency: frequency || 44100,
+            channel, sampleCount, frequency,
             volume: 0, queuedUntil: [], playbackEnd: 0, completion: false, waiting: false,
         };
         channel.start();
@@ -107,7 +111,7 @@ export class PspAudio implements Component {
     }
 
     getChannelFrequency(id: number) {
-        if (this.srcChannel?.channel.id === id) return this.srcChannel.frequency;
+        if (this.srcChannel?.channel.id === id) return this.srcChannel.frequency || this.outputFrequency;
         return this.playingChannels.elements.find(channel => channel.id === id)?.frequency ?? 44100;
     }
 
@@ -117,6 +121,7 @@ export class PspAudio implements Component {
 
     register() {
         this.lastId = 0;
+        this.configuredOutputFrequency = undefined;
     }
 
     unregister() {

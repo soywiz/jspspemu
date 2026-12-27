@@ -20,6 +20,7 @@ import './format/zipTest';
 import './format/vagTest';
 import './hle/atracTest';
 import './hle/audioInputTest';
+import './hle/audioFrequencyTest';
 import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/kernelDmaTest';

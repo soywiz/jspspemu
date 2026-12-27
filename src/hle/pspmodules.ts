@@ -105,6 +105,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceAtrac3plus);
 	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
+	manager.registerReexports('sceAudio', 'sceAudioRouting', [0x28235C56, 0x36FD8AA9, 0x39240E7D, 0xBB548475]);
 	manager.registerAlias('sceUsbMic_driver', 'sceUsbMic');
 	manager.registerModule(sceAudiocodec);
 	manager.registerModule(sceMeMemory);
@@ -173,6 +174,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceUmdUser);
 	manager.registerModule(sceUtility);
 	manager.registerModule(sceVaudio);
+	manager.registerAlias('sceVaudio_driver', 'sceVaudio');
 	manager.registerClass(sceVideocodec);
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
