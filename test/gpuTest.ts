@@ -2040,14 +2040,15 @@ describe('gpu', () => {
             const full = pipeline(0);
             const fast = pipeline(mesh);
             assert.notEqual(fast, full);
-            assert.equal(pipeline(mesh | Effect.Lighting | Effect.Fog), fast);
+            assert.equal(pipeline(mesh | Effect.Lighting | Effect.Fog | Effect.Dither), fast);
             const mask = fast.fragment!.constants!.effectMask;
             assert.equal(mask & mesh, mesh);
+            assert.equal(mask & Effect.Dither, Effect.Dither);
             assert.equal(mask, fast.vertex.constants!.effectMask);
             assert.equal(fast.vertex.constants!.requiredEffects, Effect.Triangle | Effect.Textured);
             assert.equal(fast.fragment!.constants!.requiredEffects, fast.vertex.constants!.requiredEffects);
             assert.equal(pipeline(mesh | Effect.Projection), fast);
-            for (const bit of [Effect.TexturePlane, Effect.Through, Effect.Feedback, Effect.StripUV, Effect.Dither]) {
+            for (const bit of [Effect.TexturePlane, Effect.Through, Effect.Feedback, Effect.StripUV]) {
                 assert.equal(mask & bit, 0);
                 assert.equal(pipeline(mesh | bit), full);
             }

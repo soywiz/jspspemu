@@ -197,7 +197,8 @@ export interface PipelineState {
 const meshRequired = Effect.Triangle | Effect.Textured;
 const spriteRequired = Effect.Through | Effect.Sprite | Effect.Textured | Effect.SpritePlane;
 const commonEffects = Effect.Depth | Effect.ClampDepth | Effect.Magnify | Effect.StencilBlend;
-const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog | Effect.CullStrip | Effect.Projection;
+const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog | Effect.CullStrip | Effect.Projection |
+    Effect.Dither;
 const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
 const shaderConstants = {
     mesh: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired},
