@@ -111,6 +111,46 @@ describe('Dynarec regions', () => {
         assert.equal(state.hasVfpuPrefix, false);
     });
 
+    it('emits raw VFPU moves while keeping the masked and invalid source latch semantics', () => {
+        const code = [
+            0xd0008080, // vmov.q C000, C000, with the incoming prefix state.
+            0xdc00a0e1, // Swap x/y, substitute constants in y/w.
+            0xde000400, // Keep the old z register but latch its source.
+            0xd0008080, // vmov.q C000, C000.
+            0xdc010003, // Negate the invalid w selector for a scalar.
+            0xd0000001, // vmov.s S001, S000.
+            ret, 0,
+        ];
+        function prepare(interpreted: boolean) {
+            const state = cpu();
+            state.config.interpreted = interpreted;
+            code.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+            return state;
+        }
+        const state = prepare(false);
+        const reference = prepare(true);
+        const move = state.vfpuMove.bind(state);
+        let calls = 0;
+        state.vfpuMove = (...args) => { calls++; move(...args); };
+        for (const [prefix, slowMoves] of [[undefined, 0], [0xe4, 0], [0xe1, 1]] as const) {
+            for (const current of [state, reference]) {
+                current.setPC(entry);
+                current.vfpr_i[0] = 0x7f800123;
+                current.vfpr_i[32] = -0x80000000;
+                current.vfpr_i[64] = 0xff800321;
+                current.vfpr_i[96] = 0x3f800000;
+                current.setVpfxt(0);
+                if (prefix !== undefined) current.setVpfxs(prefix);
+                CpuExecutor.executeAtPC(current);
+            }
+            assert.equal(JSON.stringify(state.vfpr_i), JSON.stringify(reference.vfpr_i));
+            assert.equal(JSON.stringify(state.vfpuSourceLatch), JSON.stringify(reference.vfpuSourceLatch));
+            assert.equal(state.hasVfpuPrefix, false);
+            assert.equal(state.vfpr_i[1], -0x80000000);
+            assert.equal(calls, slowMoves);
+        }
+    });
+
     it('only carries the old FPU condition into an immediately following branch', () => {
         function compare(op: number, left: number, right: number, gap: boolean) {
             const state = cpu();

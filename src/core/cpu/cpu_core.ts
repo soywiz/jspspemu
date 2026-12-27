@@ -361,7 +361,7 @@ export class CpuState extends Instruction {
 	vfpr: Float32Array = new Float32Array(this.vfpr_Buffer);
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
 	vfprc = new Int32Array(initialVfpuControl);
-    private vfpuSourceLatch: Int32Array = new Int32Array(4);
+    vfpuSourceLatch: Int32Array = new Int32Array(4);
     private vfpuBranchPreviousCc = 0;
     private vfpuBranchWritePc = -1;
     private vfpuReadPreviousCc = 0;

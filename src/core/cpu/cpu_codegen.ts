@@ -422,8 +422,32 @@ export class InstructionAst {
 	vone(i: Instruction) { return this.initVfpuVector(i, 0x55); }
 
 	vmov(i: Instruction) {
+        const source = this._vpfxs.known ? this._vpfxs.value : 0xe4;
+        const destination = this._vpfxd.known ? this._vpfxd.value : 0;
+        const guards: ANodeExpr[] = [];
+        if (!this._vpfxs.known) guards.push(ast.raw(`state.vfprc[${VFPU_CTRL.SPREFIX}] === 0xe4`));
+        if (!this._vpfxd.known) guards.push(ast.raw(`state.vfprc[${VFPU_CTRL.DPREFIX}] === 0`));
+
         this.eatPrefixes();
-        return call_stm(`state.${CpuStateFields.vfpuMove}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
+        const fallback = call_stm(`state.${CpuStateFields.vfpuMove}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO)]);
+        if (destination & 0x55) return fallback;
+
+        const input = readVector_i(i.VS, i.ONE_TWO), output = getVectorRegs(i.VD, i.ONE_TWO);
+        const reads: ANodeStm[] = [], writes: ANodeStm[] = [];
+        for (let lane = 0; lane < output.length; lane++) {
+            const temporary = `moveLane${lane}`;
+            const bits = ast.raw(temporary);
+            reads.push(ast.allocVar(temporary, VfpuPrefixes.transformRead(lane, source, input, true)));
+            // An invalid short-vector swizzle writes signed zero without replacing the source latch.
+            if ((source & (1 << (12 + lane))) || ((source >>> (lane * 2)) & 3) < input.length) {
+                writes.push(assign_stm(ast.raw(`state.${CpuStateFields.vfpuSourceLatch}[${lane}]`), bits));
+            }
+            if (!(destination & (1 << (8 + lane)))) writes.push(assign_stm(vfpr_i(output[lane]), bits));
+        }
+        const direct = stms([...reads, ...writes, _if(ast.raw('state.hasVfpuPrefix'),
+            call_stm(`state.${CpuStateFields.eatPrefixes}`, []))]);
+        if (!guards.length) return direct;
+        return _if(guards.length === 1 ? guards[0] : binop(guards[0], '&&', guards[1]), direct, fallback);
     }
 	vrcp(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Reciprocal); }
 	vmul(i: Instruction) { return this.vfpuMultiply(i, false); }
