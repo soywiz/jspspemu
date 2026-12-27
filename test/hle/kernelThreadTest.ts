@@ -73,5 +73,60 @@ describe('PSP kernel thread exports', () => {
                 emulator.stop();
             }
         });
+
+        it(`keeps stable per-thread kernel TLS and releases it on deletion on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager, memoryManager} = emulator.context;
+                const caller = threadManager.create('KTLS caller', 0, 0x20, 0x2000, PspThreadAttributes.Kernel, memoryManager.kernelPartition);
+                const peer = threadManager.create('KTLS peer', 0, 0x20, 0x2000, PspThreadAttributes.Kernel, memoryManager.kernelPartition);
+                caller.id = threadManager.threadUids.allocate(caller);
+                peer.id = threadManager.threadUids.allocate(peer);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, caller.state);
+                const ktls = (nid: number, ...args: number[]) => call('ThreadManForKernel', nid, ...args);
+                const entry = 0x08830000, out = entry + 0x100;
+                // sw a0,0(a1); lw t0,0(a0); sw t0,4(a1); sw gp,8(a1); jr ra; nop
+                [0xACA40000, 0x8C880000, 0xACA80004, 0xACBC0008, 0x03E00008, 0].forEach((word, index) => memory.sw(entry + index * 4, word));
+                memory.memset(out, 0, 12);
+                assert.equal(ktls(0x04E72261, 0, 0, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE);
+                state.GP = 0x12345678;
+                const id = ktls(0x04E72261, 32, entry, out);
+                assert.ok(id < 16);
+                state.GP = 0xABCDEF00;
+
+                assert.equal(ktls(0x3AD875C3, id, peer.id, 0), 0);
+                assert.equal(ktls(0x3AD875C3, id, peer.id, 2), 0);
+                const first = ktls(0xA249EAAE, id);
+                const second = ktls(0x3AD875C3, id, peer.id, 1);
+                assert.ok(first !== 0 && second !== 0 && first !== second);
+                assert.ok(memory.readBytes(first, 32).every(byte => byte === 0));
+                assert.ok(memory.readBytes(second, 32).every(byte => byte === 0));
+                memory.sw(first, 0x456789AB);
+                memory.sw(second, 0x3456789A);
+                assert.equal(ktls(0xA249EAAE, id), first);
+                assert.equal(ktls(0x3AD875C3, id, peer.id, 0), second);
+                assert.equal(ktls(0xD198B811, id), SceKernelErrors.ERROR_KERNEL_KTLS_IS_BUSY);
+
+                assert.equal(ktls(0x9FA03CD3, peer.id), 0);
+                assert.equal(memory.lwu(out), second);
+                assert.equal(memory.lwu(out + 4), 0x3456789A);
+                assert.equal(memory.lwu(out + 8), 0x12345678);
+                assert.equal(state.GP >>> 0, 0xABCDEF00);
+                assert.equal(ktls(0x3AD875C3, id, peer.id, 1), 0);
+                caller.delete();
+                assert.equal(memory.lwu(out), first);
+                assert.equal(memory.lwu(out + 4), 0x456789AB);
+
+                const observer = threadManager.create('KTLS observer', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const observerGuest = syscallFixture(interpreted, emulator.context, observer.state).call;
+                assert.equal(observerGuest('ThreadManForKernel', 0xD198B811, id), 0);
+                assert.equal(observerGuest('ThreadManForKernel', 0xA249EAAE, id), 0);
+                assert.equal(observerGuest('ThreadManForKernel', 0x04E72261, 16, 0, 0), id);
+            } finally {
+                emulator.stop();
+            }
+        });
     }
 });

@@ -16,6 +16,7 @@ import {sceReg} from "../src/hle/module/sceReg";
 import {Uri} from "../src/hle/manager/file";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
+import {ThreadManForUser as ThreadTls} from "../src/hle/module/threadman/ThreadManForUser_tls";
 import {FileOpenFlags} from "../src/hle/vfs/vfs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {assert, describe, it} from "./@microtest";
@@ -174,6 +175,36 @@ describe('save states', () => {
             const restoredImpose = restored.manager.getByName('sceImpose').getInstance(sceImpose)!;
             assert.equal(restoredImpose.sceImposeChanges(), 0);
             assert.equal(restoredImpose.sceImposeGetParam(1), 30);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('restores kernel TLS slots and their thread-owned memory in a fresh runtime', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const {threadManager, memory} = original.context;
+            const owner = threadManager.create('Saved KTLS', 0, 0x20);
+            owner.id = threadManager.threadUids.allocate(owner);
+            const tls = original.manager.getByName('ThreadManForKernel').getInstance(ThreadTls)!;
+            const id = tls.sceKernelAllocateKTLS(owner.state, 32, 0, 0);
+            const address = tls.sceKernelGetKTLS(owner, id);
+            assert.ok(address !== 0);
+            memory.sw(address, 0x12345678);
+            const modules = original.manager.initializedModules;
+            modules.forEach(name => restored.manager.getByName(name));
+            threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+
+            const bytes = encodeState(original.context, original.bindings, 'kernel-tls', 0, false, undefined, modules);
+            decodeState(bytes, restored.bindings, 'kernel-tls').restore();
+            const restoredOwner = restored.context.threadManager.threadUids.get(owner.id)!;
+            const restoredTls = restored.manager.getByName('ThreadManForKernel').getInstance(ThreadTls)!;
+            assert.equal(restoredTls.sceKernelGetKTLS(restoredOwner, id), address);
+            assert.equal(restored.context.memory.lwu(address), 0x12345678);
+            restoredOwner.delete();
+            assert.equal(restoredTls.sceKernelFreeKTLS(id), 0);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();

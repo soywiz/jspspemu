@@ -8,6 +8,8 @@ import {MemoryManager} from '../../src/hle/manager/memory';
 import {ModuleManager} from '../../src/hle/manager/module';
 import {registerModulesAndSyscalls} from '../../src/hle/pspmodules';
 
+const nextStubAddress = new WeakMap<EmulatorContext, number>();
+
 export function syscallFixture(interpreted: boolean, context = new EmulatorContext(), threadState?: CpuState) {
     const memory = context.memory ??= getMemoryInstance();
     context.memoryManager ??= new MemoryManager(context.kernelObjects, memory.mainRamSize);
@@ -28,7 +30,8 @@ export function syscallFixture(interpreted: boolean, context = new EmulatorConte
             const fn = modules.findByName(library)?.getByNid(nid);
             if (!fn) throw new Error(`Missing export ${library}/0x${nid.toString(16)}`);
             const id = syscalls.register(fn);
-            address = 0x08810000 + stubs.size * 8;
+            address = nextStubAddress.get(context) ?? 0x08810000;
+            nextStubAddress.set(context, address + 8);
             memory.writeInt32(address, 0x03e00008); // jr $ra
             memory.writeInt32(address + 4, (id << 6) | 0x0c); // syscall in the import stub's delay slot
             stubs.set(key, address);

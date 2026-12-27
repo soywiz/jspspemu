@@ -15,6 +15,7 @@ import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
 import {registerStateCallback, registerStatePrototype} from "../../global/state_callback";
 import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./memory";
+import type {KernelTlsManager} from "./kernelTls";
 import {
     CpuConfig,
     CpuSpecialAddresses,
@@ -207,6 +208,7 @@ export class Thread {
 
 	delete() {
         this.manager.deleteThreadCallbacks(this);
+        this.manager.kernelTls?.releaseOwnedBy(this, this.manager.current?.state ?? this.state);
 		if (this.attributes & PspThreadAttributes.ClearStack) {
 			this.state.memory.memset(this.stackPartition.low, 0, this.stackPartition.size);
 		}
@@ -653,6 +655,7 @@ export class ThreadManager implements Component {
     readonly mailboxes: MailboxManager;
     readonly messagePipes: MessagePipeManager;
     readonly tlsPools: TlsPoolManager;
+    kernelTls?: KernelTlsManager;
     readonly semaphores: SemaphoreManager;
     readonly eventFlags: EventFlagManager;
     exitWhenThreadsFinish = false;
