@@ -1,4 +1,5 @@
 import {Memory} from '../../core/memory';
+import {mediaCodecMemoryEnd, mediaCodecMemoryStart} from '../../core/media_engine';
 import {Mp3Decoder, mp3Available, prepareMp3, readMp3Frame} from '../../core/mp3';
 import type {EmulatorContext} from '../../emu/context';
 import {Stream} from '../../global/stream';
@@ -43,7 +44,7 @@ const atrac3Layouts: readonly [Atrac3Mode, number][] = [
 ];
 
 export class sceAudiocodec {
-    private readonly edram = new MemoryPartition('Media Engine codec memory', 0x0018ea90, 0x00200000, false);
+    private readonly edram = new MemoryPartition('Media Engine codec memory', mediaCodecMemoryStart, mediaCodecMemoryEnd, false);
     private readonly allocations = new Map<number, MemoryPartition>();
     private readonly decoders = new Map<number, CodecState>();
     private readonly plusPcm = new Uint8Array(8192);

@@ -24,6 +24,7 @@ import * as sceJpeg from './module/sceJpeg';
 import * as sceUsbCam from './module/sceUsbCam';
 import * as sceLibFont from './module/sceLibFont';
 import * as sceMp3 from './module/sceMp3';
+import * as sceMeMemory from './module/sceMeMemory';
 import * as sceMpeg from './module/sceMpeg';
 import * as sceMp4 from './module/sceMp4';
 import * as sceMpegbase from './module/sceMpegbase';
@@ -93,6 +94,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
 	manager.registerModule(sceAudiocodec);
+	manager.registerModule(sceMeMemory);
 	manager.registerModule(sceCcc);
 	manager.registerModule(sceClockgen);
 	manager.registerModule(sceCtrl);

@@ -9,6 +9,7 @@ import type {WordMmio} from './memory';
 import {AudioFifo} from './audio_fifo';
 import type {PspAudio} from './audio';
 import type {KernelClock} from '../hle/manager/kernelclock';
+import {MemoryPartition, OutOfMemoryError} from '../hle/manager/memory';
 
 const bootAddress = 0x1fc00000;
 const sysregAddress = 0x1c100000;
@@ -21,6 +22,8 @@ const mediaEngineEntry = 0xbfc00040;
 const haltOpcode = 0x70000000;
 const engineClockMHz = 222;
 const sliceMicroseconds = 64;
+export const mediaCodecMemoryStart = 0x0018ea90;
+export const mediaCodecMemoryEnd = 0x00200000;
 
 class MediaEngineMemory extends Memory {
     private readonly ram: Int32Array;
@@ -33,6 +36,8 @@ class MediaEngineMemory extends Memory {
 
     reset() { this.ram.fill(0); this.vme.fill(0); return this; }
     resetVme() { this.vme.fill(0); }
+    get ramSize() { return this.ram.byteLength; }
+    clearRam(address: number, size: number) { new Uint8Array(this.ram.buffer).fill(0, address, address + size); }
 
     private local(address: number, value?: number) {
         const physical = address & Memory.MASK;
@@ -78,6 +83,7 @@ export class MediaEngine implements WordMmio {
     private readonly protection = new Int32Array(0x50 / 4);
     private interruptMask = 0;
     private readonly memory: MediaEngineMemory;
+    private heap?: MemoryPartition;
     readonly audioFifo: AudioFifo;
     private state?: CpuState;
     private cancelSlice?: () => void;
@@ -90,6 +96,27 @@ export class MediaEngine implements WordMmio {
         // the firmware's ready mailbox value before parking the secondary CPU.
         this.boot.set([0x3c1abfc0, 0x241bfffc, 0xaf5b0700, haltOpcode], 0x40 / 4);
         this.boot[0x700 / 4] = -4;
+    }
+
+    allocateMemory(size: number, clear = false) {
+        if (!Number.isInteger(size) || size <= 0 || size > this.memory.ramSize) return 0;
+        if (!this.heap) {
+            this.heap = new MemoryPartition('Media Engine RAM', 0x10000, this.memory.ramSize, false);
+            this.heap.allocateSet(mediaCodecMemoryEnd - mediaCodecMemoryStart, mediaCodecMemoryStart, 'Audiocodec');
+        }
+        try {
+            const block = this.heap.allocateLow(size, 'Media Engine buffer', 64);
+            if (clear) this.memory.clearRam(block.low, size);
+            return block.low;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+    }
+
+    freeMemory(address: number) {
+        if (address === mediaCodecMemoryStart) return;
+        this.heap?.childPartitions.find(block => block.allocated && block.low === address)?.deallocate();
     }
 
     get vmeClocked() {
