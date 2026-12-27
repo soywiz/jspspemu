@@ -11,7 +11,7 @@ enum MemoryPartitions {
     UserStacks = 6,
 }
 
-const memoryBlockAlignment = 256;
+export const memoryBlockAlignment = 256;
 
 export enum MemoryAnchor {
     Low = 0,

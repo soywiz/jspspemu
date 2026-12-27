@@ -90,6 +90,39 @@ export class Integer64 {
 		return this.add(other.negate());
 	}
 
+    divideUnsigned(divisor: Integer64) {
+        if (divisor.isZero()) throw new RangeError("Division by zero");
+        let quotientLow = 0;
+        let quotientHigh = 0;
+        let remainder = Integer64.ZERO;
+        const divisorHigh = divisor.high >>> 0;
+        for (let bit = 63; bit >= 0; bit--) {
+            const input = bit >= 32 ? (this.high >>> (bit - 32)) & 1 : (this.low >>> bit) & 1;
+            remainder = Integer64.fromBits((remainder.low << 1) | input, (remainder.high << 1) | (remainder.low >>> 31));
+            const high = remainder.high >>> 0;
+            if (high > divisorHigh || (high === divisorHigh && remainder.lowUnsigned >= divisor.lowUnsigned)) {
+                remainder = remainder.sub(divisor);
+                if (bit < 32) quotientLow |= 1 << bit;
+                else quotientHigh |= 1 << (bit - 32);
+            }
+        }
+        return {quotient: Integer64.fromBits(quotientLow, quotientHigh), remainder};
+    }
+
+    toUnsignedString(radix: number) {
+        if (radix < 2 || radix > 36) throw new RangeError("Invalid radix");
+        if (this.high === 0) return this.lowUnsigned.toString(radix);
+        const base = Integer64.fromInt(radix);
+        let value: Integer64 = this;
+        let text = "";
+        do {
+            const {quotient, remainder} = value.divideUnsigned(base);
+            text = remainder.lowUnsigned.toString(radix) + text;
+            value = quotient;
+        } while (!value.isZero());
+        return text;
+    }
+
 	add(other: Integer64): Integer64 {
         const a48 = this._high >>> 16;
         const a32 = this._high & 0xFFFF;
