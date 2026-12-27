@@ -32,6 +32,7 @@ import './hle/netLibcTest';
 import './hle/kernelEventsTest';
 import './hle/kernelUtilsTest';
 import './hle/kernelAliasTest';
+import './hle/registryTest';
 import './hle/fontTest';
 import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
