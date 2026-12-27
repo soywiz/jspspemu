@@ -495,6 +495,32 @@ describe("cpu_interpreter", () => {
         }
     });
 
+    it('uses reusable scratch for precise VFPU matrices with active prefixes', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const size = VectorSize.Pair, regs = getMatrixRegs(0, size);
+        const run = () => {
+            state.initVfpuMatrix(0, size, 0x3f800000, 0);
+            state.initVfpuMatrix(4, size, 0x3f800000, 0);
+            state.vfpr[8] = 2;
+            state.setVpfxs(0xe1); // Swaps the first two lanes of the final row.
+            state.vfpuMatrixScale(0, 0, 8, size);
+            state.vfpuMatrixMultiply(0, 0, 4, size);
+            state.setVpfxd(1 << 8);
+            state.vfpuMatrixMove(0, 0, size);
+            state.vfpr[8] = 3;
+            state.vfpr[40] = 5;
+            state.vfpuTransformVector(8, 0, 8, size, size);
+            assert.equal(state.hasVfpuPrefix, false);
+        };
+        const allocate = () => { throw new Error('VFPU instruction allocated a temporary array'); };
+        Object_definePropertyTemporarilly(Array, 'from', {configurable: true, value: allocate}, () =>
+            Object_definePropertyTemporarilly(Array.prototype, 'slice', {configurable: true, value: allocate}, () =>
+                Object_definePropertyTemporarilly(Array.prototype, 'map', {configurable: true, value: allocate}, run)));
+        assert.equal(regs.map(reg => state.vfpr[reg]).join(), '2,2,0,0');
+        assert.equal(state.vfpr[8], 16);
+        assert.equal(state.vfpr[40], 0);
+    });
+
     it('preserves matrix bits and multiply signs on the fast VFPU path', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';
