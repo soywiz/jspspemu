@@ -2264,6 +2264,52 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('restores RGB565 rows above a pending draw from a resident snapshot', async () => {
+        const {state, memory} = atlas();
+        const {data} = state, width = 64, rows = 272, scale = 4;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.FRAMEBUFPTR] = address & 0xffffff;
+        data[Op.FRAMEBUFWIDTH] = 0x040000 | width;
+        data[Op.SCISSOR1] = 8 << 10;
+        data[Op.SCISSOR2] = 63 | (15 << 10);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const device = driver['device'];
+            driver['frame'].dispose();
+            const frame = driver['frame'] = new Framebuffer(device, driver['context'], memory, driver.stats,
+                scale, false, {} as LazyFramebufferReadback);
+            frame.allowEarlyColorRestore = true;
+            const plane = 512 * rows;
+            const packed = device.createBuffer({size: plane * 10, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const rgb565 = new Uint16Array(packed.getMappedRange(), plane * 8);
+            for (let y = 0; y < rows; y++) {
+                rgb565.fill(y < 8 ? 0x001f : y < 16 ? 0x07e0 : 0xf800, y * 512, y * 512 + width);
+            }
+            packed.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => packed.destroy(), packed);
+            frame['storeColor']({address, stride: width, width, rows, format: PixelFormat.RGBA_5650,
+                bytes: 2, size: width * rows * 2, truncated: false}, snapshot, 0, rows);
+            snapshot.release();
+
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            assert.equal(frame['validColorRows']?.first, 8);
+            assert.equal(frame['validColorRows']?.end, 16);
+            // The first restore is still queued in the caller's encoder.
+            frame.ensureColorRows(4 * scale, 4 * scale);
+            frame.ensureColorRows(16 * scale, 8 * scale);
+            device.queue.submit([encoder.finish()]);
+            const color = await pixels(driver);
+            for (let y = 0; y < 24 * scale; y++) {
+                assert.equal(color(32, y), y < 8 * scale ? 0x0000ff : y < 16 * scale ? 0x00ff00 : 0xff0000);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps neighbouring texels out of aligned, half-pixel and stretched sprites', async () => {
         const {state, memory, buffer} = atlas();
         const sprite = (x: number, size: number, offset = 0) => [

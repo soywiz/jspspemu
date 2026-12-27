@@ -2053,18 +2053,18 @@ export class Framebuffer {
         }
     }
 
-    private restoreRemainingColorRows(target: ColorTarget, first: number, neededEnd: number) {
+    private restoreColorRowsEarly(target: ColorTarget, first: number, end: number, neededFirst: number, neededEnd: number) {
         if (!this.allowEarlyColorRestore || !this.allowLazyReadback || !this.restoreRGBA || this.ratio <= 1 ||
             target.format !== PixelFormat.RGBA_5650 || target.width !== target.stride || target.width > drawWidth / 2) return false;
         const pitch = target.stride * target.bytes;
-        const start = target.address + first * pitch, end = target.address + neededEnd * pitch;
+        const low = target.address + neededFirst * pitch, high = target.address + neededEnd * pitch;
         if (![...this.colorWrites.keys()].some(write =>
-            write.start < end && start < write.end && this.memory.pendingVramRanges(write, start, end).length)) return false;
+            write.start < high && low < write.end && this.memory.pendingVramRanges(write, low, high).length)) return false;
         // Earlier draws in the pending encoder only use the valid rows.
         // Restore the remaining rows ahead of those draws using their own
         // buffers, so an inline restore already encoded there stays intact.
         const encoder = this.device.createCommandEncoder();
-        if (!this.restoreColorFromSnapshots(target, encoder, first, target.rows, true)) return false;
+        if (!this.restoreColorFromSnapshots(target, encoder, first, end, true)) return false;
         this.device.queue.submit([encoder.finish()]);
         return true;
     }
@@ -2076,7 +2076,9 @@ export class Framebuffer {
         const end = Math.min(target.rows, Math.ceil((y + height) / this.ratio));
         if (first === end) return;
         const empty = valid.first >= valid.end;
-        if (end > valid.end && (empty || first >= valid.first) && this.restoreRemainingColorRows(target, empty ? first : valid.end, end)) {
+        const missingFirst = empty ? first : valid.end;
+        if (end > valid.end && (empty || first >= valid.first) &&
+            this.restoreColorRowsEarly(target, missingFirst, target.rows, missingFirst, end)) {
             valid.first = Math.min(first, valid.first);
             valid.end = target.rows;
             if (valid.first === 0) this.validColorRows = undefined;
@@ -2093,7 +2095,10 @@ export class Framebuffer {
             valid.first = first;
             valid.end = end;
         } else {
-            if (first < valid.first) this.uploadColorRows(target, first, valid.first);
+            if (first < valid.first) {
+                if (this.restoreColorRowsEarly(target, 0, valid.first, first, valid.first)) valid.first = 0;
+                else this.uploadColorRows(target, first, valid.first);
+            }
             if (end > valid.end) this.uploadColorRows(target, valid.end, end);
             valid.first = Math.min(valid.first, first);
             valid.end = Math.max(valid.end, end);
