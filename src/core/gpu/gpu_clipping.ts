@@ -29,18 +29,26 @@ function equalWords(a: Uint32Array, b: Uint32Array) {
 }
 
 export class GeClipCache {
-    // A scene can be followed by dozens of short transfers before the next
-    // frame. Keep those transfers from truncating the scene's per-slot cache.
-    // The split only controls eviction. Every hit still checks the full input.
-    private readonly small: (ClipCacheEntry | undefined)[] = [];
-    private readonly large: (ClipCacheEntry | undefined)[] = [];
-    private entries = this.large;
+    private readonly histories = new Map<number, (ClipCacheEntry | undefined)[]>();
+    private entries: (ClipCacheEntry | undefined)[] = [];
 
     begin(count: number) {
-        this.entries = count < 16 ? this.small : this.large;
-        this.entries.length = count;
+        // A scene, its effects, and the HUD can arrive in separate transfers.
+        // Allow small changes in batch count and bound the retained transfers.
+        // Every hit still checks the full source data and clipping state.
+        const key = count < 16 ? 0 : Math.ceil(count / 32);
+        const history = this.histories.get(key) ?? [];
+        this.histories.delete(key);
+        if (this.histories.size >= 5) this.histories.delete(this.histories.keys().next().value!);
+        this.histories.set(key, history);
+        history.length = count;
+        this.entries = history;
     }
-    clear() { this.small.length = this.large.length = 0; }
+
+    clear() {
+        this.histories.clear();
+        this.entries = [];
+    }
     forget(slot: number) { this.entries[slot] = undefined; }
 
     clip(slot: number, state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,

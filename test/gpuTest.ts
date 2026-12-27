@@ -2461,7 +2461,7 @@ describe('gpu', () => {
         }
     });
 
-    it('keeps mesh clipping across interleaved small GE transfers and discards both histories on clear', () => {
+    it('keeps mesh clipping across interleaved GE transfers and discards their histories on clear', () => {
         const cache = new GeClipCache();
         const state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
@@ -2474,10 +2474,14 @@ describe('gpu', () => {
         };
         const scene = draw(120, 45);
         const overlay = draw(5, 1);
-        assert.ok(scene && overlay);
+        const reflected = vertices.slice();
+        new Float32Array(reflected.buffer)[0] += 0.25;
+        const reflection = draw(58, 45, reflected);
+        assert.ok(scene && overlay && reflection);
         cache.begin(1);
         cache.forget(0);
         assert.equal(draw(121, 45), scene);
+        assert.equal(draw(60, 45, reflected), reflection);
         const changed = vertices.slice();
         new Float32Array(changed.buffer)[1] = 0.25;
         const updated = draw(120, 45, changed);
@@ -2486,6 +2490,7 @@ describe('gpu', () => {
         cache.clear();
         assert.ok(draw(120, 45, changed) !== updated);
         assert.ok(draw(5, 1) !== latest);
+        assert.ok(draw(58, 45, reflected) !== reflection);
     });
 
     it('reuses clipped primitives only while their source data and transform still match', () => {
