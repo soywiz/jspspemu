@@ -1,6 +1,7 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {getMemoryInstance} from '../../src/core/memory';
+import {PspRtc} from '../../src/core/rtc';
 import {EmulatorContext} from '../../src/emu/context';
 import {Interop} from '../../src/hle/manager/interop';
 import {MemoryManager} from '../../src/hle/manager/memory';
@@ -12,8 +13,9 @@ export function syscallFixture(interpreted: boolean) {
     const memory = context.memory = getMemoryInstance();
     context.memoryManager = new MemoryManager(context.kernelObjects, memory.mainRamSize);
     context.interop = new Interop();
+    context.rtc = new PspRtc();
     const syscalls = new SyscallManager(context);
-    const modules = new ModuleManager(context);
+    const modules = context.moduleManager = new ModuleManager(context);
     registerModulesAndSyscalls(syscalls, modules);
     const state = new CpuState(memory, syscalls, new CpuConfig(interpreted));
     const stubs = new Map<string, number>();
