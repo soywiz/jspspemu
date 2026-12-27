@@ -98,7 +98,7 @@ describe('WebGPU framebuffer restore', () => {
                 src.unmap();
                 device.queue.writeTexture({texture: frame.depth, aspect: 'stencil-only'},
                     new Uint8Array(frame.width * frame.height).fill(0xef), {bytesPerRow: frame.width}, [frame.width, frame.height]);
-                frame['depthSurface'].pendingStencil = frame['surface'].stencil!;
+                frame['depthSurface'].pendingStencil = frame['surface'];
                 const input = new FramebufferSnapshot(() => { throw new Error('Downloaded source'); }, () => src.destroy(), src);
                 frame.markColorRows(0, frame.height);
                 frame['depthStride'] = drawWidth;
@@ -1496,7 +1496,9 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('keeps restored stencil backed until a render pass changes it', async () => {
+    for (const aliased of [false, true]) it(aliased
+        ? 'discards a 16-bit stencil backup after RGB565 supersedes its VRAM'
+        : 'keeps stencil on the depth plane while drawing to a disjoint RGB565 target', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -1511,8 +1513,8 @@ describe('WebGPU framebuffer restore', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.FRAMEBUFWIDTH] = 128;
         data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
-        const submitColor = (encoder: GPUCommandEncoder) => {
-            frame.markColorRows(0, 2);
+        const submitColor = (encoder: GPUCommandEncoder, height = 2) => {
+            frame.markColorRows(0, height);
             frame.stage(encoder, true);
             device.queue.submit([encoder.finish()]);
             assert.equal(frame.readback(), true);
@@ -1523,14 +1525,25 @@ describe('WebGPU framebuffer restore', () => {
             submitColor(restore);
             assert.equal(frame['depthSurface'].pendingStencil, undefined);
 
-            const stencil = frame['surface'].stencil!;
+            const owner = frame['surface'];
+            const stencil = owner.stencil!;
             const clear = device.createCommandEncoder();
             clear.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...frame.pass.depthStencilAttachment!,
                 stencilLoadOp: 'clear', stencilClearValue: 0xcd}}).end();
             frame.markStencilWritten();
             submitColor(clear);
-            assert.equal(frame['depthSurface'].pendingStencil, stencil);
+            assert.ok(frame['depthSurface'].pendingStencil);
 
+            data[GpuOpCodes.FRAMEBUFPTR] = aliased ? 0 : 0x40000;
+            data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+            const rgb = device.createCommandEncoder();
+            frame.select(state, false, rgb);
+            frame.ensureColorRows(0, 4, rgb);
+            submitColor(rgb, 4);
+            assert.ok(frame['depthSurface'].pendingStencil);
+            if (aliased) assert.ok(owner.write?.pending.overwritten?.length);
+
+            data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
             data[GpuOpCodes.FRAMEBUFPTR] = 0x20000;
             const next = device.createCommandEncoder();
             frame.select(state, false, next);
@@ -1538,7 +1551,7 @@ describe('WebGPU framebuffer restore', () => {
             next.copyBufferToBuffer(stencil, 0, read, 0, 4);
             device.queue.submit([next.finish()]);
             await read.mapAsync(GPUMapMode.READ);
-            assert.equal(new Uint32Array(read.getMappedRange())[0], 0xcdcdcdcd);
+            assert.equal(new Uint32Array(read.getMappedRange())[0], aliased ? 0 : 0xcdcdcdcd);
             read.destroy();
         } finally {
             frame.dispose();
