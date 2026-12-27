@@ -4,7 +4,6 @@ import {mat4} from "../../../global/math";
 // 16-byte boundary, including the individual mip levels and light vectors.
 const layout = {
     mvp: 'mat4x4f', world: 'mat4x4f', view: 'mat4x4f', texMatrix: 'mat4x4f',
-    bones: 'array<mat4x4f, 8>', lights: 'array<Light, 4>',
     globalAmbient: 'vec4f', ambient: 'vec4f', diffuse: 'vec4f', specular: 'vec4f', emissive: 'vec4f',
     lighting: 'vec4i', shade: 'vec4i', carriedNormal: 'vec4f', carriedUV: 'vec4f',
     fogColor: 'vec4f', fog: 'vec4f',
@@ -19,6 +18,7 @@ const layout = {
     mipRects: 'array<vec4i, 8>', mipScales: 'array<vec4f, 8>',
     blend: 'vec4i', fixSource: 'vec4i', fixDest: 'vec4i', writeMask: 'vec4i',
     dither: 'vec4i', alphaTest: 'vec4i', colorTest: 'vec4i', framebuffer: 'vec4i',
+    lights: 'array<Light, 4>', bones: 'array<mat4x4f, 8>',
 } as const;
 
 type Field = keyof typeof layout;
@@ -42,7 +42,14 @@ struct Draw {
 
 export class DrawParameters {
     readonly words = new Uint32Array(size);
+    private readonly baseWords = this.words.subarray(0, offsets.lights);
+    private readonly lightWords = this.words.subarray(0, offsets.bones);
     private floats = new Float32Array(this.words.buffer);
+
+    packedWords(lightingEffects: number) {
+        if (this.words[offsets.weights]) return this.words;
+        return (this.words[offsets.geometry + 3] & lightingEffects) ? this.lightWords : this.baseWords;
+    }
 
     int(name: Field, x: number, y = 0, z = 0, w = 0) {
         const i = offsets[name];

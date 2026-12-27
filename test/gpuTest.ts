@@ -2068,6 +2068,7 @@ describe('gpu', () => {
     it('uploads each geometry range once across uniform wraps and starts over on a new list', () => {
         const writes: string[] = [];
         const geometry = {}, stats = new GpuStats(), params = new DrawParameters();
+        params.int('weights', 1);
         const stride = (params.words.byteLength + 255) & ~255;
         const pass = {
             end() {}, setIndexBuffer() {}, setPipeline() {}, setScissorRect() {},
@@ -2104,8 +2105,9 @@ describe('gpu', () => {
         assert.equal(stats.webgpuUploadBytes, 16 + 4 * stride);
     });
 
-    it('reuses unchanged WebGPU bindings within a pass and rebinds them on the next pass', () => {
+    it('packs unlit, environment-mapped and skinned uniforms while reusing pass bindings', () => {
         const calls: string[] = [];
+        const offsets: number[] = [];
         const pass = {
             end: () => calls.push('end'),
             setIndexBuffer: () => calls.push('indices'),
@@ -2113,7 +2115,10 @@ describe('gpu', () => {
             setScissorRect: () => calls.push('scissor'),
             setStencilReference: () => calls.push('stencil'),
             setBlendConstant: () => calls.push('blend'),
-            setBindGroup: (index: number) => calls.push(index === 0 ? 'uniforms' : 'image'),
+            setBindGroup: (index: number, _group: unknown, dynamic?: number[]) => {
+                calls.push(index === 0 ? 'uniforms' : 'image');
+                if (dynamic) offsets.push(dynamic[0]);
+            },
             drawIndexed: () => calls.push('draw'),
         };
         const pipeline = {};
@@ -2129,13 +2134,20 @@ describe('gpu', () => {
         };
         const rect = {x: 0, y: 0, width: 480, height: 272};
         commands.draw(state, rect, 0, 3, 42, 0x112233);
+        commands.params.int('geometry', 0, 0, 0, Effect.Environment);
         commands.draw(state, {...rect}, 3, 3, 42, 0x112233);
+        commands.params.int('weights', 1);
         commands.draw(state, {...rect, x: 1}, 6, 3, 43, 0x112233);
         commands['endPass']();
         commands.draw(state, {...rect, x: 1}, 9, 3, 43, 0x112233);
         assert.equal(calls.join(','),
             'indices,pipeline,scissor,stencil,blend,uniforms,image,draw,uniforms,draw,' +
             'scissor,stencil,uniforms,draw,end,indices,pipeline,scissor,stencil,blend,uniforms,image,draw');
+        const full = commands.params.words.byteLength;
+        const align = (bytes: number) => (bytes + 255) & ~255;
+        const base = align(full - 8 * 64 - 4 * 96);
+        const lit = align(full - 8 * 64);
+        assert.equal(offsets.join(), [0, base, base + lit, base + lit + align(full)].join());
     });
 
     it('reuses unchanged bounding transforms while testing the current vertices', () => {

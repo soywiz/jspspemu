@@ -457,13 +457,16 @@ export class Commands {
                 this.frame.markColorRows(writtenRows.y, writtenRows.height, writtenRows.x + writtenRows.width);
             }
         }
+        // The binding spans the entire struct. Leave room for its unused
+        // tail even when the draw uploads only the fields it reads.
         if (this.uniformOffset + this.params.words.byteLength > this.uniforms.size) {
             this.submit();
             this.encoder = this.device.createCommandEncoder();
             this.uniformOffset = 0;
         }
         if (seedAlpha) this.frame.copyStencilToAlpha(this.encoder, rect);
-        this.uniformData.set(this.params.words, this.uniformOffset / 4);
+        const words = this.params.packedWords(Effect.Lighting | Effect.Environment);
+        this.uniformData.set(words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
         const pipeline = this.pipeline(state);
         if (pipeline !== this.boundPipeline) {
@@ -496,7 +499,7 @@ export class Commands {
         if (state.expandLines) pass.draw(Math.floor(count / 2) * 6, 1, first * 3);
         else if (pullStrip) pass.draw((count - 2) * 3);
         else pass.drawIndexed(count, instances, this.indexStart + first);
-        this.uniformOffset = (this.uniformOffset + this.params.words.byteLength + 255) & ~255;
+        this.uniformOffset = (this.uniformOffset + words.byteLength + 255) & ~255;
     }
 
     submit(present = false, readback = false) {
