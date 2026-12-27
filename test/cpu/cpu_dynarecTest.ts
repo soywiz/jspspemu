@@ -72,6 +72,45 @@ describe('Dynarec regions', () => {
         assert.equal(run(0), 4);
     });
 
+    it('emits VFPU sign operations with clear or known prefixes and falls back at linked entries', () => {
+        const state = cpu();
+        const code = [
+            0xd0028080, // vneg.q C000, C000, with the current prefix state.
+            0xdc0070a3, // S selects 1/2, 0, 2, z before VABS forces absolute.
+            0xde000200, // Preserve y in the destination.
+            0xd0018080, // vabs.q C000, C000.
+            ret, 0,
+        ];
+        code.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+        const runSign = state.vfpuSign.bind(state);
+        let calls = 0;
+        state.vfpuSign = (...args) => { calls++; runSign(...args); };
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr_i[0] = 0x7f800123;
+            state.vfpr_i[32] = 0;
+            state.vfpr_i[64] = 0xff800321;
+            state.vfpr_i[96] = 0x3f800000;
+        };
+
+        reset();
+        const block = state.getFunction(entry);
+        block.execute(state);
+        assert.equal(calls, 0);
+        assert.equal(state.vfpr[0], Math.fround(1 / 6));
+        assert.equal(state.vfpr_i[32], -0x80000000);
+        assert.equal(state.vfpr_i[64], 0x3e800000);
+        assert.equal(state.vfpr_i[96], 0x7f800321);
+        assert.equal(state.hasVfpuPrefix, false);
+
+        reset();
+        state.setVpfxs(0xe1);
+        block.execute(state);
+        assert.equal(calls, 1);
+        assert.equal(state.vfpr_i[32] >>> 0, 0xff800123);
+        assert.equal(state.hasVfpuPrefix, false);
+    });
+
     it('only carries the old FPU condition into an immediately following branch', () => {
         function compare(op: number, left: number, right: number, gap: boolean) {
             const state = cpu();

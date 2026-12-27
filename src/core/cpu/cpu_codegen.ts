@@ -160,7 +160,7 @@ return ast.Cast<uint>(ast.Binary(ast.GPR_s(RS), "+", Instruction.IMM14 * 4 + Off
 */
 
 class VfpuPrefixes {
-	static transformRead(n: number, info: number, values: ANodeExpr[]) {
+	static transformRead(n: number, info: number, values: ANodeExpr[], floatBits = false) {
         const sourceIndex = (info >> (0 + n * 2)) & 3;
         const sourceAbsolute = (info >> (8 + n * 1)) & 1;
         const sourceConstant = (info >> (12 + n * 1)) & 1;
@@ -168,20 +168,17 @@ class VfpuPrefixes {
 
         let value: ANodeExpr;
         if (sourceConstant) {
-			switch (sourceIndex) {
-				case 0: value = imm_f(sourceAbsolute ? (3) : (0)); break;
-				case 1: value = imm_f(sourceAbsolute ? (1 / 3) : (1)); break;
-				case 2: value = imm_f(sourceAbsolute ? (1 / 4) : (2)); break;
-				case 3: value = imm_f(sourceAbsolute ? (1 / 6) : (1 / 2)); break;
-				default: throw new Error("Invalid operation");
-			}
-		} else {
-			if (sourceIndex >= values.length) return imm_f(0);
-			value = values[sourceIndex];
-			if (sourceAbsolute) value = call('Math.abs', [value]);
-		}
+            const constants = sourceAbsolute ? [3, 1 / 3, 1 / 4, 1 / 6] : [0, 1, 2, 1 / 2];
+            const constant = constants[sourceIndex];
+            if (floatBits) return imm32(MathFloat.reinterpretFloatAsInt(sourceNegate ? -constant : constant));
+            value = imm_f(constant);
+        } else {
+            if (!floatBits && sourceIndex >= values.length) return imm_f(0);
+            value = values[sourceIndex] ?? imm32(0);
+            if (sourceAbsolute) value = floatBits ? binop_i(value, '&', 0x7fffffff) : call('Math.abs', [value]);
+        }
 
-		if (sourceNegate) value = call('MathFloat.neg', [value]);
+		if (sourceNegate) value = floatBits ? binop_i(value, '^', -0x80000000) : call('MathFloat.neg', [value]);
 		return value;
 	}
 
@@ -634,8 +631,31 @@ export class InstructionAst {
 	vnrcp(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.NegativeReciprocal); }
 
 	private vfpuSign(i: Instruction, negate: boolean) {
+        const source = this._vpfxs.known ? this._vpfxs.value : 0xe4;
+        const destination = this._vpfxd.known ? this._vpfxd.value : 0;
+        const guards: ANodeExpr[] = [];
+        if (!this._vpfxs.known) guards.push(ast.raw(`state.vfprc[${VFPU_CTRL.SPREFIX}] === 0xe4`));
+        if (!this._vpfxd.known) guards.push(ast.raw(`state.vfprc[${VFPU_CTRL.DPREFIX}] === 0`));
+
 		this.eatPrefixes();
-		return call_stm(`state.${CpuStateFields.vfpuSign}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(negate)]);
+        const fallback = call_stm(`state.${CpuStateFields.vfpuSign}`, [imm32(i.VD), imm32(i.VS), imm32(i.ONE_TWO), immBool(negate)]);
+        if (destination & 0x55) return fallback;
+
+        const input = readVector_i(i.VS, i.ONE_TWO), output = getVectorRegs(i.VD, i.ONE_TWO);
+        const reads: ANodeStm[] = [], writes: ANodeStm[] = [];
+        const prefix = source | (negate ? 0xf0000 : 0xf00);
+        for (let lane = 0; lane < output.length; lane++) {
+            if (destination & (1 << (8 + lane))) continue;
+            const temporary = `signLane${lane}`;
+            reads.push(ast.allocVar(temporary, VfpuPrefixes.transformRead(lane, prefix, input, true)));
+            writes.push(assign_stm(vfpr_i(output[lane]), ast.raw(temporary)));
+        }
+        // All reads precede all writes since the vector encodings can alias.
+        const direct = stms([...reads, ...writes, _if(ast.raw('state.hasVfpuPrefix'),
+            call_stm(`state.${CpuStateFields.eatPrefixes}`, []))]);
+        if (!guards.length) return direct;
+        const condition = guards.length === 1 ? guards[0] : binop(guards[0], '&&', guards[1]);
+        return _if(condition, direct, fallback);
 	}
 
 	private vfpuSaturate(i: Instruction, signed: boolean) {
