@@ -8,6 +8,7 @@ import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDraw
 import {Framebuffer, ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, type LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
 import {primitiveIndices, WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
+import {primitiveIndexFeature} from '../src/core/gpu/webgpu/shaders';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {PixelFormat} from '../src/core/pixelformat';
 import {MathFloat} from '../src/global/math';
@@ -54,6 +55,41 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('draws buffered texture planes with the same pixels as separate triangles', async () => {
+        const values = Float32Array.of(1,1, 4,4,0, 13,1, 40,4,0, 1,13, 4,20,0, 8,8, 40,20,0);
+        const render = async (grouped: boolean) => {
+            const {state, memory, buffer} = atlas();
+            const bytes = new Uint8Array(values.buffer), stride = 20;
+            const append = (indices: number[], primitive: PrimitiveType) => {
+                const vertices = new Uint8Array(indices.length * stride);
+                for (const [slot, index] of indices.entries()) vertices.set(bytes.subarray(index * stride, (index + 1) * stride), slot * stride);
+                buffer.addVertices(vertices, indices.length, vertices.length);
+                return buffer.createBatch(state, primitive);
+            };
+            const batches = grouped ? [append([0,1,2,3], PrimitiveType.TriangleStrip)] :
+                [append([0,1,2], PrimitiveType.Triangles), append([2,1,3], PrimitiveType.Triangles)];
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+            try {
+                const commands = driver['commands'], draw = commands.draw;
+                const draws: number[] = [];
+                commands.draw = function (...args) {
+                    draws.push(args[3]);
+                    return draw.apply(this, args);
+                };
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+                return {draws, pixel: await pixels(driver)};
+            } finally {
+                driver.dispose();
+            }
+        };
+        const adapter = await navigator.gpu.requestAdapter();
+        const separate = await render(false), grouped = await render(true);
+        assert.equal(separate.draws.join(), '3,3');
+        assert.equal(grouped.draws.join(), adapter?.features.has(primitiveIndexFeature) ? '6' : '3,3');
+        assert.notEqual(separate.pixel(30, 30), separate.pixel(155, 18));
+        for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(grouped.pixel(x, y), separate.pixel(x, y));
+    });
+
     it('matches pretransformed triangles for unsigned and non-unit bone weights', async () => {
         const mesh = async (kind: NumericEnum, weights: [number, number]) => {
             const {state, memory, buffer} = atlas();

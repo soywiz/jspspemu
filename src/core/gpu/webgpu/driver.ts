@@ -24,7 +24,7 @@ import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, renderHeight, ResidentFramebufferTexture} from './framebuffer';
 import {PresentationFilter, presentationSize, type PresentationRenderSize, type PresentationSettings} from './presentation';
-import {Effect} from './shaders';
+import {Effect, primitiveIndexFeature, texturePlaneWords} from './shaders';
 import {joinUvStrips} from './strips';
 import {LazyFramebufferReadback} from './readback';
 
@@ -403,7 +403,8 @@ export class WebGpuPspDrawDriver {
         if (!adapter) throw new Error('WebGPU is unavailable. Check your GPU driver and use HTTPS or localhost in a browser.');
         const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
         if (!context) throw new Error('Cannot initialize the WebGPU canvas.');
-        const device = await adapter.requestDevice();
+        const requiredFeatures = adapter.features.has(primitiveIndexFeature) ? [primitiveIndexFeature] : [];
+        const device = await adapter.requestDevice({requiredFeatures});
         try {
             const format = navigator.gpu.getPreferredCanvasFormat();
             context.configure({device, format, alphaMode: 'opaque',
@@ -818,6 +819,8 @@ export class WebGpuPspDrawDriver {
     private readonly texturePlaneIndices = new Uint32Array(3);
     private readonly texturePlaneNormal = new Float32Array(3);
     private readonly texturePlaneVertices = new Map<number, {x: number; y: number; stq: number[]}>();
+    private readonly texturePlaneBuffer = new Int32Array(maxTexturePlaneTriangles * texturePlaneWords);
+    private readonly texturePlaneScales = new Float32Array(this.texturePlaneBuffer.buffer);
 
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
                                   projection: boolean) {
@@ -1329,7 +1332,13 @@ export class WebGpuPspDrawDriver {
             reconstruction) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
             new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
-        const geometry = this.commands.load(vertices, elements, biases ?? merged?.uv ?? planes, image);
+        // Scaled triangles use WebGPU coverage and share a draw when their
+        // fragments do not need a fresh copy of the destination per triangle.
+        const bufferedPlanes = this.commands.canBufferTexturePlanes && texturePlanes && texturePlanes.length > 1 && texturePlanes.length * 3 === elements.length &&
+            !textureProjection && !this.preciseBlending && this.frame.ratio > 1 && !colorFeedback && !state.clearing &&
+            framebufferStencilBits !== 4 && !biases && !merged && !planes && !rasterized
+            ? this.packTexturePlanes(texturePlanes, sampling?.sliceEnd ?? 0) : undefined;
+        const geometry = this.commands.load(vertices, elements, bufferedPlanes ?? biases ?? merged?.uv ?? planes, image);
         if (biases) effects |= Effect.StripBias;
         if (image) params.int('mip', texture.mipmapMaxLevel, texture.levelMode,
             biases ? geometry.plane : texture.mipmapBias, (texture.filterMinification >>> 1) & 1);
@@ -1425,6 +1434,7 @@ export class WebGpuPspDrawDriver {
         }
         this.vertexEffects(vs, effects);
         const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component, this.preciseBlending ? 0 : effects);
+        if (bufferedPlanes) pipeline.shader = 'texturePlanes';
         if (keepColor) pipeline.writeMask = 0;
         if (clearStencil) {
             this.commands.copyDepthStencil();
@@ -1518,7 +1528,7 @@ export class WebGpuPspDrawDriver {
         const preservedMask = sharedMask ? colorMask : 0;
         let primitive = 0;
         const draw = (start: number, count: number, copiedDestination = false) => {
-            if (texturePlanes) {
+            if (texturePlanes && !bufferedPlanes) {
                 const {components: [s,t,q], raster} = texturePlanes[primitive++];
                 params.int('textureBase', s.base,t.base,q.base);
                 params.int('textureDx', s.dx,t.dx,q.dx);
@@ -1619,7 +1629,7 @@ export class WebGpuPspDrawDriver {
                 group.push({start, rect});
             }
             flush();
-        } else if ((colorFeedback && !sharedFeedback) || nibble || texturePlanes || (wrap && !groupedBounds)) {
+        } else if ((colorFeedback && !sharedFeedback) || nibble || (texturePlanes && !bufferedPlanes) || (wrap && !groupedBounds)) {
             if (rasterized?.lineEnds) {
                 let start = 0;
                 for (const end of rasterized.lineEnds) {
@@ -1632,6 +1642,40 @@ export class WebGpuPspDrawDriver {
             }
         } else draw(0, elements.length);
         return merged?.skipped;
+    }
+
+    private packTexturePlanes(planes: NonNullable<ReturnType<WebGpuPspDrawDriver['triangleTexturePlanes']>>, sliceEnd: number) {
+        // Seven four-word rows, in the same order as the shader's interpolation record.
+        const words = this.texturePlaneBuffer, scales = this.texturePlaneScales;
+        for (let i = 0; i < planes.length; i++) {
+            const {components: [s, t, q], raster} = planes[i];
+            const {coverage: [a, b, c], rightEdge} = raster!;
+            const at = i * texturePlaneWords;
+            words[at] = s.base;
+            words[at + 1] = t.base;
+            words[at + 2] = q.base;
+            words[at + 4] = s.dx;
+            words[at + 5] = t.dx;
+            words[at + 6] = q.dx;
+            words[at + 8] = s.dy;
+            words[at + 9] = t.dy;
+            words[at + 10] = q.dy;
+            scales[at + 12] = s.scale;
+            scales[at + 13] = t.scale;
+            scales[at + 14] = q.scale;
+            scales[at + 15] = sliceEnd;
+            words[at + 16] = a.base;
+            words[at + 17] = b.base;
+            words[at + 18] = c.base;
+            words[at + 19] = rightEdge ? -1 : 1;
+            words[at + 20] = a.x;
+            words[at + 21] = b.x;
+            words[at + 22] = c.x;
+            words[at + 24] = a.y;
+            words[at + 25] = b.y;
+            words[at + 26] = c.y;
+        }
+        return words.subarray(0, planes.length * texturePlaneWords);
     }
 
     private readonly texMat = mat4.create();

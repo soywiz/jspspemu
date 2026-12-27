@@ -6,7 +6,7 @@ import {geReciprocalTable, geReciprocalSqrtTable} from '../gpu_math';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {depthFormat, Framebuffer, ResidentFramebufferTexture} from './framebuffer';
 import {DrawParameters} from './parameters';
-import {Effect, geShader} from './shaders';
+import {Effect, geShader, primitiveIndexFeature} from './shaders';
 import type {TextureScaler} from './texture_scaler';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
@@ -192,7 +192,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
 export interface PipelineState {
     topology: GPUPrimitiveTopology;
     expandLines?: boolean;
-    shader?: 'mesh' | 'sprite';
+    shader?: 'mesh' | 'sprite' | 'texturePlanes';
     cullMode: GPUCullMode;
     blend?: GPUBlendComponent;
     writeMask: number;
@@ -214,6 +214,7 @@ const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
 const shaderConstants = {
     mesh: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired},
     sprite: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired},
+    texturePlanes: {bufferedTexturePlanes: 1},
 };
 
 function readsDestinationAlpha(blend?: GPUBlendComponent) {
@@ -264,13 +265,15 @@ function pipelineKey(state: PipelineState) {
     // Opaque and source-alpha meshes only vary in the four color mask
     // bits, depth write, blend enable, two cull bits, three compare bits and shader variant.
     const cull = cullMode === 'front' ? 1 : cullMode === 'back' ? 2 : 0;
+    const shader = state.shader === 'mesh' ? 1 : state.shader === 'sprite' ? 2 : state.shader === 'texturePlanes' ? 3 : 0;
     return state.writeMask | (Number(state.depthWriteEnabled) << 4) | (Number(!!blend) << 5) |
         (cull << 6) | (compare.indexOf(state.depthCompare) << 8) |
-        ((state.shader === 'mesh' ? 1 : state.shader === 'sprite' ? 2 : 0) << 11);
+        (shader << 11);
 }
 
 export class Commands {
     readonly params = new DrawParameters();
+    readonly canBufferTexturePlanes: boolean;
     private readonly module: GPUShaderModule;
     private readonly layout: GPUPipelineLayout;
     private readonly inputs: GPUBindGroupLayout;
@@ -307,11 +310,12 @@ export class Commands {
     private image!: GPUBindGroup;
 
     constructor(private device: GPUDevice, private stats: GpuStats, private scaler: TextureScaler) {
-        this.module = device.createShaderModule({label: 'PSP GE', code: geShader});
+        this.canBufferTexturePlanes = device.features.has(primitiveIndexFeature);
+        this.module = device.createShaderModule({label: 'PSP GE', code: geShader(this.canBufferTexturePlanes)});
         const vertex = GPUShaderStage.VERTEX, fragment = GPUShaderStage.FRAGMENT;
         this.inputs = device.createBindGroupLayout({entries: [
             {binding: 0, visibility: vertex | fragment, buffer: {hasDynamicOffset: true, minBindingSize: this.params.words.byteLength}},
-            {binding: 1, visibility: vertex, buffer: {type: 'read-only-storage'}},
+            {binding: 1, visibility: this.canBufferTexturePlanes ? vertex | fragment : vertex, buffer: {type: 'read-only-storage'}},
             {binding: 2, visibility: vertex | fragment, buffer: {type: 'read-only-storage'}},
         ]});
         this.images = device.createBindGroupLayout({entries: [

@@ -10,7 +10,12 @@ export enum Effect {
     CenteredLine = 536870912, ScaleDestination = 1073741824, StencilBlend = 2147483648,
 }
 
-export const geShader = /* wgsl */ `
+export const texturePlaneWords = 28;
+export const primitiveIndexFeature = 'primitive-index' as GPUFeatureName;
+
+export function geShader(primitiveIndex: boolean) {
+    return /* wgsl */ `
+${primitiveIndex ? 'enable primitive_index;' : ''}
 ${parameterStruct}
 ${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
     .map(([name, value]) => 'const ' + name + ' = ' + value + 'u;').join('\n')}
@@ -25,6 +30,7 @@ ${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
 
 override effectMask: u32 = 0xffffffffu;
 override requiredEffects: u32 = 0u;
+override bufferedTexturePlanes: bool = false;
 fn has(flag: u32) -> bool { return (((p.geometry.w & effectMask) | requiredEffects) & flag) != 0u; }
 
 struct Varyings {
@@ -456,7 +462,7 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
                 xy = (center / size - 0.5) * flips * clip.w;
             }
         }
-        if (has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0) {
+        if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0) {
             let i = select(select(2, 1, id == p.vertexIds.y), 0, id == p.vertexIds.x);
             let screen = vec2f(p.vertexX[i], p.vertexY[i]);
             let center = vec2f(dot(p.vertexX.xyz,vec3f(1.0/3.0)),dot(p.vertexY.xyz,vec3f(1.0/3.0)));
@@ -667,26 +673,43 @@ fn combine(color: vec4i, sample: vec4i) -> vec4i {
     }
     return vec4i(min(rgb,vec3i(255)),alpha);
 }
-fn planeAt(pixel: vec2i) -> vec3f {
-    let sum = p.textureBase.xyz + pixel.x * p.textureDx.xyz + pixel.y * p.textureDy.xyz;
-    return float24(vec3f(sum >> vec3u(14)) * p.textureScale.xyz);
+struct TextureInterpolation {
+    base: vec3i, dx: vec3i, dy: vec3i, scale: vec4f,
+    edgeBase: vec4i, edgeX: vec3i, edgeY: vec3i,
 }
-fn inside(pixel: vec2i) -> bool {
-    return all(p.edgeBase.xyz + pixel.x * p.edgeX.xyz + pixel.y * p.edgeY.xyz >= vec3i(0));
+fn texturePlaneWordsAt(at: u32) -> vec4u {
+    return vec4u(vertices[at],vertices[at+1u],vertices[at+2u],vertices[at+3u]);
 }
-fn spanQ(pixel: vec2i) -> f32 {
+fn textureInterpolation(at: u32) -> TextureInterpolation {
+    ${primitiveIndex ? `if (bufferedTexturePlanes) {
+        return TextureInterpolation(bitcast<vec4i>(texturePlaneWordsAt(at)).xyz,
+            bitcast<vec4i>(texturePlaneWordsAt(at+4u)).xyz, bitcast<vec4i>(texturePlaneWordsAt(at+8u)).xyz,
+            bitcast<vec4f>(texturePlaneWordsAt(at+12u)), bitcast<vec4i>(texturePlaneWordsAt(at+16u)),
+            bitcast<vec4i>(texturePlaneWordsAt(at+20u)).xyz, bitcast<vec4i>(texturePlaneWordsAt(at+24u)).xyz);
+    }` : ''}
+    return TextureInterpolation(p.textureBase.xyz, p.textureDx.xyz, p.textureDy.xyz, p.textureScale,
+        p.edgeBase, p.edgeX.xyz, p.edgeY.xyz);
+}
+fn planeAt(pixel: vec2i, plane: TextureInterpolation) -> vec3f {
+    let sum = plane.base + pixel.x * plane.dx + pixel.y * plane.dy;
+    return float24(vec3f(sum >> vec3u(14)) * plane.scale.xyz);
+}
+fn inside(pixel: vec2i, plane: TextureInterpolation) -> bool {
+    return all(plane.edgeBase.xyz + pixel.x * plane.edgeX + pixel.y * plane.edgeY >= vec3i(0));
+}
+fn spanQ(pixel: vec2i, plane: TextureInterpolation) -> f32 {
     // Mip selection is shared by a span of four pixels from the plane anchor.
     let first = ((pixel.x >> 6u) << 6u) + 8;
-    let start = select(first+48,first,p.edgeBase.w > 0);
-    let step = p.edgeBase.w * 16;
+    let start = select(first+48,first,plane.edgeBase.w > 0);
+    let step = plane.edgeBase.w * 16;
     var x = start + step;
-    if (!inside(vec2i(x,pixel.y))) {
+    if (!inside(vec2i(x,pixel.y),plane)) {
         for (var lane = 0; lane < 4; lane++) {
             let candidate = start + lane * step;
-            if (inside(vec2i(candidate,pixel.y))) { x = candidate; break; }
+            if (inside(vec2i(candidate,pixel.y),plane)) { x = candidate; break; }
         }
     }
-    return planeAt(vec2i(x,pixel.y)).z;
+    return planeAt(vec2i(x,pixel.y),plane).z;
 }
 fn blendFactor(mode: i32, other: vec3i, src: i32, dst: i32, fixed: vec3i) -> vec3i {
     switch mode {
@@ -757,13 +780,14 @@ struct Fragment {
     @location(0) color: vec4f,
     @builtin(frag_depth) depth: f32,
 }
-@fragment fn fragmentMain(v: Varyings) -> Fragment {
+@fragment fn fragmentMain(v: Varyings${primitiveIndex ? ', @builtin(primitive_index) primitive: u32' : ''}) -> Fragment {
+    let texturePlane = ${primitiveIndex ? `p.geometry.z + primitive * ${texturePlaneWords}u` : '0u'};
     let pixel = v.position.xy / p.pixel.x + p.pixel.zw;
     let subpixel = vec2i(floor(pixel * 16.0));
     let q = v.position.w;
     // Undo the edge bias in the affine planes. Screen Y grows downwards.
     var offset = p.bias.zw * vec2f(1,-1);
-    if (has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
+    if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
     var depthFog = v.depthFog * q;
     depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y;
     let depth = floor(depthFog.x);
@@ -787,11 +811,14 @@ struct Fragment {
         var gradient = -1.0;
         if (has(Projection) || (has(Triangle) && (!has(Through) || has(TexturePlane)))) {
             var stq = v.uv;
+            var sliceEnd = 0.0;
             if (has(TexturePlane)) {
-                stq = planeAt(subpixel);
+                let plane = textureInterpolation(texturePlane);
+                stq = planeAt(subpixel,plane);
+                sliceEnd = plane.scale.w;
                 if (p.mip.x > 0 && !has(Projection)) {
-                    lodQ = spanQ(subpixel);
-                    let slope = vec2f(max(abs(p.textureDx.xy),abs(p.textureDy.xy))) * p.textureScale.xy * p.mipScales[0].xy / 1024.0;
+                    lodQ = spanQ(subpixel,plane);
+                    let slope = vec2f(max(abs(plane.dx.xy),abs(plane.dy.xy))) * plane.scale.xy * p.mipScales[0].xy / 1024.0;
                     gradient = max(slope.x,slope.y);
                 }
             } else if (has(Triangle)) {
@@ -808,7 +835,7 @@ struct Fragment {
                 uv = float24(vec3f(uv,0)).xy;
                 // Upscaling adds samples outside the native centers. Keep their
                 // bilinear taps in the same slice before applying repeat wrap.
-                let end = p.textureScale.w;
+                let end = sliceEnd;
                 if (end > 0.0) {
                     let inset = 0.5 / p.mipScales[0].x;
                     uv.x = clamp(uv.x, end - 1.0 + inset, end - inset);
@@ -853,7 +880,8 @@ struct Fragment {
         rgba = combine(rgba,sample);
     }
     if (has(Depth) && !(depth >= p.depth.z && depth <= p.depth.w)) { discard; }
-    if (has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 && !inside(subpixel)) { discard; }
+    if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 &&
+        !inside(subpixel,textureInterpolation(texturePlane))) { discard; }
     if (!alphaPass(rgba.a) || (p.alphaTest.w != 0 && (rgba.a & p.alphaTest.w) == 0)) { discard; }
     var rgb = clamp(rgba.rgb + vec3i(round(specular * 255.0)),vec3i(0),vec3i(255));
     if (has(Fog)) {
@@ -919,3 +947,4 @@ struct Fragment {
     return Fragment(vec4f(vec4i(rgb,alpha)) / 255.0, depth / 65535.0);
 }
 `;
+}
