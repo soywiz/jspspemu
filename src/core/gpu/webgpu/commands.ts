@@ -177,8 +177,9 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         const destination = data[Op.DFIX] & 0xffffff;
         if (source !== destination && (source ^ destination) !== 0xffffff) {
             // Apply SFIX with GE integer rounding after fog, leaving the
-            // hardware blend constant available for the destination.
-            if (state.drawPixelFormat !== PixelFormat.RGBA_8888 || equation !== GuBlendingEquation.Add) return undefined;
+            // hardware blend constant available for the destination. Fast
+            // RGBA5551 dithers this source term before hardware blending.
+            if (!additiveSource || equation !== GuBlendingEquation.Add) return undefined;
             return {component: {operation, srcFactor: 'one', dstFactor}, constant: destination, fixedSource: source};
         }
         return {component: {operation, srcFactor, dstFactor: source === destination ? 'constant' : 'one-minus-constant'},

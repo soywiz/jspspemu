@@ -7104,8 +7104,28 @@ describe('gpu', () => {
         state.data[GpuOpCodes.ALPHA] = 0x1aa;
         assert.equal(blend(), undefined);
         state.data[GpuOpCodes.ALPHA] = 0xaa;
-        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
         assert.equal(blend(), undefined);
+    });
+
+    it('combines independently weighted colors in fast dithered RGBA5551 mode', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.ALPHABLENDENABLE] = data[GpuOpCodes.DITHERENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xaa;
+        data[GpuOpCodes.SFIX] = 0x404040;
+        data[GpuOpCodes.DFIX] = 0xc0c0c0;
+
+        const fast = nativeColorBlend(state, false);
+        assert.equal(fast?.component.operation, 'add');
+        assert.equal(fast?.component.srcFactor, 'one');
+        assert.equal(fast?.component.dstFactor, 'constant');
+        assert.equal(fast?.fixedSource, 0x404040);
+        assert.equal(fast?.constant, 0xc0c0c0);
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        assert.equal(nativeColorBlend(state, true), undefined);
+        data[GpuOpCodes.PMSKC] = 0x80;
+        assert.equal(nativeColorBlend(state, false), undefined);
     });
 
     it('saturates conditional stencil updates to the full 5551 alpha bit', () => {
