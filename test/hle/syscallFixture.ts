@@ -2,6 +2,7 @@ import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../sr
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {getMemoryInstance} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
+import {Interop} from '../../src/hle/manager/interop';
 import {MemoryManager} from '../../src/hle/manager/memory';
 import {ModuleManager} from '../../src/hle/manager/module';
 import {registerModulesAndSyscalls} from '../../src/hle/pspmodules';
@@ -10,6 +11,7 @@ export function syscallFixture(interpreted: boolean) {
     const context = new EmulatorContext();
     const memory = context.memory = getMemoryInstance();
     context.memoryManager = new MemoryManager(context.kernelObjects, memory.mainRamSize);
+    context.interop = new Interop();
     const syscalls = new SyscallManager(context);
     const modules = new ModuleManager(context);
     registerModulesAndSyscalls(syscalls, modules);
