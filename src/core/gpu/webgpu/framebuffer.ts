@@ -15,6 +15,8 @@ export const lcdWidth = 480;
 export const drawHeight = 272;
 export const depthFormat = 'depth24plus-stencil8';
 const maxTransferReadback = 4096;
+const nativeColorReadHistory = 16;
+const nativeColorReadWindow = 5;
 
 // REGION2 is inclusive. A scissor may cover only a small portion of this
 // target or extend a pixel past it. Keep the LCD size as the default.
@@ -647,6 +649,9 @@ export class Framebuffer {
     private stripReadback?: GPUBuffer;
     private transferReadback?: GPUBuffer;
     private recentTransferRead?: {widthBytes: number; height: number; frame: number};
+    private readonly recentNativeColorReads = new Map<number, number>();
+    private readonly nativeColorReadbacks: GPUBuffer[] = [];
+    private stagedNativeColor?: GPUBuffer;
     private depthMask?: {pipeline: GPUComputePipeline; buffer: GPUBuffer; data: Uint32Array<ArrayBuffer>};
     private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
@@ -2258,6 +2263,7 @@ export class Framebuffer {
     }
 
     stage(encoder: GPUCommandEncoder, trackStencil = false) {
+        this.stagedNativeColor = undefined;
         if (!trackStencil || !this.target) this.ensureStencil(encoder);
         const color = this.colorWriteRows();
         const depthRows = this.depthRows;
@@ -2285,7 +2291,10 @@ export class Framebuffer {
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.mapped.size);
         else {
-            if (color) this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
+            if (color) {
+                this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
+                this.stagedNativeColor = this.stageNativeColor(encoder, deferred.buffer, color.target, color.first, color.end);
+            }
             if (depthRows) this.depthSurface.probes?.stage(encoder, deferred.buffer, 0, depthRows, drawWidth * this.capacity * 4);
         }
         // Callers that encode their own render passes may have changed stencil.
@@ -2293,6 +2302,32 @@ export class Framebuffer {
             this.depthSurface.pendingStencil = this.surface;
             if (!deferred) this.saveStencil(this.depthSurface, encoder, true);
         }
+    }
+
+    private smallNativeColorSize(target: ColorTarget, first: number, end: number) {
+        const pitch = target.stride * target.bytes;
+        const size = (end - first) * pitch;
+        return target.bytes === 2 && target.width === target.stride && !(pitch & 3) && size <= maxTransferReadback ? size : 0;
+    }
+
+    private stageNativeColor(encoder: GPUCommandEncoder, source: GPUBuffer, target: ColorTarget, first: number, end: number) {
+        if (!this.recentNativeColorReads.size || !this.smallNativeColorSize(target, first, end)) return;
+        const pitch = target.stride * 2;
+        const seen = this.recentNativeColorReads.get(target.address + first * pitch);
+        if (seen === undefined || this.stats.presentedFrames - seen > nativeColorReadWindow) return;
+        let staging = this.nativeColorReadbacks.find(buffer => buffer.mapState === 'unmapped');
+        if (!staging) {
+            if (this.nativeColorReadbacks.length >= 2) return;
+            staging = this.device.createBuffer({size: maxTransferReadback, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            this.nativeColorReadbacks.push(staging);
+            this.stats.webgpuBufferCount++;
+        }
+        // The pack pass already sampled these pixels and applied the native stencil bits.
+        const nativeBase = drawWidth * this.capacity * 8;
+        for (let y = first; y < end; y++) {
+            encoder.copyBufferToBuffer(source, nativeBase + y * drawWidth * 2, staging, (y - first) * pitch, pitch);
+        }
+        return staging;
     }
 
     readback(): true | Promise<false> {
@@ -2310,7 +2345,9 @@ export class Framebuffer {
         const snapshot = this.stagedSnapshot;
         this.stagedSnapshot = undefined;
         if (!snapshot) return this.readMapped();
-        this.storeSnapshot(snapshot);
+        const nativeColor = this.stagedNativeColor;
+        this.stagedNativeColor = undefined;
+        this.storeSnapshot(snapshot, nativeColor);
         return true;
     }
 
@@ -2343,10 +2380,10 @@ export class Framebuffer {
         return this.depthStride ? Math.min(this.endDepthRow, Math.floor((Memory.EDRAM_SIZE - this.depthOffset) / (this.depthStride * 2))) : 0;
     }
 
-    private storeSnapshot(snapshot: FramebufferSnapshot) {
+    private storeSnapshot(snapshot: FramebufferSnapshot, nativeColor?: GPUBuffer) {
         const color = this.colorWriteRows();
         if (color) {
-            this.surface.write = this.storeColor(color.target, snapshot, color.first, color.end, color.supersedes);
+            this.surface.write = this.storeColor(color.target, snapshot, color.first, color.end, color.supersedes, nativeColor);
             const {start, pending} = this.surface.write;
             const {stride, width, bytes} = color.target;
             this.invalidateScanout(start, pending.end, this.surface, stride * bytes,
@@ -2370,11 +2407,17 @@ export class Framebuffer {
     }
 
     private storeColor(target: ColorTarget, snapshot: FramebufferSnapshot, firstRow: number, endRow: number,
-                       supersedes?: ColorWrite) {
+                       supersedes?: ColorWrite, nativeColor?: GPUBuffer) {
         const {address, stride, width, bytes, format} = target;
         const pitch = stride * bytes;
         const start = address + firstRow * pitch;
         const size = (endRow - firstRow - 1) * pitch + width * bytes;
+        let nativePixels: Uint8Array | undefined;
+        const nativeReady = nativeColor?.mapAsync(GPUMapMode.READ, 0, size).then(() => {
+            if (nativeColor.mapState !== 'mapped') return;
+            try { nativePixels = new Uint8Array(nativeColor.getMappedRange(0, size)).slice(); }
+            finally { nativeColor.unmap(); }
+        }, () => { /* The synchronous readback can still supply the pixels. */ });
         const copyToVram = snapshot.retain((destination, data) => {
             const pixels = bytes === 4 ? new Uint32Array(destination.buffer, destination.byteOffset, size / 4)
                 : new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
@@ -2401,12 +2444,23 @@ export class Framebuffer {
         const paddingDirtyEnd = dirtyRowBytes ? address + this.endPaddingRow * pitch : undefined;
         const pending = this.memory.deferVramWrite(start, size, pitch, destination => {
             writes.delete(pending);
-            copyToVram(destination);
+            if (destination && nativePixels) destination.set(nativePixels);
+            copyToVram(nativePixels ? undefined : destination);
         }, start, {supersedes, dirtyRowBytes, paddingDirtyEnd, writtenRowBytes: width * bytes,
             replaceOverlaps: !!this.restoreRGBA && !!snapshot.buffer &&
                 (width === stride || format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
         const write = {target, start, pending, snapshot, firstRow, endRow};
-        if (snapshot.buffer && bytes === 4) {
+        if (snapshot.buffer && this.smallNativeColorSize(target, firstRow, endRow)) {
+            pending.prepareRead = (_physical, length) => {
+                if (length !== 2) return;
+                this.recentNativeColorReads.delete(start);
+                this.recentNativeColorReads.set(start, this.stats.presentedFrames);
+                if (this.recentNativeColorReads.size > nativeColorReadHistory) {
+                    this.recentNativeColorReads.delete(this.recentNativeColorReads.keys().next().value!);
+                }
+                return nativeReady;
+            };
+        } else if (snapshot.buffer && bytes === 4) {
             const probes = this.surface?.probes;
             const prefetched = probes?.submitted();
             if (prefetched) pending.prepareRead = (physical, size) => {
@@ -2616,6 +2670,8 @@ export class Framebuffer {
             this.transferReadback.destroy();
             this.stats.webgpuBufferCount--;
         }
+        for (const buffer of this.nativeColorReadbacks) buffer.destroy();
+        this.stats.webgpuBufferCount -= this.nativeColorReadbacks.length;
         if (this.depthMask) {
             this.depthMask.buffer.destroy();
             this.stats.webgpuBufferCount--;

@@ -165,7 +165,7 @@ export class GeListProcessor {
                 case 'command':
                     this.updateVram(request.vram);
                     if (request.command.kind === 'accessVram' && !request.command.writing &&
-                        (this.gpu.renderPending || this.gpu.canDeferVramStores)) {
+                        (request.command.size === 2 || this.gpu.renderPending || this.gpu.canDeferVramStores)) {
                         const {start, size, rows} = request.command;
                         const ready = this.memory.prepareVramRead(start, size, rows);
                         if (ready) {

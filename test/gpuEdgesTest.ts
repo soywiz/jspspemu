@@ -2435,6 +2435,60 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('prefetches a small native framebuffer after a CPU halfword read', async () => {
+        const {state, memory} = atlas();
+        const {data} = state, width = 64, firstRow = 5, height = 8, pitch = width * 2;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+        const readAddress = address + firstRow * pitch;
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.FRAMEBUFPTR] = address & 0xffffff;
+        data[Op.FRAMEBUFWIDTH] = 0x040000 | width;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 63 | (15 << 10);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            const device = driver['device'];
+            let downloads = 0;
+            const lazyReadback = {
+                capture(size: number) {
+                    const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+                    const snapshot = new FramebufferSnapshot(() => {
+                        downloads++;
+                        return new Uint32Array(512 * 272).fill(0xff0000ff);
+                    }, () => buffer.destroy(), buffer);
+                    return {buffer, snapshot};
+                },
+            } as LazyFramebufferReadback;
+            driver['frame'].dispose();
+            const frame = driver['frame'] = new Framebuffer(device, driver['context'], memory, driver.stats, 1, false, lazyReadback);
+            const draw = (rgba: Uint32Array) => {
+                const encoder = device.createCommandEncoder();
+                frame.select(state, false, encoder);
+                device.queue.writeTexture({texture: frame.color, origin: [0, firstRow]}, rgba,
+                    {bytesPerRow: width * 4}, [width, height]);
+                frame.markColorRows(firstRow, height, width);
+                frame.stage(encoder);
+                device.queue.submit([encoder.finish()]);
+                assert.equal(frame.readback(), true);
+            };
+
+            draw(new Uint32Array(width * height).fill(0xff0000ff));
+            assert.equal(memory.prepareVramRead(readAddress, 2), undefined);
+            assert.equal(memory.lhu(readAddress), 0x001f);
+
+            const colors = new Uint32Array(width * height).fill(0xff00ff00);
+            colors.fill(0xffff0000, width * (height - 1));
+            draw(colors);
+            const ready = memory.prepareVramRead(readAddress, 2);
+            assert.ok(ready);
+            await ready;
+            assert.equal(memory.lhu(readAddress), 0x07e0);
+            assert.equal(memory.lhu(readAddress + (height - 1) * pitch + (width - 1) * 2), 0xf800);
+            assert.equal(downloads, 1);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('restores RGB565 rows above a pending draw from a resident snapshot', async () => {
         const {state, memory} = atlas();
         const {data} = state, width = 64, rows = 272, scale = 4;
