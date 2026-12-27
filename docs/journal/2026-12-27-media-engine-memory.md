@@ -13,6 +13,7 @@ The Media Engine exposes its local heap through `sceMeMalloc`, `sceMeCalloc`, an
 - The regression test failed before the driver was registered. It now covers the old and new NIDs, byte clearing, alignment, reuse, and allocation failures. The build, 685 unit tests, 12 local server tests, and the `audio/sascore/sascore` and `audio/audiocodec/basic` integration fixtures passed.
 - At 4× in Chromium, the SAS call returned `0x10000` and the game showed its opening credits without the warning.
 - The earlier path table fix already reached one-on-one play as Baxter against Blaze. Two short 4× samples showed 56–57 presented FPS while idle and using movement and attack controls. The local ISO moved from `0. no-boot` to `ingame` after combat was verified.
+- The build with both fixes completed the match and reached the rematch menu. A 15.5-second sample over the end of the match presented 929 frames at 4×. Quick save and quick load restored slot 1 and rewound the guest clock by about 1.4 seconds. Story mode and longer sessions remain unverified.
 
 ![The Media Engine warning covers Def Jam's opening credits](images/2026-12-27-media-engine-memory/before.png)
 
