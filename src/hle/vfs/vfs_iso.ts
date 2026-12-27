@@ -88,6 +88,16 @@ class IsoVfsFile extends VfsEntry {
             this.iso.writePrimaryVolumeDescriptor(output);
             return 0;
         }
+        if (command === 0x01020002) {
+            const length = this.iso.pathTableSize;
+            if (!output || output.available < length || this.isDirectory) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+            if (!length) return 0;
+            return this.iso.readPathTableAsync().thenFast(data => {
+                if (data.byteLength !== length) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+                output.writeBytes(new Uint8Array(data));
+                return 0;
+            });
+        }
         if (command !== 0x01020004 && command !== 0x01020006) return super.ioctl(command, input, output, offset);
         if (!output || output.available < 4 || this.isDirectory) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
         output.writeUInt32(command === 0x01020004 ? offset : this.node.extent);

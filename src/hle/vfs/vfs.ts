@@ -186,7 +186,7 @@ export class VfsEntry {
     }
 	stat(): VfsStat { throw (new Error("Must override stat")); }
 	close() { }
-    ioctl(command: number, input: Stream | null, output: Stream | null, offset?: number): number {
+    ioctl(command: number, input: Stream | null, output: Stream | null, offset?: number): number | PromiseFast<number> {
         return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
     }
 }

@@ -198,6 +198,8 @@ class IsoNode implements IIsoNode {
 
 export class Iso extends BaseAsyncStream {
     private primaryVolumeDescriptor!: Uint8Array;
+    private pathTableSector = 0;
+    private pathTableLength = 0;
     // @ts-ignore
     private asyncStream: AsyncStream;
     // @ts-ignore
@@ -253,6 +255,16 @@ export class Iso extends BaseAsyncStream {
         output.writeBytes(this.primaryVolumeDescriptor);
     }
 
+    get pathTableSize() { return this.pathTableLength; }
+
+    readPathTableAsync(): PromiseFast<ArrayBuffer> {
+        const offset = this.pathTableSector * SECTOR_SIZE;
+        if (!offset || offset + this.pathTableLength > this.size) {
+            return PromiseFast.reject(new Error('Invalid ISO path table extent'));
+        }
+        return this.readChunkAsync(offset, this.pathTableLength);
+    }
+
     async loadAsync(asyncStream: AsyncStream, descend?: (path: string) => boolean) {
 		this.asyncStream = asyncStream;
 		this.date = asyncStream.date;
@@ -266,6 +278,8 @@ export class Iso extends BaseAsyncStream {
         if (pvd.header.type != VolumeDescriptorHeaderType.PrimaryVolumeDescriptor) throw `Not an ISO file`;
         if (pvd.header.id != 'CD001') throw `Not an ISO file`;
         this.primaryVolumeDescriptor = new Uint8Array(arrayBuffer);
+        this.pathTableSector = pvd.typeLPathTable;
+        this.pathTableLength = pvd.pathTableSize;
 
         this._children = [];
         this._childrenByPath = {};

@@ -416,6 +416,53 @@ describe('iso', () => {
         }
     });
 
+    it('reads the little-endian ISO path table across sectors without moving the open file', async () => {
+        const tableOffset = isoData.length;
+        const tableSize = SECTOR_SIZE + 14;
+        const disc = new Uint8Array(tableOffset + SECTOR_SIZE * 2);
+        disc.set(isoData);
+        const descriptor = new DataView(disc.buffer, 16 * SECTOR_SIZE, SECTOR_SIZE);
+        descriptor.setUint32(132, tableSize, true);
+        descriptor.setUint32(136, tableSize);
+        descriptor.setUint32(140, tableOffset / SECTOR_SIZE, true);
+        const expected = disc.subarray(tableOffset, tableOffset + tableSize);
+        for (let i = 0; i < tableSize; i++) expected[i] = (i ^ (i >>> 8)) & 0x7f;
+
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(disc.buffer));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD path table', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const handle = await io.sceIoOpen('disc0:/PSP_GAME/PARAM.SFO', FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD file');
+            const output = thread.stackPartition.low;
+            const command = 0x01020002;
+            assert.equal(io.sceIoLseek32(handle, 19, SeekAnchor.Set), 19);
+            for (const async of [false, true]) {
+                emulator.memory.memset(output, 0xa5, tableSize + 1);
+                if (async) {
+                    assert.equal(io.sceIoIoctlAsync(handle, command, 0, 0, output, tableSize, thread), 0);
+                    assert.equal(await collectIoResult(io, thread, handle), 0);
+                } else {
+                    assert.equal(await io.sceIoIoctl(handle, command, 0, 0, output, tableSize + 1, thread), 0);
+                }
+                assert.equal(emulator.memory.readBytes(output, tableSize).join(','), expected.join(','));
+                assert.equal(emulator.memory.readUInt8(output + tableSize), 0xa5);
+                assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Cursor), 19);
+            }
+            assert.equal(io.sceIoIoctl(handle, command, 0, 0, output, tableSize - 1, thread),
+                SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            const raw = await io.sceIoOpen('umd0:', FileOpenFlags.Read, 0, thread);
+            if (typeof raw !== 'number' || !io.hasFileById(raw)) throw new Error('Failed to open the UMD device');
+            assert.equal(io.sceIoIoctl(raw, command, 0, 0, output, tableSize, thread),
+                SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reports the mounted UMD type in the second word without requiring a size prefix', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();
