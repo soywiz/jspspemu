@@ -47,6 +47,54 @@ describe('PSP network utility exports', () => {
             assert.equal(utility(set, 9, 0), SceKernelErrors.ERROR_UTILITY_INVALID_SYSTEM_PARAM_ID);
         });
 
+        it(`reads saved WLAN profiles through the public and internal utility libraries on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const config = context.config = new Config();
+            config.wlanProfiles[4] = 'Guest PSP';
+            config.wlanProfiles[7] = 'Offline PSP';
+            config.wlanAccessPoints = [{ssid: 'Guest PSP', bssid: new Uint8Array(6), channel: 6, strength: 90, security: 2}];
+            const {memory, modules, call} = syscallFixture(interpreted, context);
+            const utility = (nid: number, ...args: number[]) => call('sceUtility', nid, ...args);
+            const internal = (nid: number, ...args: number[]) => call('sceUtility_netparam_internal', nid, ...args);
+            const result = 0x08830000;
+            const check = 0x5EEE6548, get = 0x434D4B3A, latest = 0x4FED24D8;
+            assert.equal(utility(check, 4), 0);
+            assert.equal(utility(check, 7), 0);
+            assert.equal(utility(check, 1), SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
+            assert.equal(utility(check, 25), SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
+            assert.equal(utility(get, 0, 0, result), SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
+            assert.equal(utility(latest, result), 0);
+            assert.equal(memory.lwu(result), 1);
+            assert.equal(internal(0x6D77B975, 4), 0);
+            assert.equal(utility(check, 0), 0);
+            assert.equal(utility(latest, result), 0);
+            assert.equal(memory.lwu(result), 4);
+            memory.memset(result, 0xA5, 65);
+            assert.equal(utility(get, 0, 0, result), 0);
+            assert.equal(memory.getPointerStream(result)!.readStringz(), 'Guest PSP');
+            assert.equal(memory.lbu(result + 63), 0);
+            assert.equal(memory.lbu(result + 64), 0xA5);
+            memory.memset(result, 0xA5, 33);
+            assert.equal(utility(get, 7, 1, result), 0);
+            assert.equal(memory.getPointerStream(result)!.readStringz(), 'Offline PSP');
+            assert.equal(memory.lbu(result + 31), 0);
+            assert.equal(memory.lbu(result + 32), 0xA5);
+            assert.equal(internal(0x67C2105B, 4, 2, result), 0);
+            assert.equal(memory.lwu(result), 3);
+            assert.equal(internal(0x3FD8CCFB, 4, 4, result), 0);
+            assert.equal(memory.lwu(result), 0);
+            assert.equal(utility(get, 4, 0, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+            assert.equal(utility(get, 4, 22, result), SceKernelErrors.ERROR_NETPARAM_BAD_PARAM);
+            assert.equal(utility(get, 7, 2, result), SceKernelErrors.ERROR_NETPARAM_BAD_PARAM);
+            assert.equal(internal(0x8E8E3AA3, 25), SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID);
+            assert.equal(internal(0x8E8E3AA3, 7), 0);
+            assert.equal(utility(latest, result), 0);
+            assert.equal(memory.lwu(result), 7);
+            const user = modules.getByName('sceUtility');
+            assert.ok(!user.getByNid(0x67C2105B));
+            assert.ok(!user.getByNid(0x6D77B975));
+        });
+
         it(`exports only the matching network library alias NIDs on the ${backend}`, () => {
             const {memory, modules, call} = syscallFixture(interpreted);
             const user = modules.getByName('sceNet');

@@ -123,6 +123,7 @@ export class sceUtility {
 	private savedata?: SavedataDialog;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
+	private latestNetParamId?: number;
 
 	@nativeFunction(0x2A2B3DE0, 150)
 	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
@@ -1399,6 +1400,68 @@ export class sceUtility {
 		return 0;
 	}
 
+	private netProfile(id: number) {
+		const profileId = id === 0 ? this.latestNetParamId ?? 1 : id;
+		if (profileId >= 1 && profileId <= 24) return this.context.config.wlanProfiles[profileId];
+	}
+
+	@nativeFunction(0x5EEE6548, 150)
+	@U32 sceUtilityCheckNetParam(@I32 id: number) {
+		return this.netProfile(id) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0;
+	}
+
+	private netParamValue(ssid: string, param: NetParam) {
+		switch (param) {
+			case NetParam.Security: {
+				const security = this.context.config.wlanAccessPoints.find(entry => entry.ssid === ssid)?.security;
+				// APCTL uses 2 for WPA. The utility format reserves 2 for 128-bit WEP.
+				if (security === 2) return 3;
+				if (security === 0 || security === 1) return security;
+				break;
+			}
+			case NetParam.Version: return 2;
+			// The configured wireless profiles obtain addresses by DHCP and have no proxy or enterprise authentication.
+			case NetParam.StaticIp:
+			case NetParam.ManualDns:
+			case NetParam.UseProxy:
+			case NetParam.AuthType:
+			case NetParam.StartBrowser:
+			case NetParam.WifiConfig: return 0;
+		}
+	}
+
+	@nativeFunction(0x434D4B3A, 150)
+	@U32 sceUtilityGetNetParam(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
+		const ssid = this.netProfile(id);
+		if (ssid === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		if (param === NetParam.Name || param === NetParam.Ssid) {
+			const length = param === NetParam.Name ? 64 : 32;
+			if (!output || output.available < length) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const field = new Uint8Array(length);
+			new TextEncoder().encodeInto(ssid, field.subarray(0, param === NetParam.Name ? length - 1 : length));
+			output.writeBytes(field);
+			return 0;
+		}
+		const value = this.netParamValue(ssid, param);
+		if (value === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+		if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+		output.writeInt32(value);
+		return 0;
+	}
+
+	@nativeFunction(0x4FED24D8, 150)
+	@U32 sceUtilityGetNetParamLatestID(@PTR output: Stream | null) {
+		if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+		output.writeInt32(this.latestNetParamId ?? 1);
+		return 0;
+	}
+
+	setNetParamLatestID(id: number) {
+		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		this.latestNetParamId = id;
+		return 0;
+	}
+
 	@nativeFunction(0xC629AF26, 150)
 	@U32 sceUtilityLoadAvModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
@@ -1410,6 +1473,37 @@ export class sceUtility {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
 		return this.delayUtilityCall(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, 'av'));
 	}
+}
+
+export class sceUtility_netparam_internal {
+	constructor(private context: EmulatorContext) {}
+
+	private get utility() { return this.context.moduleManager.getByName('sceUtility').getInstance(sceUtility)!; }
+
+	@nativeFunction(0x3FD8CCFB, 150)
+	@nativeFunction(0x67C2105B, 150)
+	@U32 sceUtilityGetNetParamInt(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
+		return this.utility.sceUtilityGetNetParam(id, param, output);
+	}
+
+	@nativeFunction(0x8E8E3AA3, 150)
+	@nativeFunction(0x6D77B975, 150)
+	@U32 sceUtilitySetNetParamLatestID(@I32 id: number) {
+		return this.utility.setNetParamLatestID(id);
+	}
+}
+
+enum NetParam {
+	Name = 0,
+	Ssid = 1,
+	Security = 2,
+	StaticIp = 4,
+	ManualDns = 8,
+	UseProxy = 13,
+	Version = 16,
+	AuthType = 18,
+	StartBrowser = 23,
+	WifiConfig = 24,
 }
 
 enum PSP_SYSTEMPARAM_ID {
