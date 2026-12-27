@@ -3,6 +3,7 @@ import {presentationShader} from './presentation_shader';
 import {FrameInterpolator} from './interpolation';
 import type {GpuStats} from '../gpu_stats';
 import {Anime4KUpscaler} from './anime4k/upscaler';
+import {xbrzShader} from './xbrz';
 
 export interface PresentationSettings {
     // Height of the aspect-fitted player in physical display pixels.
@@ -11,18 +12,21 @@ export interface PresentationSettings {
     fxaa: boolean;
     interpolation: boolean;
     anime4k?: boolean;
+    xbrz?: boolean;
 }
 
 export interface PresentationRenderSize { width: number; height: number }
 
 export function presentationSize(width: number, height: number, settings?: PresentationSettings) {
     const anime4k = !!settings?.anime4k;
+    const xbrz = !anime4k && !!settings?.xbrz;
+    const double = anime4k || xbrz;
     const target = settings?.fsr ? Math.min(2160, Math.round(settings.height)) : 0;
-    const fsr = !anime4k && target > 1080 && target > height;
+    const fsr = !double && target > 1080 && target > height;
     return {
-        width: anime4k ? width * 2 : fsr ? Math.round(width * target / height) : width,
-        height: anime4k ? height * 2 : fsr ? target : height,
-        fsr, anime4k, fxaa: !!settings?.fxaa, interpolation: !!settings?.interpolation,
+        width: double ? width * 2 : fsr ? Math.round(width * target / height) : width,
+        height: double ? height * 2 : fsr ? target : height,
+        fsr, anime4k, xbrz, fxaa: !!settings?.fxaa, interpolation: !!settings?.interpolation,
     };
 }
 
@@ -77,26 +81,39 @@ export class CanvasBlit {
     }
 }
 
-class Anime4KPass {
+class ScanoutUpscalePass {
     private readonly input: GPUTexture;
     private readonly output: GPUTexture;
     private readonly scratch: GPUTexture[];
     private readonly upscale: (pass: GPUComputePassEncoder) => void;
 
-    constructor(device: GPUDevice, model: Anime4KUpscaler, readonly width: number, readonly height: number) {
-        this.input = device.createTexture({label: 'Anime4K visible scanout', size: [width, height], format: 'rgba8unorm',
+    constructor(device: GPUDevice, readonly mode: 'anime4k' | 'xbrz', readonly width: number, readonly height: number,
+                model: Anime4KUpscaler | GPUComputePipeline) {
+        this.input = device.createTexture({label: 'Visible PSP scanout', size: [width, height], format: 'rgba8unorm',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT});
-        this.output = device.createTexture({label: 'Anime4K upscaled scanout', size: [width * 2, height * 2], format: 'rgba8unorm',
+        this.output = device.createTexture({label: 'Upscaled PSP scanout', size: [width * 2, height * 2], format: 'rgba8unorm',
             usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING});
-        this.scratch = model.createScratch(width, height);
-        this.upscale = model.createPass(this.input, this.scratch, this.output.createView());
+        if (model instanceof Anime4KUpscaler) {
+            this.scratch = model.createScratch(width, height);
+            this.upscale = model.createPass(this.input, this.scratch, this.output.createView());
+        } else {
+            this.scratch = [];
+            const group = device.createBindGroup({layout: model.getBindGroupLayout(0), entries: [
+                {binding: 0, resource: this.input.createView()}, {binding: 1, resource: this.output.createView()},
+            ]});
+            this.upscale = pass => {
+                pass.setPipeline(model);
+                pass.setBindGroup(0, group);
+                pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+            };
+        }
     }
 
     draw(encoder: GPUCommandEncoder, source: GPUTexture, crop: ScreenPass) {
         // The scanout is opaque and can have hidden stride columns and padded rows.
-        // Feed only visible pixels to the convolution so those texels cannot affect the LCD edges.
+        // Restrict both filters to the visible texels when reconstructing the LCD edges.
         crop.draw(encoder, source, this.input);
-        const pass = encoder.beginComputePass({label: 'Anime4K presentation'});
+        const pass = encoder.beginComputePass({label: this.mode + ' presentation'});
         this.upscale(pass);
         pass.end();
         return this.output;
@@ -123,7 +140,8 @@ export class PresentationFilter {
     private smooth = false;
     private interpolation?: FrameInterpolator;
     private animeModel?: Anime4KUpscaler;
-    private anime?: Anime4KPass;
+    private xbrzModel?: GPUComputePipeline;
+    private reconstruction?: ScanoutUpscalePass;
     private opaque?: ScreenPass;
 
     constructor(private device: GPUDevice) {
@@ -158,13 +176,17 @@ export class PresentationFilter {
             this.easu ??= new ScreenPass(this.device, this.module, 'easu', this.params);
             this.rcas ??= new ScreenPass(this.device, this.module, 'rcas');
         }
-        if (!output.anime4k || this.anime?.width !== width || this.anime.height !== height) {
-            this.anime?.dispose();
-            this.anime = undefined;
-            if (output.anime4k) {
-                this.animeModel ??= new Anime4KUpscaler(this.device);
+        const mode = output.anime4k ? 'anime4k' : output.xbrz ? 'xbrz' : undefined;
+        if (this.reconstruction?.mode !== mode || this.reconstruction?.width !== width || this.reconstruction?.height !== height) {
+            this.reconstruction?.dispose();
+            this.reconstruction = undefined;
+            if (mode) {
+                const model = mode === 'anime4k' ? this.animeModel ??= new Anime4KUpscaler(this.device) :
+                    this.xbrzModel ??= this.device.createComputePipeline({label: 'xBRZ presentation', layout: 'auto', compute: {
+                        module: this.device.createShaderModule({code: xbrzShader}), entryPoint: 'main', constants: {artwork: 1},
+                    }});
                 this.opaque ??= new ScreenPass(this.device, this.module, 'opaque');
-                this.anime = new Anime4KPass(this.device, this.animeModel, width, height);
+                this.reconstruction = new ScanoutUpscalePass(this.device, mode, width, height, model);
             }
         }
     }
@@ -186,8 +208,8 @@ export class PresentationFilter {
     }
 
     draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture) {
-        if (this.anime) {
-            this.blit.draw(encoder, this.anime.draw(encoder, source, this.smooth ? this.fxaa! : this.opaque!), output);
+        if (this.reconstruction) {
+            this.blit.draw(encoder, this.reconstruction.draw(encoder, source, this.smooth ? this.fxaa! : this.opaque!), output);
             return;
         }
         if (this.smooth) this.fxaa!.draw(encoder, source, this.smoothed ?? output);
@@ -199,7 +221,7 @@ export class PresentationFilter {
 
     dispose() {
         this.interpolation?.dispose();
-        this.anime?.dispose();
+        this.reconstruction?.dispose();
         this.animeModel?.dispose();
         this.params.destroy();
         this.smoothed?.destroy();

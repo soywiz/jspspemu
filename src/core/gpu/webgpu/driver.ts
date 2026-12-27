@@ -500,7 +500,7 @@ export class WebGpuPspDrawDriver {
         const pitch = Math.round(output.width * drawWidth / lcdWidth);
         if (this.canvas.width !== pitch) this.canvas.width = pitch;
         if (this.canvas.height !== output.height) this.canvas.height = output.height;
-        if (output.fsr || output.fxaa || output.interpolation || output.anime4k || this.canvasFormat !== 'rgba8unorm') {
+        if (output.fsr || output.fxaa || output.interpolation || output.anime4k || output.xbrz || this.canvasFormat !== 'rgba8unorm') {
             this.filter ??= new PresentationFilter(this.device);
             this.filter.configure(this.visibleWidth, this.visibleHeight, output);
         } else {

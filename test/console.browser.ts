@@ -380,6 +380,7 @@ export function checkPresentationKeys() {
         new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...extra}));
     const fxaa = document.getElementById('toggle-fxaa')!;
     const upscaler = document.querySelector<HTMLSelectElement>('#presentation-upscaler')!;
+    const modes = ['off', 'fsr', 'anime4k', 'xbrz'];
     const originalFxaa = fxaa.getAttribute('aria-pressed');
     const originalUpscaler = upscaler.value;
     const readScale = () => document.getElementById('scale-value')!.textContent;
@@ -396,14 +397,15 @@ export function checkPresentationKeys() {
     try {
         check(!press('F7'), 'Leave F7 to the browser');
         check(!press('F6', {ctrlKey: true}) && !press('F8', {ctrlKey: true}) && !press('F9', {ctrlKey: true}), 'Ignore modifiers');
-        for (const [index, mode] of ['off', 'fsr', 'anime4k'].entries()) {
+        for (const [index, mode] of modes.entries()) {
             choose(index);
             check(upscaler.value === mode, 'Select ' + mode);
             check(localStorage.getItem('jspspemu.fsr') === (mode === 'fsr' ? 'on' : 'off'), 'Persist FSR');
             check(localStorage.getItem('jspspemu.anime4k') === (mode === 'anime4k' ? 'on' : 'off'), 'Persist Anime4K');
+            check(localStorage.getItem('jspspemu.presentationXbrz') === (mode === 'xbrz' ? 'on' : 'off'), 'Persist xBRZ');
         }
         check(press('F8') && fxaa.getAttribute('aria-pressed') !== originalFxaa, 'Toggle FXAA');
-        check(upscaler.value === 'anime4k', 'Keep the selected upscaler when toggling FXAA');
+        check(upscaler.value === 'xbrz', 'Keep the selected upscaler when toggling FXAA');
         const fxaaEnabled = fxaa.getAttribute('aria-pressed');
         press('F8', {repeat: true});
         check(fxaa.getAttribute('aria-pressed') === fxaaEnabled, 'Ignore F8 repeats');
@@ -413,7 +415,7 @@ export function checkPresentationKeys() {
             check(readScale() === scale, 'Select ' + scale);
             press('F6', {repeat: true});
             check(readScale() === scale, 'Ignore F6 repeats');
-            check(upscaler.value === 'anime4k' && fxaa.getAttribute('aria-pressed') === fxaaEnabled, 'Keep the presentation filters');
+            check(upscaler.value === 'xbrz' && fxaa.getAttribute('aria-pressed') === fxaaEnabled, 'Keep the presentation filters');
         }
         chooseScale('3×');
         check(press('F6') && readScale() === '4×', 'Advance from a manually selected 3×');
@@ -423,7 +425,7 @@ export function checkPresentationKeys() {
         check(press('F9') && String(upscaler.value) === 'off', 'F9 turns FSR off');
     } finally {
         if (fxaa.getAttribute('aria-pressed') !== originalFxaa) fxaa.click();
-        choose(['off', 'fsr', 'anime4k'].indexOf(originalUpscaler));
+        choose(modes.indexOf(originalUpscaler));
         if (originalScale && readScale() !== originalScale) chooseScale(originalScale);
     }
 }
@@ -432,29 +434,25 @@ export function checkGraphicsProfileKey() {
     const press = (extra: KeyboardEventInit = {}, target: HTMLElement = document.body) => !target.dispatchEvent(
         new KeyboardEvent('keydown', {key: 'F10', bubbles: true, cancelable: true, ...extra}));
     const setting = (key: string) => localStorage.getItem('jspspemu.' + key);
+    const upscaler = document.querySelector<HTMLSelectElement>('#presentation-upscaler')!;
     check(!press({altKey: true}), 'Leave modified F10 alone');
     const input = document.createElement('input');
     document.body.append(input);
     try { check(!press({}, input), 'Leave text entry alone'); }
     finally { input.remove(); }
-    check(press(), 'Handle F10');
-    const profile = () => setting('renderScale') + '/' + setting('anime4k');
-    const first = profile();
-    const visited = new Set<string>();
-    for (let n = 0; n < 4; n++) {
-        const anime = setting('anime4k') === 'on';
-        const scale = setting('renderScale')!;
-        const other = anime ? 'off' : 'on';
-        check(anime ? ['1', '2', '4'].includes(scale) : scale === '4', 'Apply the matching render scale');
-        visited.add(profile());
-        check(setting('fxaa') === other && setting('fsr') === other, 'Apply the matching presentation filters');
+    document.getElementById('show-upscaler')!.click();
+    document.querySelector<HTMLButtonElement>('#choice-buttons button')!.click();
+    for (const [scale, mode, label] of [['1', 'anime4k', 'Anime4K'], ['1', 'xbrz', 'xBRZ'], ['4', 'fsr', 'FXAA + FSR 1'],
+                                      ['1', 'anime4k', 'Anime4K']]) {
+        check(press(), 'Handle F10');
+        check(setting('renderScale') === scale && upscaler.value === mode, 'Apply the next profile');
+        const fxaa = mode === 'fsr' ? 'on' : 'off';
+        check(setting('fxaa') === fxaa && setting('fsr') === fxaa, 'Apply the matching presentation filters');
         check(document.getElementById('scale-value')!.textContent === scale + '×', 'Update render scale in settings');
-        check(document.getElementById('graphics-profile-value')!.textContent?.includes(anime ? 'Anime4K' : 'FXAA'), 'Show the active profile');
+        check(document.getElementById('graphics-profile-value')!.textContent === scale + '× + ' + label, 'Show the active profile');
         press({repeat: true});
-        check(profile() === scale + '/' + (anime ? 'on' : 'off'), 'Ignore repeats');
-        check(press(), 'Switch again');
+        check(setting('renderScale') === scale && upscaler.value === mode, 'Ignore repeats');
     }
-    check(visited.size === 4 && profile() === first, 'Cycle through all four profiles');
 }
 
 export function checkLanguages() {

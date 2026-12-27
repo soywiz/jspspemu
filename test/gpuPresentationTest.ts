@@ -72,7 +72,7 @@ describe('WebGPU presentation', () => {
                 const width = fsr ? 64 : 32, height = fsr ? 32 : 16;
                 const target = device.createTexture({size: [width, height], format: 'rgba8unorm',
                     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
-                filter.configure(32, 16, {width, height, fsr, fxaa, interpolation: false, anime4k: false});
+                filter.configure(32, 16, {width, height, fsr, fxaa, interpolation: false, anime4k: false, xbrz: false});
                 const encoder = device.createCommandEncoder();
                 filter.draw(encoder, source, target);
                 encoder.copyTextureToBuffer({texture: target}, {buffer: read, bytesPerRow: 256}, [width, height]);
@@ -101,7 +101,7 @@ describe('WebGPU presentation', () => {
         }
     });
 
-    it('runs Anime4K on the opaque LCD image without sampling hidden columns or rows', async () => {
+    it('runs distinct Anime4K and xBRZ filters on the opaque LCD image without reading padding', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -117,7 +117,6 @@ describe('WebGPU presentation', () => {
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
         const read = device.createBuffer({size: 256 * size.height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
         try {
-            filter.configure(32, 16, size);
             async function draw(padding: number) {
                 const pixels = new Uint32Array(40 * 24).fill(padding);
                 for (let y = 0; y < 16; y++) {
@@ -133,13 +132,24 @@ describe('WebGPU presentation', () => {
                 read.unmap();
                 return frame;
             }
-            const red = await draw(0xff0000ff), blue = await draw(0xffff0000);
+            const results: Uint32Array[] = [];
+            for (const xbrz of [false, true]) {
+                const output = presentationSize(32, 16, {height: 2160, fsr: true, fxaa: false, interpolation: false,
+                    anime4k: !xbrz, xbrz});
+                assert.equal(output.width, 64);
+                assert.equal(output.height, 32);
+                assert.equal(output.fsr, false);
+                filter.configure(32, 16, output);
+                const red = await draw(0xff0000ff), blue = await draw(0xffff0000);
+                assert.ok(red.every((pixel, i) => pixel === blue[i] && (pixel >>> 24) === 255));
+                const luma = (pixel: number) => pixel & 255;
+                assert.ok(luma(red[0]) < 40 && luma(red[63]) > 120);
+                assert.ok(red.some(pixel => luma(pixel) > 40 && luma(pixel) < 120));
+                results.push(red);
+            }
             const error = await device.popErrorScope();
             if (error) throw new Error(error.message);
-            assert.ok(red.every((pixel, i) => pixel === blue[i] && (pixel >>> 24) === 255));
-            const luma = (pixel: number) => pixel & 255;
-            assert.ok(luma(red[0]) < 40 && luma(red[63]) > 120);
-            assert.ok(red.some(pixel => luma(pixel) > 40 && luma(pixel) < 120));
+            assert.ok(results[0].some((pixel, i) => pixel !== results[1][i]));
         } finally {
             read.destroy();
             target.destroy();
@@ -161,12 +171,15 @@ describe('WebGPU presentation', () => {
         try {
             const pixels = Uint32Array.from({length: 32 * 16}, (_, i) => i % 32 < 16 ? 0xff0000ff : 0xffff0000);
             device.queue.writeTexture({texture: source}, pixels, {bytesPerRow: 128}, [32, 16]);
-            for (const [fsr, fxaa, anime4k] of [[false, false, false], [false, true, false], [true, true, false], [false, false, true]]) {
-                const scale = fsr || anime4k ? 2 : 1;
+            for (const [fsr, fxaa, anime4k, xbrz] of [
+                [false, false, false, false], [false, true, false, false], [true, true, false, false],
+                [false, false, true, false], [false, false, false, true],
+            ]) {
+                const scale = fsr || anime4k || xbrz ? 2 : 1;
                 const width = 32 * scale, height = 16 * scale;
                 const canvas = device.createTexture({size: [width, height], format: 'bgra8unorm',
                     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
-                filter.configure(32, 16, {width, height, fsr, fxaa, anime4k, interpolation: false});
+                filter.configure(32, 16, {width, height, fsr, fxaa, anime4k, xbrz, interpolation: false});
                 const encoder = device.createCommandEncoder();
                 filter.draw(encoder, source, canvas);
                 for (const [x, offset] of [[4, 0], [24, 4]]) {
