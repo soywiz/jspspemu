@@ -139,6 +139,33 @@ export class MemoryPartition {
         if (this.parent) this.parent.cleanup();
     }
 
+    resize(left: number, right: number) {
+        const parent = this.parent;
+        if (!parent || !this.allocated) return false;
+        const parts = parent.childPartitions;
+        const index = parts.indexOf(this);
+        if (index < 0) return false;
+        const before = parts[index - 1];
+        const after = parts[index + 1];
+        const freeBefore = before && !before.allocated;
+        const freeAfter = after && !after.allocated;
+        const first = freeBefore ? before.low : this.low;
+        const last = freeAfter ? after.high : this.high;
+        const low = this.low - left;
+        const high = this.high + right;
+        if (low < first || high > last || high <= low) return false;
+
+        const start = freeBefore ? index - 1 : index;
+        const end = freeAfter ? index + 1 : index;
+        this.low = low;
+        this.high = high;
+        parts.splice(start, end - start + 1,
+            new MemoryPartition('', first, low, false, parent), this,
+            new MemoryPartition('', high, last, false, parent));
+        parent.cleanup();
+        return true;
+    }
+
 	private cleanup() {
         const startTotalFreeMemory = this.getTotalFreeMemory();
 
