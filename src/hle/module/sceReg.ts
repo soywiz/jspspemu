@@ -59,14 +59,31 @@ export class sceReg {
     private openCount = 0;
     private nextRegistryHandle = 1;
     private nextCategoryHandle = 1;
-    private readonly system: RegistryHandle = {name: "system", root: structuredClone(systemRegistry), writable: false};
-    private readonly profiles = new Map<string, RegistryCategory>();
-    private readonly registries = new Map<number, RegistryHandle>();
-    private readonly categories = new Map<number, CategoryHandle>();
+    private system?: RegistryHandle;
+    private profiles?: Map<string, RegistryCategory>;
+    private registries?: Map<number, RegistryHandle>;
+    private readonly categories = new Map<number, CategoryHandle | RegistryCategory>();
 
     constructor(private context: EmulatorContext) { }
 
-    private registry(handle: number) { return handle === 0 ? this.system : this.registries.get(handle); }
+    private get systemProfile() {
+        return this.system ??= {name: "system", root: structuredClone(systemRegistry), writable: false};
+    }
+
+    private get profileRoots() { return this.profiles ??= new Map<string, RegistryCategory>(); }
+    private get openProfiles() { return this.registries ??= new Map<number, RegistryHandle>(); }
+    private registry(handle: number) { return handle === 0 ? this.systemProfile : this.openProfiles.get(handle); }
+
+    private category(handle: number): CategoryHandle | undefined {
+        const value = this.categories.get(handle);
+        if (!value) return undefined;
+        if (Array.isArray(value.keys)) return value as CategoryHandle;
+        // Saved categories from the read-only registry held their value objects directly.
+        const directory = value as RegistryCategory;
+        const category = {registry: this.systemProfile, directory, path: [], writable: false, keys: Object.keys(directory)};
+        this.categories.set(handle, category);
+        return category;
+    }
 
     private registryName(params: Stream | null) {
         if (!params || params.available < 272) return undefined;
@@ -88,18 +105,19 @@ export class sceReg {
         if (name === "system") {
             this.writeWord(handle, 0);
             this.openCount++;
-            this.system.writable = writable;
+            this.systemProfile.writable = writable;
             return 0;
         }
         if (!handle || handle.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
         if (!writable && mode !== 2) return SceKernelErrors.ERROR_INVALID_MODE;
-        let root = this.profiles.get(name);
+        let root = this.profileRoots.get(name);
         if (!root) {
             if (!writable) return registryNotFound;
-            this.profiles.set(name, root = {});
+            this.profileRoots.set(name, root = {});
         }
+        this.nextRegistryHandle ??= 1;
         const id = this.nextRegistryHandle++;
-        this.registries.set(id, {name, root, writable});
+        this.openProfiles.set(id, {name, root, writable});
         handle.writeUInt32(id);
         return 0;
     }
@@ -114,10 +132,10 @@ export class sceReg {
             if (this.openCount > 0) return 0;
             registry.writable = false;
         } else {
-            this.registries.delete(handle);
+            this.openProfiles.delete(handle);
         }
-        for (const [id, category] of this.categories) {
-            if (category.registry === registry) this.categories.delete(id);
+        for (const id of this.categories.keys()) {
+            if (this.category(id)?.registry === registry) this.categories.delete(id);
         }
         return 0;
     }
@@ -133,8 +151,8 @@ export class sceReg {
         const name = this.registryName(params);
         if (!name) return SceKernelErrors.ERROR_INVALID_ARGUMENT;
         if (name === "system") return permissionFailure;
-        for (const registry of this.registries.values()) if (registry.name === name) return SceKernelErrors.ERROR_BUSY;
-        return this.profiles.delete(name) ? 0 : registryNotFound;
+        for (const registry of this.openProfiles.values()) if (registry.name === name) return SceKernelErrors.ERROR_BUSY;
+        return this.profileRoots.delete(name) ? 0 : registryNotFound;
     }
 
     private static path(name: string | null) {
@@ -204,7 +222,8 @@ export class sceReg {
         const key = path[path.length - 1];
         if (!parent || !sceReg.findCategory(parent, [key])) return categoryNotFound;
         delete parent[key];
-        for (const [id, category] of this.categories) {
+        for (const id of this.categories.keys()) {
+            const category = this.category(id)!;
             if (category.registry.root === registry.root && path.every((part, index) => category.path[index] === part)) {
                 this.categories.delete(id);
             }
@@ -215,7 +234,7 @@ export class sceReg {
     @nativeFunction(0x57641A81, 150)
     @nativeFunction(0x3B6CA1E6, 660)
     @I32 sceRegCreateKey(@I32 handle: number, @STRING name: string | null, @I32 type: number, @I32 size: number) {
-        const category = this.categories.get(handle);
+        const category = this.category(handle);
         if (!category) return SceKernelErrors.ERROR_INVALID_ID;
         if (!category.writable || !category.registry.writable) return permissionFailure;
         if (!name || name.includes('/') || name.length >= keyNameSize) return SceKernelErrors.ERROR_INVALID_ARGUMENT;
@@ -230,7 +249,7 @@ export class sceReg {
     @nativeFunction(0x17768E14, 150)
     @nativeFunction(0x49C70163, 660)
     @I32 sceRegSetKeyValue(@I32 handle: number, @STRING name: string | null, @PTR input: Stream | null, @I32 size: number) {
-        const category = this.categories.get(handle);
+        const category = this.category(handle);
         if (!category) return SceKernelErrors.ERROR_INVALID_ID;
         if (!category.writable || !category.registry.writable) return permissionFailure;
         if (!name || !sceReg.has(category.directory, name)) return -1;
@@ -246,7 +265,7 @@ export class sceReg {
 
     @nativeFunction(0x3615BC87, 150)
     @I32 sceRegRemoveKey(@I32 handle: number, @I32 key: number) {
-        const category = this.categories.get(handle);
+        const category = this.category(handle);
         if (!category) return SceKernelErrors.ERROR_INVALID_ID;
         if (!category.writable || !category.registry.writable) return permissionFailure;
         const name = category.keys[key];
@@ -254,7 +273,8 @@ export class sceReg {
         const value = category.directory[name];
         if (typeof value === 'object' && !(value instanceof Uint8Array)) return SceKernelErrors.ERROR_INVALID_ID;
         delete category.directory[name];
-        for (const other of this.categories.values()) {
+        for (const id of this.categories.keys()) {
+            const other = this.category(id)!;
             if (other.directory !== category.directory) continue;
             const index = other.keys.indexOf(name);
             if (index >= 0) other.keys[index] = undefined;
@@ -264,13 +284,13 @@ export class sceReg {
 
     @nativeFunction(0x2C0DB9DD, 150)
     @I32 sceRegGetKeysNum(@I32 category: number, @PTR output: Stream | null) {
-        const keys = this.categories.get(category)?.directory;
+        const keys = this.category(category)?.directory;
         return keys ? this.writeWord(output, Object.keys(keys).length) : 0;
     }
 
     @nativeFunction(0x2D211135, 150)
     @I32 sceRegGetKeys(@I32 category: number, @PTR output: Stream | null, @I32 count: number) {
-        const keys = this.categories.get(category)?.directory;
+        const keys = this.category(category)?.directory;
         return keys ? this.writeNames(Object.keys(keys), output, count) : 0;
     }
 
@@ -290,7 +310,7 @@ export class sceReg {
     @nativeFunction(0x9980519F, 150)
     @I32 sceRegGetKeyInfo(@I32 category: number, @STRING name: string, @PTR handle: Stream | null,
         @PTR type: Stream | null, @PTR size: Stream | null) {
-        const entry = this.categories.get(category);
+        const entry = this.category(category);
         if (!entry) return 0;
         if (!sceReg.has(entry.directory, name)) return -1;
         let index = entry.keys.indexOf(name);
@@ -302,7 +322,7 @@ export class sceReg {
     @nativeFunction(0xC5768D02, 150)
     @nativeFunction(0xF2619407, 660)
     @I32 sceRegGetKeyInfoByName(@I32 category: number, @STRING name: string, @PTR type: Stream | null, @PTR size: Stream | null) {
-        const keys = this.categories.get(category)?.directory;
+        const keys = this.category(category)?.directory;
         if (!keys) return 0;
         if (!Object.prototype.hasOwnProperty.call(keys, name)) return -1;
         const value = keys[name];
@@ -325,7 +345,7 @@ export class sceReg {
     @nativeFunction(0x28A8E98A, 150)
     @nativeFunction(0xF4A3E396, 660)
     @I32 sceRegGetKeyValue(@I32 category: number, @I32 handle: number, @PTR output: Stream | null, @I32 size: number) {
-        const entry = this.categories.get(category);
+        const entry = this.category(category);
         if (!entry) return 0;
         const name = entry.keys[handle];
         if (name === undefined || !sceReg.has(entry.directory, name)) return categoryNotFound;
@@ -335,7 +355,7 @@ export class sceReg {
     @nativeFunction(0x30BE0259, 150)
     @nativeFunction(0x38415B9F, 660)
     @I32 sceRegGetKeyValueByName(@I32 category: number, @STRING name: string, @PTR output: Stream | null, @I32 size: number) {
-        const keys = this.categories.get(category)?.directory;
+        const keys = this.category(category)?.directory;
         if (!keys) return 0;
         if (!Object.prototype.hasOwnProperty.call(keys, name)) return -1;
         return this.writeValue(output, size, keys[name]);

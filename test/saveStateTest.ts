@@ -11,6 +11,8 @@ import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
+import {sceImpose} from "../src/hle/module/sceImpose";
+import {sceReg} from "../src/hle/module/sceReg";
 import {Uri} from "../src/hle/manager/file";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
@@ -128,6 +130,7 @@ describe('save states', () => {
         try {
             delete original.manager['names']['sceAdler'];
             delete original.manager['aliases']['sceRtc_driver'];
+            for (const key of ['aliasNids', 'aliasWrappers', 'reexports']) Reflect.deleteProperty(original.manager, key);
             class ExtraRtcProvider {}
             restored.manager.registerModule({sceRtc: ExtraRtcProvider});
             original.context.threadManager.clock.leaveIdle();
@@ -137,6 +140,40 @@ describe('save states', () => {
             assert.equal(restored.manager.getByName('sceAdler').getByNid(0x9702EF11).name, 'sceAdler32');
             assert.ok(restored.manager.getByName('sceRtc_driver') === restored.manager.getByName('sceRtc'));
             assert.ok(restored.manager.getByName('sceRtc').getInstance(ExtraRtcProvider));
+            assert.ok(restored.manager.getByName('sceNet_lib').getByNid(0xD8722983) ===
+                restored.manager.getByName('sceNet').getByNid(0xD8722983));
+            assert.ok(restored.manager.getByName('sceSuspendForKernel').getByNid(0xA14F40B2) ===
+                restored.manager.getByName('sceSuspendForUser').getByNid(0xA14F40B2));
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('restores legacy registry handles and initializes new impose settings in earlier saves', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const registry = original.manager.getByName('sceReg').getInstance(sceReg)!;
+            for (const key of ['system', 'profiles', 'registries', 'nextRegistryHandle']) Reflect.deleteProperty(registry, key);
+            Reflect.set(registry, 'categories', new Map([[17, {guide_page: 1}]]));
+            const impose = original.manager.getByName('sceImpose').getInstance(sceImpose)!;
+            Reflect.deleteProperty(impose, 'changes');
+            Reflect.deleteProperty(impose, 'parameters');
+            const modules = original.manager.initializedModules;
+            modules.forEach(name => restored.manager.getByName(name));
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, original.bindings, 'registry-and-impose', 0, false, undefined, modules);
+            decodeState(bytes, restored.bindings, 'registry-and-impose').restore();
+
+            const output = Stream.fromSize(4);
+            const restoredRegistry = restored.manager.getByName('sceReg').getInstance(sceReg)!;
+            assert.equal(restoredRegistry.sceRegGetKeyValue(17, 0, output, 4), 0);
+            assert.equal(output.sliceFrom(0).readInt32(), 1);
+            assert.equal(restoredRegistry.sceRegOpenRegistry(null, 2, Stream.fromSize(4)), 0);
+            const restoredImpose = restored.manager.getByName('sceImpose').getInstance(sceImpose)!;
+            assert.equal(restoredImpose.sceImposeChanges(), 0);
+            assert.equal(restoredImpose.sceImposeGetParam(1), 30);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();

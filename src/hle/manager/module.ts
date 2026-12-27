@@ -69,14 +69,16 @@ export class ModuleWrapper {
 }
 
 const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleWrapper>>();
+const moduleRegistrations = new WeakMap<ModuleManager, {
+    aliasNids: Map<string, readonly number[]>;
+    aliasWrappers: Map<string, ModuleWrapper>;
+    reexports: Map<string, {source: string, nids: readonly number[]}[]>;
+}>();
 
 export class ModuleManager {
 	private names: StringDictionary<any[]> = {};
     private moduleWrappers: StringDictionary<ModuleWrapper> = {};
     private aliases: StringDictionary<string> = {};
-    private readonly aliasNids: StringDictionary<readonly number[]> = {};
-    private readonly aliasWrappers: StringDictionary<ModuleWrapper> = {};
-    private readonly reexports = new Map<string, {source: string, nids: readonly number[]}[]>();
     private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
 
     get onModuleInitialized() {
@@ -90,6 +92,16 @@ export class ModuleManager {
 
 	constructor(public context: EmulatorContext) {
 	}
+
+    private get registrations() {
+        // The current build owns these tables, even when it restores older guest state.
+        let registrations = moduleRegistrations.get(this);
+        if (!registrations) {
+            registrations = {aliasNids: new Map(), aliasWrappers: new Map(), reexports: new Map()};
+            moduleRegistrations.set(this, registrations);
+        }
+        return registrations;
+    }
 
 	registerClass(clazz: any) {
         this.add(clazz.name, clazz);
@@ -118,9 +130,14 @@ export class ModuleManager {
 
     findByName(name: string): ModuleWrapper | undefined {
         const module = this.findRegistered(this.aliases[name] ?? name);
-        const nids = this.aliasNids[name];
+        const {aliasNids, aliasWrappers} = this.registrations;
+        const nids = aliasNids.get(name);
         if (!module || !nids) return module;
-        return this.aliasWrappers[name] ??= module.restrict(name, nids);
+        const existing = aliasWrappers.get(name);
+        if (existing) return existing;
+        const wrapper = module.restrict(name, nids);
+        aliasWrappers.set(name, wrapper);
+        return wrapper;
     }
 
     private findRegistered(name: string): ModuleWrapper | undefined {
@@ -129,7 +146,7 @@ export class ModuleManager {
         const existing = this.moduleWrappers[name];
         if (existing) return existing;
         const module = this.moduleWrappers[name] = new ModuleWrapper(name, _classes.map(moduleClass => new moduleClass(this.context)));
-        for (const {source, nids} of this.reexports.get(name) ?? []) {
+        for (const {source, nids} of this.registrations.reexports.get(name) ?? []) {
             module.includeExports(this.getByName(source), nids);
         }
         moduleInitializations.get(this)?.dispatch(name, module);
@@ -140,15 +157,17 @@ export class ModuleManager {
 
     registerAlias(name: string, moduleName: string, nids?: readonly number[]) {
         this.aliases[name] = moduleName;
-        delete this.aliasWrappers[name];
-        if (nids) this.aliasNids[name] = nids.slice();
-        else delete this.aliasNids[name];
+        const {aliasNids, aliasWrappers} = this.registrations;
+        aliasWrappers.delete(name);
+        if (nids) aliasNids.set(name, nids.slice());
+        else aliasNids.delete(name);
     }
 
     registerReexports(name: string, source: string, nids: readonly number[]) {
-        const entries = this.reexports.get(name) ?? [];
+        const {reexports} = this.registrations;
+        const entries = reexports.get(name) ?? [];
         entries.push({source, nids: nids.slice()});
-        this.reexports.set(name, entries);
+        reexports.set(name, entries);
         this.moduleWrappers[name]?.includeExports(this.getByName(source), nids);
     }
 
