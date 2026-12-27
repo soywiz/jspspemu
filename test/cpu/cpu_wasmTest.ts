@@ -974,6 +974,68 @@ describe('shared worker CPU blocks', () => {
         assert.equal(helperCalls, 1);
     });
 
+    it('compiles matrix scaling with plain and known source prefixes while respecting inherited masks', async () => {
+        const words = [
+            0xf22080a0, // vmscl.q transposes over its source and scalar
+            0xdc0000e1, // vpfxs swaps the first two lanes of the last row
+            0xdd0000ff, // vpfxt selectors are overridden by the scalar instruction
+            0xf2208080, // vmscl.q uses the known source prefix
+            0x03e00008, // jr ra
+            0xf22080a0, // vmscl.q in the delay slot
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            for (let lane = 0; lane < state.vfpr.length; lane++) state.vfpr[lane] = (lane + 1) / 11;
+            state.vfpr[32] = 0.5;
+            state.vfpr_i[64] = 0x80000001;
+            state.vfpr_i[65] = 0xffc00042;
+            state.vfpr[96] = Infinity;
+            if (masked) state.setVpfxd(1 << 8);
+        };
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return state.vfpr_i.join();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const scale = state.vfpuMatrixScale.bind(state);
+        let helperCalls = 0;
+        state.vfpuMatrixScale = (...args) => { helperCalls++; scale(...args); };
+        for (const masked of [false, true, false]) {
+            reset(masked);
+            assert.equal(blocks.execute(state, words.length), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.vfpr_i.join(), expected[+masked]);
+            assert.equal(state.hasVfpuPrefix, false);
+        }
+        assert.equal(helperCalls, 1);
+    });
+
+    it('keeps a contiguous VFPU prefix and arithmetic operation at the worker block limit', async () => {
+        const words = [
+            ...new Array<number>(63).fill(0),
+            0xdc0000e1, // vpfxs [y,x,z,w] in the last nominal slot
+            0x60048088, // vadd.q C200, C000, C100
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        state.setPC(entry);
+        state.vfpr[0] = 10;
+        state.vfpr[32] = 20;
+        state.vfpr[4] = 1;
+        assert.equal(blocks.execute(state, 64), false);
+        assert.equal(state.PC, entry);
+        assert.equal(blocks.execute(state, 65), true);
+        assert.equal(state.PC, entry + 65 * 4);
+        assert.equal(state.vfpr[8], 21);
+        assert.equal(state.hasVfpuPrefix, false);
+    });
+
     it('inlines unprefixed vector arithmetic with aliased inputs, signed flushes and PSP NaNs', async () => {
         const words = [
             0x60048098, // vadd.q C600, C000, C100 with an inherited mask

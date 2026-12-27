@@ -109,6 +109,7 @@ const vectors = {
     vmidt: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0x3f800000, 0),
     vmzero: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0, 0),
     vmone: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0x3f800000, 0x3f800000),
+    vmscl: (s, i) => s.vfpuMatrixScale(i.VD, i.VS, i.VT, i.ONE_TWO),
     vtfm2: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Pair, i.ONE_TWO),
     vtfm3: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Triple, i.ONE_TWO),
     vtfm4: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Quad, i.ONE_TWO),
@@ -273,8 +274,7 @@ class BlockEmitter {
         return [...this.vectorFloat(reg, keepSign), Op.F64PromoteF32];
     }
 
-    private vectorLanes(reg: number, size: VectorSize, mask: number) {
-        const lanes = getVectorRegs(reg, size);
+    private swizzleLanes(lanes: readonly number[], mask: number) {
         if (mask === 0xe4) return lanes;
         // Only a constant +0 may omit the register read. Still emit the
         // operation so signed zero and zero times infinity behave normally.
@@ -318,34 +318,60 @@ class BlockEmitter {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
         const op = name === 'vadd' ? Op.F64Add : name === 'vsub' ? Op.F64Sub : Op.F64Mul;
-        const s = this.vectorLanes(VS, size, source), t = this.vectorLanes(VT, size, target), d = getVectorRegs(VD, size);
+        const s = this.swizzleLanes(getVectorRegs(VS, size), source);
+        const t = this.swizzleLanes(getVectorRegs(VT, size), target);
         const code: number[] = [];
         for (let lane = 0; lane < size; lane++) {
             const a = s[lane], b = name === 'vscl' ? VT : t[lane];
-            code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op,
-                Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001));
-            if (op === Op.F64Mul) {
-                code.push(...(a === undefined ? constant(0) : this.read(vfpuBase + a)),
-                    ...(b === undefined ? constant(0) : this.read(vfpuBase + b)), Op.Xor, ...signBit, Op.And, Op.Or);
-            }
-            // vfpuArithmeticBits tests for underflow before f32 rounding.
-            code.push(Op.Else, ...get(4), Op.F32DemoteF64, Op.I32ReinterpretF32, Op.LocalTee, 2,
-                ...get(2), ...signBit, Op.And, ...get(4), ...biasedExponent, ...constant(minNormalExponent), Op.GeU,
-                Op.Select, Op.End);
+            const nanSign = op === Op.F64Mul ? [
+                ...(a === undefined ? constant(0) : this.read(vfpuBase + a)),
+                ...(b === undefined ? constant(0) : this.read(vfpuBase + b)), Op.Xor, ...signBit, Op.And, Op.Or,
+            ] : [];
+            code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op, ...this.arithmeticBits(nanSign));
         }
-        return this.storeVector(code, d);
+        return this.storeVector(code, getVectorRegs(VD, size));
+    }
+
+    private arithmeticBits(nanSign: number[] = []) {
+        return [
+            Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001), ...nanSign,
+            // vfpuArithmeticBits tests for underflow before f32 rounding.
+            Op.Else, ...get(4), Op.F32DemoteF64, Op.I32ReinterpretF32, Op.LocalTee, 2,
+            ...get(2), ...signBit, Op.And, ...get(4), ...biasedExponent, ...constant(minNormalExponent), Op.GeU,
+            Op.Select, Op.End,
+        ];
+    }
+
+    private matrixScale(di: DecodedInstruction, source = 0xe4) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const from = getMatrixRegs(VS, size);
+        const last = (size - 1) * size;
+        const finalRow = this.swizzleLanes(from.slice(last), source);
+        const factor = getVectorRegs(VT, VectorSize.Single)[0];
+        const code = [...this.read(vfpuBase + factor, Op.F32Load), Op.F64PromoteF32, ...put(5)];
+        const bits = this.arithmeticBits();
+        for (let i = 0; i < from.length; i++) {
+            const reg = i < last ? from[i] : finalRow[i - last];
+            // VMSCL keeps denormal inputs and uses an unsigned VFPU NaN result.
+            const input = reg === undefined ? [...constant(0), Op.F32ReinterpretI32] : this.read(vfpuBase + reg, Op.F32Load);
+            code.push(Op.Const, 0, ...input, Op.F64PromoteF32, ...get(5), Op.F64Mul, ...bits);
+        }
+        return this.storeVector(code, getMatrixRegs(VD, size));
     }
 
     private prefixedVector(prefix: DecodedInstruction, second: DecodedInstruction | undefined,
                            op: DecodedInstruction, prefixesClear?: boolean) {
         const name = op.type.name;
-        if (name !== 'vmov' && name !== 'vadd' && name !== 'vsub' && name !== 'vmul' && name !== 'vdot') return;
+        if (name !== 'vmov' && name !== 'vadd' && name !== 'vsub' && name !== 'vmul' && name !== 'vdot' && name !== 'vmscl') return;
         const s = prefix.type.name === 'vpfxs' ? prefix.instruction.IDATA & 0xfffff : 0xe4;
         const t = prefix.type.name === 'vpfxt' ? prefix.instruction.IDATA & 0xfffff :
             second ? second.instruction.IDATA & 0xfffff : 0xe4;
         if (name === 'vmov' && (s > 0xff || second || prefix.type.name !== 'vpfxs')) return;
         const size = op.instruction.ONE_TWO;
-        for (const mask of [s, t]) {
+        // VMSCL overrides the T selectors to broadcast its scalar.
+        if (name === 'vmscl' && t > 0xff) return;
+        const masks = name === 'vmscl' ? [s] : [s, t];
+        for (const mask of masks) {
             if (mask & 0xf0f00) return; // negate or absolute
             for (let i = 0; i < 4; i++) {
                 const index = (mask >>> (i * 2)) & 3;
@@ -360,14 +386,15 @@ class BlockEmitter {
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
         const fallback = [...call(prefix), ...(second ? call(second) : []), ...call(op)];
         const fast = name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ?
-            this.vectorDot(op, fallback, s, t) : this.vectorArithmetic(op, s, t);
+            this.vectorDot(op, fallback, s, t) : name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t);
         if (prefixesClear) return fast;
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
     }
 
     private vectorDot(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
-        const s = this.vectorLanes(VS, size, source), t = this.vectorLanes(VT, size, target);
+        const s = this.swizzleLanes(getVectorRegs(VS, size), source);
+        const t = this.swizzleLanes(getVectorRegs(VT, size), target);
         const count = di.type.name === 'vhdp' ? size - 1 : size;
         const code: number[] = [];
         // Accumulate left to right in double precision, rounding only on store.
@@ -425,6 +452,7 @@ class BlockEmitter {
             switch (op) {
                 case 'vmov': case 'vzero': case 'vone': fast = this.vectorMove(di); break;
                 case 'vmidt': case 'vmzero': case 'vmone': fast = this.matrixConstant(di); break;
+                case 'vmscl': fast = this.matrixScale(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
@@ -540,13 +568,15 @@ class BlockEmitter {
                 }
                 break;
             }
-            if (count <= 62 && prefixesClear !== false && instructions[j + 1] &&
+            if (prefixesClear !== false && instructions[j + 1] &&
                 (di.type.name === 'vpfxs' || di.type.name === 'vpfxt')) {
                 const next = instructions[j + 1];
                 const second = di.type.name === 'vpfxs' && next.type.name === 'vpfxt' ? next : undefined;
                 const length = second ? 3 : 2;
                 const op = instructions[j + length - 1];
-                const sequence = op && count + length <= 64 && this.prefixedVector(di, second, op, prefixesClear);
+                // Allow the contiguous consumer past the nominal block limit,
+                // just as a branch can bring its delay slot past the limit.
+                const sequence = op && this.prefixedVector(di, second, op, prefixesClear);
                 if (sequence) {
                     body.push(...sequence);
                     prefixesClear = true;
@@ -568,6 +598,7 @@ class BlockEmitter {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
                 case 'vmov': case 'vzero': case 'vone': case 'vfim':
                 case 'vmidt': case 'vmzero': case 'vmone':
+                case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
                 case 'vdot': case 'vhdp': prefixesClear = true; break;
@@ -579,7 +610,7 @@ class BlockEmitter {
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget on a table collision or when the whole block will not fit.
         return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
-            2, 2, i32, 1, f64, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
+            2, 2, i32, 2, f64, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
         ]};
