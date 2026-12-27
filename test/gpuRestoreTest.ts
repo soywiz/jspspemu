@@ -962,20 +962,25 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    for (const firstRow of [undefined, 0, 2]) it('looks up CLUT16 from two packed color targets ' +
-        (firstRow === undefined ? 'with a surviving border' : firstRow === 0 ? 'with wrapped filtering' : 'in a partial band'), async () => {
+    for (const {width, firstRow, label} of [
+        {width: 64, firstRow: undefined, label: 'with a surviving border'},
+        {width: 64, firstRow: 0, label: 'with wrapped filtering'},
+        {width: 64, firstRow: 2, label: 'in a partial band'},
+        {width: 16, firstRow: undefined, label: 'with a 16-texel texture on 64-texel rows'},
+    ]) it('looks up CLUT16 from two packed color targets ' + label, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const stats = new GpuStats();
         const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
-        const width = 64, height = 8, address = Memory.DEFAULT_FRAME_ADDRESS;
-        const read = device.createBuffer({size: width * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        const stride = 64, height = 8, address = Memory.DEFAULT_FRAME_ADDRESS;
+        const read = device.createBuffer({size: stride * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
         try {
             let downloads = 0;
             const write = (first: number, end: number, seed: number) => {
-                const format = PixelFormat.RGBA_5551, base = drawWidth * frame.capacity * 8;
+                const format = width === stride ? PixelFormat.RGBA_5551 : PixelFormat.RGBA_4444;
+                const base = drawWidth * frame.capacity * 8;
                 const pixels = Uint32Array.from({length: height * drawWidth}, (_, i) => Math.imul(i + seed, 0x13579bdf));
                 const buffer = device.createBuffer({size: base + pixels.length * 2, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
                 const native = new Uint16Array(buffer.getMappedRange(), base);
@@ -984,13 +989,13 @@ describe('WebGPU framebuffer restore', () => {
                 }
                 buffer.unmap();
                 const snapshot = new FramebufferSnapshot(() => { downloads++; return pixels; }, () => buffer.destroy(), buffer);
-                frame['storeColor']({address, width, stride: width, rows: height, format, bytes: 2,
-                    size: width * height * 2, truncated: false}, snapshot, first, end);
+                frame['storeColor']({address, width: stride, stride, rows: height, format, bytes: 2,
+                    size: stride * height * 2, truncated: false}, snapshot, first, end);
                 snapshot.release();
             };
             const state = new GpuState();
-            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
-            state.data[GpuOpCodes.TSIZE0] = 0x0306;
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | stride;
+            state.data[GpuOpCodes.TSIZE0] = 0x0300 | Math.log2(width);
             state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T16;
             state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (8 << 2) | (0x8f << 8) | (2 << 16);
             state.data[GpuOpCodes.TFUNC] = 0x100;
@@ -1001,7 +1006,7 @@ describe('WebGPU framebuffer restore', () => {
             const uploadRows = firstRow ? end + 2 : height;
             // The final filter taps can come from guest memory. Use nonzero
             // indices so an uninitialized WebGPU row cannot pass this check.
-            for (let i = end * width; i < height * width; i++) memory.writeInt16(address + 2 * i, i * 0x1357);
+            for (let i = end * stride; i < height * stride; i++) memory.writeInt16(address + 2 * i, i * 0x1357);
             write(0, end, 1);
             write(1, end - 1, 23);
             const source = frame.captureTexture(state.texture, endRow, false, firstRow)!;
@@ -1010,20 +1015,21 @@ describe('WebGPU framebuffer restore', () => {
             palette.fill(0);
             const encoder = device.createCommandEncoder();
             source.upload(device, encoder, stats);
-            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, uploadRows]);
+            encoder.copyTextureToBuffer({texture: source['texture']!}, {buffer: read, bytesPerRow: stride * 4}, [width, uploadRows]);
             device.queue.submit([encoder.finish()]);
             await read.mapAsync(GPUMapMode.READ);
             assert.equal(downloads, 0);
-            const raw = memory.readBytes(address, width * height * 2);
+            const raw = memory.readBytes(address, stride * height * 2);
             assert.equal(downloads, 2);
-            const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, raw, new Uint32Array(width * height), true, frozen, 32, 8, 0x8f);
-            const actual = new Uint32Array(read.getMappedRange(), 0, uploadRows * width);
-            const start = (firstRow ?? 0) * width;
+            const expected = PixelConverter.decode(PixelFormat.PALETTE_T16, raw, new Uint32Array(stride * height), true, frozen, 32, 8, 0x8f);
+            const actual = new Uint32Array(read.getMappedRange(), 0, uploadRows * stride);
+            const start = (firstRow ?? 0) * stride;
             expected.fill(0, 0, start);
-            assert.equal(actual.findIndex((color, i) => color !== expected[i]), -1);
+            assert.equal(actual.findIndex((color, i) => i % stride < width && color !== expected[i]), -1);
             const saved = source.read();
             assert.equal(saved.length, raw.length);
-            assert.equal(raw.findIndex((byte, i) => i >= start * 2 && i < uploadRows * width * 2 && byte !== saved[i]), -1);
+            assert.equal(raw.findIndex((byte, i) => i >= start * 2 && i < uploadRows * stride * 2 &&
+                i % (stride * 2) < width * 2 && byte !== saved[i]), -1);
             source.release();
             write(1, height, 7);
             assert.equal(frame.captureTexture(state.texture), undefined);

@@ -1077,7 +1077,7 @@ export class Framebuffer {
 
     private captureHalfwordClut(texture: TextureState, endRow?: number, firstRow = 0) {
         const {address, rowStride, sampledWidth, sampledHeight} = texture.mipmap;
-        if (!this.restoreRGBA || !sampledWidth || !sampledHeight || sampledWidth !== rowStride ||
+        if (!this.restoreRGBA || !sampledWidth || !sampledHeight ||
             (address & (Memory.EDRAM_SIZE | 3))) return;
         const physical = this.memory.mapVramAddress(address);
         const pitch = rowStride * 2, fullEnd = physical + sampledHeight * pitch;
@@ -1093,8 +1093,9 @@ export class Framebuffer {
             }
         }
 
-        // A later pass may replace the interior rows and leave the border in
-        // the earlier snapshot. Only use complete rows with disjoint ownership.
+        // The texture may sample only the left part of each row. Match
+        // ownership by the full pitch and decode only the sampled columns.
+        // A later pass can replace the interior rows and leave an earlier border.
         const rows = endRow ?? sampledHeight;
         const start = physical + firstRow * pitch, limit = physical + rows * pitch;
         const strips: SnapshotRows[] = [];
