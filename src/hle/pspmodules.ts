@@ -103,6 +103,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceAtrac3plus);
 	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
+	manager.registerAlias('sceUsbMic_driver', 'sceUsbMic');
 	manager.registerModule(sceAudiocodec);
 	manager.registerModule(sceMeMemory);
 	manager.registerModule(sceMePower);

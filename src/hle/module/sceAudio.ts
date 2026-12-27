@@ -399,6 +399,17 @@ export class sceAudio {
 		if (count <= 0 || (count & 63) !== 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
 		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
 		if (!address) return blocking ? -1 : 0;
+		return this.startInputCapture(count, frequency, address, thread, blocking);
+	}
+
+	captureUsbInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
+		if (!this.context.memory.isValidAddress(address)) return -1;
+		if (count <= 0 || count > 0x100000 || (count & 63) !== 0) return SceKernelErrors.ERROR_USBMIC_INVALID_MAX_SAMPLES;
+		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_USBMIC_INVALID_SAMPLERATE;
+		return this.startInputCapture(count, frequency, address, thread, blocking);
+	}
+
+	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
 		const memory = this.context.memory;
 		const size = count * 2;
 		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < size) return -1;
@@ -416,6 +427,35 @@ export class sceAudio {
 		if (!blocking) return count;
 		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO,
 			sceAudio.cancelInput({module: this, cancel, finish}));
+	}
+}
+
+export class sceUsbMic {
+	constructor(private context: EmulatorContext) {}
+
+	private get audio() { return this.context.moduleManager.getByName('sceAudio').getInstance(sceAudio)!; }
+
+	@nativeFunction(0x06128E42, 150)
+	@I32 sceUsbMicPollInputEnd() { return this.audio.sceAudioPollInputEnd(); }
+
+	@nativeFunction(0x2E6DCDCD, 150)
+	@I32 sceUsbMicInputBlocking(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
+		return this.audio.captureUsbInput(count, frequency, address, thread, true);
+	}
+
+	@nativeFunction(0x5F7F368D, 150)
+	@I32 sceUsbMicInput(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
+		return this.audio.captureUsbInput(count, frequency, address, thread, false);
+	}
+
+	@nativeFunction(0x63400E20, 150)
+	@I32 sceUsbMicGetInputLength() { return this.audio.sceAudioGetInputLength(); }
+
+	@nativeFunction(0xF899001C, 150, {disableInsideInterrupt: true})
+	@I32 sceUsbMicWaitInputEnd(@THREAD thread: Thread) {
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		const wait = this.audio.sceAudioWaitInputEnd(thread);
+		return wait === 0 ? thread.delay(100, AcceptCallbacks.NO) : wait;
 	}
 }
 
