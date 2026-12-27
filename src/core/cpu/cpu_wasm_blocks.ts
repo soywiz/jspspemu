@@ -22,6 +22,8 @@ const put = (index: number) => [Op.LocalSet, index];
 const signBit = constant(0x80000000);
 const minNormalExponent = 1023 - 126;
 const biasedExponent = [Op.I64ReinterpretF64, Op.I64Const, 52, Op.I64ShrU, Op.I32WrapI64, ...constant(0x7ff), Op.And];
+const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
+const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl']);
 
 // Swap adjacent groups as in BitUtils.bitrev32. Local 3 holds the branch
 // decision or return address when BITREV runs in a delay slot.
@@ -263,9 +265,13 @@ class BlockEmitter {
     }
 
     private vectorFloat(reg: number, keepSign = false) {
+        return this.floatFromVectorBits(this.read(vfpuBase + reg), keepSign);
+    }
+
+    private floatFromVectorBits(bits: number[], keepSign: boolean) {
         // Dots and conversions flush to +0. Arithmetic preserves the zero sign.
         return [
-            ...this.read(vfpuBase + reg), Op.LocalTee, 2, ...(keepSign ? [...get(2), ...signBit, Op.And] : constant(0)),
+            ...bits, Op.LocalTee, 2, ...(keepSign ? [...get(2), ...signBit, Op.And] : constant(0)),
             ...get(2), ...constant(0x7f800000), Op.And, Op.Select,
             Op.F32ReinterpretI32,
         ];
@@ -299,22 +305,24 @@ class BlockEmitter {
         const prefix = source | (di.type.name === 'vneg' ? 0xf0000 : 0xf00);
         for (let lane = 0; lane < size; lane++) {
             if (maskedLanes & (1 << lane)) continue;
-            const index = (prefix >>> (2 * lane)) & 3;
-            const absolute = (prefix >>> (8 + lane)) & 1;
-            const negate = (prefix >>> (16 + lane)) & 1;
-            code.push(Op.Const, 0);
-            if (prefix & (1 << (12 + lane))) {
-                const value = vfpuPrefixConstant(index, absolute);
-                code.push(...constant(MathFloat.reinterpretFloatAsInt(negate ? -value : value)));
-            } else if (index >= size) {
-                code.push(...(negate ? signBit : constant(0)));
-            } else {
-                code.push(...this.read(vfpuBase + input[index]));
-                if (absolute) code.push(...constant(0x7fffffff), Op.And);
-                if (negate) code.push(...signBit, Op.Xor);
-            }
+            code.push(Op.Const, 0, ...this.vectorLaneBits(input, prefix, lane, true)!);
         }
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
+    }
+
+    private vectorLaneBits(registers: readonly number[], prefix: number, lane: number, missingIsZero = false) {
+        const index = (prefix >>> (2 * lane)) & 3;
+        const absolute = (prefix >>> (8 + lane)) & 1;
+        const negate = prefix & (1 << (16 + lane));
+        if (prefix & (1 << (12 + lane))) {
+            const value = vfpuPrefixConstant(index, absolute);
+            return constant(MathFloat.reinterpretFloatAsInt(negate ? -value : value));
+        }
+        const register = registers[index];
+        if (register === undefined) return missingIsZero ? (negate ? signBit : constant(0)) : undefined;
+        const bits = this.read(vfpuBase + register);
+        if (!absolute && !negate) return bits;
+        return [...bits, ...(absolute ? [...constant(0x7fffffff), Op.And] : []), ...(negate ? [...signBit, Op.Xor] : [])];
     }
 
     private vectorConvert(di: DecodedInstruction) {
@@ -343,22 +351,31 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size));
     }
 
-    private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4) {
+    private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
         const op = name === 'vadd' ? Op.F64Add : name === 'vsub' ? Op.F64Sub : Op.F64Mul;
-        const s = this.swizzleLanes(getVectorRegs(VS, size), source);
-        const t = this.swizzleLanes(getVectorRegs(VT, size), target);
+        const scalar = name === 'vscl';
+        const s = getVectorRegs(VS, size);
+        // VSCL broadcasts the scalar's physical lane, including when a
+        // prefix turns some of its uses into constants.
+        const t = scalar ? [VT, VT, VT, VT] : getVectorRegs(VT, size);
+        if (scalar) target = (target & ~0xff) | (((VT >>> 5) & 3) * 0x55);
+        const maskedLanes = destination >>> 8;
         const code: number[] = [];
         for (let lane = 0; lane < size; lane++) {
-            const a = s[lane], b = name === 'vscl' ? VT : t[lane];
-            const nanSign = op === Op.F64Mul ? [
-                ...(a === undefined ? constant(0) : this.read(vfpuBase + a)),
-                ...(b === undefined ? constant(0) : this.read(vfpuBase + b)), Op.Xor, ...signBit, Op.And, Op.Or,
-            ] : [];
-            code.push(Op.Const, 0, ...this.vectorOperand(a, true), ...this.vectorOperand(b, true), op, ...this.arithmeticBits(nanSign));
+            if (maskedLanes & (1 << lane)) continue;
+            const a = this.vectorLaneBits(s, source, lane, scalar);
+            const b = this.vectorLaneBits(t, target, lane);
+            code.push(Op.Const, 0);
+            if (!a || !b) code.push(...constant(0));
+            else {
+                const nanSign = op === Op.F64Mul ? [...a, ...b, Op.Xor, ...signBit, Op.And, Op.Or] : [];
+                code.push(...this.floatFromVectorBits(a, true), Op.F64PromoteF32,
+                    ...this.floatFromVectorBits(b, true), Op.F64PromoteF32, op, ...this.arithmeticBits(nanSign));
+            }
         }
-        return this.storeVector(code, getVectorRegs(VD, size));
+        return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
     private arithmeticBits(nanSign: number[] = []) {
@@ -388,22 +405,24 @@ class BlockEmitter {
         return this.storeVector(code, getMatrixRegs(VD, size));
     }
 
-    private prefixedVector(prefix: DecodedInstruction, second: DecodedInstruction | undefined,
-                           op: DecodedInstruction, prefixesClear?: boolean) {
+    private prefixedVector(prefixes: DecodedInstruction[], op: DecodedInstruction, prefixesClear?: boolean) {
         const name = op.type.name;
         const sign = name === 'vneg' || name === 'vabs';
-        if (!sign && name !== 'vmov' && name !== 'vadd' && name !== 'vsub' && name !== 'vmul' && name !== 'vdot' && name !== 'vmscl') return;
-        const destination = prefix.type.name === 'vpfxd' ? prefix : second?.type.name === 'vpfxd' ? second : undefined;
-        const d = destination ? destination.instruction.IDATA & 0xfff : 0;
-        if (destination && (!sign || (d & 0x55))) return;
-        const s = prefix.type.name === 'vpfxs' ? prefix.instruction.IDATA & 0xfffff : 0xe4;
-        const t = prefix.type.name === 'vpfxt' ? prefix.instruction.IDATA & 0xfffff :
-            second?.type.name === 'vpfxt' ? second.instruction.IDATA & 0xfffff : 0xe4;
-        if (name === 'vmov' && (s > 0xff || second || prefix.type.name !== 'vpfxs')) return;
+        const arithmetic = vectorArithmetic.has(name);
+        if (!sign && !arithmetic && name !== 'vmov' && name !== 'vdot' && name !== 'vmscl') return;
+        let s = 0xe4, t = 0xe4, d = 0;
+        for (const prefix of prefixes) {
+            const bits = prefix.instruction.IDATA;
+            if (prefix.type.name === 'vpfxs') s = bits & 0xfffff;
+            else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
+            else d = bits & 0xfff;
+        }
+        if ((d & 0x55) || (d && !sign && !arithmetic)) return;
+        if (name === 'vmov' && (s > 0xff || prefixes.length !== 1 || prefixes[0].type.name !== 'vpfxs')) return;
         const size = op.instruction.ONE_TWO;
         // VMSCL overrides the T selectors to broadcast its scalar.
         if (name === 'vmscl' && t > 0xff) return;
-        const masks = sign ? [] : name === 'vmscl' ? [s] : [s, t];
+        const masks = sign || arithmetic ? [] : name === 'vmscl' ? [s] : [s, t];
         for (const mask of masks) {
             if (mask & 0xf0f00) return; // negate or absolute
             for (let i = 0; i < 4; i++) {
@@ -417,9 +436,9 @@ class BlockEmitter {
         // A linked block may inherit a destination mask. Replay the original
         // sequence in that case and for exceptional dot products.
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
-        const fallback = [...call(prefix), ...(second ? call(second) : []), ...call(op)];
+        const fallback = [...prefixes.flatMap(call), ...call(op)];
         const fast = sign ? this.vectorSign(op, s, d) : name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ?
-            this.vectorDot(op, fallback, s, t) : name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t);
+            this.vectorDot(op, fallback, s, t) : name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
     }
@@ -602,20 +621,18 @@ class BlockEmitter {
                 }
                 break;
             }
-            if (prefixesClear !== false && instructions[j + 1] &&
-                (di.type.name === 'vpfxs' || di.type.name === 'vpfxt' || di.type.name === 'vpfxd')) {
-                const next = instructions[j + 1];
-                const second = di.type.name === 'vpfxs' && (next.type.name === 'vpfxt' || next.type.name === 'vpfxd') ? next : undefined;
-                const length = second ? 3 : 2;
-                const op = instructions[j + length - 1];
+            if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
+                let end = j + 1;
+                while (end - j < 3 && instructions[end] && vectorPrefix.has(instructions[end].type.name)) end++;
+                const op = instructions[end];
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
-                const sequence = op && this.prefixedVector(di, second, op, prefixesClear);
+                const sequence = op && this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
                     body.push(...sequence);
                     prefixesClear = true;
-                    count += length;
-                    j += length - 1;
+                    count += end - j + 1;
+                    j = end;
                     continue;
                 }
             }

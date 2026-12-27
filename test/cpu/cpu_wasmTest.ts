@@ -753,7 +753,7 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr[0], 4);
             assert.equal(state.vfpr[96], 1);
         }
-        assert.equal(writes.join(), 't,t,t');
+        assert.equal(writes.join(), 't');
         // An invalid unpack selector recovers the first word of the reversed move.
         state.vfpr[0] = 0;
         setS(3);
@@ -812,7 +812,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(writes.join(), 's,t,s,t,s,t');
     });
 
-    it('preserves zero products with infinities and leaves extra dot lanes and nonzero constants to the helper', async () => {
+    it('folds arithmetic constants with infinity and preserves the helper for extra dot lanes', async () => {
         const words = [
             0xdc0010e4, 0xdd0000e4, // [0,y,z,w] and [x,y,z,w]
             0x64048088, // vmul.q C200, C000, C100
@@ -844,7 +844,57 @@ describe('shared worker CPU blocks', () => {
             assert.ok(blocks.execute(state, words.length));
             assert.equal(state.vfpr_i.join(), expected[i]);
         }
-        assert.equal(writes.join(), [0x24, 0x10e5, 0x24, 0x10e5].join());
+        assert.equal(writes.join(), [0x24, 0x24].join());
+    });
+
+    it('folds three arithmetic prefixes, scalar broadcast, aliasing and invalid selectors', async () => {
+        const words = [
+            0xdd0010e5, 0x60048088, // vadd.q C200 with a literal and a possible inherited D mask
+            0xde000200, 0xdd0010e5, 0xdc0101e4,
+            0x64048080, // vmul.q C000 with |x| negated and y masked
+            0xdd0010e4, 0x6522800b, // vscl.t C230 with S021 and a constant in the first lane
+            0xdc0000ff, 0x6084800c, // vsub.t C300 with invalid S selectors
+            0xde000001, 0x6004808d, // vadd.q C310 with D saturation, handled by the fallback
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(-3);
+            state.vfpr[0] = 2;
+            state.vfpr[32] = 7;
+            state.vfpr[64] = -Infinity;
+            state.vfpr[68] = -0;
+            state.vfpr[34] = 4;
+            if (masked) state.setVpfxd(1 << 8);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const add = state.vfpuAddSubtract.bind(state), mul = state.vfpuMultiply.bind(state);
+        const calls: number[] = [];
+        state.vfpuAddSubtract = (...args) => { calls.push(args[0]); add(...args); };
+        state.vfpuMultiply = (...args) => { calls.push(args[0]); mul(...args); };
+        for (const masked of [false, true]) {
+            calls.length = 0;
+            reset(masked);
+            assert.equal(blocks.execute(state, words.length - 1), false);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+masked]);
+            assert.equal(state.vfpr[8], masked ? -3 : 3);
+            assert.equal(state.vfpr[32], 7);
+            assert.equal(state.vfpr_i[64], 0x7f800001);
+            assert.equal(state.vfpr[11], -2);
+            assert.equal(state.vfpr[43], 28);
+            assert.equal(state.vfpr[12], 0);
+            assert.equal(state.vfpr[13], 0);
+            assert.equal(calls.join(), masked ? '8,13' : '13');
+        }
     });
 
     it('inlines scaled vector conversions with PSP NaNs, rounding, saturation and overlapping lanes', async () => {
@@ -1122,7 +1172,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr[33], 4);
         assert.equal(state.vfpr[12], 6);
         assert.equal(state.vfpr[44], 2);
-        assert.equal(destinations.join(), '24,15');
+        assert.equal(destinations.join(), '24');
     });
 
     it('inlines normal fast dots and delegates prefixes, cancellation, tiny and non-finite results', async () => {
