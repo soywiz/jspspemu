@@ -1,4 +1,4 @@
-import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
+import type {TextureScaling} from '../core/gpu/webgpu/texture_scaler';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {GpuStats} from '../core/gpu/gpu_stats';

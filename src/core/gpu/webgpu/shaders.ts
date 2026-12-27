@@ -609,15 +609,16 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
     if (p.mip.x == 0) {
         let footprint = max(length(dx),length(dy));
         if (has(Magnify) && footprint < 1.0 && (!has(Through) || all(bounds.zw > bounds.xy))) {
-            let factor = p.mipScales[0].w;
+            let reconstruction = p.mipScales[0].w;
+            let factor = abs(reconstruction);
             if (factor == 0.0) { return sampleBicubic(coord, bounds); }
             let size = p.mipRects[0].zw;
             if (has(Through)) {
-                // A cached texture can contain unrelated sprites. xBRZ inspects
-                // two texels beyond its center, so use the bounded kernel at
-                // internal tile edges and preserve the original UV rectangle.
-                let lo = select(bounds.xy+2, bounds.xy, bounds.xy == vec2i(0));
-                let hi = select(bounds.zw-2, bounds.zw, bounds.zw == size);
+                // Fall back to the bounded kernel where either reconstruction
+                // would sample across internal sprite atlas edges.
+                let inset = select(2, 4, reconstruction < 0);
+                let lo = select(bounds.xy+inset, bounds.xy, bounds.xy == vec2i(0));
+                let hi = select(bounds.zw-inset, bounds.zw, bounds.zw == size);
                 let radius = 0.5 / factor;
                 if (any(coord < vec2f(lo)+radius) || any(coord > vec2f(hi)-radius)) {
                     return sampleBicubic(coord, bounds);

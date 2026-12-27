@@ -2391,7 +2391,7 @@ describe('gpu', () => {
         const events: string[] = [];
         let finish!: () => void;
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
-            canvas, visibleWidth: 1920, lastTransferNormal: new Float32Array(3), lastTransferTexcoord: new Float32Array(2),
+            canvas, canvasFormat: 'rgba8unorm', visibleWidth: 1920, lastTransferNormal: new Float32Array(3), lastTransferTexcoord: new Float32Array(2),
             carriedNormal: new Float32Array(3), carriedTexcoord: new Float32Array(2),
             render: () => new Promise<void>(resolve => { finish = resolve; }),
             resize() { events.push('resize ' + canvas.width); },
@@ -7731,7 +7731,7 @@ describe('gpu', () => {
         const gpu = scaledTextureDevice();
         const textures = new TextureHandler(gpu.device, new GpuStats());
         const pages = Array.from({length: 5}, () => ({width: 512, height: 512} as GPUTexture));
-        const scale = (page: number, frame: number) => textures.scaler.scale(pages[page], {} as GPUTextureView, 4, frame);
+        const scale = (page: number, frame: number) => textures.scaler.scale(pages[page], {} as GPUTextureView, 4, frame, 'xbrz');
         // Each page holds a 2048² image and its native texels, 20 MiB in total.
         const views = pages.map((_, i) => scale(i, 1));
         assert.ok(views[3]);

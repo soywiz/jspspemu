@@ -6,7 +6,7 @@ import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
 import {DrawParameters} from "./parameters";
-import {XbrzScaler} from './xbrz';
+import {TextureScaler, type TextureReconstruction} from './texture_scaler';
 
 const textureVersionBudget = 24 * 1024 * 1024;
 
@@ -141,7 +141,7 @@ export class TextureHandler {
     private readonly versions = new Map<string, {texture: Texture; bytes: number}>();
     private versionBytes = 0;
     private readonly retired: GPUTexture[] = [];
-    readonly scaler = new XbrzScaler(this.device, this.retired);
+    readonly scaler = new TextureScaler(this.device, this.retired);
     private decodePixels = new Uint32Array(0);
     private frame = 0;
     constructor(private device: GPUDevice, public stats: GpuStats) {}
@@ -182,7 +182,7 @@ export class TextureHandler {
     }
 
     bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer,
-                resident?: GPUTextureView, factor = 0, residentScale = 1) {
+                resident?: GPUTextureView, factor = 0, residentScale = 1, reconstruction: TextureReconstruction = 'xbrz') {
         const textureState = state.texture;
         const mipmap = textureState.mipmap;
 
@@ -193,7 +193,7 @@ export class TextureHandler {
         const texture = resident ? undefined : this.cachedTexture(textureState, buffer, batch);
         params.int('filterMode', Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
             Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
-        const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame) : undefined;
+        const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame, reconstruction) : undefined;
         if (scaled) params.int('mipRects', 0, mipmap.sampledHeight * factor, mipmap.sampledWidth, mipmap.sampledHeight);
         else if (texture) params.setMipRects(texture.mipRects);
         else params.int('mipRects', 0, 0, mipmap.sampledWidth * residentScale, mipmap.sampledHeight * residentScale);
@@ -206,8 +206,9 @@ export class TextureHandler {
         for (let level = 0; level <= textureState.mipmapMaxLevel; level++) {
             const mip = textureState.mipmaps[level];
             const width = generated ? mip.textureWidth : Math.min(mip.textureWidth, mip.rowStride);
+            // A negative reconstruction factor marks the wider Anime4K kernel in the shader.
             params.float('mipScales', width * residentScale, mip.textureHeight * residentScale,
-                textureState.slopeLevel, scaled ? factor : 0, level);
+                textureState.slopeLevel, scaled ? factor * (reconstruction === 'anime4k' ? -1 : 1) : 0, level);
         }
         return scaled ?? resident ?? texture!.view;
     }

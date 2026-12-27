@@ -8,7 +8,7 @@ import {isProjectedStripReduction, type VramTransfer} from '../gpu_transfer';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
-import type {TextureScaling} from './xbrz';
+import type {TextureScaling} from './texture_scaler';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
@@ -1279,7 +1279,12 @@ export class WebGpuPspDrawDriver {
                 effects |= Effect.Magnify;
             }
         }
-        const factor = (effects & Effect.Magnify) && this.textureScaling === 'xbrz' ? (this.visibleWidth > 960 ? 4 : 2) : 0;
+        const reconstruction = this.textureScaling === 'anime4k' ? 'anime4k' : 'xbrz';
+        let factor = 0;
+        if (effects & Effect.Magnify) {
+            if (this.textureScaling === 'xbrz') factor = this.visibleWidth > 960 ? 4 : 2;
+            if (this.textureScaling === 'anime4k') factor = 2;
+        }
         let displayCopy: GPUTextureView | undefined;
         if (resident && spriteTexturePlane && !this.preciseBlending && this.frame.ratio > 1 && !feedback && !depth &&
             !state.alphaTest.enabled && !state.colorTest.enabled && !(effects & Effect.ScaledSprite)) {
@@ -1300,7 +1305,8 @@ export class WebGpuPspDrawDriver {
             }
         }
         const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped && !displayCopy, data, batch,
-            displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1) : undefined;
+            displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1,
+            reconstruction) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
             new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
         const geometry = this.commands.load(vertices, elements, biases ?? merged?.uv ?? planes, image);

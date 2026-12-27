@@ -7,7 +7,7 @@ import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {depthFormat, Framebuffer, ResidentFramebufferTexture} from './framebuffer';
 import {DrawParameters} from './parameters';
 import {Effect, geShader} from './shaders';
-import type {XbrzScaler} from './xbrz';
+import type {TextureScaler} from './texture_scaler';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
 export const defaultFastBlend16Bit = true;
@@ -301,7 +301,7 @@ export class Commands {
     private indexStart = 0;
     private image!: GPUBindGroup;
 
-    constructor(private device: GPUDevice, private stats: GpuStats, private scaler: XbrzScaler) {
+    constructor(private device: GPUDevice, private stats: GpuStats, private scaler: TextureScaler) {
         this.module = device.createShaderModule({label: 'PSP GE', code: geShader});
         const vertex = GPUShaderStage.VERTEX, fragment = GPUShaderStage.FRAGMENT;
         this.inputs = device.createBindGroupLayout({entries: [

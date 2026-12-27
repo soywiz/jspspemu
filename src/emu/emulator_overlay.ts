@@ -128,9 +128,10 @@ export class DebugOverlay {
         scaling.add(new Option('Off', 'off'));
         scaling.add(new Option('Bicubic', 'bicubic'));
         scaling.add(new Option('xBRZ', 'xbrz'));
-        scaling.title = 'Magnify textures above 1× in Fast mode with bilinear filtering. xBRZ uses 2× or 4× on the GPU.';
+        scaling.add(new Option('Anime4K', 'anime4k'));
+        scaling.title = 'Magnify textures above 1× in Fast mode. xBRZ uses 2× or 4× on the GPU. Anime4K reconstructs textures at 2×.';
         const saved = localStorage.getItem('jspspemu.textureScaling');
-        driver.textureScaling = saved === 'off' || saved === 'bicubic' ? saved : 'xbrz';
+        driver.textureScaling = saved === 'off' || saved === 'bicubic' || saved === 'anime4k' ? saved : 'xbrz';
         scaling.value = driver.textureScaling;
         scaling.addEventListener('change', () => {
             driver.textureScaling = scaling.value as DebugRenderer['textureScaling'];

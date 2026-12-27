@@ -1,5 +1,5 @@
 import type {CameraInput, CameraRequest} from '../core/camera';
-import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
+import type {TextureScaling} from '../core/gpu/webgpu/texture_scaler';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {SceCtrlData} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';

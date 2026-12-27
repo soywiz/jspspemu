@@ -808,7 +808,8 @@ function syncSettings() {
     const filter = localStorage.getItem('jspspemu.textureScaling');
     const artwork = artworkFilter();
     element('artwork-filter-value').textContent = artwork === 'original' ? t('Original') : artwork === 'xbrz' ? 'xBRZ' : 'Anime4K';
-    element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') : 'xBRZ';
+    element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') :
+        filter === 'anime4k' ? 'Anime4K' : 'xBRZ';
     const scale = renderScale();
     element('scale-value').textContent = scale + '×';
     element('graphics-profile-value').textContent = presentation.profileLabel(scale);
@@ -831,7 +832,7 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
         const values = select ? Array.from(select.options) : id === 'render-scale' ?
             ['1', '2', '3', '4'].map(n => new Option(n + '×', n)) :
             id === 'artwork-filter' ? [new Option('Anime4K', 'anime4k'), new Option('xBRZ', 'xbrz'), new Option(t('Original'), 'original')] :
-            [new Option('Off', 'off'), new Option('Bicubic', 'bicubic'), new Option('xBRZ', 'xbrz')];
+            [new Option('Off', 'off'), new Option('Bicubic', 'bicubic'), new Option('xBRZ', 'xbrz'), new Option('Anime4K', 'anime4k')];
         const selected = select?.value ?? (key === renderScaleKey ? String(renderScale()) : localStorage.getItem(key!) ?? fallback);
         for (const option of values) {
             const item = document.createElement('button');
