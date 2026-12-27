@@ -14,6 +14,7 @@ Keep the previous stencil owner on the depth plane while drawing into RGB565. Th
 - The previous trace recorded about 10.8 stencil backups per repeated race effect sequence at 4×. The combined change recorded 9 per sequence. These runs used a shared GPU and are unsuitable for comparing frame rates.
 - All 32 framebuffer restore tests, 67 WebGPU edge tests, 9 depth tests, 688 unit tests and 12 server tests passed. The `gpu/commands/blend565` and `gpu/stencil/writemask` integration cases passed.
 - Split/Second remains in the slow category. Restoring the host attachment from buffers accounts for most remaining stencil traffic. WebGPU requires full subresource copies for this depth/stencil format.
+- A follow-up worker trace observed 161 restore-and-pack intervals in the driving checkpoint. In 89 intervals, draws neither changed stencil nor used it for a stencil comparison or destination-alpha blend. Packing still consumed the restored alpha in every interval. This identifies the packed snapshot as the consumer to account for when deferring a host stencil load.
 
 ## Execution metadata
 
