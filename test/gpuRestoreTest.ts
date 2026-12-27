@@ -1122,7 +1122,7 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('samples a mirrored depth snapshot as RGB565 in a nearest sprite reduction', async () => {
+    it('samples mirrored depth as RGB565 even when the source framebuffer has been replaced', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -1131,6 +1131,7 @@ describe('WebGPU framebuffer restore', () => {
         const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
         const rows = 272, count = rows * drawWidth, offset = 0x110000;
         const read = device.createBuffer({size: count * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        let retired = false;
         try {
             const plane = drawWidth * frame.capacity;
             const native = Uint16Array.from({length: count}, (_, i) => Math.imul(i, 0x1357));
@@ -1165,7 +1166,9 @@ describe('WebGPU framebuffer restore', () => {
             draw.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
             const batch = draw.createBatch(state, PrimitiveType.Sprites);
             const source = getResidentTexture(batch) as ReturnType<Framebuffer['captureTexture']>;
+            const queued = frame.captureTexture(state.texture, rows, true)!;
             assert.ok(source);
+            assert.ok(queued && queued !== source);
             assert.equal(downloads, 0);
 
             const encoder = device.createCommandEncoder();
@@ -1177,6 +1180,20 @@ describe('WebGPU framebuffer restore', () => {
             await read.mapAsync(GPUMapMode.READ);
             const expected = PixelConverter.decode(PixelFormat.RGBA_5650, new Uint8Array(native.buffer), new Uint32Array(count));
             assert.equal(new Uint32Array(read.getMappedRange()).findIndex((pixel, i) => pixel !== expected[i]), -1);
+            read.unmap();
+
+            frame.dispose();
+            retired = true;
+            device.pushErrorScope('validation');
+            const next = device.createCommandEncoder();
+            queued.upload(viewDevice as GPUDevice, next, stats);
+            next.copyTextureToBuffer({texture: queued['texture']!}, {buffer: read, bytesPerRow: drawWidth * 4}, [drawWidth, rows]);
+            device.queue.submit([next.finish()]);
+            const error = await device.popErrorScope();
+            assert.equal(error?.message, undefined);
+            await read.mapAsync(GPUMapMode.READ);
+            assert.equal(new Uint32Array(read.getMappedRange()).findIndex((pixel, i) => pixel !== expected[i]), -1);
+            queued.release();
             assert.equal(downloads, 0);
             const saved = new Uint16Array(source!.read().buffer, 0, count);
             assert.equal(saved.findIndex((value, i) => value !== native[i]), -1);
@@ -1185,7 +1202,7 @@ describe('WebGPU framebuffer restore', () => {
             memory.reset();
         } finally {
             read.destroy();
-            frame.dispose();
+            if (!retired) frame.dispose();
             device.destroy();
         }
     });

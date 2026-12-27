@@ -188,14 +188,16 @@ interface DepthSurface {
     probes?: SnapshotRowProbeCache;
 }
 
+type SnapshotDecoder = (encoder: GPUCommandEncoder, owned: GPUBuffer[]) => GPUBuffer;
+
 interface SnapshotRows {
     snapshot: FramebufferSnapshot;
     clut?: {pipeline: GPUComputePipeline; colors: Uint32Array; shift: number};
     sourceStride?: number;
     packed16?: {base: number; format: PixelFormat; runs?: Uint32Array};
-    reinterpret?: {format: PixelFormat; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
-    decodeWords?: (encoder: GPUCommandEncoder) => GPUBuffer;
-    depth?: {stride: number; translation: number; linear?: boolean; decode: (encoder: GPUCommandEncoder) => GPUBuffer};
+    reinterpret?: {format: PixelFormat; decode: SnapshotDecoder};
+    decodeWords?: SnapshotDecoder;
+    depth?: {stride: number; translation: number; linear?: boolean; decode: SnapshotDecoder};
     offset: number;
     first: number;
     end: number;
@@ -217,7 +219,7 @@ function forEachRowGap(ranges: SnapshotRows[], height: number, visit: (first: nu
 export class ResidentFramebufferTexture implements ResidentTextureSource {
     private references = 1;
     private texture?: GPUTexture;
-    private paletteBuffers?: GPUBuffer[];
+    private uploadBuffers?: GPUBuffer[];
     view?: GPUTextureView;
     private readonly memoryRows: {first: number; rows: number; x: number; width: number; stride: number; data: Uint8Array}[] = [];
     private readonly bytes: number;
@@ -296,7 +298,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 const runs = packed16?.runs;
                 const buffer = device.createBuffer({size: colors.byteLength + 28 + (runs?.byteLength ?? 0),
                     usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
-                (this.paletteBuffers ??= []).push(buffer);
+                (this.uploadBuffers ??= []).push(buffer);
                 const data = new Uint32Array(buffer.getMappedRange());
                 const base = packed16 ? packed16.base / 4 + offset / 2 : offset;
                 data.set([shift, base, end - first, runs ? 0 : packed16 ? drawWidth / 2 : drawWidth, x, width, first]);
@@ -314,7 +316,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 pass.end();
                 continue;
             }
-            const buffer = (decodeWords ?? depth?.decode ?? reinterpret?.decode)?.(encoder) ?? snapshot.buffer!;
+            const decode = decodeWords ?? depth?.decode ?? reinterpret?.decode;
+            const buffer = decode ? decode(encoder, this.uploadBuffers ??= []) : snapshot.buffer!;
             const bytes = packed16 ? 2 : 4;
             const bytesPerRow = depth ? this.stride * 4 : bytes * (sourceStride ?? drawWidth * (decodeWords ? 2 : 1));
             const byteOffset = (packed16?.base ?? 0) + offset * bytes;
@@ -402,7 +405,7 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     release() {
         if (--this.references) return;
         this.texture?.destroy();
-        this.paletteBuffers?.forEach(buffer => buffer.destroy());
+        this.uploadBuffers?.forEach(buffer => buffer.destroy());
         for (const {snapshot} of this.snapshots) snapshot.release();
         this.dispose?.();
     }
@@ -998,7 +1001,7 @@ export class Framebuffer {
                 pending.writtenRowBytes !== pending.rowBytes || !this.memory.hasPendingVramWrite(base, pending)) continue;
             // Mirror 3 presents the original depth words in texture order.
             const source = {stride: depth.stride, translation: depth.translation, linear: true,
-                decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, pixelFormat, true)};
+                decode: (encoder: GPUCommandEncoder, owned: GPUBuffer[]) => this.decodeDepthRows(encoder, depth, pixelFormat, true, owned)};
             return new ResidentFramebufferTexture([{snapshot: depth.snapshot, depth: source,
                 offset: 0, first: 0, end: rows, x: 0, width: sampledWidth}],
                 sampledWidth, sampledHeight, rowStride, pixelFormat, this.memory, address, undefined, rows);
@@ -1276,7 +1279,7 @@ export class Framebuffer {
                 if (pending.writtenRowBytes !== pending.rowBytes || address < pending.start || endAddress > pending.end ||
                     !this.memory.hasPendingVramWrite(pending.start, pending)) continue;
                 const source = {stride: depth.stride, translation: depth.translation,
-                    decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, format)};
+                    decode: (encoder: GPUCommandEncoder, owned: GPUBuffer[]) => this.decodeDepthRows(encoder, depth, format, false, owned)};
                 return new ResidentFramebufferTexture([{snapshot: depth.snapshot, depth: source,
                     offset: (address - depth.base) / bytes, first: 0, end: capturedRows, x: 0, width}],
                     width, height, stride, format, this.memory, mip.address, undefined, capturedRows);
@@ -1325,8 +1328,8 @@ export class Framebuffer {
     private reinterpretColor({target, snapshot, endRow}: ColorWrite, format: PixelFormat) {
         const pipeline = this.decode16[format];
         if (!pipeline) return;
-        return {format: target.format, decode: (encoder: GPUCommandEncoder) =>
-            this.decodePackedRows(encoder, snapshot, endRow, pipeline, Math.ceil(target.width / 2))};
+        return {format: target.format, decode: (encoder: GPUCommandEncoder, owned: GPUBuffer[]) =>
+            this.decodePackedRows(encoder, snapshot, endRow, pipeline, Math.ceil(target.width / 2), owned)};
     }
 
     // A texture can span differently pitched color passes and the surviving parts of a
@@ -1410,7 +1413,7 @@ export class Framebuffer {
         if (this.decodeDepth && width <= stride) for (const [pending, depth] of this.depthWrites) {
             if (pending.end <= address || pending.start >= limit || (address - depth.base) % bytes) continue;
             const source = {stride: depth.stride, translation: depth.translation,
-                decode: (encoder: GPUCommandEncoder) => this.decodeDepthRows(encoder, depth, format)};
+                decode: (encoder: GPUCommandEncoder, owned: GPUBuffer[]) => this.decodeDepthRows(encoder, depth, format, false, owned)};
             for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
                 const left = Math.ceil((range.start - address) / bytes);
                 const right = Math.floor((range.end - address) / bytes);
@@ -1490,7 +1493,7 @@ export class Framebuffer {
                 const start = address + first * pitch, last = address + (end - 1) * pitch + width * 2;
                 if (available.some(range => range.start <= start && last <= range.end)) {
                     gaps.push({snapshot, offset: (start - target.address) / 2, first, end, x: 0, width,
-                        decodeWords: encoder => this.decodePackedRows(encoder, snapshot, endRow)});
+                        decodeWords: (encoder, owned) => this.decodePackedRows(encoder, snapshot, endRow, undefined, drawWidth, owned)});
                 }
             });
         }
@@ -1500,38 +1503,47 @@ export class Framebuffer {
         }
     }
 
-    private decodeDepthRows(encoder: GPUCommandEncoder, depth: DepthWrite, format = PixelFormat.RGBA_8888, linear = false) {
+    private decodeDepthRows(encoder: GPUCommandEncoder, depth: DepthWrite, format = PixelFormat.RGBA_8888, linear = false,
+                            owned?: GPUBuffer[]) {
         const {translation, snapshot, stride, rows} = depth;
         const key = linear || translation === 0x400 ? format : translation + format;
         const pipelines = linear ? this.decodeLinearDepth : this.decodeDepth!;
         const pipeline = pipelines[key] ??= this.device.createComputePipeline({layout: 'auto',
             compute: {module: this.transferModule, entryPoint: 'decodeDepth',
                 constants: {decodeFormat: format, depthTranslation: translation, linearDepth: Number(linear)}}});
-        return this.decodePackedRows(encoder, snapshot, rows, pipeline, stride / 2);
+        return this.decodePackedRows(encoder, snapshot, rows, pipeline, stride / 2, owned);
     }
 
     private decodePackedRows(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, endRow: number,
-                             pipeline = this.decode565!, width = drawWidth) {
-        if (!this.decodedPixels) {
-            this.decodedPixels = this.device.createBuffer({size: drawWidth * this.capacity * 8,
-                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+                             pipeline = this.decode565!, width = drawWidth, owned?: GPUBuffer[]) {
+        const cached = this.disposed ? undefined : this.decodedPixels;
+        const buffer = cached ?? this.device.createBuffer({size: drawWidth * this.capacity * 8,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+        if (this.disposed) {
+            // A queued texture keeps the old snapshot across a resize. Its
+            // upload owns the scratch when the source framebuffer is gone.
+            owned!.push(buffer);
+        } else if (!cached) {
+            this.decodedPixels = buffer;
             this.stats.webgpuBufferCount++;
         }
         // All copies are ordered on the GE queue. Several texture windows
         // can share the conversion until another snapshot uses the buffer.
-        if (this.decodedSource !== snapshot || this.decodedPipeline !== pipeline) {
-            this.decodedPipeline = pipeline;
+        if (!cached || this.decodedSource !== snapshot || this.decodedPipeline !== pipeline) {
             const group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
-                {binding: 3, resource: {buffer: this.decodedPixels}}, {binding: 5, resource: {buffer: snapshot.buffer!}},
+                {binding: 3, resource: {buffer}}, {binding: 5, resource: {buffer: snapshot.buffer!}},
             ]});
             const pass = encoder.beginComputePass();
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, group);
             pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(endRow / 8));
             pass.end();
-            this.decodedSource = snapshot;
+            if (!this.disposed) {
+                this.decodedPipeline = pipeline;
+                this.decodedSource = snapshot;
+            }
         }
-        return this.decodedPixels;
+        return buffer;
     }
 
     // Effects can slide the framebuffer horizontally over the same padded
