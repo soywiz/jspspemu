@@ -134,6 +134,8 @@ describe('elf', () => {
 
     it('relinks guest function stubs on load and unload, including after switching save states', async () => {
         const emulator = new Emulator();
+        const messages: string[] = [];
+        emulator.showSystemMessage = message => { messages.push(message); return undefined; };
         emulator.start();
         try {
             const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
@@ -163,6 +165,7 @@ describe('elf', () => {
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             const fallback = memory.readUInt32(stub + 4);
             assert.equal(fallback & 0x3f, 12);
+            assert.equal(messages.length, 0);
             await emulator.saveState(1);
 
             const module = load(exporter, true);
@@ -174,6 +177,11 @@ describe('elf', () => {
             // Return to the unlinked state while the exporter is still live.
             await emulator.loadState(1);
             assert.equal(memory.readUInt32(stub + 4), fallback);
+            thread.state.syscall(fallback >>> 6);
+            assert.equal(thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
+            thread.state.syscall(fallback >>> 6);
+            assert.equal(messages.length, 1);
+            assert.ok(messages[0].includes('guesttest\n0x51E3902D'));
             assert.equal(load(exporter, true), module);
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             moduleManager.unregisterGuestModule(module);
@@ -185,6 +193,8 @@ describe('elf', () => {
             moduleManager.unregisterGuestModule(module);
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             assert.equal(memory.readUInt32(stub + 4), fallback);
+            thread.state.syscall(fallback >>> 6);
+            assert.equal(messages.length, 1);
             load(exporter + 0x1000, true);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0x10e0);
         } finally {

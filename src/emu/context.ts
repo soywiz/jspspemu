@@ -24,7 +24,7 @@ import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
 import type {MediaAvcContext} from "../hle/module/sceVideocodec";
-import type {PspLanguages} from "../hle/structs";
+import {PspLanguages} from "../hle/structs";
 
 export interface ISymbol {
 	address: number;
@@ -83,6 +83,30 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
 
 export class EmulatorContext {
     private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
+    // Dismissed diagnostics belong to the current launch and stay outside save states.
+    private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
+
+    inheritUnlinkedImportReports(previous: EmulatorContext) {
+        const reported = EmulatorContext.reportedUnlinkedImports.get(previous);
+        if (reported) EmulatorContext.reportedUnlinkedImports.set(this, reported);
+    }
+
+    reportUnlinkedImport(name: string) {
+        if (!this.showSystemMessage) return;
+        const reports = EmulatorContext.reportedUnlinkedImports;
+        let reported = reports.get(this);
+        if (!reported) reports.set(this, reported = new Set());
+        if (reported.has(name)) return;
+        reported.add(name);
+        const title = this.config.language === PspLanguages.SPANISH ? 'Función de PSP sin implementar' : 'Unimplemented PSP function';
+        const message = [title, ...name.split(':')].join('\n');
+        try {
+            void Promise.resolve(this.showSystemMessage(message)).catch(error => console.warn(message, error));
+        } catch (error) {
+            console.warn(message, error);
+        }
+    }
+
     get ge(): GeInterface { return EmulatorContext.remoteGe.get(this) ?? this.gpu; }
     setGeBackend(ge?: GeInterface) {
         if (ge) EmulatorContext.remoteGe.set(this, ge);

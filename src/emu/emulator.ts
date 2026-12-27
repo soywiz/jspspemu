@@ -407,6 +407,7 @@ export class Emulator {
         if (previous) {
             this.context.onStdout = previous.onStdout;
             this.context.onStderr = previous.onStderr;
+            this.context.inheritUnlinkedImportReports(previous);
         }
         this.memoryManager = new MemoryManager(this.context.kernelObjects, this.memory.mainRamSize)
         this.interruptManager = new InterruptManager()

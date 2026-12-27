@@ -30,8 +30,9 @@ import {SceKernelErrors} from "./SceKernelErrors";
 import {registerStateCallback, registerStateTypes} from "../global/state_callback";
 
 const unlinkedNative = registerStateCallback('elf.unlinkedNative', (_parameters: undefined) => SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
-const unlinkedSyscall = registerStateCallback('elf.unlinkedSyscall', (_parameters: undefined, _context: IEmulatorContext, state: CpuState) => {
+const unlinkedSyscall = registerStateCallback('elf.unlinkedSyscall', (_parameters: undefined, context: IEmulatorContext, state: CpuState, native?: NativeFunction) => {
     state.V0 = SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED;
+    if (native) context.reportUnlinkedImport?.(native.name);
 });
 
 const console = logger.named('elf.psp');

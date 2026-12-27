@@ -112,6 +112,7 @@ class VfpuPrefixBase {
 
 export interface IEmulatorContext {
     interruptManager?: {enabled: boolean; interruptSequence?: number};
+    reportUnlinkedImport?(name: string): void;
 }
 
 export class NativeFunction {
@@ -119,7 +120,7 @@ export class NativeFunction {
 	nid: number = 0;
 	firmwareVersion: number = 0;
     // @ts-ignore
-	call: (context: IEmulatorContext, state: CpuState) => void;
+    call: (context: IEmulatorContext, state: CpuState, native?: NativeFunction) => void;
     // @ts-ignore
 	nativeCall: Function;
 }
@@ -159,7 +160,7 @@ export class SyscallManager {
 			console.log(`calling syscall ${addressToHex(id)}, ${id}, ${nativeFunction.name} with cpustate:${state.id}`);
 		}
 
-        nativeFunction.call(this.context, state);
+        nativeFunction.call(this.context, state, nativeFunction);
     }
 }
 
