@@ -151,6 +151,52 @@ describe('Dynarec regions', () => {
         }
     });
 
+    it('emits fast VFPU arithmetic and keeps exceptional values and inherited prefixes exact', () => {
+        const code = [
+            0x64050406, // vmul.s S012, S010, S011.
+            0xdd0000d5, // Broadcast y of T for the triple.
+            0x60208000, // vadd.t C000, C000, R000, with overlapping inputs.
+            0xdc0000c9, // Use y, z, x for the next triple.
+            0xde000200, // Preserve y in the destination.
+            0x65028000, // vscl.t C000, C000, S002.
+            0x60a08000, // vsub.t C000, C000, R000.
+            ret, 0,
+        ];
+        function prepare(interpreted: boolean) {
+            const state = cpu();
+            state.config.interpreted = interpreted;
+            code.forEach((word, i) => state.memory.sw(entry + i * 4, word));
+            return state;
+        }
+        const state = prepare(false);
+        const reference = prepare(true);
+        const multiply = state.vfpuMultiply.bind(state), addSubtract = state.vfpuAddSubtract.bind(state);
+        let calls = 0;
+        state.vfpuMultiply = (...args) => { calls++; multiply(...args); };
+        state.vfpuAddSubtract = (...args) => { calls++; addSubtract(...args); };
+        const cases = [
+            {left: 0x80800000, right: 0x3f7fffff, prefix: undefined, fast: true, helperCalls: 0},
+            {left: 0xff800123, right: 0x3f800000, prefix: undefined, fast: true, helperCalls: 1},
+            {left: 0x3f800000, right: 0x3f800000, prefix: 0x10000, fast: true, helperCalls: 1},
+            {left: 0x3f800000, right: 0x3f800000, prefix: undefined, fast: false, helperCalls: 4},
+        ];
+        for (const {left, right, prefix, fast, helperCalls} of cases) {
+            calls = 0;
+            state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
+            for (const current of [state, reference]) {
+                current.setPC(entry);
+                current.vfpr.fill(2);
+                current.vfpr_i[4] = left;
+                current.vfpr_i[5] = right;
+                if (prefix !== undefined) current.setVpfxs(prefix);
+                CpuExecutor.executeAtPC(current);
+            }
+            assert.equal(JSON.stringify(state.vfpr_i), JSON.stringify(reference.vfpr_i));
+            assert.equal(state.hasVfpuPrefix, false);
+            assert.equal(calls, helperCalls);
+        }
+    });
+
     it('only carries the old FPU condition into an immediately following branch', () => {
         function compare(op: number, left: number, right: number, gap: boolean) {
             const state = cpu();

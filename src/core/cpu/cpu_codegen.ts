@@ -450,7 +450,7 @@ export class InstructionAst {
         return _if(guards.length === 1 ? guards[0] : binop(guards[0], '&&', guards[1]), direct, fallback);
     }
 	vrcp(i: Instruction) { return this.vfpuUnaryMath(i, VfpuMathOperation.Reciprocal); }
-	vmul(i: Instruction) { return this.vfpuMultiply(i, false); }
+	vmul(i: Instruction) { return this.vfpuArithmetic(i, '*'); }
 
     private vfpuButterfly(i: Instruction, wide: boolean) {
         this.eatPrefixes();
@@ -704,19 +704,57 @@ export class InstructionAst {
 		this.eatPrefixes();
 		return call_stm(`state.${CpuStateFields.vfpuDivide}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO)]);
 	}
-    private vfpuAddSubtract(i: Instruction, subtract: boolean) {
+    private vfpuArithmetic(i: Instruction, operator: '+' | '-' | '*', scalar = false) {
+        const source = this._vpfxs.known ? this._vpfxs.value & 0xfffff : 0xe4;
+        const target = this._vpfxt.known ? this._vpfxt.value & 0xfffff : 0xe4;
+        const destination = this._vpfxd.known ? this._vpfxd.value & 0xfff : 0;
+        const guards = ["state.config.vfpuPrecision === 'fast'"];
+        if (!this._vpfxs.known) guards.push(`state.vfprc[${VFPU_CTRL.SPREFIX}] === 0xe4`);
+        if (!this._vpfxt.known) guards.push(`state.vfprc[${VFPU_CTRL.TPREFIX}] === 0xe4`);
+        if (!this._vpfxd.known) guards.push(`state.vfprc[${VFPU_CTRL.DPREFIX}] === 0`);
+
         this.eatPrefixes();
-        return call_stm(`state.${CpuStateFields.vfpuAddSubtract}`,
-            [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(subtract)]);
+        const multiply = operator === '*';
+        const method = multiply ? CpuStateFields.vfpuMultiply : CpuStateFields.vfpuAddSubtract;
+        const size = i.ONE_TWO;
+        const fallback = call_stm(`state.${method}`,
+            [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(size), immBool(multiply ? scalar : operator === '-')]);
+        if (((source | target) & 0xfff00) || (destination & 0x55)) return fallback;
+
+        const left = getVectorRegs(i.VS, size), right = getVectorRegs(i.VT, scalar ? VectorSize.Single : size);
+        const output = getVectorRegs(i.VD, size);
+        const minNormal = 2 ** -126;
+        const inputs = new Set<number>();
+        const reads: ANodeStm[] = [], calculations: ANodeStm[] = [], writes: ANodeStm[] = [];
+        const validResults: string[] = [];
+        const read = (register: number) => {
+            const name = `vfpuOperand${register}`;
+            if (!inputs.has(register)) {
+                inputs.add(register);
+                reads.push(ast.raw(`var ${name} = vfpr[${register}]; if (Math.abs(${name}) < ${minNormal}) ${name} *= 0;`));
+            }
+            return name;
+        };
+        for (let lane = 0; lane < size; lane++) {
+            if (destination & (1 << (8 + lane))) continue;
+            const a = left[(source >>> (2 * lane)) & 3], b = right[scalar ? 0 : (target >>> (2 * lane)) & 3];
+            if (a === undefined || b === undefined) return fallback;
+            const result = `vfpuResult${lane}`;
+            calculations.push(ast.raw(`var ${result} = ${read(a)} ${operator} ${read(b)};`));
+            validResults.push(`${result} === ${result}`);
+            // Flush before the typed array rounds to single precision, preserving the sign of zero.
+            writes.push(ast.raw(`vfpr[${output[lane]}] = Math.abs(${result}) < ${minNormal} ? ${result} * 0 : ${result};`));
+        }
+        writes.push(_if(ast.raw('state.hasVfpuPrefix'), call_stm(`state.${CpuStateFields.eatPrefixes}`, [])));
+        // All inputs remain intact for the precise NaN path and for overlapping register vectors.
+        const direct = validResults.length ?
+            stms([...reads, ...calculations, _if(ast.raw(validResults.join(' && ')), stms(writes), fallback)]) : stms(writes);
+        return _if(ast.raw(guards.join(' && ')), direct, fallback);
     }
 
-	vadd(i: Instruction) { return this.vfpuAddSubtract(i, false); }
-	vsub(i: Instruction) { return this.vfpuAddSubtract(i, true); }
-	vscl(i: Instruction) { return this.vfpuMultiply(i, true); }
-	private vfpuMultiply(i: Instruction, scalar: boolean) {
-		this.eatPrefixes();
-		return call_stm(`state.${CpuStateFields.vfpuMultiply}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(scalar)]);
-	}
+	vadd(i: Instruction) { return this.vfpuArithmetic(i, '+'); }
+	vsub(i: Instruction) { return this.vfpuArithmetic(i, '-'); }
+	vscl(i: Instruction) { return this.vfpuArithmetic(i, '*', true); }
     private vfpuDot(i: Instruction, homogeneous: boolean) {
         this.eatPrefixes();
         return call_stm(`state.${CpuStateFields.vfpuDot}`, [imm32(i.VD), imm32(i.VS), imm32(i.VT), imm32(i.ONE_TWO), immBool(homogeneous)]);
