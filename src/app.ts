@@ -378,8 +378,8 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
     backend.value = configuredBackend;
 }
 
-// RTCPeerConnection lives on Window. Keep the GE worker when available.
-const internetAdhoc = new URLSearchParams(location.search).get('adhoc') === 'p2p';
+// Keep WebRTC on Window regardless of the selected CPU execution mode.
+const internetAdhoc = new URLSearchParams(location.search).get('adhoc') !== 'ws';
 if (internetAdhoc) NetManager.adhocFactory = endpoint => new InternetAdhoc(endpoint);
 const adhocTransport = element<HTMLSelectElement>('adhoc-transport');
 const applyAdhoc = element<HTMLButtonElement>('reload-for-adhoc');
@@ -388,7 +388,7 @@ adhocTransport.onchange = () => applyAdhoc.hidden = (adhocTransport.value === 'p
 applyAdhoc.onclick = async () => {
     if (playing && !await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
     const url = new URL(location.href);
-    if (adhocTransport.value === 'p2p') url.searchParams.set('adhoc', 'p2p');
+    if (adhocTransport.value === 'ws') url.searchParams.set('adhoc', 'ws');
     else url.searchParams.delete('adhoc');
     location.assign(url);
 };
@@ -396,7 +396,7 @@ const workersKey = 'jspspemu.workers';
 const workersAvailable = globalThis.crossOriginIsolated === true && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' &&
     typeof OffscreenCanvas !== 'undefined' && typeof element<HTMLCanvasElement>('canvas').transferControlToOffscreen === 'function';
 const execution = selectPlayerExecution(workersAvailable, localStorage.getItem(workersKey),
-    internetAdhoc ? 'worker' : new URLSearchParams(location.search).get('ge'));
+    new URLSearchParams(location.search).get('ge'));
 workers.checked = execution !== 'main';
 workers.disabled = !workersAvailable;
 workerStatus.textContent = !workersAvailable ? 'Separate workers require cross-origin isolation and browser support for worker rendering.' :

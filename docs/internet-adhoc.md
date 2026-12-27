@@ -3,11 +3,11 @@
 ## Play
 
 1. Serve the whole `dist/` directory on HTTPS, including GitHub Pages, or use localhost. Build with Node 22, `npm ci` and `npm run build`. No additional deployment, account, API key or paid service is required.
-2. On **each device**, choose Settings → Developer tools → PSP Ad Hoc → Internet P2P → Reload player to apply. Save progress first. Alternatively open `https://<owner>.github.io/<repo>/?adhoc=p2p`. The setting lives in the URL. Keep any game fragment after the query, as in `?adhoc=p2p#samples/sprite.pbp`.
+2. Open the normal web player on both devices. Internet P2P is the default, including on localhost. No relay opens until the game uses ad hoc discovery, scanning or group connection. Existing `?adhoc=p2p` URLs and game fragments still work.
 3. Use the same game and compatible region/version. Start the game's ad hoc mode, create a group on one device and scan and join on the other. Keep both tabs active. Repeat a scan if the network is slow. Games that use automatic discovery may have both players search at once. A local Connected event alone does not mean a remote peer has joined.
-4. To go back to the local WebSocket relay remove the query parameter or select WebSocket and reload. The same-origin `/adhoc` service is still required for that mode and for infrastructure LAN emulation. A static site by itself only supports the new Internet ad hoc path.
+4. For the local relay use `?adhoc=ws` before the game fragment, or choose Settings → Developer tools → PSP Ad Hoc → WebSocket → Reload player to apply. Switching back to Internet P2P removes the override. Save progress before reloading. The same-origin `/adhoc` service is still required for that mode and for infrastructure LAN emulation. A static site by itself only supports the new Internet ad hoc path.
 
-Use a modern secure-context browser with WebGPU, Web Crypto, WebSocket and WebRTC DataChannel support. In this mode the CPU runs on the page because peer connections need Window. The renderer can still use a worker when isolation and player settings permit it. This can change CPU performance. Save states remain unavailable during active networking.
+Use a modern secure-context browser with WebGPU, Web Crypto, WebSocket and WebRTC DataChannel support. The usual worker selection applies. With cross-origin isolation, worker support and workers enabled, CPU and GPU run in separate workers. Without isolation (for example on a static host without COOP/COEP), the player keeps its normal main-thread fallback. Save states remain unavailable during active networking.
 
 ## Trust and connectivity
 
@@ -19,7 +19,9 @@ Use a modern secure-context browser with WebGPU, Web Crypto, WebSocket and WebRT
 
 ## Protocol
 
-`src/hle/manager/net.ts` keeps the emulator-facing API and guest timers. The player supplies an optional transport factory. Node, Deno, default browser sessions and infrastructure retain their original network paths. Active browser objects live outside the save-state graph.
+`src/hle/manager/net.ts` keeps the emulator-facing API and guest timers. The player supplies an optional transport factory. Node, Deno, browser sessions using `?adhoc=ws` and infrastructure retain their original network paths. Active browser objects live outside the save-state graph.
+
+In split-worker mode `src/emu/adhoc_port.ts` links the CPU worker to Window via a dedicated MessageChannel. The HLE, guest clock and PSP sockets stay on the CPU worker. Window owns Nostr and WebRTC. Session and operation IDs reject stale replies. Each side snapshots the payload into a transferable buffer, leaving guest RAM intact. Acknowledgements bound outstanding packet transfers to 1 MiB per direction including envelope charges. Overload disconnects the session. Stopping the game closes the page transport even if the worker has already terminated.
 
 `src/html5/adhoc_directory.ts` uses the full configured PSP product bytes in a versioned Nostr topic. A subscription requests at most 64 recent kind 30078 replaceable application records and addressed ephemeral kind 24173 signaling. Records carry group, channel, BSSID, mode and availability. Heartbeats run every 20 seconds, with a 45-second lifetime. The client verifies signatures, rejects stale, duplicate and cross-product records, and limits input size and verification rate. A relay outage after connection need not stop an existing DataChannel.
 
@@ -39,12 +41,14 @@ npm ci
 npm run build
 npm run unit_test
 npm run test:adhoc-browser -- --mock-rtc
+npm run test:adhoc-browser -- --mock-rtc --no-isolation
+npm run test:adhoc-browser -- --ws
 PSP_PAIR=discover npm run test:adhoc-browser -- --mock-rtc
 PSP_PAIR=gamemode npm run test:adhoc-browser -- --mock-rtc
 npm run test:adhoc-browser
 npm run integration_test -- --psp-test=net/adhoc/pair/basic_host --psp-test=net/inet/pair/lan_host
 ```
 
-The browser harness loads the built page, checks the selector and launches paired upstream PSP executables in separate Chromium contexts. It instruments guest stdout for comparison with the upstream transcripts. A loopback relay replaces both public endpoints. The default browser test uses real WebRTC with host candidates only. The CI option `--mock-rtc` substitutes a local ordered channel while retaining signed discovery, encrypted signaling, membership and both PSP programs. The Deno integration command exercises the existing WebSocket implementation.
+The browser harness loads the built page, checks the default and selector, launches paired upstream PSP executables in separate Chromium contexts and asserts CPU and GPU workers are active. Use `--no-isolation` to test the fallback and `--ws` to exercise the local WebSocket implementation. It instruments guest stdout for comparison with the upstream transcripts. A loopback relay replaces both public endpoints. The default browser test uses real WebRTC with host candidates only. The CI option `--mock-rtc` substitutes a local ordered channel while retaining signed discovery, encrypted signaling, membership and both PSP programs. The Deno integration command exercises the existing WebSocket implementation.
 
-For a separate-network check, put the two devices on different connections such as home broadband and cellular. Use the same static build, verify the scanned BSSID, peer counts, two-way gameplay and peer removal, then repeat with hosting reversed. A successful local test does not establish NAT traversal. See the [verification journal](journal/2026-12-27-internet-adhoc.md) for what was actually tested.
+For a separate-network check, put the two devices on different connections such as home broadband and cellular. Use the same static build, verify the scanned BSSID, peer counts, two-way gameplay and peer removal, then repeat with hosting reversed. A successful local test does not establish NAT traversal. See the [initial verification](journal/2026-12-27-internet-adhoc.md) and [worker verification](journal/2026-12-27-adhoc-workers.md) for what was actually tested.

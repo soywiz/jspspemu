@@ -10,23 +10,30 @@ const assert = require('node:assert/strict');
 
 async function run() {
     const fixtures = 'data/pspautotests-disabled/tests/net/adhoc/pair/';
-    const app = readFileSync('dist/app.js', 'utf8');
+    const split = !process.argv.includes('--no-isolation');
+    const executable = split ? 'emulator_worker.js' : 'app.js';
+    const app = readFileSync('dist/' + executable, 'utf8');
     assert.ok(app.includes('this.output += str;'));
     const server = createServer((req, res) => {
         const name = req.url.split('?')[0].slice(1) || 'index.html';
         if (name !== 'samples/index.json' && !/^[\w.-]+$/.test(name)) return res.writeHead(404).end();
         try {
-            const file = name === 'app.js' ? app.replace('this.output += str;', 'window.pspOutput = this.output += str;') :
+            const file = name === executable ? app.replace('this.output += str;', 'this.output += str; console.log("PSP:" + str);') :
                 readFileSync((name.endsWith('.prx') ? fixtures : 'dist/') + name);
             const mime = {js: 'text/javascript', css: 'text/css', html: 'text/html'}[name.split('.').pop()];
+            if (split) {
+                res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+                res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+            }
             res.writeHead(200, {'Content-Type': mime || 'application/octet-stream'}).end(file);
         } catch { res.writeHead(404).end(); }
     });
-    const relay = new WebSocketServer({server});
+    const local = process.argv.includes('--ws');
+    const relay = local ? require('../utils/adhoc_server').connectToServer(server) : new WebSocketServer({server});
     const ads = new Map();
     const mock = process.argv.includes('--mock-rtc');
     const channels = new Set();
-    relay.on('connection', (socket, req) => {
+    if (!local) relay.on('connection', (socket, req) => {
         if (mock && req.url === '/channel') {
             channels.add(socket);
             socket.on('message', (raw, binary) => {
@@ -67,16 +74,18 @@ async function run() {
         await settings.goto(origin);
         await settings.click('[aria-controls="settings"]');
         await settings.click('#show-developer-tools');
-        await settings.selectOption('#adhoc-transport', 'p2p');
-        await settings.click('#reload-for-adhoc');
-        await settings.waitForURL(origin + '/?adhoc=p2p');
         assert.equal(await settings.inputValue('#adhoc-transport'), 'p2p');
+        assert.equal(relay.clients.size, 0);
+        await settings.selectOption('#adhoc-transport', 'ws');
+        await settings.click('#reload-for-adhoc');
+        await settings.waitForURL(origin + '/?adhoc=ws');
+        assert.equal(await settings.inputValue('#adhoc-transport'), 'ws');
         await settings.close();
         await Promise.all(['host', 'client'].map(async role => {
             const page = await browser.newPage({serviceWorkers: 'block'});
             page.on('pageerror', error => console.error(role, error));
             page.on('console', msg => { if (msg.type() === 'error') console.error(role, msg.text().slice(0, 250)); });
-            await page.addInitScript(mock => {
+            if (!local) await page.addInitScript(mock => {
                 const NativeSocket = WebSocket;
                 window.WebSocket = class extends WebSocket {
                     constructor(url) {
@@ -121,17 +130,20 @@ async function run() {
             }, mock);
             const fixture = (process.env.PSP_PAIR || 'basic') + '_' + role;
             const expected = readFileSync(fixtures + fixture + '.expected', 'utf8').trim();
-            await page.goto(origin + '/?adhoc=p2p#' + fixture + '.prx');
-            try {
-                await page.waitForFunction(length => window.pspOutput?.trim().length >= length ||
-                    window.pspOutput?.includes('Peers: 0'), expected.length, {timeout: 90000});
-                const output = await page.evaluate(() => window.pspOutput);
-                assert.equal(output.trim(), expected);
-                console.log(fixture, 'matches the PSP transcript');
-            } catch (error) {
-                console.error(role, await page.evaluate(() => window.pspOutput || document.body.innerText.slice(-450)));
-                throw error;
+            let output = '';
+            page.on('console', msg => {
+                if (msg.text().startsWith('PSP:')) output += msg.text().slice(4);
+            });
+            await page.goto(origin + (local ? '/?adhoc=ws#' : '/#') + fixture + '.prx');
+            const deadline = Date.now() + 90000;
+            while (output.trim().length < expected.length && !output.includes('Peers: 0') && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 100));
             }
+            const workers = page.workers().map(worker => new URL(worker.url()).pathname);
+            assert.equal(workers.includes('/emulator_worker.js'), split);
+            assert.equal(workers.includes('/gpu_worker.js'), split);
+            assert.equal(output.trim(), expected);
+            console.log(fixture, 'matches the PSP transcript', workers);
         }));
     } finally {
         await browser?.close();

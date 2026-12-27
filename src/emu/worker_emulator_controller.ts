@@ -1,3 +1,5 @@
+import {NetManager} from '../hle/manager/net';
+import {serveAdhoc} from './adhoc_port';
 import type {CameraInput, CameraRequest} from '../core/camera';
 import type {MicrophoneInput} from '../core/microphone';
 import type {TextureScaling} from '../core/gpu/webgpu/texture_scaler';
@@ -37,6 +39,7 @@ interface PlayerSession {
     cameraFramePending?: boolean;
     microphoneSamplesPending?: boolean;
     saves?: MessagePort;
+    closeAdhoc?: () => void;
     dialogs: Map<number, AbortController>;
     cpuReplies: Map<number, Reply<CpuResult>>;
     geReplies: Map<number, Reply<GpuWorkerReply>>;
@@ -276,7 +279,14 @@ export class WorkerEmulatorController implements DebugRenderer {
                 saves = port2;
                 transfer.push(port2);
             }
-            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves,
+            let adhoc: MessagePort | undefined;
+            if (NetManager.adhocFactory) {
+                const {port1, port2} = new MessageChannel();
+                session.closeAdhoc = serveAdhoc(port1, NetManager.adhocFactory);
+                adhoc = port2;
+                transfer.push(port2);
+            }
+            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);
@@ -297,6 +307,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.onMicrophoneRequest?.();
         this.geReady = false;
         session.cpu.terminate();
+        session.closeAdhoc?.();
         session.saves?.close();
         session.ge.terminate();
         for (const replies of [session.cpuReplies, session.geReplies]) {

@@ -1,5 +1,6 @@
 import {assert, describe, it} from './@microtest';
-import {NetManager} from '../src/hle/manager/net';
+import {serveAdhoc, workerAdhoc} from '../src/emu/adhoc_port';
+import {NetManager, type AdhocEndpoint} from '../src/hle/manager/net';
 import {frame, parseFrame} from '../src/html5/adhoc_channel';
 import {Directory, readListing} from '../src/html5/adhoc_directory';
 
@@ -90,6 +91,55 @@ describe('Internet ad hoc', () => {
             window.clearInterval = original.clear;
             window.setInterval = original.interval;
             Date.now = original.now;
+        }
+    });
+
+    it('bridges ordered packets, ignores cancelled replies and releases the radio on worker termination', async () => {
+        const {port1, port2} = new MessageChannel();
+        const calls: string[] = [];
+        const stop = serveAdhoc(port1, endpoint => ({
+            scan(receive) { receive([]); return () => calls.push('cancel'); },
+            watch: () => () => {},
+            join(network) {
+                calls.push(endpoint.product);
+                endpoint.network(network);
+                endpoint.peers([{mac, nickname: 'guest'}]);
+            },
+            send(value) { endpoint.packet(value); },
+            close() { calls.push('closed'); },
+        }));
+        try {
+            const connect = workerAdhoc(port2);
+            let finish!: () => void;
+            const done = new Promise<void>(resolve => finish = resolve);
+            const endpoint: AdhocEndpoint = {
+                product: '0102', nickname: 'host', mac,
+                network: value => calls.push(value.group),
+                peers: value => calls.push(value[0].nickname),
+                packet: value => {
+                    calls.push(value.payload.join());
+                    if (value.payload[0] === 42) finish();
+                },
+            };
+            const first = connect(endpoint);
+            first.scan(() => calls.push('stale'))();
+            first.close();
+            const radio = connect(endpoint);
+            const group = {group: 'TEST', bssid: mac, channel: 1};
+            radio.join(group, true, false);
+            radio.join(group, true, false);
+            const ram = new Uint8Array(new SharedArrayBuffer(16));
+            ram.set(packet.payload, 3);
+            radio.send({...packet, payload: ram.subarray(3, 6)}, destination);
+            ram[3] = 42;
+            radio.send({...packet, payload: ram.subarray(3, 6)}, destination);
+            await done;
+            stop();
+            assert.equal(calls.join('/'), 'cancel/closed/0102/TEST/guest/0,255,17/42,255,17/closed');
+            assert.equal(ram.byteLength, 16);
+        } finally {
+            port2.close();
+            stop();
         }
     });
 
