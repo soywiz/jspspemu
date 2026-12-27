@@ -148,4 +148,46 @@ describe('WebGPU presentation', () => {
             device.destroy();
         }
     });
+
+    it('preserves red and blue when presenting RGBA frames on a BGRA canvas', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const filter = new PresentationFilter(device);
+        const source = device.createTexture({size: [32, 16], format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+        const read = device.createBuffer({size: 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        device.pushErrorScope('validation');
+        try {
+            const pixels = Uint32Array.from({length: 32 * 16}, (_, i) => i % 32 < 16 ? 0xff0000ff : 0xffff0000);
+            device.queue.writeTexture({texture: source}, pixels, {bytesPerRow: 128}, [32, 16]);
+            for (const [fsr, fxaa, anime4k] of [[false, false, false], [false, true, false], [true, true, false], [false, false, true]]) {
+                const scale = fsr || anime4k ? 2 : 1;
+                const width = 32 * scale, height = 16 * scale;
+                const canvas = device.createTexture({size: [width, height], format: 'bgra8unorm',
+                    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
+                filter.configure(32, 16, {width, height, fsr, fxaa, anime4k, interpolation: false});
+                const encoder = device.createCommandEncoder();
+                filter.draw(encoder, source, canvas);
+                for (const [x, offset] of [[4, 0], [24, 4]]) {
+                    encoder.copyTextureToBuffer({texture: canvas, origin: [x * scale, 8 * scale]}, {buffer: read, offset}, [1, 1]);
+                }
+                device.queue.submit([encoder.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const [red, blue] = new Uint32Array(read.getMappedRange());
+                read.unmap();
+                canvas.destroy();
+                // Raw BGRA keeps red in byte 2 and blue in byte 0.
+                assert.ok(((red >>> 16) & 255) - (red & 255) > 200);
+                assert.ok((blue & 255) - ((blue >>> 16) & 255) > 200);
+            }
+            const error = await device.popErrorScope();
+            if (error) throw new Error(error.message);
+        } finally {
+            read.destroy();
+            source.destroy();
+            filter.dispose();
+            device.destroy();
+        }
+    });
 });

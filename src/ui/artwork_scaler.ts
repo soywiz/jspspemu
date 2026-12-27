@@ -1,5 +1,6 @@
 import {GPUTextureUsage} from '../core/gpu/webgpu/flags';
 import {Anime4KUpscaler} from '../core/gpu/webgpu/anime4k/upscaler';
+import {CanvasBlit} from '../core/gpu/webgpu/presentation';
 import {xbrzShader} from '../core/gpu/webgpu/xbrz';
 
 export const artworkKey = 'jspspemu.artworkFilter';
@@ -14,6 +15,8 @@ async function createScaler() {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) return;
     const device = await adapter.requestDevice();
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    const blit = new CanvasBlit(device);
     void device.lost.then(() => { scaler = undefined; });
 
     function pipeline(code: string, label: string, constants?: Record<string, number>) {
@@ -32,8 +35,8 @@ async function createScaler() {
         const context = surface.getContext('webgpu') as GPUCanvasContext | null;
         if (!context) return;
         const textures: GPUTexture[] = [];
-        function texture(scale: number, format: GPUTextureFormat, flags: number) {
-            const texture = device.createTexture({size: [w * scale, h * scale], format,
+        function texture(scale: number, flags: number) {
+            const texture = device.createTexture({size: [w * scale, h * scale], format: 'rgba8unorm',
                 usage: GPUTextureUsage.TEXTURE_BINDING | flags});
             textures.push(texture);
             return texture;
@@ -44,10 +47,14 @@ async function createScaler() {
         let validation;
         try {
             const model = filter === 'anime4k' ? cnn ??= new Anime4KUpscaler(device) : undefined;
-            context.configure({device, format: 'rgba8unorm', alphaMode: 'premultiplied',
-                usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
-            const output = context.getCurrentTexture().createView();
-            const input = texture(1, 'rgba8unorm', GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT);
+            context.configure({device, format, alphaMode: 'premultiplied',
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST |
+                    (format === 'rgba8unorm' ? GPUTextureUsage.STORAGE_BINDING : 0)});
+            const target = context.getCurrentTexture();
+            const scaled = format === 'rgba8unorm' ? undefined :
+                texture(factor, GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC);
+            const output = (scaled ?? target).createView();
+            const input = texture(1, GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT);
             device.queue.copyExternalImageToTexture({source: image}, {texture: input, premultipliedAlpha: !!model}, [w, h]);
             const encoder = device.createCommandEncoder();
             const pass = encoder.beginComputePass();
@@ -63,12 +70,13 @@ async function createScaler() {
                     const scratch = model.createScratch(source.width, source.height);
                     textures.push(...scratch);
                     const intermediate = scale * 2 < factor ?
-                        texture(scale * 2, 'rgba8unorm', GPUTextureUsage.STORAGE_BINDING) : undefined;
+                        texture(scale * 2, GPUTextureUsage.STORAGE_BINDING) : undefined;
                     model.createPass(source, scratch, intermediate?.createView() ?? output)(pass);
                     if (intermediate) source = intermediate;
                 }
             }
             pass.end();
+            if (scaled) blit.draw(encoder, scaled, target);
             device.queue.submit([encoder.finish()]);
             bitmap = surface.transferToImageBitmap();
         } finally {

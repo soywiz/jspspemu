@@ -207,10 +207,11 @@ export class LazyFramebufferReadback {
         const output = outputCanvas.getContext('2d', {alpha: false, willReadFrequently: true, colorSpace: 'srgb'});
         if (!context || !output) return undefined;
         try {
-            context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque', colorSpace: 'srgb'});
+            const format = navigator.gpu.getPreferredCanvasFormat();
+            context.configure({device, format, alphaMode: 'opaque', colorSpace: 'srgb'});
             const shader = device.createShaderModule({code: downloadShader});
             const pipeline = await device.createRenderPipelineAsync({layout: 'auto', vertex: {module: shader, entryPoint: 'corner'},
-                fragment: {module: shader, entryPoint: 'encode', constants: {width}, targets: [{format: 'rgba8unorm'}]}});
+                fragment: {module: shader, entryPoint: 'encode', constants: {width}, targets: [{format}]}});
             const readback = new LazyFramebufferReadback(device, stats, canvas, context, output, pipeline);
             if (readback.verifyBytes()) return readback;
             readback.dispose();

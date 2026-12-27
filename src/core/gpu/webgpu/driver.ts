@@ -405,10 +405,11 @@ export class WebGpuPspDrawDriver {
         if (!context) throw new Error('Cannot initialize the WebGPU canvas.');
         const device = await adapter.requestDevice();
         try {
-            context.configure({device, format: 'rgba8unorm', alphaMode: 'opaque',
+            const format = navigator.gpu.getPreferredCanvasFormat();
+            context.configure({device, format, alphaMode: 'opaque',
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST});
             const readback = lazyReadback ? await LazyFramebufferReadback.create(device, stats, drawWidth, drawHeight) : undefined;
-            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context, readback, presentOnSubmit);
+            const driver = new WebGpuPspDrawDriver(canvas, stats, memory, device, context, format, readback, presentOnSubmit);
             await driver.commands.validate();
             return driver;
         } catch (error) {
@@ -418,7 +419,8 @@ export class WebGpuPspDrawDriver {
     }
 
     private constructor(private canvas: HTMLCanvasElement | OffscreenCanvas, readonly stats: GpuStats, private memory: Memory,
-                        private device: GPUDevice, private context: GPUCanvasContext, private lazyReadback?: LazyFramebufferReadback,
+                        private device: GPUDevice, private context: GPUCanvasContext, private readonly canvasFormat: GPUTextureFormat,
+                        private lazyReadback?: LazyFramebufferReadback,
                         private presentOnSubmit = false) {
         this.enableLazyReadback = !!lazyReadback;
         device.addEventListener('uncapturederror', event => {
@@ -498,7 +500,7 @@ export class WebGpuPspDrawDriver {
         const pitch = Math.round(output.width * drawWidth / lcdWidth);
         if (this.canvas.width !== pitch) this.canvas.width = pitch;
         if (this.canvas.height !== output.height) this.canvas.height = output.height;
-        if (output.fsr || output.fxaa || output.interpolation || output.anime4k) {
+        if (output.fsr || output.fxaa || output.interpolation || output.anime4k || this.canvasFormat !== 'rgba8unorm') {
             this.filter ??= new PresentationFilter(this.device);
             this.filter.configure(this.visibleWidth, this.visibleHeight, output);
         } else {

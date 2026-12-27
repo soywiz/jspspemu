@@ -26,35 +26,54 @@ export function presentationSize(width: number, height: number, settings?: Prese
     };
 }
 
-type Pass = 'fxaa' | 'easu' | 'rcas' | 'opaque';
+type Pass = 'fxaa' | 'easu' | 'rcas' | 'opaque' | 'blit';
 
 class ScreenPass {
-    private pipeline: GPURenderPipeline;
-    private groups = new WeakMap<GPUTexture, GPUBindGroup>();
+    private readonly targets = new Map<GPUTextureFormat, {pipeline: GPURenderPipeline; groups: WeakMap<GPUTexture, GPUBindGroup>}>();
 
-    constructor(private device: GPUDevice, module: GPUShaderModule, name: Pass,
-                private params?: GPUBuffer, private sampler?: GPUSampler) {
-        this.pipeline = device.createRenderPipeline({label: name, layout: 'auto',
-            vertex: {module, entryPoint: 'corner'},
-            fragment: {module, entryPoint: name, targets: [{format: 'rgba8unorm'}]}});
-    }
+    constructor(private device: GPUDevice, private module: GPUShaderModule, private name: Pass,
+                private params?: GPUBuffer, private sampler?: GPUSampler) {}
 
     draw(encoder: GPUCommandEncoder, input: GPUTexture, output: GPUTexture) {
-        let group = this.groups.get(input);
+        let target = this.targets.get(output.format);
+        if (!target) {
+            const {device, module, name} = this;
+            const pipeline = device.createRenderPipeline({label: name, layout: 'auto',
+                vertex: {module, entryPoint: 'corner'}, fragment: {module, entryPoint: name, targets: [{format: output.format}]}});
+            this.targets.set(output.format, target = {pipeline, groups: new WeakMap()});
+        }
+        let group = target.groups.get(input);
         if (!group) {
             const entries: GPUBindGroupEntry[] = [{binding: 0, resource: input.createView()}];
             if (this.params) entries.push({binding: 1, resource: {buffer: this.params}});
             if (this.sampler) entries.push({binding: 2, resource: this.sampler});
-            group = this.device.createBindGroup({layout: this.pipeline.getBindGroupLayout(0), entries});
-            this.groups.set(input, group);
+            group = this.device.createBindGroup({layout: target.pipeline.getBindGroupLayout(0), entries});
+            target.groups.set(input, group);
         }
         const pass = encoder.beginRenderPass({colorAttachments: [
             {view: output.createView(), loadOp: 'clear', storeOp: 'store'},
         ]});
-        pass.setPipeline(this.pipeline);
+        pass.setPipeline(target.pipeline);
         pass.setBindGroup(0, group);
         pass.draw(3);
         pass.end();
+    }
+}
+
+export class CanvasBlit {
+    private pass?: ScreenPass;
+
+    constructor(private readonly device: GPUDevice, private module?: GPUShaderModule) {}
+
+    draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture) {
+        if (source.format === output.format) {
+            encoder.copyTextureToTexture({texture: source}, {texture: output},
+                [Math.min(source.width, output.width), Math.min(source.height, output.height)]);
+        } else {
+            this.module ??= this.device.createShaderModule({label: 'Canvas blit', code: presentationShader});
+            this.pass ??= new ScreenPass(this.device, this.module, 'blit');
+            this.pass.draw(encoder, source, output);
+        }
     }
 }
 
@@ -73,14 +92,14 @@ class Anime4KPass {
         this.upscale = model.createPass(this.input, this.scratch, this.output.createView());
     }
 
-    draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture, crop: ScreenPass) {
+    draw(encoder: GPUCommandEncoder, source: GPUTexture, crop: ScreenPass) {
         // The scanout is opaque and can have hidden stride columns and padded rows.
         // Feed only visible pixels to the convolution so those texels cannot affect the LCD edges.
         crop.draw(encoder, source, this.input);
         const pass = encoder.beginComputePass({label: 'Anime4K presentation'});
         this.upscale(pass);
         pass.end();
-        encoder.copyTextureToTexture({texture: this.output}, {texture: output}, [this.output.width, this.output.height]);
+        return this.output;
     }
 
     dispose() {
@@ -93,6 +112,7 @@ class Anime4KPass {
 // These textures only participate in presentation. They are never exposed to GE reads or save states.
 export class PresentationFilter {
     private module: GPUShaderModule;
+    private readonly blit: CanvasBlit;
     private params: GPUBuffer;
     private fxaa?: ScreenPass;
     private easu?: ScreenPass;
@@ -108,6 +128,7 @@ export class PresentationFilter {
 
     constructor(private device: GPUDevice) {
         this.module = device.createShaderModule({label: 'PSP presentation', code: presentationShader});
+        this.blit = new CanvasBlit(device, this.module);
         this.params = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
     }
 
@@ -166,17 +187,14 @@ export class PresentationFilter {
 
     draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture) {
         if (this.anime) {
-            this.anime.draw(encoder, source, output, this.smooth ? this.fxaa! : this.opaque!);
+            this.blit.draw(encoder, this.anime.draw(encoder, source, this.smooth ? this.fxaa! : this.opaque!), output);
             return;
         }
         if (this.smooth) this.fxaa!.draw(encoder, source, this.smoothed ?? output);
         if (this.upscaled) {
             this.easu!.draw(encoder, this.smoothed ?? source, this.upscaled);
             this.rcas!.draw(encoder, this.upscaled, output);
-        } else if (!this.smooth && this.interpolation) {
-            encoder.copyTextureToTexture({texture: source}, {texture: output},
-                [this.interpolation.width, this.interpolation.height]);
-        }
+        } else if (!this.smooth) this.blit.draw(encoder, source, output);
     }
 
     dispose() {

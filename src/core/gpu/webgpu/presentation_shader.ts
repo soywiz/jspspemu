@@ -34,6 +34,12 @@ export const presentationShader = /* wgsl */ `
     return vec4f(textureLoad(image, vec2i(pos.xy), 0).rgb, 1);
 }
 
+@fragment fn blit(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let pixel = vec2u(pos.xy);
+    if (any(pixel >= textureDimensions(image))) { return vec4f(0); }
+    return textureLoad(image, vec2i(pixel), 0);
+}
+
 fn pixel(p: vec2i) -> vec3f {
     return textureLoad(image, clamp(p, vec2i(0), vec2i(sizes.xy) - 1), 0).rgb;
 }

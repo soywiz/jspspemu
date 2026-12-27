@@ -2107,9 +2107,11 @@ describe('WebGPU scaled edges', () => {
         try {
             const device = driver['device'];
             // The seeded GPU snapshot replaces the canvas readback pool in Deno.
+            const filter = driver['frame'].filter;
             driver['frame'].dispose();
             const frame = driver['frame'] = new Framebuffer(device, driver['context'], memory, driver.stats,
                 4, false, {} as LazyFramebufferReadback);
+            frame.filter = filter;
             const plane = 512 * 272;
             const packed = device.createBuffer({size: plane * 10, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
             new Uint32Array(packed.getMappedRange()).fill(0x02010201, plane * 2);
