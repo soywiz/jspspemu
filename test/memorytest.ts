@@ -1,6 +1,11 @@
 
 import {DataCacheOperation} from "../src/core/cpu_data_cache";
+import {CpuConfig, CpuState, SyscallManager} from "../src/core/cpu/cpu_core";
 import {allocateWorkerRam, createSharedMemory, getMemoryInstance, Memory} from "../src/core/memory";
+import {EmulatorContext} from "../src/emu/context";
+import {ModuleManager} from "../src/hle/manager/module";
+import {SceKernelErrors} from "../src/hle/SceKernelErrors";
+import {registerModulesAndSyscalls} from "../src/hle/pspmodules";
 import {assert, before, after, it, describe} from "./@microtest";
 
 export function ext() { }
@@ -289,6 +294,41 @@ describe('memory', function () {
         cpu.sw(address, 9);
         assert.equal(cpu.lw(alias), 0x12345678);
         assert.equal(cpu.lw(address), 9);
+    });
+
+    it('writes back and invalidates a kernel cache range through the shared PSP import NID', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 4096);
+        const {memory: ge} = createSharedMemory(buffer, 4096);
+        const context = new EmulatorContext();
+        context.memory = cpu;
+        const syscalls = new SyscallManager(context);
+        const modules = new ModuleManager(context);
+        registerModulesAndSyscalls(syscalls, modules);
+        const state = new CpuState(cpu, syscalls, new CpuConfig());
+        const call = (library: string, address: number, size: number) => {
+            const writeback = modules.getByName(library).getByNid(0x34B9FA9E);
+            assert.ok(writeback, `${library} must export sceKernelDcacheWritebackInvalidateRange`);
+            state.setGPR(4, address);
+            state.setGPR(5, size);
+            writeback.call(context, state);
+            return state.V0 >>> 0;
+        };
+
+        const address = Memory.MAIN_OFFSET + 64;
+        const kernel = address | 0x80000000;
+        const uncached = address | 0x40000000;
+        cpu.sw(address, 0x11223344);
+        cpu.sw(address + 64, 0x55667788);
+        assert.equal(ge.readGeWord(address >>> 2), 0);
+        assert.equal(call('UtilsForUser', kernel, 4), SceKernelErrors.ERROR_INVALID_POINTER);
+        assert.equal(call('UtilsForKernel', kernel, -1), SceKernelErrors.ERROR_INVALID_SIZE);
+        assert.equal(ge.readGeWord(address >>> 2), 0);
+
+        assert.equal(call('UtilsForKernel', kernel, 4), 0);
+        assert.equal(ge.readGeWord(address >>> 2), 0x11223344);
+        assert.equal(ge.readGeWord((address + 64) >>> 2), 0);
+        cpu.sw(uncached, 7);
+        assert.equal(cpu.lw(address), 7);
     });
 
     it('shares the GE bus view and VRAM with a second memory instance', () => {

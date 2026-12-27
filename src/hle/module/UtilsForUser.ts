@@ -144,11 +144,14 @@ export class UtilsForUser {
 
 	@nativeFunction(0x34B9FA9E, 150)
 	@U32 sceKernelDcacheWritebackInvalidateRange(@U32 pointer: number, @U32 size: number) {
-		//console.log('sceKernelDcacheWritebackInvalidateRange');
+		return UtilsForUser.writebackInvalidateDataRange(this.context.memory, pointer, size);
+	}
+
+	static writebackInvalidateDataRange(memory: Memory, pointer: number, size: number) {
 		if (size > 0x7FFFFFFF) return SceKernelErrors.ERROR_INVALID_SIZE;
 		if (pointer >= 0x80000000) return SceKernelErrors.ERROR_INVALID_POINTER;
-		this.context.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, pointer, size);
-		this.context.memory.invalidateDataRange.dispatch(pointer, pointer + size);
+		memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, pointer, size);
+		memory.invalidateDataRange.dispatch(pointer, pointer + size);
 		return 0;
 	}
 
