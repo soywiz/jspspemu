@@ -13,6 +13,7 @@ Register the two power imports. DMACPlus changes its bus clock bit while preserv
 - The new regression first failed because the driver library was missing. It now checks both directions of the power and clock transitions through the registered syscalls, including neighboring register bits and the AVC boot mailbox.
 - The build, 691 unit tests, 12 serving tests and five integration cases passed. The cases covered the Media Engine audio FIFO and VRAM, MPEG playback, executable replacement and PSP data cache behavior.
 - A fresh launch from the collection surfaced only `sceMeVideo_driver` NID `0xB655AD4E` before reaching the title screen. That call still needs investigation for the opening video.
+- After dismissing the video notice, the new build ran Neon Tutorial Race 1 at 1920 × 1088. Analog input moved the mercury, and Chrome presented 157 frames over 5.212 seconds while the PSP clock advanced 5.215 seconds. No additional import notice appeared during gameplay. With [Mercury Meltdown already verified at 4×](2026-12-27-mercury-collection-kernel-cache.md), the collection moved from `@untested` to `ingame`. The Archer Maclean’s Mercury intro remains pending before promotion to `perfect`.
 
 ## Execution metadata
 
