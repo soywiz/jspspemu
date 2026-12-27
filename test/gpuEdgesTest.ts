@@ -824,6 +824,82 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('shares masked RGB565 feedback across overlapping projected texture planes', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.MAIN_OFFSET + 0x100;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTY1] = data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(32);
+        data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+        data[Op.FRAMEBUFWIDTH] = 0x040040;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 63 | (63 << 10);
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TFLT] = 0;
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            const blue = (x * 13 + y * 11) & 255;
+            memory.sw((address + 4 * (y * 16 + x)) | 0x40000000, 0xff007832 | (blue << 16));
+        }
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        data[Op.MATERIALAMBIENT] = 0x187865;
+        const background = Int16Array.of(0,0,0, 64,64,0);
+        buffer.addSpriteVertices(new Uint8Array(background.buffer), 2, new VertexInfo().setState(state));
+        const base = buffer.createBatch(state, PrimitiveType.Sprites);
+        data[Op.TEXTUREMAPENABLE] = 1;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.PMSKC] = 0x0fffff;
+        const layers = [-.4, 40].map(lastX => {
+            const vertices = [
+                [0,0,-.75,-.75,0], [1,0,.25,-.75,0], [0,1,-.75,.25,0], [1,1,.25,.25,0],
+                [.9,.95,lastX,-.35,0],
+            ];
+            const add = (indices: Uint32Array, primitive: PrimitiveType) => {
+                const input = new Float32Array(Array.from(indices).flatMap(index => vertices[index]));
+                buffer.addVertices(new Uint8Array(input.buffer), indices.length, input.byteLength);
+                return buffer.createBatch(state, primitive);
+            };
+            const indices = Uint32Array.of(0,1,2,3,4);
+            const grouped = add(indices, PrimitiveType.TriangleStrip);
+            const elements = primitiveIndices(PrimitiveType.TriangleStrip, indices, false);
+            const individual = [base];
+            for (let i = 0; i < elements.length; i += 3) {
+                individual.push(add(elements.subarray(i, i + 3), PrimitiveType.Triangles));
+            }
+            return {grouped, individual, unbounded: lastX > 1};
+        });
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            driver.preciseBlending = false;
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            const copies: Array<{width: number; height: number}> = [];
+            commands.feedback = (rect, stencil) => { copies.push(rect); feedback(rect, stencil); };
+            for (const scale of [1, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                for (const {grouped, individual, unbounded} of layers) {
+                    copies.length = 0;
+                    await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, individual));
+                    const reference = await pixels(driver, 192);
+                    assert.equal(copies.length, 3);
+                    copies.length = 0;
+                    await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [base, grouped]));
+                    const actual = await pixels(driver, 192);
+                    assert.equal(copies.length, 1);
+                    assert.equal(copies[0].width === 64 * scale, unbounded || scale === 1);
+                    const colors = new Set<number>();
+                    for (let y = 0; y < 48 * scale; y++) for (let x = 0; x < 48 * scale; x++) {
+                        colors.add(reference(x, y));
+                        assert.equal(actual(x, y), reference(x, y));
+                    }
+                    assert.ok(colors.size > 2);
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('skips destination-only logic without losing independent depth and stencil writes', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

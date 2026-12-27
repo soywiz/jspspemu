@@ -1541,10 +1541,16 @@ export class WebGpuPspDrawDriver {
         // An RGB565 color mask preserves the packed bits it reads, even when
         // the next triangle overlaps. With no blend or logic op reading the
         // writable bits, the entire draw can share the original destination.
-        const sharedMask = !this.preciseBlending && format === PixelFormat.RGBA_5650 && vs.transform2D &&
-            triangle && !blending && logicOp === 3 && !texturePlanes;
+        const sharedMask = colorFeedback && !this.preciseBlending && format === PixelFormat.RGBA_5650 &&
+            triangle && !blending && logicOp === 3;
+        const boundedMask = sharedMask && !!projected?.bounds(0, elements.length);
+        if (sharedMask && !boundedMask && texturePlanes && elements.length >= 6 && regions.length === 1) {
+            this.commands.feedback(regions[0].rect, false);
+            for (let i = 0; i + 3 <= elements.length; i += 3) draw(i, 3, true);
+            return merged?.skipped;
+        }
         // Non-overlapping geometry can also share the destination snapshot.
-        const sharedFeedback = colorFeedback && (sharedMask || !!groupedBounds || (mesh && !this.preciseBlending &&
+        const sharedFeedback = colorFeedback && ((sharedMask && !boundedMask && !texturePlanes) || !!groupedBounds || (mesh && !this.preciseBlending &&
             primType === PrimitiveType.TriangleStrip && !texturePlanes && !nibble &&
             isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix)));
         if (stencilOnlyBlend) this.commands.copyDepthStencil(true);
@@ -1586,10 +1592,10 @@ export class WebGpuPspDrawDriver {
                     draw(start, 3);
                     continue;
                 }
-                if (group.length === 16 || group.some(previous =>
+                if (group.length === 16 || (!sharedMask && group.some(previous =>
                     rect.x < previous.rect.x + previous.rect.width && previous.rect.x < rect.x + rect.width &&
                     rect.y < previous.rect.y + previous.rect.height && previous.rect.y < rect.y + rect.height &&
-                    !projected.shareEdge(start, previous.start))) flush();
+                    !projected.shareEdge(start, previous.start)))) flush();
                 group.push({start, rect});
             }
             flush();
