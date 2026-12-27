@@ -1273,16 +1273,13 @@ export class Framebuffer {
             const y = Math.floor(delta / stride), x = delta - y * stride;
             const first = Math.max(0, write.firstRow - y), end = Math.min(capturedRows, write.endRow - y);
             if (first >= end || x + width > target.width) continue;
-            if (target.format !== format) {
-                // Only convert a complete view with a single, intact owner.
-                if (first !== 0 || end !== capturedRows || wrapLast ||
-                    !this.memory.hasPendingVramWrite(write.start, write.pending)) continue;
-                const reinterpret = this.reinterpretColor(write, format);
-                if (!reinterpret) continue;
-                ranges.push({snapshot: write.snapshot, offset: y * drawWidth + x, first, end, x: 0, width, reinterpret});
-            } else if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
+            // Each resident row can be decoded from its original native words
+            // even when other rows of the texture have a different owner.
+            const reinterpret = target.format !== format ? this.reinterpretColor(write, format) : undefined;
+            if (target.format !== format && !reinterpret) continue;
+            if (this.memory.hasPendingVramWrite(write.start, write.pending)) {
                 const offset = (y + first) * drawWidth + x;
-                ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width});
+                ranges.push({snapshot: write.snapshot, offset, first, end, x: 0, width, reinterpret});
             } else {
                 // Only the visible columns have to survive an overlapping
                 // write. A complete last row need not include its padding.
@@ -1292,7 +1289,8 @@ export class Framebuffer {
                     const start = Math.ceil((range.start - address) / pitch);
                     const stop = Math.floor((range.end - address - width * bytes) / pitch) + 1;
                     if (start >= stop) continue;
-                    ranges.push({snapshot: write.snapshot, offset: (y + start) * drawWidth + x, first: start, end: stop, x: 0, width});
+                    ranges.push({snapshot: write.snapshot, offset: (y + start) * drawWidth + x, first: start, end: stop, x: 0, width,
+                        reinterpret});
                 }
             }
         }

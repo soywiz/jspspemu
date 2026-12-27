@@ -2435,6 +2435,55 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('samples the surviving rows of a differently formatted framebuffer on the GPU', async () => {
+        const {state, memory, buffer} = atlas();
+        const {data} = state, width = 64, height = 8, pitch = width * 2;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+        memory.getPointerU16Array(address, pitch * height).fill(0xf00f);
+        const patch = Memory.MAIN_OFFSET + 0x400;
+        memory.getPointerU16Array(patch, pitch).fill(0xf0f0);
+        data[Op.TPSM] = PixelFormat.RGBA_4444;
+        data[Op.TEXADDR0] = address & 0xffffff;
+        data[Op.TEXBUFWIDTH0] = 0x040000 | width;
+        data[Op.TSIZE0] = 0x0306;
+        data[Op.TFLT] = 0;
+        data[Op.TWRAP] = 0x0101;
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false);
+        try {
+            const device = driver['device'];
+            driver['frame'].dispose();
+            const frame = driver['frame'] = new Framebuffer(device, driver['context'], memory, driver.stats,
+                4, false, {} as LazyFramebufferReadback);
+            const plane = 512 * frame.capacity;
+            const packed = device.createBuffer({size: plane * 10, usage: GPUBufferUsage.STORAGE, mappedAtCreation: true});
+            const native = new Uint16Array(packed.getMappedRange(), plane * 8);
+            for (let row = 2; row < 6; row++) native.fill(0xff00, row * 512, row * 512 + width);
+            packed.unmap();
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => packed.destroy(), packed);
+            frame['storeColor']({address, width, stride: width, rows: height, format: PixelFormat.RGBA_5650, bytes: 2,
+                size: height * pitch, truncated: false}, snapshot, 2, 6);
+            snapshot.release();
+            memory.copyToVram(patch, address + 4 * pitch, pitch);
+
+            driver.enableLazyReadback = true;
+            buffer.setRenderer(driver);
+            const vertices = Float32Array.of(0, 0, 0, 0, 0, width, height, width, height, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
+            releaseResidentTexture(batch);
+            // This fixture supplies the source snapshot directly, so the destination uses normal mapped readback.
+            driver.enableLazyReadback = false;
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver, height * 4);
+            const expected = [0x0000ff, 0x0000ff, 0xff0000, 0xff0000, 0x00ff00, 0xff0000, 0x0000ff, 0x0000ff];
+            for (let y = 0; y < height; y++) assert.equal(color(16, 4 * y + 2), expected[y]);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('prefetches a small native framebuffer after a CPU halfword read', async () => {
         const {state, memory} = atlas();
         const {data} = state, width = 64, firstRow = 5, height = 8, pitch = width * 2;
