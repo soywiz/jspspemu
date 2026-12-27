@@ -1,9 +1,52 @@
+import {Config} from '../../src/hle/config';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {EmulatorContext} from '../../src/emu/context';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`round-trips the network driver drop settings on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const result = 0x08830000;
+            memory.memset(result, 0xA5, 12);
+            assert.equal(call('sceNetIfhandle', 0xC80181A2, result, result + 4), 0);
+            assert.equal(memory.lwu(result), 0);
+            assert.equal(memory.lwu(result + 4), 0);
+            assert.equal(call('sceNetIfhandle_driver', 0xFD8585E1, 25, 300), 0);
+            assert.equal(call('sceNetIfhandle', 0xC80181A2, result, result + 4), 0);
+            assert.equal(memory.lwu(result), 25);
+            assert.equal(memory.lwu(result + 4), 300);
+            assert.equal(memory.lwu(result + 8), 0xA5A5A5A5);
+            assert.equal(call('sceNetIfhandle', 0xFD8585E1, 50, 900), 0);
+            assert.equal(call('sceNetIfhandle_driver', 0xC80181A2, 0, result + 4), 0);
+            assert.equal(call('sceNetIfhandle_driver', 0xC80181A2, result + 1, 0), 0);
+            assert.equal(memory.lwu(result), 25);
+            assert.equal(memory.lwu(result + 4), 900);
+        });
+
+        it(`writes the guest WLAN system settings through utility imports on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            context.config = new Config();
+            const {memory, call} = syscallFixture(interpreted, context);
+            const utility = (nid: number, ...args: number[]) => call('sceUtility', nid, ...args);
+            const result = 0x08830000;
+            const set = 0x45C18506, get = 0xA5DA2406;
+            assert.equal(utility(set, 2, 11), 0);
+            assert.equal(utility(get, 2, result), 0);
+            assert.equal(memory.lwu(result), 11);
+            assert.equal(utility(set, 2, 7), SceKernelErrors.ERROR_UTILITY_INVALID_ADHOC_CHANNEL);
+            assert.equal(context.config.adhocChannel, 11);
+            assert.equal(utility(set, 3, 0), 0);
+            assert.equal(utility(get, 3, result), 0);
+            assert.equal(memory.lwu(result), 0);
+            assert.equal(context.config.wlanPowerSave, false);
+            assert.equal(utility(set, 3, 1), 0);
+            assert.equal(context.config.wlanPowerSave, true);
+            assert.equal(utility(set, 9, 0), SceKernelErrors.ERROR_UTILITY_INVALID_SYSTEM_PARAM_ID);
+        });
+
         it(`exports only the matching network library alias NIDs on the ${backend}`, () => {
             const {memory, modules, call} = syscallFixture(interpreted);
             const user = modules.getByName('sceNet');

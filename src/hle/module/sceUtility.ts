@@ -1372,6 +1372,22 @@ export class sceUtility {
 		return 0;
 	}
 
+	@nativeFunction(0x45C18506, 150)
+	@U32 sceUtilitySetSystemParamInt(@I32 id: PSP_SYSTEMPARAM_ID, @I32 value: number) {
+		const config = this.context.config;
+		switch (id) {
+			case PSP_SYSTEMPARAM_ID.INT_ADHOC_CHANNEL:
+				if (value !== 0 && value !== 1 && value !== 6 && value !== 11) return SceKernelErrors.ERROR_UTILITY_INVALID_ADHOC_CHANNEL;
+				config.adhocChannel = value;
+				return 0;
+			case PSP_SYSTEMPARAM_ID.INT_WLAN_POWERSAVE:
+				config.wlanPowerSave = value !== 0;
+				return 0;
+			default:
+				return SceKernelErrors.ERROR_UTILITY_INVALID_SYSTEM_PARAM_ID;
+		}
+	}
+
 	@nativeFunction(0x34B78343, 150)
 	@U32 sceUtilityGetSystemParamString(@I32 id: PSP_SYSTEMPARAM_ID, @PTR strPtr: Stream | null, @I32 length: number) {
 		if (id !== PSP_SYSTEMPARAM_ID.STRING_NICKNAME) return SceKernelErrors.ERROR_UTILITY_INVALID_SYSTEM_PARAM_ID;

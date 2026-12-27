@@ -142,6 +142,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceMpegbase);
 	manager.registerAlias('sceMpegbase_driver', 'sceMpegbase');
 	manager.registerModule(sceNet);
+	manager.registerAlias('sceNetIfhandle_driver', 'sceNetIfhandle', [0xC80181A2, 0xFD8585E1]);
 	manager.registerModule(sceNetLibc);
 	manager.registerAlias('sceNet_lib', 'sceNet', [
 		0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,

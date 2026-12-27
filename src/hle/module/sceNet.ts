@@ -3,7 +3,7 @@ import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
 import type {Thread} from '../manager/thread';
-import {FBYTES, I32, nativeFunction, PTR, THREAD} from "../utils";
+import {FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 
 export class sceNet {
 	private poolSize = 0;
@@ -92,6 +92,28 @@ export class sceNet {
 	@I32 sceNetGetMallocStat(@PTR stat: Stream | null) {
 		if (!stat || stat.available < 12) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
 		stat.writeUInt32(this.poolSize).writeUInt32(this.poolSize).writeUInt32(this.poolSize);
+		return 0;
+	}
+}
+
+export class sceNetIfhandle {
+	private dropRate = 0;
+	private dropDuration = 0;
+
+	constructor(private context: EmulatorContext) { }
+
+	@nativeFunction(0xFD8585E1, 150, {disableInsideInterrupt: true})
+	@I32 sceNetSetDropRate(@U32 rate: number, @U32 duration: number) {
+		this.dropRate = rate;
+		this.dropDuration = duration;
+		return 0;
+	}
+
+	@nativeFunction(0xC80181A2, 150, {disableInsideInterrupt: true})
+	@I32 sceNetGetDropRate(@U32 rate: number, @U32 duration: number) {
+		const memory = this.context.memory;
+		if ((rate & 3) === 0 && memory.isValidRange(rate, 4)) memory.sw(rate, this.dropRate ?? 0);
+		if ((duration & 3) === 0 && memory.isValidRange(duration, 4)) memory.sw(duration, this.dropDuration ?? 0);
 		return 0;
 	}
 }
