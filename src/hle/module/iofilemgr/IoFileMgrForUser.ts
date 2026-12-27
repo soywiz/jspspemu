@@ -672,7 +672,7 @@ export class IoFileMgrForUser {
 	@I32 sceIoChdir(@STRING path: string, @THREAD thread: Thread) {
 		log.info(sprintf('IoFileMgrForUser.sceIoChdir("%s")', path));
         const files = this.context.fileManager;
-        const directory = files.resolveGuestPath(path.replace(/^\/+/, ''), thread.workingDirectory);
+        const directory = files.resolveGuestPath(path, thread.workingDirectory);
         if (!directory) return SceKernelErrors.ERROR_KERNEL_NOCWD;
         try {
             files.getDevice(directory.device);

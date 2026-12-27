@@ -121,6 +121,30 @@ describe('iso', () => {
         }
     });
 
+    it('resolves leading slashes in guest paths without a device relative to the thread directory', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('disc reader', 0, 0x20, 0x2000);
+            manager.switchTo(thread);
+            const io = new IoFileMgrForUser(emulator.context);
+            assert.equal(io.sceIoChdir('disc0:/PSP_GAME/', thread), 0);
+
+            const relative = await io.sceIoDopen('/');
+            const absolute = await io.sceIoDopen('disc0:/');
+            assert.ok(io.directoryUids.get(relative).childs.some(stat => stat.name === 'PARAM.SFO'));
+            assert.ok(io.directoryUids.get(absolute).childs.some(stat => stat.name === 'PSP_GAME'));
+
+            const handle = await io.sceIoOpen('/PARAM.SFO', FileOpenFlags.Read, 0, thread);
+            assert.ok(io.hasFileById(handle));
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reads and seeks on the bare UMD device in sectors', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();

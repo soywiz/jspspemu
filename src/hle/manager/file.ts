@@ -136,7 +136,8 @@ export class FileManager {
     resolveGuestPath(name: string, directory?: Uri) {
         if (name.includes(':')) return this.resolvePath(name);
         const base = directory ?? (isUmdDevice(this.cwd.device) ? undefined : this.cwd);
-        return base && this.resolvePath(name, base);
+        // A leading slash without a device is still relative to the guest working directory.
+        return base && this.resolvePath(name.replace(/^\/+/, ''), base);
     }
 
 	chdir(cwd:string) {
