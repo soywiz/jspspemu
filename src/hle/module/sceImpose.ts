@@ -72,6 +72,10 @@ export class sceImpose {
 	}
 
     @nativeFunction(0x531C9778, 352)
+    @nativeFunction(0x6F502C0A, 395)
+    @nativeFunction(0x4B02F047, 501)
+    @nativeFunction(0xC94AC8E2, 600)
+    @nativeFunction(0x4C4DF719, 630)
     @nativeFunction(0xDC3BECFF, 660)
     @I32 sceImposeGetParam(@U32 param: number) {
         if (param === ImposeParam.Language) return this.context.config.language;
@@ -81,6 +85,7 @@ export class sceImpose {
     }
 
     @nativeFunction(0x810FB7FB, 352)
+    @nativeFunction(0xD1E9019F, 501)
     @nativeFunction(0x3C318569, 660)
     @I32 sceImposeSetParam(@U32 param: number, @I32 value: number) {
         if ([ImposeParam.Mute, ImposeParam.VolumeLimit, 0x100, 0x80000004, 0x80000006].includes(param) &&
@@ -102,6 +107,10 @@ export class sceImpose {
     }
 
     @nativeFunction(0xB415FC59, 150)
+    @nativeFunction(0xCD1291FD, 395)
+    @nativeFunction(0x0BBCA0BF, 501)
+    @nativeFunction(0x55864BD7, 600)
+    @nativeFunction(0x44F17A7A, 630)
     @nativeFunction(0x0F067E16, 660)
     @U32 sceImposeChanges() {
         const changes = this.changes ?? 0;

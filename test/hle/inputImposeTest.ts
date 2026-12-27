@@ -60,5 +60,26 @@ describe('PSP controller interception and system settings', () => {
                 emu.stop();
             }
         });
+
+        it(`shares system settings across firmware driver NIDs on the ${backend}`, () => {
+            const emu = new Emulator();
+            emu.start();
+            try {
+                const {call} = syscallFixture(interpreted, emu.context);
+                const driver = (nid: number, ...args: number[]) => call('sceImpose_driver', nid, ...args);
+                assert.equal(driver(0xD1E9019F, 1, 21), 0);
+                for (const nid of [0x4C4DF719, 0xC94AC8E2, 0x4B02F047, 0x6F502C0A]) {
+                    assert.equal(driver(nid, 1), 21);
+                    assert.equal(driver(nid, 0xFFFFFFFF), SceKernelErrors.ERROR_INVALID_MODE);
+                }
+                for (const nid of [0x44F17A7A, 0x55864BD7, 0x0BBCA0BF, 0xCD1291FD]) {
+                    assert.equal(call('sceImpose', 0x810FB7FB, 8, 1), 0);
+                    assert.equal(driver(nid), 9);
+                    assert.equal(driver(0x0F067E16), 0);
+                }
+            } finally {
+                emu.stop();
+            }
+        });
     }
 });
