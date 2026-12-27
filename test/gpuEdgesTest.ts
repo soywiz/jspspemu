@@ -2,7 +2,7 @@ import '../src/emu/global';
 import {assert, describe, it} from './@microtest';
 import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
-import {GpuState, NumericEnum, PrimitiveType, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
+import {GpuState, NumericEnum, PrimitiveType, StencilOperationEnum, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {Framebuffer, ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
@@ -1349,6 +1349,55 @@ describe('WebGPU scaled edges', () => {
                     assert.ok(Math.abs(actual - expected) <= 1);
                     assert.ok(Math.abs(precise - actual) <= 17);
                 }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('keeps RGBA4444 stencil tests and updates with fast source-over', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.PSM] = PixelFormat.RGBA_4444;
+        data[Op.ALPHA] = 0x32;
+        data[Op.TFLT] = 0;
+        const layer = (width: number, address: number, color: number) => {
+            data[Op.TEXADDR0] = address & 0xffffff;
+            for (let i = 0; i < 256; i++) memory.sw((address + i * 4) | 0x40000000, color);
+            const vertices = Int16Array.of(0, 0, 0, 0, 0, width, 16, width, 16, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const background = layer(16, Memory.MAIN_OFFSET + 0x100, 0xffff0000);
+        data[Op.STENCILTESTENABLE] = 1;
+        data[Op.STST] = (15 << 16) | (0x10 << 8) | TestFunctionEnum.Always;
+        data[Op.SOP] = StencilOperationEnum.Replace << 16;
+        data[Op.PMSKC] = 0xffffff;
+        const stencil = layer(8, Memory.MAIN_OFFSET + 0x500, 0xffffffff);
+        data[Op.PMSKC] = 0;
+        data[Op.STST] = (15 << 16) | (1 << 8) | TestFunctionEnum.Equal;
+        data[Op.SOP] = StencilOperationEnum.Zero << 16;
+        data[Op.ALPHABLENDENABLE] = 1;
+        const overlay = layer(16, Memory.MAIN_OFFSET + 0x900, 0x800000ff);
+        // A second draw testing for 1 must fail after the blend clears the stencil.
+        data[Op.SOP] = 0;
+        data[Op.ALPHABLENDENABLE] = 0;
+        const probe = layer(16, Memory.MAIN_OFFSET + 0xd00, 0xff00ff00);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, stencil, overlay, probe]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            for (const precise of [true, false]) {
+                driver.preciseBlending = precise;
+                copies = 0;
+                await driver.drawBatchesTransfer(transfer);
+                assert.equal(copies, precise ? 1 : 0);
+                const color = await pixels(driver);
+                assert.equal(color(16, 16), precise ? 0x770088 : 0x7f0080);
+                assert.equal(color(48, 16), 0xff0000);
             }
         } finally {
             driver.dispose();

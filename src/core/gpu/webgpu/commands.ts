@@ -92,8 +92,9 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         (equation === GuBlendingEquation.Max || (alphaEffect && equation === GuBlendingEquation.Add));
     // The host blend unit can combine these fragments without a destination
     // copy. Keep the result at host precision until the next framebuffer pack.
+    // Both factors use source alpha, so the hardware stencil test and writes stay independent.
     const fastSourceOver4444 = allowFast4444 && equation === GuBlendingEquation.Add && sourceOver &&
-        functionSource === GuBlendingFactor.GU_SRC_ALPHA && !state.stencil.enabled && !state.dithering.enabled && !state.logicOp.enabled;
+        functionSource === GuBlendingFactor.GU_SRC_ALPHA && !state.dithering.enabled && !state.logicOp.enabled;
     // On 8888, fast source-over applies the dither to the source before
     // hardware blending. Precise mode adds it after blending, even on 8888.
     const fastSourceOver8888 = !precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&

@@ -7369,7 +7369,7 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, true), undefined);
         assert.equal(nativeColorBlend(state, false, false), undefined);
         for (const [opcode, value] of [
-            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.STENCILTESTENABLE, 1], [GpuOpCodes.LOGICOPENABLE, 1],
+            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.LOGICOPENABLE, 1],
             [GpuOpCodes.PMSKC, 255], [GpuOpCodes.ALPHA, 0x132], [GpuOpCodes.ALPHA, 0x3a],
         ]) {
             const previous = data[opcode];
@@ -7377,6 +7377,8 @@ describe('gpu', () => {
             assert.equal(nativeColorBlend(state, false), undefined);
             data[opcode] = previous;
         }
+        data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        assert.equal(nativeColorBlend(state, false)?.component.srcFactor, 'src-alpha');
     });
 
     it('adds alpha-weighted RGBA4444 layers directly only with a unit destination in fast mode', () => {
