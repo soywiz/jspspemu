@@ -21,6 +21,33 @@ describe('Dynarec regions', () => {
         return state;
     }
 
+    it('compiles a named region directly and binds its guest jump targets', () => {
+        const state = cpu(), target = 0x300;
+        state.memory.sw(entry, 0x08000000 | (target >>> 2));
+        state.memory.sw(entry + 4, add);
+        state.memory.sw(target, ret);
+        state.memory.sw(target + 4, add);
+        const parameters: string[][] = [];
+        const FunctionWithTrace = new Proxy(Function, {
+            construct(factory, args) {
+                if (args[0] === 'args') parameters.push(args.slice(0, -1));
+                return Reflect.construct(factory, args);
+            },
+        });
+        const compiled = Object_definePropertyTemporarilly(globalThis, 'Function', {
+            configurable: true, value: FunctionWithTrace,
+        }, () => state.icache.functionGenerator.create(entry, 0));
+        assert.equal(parameters.map(names => names.join()).join(';'), 'args,state,clock');
+        assert.equal(compiled.func.name, 'func_0x00000100');
+
+        compiled.func(state, state.kernelClock);
+        assert.equal(state.getGPR(1), 1);
+        assert.equal(state.PC, target);
+        state.jumpCall!.execute(state);
+        assert.equal(state.getGPR(1), 2);
+        assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+    });
+
     it('binds floating-point views once per execution of a shared compiled region', () => {
         const state = cpu();
         const other = state.clone();

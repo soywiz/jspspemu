@@ -3062,7 +3062,8 @@ export class FunctionGenerator {
         const code = this.getFunctionCode(info, level);
         try {
             const startHex = addressToHex(info.start);
-            const func: ICpuFunction = <ICpuFunction>(new Function('args', `return function func_${startHex}(state, clock) { "use strict"; ${code.code} }`)(code.args));
+            const func = new Function('args', 'state', 'clock', `"use strict"; ${code.code}`).bind(undefined, code.args) as ICpuFunction;
+            Object.defineProperty(func, 'name', {value: `func_${startHex}`, configurable: true});
             const result = new FunctionGeneratorResult(func, code, info);
             const elapsed = performance.now() - start;
             if (elapsed >= 20) {
