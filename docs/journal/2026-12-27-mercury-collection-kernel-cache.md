@@ -13,6 +13,7 @@ Expose the kernel export using the shared cache operation and invalidate notific
 - The regression failed before the change because the kernel NID was missing. It now confirms that an invalid size preserves dirty data, the kernel alias writes back the requested line to the GE bus, the adjacent line stays dirty, and the original line sees a subsequent uncached store.
 - The web build, 690 unit tests, 12 serving tests, and `misc/dcache`, `modules/loadexec/loader` and `gpu/ge/context` integration tests passed.
 - The Chrome replay at 4× passed the cache call. The disc’s video codec then called `sceMeVideo_driver` NID `0xB655AD4E` and `sceMePower_driver` NID `0xB6FE3E62`. The opening still needs the Media Engine paths exercised by those imports before classifying the complete disc.
+- A separate launch through the same selector reached the timed Astro Lab stage in Mercury Meltdown. Analog input moved the blob during 156 presentations in 5.214 seconds at 4×, with 5.228 seconds of guest time and no runtime dialog. The collection remains in `@untested` while the Archer Maclean’s Mercury launch is being investigated.
 
 ## Execution metadata
 
