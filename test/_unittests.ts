@@ -22,6 +22,7 @@ import './hle/atracTest';
 import './hle/audioInputTest';
 import './hle/referenceTest';
 import './hle/defltTest';
+import './hle/hashRandomTest';
 import './hle/fontTest';
 import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
