@@ -6298,6 +6298,34 @@ describe('gpu', () => {
         }
     });
 
+    it('packs longer sparse indexed draws and resets the remap between batches', () => {
+        const buffer = new OptimizedDrawBuffer();
+        const old = new OptimizedDrawBuffer();
+        // The original short remap was anchored by the save-state codec.
+        Object.defineProperty(old, 'sparseIndices', {value: new Uint16Array(16)});
+        const checkpoint = encodeState(old, new StateBindings(old, {}), 'sparse-indices', 0, false);
+        decodeState(checkpoint, new StateBindings(buffer, {}), 'sparse-indices').restore();
+
+        const vertices = new Uint8Array(65536 * 2);
+        const words = new DataView(vertices.buffer);
+        const indices = Uint16Array.from({length: 128}, (_, i) => 65535 - (i % 64) * 1021);
+        for (const index of indices) words.setUint16(index * 2, index, true);
+        const state = new GpuState();
+        buffer.addIndexedVertices(vertices, 2, indices);
+        const first = buffer.createBatch(state, PrimitiveType.Lines);
+        const reversed = indices.slice().reverse();
+        buffer.addIndexedVertices(vertices, 2, reversed);
+        const second = buffer.createBatch(state, PrimitiveType.Lines);
+        const packed = new DataView(buffer.getData().buffer);
+        for (const [batch, original] of [[first, indices], [second, reversed]] as const) {
+            assert.equal(batch.dataHigh - batch.dataLow, 64 * 2);
+            const remapped = buffer.getIndices().subarray(batch.indexLow, batch.indexHigh);
+            assert.equal(remapped.length, original.length);
+            assert.equal(remapped.findIndex((index, i) => index !== i % 64 ||
+                packed.getUint16(batch.dataLow + index * 2, true) !== original[i]), -1);
+        }
+    });
+
     it('rebases sparse indices after a dense mesh and restarts the strip winding', () => {
         const buffer = new OptimizedDrawBuffer();
         const vertices = Uint8Array.from({length: 256}, (_, i) => i);

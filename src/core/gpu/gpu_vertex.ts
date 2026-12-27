@@ -380,6 +380,8 @@ function mapsScreenRows(state: GpuState, format: VertexInfo, vertices: Uint8Arra
 }
 const batchRenderers = new WeakMap<OptimizedDrawBuffer, BatchRenderer>();
 const textureMemory = new WeakMap<OptimizedDrawBuffer, Memory>();
+// Larger index remaps are temporary renderer storage, outside save states.
+const sparseVertexTables = new WeakMap<OptimizedDrawBuffer, {indices: Uint8Array; remap: Uint8Array}>();
 // The cursor is host allocation state. Each batch owns its register view,
 // including after a save is loaded without the original allocation cursor.
 const lastContext = new WeakMap<OptimizedDrawBuffer, Uint32Array>();
@@ -792,26 +794,35 @@ export class OptimizedDrawBuffer {
 		return max;
 	}
 	
-    // A short strip can reference distant vertices in a shared model. Keep
-    // the bulk copy for dense or long draws and bound the duplicate search.
+    // A small draw can reference distant vertices in a shared model. Keep
+    // the bulk copy for dense or long draws.
     private packSparseVertices(vertices: Uint8Array, stride: number, indices: Uint8Array | Uint16Array) {
-        const packed = this.sparseIndices;
-        if (indices.length > packed.length || vertices.length <= 2 * indices.length * stride) return 0;
+        if (indices.length > 128 || vertices.length <= 2 * indices.length * stride) return 0;
+        let tables = sparseVertexTables.get(this);
+        if (!tables) {
+            tables = {indices: new Uint8Array(128), remap: new Uint8Array(65536)};
+            sparseVertexTables.set(this, tables);
+        }
+        const remap = tables.remap;
+        const packed = this.packedIndices(indices.length);
         this.reserveVertices(indices.length * stride);
         let count = 0;
         for (let i = 0; i < indices.length; i++) {
             const index = indices[i];
-            let previous = 0;
-            while (previous < i && indices[previous] !== index) previous++;
-            if (previous < i) {
-                packed[i] = packed[previous];
-                continue;
+            let slot = remap[index];
+            if (!slot) {
+                const start = index * stride;
+                for (let byte = 0; byte < stride; byte++) this.data[this.dataOffset++] = vertices[start + byte];
+                slot = remap[index] = ++count;
             }
-            const start = index * stride;
-            for (let byte = 0; byte < stride; byte++) this.data[this.dataOffset++] = vertices[start + byte];
-            packed[i] = count++;
+            packed[i] = slot - 1;
         }
+        for (const index of indices) remap[index] = 0;
         return count;
+    }
+
+    private packedIndices(count: number) {
+        return count <= this.sparseIndices.length ? this.sparseIndices : sparseVertexTables.get(this)!.indices;
     }
 
     addIndexedVertices(vertices: Uint8Array, stride: number, indices: Uint8Array | Uint16Array) {
@@ -821,7 +832,8 @@ export class OptimizedDrawBuffer {
             return;
         }
         this.reserveIndices(indices.length);
-        for (let i = 0; i < indices.length; i++) this.indices[this.indexOffset++] = this.sparseIndices[i];
+        const packed = this.packedIndices(indices.length);
+        for (let i = 0; i < indices.length; i++) this.indices[this.indexOffset++] = packed[i];
         this.vertexIndex = count;
     }
 
@@ -852,7 +864,7 @@ export class OptimizedDrawBuffer {
         let count = this.packSparseVertices(vertices, stride, indices);
         let low = 0;
         if (count) {
-            indices = this.sparseIndices;
+            indices = this.packedIndices(indices.length);
         } else {
             let high = low = indices[0];
             for (let i = 1; i < indices.length; i++) {
