@@ -33,6 +33,7 @@ import './hle/userHeapTest';
 import './hle/kernelMemoryTest';
 import './hle/netLibcTest';
 import './hle/kernelEventsTest';
+import './hle/kernelThreadTest';
 import './hle/kernelUtilsTest';
 import './hle/kernelAliasTest';
 import './hle/registryTest';

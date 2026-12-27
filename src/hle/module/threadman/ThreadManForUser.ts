@@ -253,6 +253,12 @@ export class ThreadManForUser {
         return thread.extendStack(size, entry, argument);
     }
 
+    @nativeFunction(0xBC31C1B9, 150)
+    @I32 sceKernelExtendKernelStack(@THREAD thread: Thread, @I32 _type: number, @U32 entry: number, @U32 argument: number) {
+        // One 16 KiB stack covers the firmware's kernel stack presets.
+        return thread.extendStack(0x4000, entry, argument, this.context.memoryManager.kernelPartition);
+    }
+
     @nativeFunction(0x912354A7, 150)
     @I32 sceKernelRotateThreadReadyQueue(@THREAD current: Thread, @I32 priority: number) {
         if (priority === 0) priority = current.priority;
@@ -417,6 +423,12 @@ export class ThreadManForUser {
 		return currentThread.state.insideInterrupt ? -1 : currentThread.id;
 	}
 
+    @nativeFunction(0x85A2A5BF, 150)
+    @I32 sceKernelIsUserModeThread(@THREAD thread: Thread) { return Number(!thread.isKernelMode); }
+
+    @nativeFunction(0xF6427665, 150)
+    @I32 sceKernelGetUserLevel(@THREAD thread: Thread) { return thread.isKernelMode ? 0 : 4; }
+
 	@nativeFunction(0x9944F31F, 150)
     @I32 sceKernelSuspendThread(@THREAD current: Thread, @I32 threadId: number) {
         if (threadId === 0 || threadId === current.id) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_THREAD;
@@ -427,6 +439,14 @@ export class ThreadManForUser {
         thread.suspended = true;
         return 0;
 	}
+
+    @nativeFunction(0x8FD9F70C, 150)
+    @I32 sceKernelSuspendAllUserThreads(@THREAD current: Thread) {
+        for (const thread of current.manager.threads.elements) {
+            if (thread !== current && !thread.isKernelMode) thread.suspended = true;
+        }
+        return 0;
+    }
 
 	@nativeFunction(0x75156E8F, 150)
     @I32 sceKernelResumeThread(@THREAD current: Thread, @I32 threadId: number) {

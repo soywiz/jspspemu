@@ -477,7 +477,7 @@ export class Thread {
         return this.stackPartition === partition || this.extendedStackFrames.some(frame => frame.partition === partition);
     }
 
-    extendStack(size: number, entry: number, argument: number) {
+    extendStack(size: number, entry: number, argument: number, partition = this.manager.memoryManager.stackPartition) {
         const state = this.state;
         if (state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (size < 0x200) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_STACK_SIZE;
@@ -485,7 +485,7 @@ export class Thread {
 
         let stack: MemoryPartition;
         try {
-            stack = this.manager.memoryManager.stackPartition.allocateHigh(MathUtils.nextAligned(size, 0x100), this.name + '-extended-stack', 0x100);
+            stack = partition.allocateHigh(MathUtils.nextAligned(size, 0x100), this.name + '-extended-stack', 0x100);
         } catch (error) {
             if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
             throw error;
