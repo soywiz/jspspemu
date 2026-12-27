@@ -8,6 +8,8 @@ Replaying the Type-0 disc 1 boss encounter from slot 2 dropped to 14–17 FPS at
 
 The 96 MiB reconstruction cache was full almost immediately. Over the first 1.7 seconds it built roughly 4,000 GPU textures and evicted almost as many. A diagnostic run with reconstruction disabled still spent time on bicubic sampling. Holding the reconstruction algorithm and factor fixed while increasing the cache reduced the number of replacements by more than an order of magnitude over matched, warmed replays.
 
+A follow-up replay temporarily retained texture resources through save-state restoration. The warmed runs were equally fast after releasing the resources again, so the existing restore behavior stays in place. The cold run also showed hundreds of reconstructions after source data updates while cache pressure was still low.
+
 ## Change
 
 Allow the 4× texture reconstruction cache to grow on demand up to 192 MiB. This fits nine full 512² pages, each costing 20 MiB with the native texel rows. The 2× budget is 64 MiB. Eviction still protects textures in the current GE submission and retires older textures after submission.
