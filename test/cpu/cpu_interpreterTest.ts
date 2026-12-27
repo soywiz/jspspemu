@@ -521,6 +521,41 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr[40], 0);
     });
 
+    it('reuses scratch in prefixed vector arithmetic with aliased registers', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        state.config.vfpuPrecision = 'accurate';
+        const size = VectorSize.Pair, left = getVectorRegs(0, size), right = getVectorRegs(4, size);
+        const regs = state.vfpr;
+        regs[left[0]] = 2; regs[left[1]] = -4;
+        regs[right[0]] = 8; regs[right[1]] = 2;
+        const run = () => {
+            state.setVpfxs(0xe1);
+            state.setVpfxd(1 << 9);
+            state.vfpuMultiply(0, 0, 4, size, false);
+            assert.equal(regs[left[0]], -32);
+            assert.equal(regs[left[1]], -4);
+            state.setVpfxt(0x1002); // Supplies 2 for the final component of VDIV.
+            state.vfpuDivide(0, 0, 4, size);
+            assert.equal(regs[left[0]], -4);
+            assert.equal(regs[left[1]], -2);
+            state.vfpuSign(0, 0, size, true);
+            state.vfpuUnaryMath(0, 0, size, VfpuMathOperation.Reciprocal);
+            assert.equal(regs[left[0]], 0.25);
+            assert.equal(regs[left[1]], 0.5);
+            state.vfpuMinMax(0, 0, 4, size, true);
+            state.vfpuSaturate(0, 0, size, false);
+            assert.equal(regs[left[0]], 1);
+            assert.equal(regs[left[1]], 1);
+            state.vfpuComplement(0, 0, size);
+            state.vfpuSignum(0, 0, size);
+            assert.equal(regs[left[0]], 0);
+            assert.equal(regs[left[1]], 0);
+            assert.equal(state.hasVfpuPrefix, false);
+        };
+        const allocate = () => { throw new Error('VFPU instruction allocated a temporary array'); };
+        Object_definePropertyTemporarilly(Array.prototype, 'map', {configurable: true, value: allocate}, run);
+    });
+
     it('preserves matrix bits and multiply signs on the fast VFPU path', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';
