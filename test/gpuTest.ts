@@ -7867,28 +7867,28 @@ describe('gpu', () => {
         return {device, get dispatches() { return dispatches; }, get destroyed() { return destroyed; }};
     }
 
-    it('retains four full 4x xBRZ pages across submissions and evicts only inactive images', () => {
+    it('retains nine full 4× xBRZ pages across submissions and evicts only inactive images', () => {
         const gpu = scaledTextureDevice();
         const textures = new TextureHandler(gpu.device, new GpuStats());
-        const pages = Array.from({length: 5}, () => ({width: 512, height: 512} as GPUTexture));
+        const pages = Array.from({length: 10}, () => ({width: 512, height: 512} as GPUTexture));
         const scale = (page: number, frame: number) => textures.scaler.scale(pages[page], {} as GPUTextureView, 4, frame, 'xbrz');
         // Each page holds a 2048² image and its native texels, 20 MiB in total.
         const views = pages.map((_, i) => scale(i, 1));
-        assert.ok(views[3]);
-        assert.equal(views[4], undefined);
+        assert.ok(views.slice(0, 9).every(view => view !== undefined));
+        assert.equal(views[9], undefined);
         assert.ok(textures.scaler.finish());
-        for (let i = 0; i < 4; i++) assert.equal(scale(i, 2), views[i]);
+        for (let i = 0; i < 9; i++) assert.equal(scale(i, 2), views[i]);
         assert.equal(textures.scaler.finish(), undefined);
-        assert.equal(gpu.dispatches, 4);
+        assert.equal(gpu.dispatches, 9);
         assert.equal(scale(0, 3), views[0]);
-        assert.ok(scale(4, 3));
+        assert.ok(scale(9, 3));
         assert.equal(scale(0, 3), views[0]);
         assert.equal(gpu.destroyed, 0);
         assert.ok(textures.scaler.finish());
         textures.endFrame();
         assert.equal(gpu.destroyed, 1);
         textures.dispose();
-        assert.equal(gpu.destroyed, 5);
+        assert.equal(gpu.destroyed, 10);
     });
 
     it('reuses the scaled GPU image until a palette change or resize and retires it after submission', () => {

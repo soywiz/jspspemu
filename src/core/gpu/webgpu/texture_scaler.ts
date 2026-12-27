@@ -37,9 +37,10 @@ export class TextureScaler {
             return cached.view;
         }
         if (cached) this.invalidate(source);
-        // A 512² page costs 20 MiB at 4× including the native rows. Keep
-        // four such pages plus smaller textures across GE submissions.
-        const budget = (factor === 4 ? 96 : 64) * 1024 * 1024;
+        // A 512² page costs 20 MiB at 4× including the native rows. Keep a
+        // larger working set at that factor so draws across GE submissions
+        // do not repeatedly reconstruct the same pages.
+        const budget = (factor === 4 ? 192 : 64) * 1024 * 1024;
         const bytes = width * height * 4;
         while (this.bytes + bytes > budget) {
             const oldest = this.images.entries().next().value;
