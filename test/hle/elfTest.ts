@@ -126,6 +126,37 @@ describe('elf', () => {
                 emulator.stop();
             }
         });
+
+        it(`loads a plain PRX from both kernel buffer ABIs on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager, moduleManager} = emulator.context;
+                const thread = threadManager.create('Buffered module', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const kernel = 'ModuleMgrForKernel';
+                const address = 0x08A00000, size = image.byteLength;
+                const bytes = new Uint8Array(image);
+                memory.writeUint8Array(address, bytes);
+                assert.equal(call(kernel, 0xBA889C07, address, 0, 0, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE);
+                assert.equal(call(kernel, 0xC6DE0B9C, size, 0, 0, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(call(kernel, 0xC6DE0B9C, size, address, 0, 0x100), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+
+                const first = call(kernel, 0xBA889C07, address, size, 0, 0);
+                assert.equal(moduleManager.getGuestModule(first)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(call(kernel, 0x2E0911AA, first), first);
+                const second = call(kernel, 0xC6DE0B9C, size, address, 0, 0);
+                assert.equal(moduleManager.getGuestModule(second)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(call(kernel, 0x2E0911AA, second), second);
+                assert.ok(memory.readBytes(address, size).every((byte, index) => byte === bytes[index]));
+                memory.sw(address, 0);
+                assert.equal(call(kernel, 0xBA889C07, address, size, 0, 0), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+            } finally {
+                emulator.stop();
+            }
+        });
     }
 
     it('loads kernel PRXs from a disc into kernel RAM', async () => {

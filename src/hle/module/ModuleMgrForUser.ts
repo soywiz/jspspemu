@@ -143,6 +143,26 @@ export class ModuleMgrForUser {
 		return this.sceKernelLoadModule(path, flags, optionAddress, thread);
 	}
 
+	@nativeFunction(0xBA889C07, 150)
+	@U32 sceKernelLoadModuleBuffer(@U32 address: number, @U32 size: number, @U32 _flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+		return this.loadModuleBuffer(address, size, optionAddress, thread);
+	}
+
+	@nativeFunction(0xC6DE0B9C, 660)
+	@U32 sceKernelLoadModuleBufferVSH(@U32 size: number, @U32 address: number, @U32 _flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+		return this.loadModuleBuffer(address, size, optionAddress, thread);
+	}
+
+	private loadModuleBuffer(address: number, size: number, optionAddress: number, thread: Thread) {
+		if (size === 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+		const {memory} = this.context;
+		if (!memory.isValidRange(address, size)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const position = this.getLoadPosition(optionAddress);
+		if (position !== 0 && position !== 1) return position;
+		const data = Stream.fromArrayBuffer(memory.readArrayBuffer(address, size));
+		return this.loadModuleData(data, position === 1, thread);
+	}
+
 	@nativeFunction(0xD86DD11B, 150)
 	@U32 sceKernelSearchModuleByName(@STRING name: string | null) {
 		if (name === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
