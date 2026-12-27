@@ -1856,6 +1856,16 @@ export class CpuState extends Instruction {
     }
 
     vfpuMatrixScale(destination: number, source: number, target: number, size: VectorSize) {
+        if (this.fastVfpuWithoutPrefixes) {
+            const from = getMatrixRegs(source, size), to = getMatrixRegs(destination, size);
+            const values = this.vfpr, result = CpuState.vfpuMatrixResultBits;
+            const factor = values[getVectorRegs(target, VectorSize.Single)[0]];
+            // Read the entire source before committing an aliased or transposed result.
+            for (let i = 0; i < from.length; i++) result[i] = vfpuArithmeticBits(values[from[i]] * factor);
+            for (let i = 0; i < to.length; i++) this.vfpr_i[to[i]] = result[i];
+            this.eatPrefixes();
+            return;
+        }
         const rows = this.readVfpuMatrix(source, size);
         const last = size - 1;
         this.vpfxs.transformValues(rows[last], rows[last], true);

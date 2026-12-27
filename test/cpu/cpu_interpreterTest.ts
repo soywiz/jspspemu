@@ -465,6 +465,36 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfpr_i[vector[0]], 0x7f800001);
     });
 
+    it('scales VFPU matrices without allocating rows when prefixes are clear', () => {
+        const config = new CpuConfig();
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const run = (precision: 'accurate' | 'fast', size: VectorSize, prefixed = false) => {
+            config.vfpuPrecision = precision;
+            const source = getMatrixRegs(0, size);
+            const words = [0x80000000, 0x7f800000, 0xffc00042, 0x00800000, 0x7f7fffff, 0x00000001];
+            state.vfpr.fill(1);
+            source.forEach((reg, index) => { state.vfpr_i[reg] = words[index % words.length]; });
+            // This scalar is shared with both the source and its transposed destination.
+            state.vfpr[0] = 0.5;
+            if (prefixed) {
+                state.setVpfxs(0xe1);
+                state.setVpfxt(0x55 | 0x1000);
+                state.setVpfxd(0x101);
+            }
+            state.vfpuMatrixScale(0x20, 0, 0, size);
+            assert.equal(state.hasVfpuPrefix, false);
+            return state.vfpr_i.slice();
+        };
+        for (const size of [VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+            const expected = run('accurate', size);
+            Object_definePropertyTemporarilly(state, 'readVfpuMatrix', {
+                configurable: true,
+                value: () => { throw new Error('Unprefixed fast scaling should not allocate matrix rows'); },
+            }, () => assert.equal(run('fast', size).join(), expected.join()));
+            assert.equal(run('fast', size, true).join(), run('accurate', size, true).join());
+        }
+    });
+
     it('preserves matrix bits and multiply signs on the fast VFPU path', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';
