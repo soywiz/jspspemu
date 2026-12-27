@@ -137,7 +137,7 @@ class Texture {
 }
 
 export class TextureHandler {
-    private readonly texturesByAddress = new Map<string, {current: Texture; keepVersions: boolean}>();
+    private readonly texturesByAddress = new Map<number, {current: Texture; keepVersions: boolean}>();
     private readonly versions = new Map<string, {texture: Texture; bytes: number}>();
     private versionBytes = 0;
     private readonly retired: GPUTexture[] = [];
@@ -216,8 +216,9 @@ export class TextureHandler {
     private cachedTexture(textureState: TextureState, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
         const mipmap = textureState.mipmap;
         const hasClut = textureState.hasClut;
-        const clutAddress = hasClut ? textureState.clut.address : 0;
-        const addressKey = `${mipmap.address}:${clutAddress}:${textureState.colorComponent}`;
+        // CLOAD captures palette bytes. The same decoded image can be used
+        // when those bytes are loaded from a different guest address.
+        const addressKey = mipmap.address * 2 + textureState.colorComponent;
         let entry = this.texturesByAddress.get(addressKey);
         if (!entry) {
             entry = {current: new Texture(this.device, this.stats, this.getDecodePixels), keepVersions: false};
@@ -278,11 +279,11 @@ export class TextureHandler {
         return texture;
     }
 
-    private versionKey(address: string, decodeKey: readonly number[], fingerprint: number) {
+    private versionKey(address: number, decodeKey: readonly number[], fingerprint: number) {
         return `${address}:${decodeKey}:${fingerprint}`;
     }
 
-    private keepVersion(address: string, texture: Texture) {
+    private keepVersion(address: number, texture: Texture) {
         const resource = texture.resource;
         if (!resource) return;
         const bytes = resource.width * resource.height * 4 + texture.palette!.byteLength +

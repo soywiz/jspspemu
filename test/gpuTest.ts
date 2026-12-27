@@ -7854,6 +7854,51 @@ describe('gpu', () => {
         textures.dispose();
     });
 
+    it('reuses a decoded texture when the same palette is loaded from another address', () => {
+        const uploaded: number[] = [];
+        const device = {
+            createTexture: ({size}: GPUTextureDescriptor) => {
+                const [width, height] = size as number[];
+                return {width, height, createView: () => ({}), destroy() {}};
+            },
+            queue: {writeTexture(_destination: unknown, pixels: Uint8Array) { uploaded.push(pixels[0]); }},
+        } as unknown as GPUDevice;
+        const params = new DrawParameters();
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 16;
+        state.data[GpuOpCodes.TSIZE0] = 0x0204;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+        state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        const imageBytes = 64, paletteBytes = 1024;
+        const pixels = new Uint8Array(imageBytes + 3 * paletteBytes);
+        pixels.fill(1, 0, imageBytes);
+        pixels[imageBytes + 4] = pixels[imageBytes + paletteBytes + 4] = 31;
+        pixels[imageBytes + 2 * paletteBytes + 4] = 127;
+        const textures = new TextureHandler(device, new GpuStats());
+        const bind = (palette: number) => {
+            state.data[GpuOpCodes.CLUTADDR] = (palette + 1) * 0x1000;
+            const clutLow = imageBytes + palette * paletteBytes;
+            return textures.bindTexture(params, state, true, pixels.buffer, {
+                textureLow: 0, textureHigh: imageBytes, clutLow, clutHigh: clutLow + paletteBytes,
+            } as OptimizedBatchTransfer);
+        };
+        try {
+            textures.startFrame();
+            const first = bind(0);
+            assert.equal(bind(1), first);
+            const changed = bind(2);
+            assert.notEqual(changed, first);
+            assert.equal(bind(0), first);
+            textures.endFrame();
+            textures.startFrame();
+            assert.equal(bind(2), changed);
+            assert.equal(bind(1), first);
+            assert.equal(uploaded.join(), '31,127');
+        } finally {
+            textures.dispose();
+        }
+    });
+
     it('captures textures only when the GE enables texture mapping', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x080004; // RAM address and a four-texel stride.
