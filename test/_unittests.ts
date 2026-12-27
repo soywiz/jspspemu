@@ -32,6 +32,7 @@ import './hle/cccTest';
 import './hle/userHeapTest';
 import './hle/kernelMemoryTest';
 import './hle/netLibcTest';
+import './hle/netApctlKernelTest';
 import './hle/kernelEventsTest';
 import './hle/kernelThreadTest';
 import './hle/kernelUtilsTest';

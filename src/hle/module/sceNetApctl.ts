@@ -12,6 +12,8 @@ const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, GotIp
 
 const accessPointLimit = 19;
 const scanDuration = 1600000;
+const gameHandlerLimit = 2;
+const internalHandlerLimit = 32;
 
 export class sceNetApctl {
     private initialized = false;
@@ -176,17 +178,34 @@ export class sceNetApctl {
 
     @nativeFunction(0x8ABADD51, 150)
     @I32 sceNetApctlAddHandler(@U32 address: number, @U32 argument: number) {
+        return this.addHandler(address, argument, gameHandlerLimit);
+    }
+
+    addInternalHandler(address: number, argument: number) {
+        return this.addHandler(address, argument, internalHandlerLimit);
+    }
+
+    private addHandler(address: number, argument: number, limit: number) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
-        if (this.handlers.size === 2 || !this.context.memory.isValidAddress(address)) return Errors.ERROR_NET_APCTL_TOO_MANY_HANDLERS;
-        const id = this.handlers.has(0) ? 1 : 0;
+        if (this.handlers.size >= limit || !this.context.memory.isValidAddress(address)) return Errors.ERROR_NET_APCTL_TOO_MANY_HANDLERS;
+        let id = 0;
+        while (this.handlers.has(id)) id++;
         this.handlers.set(id, {address, argument});
         return id;
     }
 
     @nativeFunction(0x5963991B, 150)
     @I32 sceNetApctlDelHandler(@I32 id: number) {
+        return this.deleteHandler(id, gameHandlerLimit);
+    }
+
+    deleteInternalHandler(id: number) {
+        return this.deleteHandler(id, internalHandlerLimit);
+    }
+
+    private deleteHandler(id: number, limit: number) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
-        if (id < 0 || id > 1) return Errors.ERROR_NET_APCTL_INVALID_INDEX;
+        if (id < 0 || id >= limit) return Errors.ERROR_NET_APCTL_INVALID_INDEX;
         return this.handlers.delete(id) ? 0 : Errors.ERROR_NET_APCTL_NO_ENTRY;
     }
 
@@ -348,5 +367,34 @@ export class sceNetApctl {
     private stopThread(thread: Thread) {
         thread.stop('Access point control terminated');
         thread.delete();
+    }
+}
+
+export class sceNetApctl_lib {
+    constructor(private context: EmulatorContext) {}
+
+    private get apctl() { return this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!; }
+
+    @nativeFunction(0x7CFAB990, 150)
+    @I32 sceNetApctlAddInternalHandler(@U32 address: number, @U32 argument: number) {
+        return this.apctl.addInternalHandler(address, argument);
+    }
+
+    @nativeFunction(0xE11BAFAB, 150)
+    @I32 sceNetApctlDelInternalHandler(@I32 id: number) {
+        return this.apctl.deleteInternalHandler(id);
+    }
+
+    @nativeFunction(0xB3CF6849, 150)
+    @I32 sceNetApctlScan() { return this.apctl.sceNetApctlScanUser(); }
+
+    @nativeFunction(0x0C7FFA5C, 150)
+    @I32 sceNetApctlGetBSSDescIDList(@PTR size: Stream | null, @U32 output: number) {
+        return this.apctl.sceNetApctlGetBSSDescIDListUser(size, output);
+    }
+
+    @nativeFunction(0x96BEB231, 150)
+    @I32 sceNetApctlGetBSSDescEntry(@I32 id: number, @I32 code: number, @PTR output: Stream | null) {
+        return this.apctl.sceNetApctlGetBSSDescEntryUser(id, code, output);
     }
 }
