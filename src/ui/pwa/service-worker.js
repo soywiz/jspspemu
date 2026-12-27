@@ -6,7 +6,7 @@ const url = path => new URL(path, self.registration.scope).href;
 const home = url('./');
 const demo = url('samples/lights.pbp');
 const files = [
-    'app.js', 'app.css', 'emulator_worker.js', 'gpu_worker.js', 'samples/index.json',
+    'app.js', 'app.css', 'emulator_worker.js', 'gpu_worker.js', 'microphone_worklet.js', 'samples/index.json',
     'favicon.svg', 'manifest.webmanifest', 'apple-touch-icon.png',
 ];
 const assets = new Set([

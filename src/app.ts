@@ -17,6 +17,7 @@ import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
 import { setupPresentation } from './ui/presentation';
 import { Html5Camera } from './html5/Html5Camera';
+import { Html5Microphone } from './html5/Html5Microphone';
 
 globalReferenced();
 
@@ -149,23 +150,38 @@ const dialog = (id: string) => element<HTMLDialogElement>(id);
 const states = dialog('state-dialog');
 const library = new GameLibrary();
 const cameraButton = element<HTMLButtonElement>('usb-camera');
+const microphoneButton = element<HTMLButtonElement>('usb-microphone');
 const camera = new Html5Camera(input => controller?.sendCamera(input), updateCamera,
     () => notice(t('No se pudo abrir la cámara. Comprueba los permisos del navegador.'), true));
+const microphone = new Html5Microphone(input => controller?.sendMicrophone(input), updateMicrophone,
+    () => notice(t('No se pudo abrir el micrófono. Comprueba los permisos del navegador.'), true));
+function updatePeripheralButton(button: HTMLButtonElement, available: boolean, active: boolean, label: string) {
+    button.hidden = !available;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(active));
+    button.querySelector('span')!.textContent = label;
+}
 function updateCamera() {
-    cameraButton.hidden = !camera.available;
-    const label = t(camera.active ? 'Desconectar cámara' : 'Conectar cámara');
-    cameraButton.title = label;
-    cameraButton.setAttribute('aria-label', label);
-    cameraButton.setAttribute('aria-pressed', String(camera.active));
-    cameraButton.querySelector('span')!.textContent = label;
+    updatePeripheralButton(cameraButton, camera.available, camera.active, t(camera.active ? 'Desconectar cámara' : 'Conectar cámara'));
+}
+function updateMicrophone() {
+    updatePeripheralButton(microphoneButton, microphone.available, microphone.active,
+        t(microphone.active ? 'Desconectar micrófono' : 'Conectar micrófono'));
 }
 cameraButton.addEventListener('click', event => {
     if (!event.isTrusted || !playing || !launcher.hidden) return;
     void camera.toggle();
     focusPlayer();
 });
+microphoneButton.addEventListener('click', event => {
+    if (!event.isTrusted || !playing || !launcher.hidden) return;
+    void microphone.toggle();
+    focusPlayer();
+});
 setupLanguage(player, language => {
     updateCamera();
+    updateMicrophone();
     controller?.setLanguage(language);
     syncSettings();
     updateStateControls();
@@ -216,7 +232,10 @@ fastForward.onclick = () => {
 };
 function showHome(home: boolean) {
     if (home || !playing) setFastForward(false);
-    if (home) camera.stop();
+    if (home) {
+        camera.stop();
+        microphone.stop();
+    }
     player.classList.toggle('home', home);
     player.classList.toggle('playing', playing && !home);
     launcher.hidden = !home;
@@ -389,6 +408,7 @@ async function initializeController() {
             controller.onSessionFailed = () => { if (playing) returnToLauncher(); };
         }
         controller.onCameraRequest = request => camera.configure(request);
+        controller.onMicrophoneRequest = token => microphone.configure(token);
         presentation.attach(controller, renderScale());
         controller.onStateSlotsChanged = updateStateControls;
         return controller;

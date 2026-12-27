@@ -1,9 +1,75 @@
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceAudio} from '../../src/hle/module/sceAudio';
+import {sceUsb} from '../../src/hle/module/sceUsbCam';
 import {assert, describe, it} from '../@microtest';
 
 describe('PSP audio input', () => {
+    it('records mono PCM on the PSP clock and discards buffered samples on disconnect', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, moduleManager, threadManager} = emulator.context;
+            const thread = threadManager.create('Audio input', 0, 0x20, 0x5000);
+            const audio = moduleManager.getByName('sceAudio').getInstance(sceAudio)!;
+            const usb = moduleManager.getByName('sceUsb').getInstance(sceUsb)!;
+            const microphone = emulator.microphone;
+            let token: number | undefined;
+            microphone.onRequest = request => { token = request; };
+            const params = thread.stackPartition.low;
+            const destination = params + 64;
+            assert.equal(audio.sceAudioInputInitEx(memory.getPointerStream(params, 24)), 0);
+            usb.sceUsbStart('USBBusDriver', 0, 0);
+            usb.sceUsbStart('USBMicDriver', 0, 0);
+            usb.sceUsbActivate(0x25B);
+            assert.ok(token !== undefined);
+            assert.equal(usb.sceUsbGetState(), 0x212);
+            microphone.receive({token: token!, connected: true});
+            assert.equal(usb.sceUsbGetState(), 0x222);
+            const samples = new Float32Array(128);
+            for (let i = 0; i < samples.length; i++) samples[i] = i % 4 < 2 ? .5 : -.25;
+            microphone.receive({token: token!, sampleRate: 44100, samples});
+
+            memory.memset(destination, 0xa5, 129);
+            assert.equal(audio.sceAudioInput(64, 22050, destination, thread), 64);
+            threadManager.clock.advanceMicroseconds(2000);
+            threadManager.clock.runDue();
+            assert.equal(audio.sceAudioPollInputEnd(), 1);
+            assert.equal(memory.readUInt8(destination), 0xa5);
+
+            threadManager.clock.advanceMicroseconds(1000);
+            threadManager.clock.runDue();
+            assert.equal(audio.sceAudioPollInputEnd(), 0);
+            const pcm = memory.getPointerStream(destination, 128)!;
+            for (let i = 0; i < 32; i++) {
+                assert.equal(pcm.readInt16(), 16384);
+                assert.equal(pcm.readInt16(), -8192);
+            }
+            assert.equal(memory.readUInt8(destination + 128), 0xa5);
+
+            // TalkMan uses a single capture of about 640 ms at 11,025 Hz.
+            const longCapture = new Float32Array(7040 * 4).fill(.25);
+            assert.equal(audio.sceAudioInput(7040, 11025, destination, thread), 7040);
+            microphone.receive({token: token!, sampleRate: 44100, samples: longCapture});
+            threadManager.clock.advanceMicroseconds(640000);
+            while (threadManager.clock.runDue()) { }
+            const lastSample = memory.getPointerStream(destination + (7040 - 1) * 2, 2)!;
+            assert.equal(lastSample.readInt16(), 8192);
+
+            const oldToken = token!;
+            microphone.receive({token: oldToken, sampleRate: 44100, samples});
+            usb.sceUsbDeactivate(0x25B);
+            microphone.receive({token: oldToken, connected: true});
+            assert.equal(microphone.connected, false);
+            assert.equal(audio.sceAudioInput(64, 22050, destination, thread), 64);
+            threadManager.clock.advanceMicroseconds(3000);
+            threadManager.clock.runDue();
+            assert.ok(memory.readBytes(destination, 128).every(value => value === 0));
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('initializes audio capture through the extended guest import', () => {
         const emulator = new Emulator();
         emulator.start();

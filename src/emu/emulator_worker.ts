@@ -85,6 +85,7 @@ class WorkerRuntime {
         EmulatorUI.showError = message => this.showDialog(message);
         emulator.onPic0.add(data => reply({kind: 'gameIcon', data}, [data.buffer as ArrayBuffer]));
         emulator.camera.onRequest = request => reply({kind: 'cameraRequest', request});
+        emulator.microphone.onRequest = token => reply({kind: 'microphoneRequest', token});
         emulator.onRuntimeStarted = () => this.startGraphics();
         emulator.onStateSlotsChanged = () => reply({kind: 'stateSlots', slots: saveStateSlots.filter(slot => emulator.hasStateInSlot(slot))});
         emulator.captureDisplayFrame = () => this.displayFrame;
@@ -236,6 +237,10 @@ class WorkerRuntime {
             case 'cameraInput':
                 this.emulator.camera.receive(request.input);
                 if (request.input.jpeg) reply({kind: 'cameraFrameReceived'});
+                break;
+            case 'microphoneInput':
+                this.emulator.microphone.receive(request.input);
+                if ('samples' in request.input) reply({kind: 'microphoneSamplesReceived'});
                 break;
             case 'language': this.emulator.config.language = request.language; break;
             case 'fastForward': this.emulator.setFastForward(request.enabled); break;

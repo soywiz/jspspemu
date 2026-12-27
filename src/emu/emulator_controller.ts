@@ -1,5 +1,6 @@
 import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
 import type {CameraInput, CameraRequest} from '../core/camera';
+import type {MicrophoneInput} from '../core/microphone';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import { CpuBackend } from '../core/cpu/cpu_core';
 import type { DisplayFrameBuffer } from '../core/display';
@@ -164,6 +165,8 @@ export class EmulatorController {
 
     set onCameraRequest(callback: (request?: CameraRequest) => void) { this.emulator.camera.onRequest = callback; }
     sendCamera(input: CameraInput) { this.emulator.camera.receive(input); }
+    set onMicrophoneRequest(callback: (token?: number) => void) { this.emulator.microphone.onRequest = callback; }
+    sendMicrophone(input: MicrophoneInput) { this.emulator.microphone.receive(input); }
 
     stop() {
         this.debugOverlay.setGameActive(false);

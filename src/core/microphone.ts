@@ -1,0 +1,82 @@
+import type {Stream} from '../global/stream';
+
+export type MicrophoneInput =
+    {token: number, connected: boolean} |
+    {token: number, sampleRate: number, samples: Float32Array};
+
+// Keep live PCM outside the PSP state. Bound the queue if guest capture falls behind.
+export class MicrophonePort {
+    onRequest?: (token?: number) => void;
+    private generation = 0;
+    private token?: number;
+    private queue = new Float32Array(0);
+    private sampleRate = 0;
+    private head = 0;
+    private length = 0;
+    private phase = 0;
+    connected = false;
+
+    offer() {
+        if (this.token !== undefined) return;
+        this.token = ++this.generation;
+        this.onRequest?.(this.token);
+    }
+
+    close() {
+        if (this.token === undefined) return;
+        this.token = undefined;
+        this.clear();
+        this.onRequest?.();
+    }
+
+    private clear() {
+        this.connected = false;
+        this.head = this.length = this.phase = 0;
+    }
+
+    receive(input: MicrophoneInput) {
+        if (input.token !== this.token) return;
+        if ('connected' in input) {
+            if (input.connected) this.connected = true;
+            else this.clear();
+            return;
+        }
+        const {sampleRate, samples} = input;
+        if (!this.connected || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) return;
+        if (sampleRate !== this.sampleRate) {
+            this.sampleRate = sampleRate;
+            // Some games request more than half a second in a single guest read.
+            this.queue = new Float32Array(sampleRate);
+            this.head = this.length = this.phase = 0;
+        }
+        const capacity = this.queue.length;
+        const chunk = samples.subarray(Math.max(0, samples.length - capacity));
+        const tail = (this.head + this.length) % capacity;
+        const overflow = Math.max(0, this.length + chunk.length - capacity);
+        if (overflow) this.phase = 0;
+        this.head = (this.head + overflow) % capacity;
+        this.length += chunk.length - overflow;
+        const first = Math.min(chunk.length, capacity - tail);
+        this.queue.set(chunk.subarray(0, first), tail);
+        this.queue.set(chunk.subarray(first), 0);
+    }
+
+    writePcm(output: Stream, count: number, frequency: number) {
+        const step = this.sampleRate / frequency;
+        const capacity = this.queue.length;
+        let phase = this.phase;
+        let sample = 0;
+        for (; sample < count && phase < this.length; sample++, phase += step) {
+            const index = Math.floor(phase);
+            const a = this.queue[(this.head + index) % capacity];
+            const b = this.queue[(this.head + Math.min(index + 1, this.length - 1)) % capacity];
+            const value = Math.max(-1, Math.min(1, a + (b - a) * (phase - index)));
+            output.writeInt16(Math.round(value * (value < 0 ? 32768 : 32767)));
+        }
+        const consumed = Math.min(this.length, Math.floor(phase));
+        if (consumed) this.head = (this.head + consumed) % capacity;
+        this.length -= consumed;
+        this.phase = this.length ? phase - consumed : 0;
+        for (; sample < count; sample++) output.writeInt16(0);
+    }
+}

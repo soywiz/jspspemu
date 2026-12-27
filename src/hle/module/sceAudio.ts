@@ -31,11 +31,16 @@ export class sceAudio {
 		resolve(result);
 	});
 	private static readonly finishInput = registerStateCallback('audio.finishInput', (
-		{module, count, address, thread, blocking, capture, finish}: {module: sceAudio, count: number, address: number,
+		{module, count, address, frequency, thread, blocking, capture, finish}: {module: sceAudio, count: number, address: number, frequency?: number,
 			thread: Thread, blocking: boolean, capture: PromiseFast<number>, finish: (value: number) => void},
 	) => {
-		// With no microphone connected, the emulated capture contains silence.
-		module.context.memory.memset(address, 0, count * 2);
+		const {memory, microphone} = module.context;
+		microphone?.offer();
+		if (microphone?.connected && frequency) {
+			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency);
+		} else {
+			memory.memset(address, 0, count * 2);
+		}
 		module.inputSamples = count;
 		module.inputCapture = null;
 		if (blocking) thread.completeWait(capture, count);
@@ -355,7 +360,7 @@ export class sceAudio {
 
 	@nativeFunction(0xE926D3FB, 150)
 	@I32 sceAudioInputInitEx(@PTR params: Stream | null) {
-		// pspAudioInputParams contains six words. Gain has no effect on a disconnected input.
+		// pspAudioInputParams contains six words. Capture gain is managed by the host.
 		if (!params || params.available < 24) return SceKernelErrors.ERROR_INVALID_POINTER;
 		this.inputInitialized = true;
 		return 0;
@@ -401,11 +406,12 @@ export class sceAudio {
 		if (blocking && thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (blocking && (!thread.manager.dispatchEnabled || !thread.state.IC)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 
+		this.context.microphone?.offer();
 		this.inputSamples = 0;
 		let finish!: (value: number) => void;
 		const capture = new PromiseFast<number>(resolve => { finish = resolve; });
 		const cancel = thread.manager.clock.schedule(count * 1000000 / frequency,
-			sceAudio.finishInput({module: this, count, address, thread, blocking, capture, finish}));
+			sceAudio.finishInput({module: this, count, address, frequency, thread, blocking, capture, finish}));
 		this.inputCapture = capture;
 		if (!blocking) return count;
 		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO,

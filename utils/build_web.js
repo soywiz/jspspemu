@@ -12,7 +12,7 @@ function revision() {
 
 // Keep the build identity in the bundle itself, including when launched offline.
 const options = {
-    entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts'],
+    entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts', 'src/html5/microphone_worklet.ts'],
     bundle: true, platform: 'browser', sourcemap: 'external', outdir: 'dist', entryNames: '[name]',
     define: {
         PLAYER_BUILD: JSON.stringify({revision: revision(), date: new Date().toISOString()}),

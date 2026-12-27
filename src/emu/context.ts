@@ -20,6 +20,7 @@ import {Interop} from "../hle/manager/interop";
 import type {sceJpeg} from "../hle/module/sceJpeg";
 import type {sceUsbCam} from "../hle/module/sceUsbCam";
 import type {CameraPort} from "../core/camera";
+import type {MicrophonePort} from "../core/microphone";
 import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
@@ -159,6 +160,7 @@ export class EmulatorContext {
     compiledSdkVersion = 0;
     jpeg?: sceJpeg;
     camera?: CameraPort;
+    microphone?: MicrophonePort;
     usbCam?: sceUsbCam;
     audiocodec?: sceAudiocodec;
     atrac?: sceAtrac3plus;

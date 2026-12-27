@@ -16,6 +16,7 @@ import {PspRtc} from "../core/rtc";
 import {InterruptManager} from "../core/interrupt";
 import {PspAudio} from "../core/audio";
 import {CameraPort} from "../core/camera";
+import {MicrophonePort} from "../core/microphone";
 import {type DisplayCanvas, PspDisplay} from "../core/display";
 import {Battery} from "../core/battery";
 import {PspController} from "../core/controller";
@@ -91,6 +92,7 @@ export class Emulator {
 	fileManager: FileManager;
 	audio: PspAudio = new PspAudio();
     readonly camera = new CameraPort();
+    readonly microphone = new MicrophonePort();
     // @ts-ignore
 	canvas: DisplayCanvas;
     // @ts-ignore
@@ -176,6 +178,7 @@ export class Emulator {
             inputs: this.controller.hostInputContributors,
             moduleInitialized: this.moduleManager.onModuleInitialized,
             camera: this.camera,
+            microphone: this.microphone,
         };
     }
 
@@ -264,6 +267,8 @@ export class Emulator {
                     this.camera.close();
                     context.camera = this.camera;
                     context.usbCam?.restoreCamera();
+                    this.microphone.close();
+                    context.microphone = this.microphone;
                     if (context.symbolLookup instanceof PspElfLoader) context.symbolLookup.restoreGuestLinkTargets();
                     this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
                     this.dismissSystemMessages?.();
@@ -364,6 +369,7 @@ export class Emulator {
 
     stop() {
         this.camera.close();
+        this.microphone.close();
         this.dismissSystemMessages?.();
         this.savedStates.clear();
         this.persistentState = undefined;
@@ -402,6 +408,7 @@ export class Emulator {
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
         this.context.camera = this.camera;
+        this.context.microphone = this.microphone;
         this.context.showSystemMessage = this.showSystemMessage;
         this.context.loadExec = (path, args) => this.replaceExecutable(path, args);
         if (previous) {

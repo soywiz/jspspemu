@@ -5,6 +5,7 @@ import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, STRING, THREAD, U32} from '../utils';
 
 const cameraProduct = 0x282;
+const microphoneProduct = 0x25B;
 
 export class sceUsb {
     private drivers = new Set<string>();
@@ -21,7 +22,8 @@ export class sceUsb {
     @nativeFunction(0xC2464FA0, 150)
     @I32 sceUsbStop(@STRING driver: string, @U32 size: number, @U32 args: number) {
         this.drivers.delete(driver);
-        if (!this.drivers.size || driver === 'USBCamDriver' || driver === 'USBBusDriver') {
+        if (!this.drivers.size || driver === 'USBCamDriver' || driver === 'USBBusDriver' ||
+                (this.product === microphoneProduct && driver === 'USBMicDriver')) {
             this.sceUsbDeactivate(this.product);
         }
         return 0;
@@ -34,6 +36,7 @@ export class sceUsb {
         if (product === cameraProduct) {
             this.context.moduleManager.getByName('sceUsbCam').getInstance(sceUsbCam)!.activate();
         }
+        if (product === microphoneProduct && this.drivers.has('USBMicDriver')) this.context.microphone?.offer();
         return 0;
     }
 
@@ -41,6 +44,7 @@ export class sceUsb {
     @I32 sceUsbDeactivate(@U32 product: number) {
         if (this.product === product) {
             if (product === cameraProduct) this.context.usbCam?.deactivate();
+            if (product === microphoneProduct) this.context.microphone?.close();
             this.product = 0;
         }
         return 0;
@@ -49,7 +53,9 @@ export class sceUsb {
     @nativeFunction(0xC21645A4, 150)
     @I32 sceUsbGetState() {
         if (!this.drivers.size) return 0x80243007;
-        const connected = this.product === cameraProduct && this.context.camera?.connected;
+        const microphone = this.product === microphoneProduct && this.drivers.has('USBMicDriver') ? this.context.microphone : undefined;
+        microphone?.offer();
+        const connected = (this.product === cameraProduct && this.context.camera?.connected) || microphone?.connected;
         return 2 | (connected ? 0x20 : 0x10) | (this.product ? 0x200 : 0x100);
     }
 }

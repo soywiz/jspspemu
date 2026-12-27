@@ -1,4 +1,5 @@
 import type {CameraInput, CameraRequest} from '../core/camera';
+import type {MicrophoneInput} from '../core/microphone';
 import type {TextureScaling} from '../core/gpu/webgpu/texture_scaler';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {SceCtrlData} from '../core/controller';
@@ -34,6 +35,7 @@ interface PlayerSession {
     mailbox: GeListMailbox;
     audio: Set<number>;
     cameraFramePending?: boolean;
+    microphoneSamplesPending?: boolean;
     saves?: MessagePort;
     dialogs: Map<number, AbortController>;
     cpuReplies: Map<number, Reply<CpuResult>>;
@@ -74,6 +76,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     onStateSlotsChanged?: () => void;
     onSessionFailed?: () => void;
     onCameraRequest?: (request?: CameraRequest) => void;
+    onMicrophoneRequest?: (token?: number) => void;
     sendCamera(input: CameraInput) {
         const session = this.session;
         if (!session) return;
@@ -84,6 +87,18 @@ export class WorkerEmulatorController implements DebugRenderer {
         }
         const message: EmulatorWorkerRequest = {kind: 'cameraInput', input};
         session.cpu.postMessage(message, input.jpeg ? [input.jpeg.buffer as ArrayBuffer] : []);
+    }
+    sendMicrophone(input: MicrophoneInput) {
+        const session = this.session;
+        if (!session) return;
+        const message: EmulatorWorkerRequest = {kind: 'microphoneInput', input};
+        if ('samples' in input) {
+            if (session.microphoneSamplesPending) return;
+            session.microphoneSamplesPending = true;
+            session.cpu.postMessage(message, [input.samples.buffer as ArrayBuffer]);
+        } else {
+            session.cpu.postMessage(message);
+        }
     }
     private inputBlocked = false;
     private menuOpen = false;
@@ -139,6 +154,8 @@ export class WorkerEmulatorController implements DebugRenderer {
         switch (message.kind) {
             case 'cameraRequest': this.onCameraRequest?.(message.request); break;
             case 'cameraFrameReceived': session.cameraFramePending = false; break;
+            case 'microphoneRequest': this.onMicrophoneRequest?.(message.token); break;
+            case 'microphoneSamplesReceived': session.microphoneSamplesPending = false; break;
             case 'stateSlots':
                 this.savedSlots = new Set(message.slots);
                 this.onStateSlotsChanged?.();
@@ -277,6 +294,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         if (!session) return;
         this.session = undefined;
         this.onCameraRequest?.();
+        this.onMicrophoneRequest?.();
         this.geReady = false;
         session.cpu.terminate();
         session.saves?.close();
