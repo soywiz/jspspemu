@@ -1,6 +1,6 @@
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
-import {AcceptCallbacks} from '../../src/global/utils';
+import {AcceptCallbacks, CpuBreakException} from '../../src/global/utils';
 import {PspThreadAttributes, ThreadStatus} from '../../src/hle/manager/thread';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -9,6 +9,69 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel thread exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`delivers kernel thread lifecycle events through ordinary guest thread syscalls on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Event subscriber', 0, 0x20, 0x2000, PspThreadAttributes.User);
+                caller.id = threadManager.threadUids.allocate(caller);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, caller.state);
+                const guest = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const handler = 0x08830000, entry = handler + 32, name = handler + 64;
+                const status = handler + 128, output = handler + 256, oneShot = handler + 384, oneShotOutput = oneShot + 32;
+                const code = memory.getPointerStream(handler, 32)!;
+                // Store each event and target UID at common + event * 8.
+                [0x000440c0, 0x01064021, 0xad040000, 0xad050004, 0x03e00008, 0x00001021]
+                    .forEach(word => code.writeUInt32(word));
+                memory.getPointerStream(entry, 8)!.writeUInt32(0x03e00008).writeUInt32(0x00001021);
+                memory.getPointerStream(name, 32)!.writeStringz('lifecycle');
+
+                assert.equal(guest(0x0C106E53, name, -1, 15, handler, output), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD);
+                assert.equal(guest(0x0C106E53, name, -16, 16, handler, output), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MASK);
+                const subscription = guest(0x0C106E53, name, -16, 15, handler, output);
+                assert.ok(subscription > 0);
+                memory.sw(status, 52);
+                assert.equal(call('ThreadManForKernel', 0x369EEB6B, subscription, status), 0);
+                assert.equal(memory.lwu(status), 52);
+                assert.equal(memory.getPointerStream(status + 4, 32)!.readStringz(), 'lifecycle');
+                assert.equal(memory.lw(status + 36), -16);
+                assert.equal(memory.lwu(status + 40), 15);
+                assert.equal(memory.lwu(status + 44), handler);
+                assert.equal(memory.lwu(status + 48), output);
+
+                const childId = guest(0x446D8DE6, name, entry, 0x30, 0x1000, PspThreadAttributes.User, 0);
+                const child = threadManager.threadUids.get(childId)!;
+                assert.ok(child);
+                assert.equal(memory.lwu(output + 8), 1);
+                assert.equal(memory.lwu(output + 12), childId);
+                const oneShotCode = memory.getPointerStream(oneShot, 16)!;
+                // Store the event at common and disable future calls by returning one.
+                [0xacc40000, 0x03e00008, 0x24020001].forEach(word => oneShotCode.writeUInt32(word));
+                const childSubscription = guest(0x0C106E53, name, childId, 6, oneShot, oneShotOutput);
+                assert.equal(guest(0xF475845D, childId, 0, 0), 0);
+                assert.equal(memory.lwu(output + 16), 0);
+                try { child.runStep(); }
+                catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                assert.equal(memory.lwu(output + 16), 2);
+                assert.equal(memory.lwu(output + 20), childId);
+                assert.equal(memory.lwu(output + 32), 4);
+                assert.equal(memory.lwu(output + 36), childId);
+                assert.equal(memory.lwu(oneShotOutput), 2);
+                assert.equal(guest(0x9FA03CD3, childId), 0);
+                assert.equal(memory.lwu(output + 64), 8);
+                assert.equal(memory.lwu(output + 68), childId);
+                assert.equal(guest(0x72F3C145, childSubscription), 0);
+                assert.equal(guest(0x72F3C145, subscription), 0);
+                assert.equal(guest(0x369EEB6B, subscription, status), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD_EVENT_HANDLER);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`queries thread privilege and suspends peer user threads on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

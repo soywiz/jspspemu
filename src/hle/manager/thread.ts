@@ -42,8 +42,33 @@ import {KernelClock} from "./kernelclock";
 import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
 import {KernelWaitQueue} from "./waitqueue";
 import type {Uri} from "./file";
+import {Interop} from "./interop";
 
 const console = logger.named('hle.thread');
+
+export const enum ThreadEvent {
+    Create = 1,
+    Start = 2,
+    Exit = 4,
+    Delete = 8,
+    Mask = 15,
+}
+
+export const enum ThreadEventTarget {
+    All = -1,
+    Kernel = -8,
+    User = -16,
+}
+
+interface ThreadEventHandler {
+    name: string;
+    target: number;
+    mask: number;
+    address: number;
+    argument: number;
+    gp: number;
+    active: boolean;
+}
 
 export const enum ThreadStatus {
 	RUNNING = 1,
@@ -207,6 +232,7 @@ export class Thread {
 	}
 
 	delete() {
+        this.manager.dispatchThreadEvent(this, ThreadEvent.Delete, this.manager.current?.state ?? this.state);
         this.manager.deleteThreadCallbacks(this);
         this.manager.kernelTls?.releaseOwnedBy(this, this.manager.current?.state ?? this.state);
 		if (this.attributes & PspThreadAttributes.ClearStack) {
@@ -557,7 +583,10 @@ export class Thread {
         return 0;
     }
 
+    private startEventPending?: boolean;
+
     start() {
+		this.startEventPending = this.id !== 0;
 		this.readyOrder = this.manager.nextReadyOrder();
 		this.running = true;
 		console.debug('starting thread ', this.name);
@@ -577,6 +606,8 @@ export class Thread {
     }
 
     stop(reason: string) {
+        if (this.active) this.manager.dispatchThreadEvent(this, ThreadEvent.Exit, this.manager.current?.state ?? this.state);
+        this.startEventPending = false;
         this.workingDirectory = undefined;
         this.info?.cancel?.();
         for (const frame of this.callbackFrames) frame.info?.cancel?.();
@@ -626,6 +657,10 @@ export class Thread {
     }
 
     private runSlice() {
+        if (this.startEventPending) {
+            this.startEventPending = false;
+            this.manager.dispatchThreadEvent(this, ThreadEvent.Start, this.state);
+        }
         const work = this.busyWork;
         if (work) {
             // Keep the caller ready at its current priority while timers can wake better threads.
@@ -649,6 +684,8 @@ registerStatePrototype('Thread', Thread.prototype);
 
 export class ThreadManager implements Component {
     readonly threadUids: KernelObjectCollection<Thread>;
+    private threadEventHandlers?: KernelObjectCollection<ThreadEventHandler>;
+    private static readonly eventInterop = new Interop();
     readonly clock: KernelClock;
     readonly lwMutexes: LwMutexManager;
     readonly mutexes: MutexManager;
@@ -705,6 +742,30 @@ export class ThreadManager implements Component {
     }
 
     nextReadyOrder() { return this.readyOrder++; }
+
+    get threadEvents() {
+        return this.threadEventHandlers ??= new KernelObjectCollection(this.memoryManager.kernelObjects, KernelObjectType.ThreadEventHandler);
+    }
+
+    dispatchThreadEvent(thread: Thread, event: ThreadEvent, state: CpuState) {
+        const collection = this.threadEventHandlers;
+        if (!collection || !this.running || this.threadUids.get(thread.id) !== thread) return;
+        const category = thread.isKernelMode ? ThreadEventTarget.Kernel : ThreadEventTarget.User;
+        const handlers = Array.from(collection.entries());
+        const canDispatch = this.dispatchEnabled;
+        this.dispatchEnabled = false;
+        try {
+            for (const target of [thread.id, category, ThreadEventTarget.All]) {
+                for (const [id, handler] of handlers) {
+                    if (target !== handler.target || !handler.active || (handler.mask & event) === 0 || !collection.has(id)) continue;
+                    const result = ThreadManager.eventInterop.execute(state, handler.address, [event, thread.id, handler.argument], handler.gp);
+                    if (result !== 0) handler.active = false;
+                }
+            }
+        } finally {
+            this.dispatchEnabled = canDispatch;
+        }
+    }
 
     revalidateCodeAfterRestore() { this.rootCpuState.icache.invalidateChangedCode(); }
 

@@ -7,7 +7,7 @@ import {Stream} from "../../../global/stream";
 import {Integer64} from "../../../global/int64";
 import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
-import {PspThreadAttributes, Thread, ThreadWaitType} from "../../manager/thread";
+import {PspThreadAttributes, Thread, ThreadEvent, ThreadEventTarget, ThreadWaitType} from "../../manager/thread";
 import {KernelObjectType} from "../../manager/kernelobjects";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {OutOfMemoryError} from "../../manager/memory";
@@ -19,6 +19,46 @@ export class ThreadManForUser {
 	constructor(private context: EmulatorContext) { }
 
 	private get threadUids() { return this.context.threadManager.threadUids; }
+
+	@nativeFunction(0x0C106E53, 150, {disableInsideInterrupt: true})
+	@U32 sceKernelRegisterThreadEventHandler(@STRING name: string | null, @I32 target: number, @U32 mask: number,
+		@U32 address: number, @U32 argument: number, @THREAD current: Thread) {
+		if (name === null) return SceKernelErrors.ERROR_ERROR;
+		if (mask & ~ThreadEvent.Mask) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MASK;
+		if (target === 0) {
+			if (mask !== ThreadEvent.Exit) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ATTR;
+			target = current.id;
+		}
+		if (target === ThreadEventTarget.Kernel || target === ThreadEventTarget.All) {
+			if (!current.isKernelMode) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+		} else if (target !== ThreadEventTarget.User && !this.threadUids.has(target)) {
+			return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+		}
+		if (!address || (address & 3) || !this.context.memory.isValidAddress(address)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		return current.manager.threadEvents.allocate({name: name.slice(0, 31), target, mask, address, argument, gp: current.state.GP, active: true});
+	}
+
+	@nativeFunction(0x72F3C145, 150, {disableInsideInterrupt: true})
+	@U32 sceKernelReleaseThreadEventHandler(@I32 id: number) {
+		const handlers = this.context.threadManager.threadEvents;
+		if (!handlers.has(id)) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD_EVENT_HANDLER;
+		handlers.remove(id);
+		return 0;
+	}
+
+	@nativeFunction(0x369EEB6B, 150)
+	@U32 sceKernelReferThreadEventHandlerStatus(@I32 id: number, @PTR output: Stream | null) {
+		const handler = this.context.threadManager.threadEvents.get(id);
+		if (!handler) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD_EVENT_HANDLER;
+		if (!output || output.available < 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const size = Math.min(52, output.slice().readUInt32());
+		if (output.available < size) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const info = Stream.fromSize(52);
+		info.writeUInt32(52).writeStringz(handler.name);
+		info.sliceFrom(36).writeInt32(handler.target).writeUInt32(handler.mask).writeUInt32(handler.address).writeUInt32(handler.argument);
+		output.writeBytes(info.toUInt8Array().subarray(0, size));
+		return 0;
+	}
 
 	@nativeFunction(0x6652B8CA, 150)
 	@I32 sceKernelSetAlarm(@U32 delay: number, @U32 handler: number, @U32 common: number, @CPUSTATE state: CpuState) {
@@ -95,6 +135,7 @@ export class ThreadManForUser {
 			console.info(sprintf('sceKernelCreateThread: %d:"%s":priority=%d, currentPriority=%d, entryPC=%08X', newThread.id, newThread.name, newThread.priority, currentThread.priority, entryPoint));
 
 			const manager = currentThread.manager;
+			manager.dispatchThreadEvent(newThread, ThreadEvent.Create, currentThread.state);
 			manager.dispatchEnabled = true;
 			// Kernel setup is followed by interruptible stack initialization on PSP.
 			manager.clock.advance(35000);
