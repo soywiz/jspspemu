@@ -110,10 +110,18 @@ export function geTriangleSetup(vertices: readonly {x: number; y: number}[]) {
     const determinant = bx * cy - cx * by;
     if (!Number.isFinite(determinant) || !determinant) return;
     const scale = Math.sign(determinant) * geInterpolationScale(Math.abs(determinant));
-    const [top, middle, bottom] = points.slice().sort((left, right) => left.y - right.y || left.x - right.x);
+    // Equal heights cannot produce a middle vertex on the right edge.
+    const top = a.y <= b.y && a.y <= c.y ? a : b.y <= c.y ? b : c;
+    const bottom = a.y >= b.y && a.y >= c.y ? a : b.y >= c.y ? b : c;
+    const middle = a !== top && a !== bottom ? a : b !== top && b !== bottom ? b : c;
     const edge = (bottom.x - top.x) * (middle.y - top.y) - (bottom.y - top.y) * (middle.x - top.x);
     const rightEdge = edge > 0 && top.y < middle.y && middle.y < bottom.y;
-    const [anchor] = points.slice().sort((left, right) => (rightEdge ? right.x - left.x : left.x - right.x) || left.y - right.y);
+    let anchor = a;
+    for (let index = 1; index < 3; index++) {
+        const point = points[index];
+        if ((rightEdge ? point.x > anchor.x : point.x < anchor.x) ||
+            (point.x === anchor.x && point.y < anchor.y)) anchor = point;
+    }
     const plane = (values: readonly number[], triangleMargin?: number) => {
         const ba = values[1] - values[0], ca = values[2] - values[0];
         // The GE steps the fixed-point plane in 1/16-pixel increments.
@@ -123,7 +131,8 @@ export function geTriangleSetup(vertices: readonly {x: number; y: number}[]) {
         // Mipmap selection also samples the plane outside the triangle, within a four-pixel span.
         const limit = triangleMargin === undefined
             ? Math.abs(base) + 512 * 16 * Math.abs(dx) + 272 * 16 * Math.abs(dy)
-            : Math.max(...points.map(point => Math.abs(base + dx * point.x + dy * point.y))) + triangleMargin * (Math.abs(dx) + Math.abs(dy));
+            : Math.max(Math.abs(base + dx * a.x + dy * a.y), Math.abs(base + dx * b.x + dy * b.y),
+                Math.abs(base + dx * c.x + dy * c.y)) + triangleMargin * (Math.abs(dx) + Math.abs(dy));
         if (limit < 0x80000000) return {base, dx, dy};
     };
     const coverage = () => points.map((p, edge) => {
@@ -138,9 +147,10 @@ export function geTriangleSetup(vertices: readonly {x: number; y: number}[]) {
 
 export function geTexturePlane(triangle: NonNullable<ReturnType<typeof geTriangleSetup>>, values: number[]) {
     // Each perspective component shares its largest vertex exponent across the triangle.
-    const largest = Math.max(...values.map(Math.abs));
+    const [a, b, c] = values;
+    const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c));
     const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
-    const coefficients = triangle.plane(values.map(value => Math.trunc(value * scale)), 64);
+    const coefficients = triangle.plane([Math.trunc(a * scale), Math.trunc(b * scale), Math.trunc(c * scale)], 64);
     if (coefficients) return {...coefficients, scale: 1 / scale};
 }
 

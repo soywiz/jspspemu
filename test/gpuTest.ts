@@ -21,7 +21,7 @@ import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReferen
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
-import {geMatrixDot, gePositionTransform} from "../src/core/gpu/gpu_math";
+import {geMatrixDot, gePositionTransform, geTexturePlane, geTriangleSetup} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
@@ -2461,6 +2461,33 @@ describe('gpu', () => {
         assert.equal(fences, 2);
         await driver.finishSubmission(8 * 1024 * 1024);
         assert.equal(fences, 3);
+    });
+
+    it('sets up texture planes without sorting triangle vertices', () => {
+        const samples = [
+            {points: [[5, 2], [1, 4], [2, 11]], rightEdge: true, base: 647591168, dx: -6361264, dy: -3285488},
+            {points: [[6, 3], [4, 9], [1, 3]], rightEdge: false, base: -352318208, dx: 2097120, dy: 3844720},
+            {points: [[5, 1], [5, 9], [2, 2]], rightEdge: true, base: -346723328, dx: 4281620, dy: 2359260},
+        ];
+        let sorts = 0;
+        const sort = Array.prototype.sort;
+        Object_definePropertyTemporarilly(Array.prototype, 'sort', {configurable: true, value: function (
+            this: unknown[], compare?: (a: unknown, b: unknown) => number,
+        ) {
+            sorts++;
+            return sort.call(this, compare);
+        }}, () => {
+            for (const {points, rightEdge, base, dx, dy} of samples) {
+                const setup = geTriangleSetup(points.map(([x, y]) => ({x, y})))!;
+                assert.equal(setup.rightEdge, rightEdge);
+                const plane = geTexturePlane(setup, [0.25, 2.5, -1])!;
+                assert.equal(plane.base, base);
+                assert.equal(plane.dx, dx);
+                assert.equal(plane.dy, dy);
+                assert.equal(plane.scale, 1 / 8192);
+            }
+        });
+        assert.equal(sorts, 0);
     });
 
     it('matches the GE dot product when sharing position exponents across transform rows', () => {

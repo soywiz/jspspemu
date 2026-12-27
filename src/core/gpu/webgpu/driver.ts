@@ -815,6 +815,9 @@ export class WebGpuPspDrawDriver {
         return true;
     }
 
+    private readonly texturePlaneIndices = new Uint32Array(3);
+    private readonly texturePlaneNormal = new Float32Array(3);
+
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
                                   projection: boolean) {
         const connected = primitive === PrimitiveType.TriangleFan || primitive === PrimitiveType.TriangleStrip;
@@ -822,16 +825,19 @@ export class WebGpuPspDrawDriver {
         // Keep larger meshes batched in WebGPU rather than submitting a draw per triangle.
         if (count < 1 || count > (projection ? 2 : maxTexturePlaneTriangles)) return;
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-        const texture = this.state.texture;
-        const matrix = new Float32Array(16);
+        const {texture, viewport, offset} = this.state;
+        const matrix = this.texMat;
         if (projection) mat4.from4x3(matrix, texture.matrix);
         const mip = texture.mipmap;
         const rowWidth = Math.min(mip.textureWidth, mip.rowStride);
         if (!rowWidth) return;
         const ratio = mip.textureWidth / rowWidth;
         const divisor = vertex.texture === NumericEnum.Byte ? 128 : vertex.texture === NumericEnum.Short && !vertex.transform2D ? 32768 : 1;
-        const normal = new Float32Array(3);
-        const triangleIndices = new Uint32Array(3);
+        const normal = this.texturePlaneNormal;
+        const triangleIndices = this.texturePlaneIndices;
+        const {scaleU, scaleV, offsetU, offsetV} = texture;
+        const exactCoverage = this.frame.ratio <= 1 || this.preciseBlending;
+        const canvasScale = this.getScaleRatio();
         const planes = [];
         for (let triangle = 0; triangle < count; triangle++) {
             writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
@@ -850,8 +856,8 @@ export class WebGpuPspDrawDriver {
                     const u = readVertexComponent(view, base + vertex.textureOffset, vertex.texture, true) / divisor;
                     const v = readVertexComponent(view, base + vertex.textureOffset + vertex.textureSize, vertex.texture, true) / divisor;
                     coordinates = vertex.transform2D ? [u, v, 1] :
-                        [addViewportCenter(truncateFloat24(u * texture.scaleU), texture.offsetU) * ratio,
-                            addViewportCenter(truncateFloat24(v * texture.scaleV), texture.offsetV), 1];
+                        [addViewportCenter(truncateFloat24(u * scaleU), offsetU) * ratio,
+                            addViewportCenter(truncateFloat24(v * scaleV), offsetV), 1];
                 }
                 const stq = coordinates.map(value => truncateFloat24(truncateFloat24(value) * point.reciprocalW));
                 points.push({...point, stq});
@@ -872,20 +878,21 @@ export class WebGpuPspDrawDriver {
             }
             const coverage = setup.coverage();
             if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + this.frame.capacity * 16 * Math.abs(edge.y) >= 0x80000000)) return;
-            const {viewport, offset} = this.state;
             const x = vertex.transform2D ? points.map(point => point.x * 2 / drawWidth - 1) :
                 points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
             const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / this.frame.capacity) :
                 points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
             const [a, b, c] = points;
-            const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
-            const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
-                Math.hypot(c.x - b.x, c.y - b.y));
             // Native coverage tests GE subpixels after expanding the triangle.
             // At higher scales use WebGPU sample positions for all adjacent
             // triangles, retaining the GE planes for texture coordinates and LOD.
-            const expansion = this.frame.ratio > 1 && !this.preciseBlending ? 0 : Math.min(1, 3 / 16 * longestEdge / twiceArea);
-            const canvasScale = this.getScaleRatio();
+            let expansion = 0;
+            if (exactCoverage) {
+                const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+                const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
+                    Math.hypot(c.x - b.x, c.y - b.y));
+                expansion = Math.min(1, 3 / 16 * longestEdge / twiceArea);
+            }
             const centerX = (a.x + b.x + c.x) / 3 * canvasScale;
             const centerY = (a.y + b.y + c.y) / 3 * canvasScale;
             planes.push({components, raster: {coverage, rightEdge: setup.rightEdge, ids: triangleIndices.slice(), x, y,
