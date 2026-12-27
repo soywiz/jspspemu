@@ -315,6 +315,26 @@ describe('memory', function () {
         assert.equal(new DataView(captured).getUint32(0, true), 0x12345678);
     });
 
+    it('fetches GE RAM commands directly from both ways of the shared cache', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x4000);
+        const {memory: ge} = createSharedMemory(buffer, 0x4000);
+        const first = Memory.MAIN_OFFSET + 12;
+        const second = first + 0x2000;
+        for (const [address, word] of [[first, 0x9abcdef0], [second, 0x12345678]]) {
+            cpu.sw(address | 0x40000000, word);
+            cpu.sw(address, 0x0c000000);
+        }
+
+        const read = ge.lwu.bind(ge);
+        let genericReads = 0;
+        ge.lwu = address => { genericReads++; return read(address); };
+        assert.equal(ge.readGeWord(first >>> 2), 0x9abcdef0);
+        assert.equal(ge.readGeWord(second >>> 2), 0x12345678);
+        cpu.maintainDataCacheLine(DataCacheOperation.Writeback, second);
+        assert.equal(ge.readGeWord(second >>> 2), 0x0c000000);
+        assert.equal(genericReads, 0);
+    });
+
 	it('memory_hash', () => {
 		for (let n = 0; n < 400; n++) {
 			memory.hash(0x08000000, 1 * 1024 * 1024);

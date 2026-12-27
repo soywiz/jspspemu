@@ -1071,10 +1071,13 @@ class FastMemory extends Memory {
     fetchInstruction(address: number) { return this.lw_2((address & MASK) >>> 2) | 0; }
     readGeWord(address4: number) {
         const address = address4 << 2;
+        // Lists in RAM use the bus view without going through CPU MMIO or VRAM dispatch.
+        if (address >= Memory.MAIN_OFFSET && address < this.size - 4) {
+            return this.u32[this.dataCache.readBusAddress(address) >>> 2];
+        }
         if ((address - Memory.DEFAULT_FRAME_ADDRESS >>> 0) < Memory.EDRAM_SIZE && this.canFetchGeVram(address)) {
             return this.u32[(guestMemoryBase + address) >>> 2];
         }
-        // GE command fetches see bus memory, including writes through an uncached CPU alias.
         return this.lwu(0x40000000 | address);
     }
 

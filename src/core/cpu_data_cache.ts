@@ -66,6 +66,17 @@ export class CpuDataCache {
         if (slot >= 0) this.maintain(slot, operation);
     }
 
+    readBusAddress(physical: number) {
+        const line = physical & lineMask;
+        const first = ((line >>> 6) & (dataCacheSets - 1)) * 2;
+        const backingTag = line | shadowed;
+        const backingMask = lineMask | shadowed;
+        // A read from the GE does not fill the cache or change its replacement state.
+        if ((this.tags[first] & backingMask) === backingTag) return this.shadowAddress(first) + (physical - line);
+        if ((this.tags[first + 1] & backingMask) === backingTag) return this.shadowAddress(first + 1) + (physical - line);
+        return this.ramBase + physical;
+    }
+
     readBusBytes(physical: number, bytes: Uint8Array): Uint8Array {
         if (!bytes.length) return bytes;
         const end = physical + bytes.length;
