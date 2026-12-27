@@ -253,6 +253,7 @@ export interface TextureFootprint {
     filtered?: boolean;
     wrappedRow?: number;
     destination?: {right: number; bottom: number};
+    groupable?: false;
 }
 
 const screenRows: TextureFootprint = {endRow: 272, bytes: 272 * 512 * 4};
@@ -587,7 +588,8 @@ export class OptimizedDrawBuffer {
 		return this.dataOffset > this.batchDataOffset;
 	}
 	
-    screenTile(state: GpuState, primitive: PrimitiveType, count: number, format: VertexInfo) {
+    screenTile(state: GpuState, primitive: PrimitiveType, count: number, format: VertexInfo):
+        {vertices: Uint8Array; footprint: TextureFootprint} | undefined {
         const sprite = primitive === PrimitiveType.Sprites && count === 2;
         const scale = batchRenderers.get(this)?.fastTextureScale;
         // The linear reduction needs extra taps at 4×. The projected
@@ -595,9 +597,13 @@ export class OptimizedDrawBuffer {
         if ((!sprite && (primitive !== PrimitiveType.TriangleStrip || count !== 4)) || this.hasElements ||
             !state.isTextured || (scale !== 2 && scale !== 4)) return;
         const texture = state.texture, mip = texture.mipmap;
-        if (!Memory.isVramAddress(mip.address) || texture.swizzled || texture.mipmapMaxLevel ||
-            mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
-            texture.pixelFormat !== (sprite ? PixelFormat.RGBA_8888 : PixelFormat.PALETTE_T32)) return;
+        if (!Memory.isVramAddress(mip.address) || texture.swizzled || texture.mipmapMaxLevel) return;
+        const narrow = sprite && texture.pixelFormat === PixelFormat.RGBA_5650 &&
+            state.drawPixelFormat === PixelFormat.RGBA_5650 && (state.frameBuffer.width & 0x7fc) === mip.rowStride &&
+            !(mip.address & Memory.EDRAM_SIZE) && mip.rowStride <= 256 && mip.rowStride === mip.textureWidth &&
+            texture.wrapV === WrapMode.Clamp && texture.filterMinification === 1 && texture.filterMagnification === 1;
+        if (!narrow && (mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
+            texture.pixelFormat !== (sprite ? PixelFormat.RGBA_8888 : PixelFormat.PALETTE_T32))) return;
         format.setState(state);
         const type = sprite ? NumericEnum.Short : NumericEnum.Float;
         if (format.transform2D !== sprite || format.position !== type || format.texture !== type ||
@@ -607,6 +613,21 @@ export class OptimizedDrawBuffer {
             size > memory.availableAfterAddress(address)) return;
         // Validate and draw the same bytes even if the CPU is running concurrently.
         const vertices = memory.readGeBytes(address, size).slice();
+        if (narrow) {
+            const view = new DataView(vertices.buffer);
+            const pos = format.positionOffset, uv = format.textureOffset + 2;
+            const left = view.getInt16(pos, true), right = view.getInt16(pos + format.size, true);
+            const top = view.getInt16(pos + 2, true), bottom = view.getInt16(pos + format.size + 2, true);
+            const first = view.getUint16(uv, true), last = view.getUint16(uv + format.size, true);
+            // These integer sprites map one source row per guest row.
+            // Bilinear sampling can touch the texel at the far endpoint.
+            const endRow = Math.max(first, last) + 1;
+            const bytes = endRow * mip.rowStride * 2;
+            if (right <= Math.max(left, 0) || bottom <= Math.max(top, 0) ||
+                Math.abs(last - first) !== bottom - top || endRow >= mip.sampledHeight ||
+                (mip.address & (Memory.EDRAM_SIZE - 1)) + bytes > Memory.EDRAM_SIZE) return;
+            return {vertices, footprint: {endRow, bytes, filtered: true, destination: {right, bottom}, groupable: false}};
+        }
         if (!mapsScreenRows(state, format, vertices)) return;
         if (!sprite || scale === 2) return {vertices, footprint: screenRows};
         if (texture.filterMinification !== 1 || texture.filterMagnification !== 1) return;
@@ -898,7 +919,7 @@ export class OptimizedBatch {
 		public indexLow: number, public indexHigh: number, footprint?: TextureFootprint
 	) {
 		this.stateData = captureContext(drawBuffer, state);
-        if (footprint) this.screenTile = true;
+        if (footprint && footprint.groupable !== false) this.screenTile = true;
 		this.indexCount = this.indexHigh - this.indexLow;
 		if (state.isTextured) {
             const memory = textureMemory.get(drawBuffer) ?? getMemoryInstance();

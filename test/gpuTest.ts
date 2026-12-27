@@ -339,6 +339,43 @@ describe('gpu', () => {
         assert.equal(run(248), '1,1');
     });
 
+    it('keeps clamped RGB565 blur sprites in one batch transfer until a filter can reach an adjacent target', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const run = (lastV: number, scale = 4, wrapV = 1) => {
+            const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+            const rows: (number | undefined)[] = [];
+            gpu.drawBuffer.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows.push(end); return undefined; }});
+            const op = GpuOpCodes, data = gpu.state.data;
+            data[op.FRAMEBUFPTR] = 136 * 256 * 2;
+            data[op.FRAMEBUFWIDTH] = 256;
+            data[op.PSM] = PixelFormat.RGBA_5650;
+            data[op.TEXTUREMAPENABLE] = 1;
+            data[op.TEXBUFWIDTH0] = 0x040000 | 256;
+            data[op.TSIZE0] = 0x0808;
+            data[op.TPSM] = PixelFormat.RGBA_5650;
+            data[op.TWRAP] = 1 | (wrapV << 8);
+            data[op.TFLT] = 0x101;
+            data[op.VERTEXTYPE] = 0x800102;
+            data[op.SCISSOR2] = 255 | (271 << 10);
+            const vertices = Uint16Array.of(0,lastV-27,-1,106,0, 120,lastV,119,133,0,
+                120,lastV-27,119,109,0, 240,lastV,239,136,0);
+            memory.writeUint8Array(0x11000, new Uint8Array(vertices.buffer));
+            const draw = op.PRIM << 24 | PrimitiveType.Sprites << 16 | 2;
+            memory.writeUint8Array(0x10000, new Uint8Array(Uint32Array.of(
+                op.VADDR << 24 | 0x11000, draw, op.TFLUSH << 24, draw, op.FINISH << 24, op.END << 24).buffer));
+            const submissions: number[] = [];
+            gpu.onDrawBatches.add((_, batches) => { submissions.push(batches.length); gpu.sync(); });
+            gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            gpu.unregister();
+            return [submissions.join(), rows.map(row => row ?? '-').join()].join('/');
+        };
+        assert.equal(run(135), '2/136,136');
+        assert.equal(run(136), '1,1/137,137');
+        assert.equal(run(135, 0), '1,1/-,-');
+        assert.equal(run(135, 4, 0), '1,1/-,-');
+    });
+
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);
