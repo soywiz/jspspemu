@@ -353,6 +353,14 @@ export class sceAudio {
 		return thread.delay(3000, AcceptCallbacks.NO);
 	}
 
+	@nativeFunction(0xE926D3FB, 150)
+	@I32 sceAudioInputInitEx(@PTR params: Stream | null) {
+		// pspAudioInputParams contains six words. Gain has no effect on a disconnected input.
+		if (!params || params.available < 24) return SceKernelErrors.ERROR_INVALID_POINTER;
+		this.inputInitialized = true;
+		return 0;
+	}
+
 	@nativeFunction(0x6D4BEC68, 150)
 	@I32 sceAudioInput(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
 		return this.captureInput(count, frequency, address, thread, false);
