@@ -1,6 +1,7 @@
 import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
 import type {CameraInput, CameraRequest} from '../core/camera';
 import type {MicrophoneInput} from '../core/microphone';
+import type {GpsInput} from '../core/gps';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import { CpuBackend } from '../core/cpu/cpu_core';
 import type { DisplayFrameBuffer } from '../core/display';
@@ -167,6 +168,8 @@ export class EmulatorController {
     sendCamera(input: CameraInput) { this.emulator.camera.receive(input); }
     set onMicrophoneRequest(callback: (token?: number) => void) { this.emulator.microphone.onRequest = callback; }
     sendMicrophone(input: MicrophoneInput) { this.emulator.microphone.receive(input); }
+    set onGpsRequest(callback: (token?: number) => void) { this.emulator.gps.onRequest = callback; }
+    sendGps(input: GpsInput) { this.emulator.gps.receive(input); }
 
     stop() {
         this.debugOverlay.setGameActive(false);

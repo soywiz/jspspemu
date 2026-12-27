@@ -2,6 +2,7 @@ import {NetManager} from '../hle/manager/net';
 import {serveAdhoc} from './adhoc_port';
 import type {CameraInput, CameraRequest} from '../core/camera';
 import type {MicrophoneInput} from '../core/microphone';
+import type {GpsInput} from '../core/gps';
 import type {TextureScaling} from '../core/gpu/webgpu/texture_scaler';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {SceCtrlData} from '../core/controller';
@@ -80,6 +81,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     onSessionFailed?: () => void;
     onCameraRequest?: (request?: CameraRequest) => void;
     onMicrophoneRequest?: (token?: number) => void;
+    onGpsRequest?: (token?: number) => void;
     sendCamera(input: CameraInput) {
         const session = this.session;
         if (!session) return;
@@ -102,6 +104,10 @@ export class WorkerEmulatorController implements DebugRenderer {
         } else {
             session.cpu.postMessage(message);
         }
+    }
+    sendGps(input: GpsInput) {
+        const message: EmulatorWorkerRequest = {kind: 'gpsInput', input};
+        this.session?.cpu.postMessage(message);
     }
     private inputBlocked = false;
     private menuOpen = false;
@@ -159,6 +165,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             case 'cameraFrameReceived': session.cameraFramePending = false; break;
             case 'microphoneRequest': this.onMicrophoneRequest?.(message.token); break;
             case 'microphoneSamplesReceived': session.microphoneSamplesPending = false; break;
+            case 'gpsRequest': this.onGpsRequest?.(message.token); break;
             case 'stateSlots':
                 this.savedSlots = new Set(message.slots);
                 this.onStateSlotsChanged?.();
@@ -305,6 +312,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.session = undefined;
         this.onCameraRequest?.();
         this.onMicrophoneRequest?.();
+        this.onGpsRequest?.();
         this.geReady = false;
         session.cpu.terminate();
         session.closeAdhoc?.();

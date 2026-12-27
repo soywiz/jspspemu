@@ -1,6 +1,7 @@
 import type {BatteryInfo} from '../core/battery';
 import type {CameraInput, CameraRequest} from '../core/camera';
 import type {MicrophoneInput} from '../core/microphone';
+import type {GpsInput} from '../core/gps';
 import type {PspCtrlButtons, SceCtrlData} from '../core/controller';
 import type {CpuBackend, CpuConfig} from '../core/cpu/cpu_core';
 import type {PspLanguages} from '../hle/structs';
@@ -17,6 +18,7 @@ export type EmulatorWorkerRequest =
     {kind: 'battery'; info: BatteryInfo} |
     {kind: 'cameraInput'; input: CameraInput} |
     {kind: 'microphoneInput'; input: MicrophoneInput} |
+    {kind: 'gpsInput'; input: GpsInput} |
     {kind: 'dataCache'; enabled: boolean} |
     {kind: 'fastForward'; enabled: boolean} |
     {kind: 'language'; language: PspLanguages} |
@@ -27,6 +29,7 @@ export type EmulatorWorkerReply =
     {kind: 'cameraFrameReceived'} |
     {kind: 'microphoneRequest'; token?: number} |
     {kind: 'microphoneSamplesReceived'} |
+    {kind: 'gpsRequest'; token?: number} |
     {kind: 'stateSlots'; slots: number[]} |
     {kind: 'result'; id: number; slots: number[]; title?: string; extendedRam?: boolean; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |

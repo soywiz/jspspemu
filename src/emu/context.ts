@@ -21,6 +21,8 @@ import type {sceJpeg} from "../hle/module/sceJpeg";
 import type {sceUsbCam} from "../hle/module/sceUsbCam";
 import type {CameraPort} from "../core/camera";
 import type {MicrophonePort} from "../core/microphone";
+import type {GpsPort} from "../core/gps";
+import type {sceUsbGps} from "../hle/module/sceUsbGps";
 import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
@@ -161,7 +163,9 @@ export class EmulatorContext {
     jpeg?: sceJpeg;
     camera?: CameraPort;
     microphone?: MicrophonePort;
+    gps?: GpsPort;
     usbCam?: sceUsbCam;
+    usbGps?: sceUsbGps;
     audiocodec?: sceAudiocodec;
     atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;

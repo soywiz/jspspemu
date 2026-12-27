@@ -6,6 +6,73 @@ import {sceUtility} from '../../src/hle/module/sceUtility';
 import {assert, describe, it} from '../@microtest';
 
 describe('USB GPS', () => {
+    it('passes a host fix through the PSP GPS record and drops old samples on reopen', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {gps} = emulator;
+            const receiver = emulator.context.moduleManager.getByName('sceUsbGps').getInstance(sceUsbGps)!;
+            const state = 0x08802000, position = state + 4;
+            let token = 0;
+            gps.onRequest = request => token = request ?? 0;
+            assert.equal(receiver.sceUsbGpsOpen(), 0);
+            assert.ok(token > 0);
+            const previous = token;
+            const fix = {timestamp: Date.UTC(2026, 11, 27, 21, 13, 42), latitude: 40.5, longitude: -3.75,
+                altitude: 680, speed: 10, heading: 135};
+            gps.receive({token, fix});
+            assert.equal(receiver.sceUsbGpsGetState(state), 0);
+            assert.equal(emulator.memory.readUInt32(state), 3);
+            assert.equal(receiver.sceUsbGpsGetData(position, 0), 0);
+            assert.equal(emulator.memory.getPointerU16Array(position, 12).join(), '2026,12,27,21,13,42');
+            assert.equal(emulator.memory.readFloat32(position + 24), 40.5);
+            assert.equal(emulator.memory.readFloat32(position + 28), -3.75);
+            assert.equal(emulator.memory.readFloat32(position + 32), 680);
+            assert.equal(emulator.memory.readFloat32(position + 40), 36);
+            assert.equal(emulator.memory.readFloat32(position + 44), 135);
+
+            receiver.sceUsbGpsClose();
+            assert.equal(token, 0);
+            receiver.sceUsbGpsOpen();
+            assert.ok(token > previous);
+            gps.receive({token: previous, fix});
+            receiver.sceUsbGpsGetState(state);
+            assert.equal(emulator.memory.readUInt32(state), 1);
+            gps.receive({token, fix});
+            gps.receive({token});
+            receiver.sceUsbGpsGetState(state);
+            assert.equal(emulator.memory.readUInt32(state), 1);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('restarts an open GPS receiver after loading a state and obtains a fresh host fix', async () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {context, gps} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const receiver = context.moduleManager.getByName('sceUsbGps').getInstance(sceUsbGps)!;
+            let token = 0;
+            gps.onRequest = request => token = request ?? 0;
+            receiver.sceUsbGpsOpen();
+            const previous = token;
+            const fix = {timestamp: Date.UTC(2026, 11, 27), latitude: 40.5, longitude: -3.75};
+            gps.receive({token, fix});
+            await emulator.saveState();
+            receiver.sceUsbGpsClose();
+            await emulator.loadState();
+            assert.ok(token > previous);
+            gps.receive({token: previous, fix});
+            assert.equal(gps.fix, undefined);
+            gps.receive({token, fix});
+            assert.equal(gps.fix, fix);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('loads and unloads the legacy USB modules used by Maplus', () => {
         const emulator = new Emulator();
         emulator.start();

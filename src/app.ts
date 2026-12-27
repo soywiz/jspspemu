@@ -20,6 +20,7 @@ import { setupDropbox } from './ui/cloud';
 import { setupPresentation } from './ui/presentation';
 import { Html5Camera } from './html5/Html5Camera';
 import { Html5Microphone } from './html5/Html5Microphone';
+import { Html5Geolocation } from './html5/Html5Geolocation';
 
 globalReferenced();
 
@@ -157,6 +158,7 @@ const camera = new Html5Camera(input => controller?.sendCamera(input), updateCam
     () => notice(t('No se pudo abrir la cámara. Comprueba los permisos del navegador.'), true));
 const microphone = new Html5Microphone(input => controller?.sendMicrophone(input), updateMicrophone,
     () => notice(t('No se pudo abrir el micrófono. Comprueba los permisos del navegador.'), true));
+const geolocation = new Html5Geolocation(input => controller?.sendGps(input));
 function updatePeripheralButton(button: HTMLButtonElement, available: boolean, active: boolean, label: string) {
     button.hidden = !available;
     button.title = label;
@@ -234,6 +236,7 @@ fastForward.onclick = () => {
 };
 function showHome(home: boolean) {
     if (home || !playing) setFastForward(false);
+    geolocation.setPaused(home);
     if (home) {
         camera.stop();
         microphone.stop();
@@ -425,6 +428,7 @@ async function initializeController() {
         }
         controller.onCameraRequest = request => camera.configure(request);
         controller.onMicrophoneRequest = token => microphone.configure(token);
+        controller.onGpsRequest = token => geolocation.configure(token);
         presentation.attach(controller, renderScale());
         controller.onStateSlotsChanged = updateStateControls;
         return controller;

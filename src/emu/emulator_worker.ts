@@ -89,6 +89,7 @@ class WorkerRuntime {
         emulator.onPic0.add(data => reply({kind: 'gameIcon', data}, [data.buffer as ArrayBuffer]));
         emulator.camera.onRequest = request => reply({kind: 'cameraRequest', request});
         emulator.microphone.onRequest = token => reply({kind: 'microphoneRequest', token});
+        emulator.gps.onRequest = token => reply({kind: 'gpsRequest', token});
         emulator.onRuntimeStarted = () => this.startGraphics();
         emulator.onStateSlotsChanged = () => reply({kind: 'stateSlots', slots: saveStateSlots.filter(slot => emulator.hasStateInSlot(slot))});
         emulator.captureDisplayFrame = () => this.displayFrame;
@@ -246,6 +247,7 @@ class WorkerRuntime {
                 this.emulator.microphone.receive(request.input);
                 if ('samples' in request.input) reply({kind: 'microphoneSamplesReceived'});
                 break;
+            case 'gpsInput': this.emulator.gps.receive(request.input); break;
             case 'language': this.emulator.config.language = request.language; break;
             case 'fastForward': this.emulator.setFastForward(request.enabled); break;
             case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
