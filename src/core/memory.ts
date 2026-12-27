@@ -634,6 +634,15 @@ export abstract class Memory {
 		return this.isAddressInRange(address, Memory.MAIN_OFFSET, Memory.MAIN_OFFSET + this.mainRamSize);
 	}
 
+    isValidRange(address: number, size: number) {
+        const start = address & Memory.MASK;
+        if (!Number.isInteger(size) || size < 0 || !this.isValidAddress(start)) return false;
+        const end = start + size;
+        if (start >= Memory.MAIN_OFFSET) return end <= Memory.MAIN_OFFSET + this.mainRamSize;
+        if (Memory.isVramAddress(start)) return size <= this.availableAfterAddress(start);
+        return end <= 0x00014000;
+    }
+
 	invalidateDataRange = new Signal2<number, number>();
 	invalidateDataAll = new Signal0();
 

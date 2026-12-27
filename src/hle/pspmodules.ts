@@ -58,6 +58,8 @@ import * as sceVaudio from './module/sceVaudio';
 import {sceVideocodec} from './module/sceVideocodec';
 import * as sceWlanDrv from './module/sceWlanDrv';
 import * as StdioForUser from './module/StdioForUser';
+import * as SysclibForKernel from './module/SysclibForKernel';
+import * as SysclibForUser from './module/SysclibForUser';
 import * as SysMemUserForUser from './module/SysMemUserForUser';
 import * as SysMemForKernel from './module/SysMemForKernel';
 import * as UtilsForKernel from './module/UtilsForKernel';
@@ -157,6 +159,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerClass(sceVideocodec);
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
+	manager.registerModule(SysclibForKernel);
+	manager.registerModule(SysclibForUser);
 	manager.registerModule(SysMemUserForUser);
 	manager.registerModule(SysMemForKernel);
 	manager.registerModule(UtilsForKernel);

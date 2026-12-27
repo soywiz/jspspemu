@@ -36,6 +36,7 @@ import './hle/umdTest';
 import './hle/usbCameraTest';
 import './hle/usbGpsTest';
 import './hle/sysEventTest';
+import './hle/sysclibTest';
 import './hle/openPSIDTest';
 import './util/utilsTest';
 import './testasm';
