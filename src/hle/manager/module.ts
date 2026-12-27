@@ -56,6 +56,16 @@ export class ModuleWrapper {
         const exports = nids.map(nid => this.getByNid(nid)).filter(Boolean);
         return new ModuleWrapper(name, this._modules, exports);
     }
+
+    includeExports(source: ModuleWrapper, nids: readonly number[]) {
+        for (const nid of nids) {
+            if (this.nids[nid]) continue;
+            const fn = source.getByNid(nid);
+            if (!fn) throw new Error(`Missing export ${source.moduleName}/0x${nid.toString(16)}`);
+            this.nids[nid] = fn;
+            this.names[fn.name] ??= fn;
+        }
+    }
 }
 
 const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleWrapper>>();
@@ -66,6 +76,7 @@ export class ModuleManager {
     private aliases: StringDictionary<string> = {};
     private readonly aliasNids: StringDictionary<readonly number[]> = {};
     private readonly aliasWrappers: StringDictionary<ModuleWrapper> = {};
+    private readonly reexports = new Map<string, {source: string, nids: readonly number[]}[]>();
     private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
 
     get onModuleInitialized() {
@@ -118,6 +129,9 @@ export class ModuleManager {
         const existing = this.moduleWrappers[name];
         if (existing) return existing;
         const module = this.moduleWrappers[name] = new ModuleWrapper(name, _classes.map(moduleClass => new moduleClass(this.context)));
+        for (const {source, nids} of this.reexports.get(name) ?? []) {
+            module.includeExports(this.getByName(source), nids);
+        }
         moduleInitializations.get(this)?.dispatch(name, module);
         return module;
     }
@@ -129,6 +143,13 @@ export class ModuleManager {
         delete this.aliasWrappers[name];
         if (nids) this.aliasNids[name] = nids.slice();
         else delete this.aliasNids[name];
+    }
+
+    registerReexports(name: string, source: string, nids: readonly number[]) {
+        const entries = this.reexports.get(name) ?? [];
+        entries.push({source, nids: nids.slice()});
+        this.reexports.set(name, entries);
+        this.moduleWrappers[name]?.includeExports(this.getByName(source), nids);
     }
 
     registerGuestModule(module: PspElfLoader) {

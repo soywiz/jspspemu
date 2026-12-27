@@ -195,6 +195,13 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(ThreadManForUser_vpl);
     manager.registerModule(ThreadManForUser_fpl);
 	manager.registerModule(ThreadManForUser_mutex);
+
+	manager.registerReexports('Kernel_Library', 'LoadExecForUser', [0x05572A5F, 0x4AC57943]);
+	manager.registerReexports('Kernel_Library', 'SysMemForKernel', [0x8AE776AF]);
+	manager.registerReexports('Kernel_Library', 'ThreadManForUser', [0xD13BDE95]);
+	manager.registerReexports('ThreadManForUser', 'UtilsForUser', [0x71EC4271, 0x79D1C3FA, 0x91E4F6A7, 0xB435DEC5]);
+	manager.registerReexports('InterruptManager', 'InterruptManagerForKernel', [0xFE28C6D9]);
+	manager.registerReexports('sceSuspendForKernel', 'sceSuspendForUser', [0x3E0271D3, 0xA14F40B2, 0xA569E425]);
 }
 
 function registerSyscalls(syscallManager: SyscallManager, moduleManager: ModuleManager) {
