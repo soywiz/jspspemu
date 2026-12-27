@@ -77,9 +77,9 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     const {equation, functionSource, functionDestination} = blending;
     // Fast mode dithers the source before blending. On RGB565 restrict this
     // approximation to source-over and selected effects with a unit destination.
+    const unitSource = functionSource === GuBlendingFactor.GU_FIX && (data[Op.SFIX] & 0xffffff) === 0xffffff;
     const sourceOver = functionDestination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA &&
-        (functionSource === GuBlendingFactor.GU_SRC_ALPHA ||
-         (functionSource === GuBlendingFactor.GU_FIX && (data[Op.SFIX] & 0xffffff) === 0xffffff));
+        (functionSource === GuBlendingFactor.GU_SRC_ALPHA || unitSource);
     const unitDestination = functionDestination === GuBlendingFactor.GU_FIX && (data[Op.DFIX] & 0xffffff) === 0xffffff;
     const fixedAdd = functionSource === GuBlendingFactor.GU_FIX && unitDestination;
     const alphaEffect = functionSource === GuBlendingFactor.GU_SRC_ALPHA && unitDestination &&
@@ -95,16 +95,19 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     // Both factors use source alpha, so the hardware stencil test and writes stay independent.
     const fastSourceOver4444 = allowFast4444 && equation === GuBlendingEquation.Add && sourceOver &&
         functionSource === GuBlendingFactor.GU_SRC_ALPHA && !state.dithering.enabled && !state.logicOp.enabled;
-    // On 8888, fast source-over applies the dither to the source before
+    // On 8888, fast alpha blending applies the dither to the source before
     // hardware blending. Precise mode adds it after blending, even on 8888.
-    const fastSourceOver8888 = !precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
-        equation === GuBlendingEquation.Add && functionSource === GuBlendingFactor.GU_SRC_ALPHA && sourceOver;
+    const colorProduct = functionSource === GuBlendingFactor.GU_SRC_COLOR &&
+        functionDestination === GuBlendingFactor.GU_SRC_COLOR && !state.stencil.enabled;
+    const fastDither8888 = !precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
+        equation === GuBlendingEquation.Add && ((functionSource === GuBlendingFactor.GU_SRC_ALPHA && sourceOver) ||
+            (unitSource && functionDestination === GuBlendingFactor.GU_SRC_ALPHA) || colorProduct);
     const fastDither = fastBlend16Bit && !precise && (state.drawPixelFormat === PixelFormat.RGBA_5551 || fast4444 ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 &&
             (alphaEffect || (equation === GuBlendingEquation.Add && (sourceOver || fixedAdd)))));
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
-        (state.dithering.enabled && !fastDither && !fastSourceOver8888) ||
+        (state.dithering.enabled && !fastDither && !fastDither8888) ||
         (rgba4444 && !fast4444 && !fastSourceOver4444) ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||

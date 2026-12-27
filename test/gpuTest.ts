@@ -7292,6 +7292,41 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
+    it('uses the native blend unit for dithered RGBA8888 with a unit source and source-alpha destination', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.DITHERENABLE] = 1;
+        data[GpuOpCodes.DTH0] = 0x1d0c;
+        data[GpuOpCodes.ALPHA] = 0x2a;
+        data[GpuOpCodes.SFIX] = 0xffffff;
+        const fast = nativeColorBlend(state, false);
+        assert.equal(fast?.component.operation, 'add');
+        assert.equal(fast?.component.srcFactor, 'one');
+        assert.equal(fast?.component.dstFactor, 'src-alpha');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        data[GpuOpCodes.SFIX] = 0xfffffe;
+        assert.equal(nativeColorBlend(state, false), undefined);
+        data[GpuOpCodes.SFIX] = 0xffffff;
+        data[GpuOpCodes.PMSKC] = 0x80;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
+    it('uses native additive color factors for dithered RGBA8888 without a stencil test in fast mode', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.DITHERENABLE] = 1;
+        data[GpuOpCodes.DTH0] = 0x1d0c;
+        const fast = nativeColorBlend(state, false);
+        assert.equal(fast?.component.operation, 'add');
+        assert.equal(fast?.component.srcFactor, 'dst');
+        assert.equal(fast?.component.dstFactor, 'src');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
     it('uses native premultiplied source-over on dithered RGB565 only in fast mode', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
