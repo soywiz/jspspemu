@@ -14,6 +14,9 @@ describe('PSP kernel memory exports', () => {
             const block = kernel(0x7158CE7E, 1, name, 0, 257, 0);
             const address = kernel(0xF12A62F7, block);
             assert.equal(address, 0x88000000);
+            const blockHeadNids = [0x9D9A5BA1, 0xBC3AFFF2, 0x5136926D, 0x9E55F4DA,
+                0x950BCB31, 0x2BDA1AC9, 0xFEB5C72B, 0x52B54B93];
+            for (const nid of blockHeadNids) assert.equal(kernel(nid, block), address);
             assert.equal(kernel(0xE6581468, 1), max - 512);
             assert.equal(kernel(0xFAF29F34, address + 4, out, out + 4), 0);
             assert.equal(memory.lwu(out), 1);
@@ -34,6 +37,7 @@ describe('PSP kernel memory exports', () => {
             assert.equal(kernel(0xE860BE8F, block, out), 0);
             assert.equal(memory.lwu(out + 44), 513);
             assert.equal(kernel(0xB6D61D02, block), 0);
+            for (const nid of blockHeadNids) assert.equal(kernel(nid, block), 0);
             assert.equal(kernel(0xE6581468, 1), max);
             assert.equal(kernel(0xFAF29F34, address, out, out + 4), 0xFFFFFFFF);
         });
@@ -45,12 +49,21 @@ describe('PSP kernel memory exports', () => {
             const userVersion = call('SysMemUserForUser', 0x3FC9AE6A);
             assert.equal(kernel(0x3FC9AE6A), userVersion);
             assert.equal(call('SysMemUserForUser', 0x7591C7DB, 0x05050000), 0);
-            assert.equal(kernel(0xB4F00CB5), 0x05050000);
+            for (const nid of [0xFC114573, 0x9110439F, 0x12720EDA, 0x1DFCB40D,
+                0x2CFF6F90, 0xF3A2E92B, 0xB9796F69, 0xF0E0AB7A, 0xB4F00CB5]) {
+                assert.equal(kernel(nid), 0x05050000);
+            }
             for (const nid of [0x07C586A1, 0x458A70B5, 0x4823B9D9, 0x6373995D, 0x864EBFD7, 0xA3B0B6BC, 0xDA07DC6E]) {
                 assert.equal(kernel(nid), memory.mainRamSize > 32 * 1024 * 1024 ? 1 : 0);
             }
             assert.equal(kernel(0x6D9E2DD6), memory.mainRamSize);
-            assert.equal(kernel(0x8AE776AF, src, 0xA5, 16), src);
+            const memsetNids = [0xA089ECA4, 0xB232294A, 0xCFF98084, 0x48BC0048, 0x10652B45,
+                0x2358E4B1, 0x74F3DC82, 0x2CFE3B22, 0x8AE776AF];
+            for (const [index, nid] of memsetNids.entries()) {
+                const value = 0xA5 - memsetNids.length + index + 1;
+                assert.equal(kernel(nid, src, value, 16), src);
+                assert.equal(memory.lbu(src + 15), value);
+            }
             assert.equal(kernel(0x22A114DC, src + 4, 0x12345678, 4), 0);
             assert.equal(kernel(0x181065AB, dst, src, 16), dst);
             assert.equal(memory.lwu(dst), 0xA5A5A5A5);

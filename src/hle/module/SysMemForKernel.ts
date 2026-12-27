@@ -195,6 +195,14 @@ export class SysMemForKernel {
     }
 
     @nativeFunction(0xF12A62F7, 660)
+    @nativeFunction(0x52B54B93, 630)
+    @nativeFunction(0xFEB5C72B, 600)
+    @nativeFunction(0x2BDA1AC9, 570)
+    @nativeFunction(0x950BCB31, 500)
+    @nativeFunction(0x9E55F4DA, 420)
+    @nativeFunction(0x5136926D, 395)
+    @nativeFunction(0xBC3AFFF2, 380)
+    @nativeFunction(0x9D9A5BA1, 100)
     @U32 sceKernelGetBlockHeadAddr(@I32 id: number) {
         return this.context.memoryManager.memoryBlocks.get(id)?.low ?? 0;
     }
@@ -214,6 +222,14 @@ export class SysMemForKernel {
     }
 
     @nativeFunction(0x8AE776AF, 660)
+    @nativeFunction(0x2CFE3B22, 630)
+    @nativeFunction(0x74F3DC82, 600)
+    @nativeFunction(0x2358E4B1, 570)
+    @nativeFunction(0x10652B45, 500)
+    @nativeFunction(0x48BC0048, 420)
+    @nativeFunction(0xCFF98084, 395)
+    @nativeFunction(0xB232294A, 380)
+    @nativeFunction(0xA089ECA4, 150)
     @U32 sceKernelMemset(@U32 address: number, @I32 value: number, @U32 size: number) {
         const memory = this.context.memory;
         if (size && memory.isValidRange(address, size)) memory.memset(address, value, size);
@@ -247,6 +263,14 @@ export class SysMemForKernel {
     @U32 sceKernelDevkitVersion() { return SysMemUserForUser.devkitVersion; }
 
     @nativeFunction(0xB4F00CB5, 660)
+    @nativeFunction(0xF0E0AB7A, 630)
+    @nativeFunction(0xB9796F69, 600)
+    @nativeFunction(0xF3A2E92B, 570)
+    @nativeFunction(0x2CFF6F90, 500)
+    @nativeFunction(0x1DFCB40D, 420)
+    @nativeFunction(0x12720EDA, 395)
+    @nativeFunction(0x9110439F, 380)
+    @nativeFunction(0xFC114573, 200)
     @U32 sceKernelGetCompiledSdkVersion() { return this.context.compiledSdkVersion; }
 }
 
