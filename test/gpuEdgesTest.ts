@@ -2264,6 +2264,44 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('reuses framebuffer layouts while restoring words changed through an aliased format', async () => {
+        const {state, memory, buffer} = atlas();
+        const {data} = state, width = 64;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.FRAMEBUFPTR] = address & 0xffffff;
+        data[Op.FRAMEBUFWIDTH] = 0x040000 | width;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 63 | (63 << 10);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const frame = driver['frame'];
+            const draw = async (format: PixelFormat, left: number, right: number, rgb: number) => {
+                buffer.reset();
+                data[Op.PSM] = format;
+                data[Op.MATERIALAMBIENT] = rgb;
+                const vertices = Int16Array.of(left, 0, 0, right, 16, 0);
+                buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+                const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                return frame.color;
+            };
+            const rgb565 = await draw(PixelFormat.RGBA_5650, 0, 32, 0x0000ff);
+            assert.equal((await pixels(driver))(8, 8), 0x0000ff);
+            // Blue's raw nibble (0x0f00) becomes red plus green in RGB565.
+            const rgba4444 = await draw(PixelFormat.RGBA_4444, 0, 8, 0xff0000);
+            assert.ok(rgb565 !== rgba4444);
+            const rebound = await draw(PixelFormat.RGBA_5650, 8, 16, 0x00ff00);
+            const color = await pixels(driver);
+            assert.equal(color(8, 8), 0x08e300);
+            assert.equal(color(40, 8), 0x00ff00);
+            assert.equal(color(80, 8), 0x0000ff);
+            assert.equal(rebound, rgb565);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('restores RGB565 rows above a pending draw from a resident snapshot', async () => {
         const {state, memory} = atlas();
         const {data} = state, width = 64, rows = 272, scale = 4;

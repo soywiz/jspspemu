@@ -650,7 +650,7 @@ export class Framebuffer {
     private readonly transferModule: GPUShaderModule;
     private stencilAlpha?: GPURenderPipeline;
     private readonly scratch: ColorSurface;
-    private readonly surfaces = new Map<number, ColorSurface>();
+    private readonly surfaces = new Map<string, ColorSurface>();
     private readonly displayAddresses: number[] = [];
     private readonly colorWrites = new Map<VramWrite, ColorWrite>();
     private recentColorProbe?: {address: number; row: number};
@@ -879,28 +879,37 @@ export class Framebuffer {
         }
     }
 
+    private latestColorSurface(address: number) {
+        let latest: ColorSurface | undefined;
+        for (const surface of this.surfaces.values()) {
+            if (surface.target?.address === address) latest = surface;
+        }
+        return latest;
+    }
+
     private selectColorSurface(target?: ColorTarget) {
         if (!target) return this.scratch;
-        const cached = this.surfaces.get(target.address);
-        this.surfaces.delete(target.address);
-        if (cached?.target && sameTarget(cached.target, target)) {
-            this.surfaces.set(target.address, cached);
+        const key = `${target.address}/${target.format}/${target.stride}/${target.width}/${target.rows}`;
+        const cached = this.surfaces.get(key);
+        if (cached) {
+            this.surfaces.delete(key);
+            this.surfaces.set(key, cached);
             return cached;
         }
-        if (cached) this.disposeColorSurface(cached);
         // Effects can cycle through the render target cache within a single frame.
-        // Reserve room for the two most recent scanout buffers.
+        // Reserve the most recent layout at each scanout address.
         const limit = (this.ratio <= 2 ? 8 : 4) + this.displayAddresses.length;
         if (this.surfaces.size >= limit) {
-            for (const [address, oldest] of this.surfaces) {
-                if (this.displayAddresses.includes(address)) continue;
-                this.surfaces.delete(address);
+            const scanout = this.displayAddresses.map(address => this.latestColorSurface(address));
+            for (const [oldKey, oldest] of this.surfaces) {
+                if (scanout.includes(oldest)) continue;
+                this.surfaces.delete(oldKey);
                 this.disposeColorSurface(oldest);
                 break;
             }
         }
         const surface = this.createColorSurface(target);
-        this.surfaces.set(target.address, surface);
+        this.surfaces.set(key, surface);
         return surface;
     }
 
@@ -939,7 +948,7 @@ export class Framebuffer {
             if (this.displayAddresses.length === 2) this.displayAddresses.pop();
             this.displayAddresses.unshift(address);
         }
-        const source = this.surfaces.get(address);
+        const source = this.latestColorSurface(address);
         const target = source?.target;
         if (!source || !target || target.stride !== frame.bufferWidth || target.format !== frame.pixelFormat ||
             this.memory.hasCpuVramWrites(target.address, scanoutSize(target), target.stride * target.bytes,
@@ -1193,7 +1202,7 @@ export class Framebuffer {
     // A queued batch owns a native snapshot. Use the higher-resolution
     // attachment only while it still represents that exact snapshot.
     displayCopyView(address: number, texture: ResidentFramebufferTexture) {
-        const page = this.surfaces.get(this.memory.mapVramAddress(address));
+        const page = this.latestColorSurface(this.memory.mapVramAddress(address));
         const write = page?.write;
         if (!page || page === this.surface || !page.scanoutValid || !write ||
             write.target.format !== PixelFormat.RGBA_8888 || write.target.stride !== drawWidth ||
