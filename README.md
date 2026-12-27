@@ -8,6 +8,8 @@ A PSP emulator made using javascript (actually typescript). It works with modern
 
 ![Valhalla Knights screenshot](/data/docs/screenshot_vallhalla_knights.jpg?raw=true "Valhalla Knights screenshot")
 
+For [experimental Internet ad hoc multiplayer](docs/internet-adhoc.md), open the static player with `?adhoc=p2p` on both devices. Public relays can see group announcements and peers may see your IP address.
+
 ### Editing:
 
 You can use WebStorm or Visual Studio Code, that is available for Windows, Linux and Mac.

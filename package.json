@@ -13,7 +13,8 @@
     "benchmark": "npx esbuild src/headless.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/headless.js && node --enable-source-maps dist/headless.js data/benchmark/benchmark.prx",
     "benchmark_interpreted": "npx esbuild src/headless.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/headless.js && node --enable-source-maps dist/headless.js --interpreted data/benchmark/benchmark.prx",
     "at3decoder": "npx esbuild src/at3decoder.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/at3decoder.js && node --enable-source-maps dist/at3decoder.js",
-    "headless": "npx esbuild src/headless.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/headless.js && node --enable-source-maps dist/headless.js"
+    "headless": "npx esbuild src/headless.ts --log-level=silent --bundle --platform=node --sourcemap=inline --outfile=dist/headless.js && node --enable-source-maps dist/headless.js",
+    "test:adhoc-browser": "node test/adhoc.browser.cjs"
   },
   "name": "jspspemu",
   "description": "javascript psp emulator http://jspspemu.soywiz.com/",
@@ -31,6 +32,7 @@
     "fzstd": "0.1.1",
     "jpeg-js": "0.4.4",
     "lzma-wasm": "1.0.7",
+    "nostr-tools": "2.27.0",
     "typescript": "7.0.2",
     "ws": "8.23.2"
   },
@@ -43,5 +45,8 @@
   "license": "MIT",
   "engines": {
     "node": "^18.19.0 || >=20.10.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
   }
 }

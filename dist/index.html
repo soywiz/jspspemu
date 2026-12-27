@@ -328,6 +328,15 @@
       <p id="worker-status"></p>
       <button id="reload-for-workers" type="button" class="button secondary" hidden>Reload player to apply</button>
     </div>
+    <div class="worker-settings">
+      <label for="adhoc-transport">PSP Ad Hoc</label>
+      <select id="adhoc-transport">
+        <option value="ws">WebSocket (local relay)</option>
+        <option value="p2p">Internet P2P (experimental)</option>
+      </select>
+      <p>Internet play advertises groups on public Nostr relays. Peers may see your IP address.</p>
+      <button id="reload-for-adhoc" type="button" class="button secondary" hidden>Reload player to apply</button>
+    </div>
     <div id="debug-overlay"></div>
     <form method="dialog"><button type="submit" class="button secondary">Volver</button></form>
   </dialog>

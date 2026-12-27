@@ -1,4 +1,6 @@
 import './emu/global';
+import { NetManager } from './hle/manager/net';
+import { InternetAdhoc } from './html5/adhoc';
 import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
 import { EmulatorController } from './emu/emulator_controller';
@@ -376,11 +378,25 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
     backend.value = configuredBackend;
 }
 
+// RTCPeerConnection lives on Window. Keep the GE worker when available.
+const internetAdhoc = new URLSearchParams(location.search).get('adhoc') === 'p2p';
+if (internetAdhoc) NetManager.adhocFactory = endpoint => new InternetAdhoc(endpoint);
+const adhocTransport = element<HTMLSelectElement>('adhoc-transport');
+const applyAdhoc = element<HTMLButtonElement>('reload-for-adhoc');
+adhocTransport.value = internetAdhoc ? 'p2p' : 'ws';
+adhocTransport.onchange = () => applyAdhoc.hidden = (adhocTransport.value === 'p2p') === internetAdhoc;
+applyAdhoc.onclick = async () => {
+    if (playing && !await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
+    const url = new URL(location.href);
+    if (adhocTransport.value === 'p2p') url.searchParams.set('adhoc', 'p2p');
+    else url.searchParams.delete('adhoc');
+    location.assign(url);
+};
 const workersKey = 'jspspemu.workers';
 const workersAvailable = globalThis.crossOriginIsolated === true && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' &&
     typeof OffscreenCanvas !== 'undefined' && typeof element<HTMLCanvasElement>('canvas').transferControlToOffscreen === 'function';
 const execution = selectPlayerExecution(workersAvailable, localStorage.getItem(workersKey),
-    new URLSearchParams(location.search).get('ge'));
+    internetAdhoc ? 'worker' : new URLSearchParams(location.search).get('ge'));
 workers.checked = execution !== 'main';
 workers.disabled = !workersAvailable;
 workerStatus.textContent = !workersAvailable ? 'Separate workers require cross-origin isolation and browser support for worker rendering.' :

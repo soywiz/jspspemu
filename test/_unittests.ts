@@ -7,6 +7,7 @@ loggerPolicies.minLogLevel = LoggerLevel.WARN
 
 import './@microtest';
 import './pspautotest-shardTest';
+import './adhocInternetTest';
 
 import './format/pspTest';
 import './format/csoTest';
