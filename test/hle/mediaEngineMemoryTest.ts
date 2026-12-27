@@ -39,3 +39,44 @@ describe('PSP Media Engine memory', () => {
         }
     });
 });
+
+describe('PSP Media Engine power', () => {
+    it('updates the DMACPlus clock and the AVC power and reset registers through their driver imports', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {mediaEngine, moduleManager, threadManager} = emulator.context;
+            const library = moduleManager.findByName('sceMePower_driver');
+            assert.ok(library, 'sceMePower_driver must link');
+            const {state} = threadManager.create('Media Engine power', 0, 0x20, 0x2000);
+            const call = (nid: number, enabled: number) => {
+                const fn = library!.getByNid(nid);
+                assert.ok(fn);
+                state.setGPR(4, enabled);
+                state.setGPR(2, -1);
+                fn.call(emulator.context, state);
+                assert.equal(state.V0, 0);
+            };
+            const reset = 0x1c10004c, clock = 0x1c100050, power = 0x1c100070, mailbox = 0x1fc00718;
+            mediaEngine.writeWord(reset, 0x34);
+            mediaEngine.writeWord(clock, 0x81);
+            mediaEngine.writeWord(power, 0x80);
+
+            call(0xB6FE3E62, 1);
+            assert.equal(mediaEngine.readWord(clock), 0x91);
+            call(0x05B2C420, 1);
+            assert.equal(mediaEngine.readWord(power), 0x84);
+            assert.equal(mediaEngine.readWord(reset), 0x14);
+            assert.equal(mediaEngine.readWord(mailbox), 4);
+
+            call(0xB6FE3E62, 0);
+            assert.equal(mediaEngine.readWord(clock), 0x81);
+            call(0x05B2C420, 0);
+            assert.equal(mediaEngine.readWord(power), 0x80);
+            assert.equal(mediaEngine.readWord(reset), 0x34);
+            assert.equal(mediaEngine.readWord(mailbox), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+});

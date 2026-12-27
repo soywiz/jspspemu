@@ -1067,7 +1067,10 @@ export const ModuleKnownFunctionNamesDatabase: any = {
     "sceMeAudio_driver": {},
     "sceMeMemory_driver": {},
     "sceMeCore_driver": {},
-    "sceMePower_driver": {},
+    "sceMePower_driver": {
+        "0x05B2C420": "sceMePowerControlAvcPower",
+        "0xB6FE3E62": "sceMePowerControlDmacplusClock"
+    },
     "sceUmd": {"0x8EF08FCE": "sceUmdWaitDriveStat", "0xC6183D47": "sceUmdActivate", "0xE83742BA": "sceUmdDeactivate"},
     "sceUmdUser": {
         "0x20628E6F": "sceUmdGetErrorStat",

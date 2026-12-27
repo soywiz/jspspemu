@@ -16,8 +16,14 @@ const sysregAddress = 0x1c100000;
 const interruptAddress = 0x1c300000;
 const protectionAddress = 0x1c000000;
 const resetRegister = 0x4c;
+const busClockRegister = 0x50;
+const avcPowerRegister = 0x70;
+const avcPowerMailbox = 0x718;
 const resetMediaEngine = 1 << 2;
 const resetVme = 1 << 4;
+const resetAvc = 1 << 5;
+const dmacPlusBusClock = 1 << 4;
+const avcPower = 1 << 2;
 const mediaEngineEntry = 0xbfc00040;
 const haltOpcode = 0x70000000;
 const engineClockMHz = 222;
@@ -119,8 +125,28 @@ export class MediaEngine implements WordMmio {
         this.heap?.childPartitions.find(block => block.allocated && block.low === address)?.deallocate();
     }
 
+    setDmacPlusClock(enabled: boolean) {
+        const clock = this.system[busClockRegister >>> 2];
+        this.system[busClockRegister >>> 2] = enabled ? clock | dmacPlusBusClock : clock & ~dmacPlusBusClock;
+    }
+
+    setAvcPower(enabled: boolean) {
+        const power = this.system[avcPowerRegister >>> 2];
+        if (enabled !== !!(power & avcPower)) {
+            const reset = this.system[resetRegister >>> 2];
+            if (enabled) {
+                this.system[avcPowerRegister >>> 2] = power | avcPower;
+                this.system[resetRegister >>> 2] = reset & ~resetAvc;
+            } else {
+                this.system[resetRegister >>> 2] = reset | resetAvc;
+                this.system[avcPowerRegister >>> 2] = power & ~avcPower;
+            }
+        }
+        this.boot[avcPowerMailbox >>> 2] = this.system[avcPowerRegister >>> 2] & avcPower;
+    }
+
     get vmeClocked() {
-        return !(this.system[resetRegister / 4] & resetVme) && !!(this.system[0x50 / 4] & 0x20) &&
+        return !(this.system[resetRegister / 4] & resetVme) && !!(this.system[busClockRegister / 4] & 0x20) &&
             !!(this.system[0x54 / 4] & 1);
     }
 
