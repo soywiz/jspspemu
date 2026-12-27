@@ -3,7 +3,7 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
-import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager, VFPU_CTRL} from "../../src/core/cpu/cpu_core";
+import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager, VCondition, VFPU_CTRL} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
@@ -324,6 +324,29 @@ describe("cpu_interpreter", () => {
         assert.equal(state.vfprc[VFPU_CTRL.DPREFIX], 0);
     });
 
+    it('compares scalar VFPU registers directly and preserves condition forwarding', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const previous = 0x2a;
+        const pc = 0x08800000;
+        const compare = (condition: VCondition, fast: boolean) => {
+            state.config.vfpuPrecision = fast ? 'fast' : 'accurate';
+            state.vfprc[VFPU_CTRL.CC] = previous;
+            state.vfpuCompareRegisters(condition, 97, 66, VectorSize.Single, pc);
+            assert.equal(state.readVfpuControl(VFPU_CTRL.CC, pc + 4), previous);
+            return state.readVfpuControl(VFPU_CTRL.CC, pc + 8);
+        };
+        for (const [left, right] of [[0x7f800123, 0x7f800000], [0x80000007, 0], [0xbf800000, 0x40000000]]) {
+            state.vfpr_i[97] = left;
+            state.vfpr_i[66] = right;
+            for (let cond = 0; cond < 16; cond++) {
+                const expected = compare(cond, false);
+                Object_definePropertyTemporarilly(state, 'vector_vs', {configurable: true, get() {
+                    throw new Error('Unprefixed scalar VCMP must not use vector scratch');
+                }}, () => assert.equal(compare(cond, true), expected));
+            }
+        }
+    });
+
     it('moves and packs fast vertex lanes directly without losing aliases or the source latch', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';
@@ -531,7 +554,9 @@ describe("cpu_interpreter", () => {
         const run = () => {
             state.setVpfxs(0xe1);
             state.setVpfxd(1 << 9);
-            state.vfpuMultiply(0, 0, 4, size, false);
+            Object_definePropertyTemporarilly(state['vpfxs'], 'transformValues', {
+                configurable: true, value: () => { throw new Error('Read the source swizzle directly from registers'); },
+            }, () => state.vfpuMultiply(0, 0, 4, size, false));
             assert.equal(regs[left[0]], -32);
             assert.equal(regs[left[1]], -4);
             state.setVpfxt(0x1002); // Supplies 2 for the final component of VDIV.

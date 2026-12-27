@@ -166,52 +166,53 @@ export class SyscallManager {
 
 
 class VfpuPrefixRead extends VfpuPrefixBase {
-	//private getSourceIndex(i: number) { return BitUtils.extract(this._info, 0 + i * 2, 2); }
-	//private getSourceAbsolute(i: number) { return BitUtils.extractBool(this._info, 8 + i * 1); }
-	//private getSourceConstant(i: number) { return BitUtils.extractBool(this._info, 12 + i * 1); }
-	//private getSourceNegate(i: number) { return BitUtils.extractBool(this._info, 16 + i * 1); }
-
     hasInvalidSwizzle(lane: number, size: number, clear = 0, force = 0) {
         const info = ((this.enabled ? this.getInfo() : 0xe4) & ~clear) | force;
         return ((info >>> (lane * 2)) & 3) >= size && !(info & (1 << (12 + lane)));
     }
 
-	transformValues(input: Int32Array | number[], output: Int32Array | number[], floatBits = false,
+    transformValues(input: Int32Array | number[], output: Int32Array | number[], floatBits = false,
                     clear = 0, force = 0, length = input.length) {
-		const info = ((this.enabled ? this.getInfo() : 0xe4) & ~clear) | force;
+        if (!this.enabled && !clear && !force) {
+            for (let lane = 0; lane < length; lane++) output[lane] = input[lane];
+            return;
+        }
+        // Snapshot the lanes since the output may be the input array itself.
+        this.transformLanes(input[0] ?? 0, input[1] ?? 0, input[2] ?? 0, input[3] ?? 0, output,
+            ((this.enabled ? this.getInfo() : 0xe4) & ~clear) | force, floatBits, length);
+    }
 
-		if (!this.enabled && !clear && !force) {
-			for (let n = 0; n < length; n++) output[n] = input[n];
-		} else {
-            // Swizzles only address four lanes. Keep the original values even
-            // when the destination view overlaps the input.
-            const x = input[0] ?? 0, y = input[1] ?? 0, z = input[2] ?? 0, w = input[3] ?? 0;
-			for (let n = 0; n < length; n++) {
-				//const sourceIndex = this.getSourceIndex(n);
-				//const sourceAbsolute = this.getSourceAbsolute(n);
-				//const sourceConstant = this.getSourceConstant(n);
-				//const sourceNegate = this.getSourceNegate(n);
+    readRegisterBits(input: Int32Array, registers: readonly number[], output: number[], clear: number, force: number) {
+        const size = registers.length;
+        const x = input[registers[0]], y = size >= 2 ? input[registers[1]] : 0;
+        const z = size >= 3 ? input[registers[2]] : 0, w = size >= 4 ? input[registers[3]] : 0;
+        const info = ((this.enabled ? this.getInfo() : 0xe4) & ~clear) | force;
+        if (info === 0xe4) {
+            output[0] = x; output[1] = y; output[2] = z; output[3] = w;
+        } else {
+            this.transformLanes(x, y, z, w, output, info, true, 4);
+        }
+    }
 
-				const sourceIndex = (info >> (0 + n * 2)) & 3;
-				const sourceAbsolute = (info >> (8 + n * 1)) & 1;
-				const sourceConstant = (info >> (12 + n * 1)) & 1;
-				const sourceNegate = (info >> (16 + n * 1)) & 1;
-
-				let value: number;
-				if (sourceConstant) {
-                    value = vfpuPrefixConstant(sourceIndex, sourceAbsolute);
-                    if (floatBits) value = MathFloat.reinterpretFloatAsInt(value);
-				} else {
-					//debugger;
-					value = sourceIndex === 0 ? x : sourceIndex === 1 ? y : sourceIndex === 2 ? z : w;
-					if (sourceAbsolute) value = floatBits ? value & 0x7fffffff : Math.abs(value);
-				}
-
-				if (sourceNegate) value = floatBits ? value ^ 0x80000000 : MathFloat.neg(value);
-				output[n] = value;
-			}
-		}
-	}
+    private transformLanes(x: number, y: number, z: number, w: number, output: Int32Array | number[],
+                           info: number, floatBits: boolean, length: number) {
+        for (let lane = 0; lane < length; lane++) {
+            const index = (info >>> (2 * lane)) & 3;
+            const absolute = (info >>> (8 + lane)) & 1;
+            const constant = (info >>> (12 + lane)) & 1;
+            const negate = (info >>> (16 + lane)) & 1;
+            let value: number;
+            if (constant) {
+                value = vfpuPrefixConstant(index, absolute);
+                if (floatBits) value = MathFloat.reinterpretFloatAsInt(value);
+            } else {
+                value = index === 0 ? x : index === 1 ? y : index === 2 ? z : w;
+                if (absolute) value = floatBits ? value & 0x7fffffff : Math.abs(value);
+            }
+            if (negate) value = floatBits ? value ^ 0x80000000 : MathFloat.neg(value);
+            output[lane] = value;
+        }
+    }
 }
 
 class VfpuPrefixWrite extends VfpuPrefixBase {
@@ -284,6 +285,27 @@ const vfpuRounding = [Math.rint, Math.trunc, Math.ceil, Math.floor];
 
 function dotOperand(value: number) {
     return Math.abs(value) < minNormalFloat ? 0 : value;
+}
+
+function compareVfpuLane(cond: VCondition, s: number, t: number) {
+    switch (cond) {
+        case VCondition.EQ: return s === t;
+        case VCondition.LT: return s < t;
+        case VCondition.LE: return s <= t;
+        case VCondition.TR: return true;
+        case VCondition.NE: return s !== t;
+        case VCondition.GE: return s >= t;
+        case VCondition.GT: return s > t;
+        case VCondition.EZ: return s === 0;
+        case VCondition.EN: return MathFloat.isnan(s);
+        case VCondition.EI: return MathFloat.isinf(s);
+        case VCondition.ES: return MathFloat.isnanorinf(s);
+        case VCondition.NZ: return s !== 0;
+        case VCondition.NN: return !MathFloat.isnan(s);
+        case VCondition.NI: return !MathFloat.isinf(s);
+        case VCondition.NS: return !MathFloat.isnanorinf(s);
+        default: return false;
+    }
 }
 
 function arithmeticOperand(value: number) {
@@ -670,8 +692,13 @@ export class CpuState extends Instruction {
     }
 
     vfpuCompareRegisters(cond: VCondition, source: number, target: number, size: VectorSize, pc: number) {
-        const vs = getVectorRegs(source, size), vt = getVectorRegs(target, size);
         const input = this.vfpr;
+        if (size === VectorSize.Single && this.fastVfpuWithoutPrefixes) {
+            const s = dotOperand(input[source & 127]), t = dotOperand(input[target & 127]);
+            this.writeVfpuCondition(Number(compareVfpuLane(cond, s, t)), 1, pc);
+            return;
+        }
+        const vs = getVectorRegs(source, size), vt = getVectorRegs(target, size);
         if (this.vpfxs.enabled) this.readVfpuCompareOperand(vs, this.vpfxs, this.vector_vs, size);
         else for (let lane = 0; lane < size; lane++) this.vector_vs[lane] = input[vs[lane]];
         if (this.vpfxt.enabled) this.readVfpuCompareOperand(vt, this.vpfxt, this.vector_vt, size);
@@ -687,48 +714,19 @@ export class CpuState extends Instruction {
     }
     private compareVfpuLanes(cond: VCondition, vectorSize: number, pc: number) {
         let cc = 0;
-        let or_val = 0;
-        let and_val = 1;
-        let affected_bits = (1 << 4) | (1 << 5);  // 4 and 5
-
         for (let i = 0; i < vectorSize; i++) {
-            const s = Math.abs(this.vector_vs[i]) < 2 ** -126 ? 0 : this.vector_vs[i];
-            const t = Math.abs(this.vector_vt[i]) < 2 ** -126 ? 0 : this.vector_vt[i];
-            let c = false;
-            switch (cond) {
-                case VCondition.FL: c = false; break;
-                case VCondition.EQ: c = s === t; break;
-                case VCondition.LT: c = s < t; break;
-                case VCondition.LE: c = s <= t; break;
-
-                case VCondition.TR: c = true; break;
-                case VCondition.NE: c = s !== t; break;
-                case VCondition.GE: c = s >= t; break;
-                case VCondition.GT: c = s > t; break;
-
-                case VCondition.EZ: c = s === 0; break;
-                case VCondition.EN: c = MathFloat.isnan(s); break;
-                case VCondition.EI: c = MathFloat.isinf(s); break;
-                case VCondition.ES: c = MathFloat.isnanorinf(s); break;
-                     
-                case VCondition.NZ: c = s !== 0; break;
-                case VCondition.NN: c = !MathFloat.isnan(s); break;
-                case VCondition.NI: c = !MathFloat.isinf(s); break;
-                case VCondition.NS: c = !MathFloat.isnanorinf(s); break;
-            }
-            const c_i = (c ? 1 : 0);
-            cc |= (c_i << i);
-            or_val |= c_i;
-            and_val &= c_i;
-            affected_bits |= 1 << i;
+            cc |= Number(compareVfpuLane(cond, dotOperand(this.vector_vs[i]), dotOperand(this.vector_vt[i]))) << i;
         }
+        this.writeVfpuCondition(cc, (1 << vectorSize) - 1, pc);
+        this.eatPrefixes();
+    }
 
+    private writeVfpuCondition(cc: number, lanes: number, pc: number) {
         // vcmp forwards its result to branches immediately. A following mfvc reads the pre-compare value.
-        this.vfpuReadPreviousCc = this.vfprc[VFPU_CTRL.CC];
+        const previous = this.vfpuReadPreviousCc = this.vfprc[VFPU_CTRL.CC];
         this.vfpuReadHazardPc = pc + 4;
         this.vfpuBranchWritePc = -1;
-        this.vfprc[VFPU_CTRL.CC] = (this.vfpuReadPreviousCc & ~affected_bits) | ((cc | (or_val << 4) | (and_val << 5)) & affected_bits);
-        this.eatPrefixes();
+        this.vfprc[VFPU_CTRL.CC] = (previous & ~(lanes | 0x30)) | cc | (cc ? 0x10 : 0) | (cc === lanes ? 0x20 : 0);
     }
 
     nPC: number = 4;
@@ -1654,12 +1652,7 @@ export class CpuState extends Instruction {
     }
 
     private readVfpuScratch(output: number[], source: number, size: VectorSize, prefix: VfpuPrefixRead, clear = 0, force = 0) {
-        const registers = getVectorRegs(source, size);
-        const transform = prefix.enabled || clear !== 0 || force !== 0;
-        const input = transform ? CpuState.vfpuScratchInput : output;
-        for (let lane = 0; lane < size; lane++) input[lane] = this.vfpr_i[registers[lane]];
-        for (let lane = size; lane < 4; lane++) input[lane] = 0;
-        if (transform) prefix.transformValues(input, output, true, clear, force);
+        prefix.readRegisterBits(this.vfpr_i, getVectorRegs(source, size), output, clear, force);
     }
 
     private readLatchedVfpuSource(source: number, size: VectorSize, replayInvalid: boolean) {
@@ -2351,9 +2344,16 @@ export class CpuState extends Instruction {
 
     vfpuMinMax(destination: number, source: number, target: number, size: VectorSize, maximum: boolean) {
         if (this.fastVfpuWithoutPrefixes) {
+            const bits = this.vfpr_i;
+            if (size === VectorSize.Single) {
+                const a = bits[source & 127], b = bits[target & 127];
+                const order = vfpuMinMaxKey(a) - vfpuMinMaxKey(b);
+                bits[destination & 127] = (maximum ? order > 0 : order < 0) ? a : b;
+                return;
+            }
             const s = getVectorRegs(source, size), t = getVectorRegs(target, size);
             const out = getVectorRegs(destination, size);
-            const bits = this.vfpr_i, result = CpuState.vfpuScratchLeft;
+            const result = CpuState.vfpuScratchLeft;
             // Select the original bits (T wins ties) before writing overlapping registers.
             for (let lane = 0; lane < size; lane++) {
                 const a = bits[s[lane]], b = bits[t[lane]];
