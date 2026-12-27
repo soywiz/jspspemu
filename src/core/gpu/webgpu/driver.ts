@@ -587,9 +587,24 @@ export class WebGpuPspDrawDriver {
     transformMatrix2d = mat4.create();
 
     private setMatrices(projectionMatrix: Float32Array, viewMatrix: Float32Array, worldMatrix: Float32Array) {
-        if (projectionMatrix.every((value, index) => value === this.projectionMatrix[index]) &&
-            viewMatrix.every((value, index) => value === this.viewMatrix[MAT4_3_IDX[index]]) &&
-            worldMatrix.every((value, index) => value === this.worldMatrix[MAT4_3_IDX[index]])) return;
+        // Most consecutive draws share the matrices. Compare the packed view
+        // and world inputs in one pass through their common index mapping.
+        const previousProjection = this.projectionMatrix, previousView = this.viewMatrix, previousWorld = this.worldMatrix;
+        let unchanged = true;
+        for (let i = 0; i < 16; i++) {
+            if (projectionMatrix[i] === previousProjection[i]) continue;
+            unchanged = false;
+            break;
+        }
+        if (unchanged) {
+            for (let i = 0; i < 12; i++) {
+                const index = MAT4_3_IDX[i];
+                if (viewMatrix[i] === previousView[index] && worldMatrix[i] === previousWorld[index]) continue;
+                unchanged = false;
+                break;
+            }
+            if (unchanged) return;
+        }
         mat4.from4x4(this.projectionMatrix, projectionMatrix);
         mat4.from4x3(this.viewMatrix, viewMatrix);
         mat4.from4x3(this.worldMatrix, worldMatrix);

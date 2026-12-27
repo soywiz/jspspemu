@@ -2463,6 +2463,37 @@ describe('gpu', () => {
         assert.equal(fences, 3);
     });
 
+    it('checks packed GE matrices without per-element callbacks and updates changed transforms', () => {
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            projectionMatrix: mat4.create(), viewMatrix: mat4.create(), worldMatrix: mat4.create(),
+            worldViewMatrix: mat4.create(), transformMatrix: mat4.create(),
+        }) as {setMatrices(projection: Float32Array, view: Float32Array, world: Float32Array): void; transformMatrix: Float32Array};
+        const projection = mat4.create();
+        const view = Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
+        const world = view.slice();
+        let comparisons = 0;
+        for (const matrix of [projection, view, world]) {
+            const every = matrix.every;
+            matrix.every = function (callback, thisArg) {
+                comparisons++;
+                return every.call(this, callback, thisArg);
+            };
+        }
+
+        driver.setMatrices(projection, view, world);
+        assert.equal(driver.transformMatrix[12], 0);
+        world[9] = 3;
+        driver.setMatrices(projection, view, world);
+        assert.equal(driver.transformMatrix[12], 3);
+        view[9] = 4;
+        driver.setMatrices(projection, view, world);
+        assert.equal(driver.transformMatrix[12], 7);
+        projection[0] = 2;
+        driver.setMatrices(projection, view, world);
+        assert.equal(driver.transformMatrix[12], 14);
+        assert.equal(comparisons, 0);
+    });
+
     it('sets up texture planes without sorting triangle vertices', () => {
         const samples = [
             {points: [[5, 2], [1, 4], [2, 11]], rightEdge: true, base: 647591168, dx: -6361264, dy: -3285488},
