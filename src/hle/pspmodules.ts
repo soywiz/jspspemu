@@ -22,6 +22,7 @@ import * as sceParseUri from './module/sceParseUri';
 import * as sceImpose from './module/sceImpose';
 import * as sceJpeg from './module/sceJpeg';
 import * as sceUsbCam from './module/sceUsbCam';
+import * as sceUsbGps from './module/sceUsbGps';
 import * as sceLibFont from './module/sceLibFont';
 import * as sceMp3 from './module/sceMp3';
 import * as sceMeMemory from './module/sceMeMemory';
@@ -115,6 +116,7 @@ function registerModules(manager: ModuleManager) {
     manager.registerAlias('sceImpose_driver', 'sceImpose');
 	manager.registerModule(sceJpeg);
     manager.registerModule(sceUsbCam);
+    manager.registerModule(sceUsbGps);
 	manager.registerModule(sceLibFont);
 	manager.registerAlias('sceLibFttt', 'sceLibFont');
 	manager.registerAlias('sceFont', 'sceLibFont');
