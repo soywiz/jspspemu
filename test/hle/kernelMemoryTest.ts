@@ -114,5 +114,46 @@ describe('PSP kernel memory exports', () => {
             assert.equal(memory.lwu(pointer + 84), 2);
             assert.equal(kernel(0xEF29061C), pointer);
         });
+
+        it(`creates and removes kernel UID types with real inheritance records on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const kernel = (nid: number, ...args: number[]) => call('SysMemForKernel', nid, ...args);
+            const name = 0x08830000, childName = name + 32, result = name + 64, table = name + 96;
+            memory.getPointerStream(name, 32)!.writeStringz('Custom');
+            memory.getPointerStream(childName, 32)!.writeStringz('Derived');
+            const uidman = kernel(0x536AD5E1);
+            assert.ok(uidman >= 0x88000000);
+            assert.equal(kernel(0xAC12F678), uidman);
+            const root = memory.lwu(uidman), basic = memory.lwu(uidman + 8);
+            assert.equal(memory.readStringz(memory.lwu(root + 16)), 'Root');
+            assert.equal(memory.readStringz(memory.lwu(basic + 16)), 'Basic');
+            assert.equal(memory.lwu(root + 24), basic);
+            const generation = memory.lwu(uidman + 12);
+            assert.equal(kernel(0x034129FB, name, 5, table, 0, result), 0);
+            const type = memory.lwu(result);
+            const meta = memory.lwu(type + 8);
+            assert.equal(memory.lwu(type), type);
+            assert.equal(memory.lwu(type + 4), type);
+            assert.equal(memory.lwu(type + 12), ((type << 5) | ((generation & 63) << 1) | 1) >>> 0);
+            assert.equal(memory.lbu(type + 20), 9);
+            assert.equal(memory.lbu(type + 21), 7);
+            assert.equal(memory.lwu(type + 28), basic);
+            assert.equal(memory.lwu(type + 32), table);
+            assert.equal(memory.lwu(meta + 28), memory.lwu(basic + 8));
+            assert.equal(memory.readStringz(memory.lwu(meta + 16)), 'MetaCustom');
+            assert.equal(memory.lwu(root + 24), type);
+            assert.equal(kernel(0xFEFC8666, name, 0, 0, 0, result), SceKernelErrors.ERROR_KERNEL_UIDTYPE_ALREADY_EXISTS);
+            assert.equal(kernel(0xAD09C397, childName, childName, 0, 0, 0, result), SceKernelErrors.ERROR_KERNEL_UIDTYPE_NOT_FOUND);
+            assert.equal(kernel(0xD222DAA7, name, childName, 4, 0, 0, result), 0);
+            const derived = memory.lwu(result);
+            assert.equal(memory.lwu(derived + 28), type);
+            assert.equal(memory.lbu(derived + 20), 10);
+            assert.equal(memory.lwu(meta + 24), 1);
+            assert.equal(kernel(0x1ECAB5C4, type), SceKernelErrors.ERROR_KERNEL_UIDTYPE_NOT_EMPTY);
+            assert.equal(kernel(0xD1BAB054, derived), 0);
+            assert.equal(memory.lwu(meta + 24), 0);
+            assert.equal(kernel(0x1ECAB5C4, type), 0);
+            assert.equal(memory.lwu(root + 24), basic);
+        });
     }
 });

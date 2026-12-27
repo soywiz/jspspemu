@@ -4,6 +4,7 @@ import {MathUtils} from '../../global/math';
 import {Stream} from '../../global/stream';
 import {UidCollection} from '../../global/utils';
 import {memoryBlockAlignment, MemoryAnchor, MemoryPartition, OutOfMemoryError} from '../manager/memory';
+import {KernelUidTypes} from '../manager/uidtypes';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, nativeFunction, PTR, STRING, U32} from '../utils';
 import {registerStateTypes} from "../../global/state_callback";
@@ -73,6 +74,7 @@ class KernelHeap {
 export class SysMemForKernel {
     private readonly heaps = new UidCollection<KernelHeap>(1, false);
     private gameInfo?: MemoryPartition;
+    private uidTypes?: KernelUidTypes;
 
     constructor(private context: EmulatorContext) { }
 
@@ -358,6 +360,29 @@ export class SysMemForKernel {
         memory.sw(address + 4, memory.lwu(address + 4) | 0x200);
         return 0;
     }
+
+    private get uidManager() { return this.uidTypes ??= new KernelUidTypes(this.context); }
+
+    @nativeFunction(0x536AD5E1, 150)
+    @nativeFunction(0xAC12F678, 660)
+    @U32 sceKernelGetUidmanCB() { return this.uidManager.getAddress(); }
+
+    @nativeFunction(0xFEFC8666, 100)
+    @nativeFunction(0x034129FB, 660)
+    @U32 sceKernelCreateUIDtype(@STRING name: string | null, @I32 size: number, @U32 table: number, @U32 metaTable: number, @U32 output: number) {
+        return this.uidManager.create('Basic', name, size, table, metaTable, output);
+    }
+
+    @nativeFunction(0xAD09C397, 100)
+    @nativeFunction(0xD222DAA7, 660)
+    @U32 sceKernelCreateUIDtypeInherit(@STRING parent: string | null, @STRING name: string | null, @I32 size: number,
+        @U32 table: number, @U32 metaTable: number, @U32 output: number) {
+        return this.uidManager.create(parent, name, size, table, metaTable, output);
+    }
+
+    @nativeFunction(0xD1BAB054, 100)
+    @nativeFunction(0x1ECAB5C4, 660)
+    @U32 sceKernelDeleteUIDtype(@U32 address: number) { return this.uidManager.delete(address); }
 }
 
-registerStateTypes('hle.sysmem', {KernelHeap});
+registerStateTypes('hle.sysmem', {KernelHeap, KernelUidTypes});
