@@ -1,21 +1,32 @@
 import type {CameraFormat} from '../../core/camera';
 import type {EmulatorContext} from '../../emu/context';
 import {AcceptCallbacks} from '../../global/utils';
+import type {Stream} from '../../global/stream';
+import {registerStateCallback} from '../../global/state_callback';
+import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import type {Thread} from '../manager/thread';
-import {I32, nativeFunction, STRING, THREAD, U32} from '../utils';
+import {KernelWaitQueue} from '../manager/waitqueue';
+import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 
 const cameraProduct = 0x282;
 const microphoneProduct = 0x25B;
 
+interface UsbStateRequest { mask: number; mode: number; }
+
 export class sceUsb {
+    private static readonly resumeWait = registerStateCallback('usb.resumeWait', (
+        {usb, request}: {usb: sceUsb, request: UsbStateRequest},
+    ) => usb.matchState(request));
     private drivers = new Set<string>();
     private product = 0;
+    private waiters?: KernelWaitQueue<UsbStateRequest>;
 
-    constructor(private context: EmulatorContext) {}
+    constructor(private context: EmulatorContext) { context.usb = this; }
 
     @nativeFunction(0xAE5DE6AF, 150)
     @I32 sceUsbStart(@STRING driver: string, @U32 size: number, @U32 args: number) {
         this.drivers.add(driver);
+        this.updateState();
         return 0;
     }
 
@@ -26,6 +37,7 @@ export class sceUsb {
                 (this.product === microphoneProduct && driver === 'USBMicDriver')) {
             this.sceUsbDeactivate(this.product);
         }
+        this.updateState();
         return 0;
     }
 
@@ -37,26 +49,74 @@ export class sceUsb {
             this.context.moduleManager.getByName('sceUsbCam').getInstance(sceUsbCam)!.activate();
         }
         if (product === microphoneProduct && this.drivers.has('USBMicDriver')) this.context.microphone?.offer();
+        this.updateState();
         return 0;
     }
 
     @nativeFunction(0xC572A9C8, 150)
     @I32 sceUsbDeactivate(@U32 product: number) {
         if (this.product === product) {
+            this.product = 0;
             if (product === cameraProduct) this.context.usbCam?.deactivate();
             if (product === microphoneProduct) this.context.microphone?.close();
-            this.product = 0;
+            this.updateState();
         }
         return 0;
     }
 
     @nativeFunction(0xC21645A4, 150)
-    @I32 sceUsbGetState() {
-        if (!this.drivers.size) return 0x80243007;
+    @I32 sceUsbGetState() { return this.currentState() || 0x80243007; }
+
+    private currentState() {
+        if (!this.drivers.size) return 0;
         const microphone = this.product === microphoneProduct && this.drivers.has('USBMicDriver') ? this.context.microphone : undefined;
         microphone?.offer();
         const connected = (this.product === cameraProduct && this.context.camera?.connected) || microphone?.connected;
         return 2 | (connected ? 0x20 : 0x10) | (this.product ? 0x200 : 0x100);
+    }
+
+    private matchState(request: UsbStateRequest, state = this.currentState()) {
+        const match = state & request.mask;
+        if (request.mode === 0 ? match === request.mask : match !== 0) return state;
+    }
+
+    updateState() {
+        const waiters = this.waiters;
+        if (!waiters || !this.context.threadManager.running) return;
+        const state = this.currentState();
+        waiters.cleanup();
+        for (const waiter of waiters.entries.slice()) {
+            if (this.matchState(waiter.value, state) !== undefined) waiter.finish(state);
+        }
+    }
+
+    private waitState(mask: number, mode: number, timeout: Stream | null, thread: Thread, callbacks: AcceptCallbacks) {
+        if (mode > 1) return Errors.ERROR_KERNEL_ILLEGAL_MODE;
+        if (!mask) return Errors.ERROR_KERNEL_EVENT_FLAG_ILLEGAL_WAIT_PATTERN;
+        if (timeout && ((timeout.byteOffset & 3) || timeout.available < 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const request = {mask, mode};
+        const state = this.matchState(request);
+        if (state !== undefined) {
+            if (callbacks === AcceptCallbacks.YES) this.context.callbackManager.runPendingFromSyscall(thread, state);
+            return state;
+        }
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        this.context.usb = this;
+        const waiters = this.waiters ??= new KernelWaitQueue(this, 'sceUsbWaitState');
+        return waiters.wait(thread, request, timeout, callbacks, {
+            timeoutResult: Errors.ERROR_USB_WAIT_TIMEOUT,
+            resume: sceUsb.resumeWait({usb: this, request}),
+        });
+    }
+
+    @nativeFunction(0x5BE0E002, 150, {disableInsideInterrupt: true})
+    @I32 sceUsbWaitState(@U32 mask: number, @U32 mode: number, @PTR timeout: Stream | null, @THREAD thread: Thread) {
+        return this.waitState(mask, mode, timeout, thread, AcceptCallbacks.NO);
+    }
+
+    @nativeFunction(0x616F2B61, 150, {disableInsideInterrupt: true})
+    @I32 sceUsbWaitStateCB(@U32 mask: number, @U32 mode: number, @PTR timeout: Stream | null, @THREAD thread: Thread) {
+        return this.waitState(mask, mode, timeout, thread, AcceptCallbacks.YES);
     }
 }
 

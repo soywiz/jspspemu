@@ -7,6 +7,7 @@ export type MicrophoneInput =
 // Keep live PCM outside the PSP state. Bound the queue if guest capture falls behind.
 export class MicrophonePort {
     onRequest?: (token?: number) => void;
+    onConnectionChanged?: () => void;
     private generation = 0;
     private token?: number;
     private queue = new Float32Array(0);
@@ -25,8 +26,10 @@ export class MicrophonePort {
     close() {
         if (this.token === undefined) return;
         this.token = undefined;
+        const wasConnected = this.connected;
         this.clear();
         this.onRequest?.();
+        if (wasConnected) this.onConnectionChanged?.();
     }
 
     private clear() {
@@ -37,8 +40,10 @@ export class MicrophonePort {
     receive(input: MicrophoneInput) {
         if (input.token !== this.token) return;
         if ('connected' in input) {
+            const changed = this.connected !== input.connected;
             if (input.connected) this.connected = true;
             else this.clear();
+            if (changed) this.onConnectionChanged?.();
             return;
         }
         const {sampleRate, samples} = input;

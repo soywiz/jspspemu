@@ -1,6 +1,8 @@
 import {Emulator} from '../../src/emu/emulator';
 import {sceUsb, sceUsbCam} from '../../src/hle/module/sceUsbCam';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
 
 function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) => void) {
     const emulator = new Emulator();
@@ -16,6 +18,58 @@ function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) =
 }
 
 describe('USB camera', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`waits for PSP USB state changes and timeout on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('USB waiter', 0, 0x20, 0x2000);
+                const controller = threadManager.create('USB controller', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const control = syscallFixture(interpreted, emulator.context, controller.state).call;
+                const usb = (nid: number, ...args: number[]) => call('sceUsb', nid, ...args);
+                const driver = 0x08830000, timeout = driver + 32;
+                memory.getPointerStream(driver, 32)!.writeStringz('USBCamDriver');
+                let token = 0;
+                emulator.camera.onRequest = request => token = request?.token ?? 0;
+                assert.equal(control('sceUsb', 0xAE5DE6AF, driver, 0, 0), 0);
+                assert.equal(control('sceUsb', 0x586DB82C, 0x282), 0);
+                assert.ok(token > 0);
+                assert.equal(usb(0x5BE0E002, 0, 0, 0), SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_ILLEGAL_WAIT_PATTERN);
+                assert.equal(usb(0x5BE0E002, 0x20, 2, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MODE);
+                memory.sw(timeout, 5000);
+                usb(0x5BE0E002, 0x20, 0, timeout);
+                assert.ok(thread.waitingPromise);
+                emulator.camera.receive({token, connected: true});
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 0x222);
+                assert.ok(memory.lwu(timeout) > 0);
+                assert.equal(usb(0x616F2B61, 0x120, 1, 0), 0x222);
+
+                usb(0x616F2B61, 0x110, 0, 0);
+                assert.ok(thread.waitingPromise);
+                assert.equal(control('sceUsb', 0xC572A9C8, 0x282), 0);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 0x112);
+                memory.sw(timeout, 1000);
+                usb(0x5BE0E002, 0x20, 1, timeout);
+                assert.ok(thread.waitingPromise);
+                threadManager.clock.advanceMicroseconds(2000);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0 >>> 0, 0x80243008);
+                assert.equal(memory.lwu(timeout), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+
     it('links the PSP camera video and audio imports even without a host device', () => {
         withCamera(emulator => {
             const modules = emulator.context.moduleManager;

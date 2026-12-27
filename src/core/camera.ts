@@ -19,6 +19,7 @@ export interface CameraInput {
 // Live host resource. Only the guest's USB state and transfer buffers belong in snapshots.
 export class CameraPort {
     onRequest?: (request?: CameraRequest) => void;
+    onConnectionChanged?: () => void;
     private generation = 0;
     private request?: CameraRequest;
     connected = false;
@@ -33,17 +34,21 @@ export class CameraPort {
 
     receive(input: CameraInput) {
         if (input.token !== this.request?.token) return;
+        const changed = this.connected !== input.connected;
         this.connected = input.connected;
         if (!input.connected) this.frame = undefined;
         else if (input.jpeg && this.request.format && input.jpeg.length <= this.request.format.maxBytes) {
             this.frame = input.jpeg;
         }
+        if (changed) this.onConnectionChanged?.();
     }
 
     close() {
         if (!this.request) return;
         this.request = this.frame = undefined;
+        const wasConnected = this.connected;
         this.connected = false;
         this.onRequest?.();
+        if (wasConnected) this.onConnectionChanged?.();
     }
 }

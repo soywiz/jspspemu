@@ -147,6 +147,9 @@ export class Emulator {
 	constructor(memory?: Memory, private readonly storageKey = 'psp_storage', private readonly followHostTime = false) {
         this.automaticRam = !memory;
         this.memory = memory ?? getMemoryInstance();
+        const usbConnectionChanged = () => this.context?.usb?.updateState();
+        this.camera.onConnectionChanged = usbConnectionChanged;
+        this.microphone.onConnectionChanged = usbConnectionChanged;
 	}
 
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();

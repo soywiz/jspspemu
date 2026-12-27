@@ -18,7 +18,7 @@ import {KernelObjects} from "../hle/manager/kernelobjects";
 import {FileManager} from "../hle/manager/file";
 import {Interop} from "../hle/manager/interop";
 import type {sceJpeg} from "../hle/module/sceJpeg";
-import type {sceUsbCam} from "../hle/module/sceUsbCam";
+import type {sceUsb, sceUsbCam} from "../hle/module/sceUsbCam";
 import type {CameraPort} from "../core/camera";
 import type {MicrophonePort} from "../core/microphone";
 import type {GpsPort} from "../core/gps";
@@ -177,6 +177,7 @@ export class EmulatorContext {
     camera?: CameraPort;
     microphone?: MicrophonePort;
     gps?: GpsPort;
+    usb?: sceUsb;
     usbCam?: sceUsbCam;
     usbGps?: sceUsbGps;
     audiocodec?: sceAudiocodec;
