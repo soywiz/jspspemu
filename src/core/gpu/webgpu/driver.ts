@@ -1520,13 +1520,17 @@ export class WebGpuPspDrawDriver {
                 }
             }
         };
-        // A non-overlapping grid reads the same destination in every triangle.
-        // Share one copy while keeping the GE blend equation and dither order.
-        const sharedFeedback = colorFeedback && (!!groupedBounds || (mesh && !this.preciseBlending &&
+        // An RGB565 color mask preserves the packed bits it reads, even when
+        // the next triangle overlaps. With no blend or logic op reading the
+        // writable bits, the entire draw can share the original destination.
+        const sharedMask = !this.preciseBlending && format === PixelFormat.RGBA_5650 && vs.transform2D &&
+            triangle && !blending && logicOp === 3 && !texturePlanes;
+        // Non-overlapping geometry can also share the destination snapshot.
+        const sharedFeedback = colorFeedback && (sharedMask || !!groupedBounds || (mesh && !this.preciseBlending &&
             primType === PrimitiveType.TriangleStrip && !texturePlanes && !nibble &&
             isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix)));
         if (stencilOnlyBlend) this.commands.copyDepthStencil(true);
-        if (colorFeedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
+        if (colorFeedback && !sharedFeedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
             !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
             vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&
             drawThroughStrip(input, vs, elements, draw)) return;

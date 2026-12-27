@@ -7,7 +7,7 @@ import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {Framebuffer, ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, type LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
-import {WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
+import {primitiveIndices, WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
 import {PixelFormat} from '../src/core/pixelformat';
 import {MathFloat} from '../src/global/math';
@@ -765,6 +765,59 @@ describe('WebGPU scaled edges', () => {
                 assert.ok(reference(10, 10) > 0 && reference(10, 10) < 0xffffff);
                 if (fold) assert.ok(reference(30, 8) < reference(6, 17));
                 for (let y = 0; y < 48; y++) for (let x = 0; x < 88; x++) assert.equal(fast(x, y), reference(x, y));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
+    it('reuses RGB565 feedback for overlapping triangles that preserve the low framebuffer bits', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = 0x80011c; // Through, RGBA8888, signed short positions.
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.FRAMEBUFWIDTH] = 0x040040;
+        data[Op.SCISSOR2] = data[Op.REGION2] = 63 | (63 << 10);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            const draw = async (grouped: boolean) => {
+                driver.preciseBlending = false;
+                copies = 0;
+                buffer.reset();
+                data[Op.PMSKC] = 0;
+                const background = Int16Array.of(0x55aa, 0xff48, 0, 0, 0, 0, 0x55aa, 0xff48, 64, 64, 0, 0);
+                buffer.addSpriteVertices(new Uint8Array(background.buffer), 2, new VertexInfo().setState(state));
+                const base = buffer.createBatch(state, PrimitiveType.Sprites);
+                data[Op.PMSKC] = 0x0fffff;
+                const points = [[4,4], [4,22], [22,4], [22,22], [42,4], [42,22], [4,4]];
+                const vertices = points.map(([x,y], i) => [0xffff, 0xff00 | i * 0x20, x, y, 0, 0]);
+                const batches = [base];
+                const add = (indices: Uint32Array, primitive: PrimitiveType) => {
+                    const input = new Int16Array(Array.from(indices).flatMap(index => vertices[index]));
+                    buffer.addVertices(new Uint8Array(input.buffer), indices.length, input.byteLength);
+                    batches.push(buffer.createBatch(state, primitive));
+                };
+                const indices = Uint32Array.from(points, (_, i) => i);
+                if (grouped) add(indices, PrimitiveType.TriangleStrip);
+                else {
+                    const triangles = primitiveIndices(PrimitiveType.TriangleStrip, indices, false);
+                    for (let i = 0; i < triangles.length; i += 3) add(triangles.subarray(i, i + 3), PrimitiveType.Triangles);
+                }
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+                assert.equal(copies, grouped ? 1 : 5);
+                return pixels(driver);
+            };
+            for (const scale of [1, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                const reference = await draw(false), fast = await draw(true);
+                assert.ok(reference(10 * scale, 10 * scale) !== reference(30 * scale, 10 * scale));
+                for (let y = 0; y < 24 * scale; y++) for (let x = 0; x < 44 * scale; x++) {
+                    assert.equal(fast(x, y), reference(x, y));
+                }
             }
         } finally {
             driver.dispose();
