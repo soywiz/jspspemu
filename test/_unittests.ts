@@ -23,6 +23,7 @@ import './hle/audioInputTest';
 import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/hashRandomTest';
+import './hle/httpParsingTest';
 import './hle/fontTest';
 import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
