@@ -1102,6 +1102,8 @@ describe('WebGPU scaled edges', () => {
         data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
         data[Op.PSM] = PixelFormat.RGBA_4444;
         data[Op.ALPHA] = 0x32;
+        // Dithering with a zero matrix keeps translucent layers on the feedback path.
+        data[Op.DITHERENABLE] = 1;
         data[Op.MATERIALUPDATE] = 7; // With no vertex color the material stays in use.
         data[Op.MATERIALALPHA] = data[Op.AMBIENTALPHA] = 255;
         data[Op.AMBIENTCOLOR] = data[Op.MATERIALAMBIENT] = 0xffffff;
@@ -1156,6 +1158,7 @@ describe('WebGPU scaled edges', () => {
         data[Op.VERTEXTYPE] = NumericEnum.Float << 7;
         data[Op.PSM] = PixelFormat.RGBA_4444;
         data[Op.ALPHA] = 0x32;
+        data[Op.DITHERENABLE] = 1;
         const layer = (input: number[]) => {
             const vertices = Float32Array.from(input);
             buffer.addVertices(new Uint8Array(vertices.buffer), 3, vertices.byteLength);
@@ -1204,6 +1207,7 @@ describe('WebGPU scaled edges', () => {
         data[Op.VERTEXTYPE] = NumericEnum.Float << 7;
         data[Op.PSM] = PixelFormat.RGBA_4444;
         data[Op.ALPHA] = 0x32;
+        data[Op.DITHERENABLE] = 1;
         const strip = (input: number[]) => {
             const vertices = Float32Array.from(input);
             buffer.addVertices(new Uint8Array(vertices.buffer), vertices.length / 3, vertices.byteLength);
@@ -1309,6 +1313,47 @@ describe('WebGPU scaled edges', () => {
         };
         return {memory, buffer, data, layer};
     }
+
+    it('blends translucent RGBA4444 layers directly in fast mode', async () => {
+        const {memory, buffer, data, layer} = alphaRamp();
+        data[Op.PSM] = PixelFormat.RGBA_4444;
+        data[Op.ALPHA] = 0x32;
+        const background = layer(false);
+        const address = Memory.MAIN_OFFSET + 0x500;
+        data[Op.TEXADDR0] = address & 0xffffff;
+        for (let alpha = 0; alpha < 256; alpha++) {
+            memory.sw((address + alpha * 4) | 0x40000000, (alpha << 24) | 0x0066cc);
+        }
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, layer(true)]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            let copies = 0;
+            commands.feedback = (rect, stencil) => { copies++; feedback(rect, stencil); };
+            driver.preciseBlending = true;
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal(copies, 1);
+            const reference = await pixels(driver);
+            driver.preciseBlending = false;
+            copies = 0;
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal(copies, 0);
+            const fast = await pixels(driver);
+            for (let alpha = 0; alpha < 256; alpha++) {
+                const x = (alpha % 16) * 4 + 2, y = (alpha >> 4) * 4 + 2;
+                for (const shift of [0, 8, 16]) {
+                    const actual = (fast(x, y) >>> shift) & 255;
+                    const precise = (reference(x, y) >>> shift) & 255;
+                    const source = (0x0066cc >>> shift) & 255, destination = (0x994422 >>> shift) & 255;
+                    const expected = (source * alpha + destination * (255 - alpha)) / 255;
+                    assert.ok(Math.abs(actual - expected) <= 1);
+                    assert.ok(Math.abs(precise - actual) <= 17);
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
 
     it('scales the live destination above and below unity without per-primitive copies in fast mode', async () => {
         const {memory, buffer, data, layer} = alphaRamp();

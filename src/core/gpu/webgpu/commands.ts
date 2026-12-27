@@ -84,10 +84,16 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     const fixedAdd = functionSource === GuBlendingFactor.GU_FIX && unitDestination;
     const alphaEffect = functionSource === GuBlendingFactor.GU_SRC_ALPHA && unitDestination &&
         (equation === GuBlendingEquation.Add || equation === GuBlendingEquation.ReverseSubstract);
+    const rgba4444 = state.drawPixelFormat === PixelFormat.RGBA_4444;
+    const allowFast4444 = rgba4444 && fastBlend16Bit && !precise;
     // Both operands stay on the four-bit grid. For addition, quantizing the
     // weighted source before summing can differ from GE rounding by one step.
-    const fast4444 = state.drawPixelFormat === PixelFormat.RGBA_4444 && fastBlend16Bit && !precise &&
+    const fast4444 = allowFast4444 &&
         (equation === GuBlendingEquation.Max || (alphaEffect && equation === GuBlendingEquation.Add));
+    // The host blend unit can combine these fragments without a destination
+    // copy. Keep the result at host precision until the next framebuffer pack.
+    const fastSourceOver4444 = allowFast4444 && equation === GuBlendingEquation.Add && sourceOver &&
+        functionSource === GuBlendingFactor.GU_SRC_ALPHA && !state.stencil.enabled && !state.dithering.enabled && !state.logicOp.enabled;
     // On 8888, fast source-over applies the dither to the source before
     // hardware blending. Precise mode adds it after blending, even on 8888.
     const fastSourceOver8888 = !precise && state.drawPixelFormat === PixelFormat.RGBA_8888 &&
@@ -98,7 +104,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
     const mask = data[Op.PMSKC] & 0xffffff;
     if (state.clearing || !blending.enabled || equation === GuBlendingEquation.Abs ||
         (state.dithering.enabled && !fastDither && !fastSourceOver8888) ||
-        (state.drawPixelFormat === PixelFormat.RGBA_4444 && !fast4444) ||
+        (rgba4444 && !fast4444 && !fastSourceOver4444) ||
         (state.drawPixelFormat === PixelFormat.RGBA_5650 && (precise || !fastBlend16Bit)) ||
         (mask && (precise || state.drawPixelFormat !== PixelFormat.RGBA_8888 || rgbWriteMask(mask) === undefined)) ||
         (state.logicOp.enabled && (data[Op.LOP] & 15) !== 3)) return undefined;

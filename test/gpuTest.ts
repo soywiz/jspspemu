@@ -7357,6 +7357,28 @@ describe('gpu', () => {
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
+    it('uses native source-over for unmasked RGBA4444 in fast mode', () => {
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_4444;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0x32;
+        const blend = nativeColorBlend(state, false)?.component;
+        assert.equal(blend?.operation, 'add');
+        assert.equal(blend?.srcFactor, 'src-alpha');
+        assert.equal(blend?.dstFactor, 'one-minus-src-alpha');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        assert.equal(nativeColorBlend(state, false, false), undefined);
+        for (const [opcode, value] of [
+            [GpuOpCodes.DITHERENABLE, 1], [GpuOpCodes.STENCILTESTENABLE, 1], [GpuOpCodes.LOGICOPENABLE, 1],
+            [GpuOpCodes.PMSKC, 255], [GpuOpCodes.ALPHA, 0x132], [GpuOpCodes.ALPHA, 0x3a],
+        ]) {
+            const previous = data[opcode];
+            data[opcode] = value;
+            assert.equal(nativeColorBlend(state, false), undefined);
+            data[opcode] = previous;
+        }
+    });
+
     it('adds alpha-weighted RGBA4444 layers directly only with a unit destination in fast mode', () => {
         const state = new GpuState();
         const data = state.data;
@@ -7399,7 +7421,7 @@ describe('gpu', () => {
         data[GpuOpCodes.PMSKC] = 0x80;
         assert.equal(nativeColorBlend(state, false), undefined);
         data[GpuOpCodes.PMSKC] = 0;
-        data[GpuOpCodes.ALPHA] = 0x32;
+        data[GpuOpCodes.ALPHA] = 0x300;
         assert.equal(nativeColorBlend(state, false), undefined);
     });
 
