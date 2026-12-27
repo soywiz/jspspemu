@@ -556,6 +556,30 @@ describe("cpu_interpreter", () => {
         Object_definePropertyTemporarilly(Array.prototype, 'map', {configurable: true, value: allocate}, run);
     });
 
+    it('reuses storage in quaternion multiplication and packed float conversion', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig());
+        const size = VectorSize.Quad, vector = getVectorRegs(0, size), identity = getVectorRegs(4, size);
+        state.vfpr.fill(0);
+        state.vfpr[vector[0]] = 1;
+        state.vfpr[vector[1]] = -2;
+        state.vfpr[vector[2]] = 0.5;
+        state.vfpr[vector[3]] = -0;
+        state.vfpr[identity[3]] = 1;
+        const operations = () => {
+            state.setVpfxd(1 << 8);
+            state.vfpuQuaternionMultiply(0, 0, 4);
+            assert.equal(state.hasVfpuPrefix, false);
+            state.vfpuPackedConvert(0, 0, size, VfpuPackOperation.FloatToHalf);
+            assert.equal(state.vfpr_i[vector[0]] >>> 0, 0xc0003c00);
+            assert.equal(state.vfpr_i[vector[1]] >>> 0, 0x80003800);
+            state.vfpuPackedConvert(0, 0, VectorSize.Pair, VfpuPackOperation.HalfToFloat);
+        };
+        const allocate = () => { throw new Error('VFPU instruction allocated a temporary array'); };
+        Object_definePropertyTemporarilly(Array.prototype, 'map', {configurable: true, value: allocate}, () =>
+            Object_definePropertyTemporarilly(Array.prototype, 'push', {configurable: true, value: allocate}, operations));
+        assert.equal(vector.map(reg => state.vfpr_i[reg] >>> 0).join(), [0x3f800000, 0xc0000000, 0x3f000000, 0x80000000].join());
+    });
+
     it('preserves matrix bits and multiply signs on the fast VFPU path', () => {
         const config = new CpuConfig();
         config.vfpuPrecision = 'fast';

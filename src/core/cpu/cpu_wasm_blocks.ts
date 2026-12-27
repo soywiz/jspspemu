@@ -750,7 +750,7 @@ export class WasmBlockCache {
                         vector.IDATA = value;
                         // A branch sees the new CC immediately. MFVC must still use
                         // the original PC to observe the one-instruction read hazard.
-                        state.vfpuCompareRegisters(vector, reg);
+                        state.vfpuCompareRegisters(vector.IMM4, vector.VS, vector.VT, vector.ONE_TWO, reg);
                         this.registers[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
                         this.registers[useVectorHelper] = 0;
                         break;
