@@ -27,6 +27,7 @@ export class OutOfMemoryError implements Error {
 
 export class MemoryPartition {
     private _childPartitions: MemoryPartition[] = [];
+    guestAllocation?: {partition: number, size: number};
 
     get size() { return this.high - this.low; }
 
@@ -254,6 +255,16 @@ export class MemoryManager {
 
     getMemoryBlockId(block: MemoryPartition) { return this.blockIds.get(block); }
 
+    findMemoryBlock(address: number) {
+        const physical = address & Memory.MASK;
+        for (const [id, block] of this.memoryBlocks.entries()) {
+            if (physical < (block.low & Memory.MASK) || physical >= (block.high & Memory.MASK)) continue;
+            const partition = block.guestAllocation?.partition ??
+                (block.parent === this.kernelPartition ? 1 : block.parent === this.userPartition ? 2 : 5);
+            return {id, partition};
+        }
+    }
+
     getMaxUserMemoryBlockSize() {
         return this.userPartition.getMaxContiguousFreeMemory(memoryBlockAlignment);
     }
@@ -291,6 +302,7 @@ export class MemoryManager {
             if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, Math.floor(address / memoryBlockAlignment) * memoryBlockAlignment, name);
             else if (anchor === MemoryAnchor.High || anchor === MemoryAnchor.HighAligned) block = arena.allocateHigh(alignedSize, name, alignment);
             else block = arena.allocateLow(alignedSize, name, alignment);
+            block.guestAllocation = {partition, size};
             const id = this.memoryBlocks.allocate(block);
             this.blockIds.set(block, id);
             return id;
@@ -306,6 +318,18 @@ export class MemoryManager {
         block.deallocate();
         this.blockIds.delete(block);
         this.memoryBlocks.remove(id);
+        return 0;
+    }
+
+    resizeMemoryBlock(id: number, left: number, right: number) {
+        const block = this.memoryBlocks.get(id);
+        if (!block) return -1;
+        if (this.stackBlockIds.has(id)) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
+        const leftSize = Math.trunc(left / memoryBlockAlignment) * memoryBlockAlignment;
+        const rightSize = Math.trunc(right / memoryBlockAlignment) * memoryBlockAlignment;
+        const size = (block.guestAllocation?.size ?? block.size) + leftSize + rightSize;
+        if (size <= 0 || !block.resize(leftSize, rightSize)) return Errors.ERROR_KERNEL_FAILED_RESIZE_MEMBLOCK;
+        if (block.guestAllocation) block.guestAllocation.size = size;
         return 0;
     }
 }

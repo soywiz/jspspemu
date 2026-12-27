@@ -6,6 +6,8 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../utils";
 import {Thread} from "../manager/thread";
 
 export class SysMemUserForUser {
+    static readonly devkitVersion = 0x06060110;
+
 	constructor(private context: EmulatorContext) { }
 
     private get memory() { return this.context.memoryManager; }
@@ -116,7 +118,7 @@ export class SysMemUserForUser {
 
 	@nativeFunction(0x3FC9AE6A, 150)
     @U32 sceKernelDevkitVersion() {
-		return 0x06060110;
+		return SysMemUserForUser.devkitVersion;
 	}
 
 	@nativeFunction(0x13A5ABEF, 150)

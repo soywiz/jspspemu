@@ -1,11 +1,13 @@
 import {EmulatorContext} from '../../emu/context';
+import {Memory} from '../../core/memory';
 import {MathUtils} from '../../global/math';
 import {Stream} from '../../global/stream';
 import {UidCollection} from '../../global/utils';
-import {MemoryAnchor, MemoryPartition, OutOfMemoryError} from '../manager/memory';
+import {memoryBlockAlignment, MemoryAnchor, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, nativeFunction, PTR, STRING, U32} from '../utils';
 import {registerStateTypes} from "../../global/state_callback";
+import {SysMemUserForUser} from './SysMemUserForUser';
 
 class KernelHeap {
     private readonly regions: MemoryPartition[];
@@ -74,6 +76,7 @@ export class SysMemForKernel {
     constructor(private context: EmulatorContext) { }
 
     @nativeFunction(0x237DBD4F, 150)
+    @nativeFunction(0x7158CE7E, 660)
     @I32 sceKernelAllocPartitionMemory(@I32 partition: number, @STRING name: string | null, @I32 anchor: MemoryAnchor,
                                       @U32 size: number, @U32 address: number) {
         return this.context.memoryManager.allocateMemoryBlock(partition, name, anchor, size, address, true);
@@ -141,6 +144,110 @@ export class SysMemForKernel {
         if (partitionId <= 0 || partitionId > 6) return Errors.ERROR_KERNEL_ILLEGAL_PARTITION_ID;
         return this.context.memoryManager.memoryPartitionsUid[partitionId].getTotalFreeMemory();
     }
+
+    @nativeFunction(0xE6581468, 150)
+    @I32 sceKernelPartitionMaxFreeMemSize(@I32 partitionId: number) {
+        if (partitionId <= 0 || partitionId > 6) return Errors.ERROR_KERNEL_ILLEGAL_PARTITION_ID;
+        return this.context.memoryManager.memoryPartitionsUid[partitionId].getMaxContiguousFreeMemory(memoryBlockAlignment);
+    }
+
+    @nativeFunction(0x55A40B2C, 150)
+    @nativeFunction(0xC4EEAF20, 660)
+    @I32 sceKernelQueryMemoryPartitionInfo(@I32 id: number, @PTR output: Stream | null) {
+        const manager = this.context.memoryManager;
+        if (id < 1 || id > 6) return -1;
+        const partition = manager.memoryPartitionsUid[id];
+        if (!partition || !output || output.available < 16 || output.readUInt32() < 16) return -1;
+        const attributes = partition === manager.kernelPartition ? 0xC : partition === manager.userPartition ? 3 : 0xF;
+        output.writeUInt32(partition.low);
+        output.writeUInt32(partition.size);
+        output.writeUInt32(attributes);
+        return 0;
+    }
+
+    @nativeFunction(0xE860BE8F, 150)
+    @I32 sceKernelQueryMemoryBlockInfo(@I32 id: number, @PTR output: Stream | null) {
+        const block = this.context.memoryManager.memoryBlocks.get(id);
+        if (!block || !output || output.available < 56 || output.readUInt32() < 56) return -1;
+        const name = block.name.slice(0, 31);
+        output.writeString(name);
+        output.writeBytes(new Uint8Array(32 - name.length));
+        output.writeUInt32(0);
+        output.writeUInt32(block.low);
+        output.writeUInt32(block.guestAllocation?.size ?? block.size);
+        output.writeUInt32(0);
+        output.writeUInt32(0);
+        return 0;
+    }
+
+    @nativeFunction(0xFB5BEB66, 150)
+    @I32 sceKernelResizeMemoryBlock(@I32 id: number, @I32 left: number, @I32 right: number) {
+        return this.context.memoryManager.resizeMemoryBlock(id, left, right);
+    }
+
+    @nativeFunction(0xFAF29F34, 150)
+    @I32 sceKernelQueryMemoryInfo(@U32 address: number, @PTR partition: Stream | null, @PTR uid: Stream | null) {
+        const block = this.context.memoryManager.findMemoryBlock(address);
+        if (!block || (partition && partition.available < 4) || (uid && uid.available < 4)) return -1;
+        partition?.writeUInt32(block.partition);
+        uid?.writeUInt32(block.id);
+        return 0;
+    }
+
+    @nativeFunction(0xF12A62F7, 660)
+    @U32 sceKernelGetBlockHeadAddr(@I32 id: number) {
+        return this.context.memoryManager.memoryBlocks.get(id)?.low ?? 0;
+    }
+
+    @nativeFunction(0x181065AB, 660)
+    @U32 sceKernelMemcpy(@U32 destination: number, @U32 source: number, @U32 size: number) {
+        return this.sceKernelMemmove(destination, source, size);
+    }
+
+    @nativeFunction(0x9BAC123D, 150)
+    @U32 sceKernelMemmove(@U32 destination: number, @U32 source: number, @U32 size: number) {
+        const memory = this.context.memory;
+        if (size && memory.isValidRange(source, size) && memory.isValidRange(destination, size)) {
+            memory.copy(source, destination, size);
+        }
+        return destination;
+    }
+
+    @nativeFunction(0x8AE776AF, 660)
+    @U32 sceKernelMemset(@U32 address: number, @I32 value: number, @U32 size: number) {
+        const memory = this.context.memory;
+        if (size && memory.isValidRange(address, size)) memory.memset(address, value, size);
+        return address;
+    }
+
+    @nativeFunction(0x22A114DC, 150)
+    @I32 sceKernelMemset32(@U32 address: number, @U32 value: number, @U32 size: number) {
+        const memory = this.context.memory;
+        const length = size - size % 4;
+        if ((address & 3) || !memory.isValidRange(address, length)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        for (let offset = 0; offset < length; offset += 4) memory.sw(address + offset, value);
+        return 0;
+    }
+
+    @nativeFunction(0x07C586A1, 660)
+    @nativeFunction(0x6373995D, 280)
+    @nativeFunction(0x4823B9D9, 395)
+    @nativeFunction(0xDA07DC6E, 500)
+    @nativeFunction(0x864EBFD7, 600)
+    @nativeFunction(0x458A70B5, 631)
+    @nativeFunction(0xA3B0B6BC, 660)
+    @I32 sceKernelGetModel() {
+        return this.context.memory.mainRamSize > Memory.STANDARD_RAM_SIZE ? 1 : 0;
+    }
+
+    @nativeFunction(0x6D9E2DD6, 150)
+    @U32 sceKernelSysMemRealMemorySize() { return this.context.memory.mainRamSize; }
+
+    @nativeFunction(0x3FC9AE6A, 150)
+    @U32 sceKernelDevkitVersion() { return SysMemUserForUser.devkitVersion; }
+
+    @nativeFunction(0xB4F00CB5, 660)
+    @U32 sceKernelGetCompiledSdkVersion() { return this.context.compiledSdkVersion; }
 }
 
 registerStateTypes('hle.sysmem', {KernelHeap});
