@@ -1,12 +1,13 @@
 import {EmulatorContext, PspGameParameters} from '../../emu/context';
 import {Memory} from '../../core/memory';
+import type {CpuState} from '../../core/cpu/cpu_core';
 import {MathUtils} from '../../global/math';
 import {Stream} from '../../global/stream';
 import {UidCollection} from '../../global/utils';
 import {memoryBlockAlignment, MemoryAnchor, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import {KernelUidTypes} from '../manager/uidtypes';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
-import {I32, nativeFunction, PTR, STRING, U32} from '../utils';
+import {CPUSTATE, I32, nativeFunction, PTR, STRING, U32} from '../utils';
 import {registerStateTypes} from "../../global/state_callback";
 import {SysMemUserForUser} from './SysMemUserForUser';
 
@@ -383,6 +384,47 @@ export class SysMemForKernel {
     @nativeFunction(0xD1BAB054, 100)
     @nativeFunction(0x1ECAB5C4, 660)
     @U32 sceKernelDeleteUIDtype(@U32 address: number) { return this.uidManager.delete(address); }
+
+    @nativeFunction(0x89A74008, 150)
+    @nativeFunction(0x0A34C078, 660)
+    @U32 sceKernelCreateUID(@U32 type: number, @STRING name: string | null, @U32 attributes: number,
+        @U32 output: number, @CPUSTATE state: CpuState) {
+        return this.uidManager.createObject(type, name, attributes, output, state);
+    }
+
+    @nativeFunction(0xCF4DE78C, 100)
+    @nativeFunction(0x523E300A, 395)
+    @nativeFunction(0xD7E24299, 500)
+    @nativeFunction(0xF5780DAA, 600)
+    @nativeFunction(0x3DE3C6DF, 630)
+    @nativeFunction(0xC90B0992, 660)
+    @U32 sceKernelGetUIDcontrolBlock(@U32 uid: number, @U32 output: number) {
+        return this.uidManager.getControlBlock(uid, output);
+    }
+
+    @nativeFunction(0x41FFC7F9, 100)
+    @nativeFunction(0x44BDF332, 660)
+    @U32 sceKernelGetUIDcontrolBlockWithType(@U32 uid: number, @U32 type: number, @U32 output: number) {
+        return this.uidManager.getControlBlock(uid, output, type);
+    }
+
+    @nativeFunction(0x2E3402CC, 100)
+    @nativeFunction(0xA7622297, 660)
+    @U32 sceKernelRenameUID(@U32 uid: number, @STRING name: string | null) {
+        return this.uidManager.rename(uid, name);
+    }
+
+    @nativeFunction(0x8F20C4C0, 100)
+    @nativeFunction(0x361F0F88, 660)
+    @U32 sceKernelDeleteUID(@U32 uid: number, @CPUSTATE state: CpuState) {
+        return this.uidManager.deleteObject(uid, state);
+    }
+
+    @nativeFunction(0x235C2646, 660)
+    @U32 sceKernelCallUIDObjCommonFunction(@U32 address: number, @U32 type: number, @U32 method: number,
+        @U32 argumentList: number, @CPUSTATE state: CpuState) {
+        return this.uidManager.callCommon(address, type, method, argumentList, state);
+    }
 }
 
 registerStateTypes('hle.sysmem', {KernelHeap, KernelUidTypes});

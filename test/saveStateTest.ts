@@ -20,6 +20,7 @@ import {ThreadManForUser as ThreadTls} from "../src/hle/module/threadman/ThreadM
 import {FileOpenFlags} from "../src/hle/vfs/vfs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
 import {assert, describe, it} from "./@microtest";
+import {syscallFixture} from "./hle/syscallFixture";
 
 const addToCounter = registerStateCallback('test.saveState.add', (counter: {value: number}, amount: number) => {
     counter.value += amount;
@@ -205,6 +206,39 @@ describe('save states', () => {
             assert.equal(restored.context.memory.lwu(address), 0x12345678);
             restoredOwner.delete();
             assert.equal(restoredTls.sceKernelFreeKTLS(id), 0);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('restores custom kernel UID objects and their type links in a fresh runtime', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const source = syscallFixture(false, original.context);
+            const library = 'SysMemForKernel';
+            const name = 0x08830000, result = name + 32;
+            source.memory.getPointerStream(name, 32)!.writeStringz('Custom');
+            assert.equal(source.call(library, 0x034129FB, name, 4, 0, 0, result), 0);
+            const type = source.memory.lwu(result);
+            assert.equal(source.call(library, 0x0A34C078, type, name, 0, result), 0);
+            const object = source.memory.lwu(result), uid = source.memory.lwu(object + 12);
+            source.memory.sw(object + 28, 0x23456789);
+
+            const modules = original.manager.initializedModules;
+            modules.forEach(module => restored.manager.getByName(module));
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, original.bindings, 'kernel-uids', 0, false, undefined, modules);
+            decodeState(bytes, restored.bindings, 'kernel-uids').restore();
+
+            const resumed = syscallFixture(false, restored.context);
+            assert.equal(resumed.call(library, 0x44BDF332, uid, type, result), 0);
+            assert.equal(resumed.memory.lwu(result), object);
+            assert.equal(resumed.memory.lwu(object + 28), 0x23456789);
+            assert.equal(resumed.memory.lwu(type + 4), object);
+            assert.equal(resumed.call(library, 0x361F0F88, uid), 0);
+            assert.equal(resumed.memory.lwu(type + 4), type);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();

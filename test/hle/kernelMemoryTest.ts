@@ -155,5 +155,64 @@ describe('PSP kernel memory exports', () => {
             assert.equal(kernel(0x1ECAB5C4, type), 0);
             assert.equal(memory.lwu(root + 24), basic);
         });
+
+        it(`allocates, dispatches methods on and releases custom kernel UID objects on the ${backend}`, () => {
+            const {memory, state, modules, call} = syscallFixture(interpreted);
+            const kernel = (nid: number, ...args: number[]) => call('SysMemForKernel', nid, ...args);
+            const name = 0x08830000, derivedName = name + 32, objectName = name + 64, renamed = name + 96;
+            const result = name + 128, table = name + 160, initializer = name + 192, method = name + 224;
+            memory.getPointerStream(name, 32)!.writeStringz('Custom');
+            memory.getPointerStream(derivedName, 32)!.writeStringz('Derived');
+            memory.getPointerStream(objectName, 32)!.writeStringz('object');
+            memory.getPointerStream(renamed, 32)!.writeStringz('renamed');
+            const code = memory.getPointerStream(initializer, 32)!;
+            code.writeUInt32(0x34081234).writeUInt32(0xac88001c).writeUInt32(0x03e00008).writeUInt32(0); // Store 0x1234 at $a0 + 28.
+            memory.getPointerStream(method, 8)!.writeUInt32(0x03e00008).writeUInt32(0x00e01021); // Return the fourth argument.
+            memory.getPointerStream(table, 24)!.writeUInt32(0xD310D2D9).writeUInt32(initializer)
+                .writeUInt32(0x12345678).writeUInt32(method).writeUInt32(0).writeUInt32(0);
+
+            assert.equal(kernel(0x034129FB, name, 4, table, 0, result), 0);
+            const type = memory.lwu(result);
+            assert.equal(kernel(0xD222DAA7, name, derivedName, 8, 0, 0, result), 0);
+            const derived = memory.lwu(result);
+            assert.equal(kernel(0x0A34C078, derived, objectName, 0x5A, result), 0);
+            const object = memory.lwu(result), uid = memory.lwu(object + 12);
+            assert.ok(object >= 0x88000000);
+            assert.equal(memory.lwu(object + 8), derived);
+            assert.equal(memory.lhu(object + 22), 0x5A);
+            assert.equal(memory.lwu(object + 28), 0x1234);
+            assert.equal(memory.lwu(derived + 4), object);
+            assert.equal(memory.lwu(derived), object);
+            assert.equal(memory.readStringz(memory.lwu(object + 16)), 'object');
+
+            for (const nid of [0xCF4DE78C, 0x3DE3C6DF, 0x523E300A, 0xD7E24299, 0xF5780DAA, 0xC90B0992]) {
+                assert.equal(kernel(nid, uid, result), 0);
+                assert.equal(memory.lwu(result), object);
+            }
+            assert.equal(kernel(0x44BDF332, uid, type, result), SceKernelErrors.ERROR_KERNEL_UNMATCH_TYPE_UID);
+            assert.equal(kernel(0x41FFC7F9, uid, derived, result), 0);
+            assert.equal(memory.lwu(result), object);
+            assert.equal(kernel(0xA7622297, uid, renamed), 0);
+            assert.equal(memory.readStringz(memory.lwu(object + 16)), 'renamed');
+            assert.equal(kernel(0x2E3402CC, memory.lwu(derived + 12), renamed), 0);
+            assert.equal(memory.readStringz(memory.lwu(derived + 16)), 'renamed');
+            assert.equal(kernel(0x235C2646, object, derived, 0x12345678, result), result);
+            assert.equal(kernel(0x1ECAB5C4, derived), SceKernelErrors.ERROR_KERNEL_UIDTYPE_NOT_EMPTY);
+
+            assert.equal(kernel(0x89A74008, derived, objectName, 0, result), 0);
+            const second = memory.lwu(result), secondId = memory.lwu(second + 12);
+            assert.equal(memory.lwu(derived + 4), second);
+            assert.equal(memory.lwu(second + 4), object);
+            assert.equal(kernel(0x8F20C4C0, uid), 0);
+            assert.equal(memory.lwu(second + 4), derived);
+            assert.equal(kernel(0xC90B0992, uid, result), SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID);
+            const destructor = name + 256;
+            const common = state.syscallManager.register(modules.getByName('SysMemForKernel').getByNid(0x235C2646)!);
+            memory.getPointerStream(destructor, 8)!.writeUInt32(0x03e00008).writeUInt32((common << 6) | 0x0c);
+            memory.getPointerStream(table + 16, 16)!.writeUInt32(0x87089863).writeUInt32(destructor).writeUInt32(0).writeUInt32(0);
+            assert.equal(kernel(0x361F0F88, secondId), 0);
+            assert.equal(memory.lwu(derived + 4), derived);
+            assert.equal(kernel(0x1ECAB5C4, derived), 0);
+        });
     }
 });
