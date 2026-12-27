@@ -379,25 +379,52 @@ export function checkPresentationKeys() {
     const press = (key: string, extra: KeyboardEventInit = {}) => !document.body.dispatchEvent(
         new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...extra}));
     const fxaa = document.getElementById('toggle-fxaa')!;
-    const fsr = document.getElementById('toggle-fsr')!;
-    const original = [fxaa, fsr].map(button => button.getAttribute('aria-pressed'));
+    const upscaler = document.querySelector<HTMLSelectElement>('#presentation-upscaler')!;
+    const originalFxaa = fxaa.getAttribute('aria-pressed');
+    const originalUpscaler = upscaler.value;
+    const readScale = () => document.getElementById('scale-value')!.textContent;
+    const originalScale = readScale();
+    const choose = (index: number) => {
+        document.getElementById('show-upscaler')!.click();
+        document.querySelectorAll<HTMLButtonElement>('#choice-buttons button')[index].click();
+    };
+    const chooseScale = (scale: string) => {
+        document.getElementById('show-scale')!.click();
+        Array.from(document.querySelectorAll<HTMLButtonElement>('#choice-buttons button'))
+            .find(button => button.textContent === scale)!.click();
+    };
     try {
-        check(!press('F6') && !press('F7'), 'Leave browser keys alone');
-        for (const [index, key] of ['F8', 'F9'].entries()) {
-            const button = [fxaa, fsr][index];
-            const other = [fsr, fxaa][index];
-            check(!press(key, {ctrlKey: true}), 'Ignore modified ' + key);
-            check(press(key), 'Handle ' + key);
-            const enabled = button.getAttribute('aria-pressed');
-            check(enabled !== original[index], 'Toggle ' + button.id);
-            check(other.getAttribute('aria-pressed') === original[1 - index], 'Keep ' + other.id);
-            check(localStorage.getItem('jspspemu.' + button.id.slice(7)) === (enabled === 'true' ? 'on' : 'off'), 'Persist ' + key);
-            press(key, {repeat: true});
-            check(button.getAttribute('aria-pressed') === enabled, 'Ignore repeats');
-            press(key);
+        check(!press('F7'), 'Leave F7 to the browser');
+        check(!press('F6', {ctrlKey: true}) && !press('F8', {ctrlKey: true}) && !press('F9', {ctrlKey: true}), 'Ignore modifiers');
+        for (const [index, mode] of ['off', 'fsr', 'anime4k'].entries()) {
+            choose(index);
+            check(upscaler.value === mode, 'Select ' + mode);
+            check(localStorage.getItem('jspspemu.fsr') === (mode === 'fsr' ? 'on' : 'off'), 'Persist FSR');
+            check(localStorage.getItem('jspspemu.anime4k') === (mode === 'anime4k' ? 'on' : 'off'), 'Persist Anime4K');
         }
+        check(press('F8') && fxaa.getAttribute('aria-pressed') !== originalFxaa, 'Toggle FXAA');
+        check(upscaler.value === 'anime4k', 'Keep the selected upscaler when toggling FXAA');
+        const fxaaEnabled = fxaa.getAttribute('aria-pressed');
+        press('F8', {repeat: true});
+        check(fxaa.getAttribute('aria-pressed') === fxaaEnabled, 'Ignore F8 repeats');
+        chooseScale('1×');
+        for (const scale of ['2×', '4×', '1×']) {
+            check(press('F6'), 'Handle F6');
+            check(readScale() === scale, 'Select ' + scale);
+            press('F6', {repeat: true});
+            check(readScale() === scale, 'Ignore F6 repeats');
+            check(upscaler.value === 'anime4k' && fxaa.getAttribute('aria-pressed') === fxaaEnabled, 'Keep the presentation filters');
+        }
+        chooseScale('3×');
+        check(press('F6') && readScale() === '4×', 'Advance from a manually selected 3×');
+        check(press('F9') && String(upscaler.value) === 'fsr', 'F9 selects FSR');
+        press('F9', {repeat: true});
+        check(String(upscaler.value) === 'fsr', 'Ignore F9 repeats');
+        check(press('F9') && String(upscaler.value) === 'off', 'F9 turns FSR off');
     } finally {
-        [fxaa, fsr].forEach((button, i) => { if (button.getAttribute('aria-pressed') !== original[i]) button.click(); });
+        if (fxaa.getAttribute('aria-pressed') !== originalFxaa) fxaa.click();
+        choose(['off', 'fsr', 'anime4k'].indexOf(originalUpscaler));
+        if (originalScale && readScale() !== originalScale) chooseScale(originalScale);
     }
 }
 

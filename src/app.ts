@@ -561,24 +561,37 @@ for (const button of [saveStateButton, quickSave]) button.addEventListener('clic
 for (const button of [loadStateButton, quickLoad]) button.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!['F2', 'F3', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
+    if (!['F2', 'F3', 'F6', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
     if (event.target instanceof HTMLElement && event.target !== stateSlot &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+    if (event.key === 'F6') {
+        event.preventDefault();
+        if (!event.repeat) {
+            const scale = renderScale();
+            const next = [1, 2, 4].find(value => value > scale) ?? 1;
+            applyRenderScale(next);
+            notice(t('Escala de renderizado') + ' · ' + next + '×');
+        }
+        return;
+    }
     if (event.key === 'F10') {
         event.preventDefault();
         if (!event.repeat) element<HTMLButtonElement>('toggle-graphics-profile').click();
         return;
     }
-    if (event.key === 'F8' || event.key === 'F9') {
+    if (event.key === 'F9') {
+        event.preventDefault();
+        if (!event.repeat) {
+            const enabled = presentation.toggleFsr();
+            notice('FSR 1 · ' + (enabled ? t('Más de 1080p, hasta 4K') : t('Desactivado')));
+        }
+        return;
+    }
+    if (event.key === 'F8') {
         event.preventDefault();
         if (event.repeat) return;
-        const key = event.key === 'F8' ? 'fxaa' : 'fsr';
-        const button = element<HTMLButtonElement>('toggle-' + key);
-        if (!button) return;
-        button.click();
-        const hint = key === 'fsr' && button.getAttribute('aria-pressed') === 'true'
-            ? ' · ' + t('Más de 1080p, hasta 4K') : '';
-        notice(key.toUpperCase() + ' · ' + element(key + '-state').textContent + hint);
+        element<HTMLButtonElement>('toggle-fxaa').click();
+        notice('FXAA · ' + element('fxaa-state').textContent);
         return;
     }
     if (!playing || !launcher.hidden) return;
@@ -843,16 +856,21 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
 }
 bindChoice('show-language', 'Idioma de la PSP', 'language');
 bindChoice('show-scale', 'Escala de renderizado', 'render-scale', renderScaleKey);
+bindChoice('show-upscaler', 'Upscaler', 'presentation-upscaler');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-artwork-filter', 'Fondos e iconos de juegos', 'artwork-filter', artworkKey, 'anime4k');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
 const presentation = setupPresentation(screen, syncSettings);
-element('toggle-graphics-profile').onclick = () => {
-    const scale = presentation.toggleProfile(renderScale());
+function applyRenderScale(scale: number) {
     localStorage.setItem(renderScaleKey, String(scale));
     const resolution = element<HTMLSelectElement>('render-scale');
     if (resolution) resolution.value = String(scale);
+    presentation.resize(scale);
     syncSettings();
+}
+element('toggle-graphics-profile').onclick = () => {
+    const scale = presentation.toggleProfile(renderScale());
+    applyRenderScale(scale);
     notice(presentation.profileLabel(scale));
 };
 syncSettings();

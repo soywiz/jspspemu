@@ -5,12 +5,44 @@ const graphicsProfiles = [
     {scale: 4, anime4k: false}, {scale: 2, anime4k: true},
     {scale: 1, anime4k: true}, {scale: 4, anime4k: true},
 ];
+type Upscaler = 'off' | 'fsr' | 'anime4k';
 
 export function setupPresentation(screen: HTMLElement, changed: () => void) {
     let renderer: {setPresentation(settings: PresentationSettings, size?: PresentationRenderSize): void} | undefined;
     const animeKey = 'jspspemu.anime4k';
-    const settings: PresentationSettings = {fsr: false, fxaa: false, interpolation: false, height: 0,
-        anime4k: localStorage.getItem(animeKey) === 'on'};
+    const fsrKey = 'jspspemu.fsr';
+    const anime4k = localStorage.getItem(animeKey) === 'on';
+    const settings: PresentationSettings = {fsr: !anime4k && localStorage.getItem(fsrKey) === 'on',
+        fxaa: false, interpolation: false, height: 0, anime4k};
+    const upscaler = document.querySelector<HTMLSelectElement>('#presentation-upscaler')!;
+    const upscalerValue = document.getElementById('upscaler-value')!;
+    const upscalerHint = document.getElementById('upscaler-hint')!;
+
+    function syncUpscaler() {
+        upscaler.value = settings.anime4k ? 'anime4k' : settings.fsr ? 'fsr' : 'off';
+        upscalerValue.textContent = settings.anime4k ? 'Anime4K' : settings.fsr ? 'FSR 1' : t('Desactivado');
+        upscalerHint.hidden = !settings.fsr;
+    }
+
+    function setUpscaler(mode: Upscaler) {
+        settings.anime4k = mode === 'anime4k';
+        settings.fsr = mode === 'fsr';
+        localStorage.setItem(animeKey, settings.anime4k ? 'on' : 'off');
+        localStorage.setItem(fsrKey, settings.fsr ? 'on' : 'off');
+        syncUpscaler();
+    }
+
+    function chooseUpscaler(mode: Upscaler) {
+        setUpscaler(mode);
+        renderer?.setPresentation({...settings});
+        changed();
+    }
+
+    syncUpscaler();
+    window.addEventListener('launcher-language', syncUpscaler);
+    upscaler.onchange = () => chooseUpscaler(upscaler.value as Upscaler);
+
+    const resize = (scale: number) => renderer?.setPresentation({...settings}, {width: 480 * scale, height: 272 * scale});
     const syncButtons: (() => void)[] = [];
     function measure() {
         const height = Math.round(screen.getBoundingClientRect().height * window.devicePixelRatio);
@@ -21,7 +53,7 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
     new ResizeObserver(measure).observe(screen);
     window.addEventListener('resize', measure);
 
-    for (const key of ['fsr', 'fxaa', 'interpolation'] as const) {
+    for (const key of ['fxaa', 'interpolation'] as const) {
         const button = document.getElementById('toggle-' + key);
         const state = document.getElementById(key + '-state');
         if (!button || !state) continue;
@@ -37,10 +69,6 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
         button.onclick = () => {
             settings[key] = !settings[key];
             localStorage.setItem(preference, settings[key] ? 'on' : 'off');
-            if (key === 'fsr' && settings.fsr) {
-                settings.anime4k = false;
-                localStorage.setItem(animeKey, 'off');
-            }
             sync();
             renderer?.setPresentation({...settings});
             changed();
@@ -51,7 +79,12 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
         attach(driver: NonNullable<typeof renderer>, scale: number) {
             measure();
             renderer = driver;
-            renderer.setPresentation({...settings}, {width: 480 * scale, height: 272 * scale});
+            resize(scale);
+        },
+        resize,
+        toggleFsr() {
+            chooseUpscaler(settings.fsr ? 'off' : 'fsr');
+            return settings.fsr;
         },
         profileLabel(scale: number) {
             if (settings.anime4k) return scale + '× + Anime4K' + (settings.fxaa ? ' + FXAA' : '');
@@ -60,12 +93,10 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
         toggleProfile(scale: number) {
             const current = graphicsProfiles.findIndex(profile => profile.scale === scale && profile.anime4k === settings.anime4k);
             const {scale: nextScale, anime4k} = graphicsProfiles[(current + 1) % graphicsProfiles.length];
-            settings.anime4k = anime4k;
-            settings.fsr = settings.fxaa = !anime4k;
-            localStorage.setItem(animeKey, anime4k ? 'on' : 'off');
-            for (const key of ['fsr', 'fxaa'] as const) localStorage.setItem('jspspemu.' + key, settings[key] ? 'on' : 'off');
+            setUpscaler(anime4k ? 'anime4k' : 'fsr');
+            settings.fxaa = !anime4k;
+            localStorage.setItem('jspspemu.fxaa', settings.fxaa ? 'on' : 'off');
             for (const sync of syncButtons) sync();
-            renderer?.setPresentation({...settings}, {width: 480 * nextScale, height: 272 * nextScale});
             return nextScale;
         },
     };
