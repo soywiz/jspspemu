@@ -2543,6 +2543,36 @@ describe('gpu', () => {
         }
     });
 
+    it('clips sparse indexed lines without transforming unused vertices', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTZ1] = state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7 | NumericEnum.Short << 11;
+        const format = new VertexInfo().setState(state);
+        const positions = new Float32Array(4096 * 3);
+        positions.set([0, 0, 0, 0.5, 0, 0], 0);
+        positions.set([2, 0, 0, 2, 0.5, 0], 4094 * 3);
+        const input = new Uint8Array(positions.buffer);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        // The middle line crosses the right plane. Only the last line is fully outside it.
+        const indices = Uint32Array.of(0, 1, 0, 4094, 4094, 4095);
+        const read = DataView.prototype.getFloat32;
+        let reads = 0;
+        Object_definePropertyTemporarilly(DataView.prototype, 'getFloat32', {configurable: true, value: function (
+            this: DataView, offset: number, littleEndian?: boolean,
+        ) {
+            if (this.buffer === input.buffer) reads++;
+            return read.call(this, offset, littleEndian);
+        }}, () => {
+            const clipped = clipPrimitives(state, matrix, format, input, PrimitiveType.Lines, indices);
+            assert.equal(clipped?.indices.join(','), '0,1,0,4094');
+        });
+        assert.equal(reads, 12);
+    });
+
     it('clips cached meshes at the same boundaries and allocates no flags for an interior mesh', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;

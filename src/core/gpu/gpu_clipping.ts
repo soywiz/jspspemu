@@ -6,6 +6,7 @@ import {ArrayBufferUtils} from '../../global/utils';
 
 const guardBandLimit = 4095 + 15.5 / 16;
 const outOfRange = 64;
+const visitedInside = 128;
 
 const clipRegisters = [Op.CLIPENABLE, Op.VIEWPORTX1, Op.VIEWPORTY1, Op.VIEWPORTZ1, Op.VIEWPORTX2, Op.VIEWPORTY2, Op.VIEWPORTZ2];
 const verticesPerBox = 32;
@@ -185,7 +186,10 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const linear = maxLinearRowSum(matrix), translation = maxTranslation(matrix);
     let firstUnchecked = 0;
     const vertexCount = Math.floor(input.length / vertex.size);
-    if (bounds && safeViewport) {
+    // Indexed draws can span a large vertex range while referencing very few
+    // positions. Keep the full scan for near-plane detection and sprite pairs.
+    const sparse = vertex.hasIndex && !sprites && !trackNear && indices.length * 2 < vertexCount;
+    if (!sparse && bounds && safeViewport) {
         while (firstUnchecked < vertexCount &&
             boxInside(matrix, bounds, firstUnchecked / verticesPerBox * 6, linear, translation)) firstUnchecked += verticesPerBox;
         if (firstUnchecked >= vertexCount) return;
@@ -199,20 +203,23 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     let boundary = false, crossesNear = false;
     let transform: ReturnType<typeof gePositionTransform> | undefined;
     let coordinates: Float32Array | undefined;
-    for (let index = firstUnchecked; index < flags.length; index++) {
-        if (index !== firstUnchecked && bounds && safeViewport && index % verticesPerBox === 0 &&
+    const countToCheck = sparse ? indices.length : vertexCount;
+    const inside = sparse ? visitedInside : 0;
+    for (let i = firstUnchecked; i < countToCheck; i++) {
+        const index = sparse ? indices[i] : i;
+        if (sparse && (index >= vertexCount || flags[index])) continue;
+        if (!sparse && index !== firstUnchecked && bounds && safeViewport && index % verticesPerBox === 0 &&
             boxInside(matrix, bounds, index / verticesPerBox * 6, linear, translation)) {
-            index += verticesPerBox - 1;
+            i += verticesPerBox - 1;
             continue;
         }
         const start = index * vertex.size + vertex.positionOffset;
         const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
         if (safeViewport) {
             const mask = coarseClipMask(matrix, x, y, z, linear, translation, guard, depthClamp);
-            if (mask === 0) continue;
-            if (mask > 0) {
-                flags[index] = mask;
-                boundary = true;
+            if (mask >= 0) {
+                flags[index] = mask || inside;
+                boundary ||= mask !== 0;
                 if (trackNear && (mask & 32)) crossesNear = true;
                 continue;
             }
@@ -238,7 +245,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         const screenZ = depthClamp ? 0 : screen(clipZ, reciprocal, viewport.depth, viewport.z);
         if (!((w > 0 || onNearPlane) && screenX >= 0 && screenX <= guardBandLimit && screenY >= 0 && screenY < guardBandLimit &&
             screenZ >= 0 && screenZ < 65536)) mask |= outOfRange;
-        flags[index] = mask;
+        flags[index] = mask || inside;
         boundary ||= mask !== 0;
     }
     if (!boundary) return;
@@ -255,7 +262,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
             common &= mask;
             combined |= mask;
         }
-        return !common && !(combined & outOfRange);
+        return !(common & (visitedInside - 1)) && !(combined & outOfRange);
     };
 
     let surviving = 0;
