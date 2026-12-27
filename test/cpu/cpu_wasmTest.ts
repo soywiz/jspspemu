@@ -938,6 +938,42 @@ describe('shared worker CPU blocks', () => {
         assert.equal(destinations.join(), '9,8,9,9');
     });
 
+    it('initializes VFPU matrices in worker blocks, consuming inherited prefixes and executing the delay slot', async () => {
+        const words = [
+            0xf3838080, // vmidt.q M000
+            0xf3878004, // vmone.t M100
+            0x03e00008, // jr ra
+            0xf38600a8, // vmzero.p on a transposed matrix
+        ];
+        const {state} = setup(words);
+        const reset = (prefixed: boolean) => {
+            state.setPC(entry);
+            state.vfpr_i.fill(0x12345678);
+            if (prefixed) {
+                state.setVpfxs(0x000010e4);
+                state.setVpfxd(1 << 8);
+            }
+        };
+        const expected = [false, true].map(prefixed => {
+            reset(prefixed);
+            state.getFunction(entry).execute(state);
+            return state.vfpr_i.join();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const initialize = state.initVfpuMatrix.bind(state);
+        let helperCalls = 0;
+        state.initVfpuMatrix = (...args) => { helperCalls++; initialize(...args); };
+        for (const prefixed of [false, true, false]) {
+            reset(prefixed);
+            assert.equal(blocks.execute(state, words.length), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.vfpr_i.join(), expected[+prefixed]);
+            assert.equal(state.hasVfpuPrefix, false);
+        }
+        assert.equal(helperCalls, 1);
+    });
+
     it('inlines unprefixed vector arithmetic with aliased inputs, signed flushes and PSP NaNs', async () => {
         const words = [
             0x60048098, // vadd.q C600, C000, C100 with an inherited mask

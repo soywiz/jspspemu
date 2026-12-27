@@ -2,7 +2,7 @@ import {BitUtils} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import {type CpuState, type FunctionInfo, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
-import {getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits, VfpuMathOperation} from './cpu_vfpu';
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits, VfpuMathOperation} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
@@ -106,6 +106,9 @@ const vectors = {
     vf2id: (s, i) => s.vfpuScaledConvert(i.VD, i.VS, i.ONE_TWO, i.IMM5, 3),
     vqmul: (s, i) => s.vfpuQuaternionMultiply(i.VD, i.VS, i.VT),
     'vcrsp.t': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, i.ONE_TWO),
+    vmidt: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0x3f800000, 0),
+    vmzero: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0, 0),
+    vmone: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0x3f800000, 0x3f800000),
     vtfm2: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Pair, i.ONE_TWO),
     vtfm3: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Triple, i.ONE_TWO),
     vtfm4: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Quad, i.ONE_TWO),
@@ -246,6 +249,14 @@ class BlockEmitter {
             for (const lane of to) code.push(...this.write(vfpuBase + lane, bits));
         }
         return code;
+    }
+
+    private matrixConstant(di: DecodedInstruction) {
+        const {VD, ONE_TWO: size} = di.instruction;
+        const diagonal = di.type.name === 'vmzero' ? 0 : 0x3f800000;
+        const offDiagonal = di.type.name === 'vmone' ? diagonal : 0;
+        return getMatrixRegs(VD, size).flatMap((reg, cell) =>
+            this.write(vfpuBase + reg, constant(cell % (size + 1) === 0 ? diagonal : offDiagonal)));
     }
 
     private vectorFloat(reg: number, keepSign = false) {
@@ -413,6 +424,7 @@ class BlockEmitter {
             let fast: number[];
             switch (op) {
                 case 'vmov': case 'vzero': case 'vone': fast = this.vectorMove(di); break;
+                case 'vmidt': case 'vmzero': case 'vmone': fast = this.matrixConstant(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
@@ -555,6 +567,7 @@ class BlockEmitter {
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
                 case 'vmov': case 'vzero': case 'vone': case 'vfim':
+                case 'vmidt': case 'vmzero': case 'vmone':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
                 case 'vdot': case 'vhdp': prefixesClear = true; break;
