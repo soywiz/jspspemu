@@ -2,7 +2,7 @@
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
 import {downloadFileAsync} from "../../src/global/async";
 import {DelayedAsyncStream, MemoryAsyncStream, Stream} from "../../src/global/stream";
-import {ArrayBufferUtils} from "../../src/global/utils";
+import {ArrayBufferUtils, CpuBreakException} from "../../src/global/utils";
 import {parseIntFormat} from "../../src/global/math";
 import {Iso} from "../../src/format/iso";
 import {Psf} from "../../src/format/psf";
@@ -16,12 +16,14 @@ import {MountableVfs} from "../../src/hle/vfs/vfs_mountable";
 import {FileManager} from "../../src/hle/manager/file";
 import {ModuleManager} from "../../src/hle/manager/module";
 import {CpuConfig, CpuState, SyscallManager} from "../../src/core/cpu/cpu_core";
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {getMemoryInstance} from "../../src/core/memory";
 import {EmulatorContext} from "../../src/emu/context";
 import {Emulator} from "../../src/emu/emulator";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {VfsError} from "../../src/hle/vfs/errors";
+import {syscallFixture} from './syscallFixture';
 
 export function ref() { } // Workaround to allow typescript to include this module
 
@@ -32,6 +34,113 @@ describe('vfs', async () => {
         const data = await downloadFileAsync('data/samples/cube.iso')
         isoData = new Uint8Array(data);
 	});
+
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`reports real open PSP descriptors and their device types on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {fileManager, threadManager} = emulator.context;
+                const files = new MemoryVfs();
+                await files.writeAllAsync('/file.bin', new Uint8Array([19, 84]).buffer);
+                fileManager.mount('host0', files);
+                const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(isoData.slice().buffer));
+                fileManager.mount('umd0', new IsoVfs(iso, true));
+                const thread = threadManager.create('Descriptor query', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const io = (nid: number, ...args: number[]) => call('IoFileMgrForUser', nid, ...args);
+                const path = 0x08830000, buffer = path + 64, count = buffer + 32;
+                const open = async (name: string) => {
+                    memory.getPointerStream(path, 64)!.writeStringz(name);
+                    const fd = io(0x109F50BC, path, FileOpenFlags.Read, 0);
+                    if (!thread.waitingPromise) return fd;
+                    await thread.waitingPromise;
+                    return thread.state.V0 >>> 0;
+                };
+                const file = await open('host0:/file.bin');
+                const block = await open('umd0:');
+                assert.equal(file, 3);
+                assert.equal(block, 4);
+                assert.equal(io(0x08BD7374, 1), 0x10);
+                assert.equal(io(0x08BD7374, file), 0x10);
+                assert.equal(io(0x08BD7374, block), 4);
+                assert.equal(io(0x08BD7374, 17), SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR);
+                assert.equal(io(0xE8BC6571, file), SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION);
+                assert.equal(io(0xE8BC6571, block), SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION);
+
+                memory.sw(buffer + 8, 0xA5A5A5A5);
+                assert.equal(io(0x5C2BE2CC, buffer, 2, count), 2);
+                assert.equal(memory.lwu(buffer), 0);
+                assert.equal(memory.lwu(buffer + 4), 1);
+                assert.equal(memory.lwu(buffer + 8), 0xA5A5A5A5);
+                assert.equal(memory.lwu(count), 5);
+                assert.equal(io(0x5C2BE2CC, buffer, 5, 0), 5);
+                assert.equal(memory.lwu(buffer + 12), file);
+                assert.equal(memory.lwu(buffer + 16), block);
+                assert.equal(io(0x5C2BE2CC, buffer + 1, 2, count), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                let close = io(0x810C4BC3, file);
+                if (thread.waitingPromise) {
+                    await thread.waitingPromise;
+                    close = thread.state.V0 >>> 0;
+                }
+                assert.equal(close, 0);
+                assert.equal(io(0x5C2BE2CC, 0, 0, count), 0);
+                assert.equal(memory.lwu(count), 4);
+                assert.equal(io(0x08BD7374, file), SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR);
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`cancels through a registered PSP driver's guest callback on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager} = emulator.context;
+                const thread = threadManager.create('I/O driver callback', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const io = (nid: number, ...args: number[]) => {
+                    const value = call('IoFileMgrForKernel', nid, ...args);
+                    if (!thread.inCallback) return value;
+                    for (let step = 0; thread.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(thread.inCallback, false);
+                    return thread.state.V0 >>> 0;
+                };
+                const driver = 0x08831000, name = driver + 32, functions = driver + 64, path = driver + 160;
+                const simple = driver + 192, cancel = driver + 208, result = driver + 256;
+                memory.getPointerStream(name, 16)!.writeStringz('testdrv');
+                memory.getPointerStream(path, 32)!.writeStringz('testdrv0:/fixture');
+                memory.getPointerStream(driver, 20)!.writeUInt32(name).writeUInt32(4).writeUInt32(0)
+                    .writeUInt32(0).writeUInt32(functions);
+                const operations = memory.getPointerStream(functions, 88)!;
+                for (let index = 0; index < 4; index++) operations.writeUInt32(simple);
+                operations.sliceFrom(84).writeUInt32(cancel);
+                memory.getPointerStream(simple, 8)!.writeUInt32(0x03e00008).writeUInt32(0x00001021); // Return zero.
+                memory.getPointerStream(cancel, 16)!.writeUInt32(0x3c080883).writeUInt32(0xad041100)
+                    .writeUInt32(0x03e00008).writeUInt32(0x34020007); // Store the file argument and return seven.
+
+                assert.equal(io(0x8E982A74, driver), 0);
+                const fd = io(0x109F50BC, path, FileOpenFlags.Read, 0);
+                assert.equal(fd, 3);
+                assert.equal(io(0x08BD7374, fd), 4);
+                assert.equal(io(0xE8BC6571, fd), 0);
+                assert.ok(memory.lwu(result) >= 0x88000000);
+                assert.equal(io(0x08BD7374, fd), 4);
+                assert.equal(io(0x810C4BC3, fd), 0);
+                assert.equal(io(0xE8BC6571, fd), SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR);
+                assert.equal(io(0xE8BC6571, 1), SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION);
+                assert.equal(io(0xC7F35804, name), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
 
     it('resolves sceIoSync by NID and returns success for device flushes', () => {
         const context = new EmulatorContext();

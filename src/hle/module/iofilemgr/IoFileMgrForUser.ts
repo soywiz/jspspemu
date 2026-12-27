@@ -24,8 +24,9 @@ const UMD_BYTES_PER_US = 4.2;
 const UMD_SECTOR_SEEK = 0x01F100A6;
 const UMD_SECTOR_READ = 0x01F30003;
 const UMD_SEEK_US = 15_100;
+const enum IoDeviceType { Block = 4, FileSystem = 0x10 }
 
-const enum DriverFunction { Init, Exit, Open, Close, Read, Write }
+const enum DriverFunction { Init, Exit, Open, Close, Read, Write, Cancel = 21 }
 
 interface GuestIoDriver {
     argument: MemoryPartition;
@@ -285,6 +286,54 @@ export class IoFileMgrForUser {
 
 	hasFileById(id:number):boolean { return this.fileUids.has(id); }
 	getFileById(id:number):HleFile { return this.fileUids.get(id); }
+
+    @nativeFunction(0x08BD7374, 150, {disableInsideInterrupt: true})
+    @U32 sceIoGetDevType(@I32 id: number) {
+        const file = this.fileUids.get(id);
+        if (file) {
+            if (file.entry instanceof GuestIoFile) return file.entry.driver.type;
+            if (file.device === 'umd0' || file.device === 'umd1' || file.entry.blockSize > 1) return IoDeviceType.Block;
+            return IoDeviceType.FileSystem;
+        }
+        if ((id >= IoFileMgrForUser.STDIN_ID && id <= IoFileMgrForUser.STDERR_ID) || this.directoryUids.has(id)) {
+            return IoDeviceType.FileSystem;
+        }
+        return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+    }
+
+    @nativeFunction(0x5C2BE2CC, 150, {disableInsideInterrupt: true})
+    @U32 sceIoGetFdList(@U32 output: number, @I32 capacity: number, @U32 total: number) {
+        if (capacity < 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+        const memory = this.context.memory;
+        if ((capacity && (!output || (output & 3) || !memory.isValidRange(output, capacity * 4))) ||
+            (total && ((total & 3) || !memory.isValidRange(total, 4)))) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const descriptors = new Set([IoFileMgrForUser.STDIN_ID, IoFileMgrForUser.STDOUT_ID, IoFileMgrForUser.STDERR_ID]);
+        for (const [id] of this.fileUids.entries()) descriptors.add(id);
+        for (const [id] of this.directoryUids.entries()) descriptors.add(id);
+        let written = 0;
+        for (const id of descriptors) {
+            if (written === capacity) break;
+            memory.sw(output + written * 4, id);
+            written++;
+        }
+        if (total) memory.sw(total, descriptors.size);
+        return written;
+    }
+
+    @nativeFunction(0xE8BC6571, 150, {disableInsideInterrupt: true})
+    @U32 sceIoCancel(@I32 id: number, @THREAD thread: Thread) {
+        const file = this.fileUids.get(id);
+        if (file?.entry instanceof GuestIoFile) {
+            const {driver, argument} = file.entry;
+            if (this.context.memory.isValidRange(driver.functions + DriverFunction.Cancel * 4, 4)) {
+                return this.callDriver(thread, driver, DriverFunction.Cancel, [argument.low], result => Math.min(result, 0));
+            }
+        }
+        if (file || this.directoryUids.has(id) || (id >= IoFileMgrForUser.STDIN_ID && id <= IoFileMgrForUser.STDERR_ID)) {
+            return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION;
+        }
+        return SceKernelErrors.ERROR_KERNEL_BAD_FILE_DESCRIPTOR;
+    }
 
 	@nativeFunction(0x109F50BC, 150)
 	@I32 sceIoOpen(@STRING filename: string, @I32 flags: FileOpenFlags, @I32 mode: FileMode, @THREAD thread: Thread) {
