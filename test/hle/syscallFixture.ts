@@ -8,15 +8,17 @@ import {MemoryManager} from '../../src/hle/manager/memory';
 import {ModuleManager} from '../../src/hle/manager/module';
 import {registerModulesAndSyscalls} from '../../src/hle/pspmodules';
 
-export function syscallFixture(interpreted: boolean) {
-    const context = new EmulatorContext();
-    const memory = context.memory = getMemoryInstance();
-    context.memoryManager = new MemoryManager(context.kernelObjects, memory.mainRamSize);
-    context.interop = new Interop();
-    context.rtc = new PspRtc();
+export function syscallFixture(interpreted: boolean, context = new EmulatorContext()) {
+    const memory = context.memory ??= getMemoryInstance();
+    context.memoryManager ??= new MemoryManager(context.kernelObjects, memory.mainRamSize);
+    context.interop ??= new Interop();
+    context.rtc ??= new PspRtc();
     const syscalls = new SyscallManager(context);
-    const modules = context.moduleManager = new ModuleManager(context);
-    registerModulesAndSyscalls(syscalls, modules);
+    if (!context.moduleManager) {
+        context.moduleManager = new ModuleManager(context);
+        registerModulesAndSyscalls(syscalls, context.moduleManager);
+    }
+    const modules = context.moduleManager;
     const state = new CpuState(memory, syscalls, new CpuConfig(interpreted));
     const stubs = new Map<string, number>();
     const call = (library: string, nid: number, ...args: number[]) => {
