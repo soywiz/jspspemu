@@ -119,19 +119,29 @@ export class FileManager {
 	private devices: StringDictionary<Device> = {};
     private assignments?: Map<string, {device: string; readOnly: boolean}>;
 	cwd: Uri = new Uri('ms0:/');
+    host0Directory?: Uri;
+
+    resolvePath(name: string, directory = this.cwd) {
+        const path = new Uri(name);
+        const host0Directory = this.host0Directory;
+        // LoadExec redirects device-relative host0 paths to the loaded module's directory.
+        if (host0Directory && path.device.toLowerCase() === 'host0' && path.isAbsolute && !path.pathWithoutDevice.startsWith('/')) {
+            return host0Directory.append(new Uri(path.pathWithoutDevice));
+        }
+        return directory.append(path);
+    }
 
     // Keep the launch directory for homebrew and PSPLink. On a disc boot
     // the loader's default path is not a guest thread's working directory.
     resolveGuestPath(name: string, directory?: Uri) {
-        const path = new Uri(name);
-        if (path.isAbsolute) return this.cwd.append(path);
+        if (name.includes(':')) return this.resolvePath(name);
         const base = directory ?? (isUmdDevice(this.cwd.device) ? undefined : this.cwd);
-        return base?.append(path);
+        return base && this.resolvePath(name, base);
     }
 
 	chdir(cwd:string) {
 		// The kernel resolves paths without a device prefix relative to the current directory.
-		this.cwd = this.cwd.append(new Uri(cwd.replace(/^\/+/, '')));
+		this.cwd = this.resolvePath(cwd.replace(/^\/+/, ''));
 	}
 
 	getDevice(name: string, writable = false) {
@@ -162,14 +172,14 @@ export class FileManager {
     }
 
     openImmediate(name: string, flags: FileOpenFlags, mode: FileMode, resolvedDevice?: Device): HleFile | undefined {
-        const uri = this.cwd.append(new Uri(name));
+        const uri = this.resolvePath(name);
         const device = resolvedDevice ?? this.getDevice(uri.device);
         const entry = device.openImmediate(uri, flags, mode);
         if (entry) return new HleFile(entry, flags, device.name);
     }
 
 	openAsync(name: string, flags: FileOpenFlags, mode: FileMode, resolvedDevice?: Device) {
-        const uri = this.cwd.append(new Uri(name));
+        const uri = this.resolvePath(name);
         const device = resolvedDevice ?? this.getDevice(uri.device);
         return device.openAsync(uri, flags, mode).thenFast(entry => {
             if (entry.isDirectory) {
@@ -185,7 +195,7 @@ export class FileManager {
 	}
 
 	async openDirectoryAsync(name: string) {
-        const uri = this.cwd.append(new Uri(name));
+        const uri = this.resolvePath(name);
 		const device = this.getDevice(uri.device);
 		const entry = await device.openDirectoryAsync(uri);
 		try {
@@ -201,17 +211,17 @@ export class FileManager {
 	}
 
 	getStatAsync(name:string) {
-        const uri = this.cwd.append(new Uri(name));
+        const uri = this.resolvePath(name);
         return this.getDevice(uri.device).getStatAsync(uri);
 	}
 
     async mkdirAsync(path: string) {
-        const uri = this.cwd.append(new Uri(path));
+        const uri = this.resolvePath(path);
         return await this.getDevice(uri.device, true).vfs.mkdirAsync(uri.pathWithoutDevice);
     }
 
     async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]) {
-        const uri = this.cwd.append(new Uri(path));
+        const uri = this.resolvePath(path);
         if (files.some(({name}) => !name || name === '.' || name === '..' || /[\\/:\0]/.test(name))) {
             throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
         }
@@ -220,7 +230,7 @@ export class FileManager {
 
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
         if (files.length === 0) return;
-        const paths = files.map(file => this.cwd.append(new Uri(file.path)));
+        const paths = files.map(file => this.resolvePath(file.path));
         const vfs = this.getDevice(paths[0].device, true).vfs;
         if (paths.some(path => this.getDevice(path.device, true).vfs !== vfs)) {
             throw new VfsError(SceKernelErrors.ERROR_KERNEL_CROSS_DEVICE, 'Atomic file replacement');
@@ -229,17 +239,17 @@ export class FileManager {
     }
 
     async rmdirAsync(path: string, recursive = false) {
-        const uri = this.cwd.append(new Uri(path));
+        const uri = this.resolvePath(path);
         return await this.getDevice(uri.device, true).vfs.rmdirAsync(uri.pathWithoutDevice, recursive);
     }
 
     async removeAsync(path: string) {
-        const uri = this.cwd.append(new Uri(path));
+        const uri = this.resolvePath(path);
         return await this.getDevice(uri.device, true).vfs.deleteAsync(uri.pathWithoutDevice);
     }
 
     async setReadOnlyAsync(path: string, readOnly: boolean) {
-        const uri = this.cwd.append(new Uri(path));
+        const uri = this.resolvePath(path);
         return await this.getDevice(uri.device, true).vfs.setReadOnlyAsync(uri.pathWithoutDevice, readOnly);
     }
 
@@ -247,8 +257,8 @@ export class FileManager {
         if (!from || !to) {
             throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, from);
         }
-        const source = this.cwd.append(new Uri(from));
-        const target = this.cwd.append(new Uri(to));
+        const source = this.resolvePath(from);
+        const target = this.resolvePath(to);
         const vfs = this.getDevice(source.device, true).vfs;
         if (vfs !== this.getDevice(target.device, true).vfs) {
             throw new VfsError(SceKernelErrors.ERROR_KERNEL_CROSS_DEVICE, to);

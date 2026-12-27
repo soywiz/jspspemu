@@ -11,6 +11,7 @@ import {Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
+import {Uri} from "../src/hle/manager/file";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {FileOpenFlags} from "../src/hle/vfs/vfs";
@@ -471,6 +472,38 @@ describe('save states', () => {
                 assert.equal(emulator.memory.lbu(address), 0);
             };
             assert.equal(await previous.loadExec?.('host0:/replacement.elf', undefined), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('resolves relative host0 paths beside the replacement executable after sceKernelLoadExec', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const disc = new MemoryVfs();
+            disc.addFile('/PSP_GAME/USRDIR/SYSTEM/sample.prx', Uint8Array.from(readFileSync('data/samples/displayWait.prx')).buffer);
+            disc.addFile('/PSP_GAME/USRDIR/SYSTEM/config.ini', Uint8Array.of(42).buffer);
+            disc.addFile('/PSP_GAME/USRDIR/common.ini', Uint8Array.of(99).buffer);
+            const host = new MemoryVfs();
+            host.addFile('config.ini', Uint8Array.of(7).buffer);
+            host.addFile('/config.ini', Uint8Array.of(8).buffer);
+            emulator.fileManager.mount('disc0', disc).mount('host0', host);
+
+            const read = async (path: string) => {
+                const uri = emulator.fileManager.resolveGuestPath(path, new Uri('ms0:/other'));
+                const file = await emulator.fileManager.openAsync(uri!.path, FileOpenFlags.Read, 0);
+                try {
+                    return new Uint8Array(await file.entry.readAllAsync())[0];
+                } finally {
+                    file.close();
+                }
+            };
+            assert.equal(await read('host0:config.ini'), 7);
+            assert.equal(await emulator.context.loadExec?.('disc0:/PSP_GAME/USRDIR/SYSTEM/sample.prx', undefined), 0);
+            assert.equal(await read('host0:config.ini'), 42);
+            assert.equal(await read('host0:../common.ini'), 99);
+            assert.equal(await read('host0:/config.ini'), 8);
         } finally {
             emulator.stop();
         }

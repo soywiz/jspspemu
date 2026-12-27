@@ -497,7 +497,7 @@ export class Emulator {
 
     private async replaceExecutable(path: string, args: Uint8Array | undefined) {
         const previous = this.context;
-        const executable = this.fileManager.cwd.append(new Uri(path));
+        const executable = this.fileManager.resolvePath(path);
         let data: ArrayBuffer;
         try {
             const file = await this.fileManager.openAsync(executable.path, FileOpenFlags.Read, 0);
@@ -528,6 +528,7 @@ export class Emulator {
         this.startRuntime(true);
         const directory = executable.path.lastIndexOf('/');
         this.fileManager.cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));
+        this.fileManager.host0Directory = this.fileManager.cwd;
         try {
             await this._loadAndExecuteAsync(stream, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'));
             return 0;
