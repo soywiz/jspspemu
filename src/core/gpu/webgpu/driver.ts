@@ -1478,6 +1478,18 @@ export class WebGpuPspDrawDriver {
             viewport.width && viewport.height && Math.abs(viewport.x) <= 4096 && Math.abs(viewport.y) <= 4096 &&
             regions.length === 1 && !regions[0].left && !regions[0].row
             ? this.projectedFeedbackBounds(input, vs, elements, ratio) : undefined;
+        const throughFeedback = colorFeedback && blending && format === PixelFormat.RGBA_5650 && !this.preciseBlending &&
+            triangle && vs.transform2D && vs.position === NumericEnum.Short && !batch.immediate && !vs.hasWeight &&
+            !morph && !rasterized && (!texturePlanes || ratio > 1) && !(state.data[Op.ANTIALIASENABLE] & 1) &&
+            regions.length === 1 && !regions[0].left && !regions[0].row
+            ? new DataView(input.buffer, input.byteOffset, input.byteLength) : undefined;
+        const throughFeedbackRect = (rect: Rect, start: number, count: number) => {
+            const bounds = throughFeedback && throughVertexBounds(throughFeedback, vs, elements, start, ratio, count);
+            // Pad the copy by one host pixel for clip-space rounding. Drawing keeps the original scissor.
+            return bounds ? clipWrappedSprite(rect, {
+                left: bounds.left - 1, right: bounds.right + 1, top: bounds.top - 1, bottom: bounds.bottom + 1,
+            }, 0, 0) : rect;
+        };
         let primitive = 0;
         const draw = (start: number, count: number, copiedDestination = false) => {
             if (texturePlanes) {
@@ -1504,7 +1516,11 @@ export class WebGpuPspDrawDriver {
                 const rect = bounds ? clipWrappedSprite(region.rect, bounds, left * ratio, row * ratio) : region.rect;
                 if (!rect) continue;
                 params.float('pixel', ratio, this.frame.height, left, -row);
-                if (colorFeedback && !copiedDestination) this.commands.feedback(rect, blendReadsStencil);
+                if (colorFeedback && !copiedDestination) {
+                    const copy = throughFeedbackRect(rect, start, count);
+                    if (!copy) continue;
+                    this.commands.feedback(copy, blendReadsStencil);
+                }
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
                 else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip, writtenRows);
                 if (reference === undefined) {
@@ -1530,10 +1546,21 @@ export class WebGpuPspDrawDriver {
             primType === PrimitiveType.TriangleStrip && !texturePlanes && !nibble &&
             isDisjointScreenGrid(state, vs, input, drawIndices, this.transformMatrix)));
         if (stencilOnlyBlend) this.commands.copyDepthStencil(true);
-        if (colorFeedback && !sharedFeedback && !this.preciseBlending && !texturePlanes && !nibble && !morph && !vs.hasWeight &&
-            !batch.immediate && primType === PrimitiveType.TriangleStrip && vs.transform2D &&
-            vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3 &&
-            drawThroughStrip(input, vs, elements, draw)) return;
+        if (colorFeedback && !sharedFeedback && !this.preciseBlending && (!texturePlanes || throughFeedback) &&
+            !nibble && !morph && !vs.hasWeight && !batch.immediate && primType === PrimitiveType.TriangleStrip &&
+            vs.transform2D && vs.position === NumericEnum.Short && elements.length >= 6 && elements.length <= 64 * 3) {
+            const drawGroup = texturePlanes ? (start: number, count: number) => {
+                // Disjoint triangles share the copy but still use their own texture planes.
+                const copy = throughFeedbackRect(regions[0].rect, start, count);
+                if (!copy) {
+                    primitive += count / 3;
+                    return;
+                }
+                this.commands.feedback(copy, blendReadsStencil);
+                for (let i = start; i < start + count; i += 3) draw(i, 3, true);
+            } : draw;
+            if (drawThroughStrip(input, vs, elements, drawGroup)) return;
+        }
         if (projected && !sharedFeedback && !nibble && !blendReadsStencil && reference !== undefined &&
             !(state.data[Op.ANTIALIASENABLE] & 1) && elements.length >= 6) {
             const scissor = regions[0].rect;

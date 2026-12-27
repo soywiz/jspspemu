@@ -1247,6 +1247,73 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('limits masked RGB565 blend copies to the through triangles that sample them', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = 0x80011c; // Through, RGBA8888, signed short positions.
+        data[Op.PSM] = PixelFormat.RGBA_5650;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let i = 0; i < 256; i++) memory.sw((address + i * 4) | 0x40000000, 0x80a02010);
+        const vertices = (positions: number[][], color: number) => new Int16Array(positions.flatMap(([x,y]) =>
+            [color & 0xffff, color >>> 16, x, y, 0, 0]));
+        const background = vertices([[0,0], [64,64]], 0xff0855aa);
+        buffer.addSpriteVertices(new Uint8Array(background.buffer), 2, new VertexInfo().setState(state));
+        const base = buffer.createBatch(state, PrimitiveType.Sprites);
+        data[Op.PMSKC] = 0x0fffff;
+        data[Op.ALPHABLENDENABLE] = 1;
+        data[Op.ALPHA] = 0xa2;
+        data[Op.DFIX] = 0xffffff;
+        const positions = [[14,8], [14,22], [28,8], [28,22], [36,8], [36,22], [14,8]];
+        const triangleIndices = primitiveIndices(PrimitiveType.TriangleStrip, Uint32Array.of(0,1,2,3,4,5,6), false);
+        const layer = (strip: Int16Array, words: number) => {
+            buffer.addVertices(new Uint8Array(strip.buffer), positions.length, strip.byteLength);
+            const grouped = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+            const triangles = [];
+            for (let i = 0; i < triangleIndices.length; i += 3) {
+                const vertices = new Int16Array(3 * words);
+                for (let j = 0; j < 3; j++) {
+                    const start = triangleIndices[i + j] * words;
+                    vertices.set(strip.subarray(start, start + words), j * words);
+                }
+                buffer.addVertices(new Uint8Array(vertices.buffer), 3, vertices.byteLength);
+                triangles.push(buffer.createBatch(state, PrimitiveType.Triangles));
+            }
+            return {grouped, triangles};
+        };
+        const overlay = layer(vertices(positions, 0x80a0ffff), 6);
+        data[Op.VERTEXTYPE] |= NumericEnum.Short;
+        data[Op.TEXTUREMAPENABLE] = 1;
+        const textured = new Int16Array(positions.flatMap(([x,y]) => [x % 8 + 2, y % 8 + 2, 0xffff, 0x80ff, x,y,0,0]));
+        const texturedOverlay = layer(textured, 8);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+        try {
+            const commands = driver['commands'], feedback = commands.feedback.bind(commands);
+            driver.preciseBlending = false;
+            let fullCopy = true;
+            const copies: Array<{width: number; height: number}> = [];
+            commands.feedback = (rect, stencil) => {
+                copies.push(rect);
+                feedback(fullCopy ? {x: 0, y: 0, width: 1920, height: 1088} : rect, stencil);
+            };
+            for (const {grouped, triangles} of [overlay, texturedOverlay]) {
+                fullCopy = true;
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [base, ...triangles]));
+                const reference = await pixels(driver);
+                assert.ok(reference(64, 46) !== reference(20, 46));
+                copies.length = 0;
+                fullCopy = false;
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [base, grouped]));
+                assert.equal(copies.length, 2);
+                assert.ok(copies.every(rect => rect.width <= 90 && rect.height <= 58));
+                const actual = await pixels(driver);
+                for (let y = 0; y < 96; y++) for (let x = 0; x < 152; x++) assert.equal(actual(x, y), reference(x, y));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('shares projected feedback across a common edge and refreshes it for overlapping triangles', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
