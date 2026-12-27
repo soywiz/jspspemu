@@ -1036,6 +1036,39 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.hasVfpuPrefix, false);
     });
 
+    it('emits raw sign operations with a known source and destination prefix', async () => {
+        const words = [
+            0xd0028080, // vneg.q C000, C000
+            0xdc0070a3, // Select constants in xyz and read z for w.
+            0xde000200, // Preserve y in the destination.
+            0xd0018080, // vabs.q C000, C000
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const runSign = state.vfpuSign.bind(state);
+        let calls = 0;
+        state.vfpuSign = (...args) => { calls++; runSign(...args); };
+        for (const inheritedPrefix of [false, true]) {
+            state.setPC(entry);
+            state.vfpr_i[0] = 0x7f800123;
+            state.vfpr_i[32] = 0;
+            state.vfpr_i[64] = 0xff800321;
+            state.vfpr_i[96] = 0x3f800000;
+            if (inheritedPrefix) state.setVpfxs(0xe1);
+            assert.equal(blocks.execute(state, words.length), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(calls, Number(inheritedPrefix));
+            assert.equal(state.vfpr[0], Math.fround(1 / 6));
+            assert.equal(state.vfpr_i[32] >>> 0, inheritedPrefix ? 0xff800123 : 0x80000000);
+            assert.equal(state.vfpr_i[64], 0x3e800000);
+            assert.equal(state.vfpr_i[96], 0x7f800321);
+            assert.equal(state.hasVfpuPrefix, false);
+        }
+    });
+
     it('inlines unprefixed vector arithmetic with aliased inputs, signed flushes and PSP NaNs', async () => {
         const words = [
             0x60048098, // vadd.q C600, C000, C100 with an inherited mask

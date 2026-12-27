@@ -19,6 +19,12 @@ const MIN_NORMAL = 0x00800000;
 const FRACTION_MASK = 0x007fffff;
 const QUARTER_TURN = 0x00800000;
 
+const prefixConstants = [0, 1, 2, 1 / 2, 3, 1 / 3, 1 / 4, 1 / 6];
+
+export function vfpuPrefixConstant(index: number, extended: number) {
+    return prefixConstants[index | (extended << 2)];
+}
+
 export function vfpuFlushDenormal(bits: number) {
     return (bits & FLOAT_INFINITY) === 0 ? bits & FLOAT_SIGN : bits;
 }

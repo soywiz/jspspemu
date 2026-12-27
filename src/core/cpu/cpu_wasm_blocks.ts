@@ -1,8 +1,9 @@
-import {BitUtils} from '../../global/math';
+import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import {type CpuState, type FunctionInfo, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits, VfpuMathOperation} from './cpu_vfpu';
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits,
+    VfpuMathOperation, vfpuPrefixConstant} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
@@ -77,6 +78,7 @@ const vectors = {
     vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
     vidt: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1)))),
     vcst: (s, i) => s.vfpuConstant(i.VD, i.ONE_TWO, i.IMM5),
+    vabs: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, false),
     vneg: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, true),
     vadd: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vsub: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, true),
@@ -281,11 +283,38 @@ class BlockEmitter {
         return lanes.map((_, i) => mask & (1 << (12 + i)) ? undefined : lanes[(mask >>> (i * 2)) & 3]);
     }
 
-    private storeVector(code: number[], d: readonly number[]) {
+    private storeVector(code: number[], d: readonly number[], maskedLanes = 0) {
         // Pop address/value pairs only after reading all inputs, including
         // scales and rows that overlap a destination column.
-        for (let lane = d.length - 1; lane >= 0; lane--) code.push(Op.Store, 2, ...this.offsets[vfpuBase + d[lane]]);
+        for (let lane = d.length - 1; lane >= 0; lane--) {
+            if (!(maskedLanes & (1 << lane))) code.push(Op.Store, 2, ...this.offsets[vfpuBase + d[lane]]);
+        }
         return code;
+    }
+
+    private vectorSign(di: DecodedInstruction, source = 0xe4, destination = 0) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const input = getVectorRegs(VS, size), code: number[] = [];
+        const maskedLanes = destination >>> 8;
+        const prefix = source | (di.type.name === 'vneg' ? 0xf0000 : 0xf00);
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            const index = (prefix >>> (2 * lane)) & 3;
+            const absolute = (prefix >>> (8 + lane)) & 1;
+            const negate = (prefix >>> (16 + lane)) & 1;
+            code.push(Op.Const, 0);
+            if (prefix & (1 << (12 + lane))) {
+                const value = vfpuPrefixConstant(index, absolute);
+                code.push(...constant(MathFloat.reinterpretFloatAsInt(negate ? -value : value)));
+            } else if (index >= size) {
+                code.push(...(negate ? signBit : constant(0)));
+            } else {
+                code.push(...this.read(vfpuBase + input[index]));
+                if (absolute) code.push(...constant(0x7fffffff), Op.And);
+                if (negate) code.push(...signBit, Op.Xor);
+            }
+        }
+        return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
     private vectorConvert(di: DecodedInstruction) {
@@ -362,15 +391,19 @@ class BlockEmitter {
     private prefixedVector(prefix: DecodedInstruction, second: DecodedInstruction | undefined,
                            op: DecodedInstruction, prefixesClear?: boolean) {
         const name = op.type.name;
-        if (name !== 'vmov' && name !== 'vadd' && name !== 'vsub' && name !== 'vmul' && name !== 'vdot' && name !== 'vmscl') return;
+        const sign = name === 'vneg' || name === 'vabs';
+        if (!sign && name !== 'vmov' && name !== 'vadd' && name !== 'vsub' && name !== 'vmul' && name !== 'vdot' && name !== 'vmscl') return;
+        const destination = prefix.type.name === 'vpfxd' ? prefix : second?.type.name === 'vpfxd' ? second : undefined;
+        const d = destination ? destination.instruction.IDATA & 0xfff : 0;
+        if (destination && (!sign || (d & 0x55))) return;
         const s = prefix.type.name === 'vpfxs' ? prefix.instruction.IDATA & 0xfffff : 0xe4;
         const t = prefix.type.name === 'vpfxt' ? prefix.instruction.IDATA & 0xfffff :
-            second ? second.instruction.IDATA & 0xfffff : 0xe4;
+            second?.type.name === 'vpfxt' ? second.instruction.IDATA & 0xfffff : 0xe4;
         if (name === 'vmov' && (s > 0xff || second || prefix.type.name !== 'vpfxs')) return;
         const size = op.instruction.ONE_TWO;
         // VMSCL overrides the T selectors to broadcast its scalar.
         if (name === 'vmscl' && t > 0xff) return;
-        const masks = name === 'vmscl' ? [s] : [s, t];
+        const masks = sign ? [] : name === 'vmscl' ? [s] : [s, t];
         for (const mask of masks) {
             if (mask & 0xf0f00) return; // negate or absolute
             for (let i = 0; i < 4; i++) {
@@ -385,7 +418,7 @@ class BlockEmitter {
         // sequence in that case and for exceptional dot products.
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
         const fallback = [...call(prefix), ...(second ? call(second) : []), ...call(op)];
-        const fast = name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ?
+        const fast = sign ? this.vectorSign(op, s, d) : name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ?
             this.vectorDot(op, fallback, s, t) : name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t);
         if (prefixesClear) return fast;
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
@@ -451,6 +484,7 @@ class BlockEmitter {
             let fast: number[];
             switch (op) {
                 case 'vmov': case 'vzero': case 'vone': fast = this.vectorMove(di); break;
+                case 'vabs': case 'vneg': fast = this.vectorSign(di); break;
                 case 'vmidt': case 'vmzero': case 'vmone': fast = this.matrixConstant(di); break;
                 case 'vmscl': fast = this.matrixScale(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
@@ -569,9 +603,9 @@ class BlockEmitter {
                 break;
             }
             if (prefixesClear !== false && instructions[j + 1] &&
-                (di.type.name === 'vpfxs' || di.type.name === 'vpfxt')) {
+                (di.type.name === 'vpfxs' || di.type.name === 'vpfxt' || di.type.name === 'vpfxd')) {
                 const next = instructions[j + 1];
-                const second = di.type.name === 'vpfxs' && next.type.name === 'vpfxt' ? next : undefined;
+                const second = di.type.name === 'vpfxs' && (next.type.name === 'vpfxt' || next.type.name === 'vpfxd') ? next : undefined;
                 const length = second ? 3 : 2;
                 const op = instructions[j + length - 1];
                 // Allow the contiguous consumer past the nominal block limit,
@@ -597,6 +631,7 @@ class BlockEmitter {
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
                 case 'vmov': case 'vzero': case 'vone': case 'vfim':
+                case 'vabs': case 'vneg':
                 case 'vmidt': case 'vmzero': case 'vmone':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl':

@@ -2,7 +2,8 @@
 import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
-import {getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, VfpuExponentOperation, vfpuHalfToFloatBits, VfpuMathOperation} from "./cpu_vfpu";
+import {getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, VfpuExponentOperation,
+    vfpuHalfToFloatBits, VfpuMathOperation, vfpuPrefixConstant} from "./cpu_vfpu";
 import {guestMemoryBase, Memory, MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -168,8 +169,7 @@ class VfpuPrefixes {
 
         let value: ANodeExpr;
         if (sourceConstant) {
-            const constants = sourceAbsolute ? [3, 1 / 3, 1 / 4, 1 / 6] : [0, 1, 2, 1 / 2];
-            const constant = constants[sourceIndex];
+            const constant = vfpuPrefixConstant(sourceIndex, sourceAbsolute);
             if (floatBits) return imm32(MathFloat.reinterpretFloatAsInt(sourceNegate ? -constant : constant));
             value = imm_f(constant);
         } else {

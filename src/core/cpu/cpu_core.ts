@@ -19,7 +19,7 @@ import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
-    vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector,
+    vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
     VfpuPrecision, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
@@ -199,13 +199,7 @@ class VfpuPrefixRead extends VfpuPrefixBase {
 
 				let value: number;
 				if (sourceConstant) {
-					switch (sourceIndex) {
-						case 0: value = sourceAbsolute ? (3) : (0); break;
-						case 1: value = sourceAbsolute ? (1 / 3) : (1); break;
-						case 2: value = sourceAbsolute ? (1 / 4) : (2); break;
-						case 3: value = sourceAbsolute ? (1 / 6) : (1 / 2); break;
-						default: throw new Error("Invalid operation");
-					}
+                    value = vfpuPrefixConstant(sourceIndex, sourceAbsolute);
                     if (floatBits) value = MathFloat.reinterpretFloatAsInt(value);
 				} else {
 					//debugger;
