@@ -2,9 +2,35 @@ import {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceUsbGps} from '../../src/hle/module/sceUsbGps';
+import {sceUtility} from '../../src/hle/module/sceUtility';
 import {assert, describe, it} from '../@microtest';
 
 describe('USB GPS', () => {
+    it('loads and unloads the legacy USB modules used by Maplus', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const utility = emulator.context.moduleManager.getByName('sceUtility');
+            assert.ok(utility.getByNid(0x0D5BC6D2));
+            assert.ok(utility.getByNid(0xF64910F0));
+            const loader = utility.getInstance(sceUtility)!;
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('USB loader', 0, 0x20, 0x2000);
+            manager.dispatchEnabled = false;
+            assert.equal(loader.sceUtilityLoadUsbModule(0, thread), SceKernelErrors.ERROR_NET_MODULE_BAD_ID);
+            assert.equal(loader.sceUtilityUnloadUsbModule(6), SceKernelErrors.ERROR_NET_MODULE_BAD_ID);
+            assert.equal(loader.sceUtilityUnloadUsbModule(5), SceKernelErrors.ERROR_NET_MODULE_NOT_LOADED);
+            assert.equal(loader.sceUtilityLoadUsbModule(2, thread), 0);
+            assert.equal(loader.sceUtilityLoadUsbModule(5, thread), 0);
+            assert.equal(loader.sceUtilityLoadUsbModule(5, thread), SceKernelErrors.ERROR_NET_MODULE_ALREADY_LOADED);
+            assert.equal(loader.sceUtilityUnloadUsbModule(5), 0);
+            assert.equal(loader.sceUtilityUnloadUsbModule(2), 0);
+            assert.equal(loader.sceUtilityLoadUsbModule(2, thread), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('opens and closes the receiver without reporting a position fix', () => {
         const emulator = new Emulator();
         emulator.start();

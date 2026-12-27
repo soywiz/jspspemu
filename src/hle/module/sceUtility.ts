@@ -122,6 +122,7 @@ export class sceUtility {
 	private message?: MessageDialog;
 	private savedata?: SavedataDialog;
 	private readonly loadedModules = new Set<PspModule>();
+	private readonly loadedUsbModules = new Set<number>();
 
 	@nativeFunction(0x2A2B3DE0, 150)
 	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
@@ -1330,6 +1331,21 @@ export class sceUtility {
     @U32 sceUtilityUnloadNetModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id < 1 || id > 7) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
 		return this.delayUtilityCall(thread, 400, this.unloadModule(PspModule.PSP_MODULE_NET_COMMON + id - 1, 'net'));
+	}
+
+	@nativeFunction(0x0D5BC6D2, 270)
+	@U32 sceUtilityLoadUsbModule(@U32 id: number, @THREAD thread: Thread) {
+		// The legacy API uses its own IDs, including an accessory module at ID 2.
+		if (id < 1 || id > 5) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
+		if (this.loadedUsbModules.has(id)) return SceKernelErrors.ERROR_NET_MODULE_ALREADY_LOADED;
+		this.loadedUsbModules.add(id);
+		return this.delayUtilityCall(thread, 25000, 0);
+	}
+
+	@nativeFunction(0xF64910F0, 270)
+	@U32 sceUtilityUnloadUsbModule(@U32 id: number) {
+		if (id < 1 || id > 5) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
+		return this.loadedUsbModules.delete(id) ? 0 : SceKernelErrors.ERROR_NET_MODULE_NOT_LOADED;
 	}
 
 	private getSystemParamInt(id: PSP_SYSTEMPARAM_ID) {
