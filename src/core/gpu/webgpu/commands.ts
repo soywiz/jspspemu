@@ -465,6 +465,13 @@ export class Commands {
             this.uniformOffset = 0;
         }
         if (seedAlpha) this.frame.copyStencilToAlpha(this.encoder, rect);
+        const stencil = state.stencil;
+        if (count && state.stencilWriteMask && stencil &&
+            ((stencil.failOp && stencil.failOp !== 'keep') ||
+                (stencil.depthFailOp && stencil.depthFailOp !== 'keep') ||
+                (stencil.passOp && stencil.passOp !== 'keep'))) {
+            this.frame.markStencilWritten();
+        }
         const words = this.params.packedWords(Effect.Lighting | Effect.Environment);
         this.uniformData.set(words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
@@ -504,7 +511,7 @@ export class Commands {
 
     submit(present = false, readback = false) {
         this.endPass();
-        if (readback) this.frame.stage(this.encoder);
+        if (readback) this.frame.stage(this.encoder, true);
         if (present) this.frame.present(this.encoder);
         const queue = this.device.queue;
         // A uniform wrap starts another encoder but keeps the same append-only

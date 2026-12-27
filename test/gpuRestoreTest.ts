@@ -1424,6 +1424,56 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('keeps restored stencil backed until a render pass changes it', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const lazy = {capture(size: number) {
+            const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            return {buffer, snapshot: new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => buffer.destroy(), buffer)};
+        }};
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
+            lazy as unknown as LazyFramebufferReadback);
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.FRAMEBUFWIDTH] = 128;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
+        const submitColor = (encoder: GPUCommandEncoder) => {
+            frame.markColorRows(0, 2);
+            frame.stage(encoder, true);
+            device.queue.submit([encoder.finish()]);
+            assert.equal(frame.readback(), true);
+        };
+        try {
+            const restore = device.createCommandEncoder();
+            frame.select(state, false, restore);
+            submitColor(restore);
+            assert.equal(frame['depthSurface'].pendingStencil, undefined);
+
+            const stencil = frame['surface'].stencil!;
+            const clear = device.createCommandEncoder();
+            clear.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...frame.pass.depthStencilAttachment!,
+                stencilLoadOp: 'clear', stencilClearValue: 0xcd}}).end();
+            frame.markStencilWritten();
+            submitColor(clear);
+            assert.equal(frame['depthSurface'].pendingStencil, stencil);
+
+            data[GpuOpCodes.FRAMEBUFPTR] = 0x20000;
+            const next = device.createCommandEncoder();
+            frame.select(state, false, next);
+            const read = device.createBuffer({size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            next.copyBufferToBuffer(stencil, 0, read, 0, 4);
+            device.queue.submit([next.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            assert.equal(new Uint32Array(read.getMappedRange())[0], 0xcdcdcdcd);
+            read.destroy();
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('restores the inclusive scissor edge before a second RGB565 draw expands to it', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
