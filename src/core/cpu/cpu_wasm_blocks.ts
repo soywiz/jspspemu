@@ -2,7 +2,7 @@ import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
 import {type CpuState, type FunctionInfo, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, vfpuHalfToFloatBits,
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
     VfpuMathOperation, vfpuPrefixConstant} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 
@@ -250,10 +250,25 @@ class BlockEmitter {
             }
             for (let i = 0; i < size; i++) code.push(...this.write(vfpuBase + to[i], this.read(sourceLatch + i)));
         } else {
-            const bits = constant(di.type.name === 'vone' ? 0x3f800000 : 0);
+            const value = di.type.name === 'vone' ? 1 :
+                di.type.name === 'vcst' ? VfpuConstants[di.instruction.IMM5]?.value ?? 0 : 0;
+            const bits = constant(MathFloat.reinterpretFloatAsInt(value));
             for (const lane of to) code.push(...this.write(vfpuBase + lane, bits));
         }
         return code;
+    }
+
+    private vectorConditionalMove(di: DecodedInstruction) {
+        const {VD, VS, VCMOV_CC, ONE_TWO: size} = di.instruction;
+        const source = getVectorRegs(VS, size), destination = getVectorRegs(VD, size);
+        const invert = di.type.name === 'vcmovf' ? [Op.Eqz] : [];
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            const bit = VCMOV_CC === 6 ? lane : VCMOV_CC;
+            code.push(Op.Const, 0, ...this.read(vfpuBase + source[lane]), ...this.read(vfpuBase + destination[lane]),
+                ...this.read(vectorCondition), ...constant(1 << bit), Op.And, ...invert, Op.Select);
+        }
+        return this.storeVector(code, destination);
     }
 
     private matrixConstant(di: DecodedInstruction) {
@@ -378,6 +393,33 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
+    private vectorOrderKey(bits: number[]) {
+        const magnitudeMask = constant(0x7fffffff);
+        // Reverse the order of negative magnitudes while keeping the sign.
+        // Both zero encodings and denormals compare equal, but stores use the
+        // original bits, including the payload and sign of a NaN.
+        return [
+            ...bits, Op.LocalTee, 2, ...get(2), ...constant(31), Op.ShrS, ...magnitudeMask, Op.And, Op.Xor,
+            ...constant(0), ...get(2), ...magnitudeMask, Op.And, ...constant(0x00800000), Op.GeU, Op.Select,
+        ];
+    }
+
+    private vectorMinMax(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
+        const operation = di.type.name === 'vmin' ? Op.LtS : Op.GtS;
+        const maskedLanes = destination >>> 8;
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            const a = this.vectorLaneBits(s, source, lane), b = this.vectorLaneBits(t, target, lane);
+            code.push(Op.Const, 0);
+            if (!a || !b) code.push(...constant(0));
+            else code.push(...a, ...b, ...this.vectorOrderKey(a), ...this.vectorOrderKey(b), operation, Op.Select);
+        }
+        return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
+    }
+
     private arithmeticBits(nanSign: number[] = []) {
         return [
             Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001), ...nanSign,
@@ -409,7 +451,8 @@ class BlockEmitter {
         const name = op.type.name;
         const sign = name === 'vneg' || name === 'vabs';
         const arithmetic = vectorArithmetic.has(name);
-        if (!sign && !arithmetic && name !== 'vmov' && name !== 'vdot' && name !== 'vmscl') return;
+        const minMax = name === 'vmin' || name === 'vmax';
+        if (!sign && !arithmetic && !minMax && name !== 'vmov' && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
             const bits = prefix.instruction.IDATA;
@@ -417,12 +460,12 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if ((d & 0x55) || (d && !sign && !arithmetic)) return;
+        if ((d & 0x55) || (d && !sign && !arithmetic && !minMax)) return;
         if (name === 'vmov' && (s > 0xff || prefixes.length !== 1 || prefixes[0].type.name !== 'vpfxs')) return;
         const size = op.instruction.ONE_TWO;
         // VMSCL overrides the T selectors to broadcast its scalar.
         if (name === 'vmscl' && t > 0xff) return;
-        const masks = sign || arithmetic ? [] : name === 'vmscl' ? [s] : [s, t];
+        const masks = sign || arithmetic || minMax ? [] : name === 'vmscl' ? [s] : [s, t];
         for (const mask of masks) {
             if (mask & 0xf0f00) return; // negate or absolute
             for (let i = 0; i < 4; i++) {
@@ -437,8 +480,9 @@ class BlockEmitter {
         // sequence in that case and for exceptional dot products.
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
         const fallback = [...prefixes.flatMap(call), ...call(op)];
-        const fast = sign ? this.vectorSign(op, s, d) : name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ?
-            this.vectorDot(op, fallback, s, t) : name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
+        const fast = sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
+            name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
+            name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
     }
@@ -502,11 +546,13 @@ class BlockEmitter {
             if (prefixesClear === false) return fallback;
             let fast: number[];
             switch (op) {
-                case 'vmov': case 'vzero': case 'vone': fast = this.vectorMove(di); break;
+                case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
+                case 'vcmovt': case 'vcmovf': fast = this.vectorConditionalMove(di); break;
                 case 'vabs': case 'vneg': fast = this.vectorSign(di); break;
                 case 'vmidt': case 'vmzero': case 'vmone': fast = this.matrixConstant(di); break;
                 case 'vmscl': fast = this.matrixScale(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
+                case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
                 default: return fallback;
@@ -647,11 +693,12 @@ class BlockEmitter {
             if (!bytes) break;
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
-                case 'vmov': case 'vzero': case 'vone': case 'vfim':
+                case 'vmov': case 'vzero': case 'vone': case 'vfim': case 'vcst':
+                case 'vcmovt': case 'vcmovf':
                 case 'vabs': case 'vneg':
                 case 'vmidt': case 'vmzero': case 'vmone':
                 case 'vmscl':
-                case 'vadd': case 'vsub': case 'vmul': case 'vscl':
+                case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
                 case 'vdot': case 'vhdp': prefixesClear = true; break;
             }

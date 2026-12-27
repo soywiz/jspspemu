@@ -1119,6 +1119,99 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('inlines VFPU constants and conditional moves using the latest comparison lanes', async () => {
+        const words = [
+            0xd0698084, // vcst.q C100, PI
+            0x6c049182, // vcmp.q LT, C410, C100
+            0xd2a69194, // vcmovt.q C500, C410, 6
+            0xde000200, // Preserve y in the final conditional move
+            0x03e00008,
+            0xd2ae9198, // vcmovf.q C600, C410, 6
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(9);
+            state.vfpr[17] = 2;
+            state.vfpr[49] = 4;
+            state.vfpr_i[81] = 0xff800123;
+            state.vfpr[113] = -0;
+            if (masked) state.setVpfxd(1 << 9);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const constant = state.vfpuConstant.bind(state), move = state.vcmovtf.bind(state);
+        const calls: string[] = [];
+        state.vfpuConstant = (...args) => { calls.push('constant'); constant(...args); };
+        state.vcmovtf = (...args) => { calls.push(args[1] ? 'true' : 'false'); move(...args); };
+        for (const masked of [false, true]) {
+            calls.length = 0;
+            reset(masked);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+masked]);
+            assert.equal(state.vfpr[20], 2);
+            assert.equal(state.vfpr[52], masked ? 4 : 9);
+            assert.equal(state.vfpr_i[116] >>> 0, 0x80000000);
+            assert.equal(state.vfpr[56], 9);
+            assert.equal(state.vfpr_i[88] >>> 0, 0xff800123);
+            assert.equal(calls.join(), masked ? 'constant,false' : 'false');
+        }
+    });
+
+    it('lowers VFPU min/max with raw NaN bits, signed ties, aliases and destination masks', async () => {
+        const words = [
+            0x6d040004, // vmin.s S100, S000, S100 with a possible inherited mask
+            0x6d04a081, // vmin.q C010, R000, C100 with overlapping inputs
+            0xdd00f055, 0xde000200, // Literal ones and a mask for lane y
+            0x6d848088, // vmax.q C200, C000, C100
+            0xdc0000ff, 0x6d04800c, // vmin.t C300 with invalid S selectors
+            0x03e00008, 0x6d840310, // vmax.s S400, S030, S100 in the delay slot
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(9);
+            state.vfpr_i.set([1, 0x7f800123, 0xff800321, 0x80800000]);
+            state.vfpr_i[4] = 0x80000000;
+            state.vfpr_i[36] = 0x7f800000;
+            state.vfpr_i[68] = 0xff800000;
+            state.vfpr_i[100] = 0x007fffff;
+            if (masked) state.setVpfxd(1 << 8);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const minMax = state.vfpuMinMax.bind(state);
+        const calls: number[] = [];
+        state.vfpuMinMax = (...args) => { calls.push(args[0]); minMax(...args); };
+        for (const masked of [false, true]) {
+            calls.length = 0;
+            reset(masked);
+            assert.equal(blocks.execute(state, words.length - 1), false);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+masked]);
+            assert.equal(state.vfpr_i[4] >>> 0, 0x80000000);
+            assert.equal(state.vfpr_i[33], 0x7f800000);
+            assert.equal(state.vfpr_i[65] >>> 0, 0xff800321);
+            assert.equal(state.vfpr[8], 1);
+            assert.equal(state.vfpr[40], 9);
+            assert.equal(state.vfpr[12], 0);
+            assert.equal(state.vfpr_i[16] >>> 0, 0x80000000);
+            assert.equal(calls.join(), masked ? '4' : '');
+        }
+    });
+
     it('inlines unprefixed vector arithmetic with aliased inputs, signed flushes and PSP NaNs', async () => {
         const words = [
             0x60048098, // vadd.q C600, C000, C100 with an inherited mask
