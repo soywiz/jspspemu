@@ -2490,6 +2490,42 @@ describe('gpu', () => {
         assert.equal(sorts, 0);
     });
 
+    it('reuses shared strip vertices only within each texture plane batch', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float | (NumericEnum.Float << 7) | (1 << 23);
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 64;
+        state.data[GpuOpCodes.TSIZE0] = 0x0606;
+        const vertex = new VertexInfo().setState(state);
+        const input = Float32Array.of(0, 0, 20, 20, 0, 8, 0, 60, 20, 0, 0, 8, 20, 60, 0, 8, 8, 60, 60, 0);
+        const bytes = new Uint8Array(input.buffer);
+        const indices = Uint32Array.of(0, 1, 2, 3);
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            state, frame: {ratio: 4, capacity: 272}, getScaleRatio: () => 4,
+            texturePlaneIndices: new Uint32Array(3), texturePlaneNormal: new Float32Array(3), texturePlaneVertices: new Map(),
+        }) as {triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
+                                   projection: boolean): unknown[] | undefined;
+               trianglePosition(view: DataView, vertex: VertexInfo, index: number): unknown};
+        const position = driver.trianglePosition;
+        let transforms = 0;
+        driver.trianglePosition = function (...args) {
+            transforms++;
+            return position.call(this, ...args);
+        };
+        const planes = (type: PrimitiveType, elements: Uint32Array) => driver.triangleTexturePlanes(bytes, vertex, elements, type, false);
+        const first = planes(PrimitiveType.TriangleStrip, indices);
+        assert.equal(first?.length, 2);
+        assert.equal(transforms, 4);
+        const triangles = primitiveIndices(PrimitiveType.TriangleStrip, indices, false);
+        assert.equal(JSON.stringify(first), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
+
+        input[5] = 4;
+        transforms = 0;
+        const updated = planes(PrimitiveType.TriangleStrip, indices);
+        assert.equal(transforms, 4);
+        assert.notEqual(JSON.stringify(updated), JSON.stringify(first));
+        assert.equal(JSON.stringify(updated), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
+    });
+
     it('matches the GE dot product when sharing position exponents across transform rows', () => {
         const matrix = Float32Array.of(3, -7, 0.125, -0, -8192.25, 0, 0, 1e-40,
             1.33333, -0.5, 0, -1, 2024.25, 0.00125, Infinity, 0);

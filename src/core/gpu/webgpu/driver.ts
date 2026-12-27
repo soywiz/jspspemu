@@ -817,6 +817,7 @@ export class WebGpuPspDrawDriver {
 
     private readonly texturePlaneIndices = new Uint32Array(3);
     private readonly texturePlaneNormal = new Float32Array(3);
+    private readonly texturePlaneVertices = new Map<number, {x: number; y: number; stq: number[]}>();
 
     private triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
                                   projection: boolean) {
@@ -838,11 +839,19 @@ export class WebGpuPspDrawDriver {
         const {scaleU, scaleV, offsetU, offsetV} = texture;
         const exactCoverage = this.frame.ratio <= 1 || this.preciseBlending;
         const canvasScale = this.getScaleRatio();
+        // Adjacent strip and fan triangles reuse a vertex under the same GE state.
+        const sharedVertices = connected && count > 1 ? this.texturePlaneVertices : undefined;
+        sharedVertices?.clear();
         const planes = [];
         for (let triangle = 0; triangle < count; triangle++) {
             writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
             const points = [];
             for (const index of triangleIndices) {
+                const shared = sharedVertices?.get(index);
+                if (shared) {
+                    points.push(shared);
+                    continue;
+                }
                 const point = this.trianglePosition(view, vertex, index);
                 if (!point) return;
                 const base = index * vertex.size;
@@ -860,7 +869,9 @@ export class WebGpuPspDrawDriver {
                             addViewportCenter(truncateFloat24(v * scaleV), offsetV), 1];
                 }
                 const stq = coordinates.map(value => truncateFloat24(truncateFloat24(value) * point.reciprocalW));
-                points.push({...point, stq});
+                const sample = {x: point.x, y: point.y, stq};
+                sharedVertices?.set(index, sample);
+                points.push(sample);
             }
             const setup = geTriangleSetup(points);
             if (!setup) return;
