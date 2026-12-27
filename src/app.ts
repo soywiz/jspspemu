@@ -561,9 +561,16 @@ for (const button of [saveStateButton, quickSave]) button.addEventListener('clic
 for (const button of [loadStateButton, quickLoad]) button.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!['F2', 'F3', 'F6', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
+    if (!['F2', 'F3', 'F4', 'F6', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
     if (event.target instanceof HTMLElement && event.target !== stateSlot &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+    if (event.key === 'F4') {
+        event.preventDefault();
+        if (event.repeat) return;
+        element<HTMLButtonElement>('toggle-interpolation').click();
+        notice(t('Interpolación 2×') + ' · ' + element('interpolation-state').textContent);
+        return;
+    }
     if (event.key === 'F6') {
         event.preventDefault();
         if (!event.repeat) {

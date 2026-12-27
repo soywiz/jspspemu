@@ -430,6 +430,30 @@ export function checkPresentationKeys() {
     }
 }
 
+export function checkFrameGenerationKey() {
+    const button = document.getElementById('toggle-interpolation')!;
+    const key = 'jspspemu.interpolation';
+    const press = (extra: KeyboardEventInit = {}, target: HTMLElement = document.body) =>
+        !target.dispatchEvent(new KeyboardEvent('keydown', {key: 'F4', bubbles: true, cancelable: true, ...extra}));
+    const enabled = () => button.getAttribute('aria-pressed') === 'true';
+    const initial = enabled();
+    const previous = localStorage.getItem(key);
+    const input = document.createElement('input');
+    document.body.append(input);
+    try {
+        check(!press({altKey: true}) && !press({}, input), 'Leave modified F4 and text entry alone');
+        check(press() && enabled() !== initial, 'Toggle 2× frame generation with F4');
+        check(localStorage.getItem(key) === (initial ? 'off' : 'on'), 'Persist frame generation');
+        check(press({repeat: true}) && enabled() !== initial, 'Ignore F4 repeats');
+        check(press() && enabled() === initial, 'Toggle frame generation back');
+    } finally {
+        input.remove();
+        if (enabled() !== initial) button.click();
+        if (previous === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previous);
+    }
+}
+
 export function checkGraphicsProfileKey() {
     const press = (extra: KeyboardEventInit = {}, target: HTMLElement = document.body) => !target.dispatchEvent(
         new KeyboardEvent('keydown', {key: 'F10', bubbles: true, cancelable: true, ...extra}));
