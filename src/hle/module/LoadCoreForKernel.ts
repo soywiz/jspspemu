@@ -1,5 +1,5 @@
 ﻿import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, U32, VOID} from "../utils";
+import {I32, nativeFunction, STRING, U32, VOID} from "../utils";
 
 export class LoadCoreForKernel {
 	constructor(private context: EmulatorContext) { }
@@ -10,13 +10,30 @@ export class LoadCoreForKernel {
 	}
 
 	@nativeFunction(0xCCE4A157, 150)
-	@I32 sceKernelFindModuleByUID(@I32 moduleID: number) {
-		console.warn(`Not implemented sceKernelFindModuleByUID(${moduleID})`)
-		return 0;
+	@nativeFunction(0x40972E6E, 660)
+	@U32 sceKernelFindModuleByUID(@I32 id: number) {
+		return this.context.moduleManager.getGuestModuleDescriptor(id);
+	}
+
+	@nativeFunction(0xCF8A41B1, 150)
+	@nativeFunction(0xF6B1BF0F, 660)
+	@U32 sceKernelFindModuleByName(@STRING name: string | null) {
+		if (name === null) return 0;
+		const manager = this.context.moduleManager;
+		return manager.getGuestModuleDescriptor(manager.findGuestModuleIdByName(name, true));
+	}
+
+	@nativeFunction(0xFB8AE27D, 150)
+	@nativeFunction(0xBC99C625, 660)
+	@U32 sceKernelFindModuleByAddress(@U32 address: number) {
+		const manager = this.context.moduleManager;
+		return manager.getGuestModuleDescriptor(manager.findGuestModuleIdBySegment(address));
 	}
 
 	@nativeFunction(0x410084F9, 660)
 	@U32 sceKernelGetModuleGPByAddressForKernel(@U32 address: number) {
-		return this.context.moduleManager.findGuestModuleGp(address);
+		const manager = this.context.moduleManager;
+		const id = manager.findGuestModuleIdBySegment(address);
+		return id === undefined ? 0 : manager.getGuestModule(id)!.moduleInfo.gp;
 	}
 }

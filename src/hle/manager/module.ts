@@ -80,6 +80,8 @@ export class ModuleManager {
     private moduleWrappers: StringDictionary<ModuleWrapper> = {};
     private aliases: StringDictionary<string> = {};
     private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
+    private nextGuestModuleSecondaryId?: number;
+    private guestModuleDescriptorsEnabled = false;
 
     get onModuleInitialized() {
         let signal = moduleInitializations.get(this);
@@ -172,6 +174,8 @@ export class ModuleManager {
     }
 
     registerGuestModule(module: PspElfLoader) {
+        module.secondaryId = this.initializeGuestModuleSecondaryIds();
+        this.nextGuestModuleSecondaryId = module.secondaryId + 1;
         const id = this.guestModules.allocate(module);
         module.linkGuestImports();
         if (module.hasGuestExports) {
@@ -179,6 +183,7 @@ export class ModuleManager {
                 if (otherId !== id) other.linkGuestImports();
             }
         }
+        if (this.guestModuleDescriptorsEnabled) this.refreshGuestModuleDescriptors();
         return id;
     }
 
@@ -187,8 +192,51 @@ export class ModuleManager {
     unregisterGuestModule(id: number) {
         const module = this.guestModules.get(id);
         this.guestModules.remove(id);
+        module?.releaseKernelDescriptor();
+        if (this.guestModuleDescriptorsEnabled) this.refreshGuestModuleDescriptors();
         if (module?.hasGuestExports) {
             for (const [, other] of this.guestModules.entries()) other.linkGuestImports();
+        }
+    }
+
+    private initializeGuestModuleSecondaryIds() {
+        if (this.nextGuestModuleSecondaryId === undefined) {
+            let next = 0x10001;
+            // Older snapshots only recorded primary UIDs. Rebuild the secondary IDs in registration order.
+            for (const [, module] of this.guestModules.entries()) module.secondaryId = next++;
+            this.nextGuestModuleSecondaryId = next;
+        }
+        return this.nextGuestModuleSecondaryId;
+    }
+
+    getGuestModuleDescriptor(id: number | undefined) {
+        if (id === undefined) return 0;
+        this.initializeGuestModuleSecondaryIds();
+        let module = this.guestModules.get(id);
+        if (!module) {
+            for (const [primaryId, candidate] of this.guestModules.entries()) {
+                if (candidate.secondaryId !== id) continue;
+                module = candidate;
+                id = primaryId;
+                break;
+            }
+        }
+        if (!module) return 0;
+        if (!module.kernelDescriptorAddress) {
+            if (!module.ensureKernelDescriptor(id)) return 0;
+            this.guestModuleDescriptorsEnabled = true;
+            this.refreshGuestModuleDescriptors();
+        }
+        return module.kernelDescriptorAddress;
+    }
+
+    private refreshGuestModuleDescriptors() {
+        let next = 0;
+        for (const [id, module] of Array.from(this.guestModules.entries()).reverse()) {
+            const address = module.ensureKernelDescriptor(id);
+            if (!address) continue;
+            this.context.memory.writeInt32(address, next);
+            next = address;
         }
     }
 
@@ -197,10 +245,14 @@ export class ModuleManager {
         return id === undefined ? undefined : this.getGuestModule(id)?.moduleInfo.moduleVersion;
     }
 
-    findGuestModuleIdByName(name: string) {
+    findGuestModuleIdByName(name: string, latest = false) {
+        let match: number | undefined;
         for (const [id, module] of this.guestModules.entries()) {
-            if (module.moduleInfo.name === name) return id;
+            if (module.moduleInfo.name !== name) continue;
+            if (!latest) return id;
+            match = id;
         }
+        return match;
     }
 
     findGuestFunction(library: string, nid: number) {
@@ -226,15 +278,14 @@ export class ModuleManager {
         }
     }
 
-    findGuestModuleGp(address: number) {
+    findGuestModuleIdBySegment(address: number) {
         const physical = address & 0x1fffffff;
-        for (const [, module] of this.guestModules.entries()) {
+        for (const [id, module] of this.guestModules.entries()) {
             for (const segment of module.segments) {
                 const offset = physical - (segment.address & 0x1fffffff);
-                if (offset >= 0 && offset < segment.size) return module.moduleInfo.gp;
+                if (offset >= 0 && offset < segment.size) return id;
             }
         }
-        return 0;
     }
 
     private add(name: string, _class: any) {

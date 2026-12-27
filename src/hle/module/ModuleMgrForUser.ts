@@ -322,7 +322,7 @@ export class ModuleMgrForUser {
 				this.exitUnloadedThread(caller, selfExitCode);
 				return caller.state.throwEndCycles();
 			}
-			module.state = starting ? PspModuleState.Started : PspModuleState.Stopped;
+			module.setState(starting ? PspModuleState.Started : PspModuleState.Stopped);
 			if (starting && status) memory.writeInt32(status, 0);
 			return starting ? id : 0;
 		}
@@ -360,7 +360,7 @@ export class ModuleMgrForUser {
 			return prepared;
 		}
 		worker.state.GP = module.moduleInfo.gp;
-		module.state = starting ? PspModuleState.Starting : unloading ? PspModuleState.Unloading : PspModuleState.Stopping;
+		module.setState(starting ? PspModuleState.Starting : unloading ? PspModuleState.Unloading : PspModuleState.Stopping);
 		const promise = new PromiseFast<number>(resolve => {
 			worker.onExit = ModuleMgrForUser.finishModuleWorker({manager: this, worker, caller, status, starting, unloading,
 				id, module, selfExitCode, resolve});
@@ -373,7 +373,7 @@ export class ModuleMgrForUser {
 	private finishModuleEntry(starting: boolean, unloading: boolean, id: number, module: PspElfLoader, status: number, caller: Thread) {
 		if (starting) {
 			if (status === 0) {
-				module.state = PspModuleState.Started;
+				module.setState(PspModuleState.Started);
 				return id;
 			}
 			this.removeModule(id, module, caller);
@@ -381,7 +381,7 @@ export class ModuleMgrForUser {
 		}
 		// Account for the kernel work of starting and reaping the stop thread.
 		caller.manager.clock.advanceMicroseconds(1000);
-		module.state = status === 0 ? PspModuleState.Stopped : PspModuleState.Started;
+		module.setState(status === 0 ? PspModuleState.Stopped : PspModuleState.Started);
 		if (status === 1) return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_STOP;
 		if (!unloading) return status;
 		if (status !== 0) return SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_REMOVE;

@@ -699,7 +699,7 @@ export class Emulator {
 
                 const pspElf = new PspElfLoader(this.memory, this.memoryManager, this.moduleManager, this.syscallManager)
                 pspElf.load(elfStream)
-                pspElf.state = PspModuleState.Started
+                pspElf.setState(PspModuleState.Started);
                 this.context.symbolLookup = pspElf
                 this.context.gameTitle = this.gameTitle
                 this.context.gameId = this.discId ?? pspElf.moduleInfo.name;

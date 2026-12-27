@@ -83,6 +83,8 @@ export const enum ElfPspModuleInfoAtributesEnum {
 
 export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped, Unloading }
 export type PspModulePlacement = 'root' | 'low' | 'high';
+const moduleControlStates = [3, 4, 5, 6, 7, 6];
+const kernelModuleDescriptorSize = 228;
 
 interface GuestFunctionImport {
     library: string;
@@ -144,6 +146,8 @@ export class PspElfLoader implements ISymbolLookup {
     private readonly guestVariableExports = new Map<string, Map<number, number>>();
     private readonly guestVariableImports: GuestVariableImport[] = [];
     state = PspModuleState.Loaded;
+    secondaryId?: number;
+    private kernelDescriptor?: MemoryPartition;
 
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
     }
@@ -170,7 +174,71 @@ export class PspElfLoader implements ISymbolLookup {
     release() {
         for (const id of this.importSyscalls) this.syscallManager.unregister(id);
         this.importSyscalls.length = 0;
+        this.releaseKernelDescriptor();
         this.partition.deallocate();
+    }
+
+    get kernelDescriptorAddress() { return this.kernelDescriptor?.low ?? 0; }
+
+    ensureKernelDescriptor(id: number) {
+        if (this.kernelDescriptor) return this.kernelDescriptor.low;
+        let descriptor: MemoryPartition;
+        try {
+            descriptor = this.memoryManager.kernelPartition.allocateHigh(kernelModuleDescriptorSize, 'SceModule', 64);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+        const info = this.moduleInfo;
+        const layout = Stream.fromSize(kernelModuleDescriptorSize);
+        layout.sliceFrom(4).writeUInt16(info.moduleAtributes).writeUInt16(info.moduleVersion).writeStringz(info.name.slice(0, 27));
+        const partitionId = this.partition.root === this.memoryManager.kernelPartition ? 1 : 2;
+        layout.sliceFrom(36).writeUInt16(this.kernelStatus).writeUInt16(0)
+            .writeUInt32(this.secondaryId ?? 0).writeUInt32(id).writeUInt32(0)
+            .writeUInt32(this.memoryManager.getMemoryBlockId(this.partition) ?? 0)
+            .writeUInt32(partitionId).writeUInt32(partitionId)
+            .writeUInt32(info.exportsStart).writeUInt32(info.exportsEnd - info.exportsStart)
+            .writeUInt32(info.importsStart).writeUInt32(info.importsEnd - info.importsStart)
+            .writeUInt32(this.systemExports.get(ElfPspModuleNids.MODULE_START) ?? 0)
+            .writeUInt32(this.systemExports.get(ElfPspModuleNids.MODULE_STOP) ?? 0)
+            .writeUInt32(this.systemExports.get(ElfPspModuleNids.MODULE_BOOTSTART) ?? 0)
+            .writeUInt32(this.systemExports.get(ElfPspModuleNids.MODULE_REBOOT_BEFORE) ?? 0)
+            .writeUInt32(0).writeUInt32(info.pc).writeUInt32(info.gp)
+            .writeUInt32(this.textAddress).writeUInt32(this.textSize).writeUInt32(this.dataSize).writeUInt32(this.bssSize);
+        const segments = this.segments.slice(0, 4);
+        layout.sliceFrom(124).writeUInt8(segments.length);
+        segments.forEach((segment, index) => {
+            layout.sliceFrom(128 + index * 4).writeUInt32(segment.address);
+            layout.sliceFrom(144 + index * 4).writeUInt32(segment.size);
+            layout.sliceFrom(160 + index * 4).writeUInt32(segment.alignment);
+        });
+        const defaults = layout.sliceFrom(176);
+        for (const options of [this.getLifecycleThreadParameters(true), this.getLifecycleThreadParameters(false), undefined]) {
+            defaults.writeInt32(options?.priority ?? -1).writeInt32(options?.stackSize ?? -1).writeInt32(options?.attributes ?? -1);
+        }
+        for (let offset = 0; offset < kernelModuleDescriptorSize; offset += 4) {
+            this.memory.writeInt32(descriptor.low + offset, layout.readInt32());
+        }
+        this.kernelDescriptor = descriptor;
+        return descriptor.low;
+    }
+
+    releaseKernelDescriptor() {
+        const descriptor = this.kernelDescriptor;
+        if (!descriptor) return;
+        for (let address = descriptor.low; address < descriptor.high; address += 4) this.memory.writeInt32(address, -1);
+        descriptor.deallocate();
+        this.kernelDescriptor = undefined;
+    }
+
+    setState(state: PspModuleState) {
+        this.state = state;
+        if (this.kernelDescriptor) this.memory.writeInt16(this.kernelDescriptor.low + 36, this.kernelStatus);
+    }
+
+    private get kernelStatus() {
+        const user = (this.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) === 0;
+        return moduleControlStates[this.state] | (user ? 0x100 : 0);
     }
 
     clearUnloadedMemory() {
@@ -185,7 +253,7 @@ export class PspElfLoader implements ISymbolLookup {
 
     get segments() {
         return this.elfLoader.programHeaders.filter(segment => segment.type === ElfProgramHeaderType.Load)
-            .map(segment => ({address: this.baseAddress + segment.virtualAddress, size: segment.memorySize}));
+            .map(segment => ({address: this.baseAddress + segment.virtualAddress, size: segment.memorySize, alignment: segment.alignment}));
     }
 
     get textAddress() {

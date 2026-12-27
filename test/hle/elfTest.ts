@@ -101,6 +101,56 @@ describe('elf', () => {
             assert.equal(getModuleGp(base), 0);
         });
 
+        it(`returns stable kernel module descriptors by UID, name and address on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, state, modules, call} = syscallFixture(interpreted, context);
+            const kernelFree = context.memoryManager.kernelPartition.getTotalFreeMemory();
+            const load = (base: number) => {
+                const image = guestImage(base);
+                image.sliceFrom(0x102).writeUInt16(0x0102).writeStringz('kernel-lookup');
+                image.sliceFrom(0x120).writeUInt32(base + 0x80);
+                image.sliceFrom(ElfHeader.struct.length + 28).writeUInt32(0x100);
+                const loader = new PspElfLoader(memory, context.memoryManager, modules, state.syscallManager);
+                return {loader, id: loader.load(image.sliceFrom(0))};
+            };
+            const first = load(0x08900000);
+            const second = load(0x08901000);
+            const kernel = (nid: number, argument: number) => call('LoadCoreForKernel', nid, argument);
+            const name = 0x08830000;
+            memory.getPointerStream(name, 32)!.writeStringz('kernel-lookup');
+            const pointer = kernel(0xCCE4A157, first.id);
+            const latest = kernel(0x40972E6E, second.id);
+            assert.ok(pointer >= 0x88000000);
+            assert.ok(latest >= 0x88000000 && latest !== pointer);
+            assert.equal(memory.lwu(pointer), latest);
+            assert.equal(memory.lwu(latest), 0);
+            assert.equal(memory.lhu(pointer + 6), 0x0102);
+            assert.equal(memory.lwu(pointer + 40), 0x10001);
+            assert.equal(memory.lwu(pointer + 44), first.id);
+            assert.equal(memory.lwu(pointer + 104), 0x08900080);
+            assert.equal(memory.lwu(pointer + 124), 1);
+            assert.equal(memory.lwu(pointer + 128), 0x08900000);
+            assert.equal(memory.lwu(pointer + 144), 0x100);
+            assert.equal(memory.lwu(pointer + 160), 0x100);
+            assert.equal(memory.lhu(pointer + 36), 0x103);
+            assert.equal(kernel(0xCF8A41B1, name), latest);
+            assert.equal(kernel(0xF6B1BF0F, name), latest);
+            assert.equal(kernel(0x40972E6E, 0x10001), pointer);
+            assert.equal(kernel(0xFB8AE27D, 0x089000e0), pointer);
+            assert.equal(kernel(0xBC99C625, 0x089010ff), latest);
+            assert.equal(kernel(0xBC99C625, 0x08901100), 0);
+
+            modules.unregisterGuestModule(second.id);
+            second.loader.release();
+            assert.equal(memory.lwu(pointer), 0);
+            assert.equal(kernel(0x40972E6E, second.id), 0);
+            assert.equal(kernel(0xF6B1BF0F, name), pointer);
+            modules.unregisterGuestModule(first.id);
+            first.loader.release();
+            assert.equal(kernel(0xCCE4A157, first.id), 0);
+            assert.equal(context.memoryManager.kernelPartition.getTotalFreeMemory(), kernelFree);
+        });
+
         it(`reports the PSP game key configuration and boot device on the ${backend}`, async () => {
             const iso = await downloadFileAsync('data/samples/cube.iso');
             const emulator = new Emulator();
@@ -152,10 +202,15 @@ describe('elf', () => {
                     assert.equal(moduleManager.getGuestModule(id)?.moduleInfo.name, 'startoptionschild');
                     assert.equal(call(kernel, search, name), id);
                     if (index < startNids.length) {
+                        const descriptor = call('LoadCoreForKernel', 0xCCE4A157, id);
+                        assert.ok(descriptor >= 0x88000000);
+                        assert.equal(memory.lhu(descriptor + 36) & 0xF, 3);
                         memory.sw(status, -1);
                         assert.equal(await waitForCall(startNids[index], id, 0, 0, status, 0), id);
                         assert.equal(memory.lw(status), 0);
+                        assert.equal(memory.lhu(descriptor + 36) & 0xF, 5);
                         assert.equal(await waitForCall(0xE5D6087B, id, 0, 0, status, 0), 0);
+                        assert.equal(memory.lhu(descriptor + 36) & 0xF, 7);
                     }
                     assert.equal(call(kernel, 0x2E0911AA, id), id);
                     assert.equal(call(kernel, search, name), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE);
@@ -260,6 +315,8 @@ describe('elf', () => {
         try {
             const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
             const thread = threadManager.create('Module link test', 0x08810000, 0x20);
+            const {call} = syscallFixture(false, emulator.context, thread.state);
+            const descriptor = (id: number) => call('LoadCoreForKernel', 0xCCE4A157, id);
             const nid = 0x51e3902d;
             const load = (address: number, exports: boolean) => {
                 const image = guestImage(address);
@@ -281,7 +338,11 @@ describe('elf', () => {
             const importer = 0x08860000;
             const exporter = 0x08880000;
             const stub = importer + 0xe0;
-            emulator.context.symbolLookup = moduleManager.getGuestModule(load(importer, false))!;
+            const importerId = load(importer, false);
+            emulator.context.symbolLookup = moduleManager.getGuestModule(importerId)!;
+            const importerDescriptor = descriptor(importerId);
+            assert.ok(importerDescriptor >= 0x88000000);
+            assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             const fallback = memory.readUInt32(stub + 4);
             assert.equal(fallback & 0x3f, 12);
@@ -289,6 +350,9 @@ describe('elf', () => {
             await emulator.saveState(1);
 
             const module = load(exporter, true);
+            const exporterDescriptor = descriptor(module);
+            assert.ok(exporterDescriptor >= 0x88000000);
+            assert.equal(memory.lwu(importerDescriptor), exporterDescriptor);
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0xe0);
             assert.equal(memory.readUInt32(stub + 4), 0);
@@ -296,6 +360,9 @@ describe('elf', () => {
 
             // Return to the unlinked state while the exporter is still live.
             await emulator.loadState(1);
+            assert.equal(descriptor(importerId), importerDescriptor);
+            assert.equal(descriptor(module), 0);
+            assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub + 4), fallback);
             thread.state.syscall(fallback >>> 6);
             assert.equal(thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
@@ -309,8 +376,11 @@ describe('elf', () => {
 
             // Restore the linked state after unload, then unload again.
             await emulator.loadState(2);
+            assert.equal(descriptor(module), exporterDescriptor);
+            assert.equal(memory.lwu(importerDescriptor), exporterDescriptor);
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             moduleManager.unregisterGuestModule(module);
+            assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             assert.equal(memory.readUInt32(stub + 4), fallback);
             thread.state.syscall(fallback >>> 6);
