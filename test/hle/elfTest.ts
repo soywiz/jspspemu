@@ -81,6 +81,44 @@ describe('elf', () => {
 
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`returns the module global pointer for loaded segments on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, state, modules, call} = syscallFixture(interpreted, context);
+            const base = 0x08900000, gp = base + 0x80;
+            const image = guestImage(base);
+            image.sliceFrom(0x120).writeUInt32(gp);
+            const loader = new PspElfLoader(memory, context.memoryManager, modules, state.syscallManager);
+            const id = loader.load(image.sliceFrom(0));
+            const getModuleGp = (address: number) => call('LoadCoreForKernel', 0x410084F9, address);
+            try {
+                assert.equal(getModuleGp(base + 0xe0), gp);
+                assert.equal(getModuleGp((base + 0xff) | 0x80000000), gp);
+                assert.equal(getModuleGp(base + 0x100), 0);
+            } finally {
+                modules.unregisterGuestModule(id);
+                loader.release();
+            }
+            assert.equal(getModuleGp(base), 0);
+        });
+
+        it(`reports the PSP game key configuration and boot device on the ${backend}`, async () => {
+            const iso = await downloadFileAsync('data/samples/cube.iso');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            try {
+                await emulator.loadAndExecuteAsync(new MemoryAsyncStream(iso), 'cube.iso');
+                const disc = syscallFixture(interpreted, emulator.context);
+                assert.equal(disc.call('InitForKernel', 0x27932388), 0x20);
+                assert.equal(disc.call('InitForKernel', 0x7233B5BC), 0x200);
+                await emulator.loadAndExecuteAsync(new MemoryAsyncStream(stream.toArrayBuffer()), 'counter.elf');
+                const memoryStick = syscallFixture(interpreted, emulator.context);
+                assert.equal(memoryStick.call('InitForKernel', 0x27932388), 0x40);
+                assert.equal(memoryStick.call('InitForKernel', 0x7233B5BC), 0x200);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`loads, starts, finds and unloads PRXs through kernel firmware imports on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
             const emulator = new Emulator();

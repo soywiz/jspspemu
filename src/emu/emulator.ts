@@ -703,6 +703,7 @@ export class Emulator {
                 this.context.symbolLookup = pspElf
                 this.context.gameTitle = this.gameTitle
                 this.context.gameId = this.discId ?? pspElf.moduleInfo.name;
+                this.context.executablePath = pathToFile;
                 const moduleInfo = pspElf.moduleInfo
 
                 //this.memory.dump(); debugger;

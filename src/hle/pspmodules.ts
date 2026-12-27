@@ -1,5 +1,6 @@
 ﻿import * as ExceptionManagerForKernel from './module/ExceptionManagerForKernel'
 import * as DmacManForKernel from './module/DmacManForKernel';
+import * as InitForKernel from './module/InitForKernel';
 import * as InterruptManager from './module/InterruptManager';
 import * as KDebugForKernel from './module/KDebugForKernel';
 import * as Kernel_Library from './module/Kernel_Library';
@@ -97,6 +98,7 @@ function _registerSyscall(syscallManager: SyscallManager, moduleManager: ModuleM
 function registerModules(manager: ModuleManager) {
 	manager.registerModule(DmacManForKernel);
 	manager.registerModule(ExceptionManagerForKernel);
+	manager.registerModule(InitForKernel);
 	manager.registerModule(InterruptManager);
 	manager.registerModule(KDebugForKernel);
 	manager.registerModule(Kernel_Library);

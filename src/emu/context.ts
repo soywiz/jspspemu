@@ -159,6 +159,7 @@ export class EmulatorContext {
 	container: any = {};
 	gameTitle = 'unknown';
 	gameId = 'unknown';
+    executablePath?: string;
     compiledSdkVersion = 0;
     jpeg?: sceJpeg;
     camera?: CameraPort;

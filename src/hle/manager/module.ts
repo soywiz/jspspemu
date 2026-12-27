@@ -226,6 +226,17 @@ export class ModuleManager {
         }
     }
 
+    findGuestModuleGp(address: number) {
+        const physical = address & 0x1fffffff;
+        for (const [, module] of this.guestModules.entries()) {
+            for (const segment of module.segments) {
+                const offset = physical - (segment.address & 0x1fffffff);
+                if (offset >= 0 && offset < segment.size) return module.moduleInfo.gp;
+            }
+        }
+        return 0;
+    }
+
     private add(name: string, _class: any) {
 		if (!_class) throw (new Error("Can't find module '" + name + "'"));
 		if (!this.names[name]) this.names[name] = [];
