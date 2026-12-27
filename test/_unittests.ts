@@ -25,6 +25,7 @@ import './hle/defltTest';
 import './hle/hashRandomTest';
 import './hle/httpParsingTest';
 import './hle/sysclibTest';
+import './hle/cccTest';
 import './hle/fontTest';
 import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
