@@ -160,6 +160,9 @@ describe('elf', () => {
                 const disc = syscallFixture(interpreted, emulator.context);
                 assert.equal(disc.call('InitForKernel', 0x27932388), 0x20);
                 assert.equal(disc.call('InitForKernel', 0x7233B5BC), 0x200);
+                const info = disc.call('SysMemForKernel', 0xEF29061C);
+                assert.equal(disc.memory.readStringz(info + 68), 'UCJS10041');
+                assert.equal(disc.memory.readStringz(info + 88), '1.50');
                 await emulator.loadAndExecuteAsync(new MemoryAsyncStream(stream.toArrayBuffer()), 'counter.elf');
                 const memoryStick = syscallFixture(interpreted, emulator.context);
                 assert.equal(memoryStick.call('InitForKernel', 0x27932388), 0x40);

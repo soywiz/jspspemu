@@ -4,6 +4,7 @@ import {EmulatorContext} from "../../emu/context";
 import {MemoryAnchor} from "../manager/memory";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../utils";
 import {Thread} from "../manager/thread";
+import {SysMemForKernel} from "./SysMemForKernel";
 
 export class SysMemUserForUser {
     static readonly devkitVersion = 0x06060110;
@@ -109,6 +110,7 @@ export class SysMemUserForUser {
 	@nativeFunction(0x358CA1BB, 606)
     @U32 sceKernelSetCompiledSdkVersion(@U32 sdkVersion: number) {
         this.context.compiledSdkVersion = sdkVersion;
+        this.context.moduleManager?.findByName('SysMemForKernel')?.getInstance(SysMemForKernel)?.updateGameInfoVersions(true);
         return 0;
 	}
 
@@ -119,7 +121,9 @@ export class SysMemUserForUser {
 	}
 
 	@nativeFunction(0xF77D77CB, 150)
-    @U32 sceKernelSetCompilerVersion(@U32 _version: number) {
+    @U32 sceKernelSetCompilerVersion(@U32 version: number) {
+        this.context.compilerVersion = version;
+        this.context.moduleManager?.findByName('SysMemForKernel')?.getInstance(SysMemForKernel)?.updateGameInfoVersions();
         return 0;
 	}
 

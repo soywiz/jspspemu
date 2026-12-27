@@ -555,12 +555,20 @@ export class Emulator {
     private discId?: string;
 
 	private processParamsPsf(psf: Psf) {
-		this.gameTitle = psf.entriesByName['TITLE'];
-        const discId = psf.entriesByName['DISC_ID'];
+		const entries = psf.entriesByName;
+		this.gameTitle = entries['TITLE'];
+        const discId = entries['DISC_ID'];
         if (!this.discId && typeof discId === 'string' && /^[A-Z]{4}-?\d{5}$/i.test(discId.trim())) {
             this.discId = discId.trim().replace('-', '').toUpperCase();
         }
-		console.log(psf.entriesByName);
+        const text = (key: string) => typeof entries[key] === 'string' ? entries[key] as string : '';
+        const number = (key: string) => typeof entries[key] === 'number' ? entries[key] as number : 0;
+        this.context.gameParameters = {
+            product: this.discId ?? text('DISC_ID'), parental: number('PARENTAL_LEVEL'), savedataId: text('SAVEDATA_ID'),
+            appVersion: text('APP_VER'), bootable: number('BOOTABLE'), opnssmpVersion: number('OPNSSMP_VER'),
+            firmwareVersion: text('PSP_SYSTEM_VER'),
+        };
+		console.log(entries);
 	}
 
     private async preparePersistedState(executable: ArrayBuffer) {

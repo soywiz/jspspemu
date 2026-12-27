@@ -1,3 +1,4 @@
+import {EmulatorContext} from '../../src/emu/context';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
@@ -70,6 +71,48 @@ describe('PSP kernel memory exports', () => {
             assert.equal(memory.lwu(dst + 4), 0x12345678);
             assert.equal(kernel(0x9BAC123D, dst + 4, dst, 12), dst + 4);
             assert.equal(memory.lwu(dst + 8), 0x12345678);
+        });
+
+        it(`keeps the game metadata block stable across firmware versions on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            context.gameId = 'ULUS12345';
+            const {memory, call} = syscallFixture(interpreted, context);
+            const kernel = (nid: number, ...args: number[]) => call('SysMemForKernel', nid, ...args);
+            const gameInfoNids = [0xCD617A94, 0xB1634112, 0xB3C487AF, 0xB7BB3534, 0x0D547E7F,
+                0x2694D47F, 0xAB5E85E5, 0x3C4C5630, 0xEF29061C];
+            const pointer = kernel(gameInfoNids[0]);
+            assert.ok(pointer >= 0x88000000);
+            for (const nid of gameInfoNids) assert.equal(kernel(nid), pointer);
+            assert.equal(memory.lwu(pointer), 220);
+            assert.equal(memory.readStringz(pointer + 68), 'ULUS12345');
+
+            assert.equal(call('SysMemUserForUser', 0x7591C7DB, 0x05050000), 0);
+            assert.equal(call('SysMemUserForUser', 0xF77D77CB, 0x04050000), 0);
+            assert.equal(memory.lwu(pointer + 100), 0x05050000);
+            assert.equal(memory.lwu(pointer + 104), 0x04050000);
+            assert.equal(kernel(0x1404C1AA, 1), 0);
+            assert.equal(memory.lwu(pointer + 96), 1);
+
+            const product = 0x08830000, savedata = product + 32, version = product + 64, firmware = product + 96;
+            memory.getPointerStream(product, 32)!.writeStringz('PRODUCT-LONG-123456');
+            memory.getPointerStream(savedata, 32)!.writeStringz('GAMEDATA12345');
+            memory.getPointerStream(version, 32)!.writeStringz('09.01-extra');
+            memory.getPointerStream(firmware, 32)!.writeStringz('6.60');
+            assert.equal(kernel(0x807179E7, product, 4, savedata, version, 1, 5, firmware), 0);
+            assert.equal(memory.readStringz(pointer + 68), 'PRODUCT-LONG-');
+            assert.equal(memory.lwu(pointer + 84), 4);
+            assert.equal(memory.readStringz(pointer + 88), '6.60');
+            assert.equal(memory.readStringz(pointer + 180), 'GAMEDATA12');
+            assert.equal(memory.readStringz(pointer + 196), '09.01-e');
+            assert.equal(memory.lwu(pointer + 212), 1);
+            assert.equal(memory.lwu(pointer + 216), 5);
+            assert.equal(memory.lwu(pointer + 4) & 0x1300, 0x1300);
+            assert.equal(kernel(0x2A3505B9, 0, 0, 0, 0, 0, 0, 0), 0);
+            assert.equal(memory.lbu(pointer + 68), 0);
+            assert.equal(memory.lwu(pointer + 4) & 0x1300, 0x1200);
+            assert.equal(kernel(0x4BFF26D9, product, 2, 0, 0, 1, 0, 0), 0);
+            assert.equal(memory.lwu(pointer + 84), 2);
+            assert.equal(kernel(0xEF29061C), pointer);
         });
     }
 });

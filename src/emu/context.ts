@@ -74,6 +74,16 @@ export interface SystemMessageOptions {
 
 export type SystemMessageResult = boolean | string | null | undefined;
 
+export interface PspGameParameters {
+    product: string;
+    parental: number;
+    savedataId: string;
+    appVersion: string;
+    bootable: number;
+    opnssmpVersion: number;
+    firmwareVersion: string;
+}
+
 export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEnqueue' | 'dequeueList' |
     'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' |
     'drawSync' | 'isHostOnlyDraw' | 'continueList' | 'breakLists'> &
@@ -160,7 +170,9 @@ export class EmulatorContext {
 	gameTitle = 'unknown';
 	gameId = 'unknown';
     executablePath?: string;
+    gameParameters?: PspGameParameters;
     compiledSdkVersion = 0;
+    compilerVersion = 0;
     jpeg?: sceJpeg;
     camera?: CameraPort;
     microphone?: MicrophonePort;
@@ -198,5 +210,6 @@ export class EmulatorContext {
 		this.netManager = netManager;
 		this.battery = battery;
         this.compiledSdkVersion = 0;
+        this.compilerVersion = 0;
 	}
 }

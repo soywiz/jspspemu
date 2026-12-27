@@ -1,4 +1,4 @@
-import {EmulatorContext} from '../../emu/context';
+import {EmulatorContext, PspGameParameters} from '../../emu/context';
 import {Memory} from '../../core/memory';
 import {MathUtils} from '../../global/math';
 import {Stream} from '../../global/stream';
@@ -72,6 +72,7 @@ class KernelHeap {
 
 export class SysMemForKernel {
     private readonly heaps = new UidCollection<KernelHeap>(1, false);
+    private gameInfo?: MemoryPartition;
 
     constructor(private context: EmulatorContext) { }
 
@@ -272,6 +273,91 @@ export class SysMemForKernel {
     @nativeFunction(0x9110439F, 380)
     @nativeFunction(0xFC114573, 200)
     @U32 sceKernelGetCompiledSdkVersion() { return this.context.compiledSdkVersion; }
+
+    private writeGameInfoString(address: number, length: number, value: string) {
+        const memory = this.context.memory;
+        for (let index = 0; index <= length; index++) {
+            memory.sb(address + index, index < length ? value.charCodeAt(index) || 0 : 0);
+        }
+    }
+
+    private writeGameParameters(address: number, params: PspGameParameters, present: boolean) {
+        const memory = this.context.memory;
+        this.writeGameInfoString(address + 68, 13, params.product);
+        this.writeGameInfoString(address + 88, 7, params.firmwareVersion);
+        this.writeGameInfoString(address + 180, 10, params.savedataId);
+        this.writeGameInfoString(address + 196, 7, params.appVersion);
+        memory.sw(address + 84, params.parental);
+        memory.sw(address + 212, params.bootable);
+        memory.sw(address + 216, params.opnssmpVersion);
+        const flags = memory.lwu(address + 4);
+        memory.sw(address + 4, present ? flags | 0x100 : flags & ~0x100);
+    }
+
+    updateGameInfoVersions(setSdk = false) {
+        if (!this.gameInfo) return;
+        const address = this.gameInfo.low;
+        const memory = this.context.memory;
+        memory.sw(address + 100, this.context.compiledSdkVersion);
+        memory.sw(address + 104, this.context.compilerVersion ?? 0);
+        if (setSdk) memory.sw(address + 4, memory.lwu(address + 4) | 0x1000);
+    }
+
+    @nativeFunction(0xCD617A94, 200)
+    @nativeFunction(0xB1634112, 380)
+    @nativeFunction(0xB3C487AF, 395)
+    @nativeFunction(0xB7BB3534, 420)
+    @nativeFunction(0x0D547E7F, 500)
+    @nativeFunction(0x2694D47F, 570)
+    @nativeFunction(0xAB5E85E5, 600)
+    @nativeFunction(0x3C4C5630, 630)
+    @nativeFunction(0xEF29061C, 660)
+    @U32 sceKernelGetGameInfo() {
+        if (this.gameInfo) return this.gameInfo.low;
+        const size = 220;
+        try {
+            this.gameInfo = this.context.memoryManager.kernelPartition.allocateHigh(size, 'SceGameInfo', 4);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+        const memory = this.context.memory;
+        const address = this.gameInfo.low;
+        for (let offset = 0; offset < size; offset += 4) memory.sw(address + offset, 0);
+        memory.sw(address, size);
+        const {gameId, gameParameters} = this.context;
+        if (gameParameters) this.writeGameParameters(address, gameParameters, true);
+        else if (/^[A-Z]{4}\d{5}$/.test(gameId)) {
+            this.writeGameInfoString(address + 68, 13, gameId);
+            memory.sw(address + 4, 0x100);
+        }
+        this.updateGameInfoVersions(this.context.compiledSdkVersion !== 0);
+        return address;
+    }
+
+    @nativeFunction(0x4BFF26D9, 600)
+    @nativeFunction(0x2A3505B9, 630)
+    @nativeFunction(0x807179E7, 660)
+    @U32 sceKernelSetParamSfo(@PTR product: Stream | null, @U32 parental: number, @PTR savedataId: Stream | null,
+        @PTR appVersion: Stream | null, @U32 bootable: number, @U32 opnssmpVersion: number, @PTR firmwareVersion: Stream | null) {
+        const address = this.sceKernelGetGameInfo();
+        if (!address) return Errors.ERROR_KERNEL_NO_MEMORY;
+        this.writeGameParameters(address, {
+            product: product?.readStringz(13) ?? '', parental, savedataId: savedataId?.readStringz(10) ?? '',
+            appVersion: appVersion?.readStringz(7) ?? '', bootable, opnssmpVersion, firmwareVersion: firmwareVersion?.readStringz(7) ?? '',
+        }, product !== null || parental !== 0 || savedataId !== null || appVersion !== null || firmwareVersion !== null);
+        return 0;
+    }
+
+    @nativeFunction(0x1404C1AA, 660)
+    @U32 sceKernelSetUmdCacheOn(@U32 mode: number) {
+        const address = this.sceKernelGetGameInfo();
+        if (!address) return Errors.ERROR_KERNEL_NO_MEMORY;
+        const memory = this.context.memory;
+        memory.sw(address + 96, mode);
+        memory.sw(address + 4, memory.lwu(address + 4) | 0x200);
+        return 0;
+    }
 }
 
 registerStateTypes('hle.sysmem', {KernelHeap});
