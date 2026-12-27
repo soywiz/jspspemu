@@ -1,6 +1,6 @@
 import {assert, describe, it} from './@microtest';
 import {GPUBufferUsage, GPUMapMode, GPUTextureUsage} from '../src/core/gpu/webgpu/flags';
-import {PresentationFilter} from '../src/core/gpu/webgpu/presentation';
+import {PresentationFilter, presentationSize} from '../src/core/gpu/webgpu/presentation';
 import {FrameInterpolator} from '../src/core/gpu/webgpu/interpolation';
 
 describe('WebGPU presentation', () => {
@@ -72,7 +72,7 @@ describe('WebGPU presentation', () => {
                 const width = fsr ? 64 : 32, height = fsr ? 32 : 16;
                 const target = device.createTexture({size: [width, height], format: 'rgba8unorm',
                     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
-                filter.configure(32, 16, {width, height, fsr, fxaa, interpolation: false});
+                filter.configure(32, 16, {width, height, fsr, fxaa, interpolation: false, anime4k: false});
                 const encoder = device.createCommandEncoder();
                 filter.draw(encoder, source, target);
                 encoder.copyTextureToBuffer({texture: target}, {buffer: read, bytesPerRow: 256}, [width, height]);
@@ -95,6 +95,54 @@ describe('WebGPU presentation', () => {
             if (error) throw new Error(error.message);
         } finally {
             read.destroy();
+            source.destroy();
+            filter.dispose();
+            device.destroy();
+        }
+    });
+
+    it('runs Anime4K on the opaque LCD image without sampling hidden columns or rows', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        device.pushErrorScope('validation');
+        const filter = new PresentationFilter(device);
+        const source = device.createTexture({size: [40, 24], format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+        const size = presentationSize(32, 16, {height: 2160, fsr: true, fxaa: false, interpolation: false, anime4k: true});
+        assert.equal(size.width, 64);
+        assert.equal(size.height, 32);
+        assert.equal(size.fsr, false);
+        const target = device.createTexture({size: [size.width, size.height], format: 'rgba8unorm',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
+        const read = device.createBuffer({size: 256 * size.height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            filter.configure(32, 16, size);
+            async function draw(padding: number) {
+                const pixels = new Uint32Array(40 * 24).fill(padding);
+                for (let y = 0; y < 16; y++) {
+                    for (let x = 0; x < 32; x++) pixels[y * 40 + x] = x < y + 8 ? 0x00101010 : 0x00b0b0b0;
+                }
+                device.queue.writeTexture({texture: source}, pixels, {bytesPerRow: 160}, [40, 24]);
+                const encoder = device.createCommandEncoder();
+                filter.draw(encoder, source, target);
+                encoder.copyTextureToBuffer({texture: target}, {buffer: read, bytesPerRow: 256}, [64, 32]);
+                device.queue.submit([encoder.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const frame = new Uint32Array(read.getMappedRange()).slice();
+                read.unmap();
+                return frame;
+            }
+            const red = await draw(0xff0000ff), blue = await draw(0xffff0000);
+            const error = await device.popErrorScope();
+            if (error) throw new Error(error.message);
+            assert.ok(red.every((pixel, i) => pixel === blue[i] && (pixel >>> 24) === 255));
+            const luma = (pixel: number) => pixel & 255;
+            assert.ok(luma(red[0]) < 40 && luma(red[63]) > 120);
+            assert.ok(red.some(pixel => luma(pixel) > 40 && luma(pixel) < 120));
+        } finally {
+            read.destroy();
+            target.destroy();
             source.destroy();
             filter.dispose();
             device.destroy();

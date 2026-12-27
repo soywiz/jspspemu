@@ -401,6 +401,35 @@ export function checkPresentationKeys() {
     }
 }
 
+export function checkGraphicsProfileKey() {
+    const press = (extra: KeyboardEventInit = {}, target: HTMLElement = document.body) => !target.dispatchEvent(
+        new KeyboardEvent('keydown', {key: 'F10', bubbles: true, cancelable: true, ...extra}));
+    const setting = (key: string) => localStorage.getItem('jspspemu.' + key);
+    check(!press({altKey: true}), 'Leave modified F10 alone');
+    const input = document.createElement('input');
+    document.body.append(input);
+    try { check(!press({}, input), 'Leave text entry alone'); }
+    finally { input.remove(); }
+    check(press(), 'Handle F10');
+    const profile = () => setting('renderScale') + '/' + setting('anime4k');
+    const first = profile();
+    const visited = new Set<string>();
+    for (let n = 0; n < 4; n++) {
+        const anime = setting('anime4k') === 'on';
+        const scale = setting('renderScale')!;
+        const other = anime ? 'off' : 'on';
+        check(anime ? ['1', '2', '4'].includes(scale) : scale === '4', 'Apply the matching render scale');
+        visited.add(profile());
+        check(setting('fxaa') === other && setting('fsr') === other, 'Apply the matching presentation filters');
+        check(document.getElementById('scale-value')!.textContent === scale + '×', 'Update render scale in settings');
+        check(document.getElementById('graphics-profile-value')!.textContent?.includes(anime ? 'Anime4K' : 'FXAA'), 'Show the active profile');
+        press({repeat: true});
+        check(profile() === scale + '/' + (anime ? 'on' : 'off'), 'Ignore repeats');
+        check(press(), 'Switch again');
+    }
+    check(visited.size === 4 && profile() === first, 'Cycle through all four profiles');
+}
+
 export function checkLanguages() {
     const select = document.querySelector<HTMLSelectElement>('#language')!;
     const original = select.selectedIndex;

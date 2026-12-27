@@ -389,7 +389,7 @@ async function initializeController() {
             controller.onSessionFailed = () => { if (playing) returnToLauncher(); };
         }
         controller.onCameraRequest = request => camera.configure(request);
-        attachPresentation(controller);
+        presentation.attach(controller, renderScale());
         controller.onStateSlotsChanged = updateStateControls;
         return controller;
     } finally {
@@ -561,9 +561,14 @@ for (const button of [saveStateButton, quickSave]) button.addEventListener('clic
 for (const button of [loadStateButton, quickLoad]) button.addEventListener('click', () => void changeState(false));
 document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!['F2', 'F3', 'F8', 'F9'].includes(event.key) || document.querySelector('dialog:modal')) return;
+    if (!['F2', 'F3', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
     if (event.target instanceof HTMLElement && event.target !== stateSlot &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+    if (event.key === 'F10') {
+        event.preventDefault();
+        if (!event.repeat) element<HTMLButtonElement>('toggle-graphics-profile').click();
+        return;
+    }
     if (event.key === 'F8' || event.key === 'F9') {
         event.preventDefault();
         if (event.repeat) return;
@@ -793,6 +798,7 @@ function syncSettings() {
     element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') : 'xBRZ';
     const scale = renderScale();
     element('scale-value').textContent = scale + '×';
+    element('graphics-profile-value').textContent = presentation.profileLabel(scale);
     // Both renderers take their initial size from the canvas before it can be transferred.
     if (!controller && !initializing) {
         const canvas = element<HTMLCanvasElement>('webgpu_canvas');
@@ -840,7 +846,15 @@ bindChoice('show-scale', 'Escala de renderizado', 'render-scale', renderScaleKey
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-artwork-filter', 'Fondos e iconos de juegos', 'artwork-filter', artworkKey, 'anime4k');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
-const attachPresentation = setupPresentation(screen);
+const presentation = setupPresentation(screen, syncSettings);
+element('toggle-graphics-profile').onclick = () => {
+    const scale = presentation.toggleProfile(renderScale());
+    localStorage.setItem(renderScaleKey, String(scale));
+    const resolution = element<HTMLSelectElement>('render-scale');
+    if (resolution) resolution.value = String(scale);
+    syncSettings();
+    notice(presentation.profileLabel(scale));
+};
 syncSettings();
 player.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;

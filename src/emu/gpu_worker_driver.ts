@@ -1,5 +1,5 @@
 import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
-import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
+import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
@@ -187,8 +187,9 @@ export class WorkerPspDrawDriver {
     }
 
     redrawLastTransfer() { void this.request({kind: 'redraw', settings: this.settings()}).catch(error => this.fail(error)); }
-    setPresentation(settings: PresentationSettings) {
-        void this.request({kind: 'presentation', settings}).catch(error => this.fail(error));
+    setPresentation(settings: PresentationSettings, size?: PresentationRenderSize) {
+        if (size) this.setFramebufferSize(size.width, size.height);
+        void this.request({kind: 'presentation', settings, size}).catch(error => this.fail(error));
     }
     setFramebufferSize(width: number, height: number) { this.width = width; this.height = height; }
     getFramebufferSize() { return {width: this.width, height: this.height}; }

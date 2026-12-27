@@ -129,7 +129,7 @@ async function receive(request: GpuWorkerRequest) {
                     generated: stats.generatedFrames});
                 return;
             case 'presentation':
-                driver.setPresentation(request.settings);
+                driver.setPresentation(request.settings, request.size);
                 break;
             case 'redraw':
                 configure(request.settings);

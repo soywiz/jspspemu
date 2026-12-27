@@ -1,6 +1,6 @@
 import type {CameraInput, CameraRequest} from '../core/camera';
 import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
-import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
+import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {SceCtrlData} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
 import {GpuStats} from '../core/gpu/gpu_stats';
@@ -343,9 +343,10 @@ export class WorkerEmulatorController implements DebugRenderer {
         if (session) void this.request(session.ge, session.geReplies, message, []).catch(error => this.fail(session, error));
     }
 
-    setPresentation(settings: PresentationSettings) {
+    setPresentation(settings: PresentationSettings, size?: PresentationRenderSize) {
         this.presentation = settings;
-        if (this.geReady) this.sendSettings({kind: 'presentation', settings});
+        if (size) this.setFramebufferSize(size.width, size.height);
+        if (this.geReady) this.sendSettings({kind: 'presentation', settings, size});
     }
     setFramebufferSize(width: number, height: number) { this.width = width; this.height = height; }
     getFramebufferSize() { return {width: this.width, height: this.height}; }

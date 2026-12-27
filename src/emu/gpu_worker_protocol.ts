@@ -1,5 +1,5 @@
 import type {TextureScaling} from '../core/gpu/webgpu/xbrz';
-import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
+import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {Memory} from '../core/memory';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
@@ -23,7 +23,7 @@ export type GpuWorkerControl =
     {kind: 'initLists'; canvas: OffscreenCanvas; mainRamSize: number; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; port: MessagePort} |
     {kind: 'reset'} |
     {kind: 'present'; frame: DisplayFrameBuffer} |
-    {kind: 'presentation'; settings: PresentationSettings} |
+    {kind: 'presentation'; settings: PresentationSettings; size?: PresentationRenderSize} |
     {kind: 'redraw'; settings: GpuWorkerSettings} |
     {kind: 'listStats'} |
     {kind: 'freezeLists'; frozen: boolean} |

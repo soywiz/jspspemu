@@ -2,6 +2,7 @@ import {GPUBufferUsage, GPUTextureUsage} from './flags';
 import {presentationShader} from './presentation_shader';
 import {FrameInterpolator} from './interpolation';
 import type {GpuStats} from '../gpu_stats';
+import {Anime4KUpscaler} from './anime4k/upscaler';
 
 export interface PresentationSettings {
     // Height of the aspect-fitted player in physical display pixels.
@@ -9,19 +10,23 @@ export interface PresentationSettings {
     fsr: boolean;
     fxaa: boolean;
     interpolation: boolean;
+    anime4k?: boolean;
 }
 
+export interface PresentationRenderSize { width: number; height: number }
+
 export function presentationSize(width: number, height: number, settings?: PresentationSettings) {
+    const anime4k = !!settings?.anime4k;
     const target = settings?.fsr ? Math.min(2160, Math.round(settings.height)) : 0;
-    const fsr = target > 1080 && target > height;
+    const fsr = !anime4k && target > 1080 && target > height;
     return {
-        width: fsr ? Math.round(width * target / height) : width,
-        height: fsr ? target : height,
-        fsr, fxaa: !!settings?.fxaa, interpolation: !!settings?.interpolation,
+        width: anime4k ? width * 2 : fsr ? Math.round(width * target / height) : width,
+        height: anime4k ? height * 2 : fsr ? target : height,
+        fsr, anime4k, fxaa: !!settings?.fxaa, interpolation: !!settings?.interpolation,
     };
 }
 
-type Pass = 'fxaa' | 'easu' | 'rcas';
+type Pass = 'fxaa' | 'easu' | 'rcas' | 'opaque';
 
 class ScreenPass {
     private pipeline: GPURenderPipeline;
@@ -53,6 +58,38 @@ class ScreenPass {
     }
 }
 
+class Anime4KPass {
+    private readonly input: GPUTexture;
+    private readonly output: GPUTexture;
+    private readonly scratch: GPUTexture[];
+    private readonly upscale: (pass: GPUComputePassEncoder) => void;
+
+    constructor(device: GPUDevice, model: Anime4KUpscaler, readonly width: number, readonly height: number) {
+        this.input = device.createTexture({label: 'Anime4K visible scanout', size: [width, height], format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT});
+        this.output = device.createTexture({label: 'Anime4K upscaled scanout', size: [width * 2, height * 2], format: 'rgba8unorm',
+            usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING});
+        this.scratch = model.createScratch(width, height);
+        this.upscale = model.createPass(this.input, this.scratch, this.output.createView());
+    }
+
+    draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture, crop: ScreenPass) {
+        // The scanout is opaque and can have hidden stride columns and padded rows.
+        // Feed only visible pixels to the convolution so those texels cannot affect the LCD edges.
+        crop.draw(encoder, source, this.input);
+        const pass = encoder.beginComputePass({label: 'Anime4K presentation'});
+        this.upscale(pass);
+        pass.end();
+        encoder.copyTextureToTexture({texture: this.output}, {texture: output}, [this.output.width, this.output.height]);
+    }
+
+    dispose() {
+        this.input.destroy();
+        this.output.destroy();
+        for (const texture of this.scratch) texture.destroy();
+    }
+}
+
 // These textures only participate in presentation. They are never exposed to GE reads or save states.
 export class PresentationFilter {
     private module: GPUShaderModule;
@@ -65,6 +102,9 @@ export class PresentationFilter {
     private resolved?: GPUTexture;
     private smooth = false;
     private interpolation?: FrameInterpolator;
+    private animeModel?: Anime4KUpscaler;
+    private anime?: Anime4KPass;
+    private opaque?: ScreenPass;
 
     constructor(private device: GPUDevice) {
         this.module = device.createShaderModule({label: 'PSP presentation', code: presentationShader});
@@ -97,6 +137,15 @@ export class PresentationFilter {
             this.easu ??= new ScreenPass(this.device, this.module, 'easu', this.params);
             this.rcas ??= new ScreenPass(this.device, this.module, 'rcas');
         }
+        if (!output.anime4k || this.anime?.width !== width || this.anime.height !== height) {
+            this.anime?.dispose();
+            this.anime = undefined;
+            if (output.anime4k) {
+                this.animeModel ??= new Anime4KUpscaler(this.device);
+                this.opaque ??= new ScreenPass(this.device, this.module, 'opaque');
+                this.anime = new Anime4KPass(this.device, this.animeModel, width, height);
+            }
+        }
     }
 
     resolveTarget(width: number, height: number) {
@@ -116,6 +165,10 @@ export class PresentationFilter {
     }
 
     draw(encoder: GPUCommandEncoder, source: GPUTexture, output: GPUTexture) {
+        if (this.anime) {
+            this.anime.draw(encoder, source, output, this.smooth ? this.fxaa! : this.opaque!);
+            return;
+        }
         if (this.smooth) this.fxaa!.draw(encoder, source, this.smoothed ?? output);
         if (this.upscaled) {
             this.easu!.draw(encoder, this.smoothed ?? source, this.upscaled);
@@ -128,6 +181,8 @@ export class PresentationFilter {
 
     dispose() {
         this.interpolation?.dispose();
+        this.anime?.dispose();
+        this.animeModel?.dispose();
         this.params.destroy();
         this.smoothed?.destroy();
         this.upscaled?.destroy();

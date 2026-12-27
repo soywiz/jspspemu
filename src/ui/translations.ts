@@ -5,6 +5,8 @@ type Labels = [ja: string, en: string, fr: string, es: string, de: string, it: s
     pt: string, ru: string, ko: string, zhHant: string, zhHans: string];
 
 const messages: Record<string, Labels> = {
+    "Perfil gráfico": ["グラフィック設定", "Graphics profile", "Profil graphique", "Perfil gráfico", "Grafikprofil", "Profilo grafico", "Grafisch profiel", "Perfil gráfico", "Графический профиль", "그래픽 프로필", "圖形設定檔", "图形配置"],
+    "Personalizado": ["カスタム", "Custom", "Personnalisé", "Personalizado", "Benutzerdefiniert", "Personalizzato", "Aangepast", "Personalizado", "Пользовательский", "사용자 설정", "自訂", "自定义"],
     "Avance rápido": ["早送り", "Fast-forward", "Avance rapide", "Avance rápido", "Schnellvorlauf", "Avanzamento rapido", "Vooruitspoelen", "Avanço rápido", "Перемотка вперёд", "빨리 감기", "快轉", "快进"],
     "Actualizar emulador": ["エミュレータを更新", "Update emulator", "Mettre à jour l’émulateur", "Actualizar emulador", "Emulator aktualisieren", "Aggiorna emulatore", "Emulator bijwerken", "Atualizar emulador", "Обновить эмулятор", "에뮬레이터 업데이트", "更新模擬器", "更新模拟器"],
     "Actualizando…": ["更新中…", "Updating…", "Mise à jour…", "Actualizando…", "Aktualisierung…", "Aggiornamento…", "Bijwerken…", "A atualizar…", "Обновление…", "업데이트 중…", "更新中…", "正在更新…"],

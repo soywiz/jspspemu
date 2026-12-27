@@ -23,7 +23,7 @@ import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
 import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, renderHeight, ResidentFramebufferTexture} from './framebuffer';
-import {PresentationFilter, presentationSize, type PresentationSettings} from './presentation';
+import {PresentationFilter, presentationSize, type PresentationRenderSize, type PresentationSettings} from './presentation';
 import {Effect} from './shaders';
 import {joinUvStrips} from './strips';
 import {LazyFramebufferReadback} from './readback';
@@ -472,8 +472,16 @@ export class WebGpuPspDrawDriver {
         this.resize();
     }
 
-    setPresentation(settings: PresentationSettings) {
+    setPresentation(settings: PresentationSettings, size?: PresentationRenderSize) {
         this.presentation = settings;
+        if (size) {
+            const previous = this.getFramebufferSize();
+            if (previous.width !== size.width || previous.height !== size.height) {
+                this.setFramebufferSize(size.width, size.height);
+                this.redrawLastTransfer();
+                return;
+            }
+        }
         if (this.pending) {
             this.presentationPending = true;
             return;
@@ -490,7 +498,7 @@ export class WebGpuPspDrawDriver {
         const pitch = Math.round(output.width * drawWidth / lcdWidth);
         if (this.canvas.width !== pitch) this.canvas.width = pitch;
         if (this.canvas.height !== output.height) this.canvas.height = output.height;
-        if (output.fsr || output.fxaa || output.interpolation) {
+        if (output.fsr || output.fxaa || output.interpolation || output.anime4k) {
             this.filter ??= new PresentationFilter(this.device);
             this.filter.configure(this.visibleWidth, this.visibleHeight, output);
         } else {

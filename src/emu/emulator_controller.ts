@@ -1,6 +1,6 @@
 import { WebGpuPspDrawDriver } from '../core/gpu/webgpu/driver';
 import type {CameraInput, CameraRequest} from '../core/camera';
-import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
+import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import { CpuBackend } from '../core/cpu/cpu_core';
 import type { DisplayFrameBuffer } from '../core/display';
 import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
@@ -19,7 +19,7 @@ import { WorkerPspDrawDriver } from './gpu_worker_driver';
 import { EmulatorUI, SystemDialogs } from '../ui/emulator_ui';
 
 export class EmulatorController {
-    setPresentation(settings: PresentationSettings) { this.driver.setPresentation(settings); }
+    setPresentation(settings: PresentationSettings, size?: PresentationRenderSize) { this.driver.setPresentation(settings, size); }
     set onStateSlotsChanged(callback: () => void) { this.emulator.onStateSlotsChanged = callback; }
 
     static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,

@@ -1,7 +1,6 @@
-import {GPUBufferUsage, GPUTextureUsage} from '../core/gpu/webgpu/flags';
+import {GPUTextureUsage} from '../core/gpu/webgpu/flags';
+import {Anime4KUpscaler} from '../core/gpu/webgpu/anime4k/upscaler';
 import {xbrzShader} from '../core/gpu/webgpu/xbrz';
-import {convolution, depthToSpace} from './anime4k/shader';
-import {layers} from './anime4k/weights';
 
 export const artworkKey = 'jspspemu.artworkFilter';
 export type ArtworkFilter = 'anime4k' | 'xbrz' | 'original';
@@ -23,28 +22,9 @@ async function createScaler() {
         }});
     }
 
-    async function createAnime4K() {
-        const [conv, expand] = await Promise.all([
-            pipeline(convolution, 'Anime4K convolution'), pipeline(depthToSpace, 'Anime4K depth to space'),
-        ]);
-        const sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear'});
-        const weights = layers.map(layer => {
-            // The input layer has only RGB. Its unused negative kernels stay zero.
-            const bias = 18 * 16;
-            const buffer = device.createBuffer({size: (bias + 4) * 4, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true});
-            const data = new Float32Array(buffer.getMappedRange());
-            data.set(layer.slice(0, -4));
-            data.set(layer.slice(-4), bias);
-            buffer.unmap();
-            return {buffer};
-        });
-        return {conv, expand, weights, sampler};
-    }
-
-    let cnn: ReturnType<typeof createAnime4K> | undefined;
+    let cnn: Anime4KUpscaler | undefined;
     let xbrz: Promise<GPUComputePipeline> | undefined;
     return async (image: HTMLImageElement, filter: 'anime4k' | 'xbrz', factor: number, signal: AbortSignal) => {
-        const model = filter === 'anime4k' ? await (cnn ??= createAnime4K()) : undefined;
         const pixelArt = filter === 'xbrz' ? await (xbrz ??= pipeline(xbrzShader, 'Launcher xBRZ', {artwork: 1})) : undefined;
         if (signal.aborted) return;
         const w = image.naturalWidth, h = image.naturalHeight;
@@ -63,6 +43,7 @@ async function createScaler() {
         let bitmap: ImageBitmap;
         let validation;
         try {
+            const model = filter === 'anime4k' ? cnn ??= new Anime4KUpscaler(device) : undefined;
             context.configure({device, format: 'rgba8unorm', alphaMode: 'premultiplied',
                 usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
             const output = context.getCurrentTexture().createView();
@@ -70,26 +51,21 @@ async function createScaler() {
             device.queue.copyExternalImageToTexture({source: image}, {texture: input, premultipliedAlpha: !!model}, [w, h]);
             const encoder = device.createCommandEncoder();
             const pass = encoder.beginComputePass();
-            function run(program: GPUComputePipeline, scale: number, ...bindings: GPUBindingResource[]) {
-                pass.setPipeline(program);
-                pass.setBindGroup(0, device.createBindGroup({layout: program.getBindGroupLayout(0),
-                    entries: bindings.map((resource, binding) => ({resource, binding}))}));
-                pass.dispatchWorkgroups(Math.ceil(w * scale / 8), Math.ceil(h * scale / 8));
+            if (pixelArt) {
+                pass.setPipeline(pixelArt);
+                pass.setBindGroup(0, device.createBindGroup({layout: pixelArt.getBindGroupLayout(0),
+                    entries: [{binding: 0, resource: input.createView()}, {binding: 1, resource: output}]}));
+                pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
             }
-            let source = input.createView();
-            if (pixelArt) run(pixelArt, 1, source, output);
             if (model) {
+                let source = input;
                 for (let scale = 1; scale < factor; scale *= 2) {
-                    const scratch = [0, 1].map(() => texture(scale, 'rgba16float', GPUTextureUsage.STORAGE_BINDING).createView());
-                    let features = source;
-                    for (const [i, layer] of model.weights.entries()) {
-                        run(model.conv, scale, features, scratch[i % 2], layer);
-                        features = scratch[i % 2];
-                    }
-                    const target = scale * 2 === factor ? output :
-                        texture(scale * 2, 'rgba8unorm', GPUTextureUsage.STORAGE_BINDING).createView();
-                    run(model.expand, scale * 2, source, target, features, model.sampler);
-                    source = target;
+                    const scratch = model.createScratch(source.width, source.height);
+                    textures.push(...scratch);
+                    const intermediate = scale * 2 < factor ?
+                        texture(scale * 2, 'rgba8unorm', GPUTextureUsage.STORAGE_BINDING) : undefined;
+                    model.createPass(source, scratch, intermediate?.createView() ?? output)(pass);
+                    if (intermediate) source = intermediate;
                 }
             }
             pass.end();
