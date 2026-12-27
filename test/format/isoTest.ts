@@ -382,6 +382,40 @@ describe('iso', () => {
         }
     });
 
+    it('copies the primary volume descriptor through synchronous and asynchronous disc file ioctls', async () => {
+        const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            emulator.mountDisc(iso);
+            const thread = emulator.context.threadManager.create('UMD descriptor', 0, 0x20, 0x2000);
+            const io = new IoFileMgrForUser(emulator.context);
+            const path = 'disc0:/PSP_GAME/PARAM.SFO';
+            const handle = await io.sceIoOpen(path, FileOpenFlags.Read, 0, thread);
+            if (typeof handle !== 'number' || !io.hasFileById(handle)) throw new Error('Failed to open the UMD file');
+            const output = thread.stackPartition.low;
+            const command = 0x01020001;
+            const expected = isoData.subarray(16 * SECTOR_SIZE, 17 * SECTOR_SIZE);
+            assert.equal(io.sceIoLseek32(handle, 19, SeekAnchor.Set), 19);
+            assert.equal(io.sceIoIoctl(handle, command, 0, 0, output, SECTOR_SIZE - 1, thread),
+                SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+            for (const async of [false, true]) {
+                emulator.memory.memset(output, 0xa5, SECTOR_SIZE + 1);
+                if (async) {
+                    assert.equal(io.sceIoIoctlAsync(handle, command, 0, 0, output, SECTOR_SIZE, thread), 0);
+                    assert.equal(await collectIoResult(io, thread, handle), 0);
+                } else {
+                    assert.equal(io.sceIoIoctl(handle, command, 0, 0, output, SECTOR_SIZE + 1, thread), 0);
+                }
+                assert.equal(emulator.memory.readBytes(output, SECTOR_SIZE).join(','), expected.join(','));
+                assert.equal(emulator.memory.readUInt8(output + SECTOR_SIZE), 0xa5);
+                assert.equal(io.sceIoLseek32(handle, 0, SeekAnchor.Cursor), 19);
+            }
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reports the mounted UMD type in the second word without requiring a size prefix', async () => {
         const iso = await Iso.fromStreamAsync(new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData)));
         const emulator = new Emulator();

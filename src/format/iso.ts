@@ -197,6 +197,7 @@ class IsoNode implements IIsoNode {
 }
 
 export class Iso extends BaseAsyncStream {
+    private primaryVolumeDescriptor!: Uint8Array;
     // @ts-ignore
     private asyncStream: AsyncStream;
     // @ts-ignore
@@ -248,18 +249,23 @@ export class Iso extends BaseAsyncStream {
 		return this.asyncStream.readChunkPromiseAsync(offset, count);
 	}
 
+    writePrimaryVolumeDescriptor(output: Stream) {
+        output.writeBytes(this.primaryVolumeDescriptor);
+    }
+
     async loadAsync(asyncStream: AsyncStream, descend?: (path: string) => boolean) {
 		this.asyncStream = asyncStream;
 		this.date = asyncStream.date;
 
         if (PrimaryVolumeDescriptor.struct.length != SECTOR_SIZE) throw `Invalid PrimaryVolumeDescriptor.struct size ${PrimaryVolumeDescriptor.struct.length} != ${SECTOR_SIZE}`;
 
-        const arrayBuffer = await asyncStream.readChunkAsync(SECTOR_SIZE * 0x10, 0x800)
+        const arrayBuffer = await asyncStream.readChunkAsync(SECTOR_SIZE * 0x10, SECTOR_SIZE);
 
         const stream = Stream.fromArrayBuffer(arrayBuffer);
         const pvd = PrimaryVolumeDescriptor.struct.read(stream);
         if (pvd.header.type != VolumeDescriptorHeaderType.PrimaryVolumeDescriptor) throw `Not an ISO file`;
         if (pvd.header.id != 'CD001') throw `Not an ISO file`;
+        this.primaryVolumeDescriptor = new Uint8Array(arrayBuffer);
 
         this._children = [];
         this._childrenByPath = {};
