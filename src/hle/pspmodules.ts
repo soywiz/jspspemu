@@ -1,4 +1,5 @@
 ﻿import * as ExceptionManagerForKernel from './module/ExceptionManagerForKernel'
+import * as DmacManForKernel from './module/DmacManForKernel';
 import * as InterruptManager from './module/InterruptManager';
 import * as KDebugForKernel from './module/KDebugForKernel';
 import * as Kernel_Library from './module/Kernel_Library';
@@ -15,6 +16,7 @@ import * as sceDeflt from './module/sceDeflt';
 import * as sceDisplay from './module/sceDisplay';
 import * as sceDmac from './module/sceDmac';
 import * as sceGe_user from './module/sceGe_user';
+import * as sceHeap from './module/sceHeap';
 import * as sceHprm from './module/sceHprm';
 import * as sceHttp from './module/sceHttp';
 import * as sceParseHttp from './module/sceParseHttp';
@@ -25,6 +27,7 @@ import * as sceSysEventForKernel from './module/sceSysEventForKernel';
 import * as sceUsbCam from './module/sceUsbCam';
 import * as sceUsbGps from './module/sceUsbGps';
 import * as sceLibFont from './module/sceLibFont';
+import * as sceMd5 from './module/sceMd5';
 import * as sceMp3 from './module/sceMp3';
 import * as sceMeMemory from './module/sceMeMemory';
 import * as sceMePower from './module/sceMePower';
@@ -32,6 +35,7 @@ import * as sceMpeg from './module/sceMpeg';
 import * as sceMp4 from './module/sceMp4';
 import * as sceMpegbase from './module/sceMpegbase';
 import * as sceNet from './module/sceNet';
+import * as sceNetLibc from './module/sceNetLibc';
 import * as sceNetAdhoc from './module/sceNetAdhoc';
 import * as sceNetAdhocctl from './module/sceNetAdhocctl';
 import * as sceNetAdhocDiscover from './module/sceNetAdhocDiscover';
@@ -50,7 +54,10 @@ import * as scePspNpDrm_user from './module/scePspNpDrm_user';
 import * as sceReg from './module/sceReg';
 import * as sceRtc from './module/sceRtc';
 import * as sceSasCore from './module/sceSasCore';
+import * as sceSfmt19937 from './module/sceSfmt19937';
+import * as sceSha1 from './module/sceSha1';
 import * as sceSsl from './module/sceSsl';
+import * as sceSuspendForKernel from './module/sceSuspendForKernel';
 import * as sceSuspendForUser from './module/sceSuspendForUser';
 import * as sceUmdUser from './module/sceUmdUser';
 import * as sceUtility from './module/sceUtility';
@@ -88,6 +95,7 @@ function _registerSyscall(syscallManager: SyscallManager, moduleManager: ModuleM
 }
 
 function registerModules(manager: ModuleManager) {
+	manager.registerModule(DmacManForKernel);
 	manager.registerModule(ExceptionManagerForKernel);
 	manager.registerModule(InterruptManager);
 	manager.registerModule(KDebugForKernel);
@@ -98,6 +106,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceAtrac3plus);
 	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
+	manager.registerReexports('sceAudio', 'sceAudioRouting', [0x28235C56, 0x36FD8AA9, 0x39240E7D, 0xBB548475]);
+	manager.registerAlias('sceUsbMic_driver', 'sceUsbMic');
 	manager.registerModule(sceAudiocodec);
 	manager.registerModule(sceMeMemory);
 	manager.registerModule(sceMePower);
@@ -110,6 +120,7 @@ function registerModules(manager: ModuleManager) {
     manager.registerAlias('sceDisplay_driver', 'sceDisplay');
 	manager.registerModule(sceDmac);
 	manager.registerModule(sceGe_user);
+	manager.registerModule(sceHeap);
 	manager.registerModule(sceHprm);
     manager.registerAlias('sceHprm_driver', 'sceHprm');
 	manager.registerModule(sceHttp);
@@ -124,12 +135,18 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceLibFont);
 	manager.registerAlias('sceLibFttt', 'sceLibFont');
 	manager.registerAlias('sceFont', 'sceLibFont');
+	manager.registerModule(sceMd5);
 	manager.registerModule(sceMp3);
 	manager.registerModule(sceMpeg);
 	manager.registerModule(sceMp4);
 	manager.registerModule(sceMpegbase);
 	manager.registerAlias('sceMpegbase_driver', 'sceMpegbase');
 	manager.registerModule(sceNet);
+	manager.registerModule(sceNetLibc);
+	manager.registerAlias('sceNet_lib', 'sceNet', [
+		0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,
+		0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C,
+	]);
 	manager.registerModule(sceNetAdhoc);
 	manager.registerModule(sceNetAdhocctl);
 	manager.registerModule(sceNetAdhocDiscover);
@@ -151,11 +168,15 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceRtc);
     manager.registerAlias('sceRtc_driver', 'sceRtc');
 	manager.registerModule(sceSasCore);
+	manager.registerModule(sceSfmt19937);
+	manager.registerModule(sceSha1);
 	manager.registerModule(sceSsl);
+	manager.registerModule(sceSuspendForKernel);
 	manager.registerModule(sceSuspendForUser);
 	manager.registerModule(sceUmdUser);
 	manager.registerModule(sceUtility);
 	manager.registerModule(sceVaudio);
+	manager.registerAlias('sceVaudio_driver', 'sceVaudio');
 	manager.registerClass(sceVideocodec);
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
@@ -181,6 +202,13 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(ThreadManForUser_vpl);
     manager.registerModule(ThreadManForUser_fpl);
 	manager.registerModule(ThreadManForUser_mutex);
+
+	manager.registerReexports('Kernel_Library', 'LoadExecForUser', [0x05572A5F, 0x4AC57943]);
+	manager.registerReexports('Kernel_Library', 'SysMemForKernel', [0x8AE776AF]);
+	manager.registerReexports('Kernel_Library', 'ThreadManForUser', [0xD13BDE95]);
+	manager.registerReexports('ThreadManForUser', 'UtilsForUser', [0x71EC4271, 0x79D1C3FA, 0x91E4F6A7, 0xB435DEC5]);
+	manager.registerReexports('InterruptManager', 'InterruptManagerForKernel', [0xFE28C6D9]);
+	manager.registerReexports('sceSuspendForKernel', 'sceSuspendForUser', [0x3E0271D3, 0xA14F40B2, 0xA569E425]);
 }
 
 function registerSyscalls(syscallManager: SyscallManager, moduleManager: ModuleManager) {

@@ -2,9 +2,10 @@
 import {SceKernelErrors} from "../SceKernelErrors";
 import {EmulatorContext} from "../../emu/context";
 import {md5Hash, sha1Hash} from "../manager/hash";
-import {I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
+import {CPUSTATE, I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
 import {Memory} from "../../core/memory";
 import {DataCacheOperation} from '../../core/cpu_data_cache';
+import {CpuState} from '../../core/cpu/cpu_core';
 
 const MT_STATE_WORDS = 624;
 const MT_CONTEXT_BYTES = (1 + MT_STATE_WORDS) * 4;
@@ -70,19 +71,29 @@ export class UtilsForUser {
 	}
 
 	@nativeFunction(0x91E4F6A7, 150)
-	@U32 sceKernelLibcClock() {
+	@U32 sceKernelLibcClock(@CPUSTATE state: CpuState) {
+        const handlers = this.context.rtc.kernelFunctions;
+        if (handlers?.clock) return this.context.interop.execute(state, handlers.clock, [], handlers.gp);
 		return Math.floor(this.context.threadManager.clock.microseconds);
 	}
 
     @nativeFunction(0x27CC57F0, 150)
-    @U32 sceKernelLibcTime(@PTR pointer: Stream) {
-		//console.warn('Not implemented UtilsForUser.sceKernelLibcTime');
+    @U32 sceKernelLibcTime(@PTR pointer: Stream, @CPUSTATE state: CpuState) {
+        const handlers = this.context.rtc.kernelFunctions;
+        if (handlers?.time) return this.context.interop.execute(state, handlers.time, [state.getGPR(4)], handlers.gp);
 		if (pointer == Stream.INVALID) return 0;
 
         const result = (this.context.rtc.getCurrentUnixSeconds()) | 0;
         if (pointer) pointer.writeInt32(result);
 		return result;
 	}
+
+    @nativeFunction(0xBDBFCA89, 150)
+    @I32 sceKernelRtcGetTick(@CPUSTATE state: CpuState, @U32 address: number) {
+        const handlers = this.context.rtc.kernelFunctions;
+        if (!handlers?.tick) return SceKernelErrors.ERROR_NOT_INITIALIZED;
+        return this.context.interop.execute(state, handlers.tick, [address], handlers.gp);
+    }
 
 	@nativeFunction(0x37FB5C42, 150)
 	@U32 sceKernelGetGPI() {
@@ -122,7 +133,11 @@ export class UtilsForUser {
     }
 
     @nativeFunction(0x71EC4271, 150, {doNotWait: true})
-	@U32 sceKernelLibcGettimeofday(@I32 timevalPtr: number, @I32 timezonePtr: number) {
+	@U32 sceKernelLibcGettimeofday(@I32 timevalPtr: number, @I32 timezonePtr: number, @CPUSTATE state: CpuState) {
+        const handlers = this.context.rtc.kernelFunctions;
+        if (handlers?.gettimeofday) {
+            return this.context.interop.execute(state, handlers.gettimeofday, [timevalPtr, timezonePtr], handlers.gp);
+        }
 		if (timevalPtr) {
             const totalMilliseconds = Date.now()
             const totalSeconds = Math.floor(totalMilliseconds / 1000)

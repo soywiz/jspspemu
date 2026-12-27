@@ -282,6 +282,12 @@ export function zlib_inflate_raw(data: Uint8Array, maxOutputLength = Infinity): 
     return new RawInflate(data, maxOutputLength).decompress()
 }
 
+export function inflateRawWithSize(data: Uint8Array, maxOutputLength: number) {
+    const inflate = new RawInflate(data, maxOutputLength)
+    const output = inflate.decompress()
+    return {data: output, bytesRead: inflate.ip}
+}
+
 export function zlib_inflate(data: Uint8Array, maxOutputLength: number): Uint8Array {
     const cmf = data[0], flags = data[1]
     if (data.length < 6 || (cmf & 15) !== 8 || (cmf >>> 4) > 7 ||

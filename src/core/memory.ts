@@ -635,12 +635,19 @@ export abstract class Memory {
 	}
 
     isValidRange(address: number, size: number) {
+        return Number.isInteger(size) && size >= 0 && size <= this.rangeBytesAvailable(address);
+    }
+
+    validRangeSize(address: number) {
+        return Math.max(0, this.rangeBytesAvailable(address));
+    }
+
+    private rangeBytesAvailable(address: number) {
         const start = address & Memory.MASK;
-        if (!Number.isInteger(size) || size < 0 || !this.isValidAddress(start)) return false;
-        const end = start + size;
-        if (start >= Memory.MAIN_OFFSET) return end <= Memory.MAIN_OFFSET + this.mainRamSize;
-        if (Memory.isVramAddress(start)) return size <= this.availableAfterAddress(start);
-        return end <= 0x00014000;
+        if (!this.isValidAddress(start)) return -1;
+        if (start >= Memory.MAIN_OFFSET) return Memory.MAIN_OFFSET + this.mainRamSize - start;
+        if (Memory.isVramAddress(start)) return this.availableAfterAddress(start);
+        return 0x00014000 - start;
     }
 
 	invalidateDataRange = new Signal2<number, number>();

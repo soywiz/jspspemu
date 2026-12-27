@@ -1,19 +1,25 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {getMemoryInstance} from '../../src/core/memory';
+import {PspRtc} from '../../src/core/rtc';
 import {EmulatorContext} from '../../src/emu/context';
+import {Interop} from '../../src/hle/manager/interop';
 import {MemoryManager} from '../../src/hle/manager/memory';
 import {ModuleManager} from '../../src/hle/manager/module';
 import {registerModulesAndSyscalls} from '../../src/hle/pspmodules';
 
-export function syscallFixture(interpreted: boolean) {
-    const context = new EmulatorContext();
-    const memory = context.memory = getMemoryInstance();
-    context.memoryManager = new MemoryManager(context.kernelObjects, memory.mainRamSize);
-    const syscalls = new SyscallManager(context);
-    const modules = new ModuleManager(context);
-    registerModulesAndSyscalls(syscalls, modules);
-    const state = new CpuState(memory, syscalls, new CpuConfig(interpreted));
+export function syscallFixture(interpreted: boolean, context = new EmulatorContext(), threadState?: CpuState) {
+    const memory = context.memory ??= getMemoryInstance();
+    context.memoryManager ??= new MemoryManager(context.kernelObjects, memory.mainRamSize);
+    context.interop ??= new Interop();
+    context.rtc ??= new PspRtc();
+    const syscalls = threadState?.syscallManager ?? new SyscallManager(context);
+    if (!context.moduleManager) {
+        context.moduleManager = new ModuleManager(context);
+        registerModulesAndSyscalls(syscalls, context.moduleManager);
+    }
+    const modules = context.moduleManager;
+    const state = threadState ?? new CpuState(memory, syscalls, new CpuConfig(interpreted));
     const stubs = new Map<string, number>();
     const call = (library: string, nid: number, ...args: number[]) => {
         const key = `${library}/${nid}`;
@@ -33,5 +39,5 @@ export function syscallFixture(interpreted: boolean) {
         CpuExecutor.executeAtPCAsync(state);
         return state.V0 >>> 0;
     };
-    return {memory, state, call};
+    return {memory, state, modules, call};
 }

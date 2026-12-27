@@ -30,6 +30,7 @@ export class PspController implements IPspController {
     private break = 0;
     private press = 0;
     private release = 0;
+    private interceptedButtons = 0;
 
     private contributors: PspControllerContributor[] = []
     private samples = Array.from({length: CTRL_SAMPLE_CAPACITY}, () => new SceCtrlData());
@@ -53,6 +54,11 @@ export class PspController implements IPspController {
     setHostInputBlocked(blocked: boolean) {
         if (blocked) PspController.blockedHostInput.add(this);
         else PspController.blockedHostInput.delete(this);
+    }
+
+    setButtonIntercept(buttons: number, intercept: boolean) {
+        if (intercept) this.interceptedButtons |= buttons;
+        else this.interceptedButtons &= ~buttons;
     }
 
     addContributors(...contributors: PspControllerContributor[]) {
@@ -162,7 +168,7 @@ export class PspController implements IPspController {
         count = Math.min(count, Math.floor(output.available / SceCtrlData.struct.length));
         for (let index = this.writeIndex - count; index < this.writeIndex; index++) {
             this.outputSample.copyFrom(this.samples[(index + CTRL_SAMPLE_CAPACITY) % CTRL_SAMPLE_CAPACITY]);
-            const buttons = this.outputSample.buttons & PspCtrlButtons.userMask;
+            const buttons = this.outputSample.buttons & PspCtrlButtons.userMask & ~this.interceptedButtons;
             this.outputSample.buttons = negative ? ~buttons : buttons;
             SceCtrlData.struct.write(output, this.outputSample);
         }
@@ -184,7 +190,9 @@ export class PspController implements IPspController {
     readLatch(output: Stream | null, reset: boolean) {
         const count = this.latchSamplingCount;
         if (output && output !== Stream.INVALID && output.available >= 16) {
-            output.writeInt32(this.make).writeInt32(this.break).writeInt32(this.press).writeInt32(this.release);
+            const visible = ~this.interceptedButtons;
+            output.writeInt32(this.make & visible).writeInt32(this.break & visible).writeInt32(this.press & visible);
+            output.writeInt32(this.release | (count ? this.interceptedButtons : 0));
         }
         if (reset) {
             this.make = this.break = this.press = this.release = 0;
@@ -247,6 +255,7 @@ export interface IPspController extends Component {
     samplingMode: number;
     readonly samplingCycle: number;
     setSamplingCycle(cycle: number): number;
+    setButtonIntercept(buttons: number, intercept: boolean): void;
     peekSamples(output: Stream, count: number, negative?: boolean): number;
     readSamples(output: Stream, count: number, negative?: boolean): number | PromiseFast<number>;
     readLatch(output: Stream | null, reset: boolean): number;

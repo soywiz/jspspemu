@@ -1,8 +1,10 @@
 import {Emulator} from '../../src/emu/emulator';
+import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceAudio} from '../../src/hle/module/sceAudio';
 import {sceUsb} from '../../src/hle/module/sceUsbCam';
 import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
     it('records mono PCM on the PSP clock and discards buffered samples on disconnect', () => {
@@ -100,4 +102,72 @@ describe('PSP audio input', () => {
             emulator.stop();
         }
     });
+
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`captures and waits for USB microphone PCM through guest imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager} = emulator.context;
+                const thread = threadManager.create('USB mic', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const mic = (nid: number, ...args: number[]) => call('sceUsbMic', nid, ...args);
+                const out = thread.stackPartition.low + 64;
+                let token: number | undefined;
+                emulator.microphone.onRequest = request => { token = request; };
+
+                assert.equal(mic(0x5F7F368D, 64, 44100, 0), 0xFFFFFFFF);
+                assert.equal(mic(0x5F7F368D, 65, 44100, out), 0x80243806);
+                assert.equal(mic(0x5F7F368D, 0x100040, 44100, out), 0x80243806);
+                assert.equal(mic(0x2E6DCDCD, 64, 48000, out), 0x8024380A);
+                assert.equal(mic(0x06128E42), 0);
+
+                memory.memset(out, 0xa5, 129);
+                assert.equal(mic(0x5F7F368D, 64, 22050, out), 64);
+                assert.ok(token !== undefined);
+                emulator.microphone.receive({token: token!, connected: true});
+                emulator.microphone.receive({token: token!, sampleRate: 44100, samples: new Float32Array(128).fill(-.25)});
+                assert.equal(mic(0x06128E42), 1);
+                assert.equal(mic(0x63400E20), 0);
+                assert.equal(mic(0x5F7F368D, 64, 22050, out), SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY);
+                mic(0xF899001C);
+                assert.ok(thread.waitingPromise);
+                threadManager.clock.advanceMicroseconds(2000);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(memory.lbu(out), 0xa5);
+                assert.ok(thread.waitingPromise);
+                threadManager.clock.advanceMicroseconds(1000);
+                while (threadManager.clock.runDue()) { }
+                Microtask.execute();
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 0);
+                assert.equal(memory.readInt16(out), -8192);
+                assert.equal(memory.readInt16(out + 126), -8192);
+                assert.equal(memory.lbu(out + 128), 0xa5);
+                assert.equal(mic(0x06128E42), 0);
+                assert.equal(mic(0x63400E20), 64);
+
+                mic(0x2E6DCDCD, 64, 44100, out);
+                assert.ok(thread.waitingPromise);
+                emulator.microphone.receive({token: token!, sampleRate: 44100, samples: new Float32Array(64).fill(.5)});
+                threadManager.clock.advanceMicroseconds(1500);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 64);
+                assert.equal(memory.readInt16(out), 16384);
+                assert.equal(call('sceUsbMic_driver', 0x63400E20), 64);
+
+                mic(0xF899001C);
+                assert.ok(thread.waitingPromise);
+                threadManager.clock.advanceMicroseconds(210);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
 });

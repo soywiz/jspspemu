@@ -837,10 +837,10 @@ export class CpuState extends Instruction {
         //}
     }
 
-    preserveRegisters(callback: () => void) {
+    preserveRegisters<T>(callback: () => T): T {
         const temp = this.clone()
 		try {
-            callback();
+            return callback();
         } finally {
             this.copyRegistersFrom(temp);
         }

@@ -98,6 +98,12 @@ export class sceCtrl {
         return this.context.controller.readLatch(output, true);
     }
 
+    @nativeFunction(0x7CA723DC, 150)
+    @I32 sceCtrlSetButtonIntercept(@U32 buttons: number, @I32 intercept: number) {
+        this.context.controller.setButtonIntercept(buttons, intercept !== 0);
+        return 0;
+    }
+
 	@nativeFunction(0xA7144800, 150)
     @U32 sceCtrlSetIdleCancelThreshold(@I32 idleReset: number, @I32 idleBack: number) {
         if (idleReset < -1 || idleReset > 128 || idleBack < -1 || idleBack > 128) {

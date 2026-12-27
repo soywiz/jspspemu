@@ -6,6 +6,8 @@ const invalidUri = 0x80433060;
 const bufferTooSmall = 0x80433022;
 const invalidParameter = 0x804331FE;
 const parsedUriSize = 44;
+const componentFlags = [1, 0x10, 0x20, 2, 8, 0x40, 0x80];
+const defaultPorts: Readonly<Record<string, number>> = {http: 80, https: 443, ftp: 21, ssh: 22};
 
 function parseUri(uri: string) {
     const scheme = /^[^/:]*:/.exec(uri)?.[0] ?? "";
@@ -74,6 +76,34 @@ export class sceParseUri {
             parsed.writeBytes(new Uint8Array(10));
         }
         if (length && length.available >= 4) length.writeInt32(required);
+        return 0;
+    }
+
+    @nativeFunction(0x7EE318AF, 150)
+    @I32 sceUriBuild(@PTR output: Stream | null, @PTR length: Stream | null, @I32 capacity: number,
+        @PTR parsed: Stream | null, @U32 flags: number) {
+        if (!parsed || parsed.available < parsedUriSize) return -1;
+        const memory = this.context.memory;
+        const hasSlashes = parsed.readUInt32() === 0;
+        const parts = componentFlags.map((flag, index) => {
+            const address = parsed.readUInt32();
+            if (!(flags & flag) && (index !== 0 || !(flags & 4))) return "";
+            return memory.isValidRange(address, 1) ? memory.getPointerStream(address)!.readStringz() : "";
+        });
+        const [scheme, user, password, host, path, query, fragment] = parts;
+        const port = parsed.readUInt16();
+        let uri = scheme.length > 0 && (flags & 1) !== 0 ? scheme + ":" : "";
+        if (hasSlashes) uri += "//";
+        if (user) uri += user + (password ? ":" + password : "") + "@";
+        uri += host;
+        if ((flags & 4) && port > 0 && port !== defaultPorts[scheme.toLowerCase()]) uri += ":" + port;
+        uri += path + query + fragment;
+
+        const required = uri.length + 1;
+        if (length && length.available >= 4) length.writeInt32(required);
+        if (!output) return 0;
+        if (required > capacity || required > output.available) return -1;
+        output.writeStringz(uri);
         return 0;
     }
 

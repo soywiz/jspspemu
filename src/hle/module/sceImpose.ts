@@ -1,13 +1,38 @@
-﻿import {nativeFunction, PTR, U32} from '../utils';
+﻿import {I32, nativeFunction, PTR, U32} from '../utils';
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {ButtonPreference, PspLanguages} from "../structs";
+import {SceKernelErrors} from "../SceKernelErrors";
+
+const enum ImposeParam {
+    Volume = 0x1,
+    Brightness = 0x2,
+    Equalizer = 0x4,
+    Mute = 0x8,
+    VolumeLimit = 0x10,
+    TimeFormat = 0x20,
+    DateFormat = 0x40,
+    Language = 0x80,
+    BacklightOffTime = 0x200,
+    SoundReduction = 0x400,
+}
 
 export class sceImpose {
     private umdPopup = 0;
     private backlightOffTime = 0;
+    private changes = 0;
+    private parameters?: Map<number, number>;
 
 	constructor(private context: EmulatorContext) { }
+
+    private get settings() {
+        return this.parameters ??= new Map<number, number>([
+            [ImposeParam.Volume, 30], [ImposeParam.Brightness, 3], [ImposeParam.Equalizer, 0],
+            [ImposeParam.Mute, 0], [ImposeParam.VolumeLimit, 0], [ImposeParam.TimeFormat, 0],
+            [ImposeParam.DateFormat, 0], [ImposeParam.SoundReduction, 0], [0x100, 0],
+            [0x20000000, 0], [0x40000000, 0], [0x80000004, 0], [0x80000006, 0], [0x80000007, 0],
+        ]);
+    }
 
     @nativeFunction(0x8F6E3518, 150)
     @U32 sceImposeGetBacklightOffTime() { return this.backlightOffTime ?? 0; }
@@ -15,6 +40,7 @@ export class sceImpose {
     @nativeFunction(0x967F6D4A, 150)
     @U32 sceImposeSetBacklightOffTime(@U32 time: number) {
         this.backlightOffTime = time;
+        this.changes |= ImposeParam.BacklightOffTime;
         return 0;
     }
 
@@ -44,6 +70,44 @@ export class sceImpose {
 		iconStatusPointer.writeInt32(this.context.battery.iconStatus);
 		return 0;
 	}
+
+    @nativeFunction(0x531C9778, 352)
+    @nativeFunction(0xDC3BECFF, 660)
+    @I32 sceImposeGetParam(@U32 param: number) {
+        if (param === ImposeParam.Language) return this.context.config.language;
+        if (param === ImposeParam.BacklightOffTime) return this.sceImposeGetBacklightOffTime();
+        if (param === ImposeParam.Volume && this.settings.get(ImposeParam.Mute)) return 0;
+        return this.settings.get(param) ?? SceKernelErrors.ERROR_INVALID_MODE;
+    }
+
+    @nativeFunction(0x810FB7FB, 352)
+    @nativeFunction(0x3C318569, 660)
+    @I32 sceImposeSetParam(@U32 param: number, @I32 value: number) {
+        if ([ImposeParam.Mute, ImposeParam.VolumeLimit, 0x100, 0x80000004, 0x80000006].includes(param) &&
+            (value < 0 || value > 1)) return SceKernelErrors.ERROR_INVALID_VALUE;
+        if (param === ImposeParam.Volume && (value < 0 || value > 30)) return SceKernelErrors.ERROR_INVALID_VALUE;
+        if (param === ImposeParam.Language) {
+            if (value < PspLanguages.JAPANESE || value > PspLanguages.SIMPLIFIED_CHINESE) return SceKernelErrors.ERROR_INVALID_VALUE;
+            this.context.config.language = value;
+        } else if (param === ImposeParam.BacklightOffTime) {
+            return this.sceImposeSetBacklightOffTime(value);
+        } else if (this.settings.has(param)) {
+            this.settings.set(param, value);
+        } else {
+            return SceKernelErrors.ERROR_INVALID_MODE;
+        }
+        if (param < 0x80000000) this.changes |= param;
+        if (param === ImposeParam.Mute || param === ImposeParam.VolumeLimit) this.changes |= ImposeParam.Volume;
+        return 0;
+    }
+
+    @nativeFunction(0xB415FC59, 150)
+    @nativeFunction(0x0F067E16, 660)
+    @U32 sceImposeChanges() {
+        const changes = this.changes ?? 0;
+        this.changes = 0;
+        return changes;
+    }
 
 	@nativeFunction(0x36AA6E91, 150)
     @U32 sceImposeSetLanguageMode(@U32 language: PspLanguages, @U32 buttonPreference: ButtonPreference) {

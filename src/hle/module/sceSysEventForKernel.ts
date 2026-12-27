@@ -5,6 +5,8 @@ import {SceKernelErrors} from '../SceKernelErrors';
 import {CPUSTATE, I32, nativeFunction, U32} from '../utils';
 
 const handlerSize = 0x40;
+const handlerMask = 0x08;
+const handlerCallback = 0x0C;
 const handlerGp = 0x10;
 const handlerBusy = 0x14;
 const handlerNext = 0x18;
@@ -71,5 +73,30 @@ export class sceSysEventForKernel {
             previous = address;
         }
         return SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER;
+    }
+
+    @nativeFunction(0x36331294, 150)
+    @I32 sceKernelSysEventDispatch(@CPUSTATE state: CpuState, @U32 mask: number, @I32 event: number,
+        @U32 name: number, @U32 parameter: number, @U32 result: number, @I32 stopOnError: number, @U32 stoppedAt: number) {
+        const {memory} = this.context;
+        if (stoppedAt && ((stoppedAt & 3) !== 0 || !memory.isValidRange(stoppedAt, 4))) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        for (const address of this.handlers()) {
+            if ((memory.lwu(address + handlerMask) & mask) === 0 || memory.lbu(address + handlerBusy)) continue;
+            const callback = memory.lwu(address + handlerCallback);
+            if ((callback & 3) !== 0 || !memory.isValidRange(callback, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+            memory.sb(address + handlerBusy, 1);
+            try {
+                const status = this.context.interop.execute(state, callback, [event, name, parameter, result], memory.lwu(address + handlerGp));
+                if ((status | 0) < 0 && stopOnError) {
+                    if (stoppedAt) memory.sw(stoppedAt, address);
+                    return status;
+                }
+            } finally {
+                memory.sb(address + handlerBusy, 0);
+            }
+        }
+        return 0;
     }
 }

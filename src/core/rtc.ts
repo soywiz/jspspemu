@@ -1,8 +1,17 @@
 ﻿import "../emu/global"
 import type {EmulatedClock} from "./component";
 
+interface KernelRtcFunctions {
+    clock: number;
+    time: number;
+    gettimeofday: number;
+    tick: number;
+    gp: number;
+}
+
 export class PspRtc {
     private unixOrigin: number;
+    kernelFunctions?: KernelRtcFunctions;
 
     constructor(private clock?: EmulatedClock) {
         this.unixOrigin = Date.now() * 1000 - Math.floor(clock?.microseconds ?? 0);

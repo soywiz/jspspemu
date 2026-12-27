@@ -56,6 +56,7 @@ export class InterruptManager {
     }
 
     @nativeFunction(0x8A389411, 150)
+    @nativeFunction(0x4023E1A7, 660)
     @I32 sceKernelDisableSubIntr(@U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
         if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS || handlerIndex >= SUB_INTERRUPT_COUNT) {
             return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;

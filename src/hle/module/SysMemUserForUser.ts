@@ -6,11 +6,14 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../utils";
 import {Thread} from "../manager/thread";
 
 export class SysMemUserForUser {
+    static readonly devkitVersion = 0x06060110;
+
 	constructor(private context: EmulatorContext) { }
 
     private get memory() { return this.context.memoryManager; }
 
     @nativeFunction(0x237DBD4F, 150)
+    @nativeFunction(0x7158CE7E, 660)
     @I32 sceKernelAllocPartitionMemory(@I32 partitionId: number, @STRING name: string | null, @I32 anchor: MemoryAnchor,
                                        @U32 size: number, @U32 address: number) {
         return this.memory.allocateMemoryBlock(partitionId, name, anchor, size, address);
@@ -33,6 +36,7 @@ export class SysMemUserForUser {
 
     @nativeFunction(0x50F61D8A, 150)
     @nativeFunction(0xB6D61D02, 150)
+    @nativeFunction(0xC1A26C6F, 660)
     @I32 sceKernelFreePartitionMemory(@I32 blockId: number) {
         return this.memory.freeMemoryBlock(blockId);
     }
@@ -43,6 +47,7 @@ export class SysMemUserForUser {
 	}
 
 	@nativeFunction(0x9D9A5BA1, 150)
+    @nativeFunction(0xF12A62F7, 660)
     @U32 sceKernelGetBlockHeadAddr(@I32 blockId: number) {
         return this.memory.memoryBlocks.get(blockId)?.low ?? 0;
     }
@@ -81,6 +86,9 @@ export class SysMemUserForUser {
         return 0;
     }
 
+    @nativeFunction(0xACBD88CA, 150)
+    @U32 sceKernelTotalMemSize() { return this.memory.userPartition.size; }
+
 	/**
 		* Get the size of the largest free memory block.
 		*/
@@ -105,6 +113,7 @@ export class SysMemUserForUser {
 	}
 
 	@nativeFunction(0xFC114573, 150)
+    @nativeFunction(0xB4F00CB5, 660)
     @U32 sceKernelGetCompiledSdkVersion() {
         return this.context.compiledSdkVersion;
 	}
@@ -115,8 +124,9 @@ export class SysMemUserForUser {
 	}
 
 	@nativeFunction(0x3FC9AE6A, 150)
+    @nativeFunction(0xC886B169, 660)
     @U32 sceKernelDevkitVersion() {
-		return 0x06060110;
+		return SysMemUserForUser.devkitVersion;
 	}
 
 	@nativeFunction(0x13A5ABEF, 150)

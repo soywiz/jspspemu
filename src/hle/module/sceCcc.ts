@@ -6,6 +6,12 @@ type Encoding = 'utf8' | 'utf16' | 'sjis';
 const utf8Decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 const utf16Decoder = new TextDecoder('utf-16le', {fatal: true, ignoreBOM: true});
 const utf8Encoder = new TextEncoder();
+const tableBytes = 0x20000;
+
+interface DecodedCharacter {
+    code?: number;
+    length: number;
+}
 
 export class sceCcc {
     private readonly errorCharacter: Record<Encoding, number> = {utf8: 0, utf16: 0, sjis: 0};
@@ -59,6 +65,88 @@ export class sceCcc {
     @nativeFunction(0xC56949AD, 150)
     @U32 sceCccSetErrorCharSJIS(@U32 value: number) { return this.setErrorCharacter('sjis', value); }
 
+    @nativeFunction(0xB7D3C112, 150)
+    @I32 sceCccStrlenUTF8(@U32 address: number) { return this.stringLength(address, 'utf8'); }
+
+    @nativeFunction(0x4BDEB2A8, 150)
+    @I32 sceCccStrlenUTF16(@U32 address: number) { return this.stringLength(address, 'utf16'); }
+
+    @nativeFunction(0xD9392CCB, 150)
+    @I32 sceCccStrlenSJIS(@U32 address: number) { return this.stringLength(address, 'sjis'); }
+
+    @nativeFunction(0x92C05851, 150)
+    @U32 sceCccEncodeUTF8(@U32 cursor: number, @U32 code: number) { return this.encodeNext(cursor, code, 'utf8'); }
+
+    @nativeFunction(0x8406F469, 150)
+    @VOID sceCccEncodeUTF16(@U32 cursor: number, @U32 code: number) { this.encodeNext(cursor, code, 'utf16'); }
+
+    @nativeFunction(0x068C4320, 150)
+    @U32 sceCccEncodeSJIS(@U32 cursor: number, @U32 code: number) { return this.encodeNext(cursor, code, 'sjis'); }
+
+    @nativeFunction(0xC6A8BEE2, 150)
+    @U32 sceCccDecodeUTF8(@U32 cursor: number) { return this.decodeNext(cursor, 'utf8'); }
+
+    @nativeFunction(0xE0CF8091, 150)
+    @U32 sceCccDecodeUTF16(@U32 cursor: number) { return this.decodeNext(cursor, 'utf16'); }
+
+    @nativeFunction(0x953E6C10, 150)
+    @U32 sceCccDecodeSJIS(@U32 cursor: number) { return this.decodeNext(cursor, 'sjis'); }
+
+    @nativeFunction(0x70ECAA10, 150)
+    @U32 sceCccUCStoJIS(@U32 code: number, @U32 replacement: number) {
+        return this.mapCharacter(this.ucsToJis, code, replacement & 0xFFFF);
+    }
+
+    @nativeFunction(0xFB7846E2, 150)
+    @U32 sceCccJIStoUCS(@U32 code: number, @U32 replacement: number) {
+        return this.mapCharacter(this.jisToUcs, code & 0xFFFF, replacement);
+    }
+
+    private mapCharacter(table: number, code: number, replacement: number) {
+        const memory = this.context.memory;
+        if (code > 0xFFFF || !memory.isValidRange(table, tableBytes)) return replacement;
+        return memory.getPointerDataView(table + code * 2, 2).getUint16(0, true) || replacement;
+    }
+
+    private stringLength(address: number, encoding: Encoding) {
+        const memory = this.context.memory;
+        if (!memory.isValidRange(address, 1)) return 0;
+        let count = 0;
+        for (const character of this.characters(memory.getPointerU8Array(address), encoding)) {
+            if (character === 0) break;
+            count++;
+        }
+        return count;
+    }
+
+    private encodeNext(cursor: number, code: number, encoding: Encoding) {
+        const memory = this.context.memory;
+        if (!memory.isValidRange(cursor, 4)) return 0;
+        const address = memory.lwu(cursor);
+        if (encoding !== 'sjis' && (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))) {
+            code = this.errorCharacter[encoding];
+            if (code >= 0xD800 && code <= 0xDFFF) return 0;
+        }
+        const bytes = this.encode(code, encoding) ?? this.encode(this.errorCharacter[encoding], encoding);
+        if (!bytes || !memory.isValidRange(address, bytes.length)) return 0;
+        bytes.forEach((value, index) => memory.sb(address + index, value));
+        const end = address + bytes.length;
+        memory.sw(cursor, end);
+        return end;
+    }
+
+    private decodeNext(cursor: number, encoding: Encoding) {
+        const memory = this.context.memory;
+        if (!memory.isValidRange(cursor, 4)) return 0;
+        const address = memory.lwu(cursor);
+        let available = 4;
+        while (available && !memory.isValidRange(address, available)) available--;
+        if (available < (encoding === 'utf16' ? 2 : 1)) return 0;
+        const {code, length} = this.decode(memory.getPointerU8Array(address, available), 0, encoding);
+        memory.sw(cursor, address + length);
+        return code ?? this.errorCharacter[encoding];
+    }
+
     private setErrorCharacter(encoding: Encoding, value: number) {
         const previous = this.errorCharacter[encoding];
         this.errorCharacter[encoding] = value & 0xffff;
@@ -71,8 +159,8 @@ export class sceCcc {
         const tableAddress = from === 'sjis' ? this.jisToUcs : to === 'sjis' ? this.ucsToJis : 0;
         let table: DataView | undefined;
         if (from === 'sjis' || to === 'sjis') {
-            if (!tableAddress || !memory.isValidAddress(tableAddress) || memory.availableAfterAddress(tableAddress) < 0x20000) return 0;
-            table = memory.getPointerDataView(tableAddress, 0x20000);
+            if (!tableAddress || !memory.isValidAddress(tableAddress) || memory.availableAfterAddress(tableAddress) < tableBytes) return 0;
+            table = memory.getPointerDataView(tableAddress, tableBytes);
         }
 
         const source = memory.getPointerU8Array(src);
@@ -110,34 +198,44 @@ export class sceCcc {
 
     private *characters(source: Uint8Array, encoding: Encoding) {
         for (let offset = 0; offset < source.length;) {
-            const first = source[offset];
-            if (encoding === 'sjis') {
-                offset++;
-                if (first < 0x80 || (first >= 0xa1 && first <= 0xdf)) {
-                    yield first;
-                    continue;
-                }
-                if (!((first >= 0x81 && first <= 0x9f) || (first >= 0xe0 && first <= 0xef))) return;
-                const second = source[offset++];
-                if (second === undefined || second < 0x40 || second === 0x7f || second > 0xfc) return;
-                const row = 0x21 + 2 * (first - (first <= 0x9f ? 0x81 : 0xc1)) + (second >= 0x9f ? 1 : 0);
-                const cell = second - (second >= 0x9f ? 0x7e : second >= 0x80 ? 0x20 : 0x1f);
-                yield (row << 8) | cell;
-                continue;
-            }
-            const high = source[offset + 1];
-            const length = encoding === 'utf16' ? (high >= 0xd8 && high <= 0xdb ? 4 : 2) :
-                first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
-            if (offset + length > source.length) return;
-            const decoder = encoding === 'utf16' ? utf16Decoder : utf8Decoder;
-            let code: number;
-            try {
-                code = decoder.decode(source.subarray(offset, offset + length)).codePointAt(0)!;
-            } catch {
-                return;
-            }
+            const {code, length} = this.decode(source, offset, encoding);
+            if (code === undefined) return;
             yield code;
             offset += length;
+        }
+    }
+
+    private decode(source: Uint8Array, offset: number, encoding: Encoding): DecodedCharacter {
+        const first = source[offset];
+        const second = source[offset + 1];
+        if (encoding === 'sjis') {
+            if (first < 0x80 || (first >= 0xa1 && first <= 0xdf)) return {code: first, length: 1};
+            if (!((first >= 0x81 && first <= 0x9f) || (first >= 0xe0 && first <= 0xef)) || !second) return {length: 1};
+            if (second < 0x40 || second === 0x7f || second > 0xfc) return {length: 2};
+            const row = 0x21 + 2 * (first - (first <= 0x9f ? 0x81 : 0xc1)) + (second >= 0x9f ? 1 : 0);
+            const cell = second - (second >= 0x9f ? 0x7e : second >= 0x80 ? 0x20 : 0x1f);
+            return {code: (row << 8) | cell, length: 2};
+        }
+        if (encoding === 'utf16') {
+            const length = second >= 0xd8 && second <= 0xdb ? 4 : 2;
+            if (offset + length > source.length) return {length: 2};
+            try {
+                return {code: utf16Decoder.decode(source.subarray(offset, offset + length)).codePointAt(0), length};
+            } catch {
+                return {length: 2};
+            }
+        }
+        if (first < 0x80) return {code: first, length: 1};
+        if (first < 0xc2 || first > 0xf4) return {length: 1};
+        const length = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+        if (offset + length > source.length) return {length: 1};
+        for (let index = 1; index < length; index++) {
+            if ((source[offset + index] & 0xc0) !== 0x80) return {length: index};
+        }
+        try {
+            return {code: utf8Decoder.decode(source.subarray(offset, offset + length)).codePointAt(0), length};
+        } catch {
+            return {length};
         }
     }
 
