@@ -841,7 +841,7 @@ export class WebGpuPspDrawDriver {
         const triangleIndices = this.texturePlaneIndices;
         const {scaleU, scaleV, offsetU, offsetV} = texture;
         const exactCoverage = this.frame.ratio <= 1 || this.preciseBlending;
-        const canvasScale = this.getScaleRatio();
+        const canvasScale = exactCoverage && !projection ? this.getScaleRatio() : 0;
         // Adjacent strip and fan triangles reuse a vertex under the same GE state.
         const sharedVertices = connected && count > 1 ? this.texturePlaneVertices : undefined;
         sharedVertices?.clear();
@@ -892,25 +892,23 @@ export class WebGpuPspDrawDriver {
             }
             const coverage = setup.coverage();
             if (coverage.some(edge => Math.abs(edge.base) + 512 * 16 * Math.abs(edge.x) + this.frame.capacity * 16 * Math.abs(edge.y) >= 0x80000000)) return;
-            const x = vertex.transform2D ? points.map(point => point.x * 2 / drawWidth - 1) :
-                points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
-            const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / this.frame.capacity) :
-                points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
-            const [a, b, c] = points;
             // Native coverage tests GE subpixels after expanding the triangle.
             // At higher scales use WebGPU sample positions for all adjacent
             // triangles, retaining the GE planes for texture coordinates and LOD.
-            let expansion = 0;
+            let expansion: {ids: Uint32Array; x: number[]; y: number[]; centerX: number; centerY: number; amount: number} | undefined;
             if (exactCoverage) {
+                const x = vertex.transform2D ? points.map(point => point.x * 2 / drawWidth - 1) :
+                    points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
+                const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / this.frame.capacity) :
+                    points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
+                const [a, b, c] = points;
                 const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
                 const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
                     Math.hypot(c.x - b.x, c.y - b.y));
-                expansion = Math.min(1, 3 / 16 * longestEdge / twiceArea);
+                expansion = {ids: triangleIndices.slice(), x, y, amount: Math.min(1, 3 / 16 * longestEdge / twiceArea),
+                    centerX: (a.x + b.x + c.x) / 3 * canvasScale, centerY: (a.y + b.y + c.y) / 3 * canvasScale};
             }
-            const centerX = (a.x + b.x + c.x) / 3 * canvasScale;
-            const centerY = (a.y + b.y + c.y) / 3 * canvasScale;
-            planes.push({components, raster: {coverage, rightEdge: setup.rightEdge, ids: triangleIndices.slice(), x, y,
-                expansion, centerX, centerY}});
+            planes.push({components, raster: {coverage, rightEdge: setup.rightEdge, expansion}});
         }
         return planes;
     }
@@ -1535,11 +1533,14 @@ export class WebGpuPspDrawDriver {
                 params.int('textureDy', s.dy,t.dy,q.dy);
                 params.float('textureScale', s.scale,t.scale,q.scale,sampling?.sliceEnd);
                 if (raster) {
-                    const {coverage: [a,b,c], ids, x, y, centerX, centerY, expansion, rightEdge} = raster;
-                    params.int('vertexIds', ids[0],ids[1],ids[2]);
-                    params.float('vertexX', x[0],x[1],x[2]);
-                    params.float('vertexY', y[0],y[1],y[2]);
-                    params.float('expansion', centerX,centerY,expansion);
+                    const {coverage: [a,b,c], expansion, rightEdge} = raster;
+                    if (expansion) {
+                        const {ids, x, y, centerX, centerY, amount} = expansion;
+                        params.int('vertexIds', ids[0],ids[1],ids[2]);
+                        params.float('vertexX', x[0],x[1],x[2]);
+                        params.float('vertexY', y[0],y[1],y[2]);
+                        params.float('expansion', centerX,centerY,amount);
+                    } else params.float('expansion', 0);
                     params.int('edgeBase', a.base,b.base,c.base,rightEdge ? -1 : 1);
                     params.int('edgeX', a.x,b.x,c.x);
                     params.int('edgeY', a.y,b.y,c.y);

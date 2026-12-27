@@ -2490,7 +2490,7 @@ describe('gpu', () => {
         assert.equal(sorts, 0);
     });
 
-    it('reuses shared strip vertices only within each texture plane batch', () => {
+    it('reuses shared strip vertices per batch and only expands triangles for exact coverage', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float | (NumericEnum.Float << 7) | (1 << 23);
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 64;
@@ -2499,12 +2499,16 @@ describe('gpu', () => {
         const input = Float32Array.of(0, 0, 20, 20, 0, 8, 0, 60, 20, 0, 0, 8, 20, 60, 0, 8, 8, 60, 60, 0);
         const bytes = new Uint8Array(input.buffer);
         const indices = Uint32Array.of(0, 1, 2, 3);
+        const frame = {ratio: 4, capacity: 272};
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
-            state, frame: {ratio: 4, capacity: 272}, getScaleRatio: () => 4,
+            state, frame, getScaleRatio: () => frame.ratio, preciseBlending: false,
             texturePlaneIndices: new Uint32Array(3), texturePlaneNormal: new Float32Array(3), texturePlaneVertices: new Map(),
-        }) as {triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
-                                   projection: boolean): unknown[] | undefined;
-               trianglePosition(view: DataView, vertex: VertexInfo, index: number): unknown};
+        }) as {
+            preciseBlending: boolean;
+            triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
+                                  projection: boolean): {components: unknown; raster?: {expansion?: unknown}}[] | undefined;
+            trianglePosition(view: DataView, vertex: VertexInfo, index: number): unknown;
+        };
         const position = driver.trianglePosition;
         let transforms = 0;
         driver.trianglePosition = function (...args) {
@@ -2515,6 +2519,7 @@ describe('gpu', () => {
         const first = planes(PrimitiveType.TriangleStrip, indices);
         assert.equal(first?.length, 2);
         assert.equal(transforms, 4);
+        assert.ok(first!.every(plane => plane.raster && plane.raster.expansion === undefined));
         const triangles = primitiveIndices(PrimitiveType.TriangleStrip, indices, false);
         assert.equal(JSON.stringify(first), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
 
@@ -2524,6 +2529,14 @@ describe('gpu', () => {
         assert.equal(transforms, 4);
         assert.notEqual(JSON.stringify(updated), JSON.stringify(first));
         assert.equal(JSON.stringify(updated), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
+
+        for (const [ratio, precise] of [[1, false], [4, true]] as const) {
+            frame.ratio = ratio;
+            driver.preciseBlending = precise;
+            const exact = planes(PrimitiveType.TriangleStrip, indices)!;
+            assert.ok(exact.every(plane => plane.raster?.expansion));
+            assert.equal(JSON.stringify(exact.map(plane => plane.components)), JSON.stringify(updated!.map(plane => plane.components)));
+        }
     });
 
     it('matches the GE dot product when sharing position exponents across transform rows', () => {
