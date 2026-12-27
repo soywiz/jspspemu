@@ -14,10 +14,15 @@ export interface FramebufferReadbackRows {
     columns: number;
 }
 
-// A CPU visibility check often samples the same part of a previous display
-// buffer. Predict only the rows. The returned bytes always belong to the
-// current submission, even when two snapshots of the same surface overlap.
-export class ColorProbeCache {
+interface SnapshotRowProbe {
+    read(x: number, y: number): number | undefined;
+    waitForRow(y: number): Promise<void> | undefined;
+    pixels(): Uint32Array | undefined;
+}
+
+// CPU visibility checks often revisit the same rows. Predict only the rows,
+// then copy their values from each new immutable submission.
+export class SnapshotRowProbeCache {
     private readonly buffers: GPUBuffer[] = [];
     private low = 0;
     private high = 0;
@@ -25,11 +30,11 @@ export class ColorProbeCache {
     private staged?: {buffer: GPUBuffer; top: number; height: number};
     private static readonly maxRows = 96;
 
-    constructor(private device: GPUDevice, private stats: GpuStats, private width: number) {}
+    constructor(private device: GPUDevice, private stats: GpuStats, private width: number, private wholePlaneRows = 0) {}
 
     remember(y: number) {
         const low = Math.min(this.low, y), high = Math.max(this.high, y);
-        if (!this.remaining || high - low >= ColorProbeCache.maxRows) {
+        if (!this.remaining || high - low >= SnapshotRowProbeCache.maxRows) {
             this.low = this.high = y;
         } else {
             this.low = low;
@@ -39,27 +44,28 @@ export class ColorProbeCache {
         this.remaining = 4;
     }
 
-    stage(encoder: GPUCommandEncoder, source: GPUBuffer, first: number, end: number) {
+    stage(encoder: GPUCommandEncoder, source: GPUBuffer, first: number, end: number, planeOffset = 0) {
         if (!this.remaining) return;
         this.remaining--;
-        // Keep a small margin around moving checks and fetch them in one copy.
-        const margin = Math.min(12, (ColorProbeCache.maxRows - (this.high - this.low + 1)) >> 1);
-        const top = Math.max(first, this.low - margin);
-        const height = Math.min(end, this.high + margin + 1) - top;
+        // Keep a margin around color checks. Translated depth reads can
+        // publish the whole plane so adjacent CPU loads can use VRAM directly.
+        const margin = Math.min(12, (SnapshotRowProbeCache.maxRows - (this.high - this.low + 1)) >> 1);
+        const top = this.wholePlaneRows ? first : Math.max(first, this.low - margin);
+        const height = (this.wholePlaneRows ? end : Math.min(end, this.high + margin + 1)) - top;
         if (height <= 0) return;
         let buffer = this.buffers.find(b => b.mapState === 'unmapped');
         if (!buffer) {
             if (this.buffers.length >= 2) return;
-            buffer = this.device.createBuffer({size: ColorProbeCache.maxRows * this.width * 4,
+            buffer = this.device.createBuffer({size: (this.wholePlaneRows || SnapshotRowProbeCache.maxRows) * this.width * 4,
                 usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
             this.stats.webgpuBufferCount++;
             this.buffers.push(buffer);
         }
-        encoder.copyBufferToBuffer(source, top * this.width * 4, buffer, 0, height * this.width * 4);
+        encoder.copyBufferToBuffer(source, planeOffset + top * this.width * 4, buffer, 0, height * this.width * 4);
         this.staged = {buffer, top, height};
     }
 
-    submitted() {
+    submitted(): SnapshotRowProbe | undefined {
         if (!this.staged) return;
         const {buffer, top, height} = this.staged;
         this.staged = undefined;
@@ -74,6 +80,7 @@ export class ColorProbeCache {
         return {
             read: (x: number, y: number) => pixels?.[(y - top) * width + x],
             waitForRow: (y: number) => !pixels && y >= top && y < top + height ? ready : undefined,
+            pixels: () => pixels,
         };
     }
 
@@ -85,6 +92,7 @@ export class ColorProbeCache {
 
 export class FramebufferSnapshot {
     private pixels?: Uint32Array;
+    prefetchedDepth?: SnapshotRowProbe;
     private references = 1;
 
     constructor(private read: () => Uint32Array, private recycle?: () => void, readonly buffer?: GPUBuffer,
@@ -138,11 +146,20 @@ export class FramebufferSnapshot {
     }
     keep() { this.references++; }
 
-    retain(write: WritePixels) {
+    retainDepth(write: WritePixels) {
+        return this.retain(write, () => {
+            const prefetched = this.prefetchedDepth?.pixels();
+            if (prefetched) return prefetched;
+            const data = this.readPixels();
+            return data.subarray(data.length / 2);
+        });
+    }
+
+    retain(write: WritePixels, read = () => this.readPixels()) {
         this.keep();
         return (destination?: Uint8Array) => {
             try {
-                if (destination) write(destination, this.readPixels());
+                if (destination) write(destination, read());
             } finally {
                 this.release();
             }

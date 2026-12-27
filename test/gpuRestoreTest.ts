@@ -1424,6 +1424,61 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('prefetches translated depth from a new submission and preserves CPU stores', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0x88000;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.FRAMEBUFWIDTH] = data[GpuOpCodes.ZBUFWIDTH] = drawWidth;
+        data[GpuOpCodes.ZBUFPTR] = offset;
+        data[GpuOpCodes.SCISSOR2] = data[GpuOpCodes.REGION2] = 511 | (271 << 10);
+        const probes = [[382, 4], [177, 34]].map(([x, y]) =>
+            memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + offset + (y * drawWidth + x) * 2));
+        let captured = 0, synchronousReads = 0;
+        const lazy = {capture(size: number) {
+            const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            const first = captured++ === 0;
+            return {buffer, snapshot: new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => buffer.destroy(), buffer, () => {
+                    if (!first) throw new Error('Unexpected synchronous depth probe');
+                    synchronousReads++;
+                    return 0x2000;
+                })};
+        }};
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
+            lazy as unknown as LazyFramebufferReadback);
+        const submitDepth = (value: number) => {
+            const encoder = device.createCommandEncoder();
+            frame.select(state, true, encoder);
+            encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...frame.pass.depthStencilAttachment!,
+                depthLoadOp: 'clear', depthClearValue: value}}).end();
+            frame.stage(encoder);
+            device.queue.submit([encoder.finish()]);
+            assert.equal(frame.readback(), true);
+        };
+        try {
+            submitDepth(0.125);
+            for (const address of probes) assert.equal(memory.lhu(address), 0x2000);
+            assert.equal(synchronousReads, 2);
+
+            submitDepth(0.75);
+            const ready = memory.prepareVramRead(probes[0], 2);
+            assert.ok(!!ready);
+            await ready;
+            const cpuWrite = probes[0] + 8;
+            memory.invalidateVramRanges([{start: cpuWrite, end: cpuWrite + 2}]);
+            memory.sh(cpuWrite, 0x1357);
+            for (const address of probes) assert.equal(memory.lhu(address), 0xbfff);
+            assert.equal(memory.lhu(cpuWrite), 0x1357);
+            assert.equal(synchronousReads, 2);
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('keeps restored stencil backed until a render pass changes it', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

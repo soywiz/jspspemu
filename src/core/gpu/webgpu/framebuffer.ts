@@ -7,7 +7,7 @@ import {batchState, getResidentTexture, type BatchesTransfer, type ResidentTextu
 import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
-import {ColorProbeCache, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from './readback';
+import {FramebufferSnapshot, LazyFramebufferReadback, SnapshotRowProbeCache, snapshotBytesPerPixel} from './readback';
 import type {PresentationFilter} from './presentation';
 
 export const drawWidth = 512;
@@ -157,7 +157,7 @@ interface ColorWrite {
 
 interface ColorSurface {
     target?: ColorTarget;
-    probes?: ColorProbeCache;
+    probes?: SnapshotRowProbeCache;
     color: GPUTexture;
     attachment: GPURenderPassColorAttachment;
     packGroups: Map<GPUBuffer, GPUBindGroup>;
@@ -185,6 +185,7 @@ interface DepthSurface {
     stencilView: GPUTextureView;
     pendingStencil?: GPUBuffer;
     alphaGroup?: GPUBindGroup;
+    probes?: SnapshotRowProbeCache;
 }
 
 interface SnapshotRows {
@@ -799,6 +800,8 @@ export class Framebuffer {
         this.pass.depthStencilAttachment!.view = next.view;
         if (next.offset !== offset || next.stride !== stride) {
             this.saveStencil(next);
+            next.probes?.dispose();
+            next.probes = undefined;
             next.offset = offset;
             next.stride = stride;
             encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...this.pass.depthStencilAttachment!,
@@ -828,7 +831,7 @@ export class Framebuffer {
                 (gpuRestore ? GPUBufferUsage.STORAGE : 0),
         }) : undefined;
         if (stencil) this.stats.webgpuBufferCount++;
-        const probes = gpuRestore && target.bytes === 4 ? new ColorProbeCache(this.device, this.stats, drawWidth) : undefined;
+        const probes = gpuRestore && target.bytes === 4 ? new SnapshotRowProbeCache(this.device, this.stats, drawWidth) : undefined;
         // Offscreen effects can evict a surface between every CPU check.
         // Remember the location independently of its GPU attachments.
         if (probes && this.recentColorProbe?.address === target!.address) {
@@ -2206,7 +2209,10 @@ export class Framebuffer {
         pass.dispatchWorkgroups(deferred ? Math.ceil(columns / 8) : drawWidth / 8, Math.ceil(Math.max(colorRows, packedDepthRows) / 8));
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.mapped.size);
-        else if (color) this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
+        else {
+            if (color) this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
+            if (depthRows) this.depthSurface.probes?.stage(encoder, deferred.buffer, 0, depthRows, drawWidth * this.capacity * 4);
+        }
         // Callers that encode their own render passes may have changed stencil.
         if (this.surface.stencil && color && (!trackStencil || !this.stencilRestored)) {
             this.depthSurface.pendingStencil = this.surface.stencil;
@@ -2278,7 +2284,10 @@ export class Framebuffer {
         this.endColorRow = 0;
         this.endColorColumn = 0;
         this.endPaddingRow = 0;
-        if (this.depthStride) this.storeDepth(this.depthOffset, this.depthStride, snapshot);
+        if (this.depthStride) {
+            snapshot.prefetchedDepth = this.depthSurface.probes?.submitted();
+            this.storeDepth(this.depthOffset, this.depthStride, snapshot);
+        }
         this.depthStride = 0;
         this.endDepthRow = 0;
         this.endDepthColumn = 0;
@@ -2429,10 +2438,10 @@ export class Framebuffer {
             while (samples[i] !== undefined) i++;
             const start = base + low * 32, size = (i - low) * 32;
             this.invalidateScanout(start, start + size);
-            const copy = snapshot.retain((destination, data) => {
+            const copy = snapshot.retainDepth((destination, data) => {
                 const words = new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
                 for (let j = 0; j < words.length; j += 16) {
-                    const sample = data.length / 2 + samples[low + j / 16];
+                    const sample = samples[low + j / 16];
                     for (let n = 0; n < 16; n++) words[j + n] = data[sample + n];
                 }
             });
@@ -2448,15 +2457,14 @@ export class Framebuffer {
         const rowBytes = stride * 2, pitch = partial ? rowBytes * 2 : rowBytes;
         const writtenRowBytes = partial ? width * 4 : rowBytes;
         this.invalidateScanout(start, start + size);
-        const copyDepth = snapshot.retain((destination, data) => {
-            const depthStart = data.length / 2;
+        const copyDepth = snapshot.retainDepth((destination, data) => {
             for (let y = first; y < end; y++) {
                 for (let x = 0; x < width;) {
                     const virtual = address + y * rowBytes + x * 2;
                     const run = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
                     let physical = memory.mapVramAddress(virtual) - start;
                     for (let n = 0; n < run; n++, physical += 2) {
-                        const z = data[depthStart + y * drawWidth + x + n];
+                        const z = data[y * drawWidth + x + n];
                         destination[physical] = z;
                         destination[physical + 1] = z >>> 8;
                     }
@@ -2471,11 +2479,25 @@ export class Framebuffer {
         if (depth) {
             this.depthWrites.set(pending, depth);
             const clear = this.depthClear;
+            const plane = this.depthSurface;
+            const prefetched = snapshot.prefetchedDepth;
+            if (prefetched) pending.prepareRead = (physical, length) => {
+                if (length !== 2 || (physical & 1) || physical < start || physical + length > start + size) return;
+                const sample = depthSampleIndex(physical - depth.base, depth.translation);
+                return prefetched.waitForRow(Math.floor(sample / stride));
+            };
             pending.readHalfword = physical => {
                 const sample = depthSampleIndex(physical - depth.base, depth.translation);
                 const x = sample % stride, y = Math.floor(sample / stride);
                 if (clear && x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom) return clear.value;
-                return snapshot.readDepth(x, y);
+                // A late CPU read can still use its snapshot after this
+                // attachment has been reassigned to another depth target.
+                if (!this.disposed && plane.stride === stride && plane.offset === depth.base - Memory.DEFAULT_FRAME_ADDRESS) {
+                    (plane.probes ??= new SnapshotRowProbeCache(this.device, this.stats, drawWidth, this.capacity)).remember(y);
+                }
+                // Materialize the mapped plane once. Resolving each halfword
+                // separately would keep bouncing between CPU and GE workers.
+                if (!prefetched?.pixels()) return snapshot.readDepth(x, y);
             };
         }
     }
@@ -2501,8 +2523,10 @@ export class Framebuffer {
         this.stagedSnapshot?.release();
         this.disposeColorSurface(this.scratch);
         for (const surface of this.surfaces.values()) this.disposeColorSurface(surface);
-        this.depth.destroy();
-        for (const plane of this.spareDepths) plane.texture.destroy();
+        for (const plane of [this.depthSurface, ...this.spareDepths]) {
+            plane.probes?.dispose();
+            plane.texture.destroy();
+        }
         this.previousColor.destroy();
         this.previousDepth.destroy();
         this.packed.destroy();

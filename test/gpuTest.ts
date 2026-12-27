@@ -5132,7 +5132,7 @@ describe('gpu', () => {
         memory.setEdramTranslation(1024);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, surfaces: new Map(), depthStride: drawWidth, depthOffset: offset, endDepthRow: rows,
-            depthWrites: new Map(), decodeDepth: [], capacity: rows,
+            depthWrites: new Map(), decodeDepth: [], capacity: rows, depthSurface: {offset, stride: drawWidth},
         });
         const state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
@@ -5171,7 +5171,7 @@ describe('gpu', () => {
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, surfaces: new Map(), depthStride: drawWidth, depthOffset: offset, endDepthRow: rows,
-            depthWrites: new Map(), decodeDepth: [], capacity: rows,
+            depthWrites: new Map(), decodeDepth: [], capacity: rows, depthSurface: {offset, stride: drawWidth},
         });
         const width = drawWidth, pixels = new Uint32Array(width * rows * 2);
         const buffer = {size: width * rows * snapshotBytesPerPixel} as GPUBuffer;
@@ -5231,7 +5231,7 @@ describe('gpu', () => {
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, surfaces: new Map(), depthStride: width, depthOffset: offset, endDepthRow: width,
-            depthWrites: new Map(), decodeDepth: [], capacity: 272,
+            depthWrites: new Map(), decodeDepth: [], capacity: 272, depthSurface: {offset, stride: width},
         });
         const buffer = {size: drawWidth * 272 * snapshotBytesPerPixel} as GPUBuffer;
         const reads: string[] = [];
