@@ -931,6 +931,7 @@ export class WebGpuPspDrawDriver {
         if (this.frame.ratio !== this.getScaleRatio()) this.resize();
         this.frame.allowLazyReadback = this.enableLazyReadback;
         this.frame.allowEarlyColorRestore = sync && !this.preciseBlending;
+        this.frame.allowDeferredStencil = sync && !this.preciseBlending;
         const {buffer, data} = transfer;
         const batches = sync && !this.preciseBlending && this.drawRatio === 1 && !this.presentOnSubmit
             ? groupScreenTiles(transfer, this.state) : transfer.batches;
@@ -967,6 +968,7 @@ export class WebGpuPspDrawDriver {
                     this.resize(rows);
                     this.frame.allowLazyReadback = this.enableLazyReadback;
                     this.frame.allowEarlyColorRestore = !this.preciseBlending;
+                    this.frame.allowDeferredStencil = !this.preciseBlending;
                 }
                 if (submit || grow) this.commands.begin(this.frame);
                 this.commands.selectTarget(state, writesDepth, pageX);

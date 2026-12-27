@@ -444,12 +444,23 @@ export class Commands {
         if (!needStencil && this.depthCopied) return;
         this.endPass();
         const frame = this.frame;
+        if (needStencil) frame.ensureStencil(this.encoder);
         this.encoder.copyTextureToTexture({texture: frame.depth}, {texture: frame.previousDepth}, [frame.width,frame.height]);
         this.depthCopied = true;
     }
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number,
          pullStrip = false, writtenRows = rect) {
+        const stencil = state.stencil;
+        const writesStencil = !!(count && state.stencilWriteMask && stencil &&
+            ((stencil.failOp && stencil.failOp !== 'keep') ||
+                (stencil.depthFailOp && stencil.depthFailOp !== 'keep') ||
+                (stencil.passOp && stencil.passOp !== 'keep')));
+        if (this.frame.stencilLoadPending &&
+            (writesStencil || (stencil?.compare && stencil.compare !== 'always') || (state.writeMask & 8))) {
+            this.endPass();
+            this.frame.ensureStencil(this.encoder);
+        }
         const mirrorStencil = readsDestinationAlpha(state.blend);
         // A mirrored draw leaves alpha synchronized across its scissor. The
         // following draw can reuse it anywhere inside that rectangle.
@@ -476,13 +487,7 @@ export class Commands {
             this.uniformOffset = 0;
         }
         if (seedAlpha) this.frame.copyStencilToAlpha(this.encoder, rect);
-        const stencil = state.stencil;
-        if (count && state.stencilWriteMask && stencil &&
-            ((stencil.failOp && stencil.failOp !== 'keep') ||
-                (stencil.depthFailOp && stencil.depthFailOp !== 'keep') ||
-                (stencil.passOp && stencil.passOp !== 'keep'))) {
-            this.frame.markStencilWritten();
-        }
+        if (writesStencil) this.frame.markStencilWritten();
         const words = this.params.packedWords(Effect.Lighting | Effect.Environment);
         this.uniformData.set(words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();

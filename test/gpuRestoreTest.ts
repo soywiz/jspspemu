@@ -7,9 +7,11 @@ import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from '../src/core/gpu/
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {getResidentTexture, OptimizedDrawBuffer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {MathFloat} from '../src/global/math';
+import {Commands, pipelineState} from '../src/core/gpu/webgpu/commands';
 import {GPUBufferUsage, GPUMapMode, GPUTextureUsage} from '../src/core/gpu/webgpu/flags';
 import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
+import {TextureScaler} from '../src/core/gpu/webgpu/texture_scaler';
 
 describe('WebGPU framebuffer restore', () => {
     it('maps complete color copies together without replacing concurrent reads or partial snapshots', async () => {
@@ -1491,6 +1493,72 @@ describe('WebGPU framebuffer restore', () => {
             assert.equal(memory.lhu(cpuWrite), 0x1357);
             assert.equal(synchronousReads, 2);
         } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
+    it('packs restored alpha before a stencil consumer loads the depth attachment', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        memory.sh(base, 0x8123);
+        memory.sh(base + 2, 0x3456);
+        let packed: GPUBuffer | undefined;
+        const lazy = {capture(size: number) {
+            const buffer = packed = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            return {buffer, snapshot: new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => buffer.destroy(), buffer)};
+        }};
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 2, false,
+            lazy as unknown as LazyFramebufferReadback);
+        frame.allowDeferredStencil = true;
+        const commands = new Commands(device, stats, new TextureScaler(device, []));
+        const state = new GpuState();
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = 64;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_4444;
+        const stencilBytes = frame.width * frame.height;
+        const read = device.createBuffer({size: stencilBytes * 2 + 8,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            device.queue.writeTexture({texture: frame.depth, aspect: 'stencil-only'},
+                new Uint8Array(stencilBytes).fill(0x19), {bytesPerRow: frame.width}, [frame.width, frame.height]);
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            frame.markColorRows(0, frame.ratio);
+            frame.stage(encoder, true);
+            encoder.copyBufferToBuffer(packed!, 0, read, 0, 8);
+            encoder.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                {buffer: read, offset: 8, bytesPerRow: frame.width}, [frame.width, frame.height]);
+            device.queue.submit([encoder.finish()]);
+            assert.equal(frame.readback(), true);
+
+            commands.begin(frame);
+            commands.load(new Uint8Array(0), new Uint32Array(0), undefined);
+            const rect = {x: 0, y: 0, width: 4, height: 2};
+            const pipeline = pipelineState(state, PrimitiveType.Triangles);
+            commands.draw(pipeline, rect, 0, 0, 0);
+            // Stencil becomes observable while a color-only render pass is open.
+            commands.draw({...pipeline, stencil: {compare: 'equal'}}, rect, 0, 0, 0x88);
+            commands.submit();
+            const consumer = device.createCommandEncoder();
+            consumer.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                {buffer: read, offset: 8 + stencilBytes, bytesPerRow: frame.width}, [frame.width, frame.height]);
+            device.queue.submit([consumer.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const data = read.getMappedRange();
+            const pixels = new Uint32Array(data, 0, 2);
+            assert.equal(pixels[0], 0x88112233);
+            assert.equal(pixels[1], 0x33445566);
+            const before = new Uint8Array(data, 8, 4), after = new Uint8Array(data, 8 + stencilBytes, 4);
+            assert.equal(before.join(), '25,25,25,25');
+            assert.equal(after.join(), '136,136,51,51');
+        } finally {
+            read.destroy();
+            commands.dispose();
             frame.dispose();
             device.destroy();
         }

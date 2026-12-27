@@ -184,6 +184,7 @@ interface DepthSurface {
     depthView: GPUTextureView;
     stencilView: GPUTextureView;
     pendingStencil?: ColorSurface;
+    deferredStencil?: ColorSurface;
     alphaGroup?: GPUBindGroup;
     probes?: SnapshotRowProbeCache;
 }
@@ -411,6 +412,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
     }
 }
 
+const packAlphaFromColor = 4;
+
 export const transferShader = /* wgsl */ `
 @group(0) @binding(0) var color: texture_2d<f32>;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -420,15 +423,20 @@ export const transferShader = /* wgsl */ `
 
 // Match PixelConverter.packFramebufferColor and unpackToRGBA. The same
 // guest word can have different formats when rendered and when sampled.
+fn packAlpha(pos: vec2u, rgba: u32) -> u32 {
+    if (rows.w & ${packAlphaFromColor}u) != 0u { return rgba >> 24u; }
+    return textureLoad(stencil, pos, 0).x;
+}
+
 fn pack16(pos: vec2u, format: u32) -> u32 {
     let rgba = pack4x8unorm(textureLoad(color, pos, 0));
     if format == ${PixelFormat.RGBA_5551}u {
         return ((rgba >> 3u) & 31u) | ((rgba >> 6u) & 0x3e0u) | ((rgba >> 9u) & 0x7c00u) |
-            ((textureLoad(stencil, pos, 0).x & 0x80u) << 8u);
+            ((packAlpha(pos, rgba) & 0x80u) << 8u);
     }
     if format == ${PixelFormat.RGBA_4444}u {
         return ((rgba >> 4u) & 15u) | ((rgba >> 8u) & 0xf0u) | ((rgba >> 12u) & 0xf00u) |
-            ((textureLoad(stencil, pos, 0).x & 0xf0u) << 8u);
+            ((packAlpha(pos, rgba) & 0xf0u) << 8u);
     }
     return ((rgba >> 3u) & 31u) | ((rgba >> 5u) & 0x7e0u) | ((rgba >> 8u) & 0xf800u);
 }
@@ -450,20 +458,21 @@ fn expand16(word: u32, format: u32) -> u32 {
 fn pack(@builtin(global_invocation_id) id: vec3u) {
     let ratio = textureDimensions(color).x / 512u;
     let plane = 512u * (textureDimensions(color).y / ratio);
+    let format = rows.w & 3u;
     if id.y < rows.y {
         let y = rows.x + id.y;
-        if rows.w == ${PixelFormat.RGBA_8888}u {
+        if format == ${PixelFormat.RGBA_8888}u {
             let pos = vec2u(id.x, y) * ratio + ratio / 2u;
-            let rgb = textureLoad(color, pos, 0).rgb;
-            pixels[y * 512u + id.x] = pack4x8unorm(vec4f(rgb, 0)) | (textureLoad(stencil, pos, 0).x << 24u);
+            let rgba = pack4x8unorm(textureLoad(color, pos, 0));
+            pixels[y * 512u + id.x] = (rgba & 0xffffffu) | (packAlpha(pos, rgba) << 24u);
         } else if id.x < 256u {
             let pos = vec2u(id.x * 2u, y) * ratio + ratio / 2u;
-            let left = pack16(pos, rows.w);
-            let right = pack16(pos + vec2u(ratio, 0), rows.w);
+            let left = pack16(pos, format);
+            let right = pack16(pos + vec2u(ratio, 0), format);
             let index = y * 256u + id.x;
             pixels[2u * plane + index] = left | (right << 16u);
-            pixels[2u * index] = expand16(left, rows.w);
-            pixels[2u * index + 1u] = expand16(right, rows.w);
+            pixels[2u * index] = expand16(left, format);
+            pixels[2u * index + 1u] = expand16(right, format);
         }
     }
     if id.y < rows.z {
@@ -616,7 +625,7 @@ fn restoreRGBA(@builtin(global_invocation_id) id: vec3u) {
 // color, depth and stencil contents survive until overwritten by the guest.
 export class Framebuffer {
     private depthSurface: DepthSurface;
-    // The active depth attachment matches the color surface's stencil backing.
+    // The color surface's backing contains the current stencil.
     private stencilRestored = false;
     private readonly spareDepths: DepthSurface[] = [];
     readonly previousColor: GPUTexture;
@@ -680,6 +689,7 @@ export class Framebuffer {
     private disposed = false;
     allowLazyReadback = true;
     allowEarlyColorRestore = false;
+    allowDeferredStencil = false;
 
     constructor(private device: GPUDevice, private context: GPUCanvasContext, private memory: Memory,
                 private stats: GpuStats, readonly ratio: number, supersample: boolean, private lazyReadback?: LazyFramebufferReadback,
@@ -733,10 +743,20 @@ export class Framebuffer {
 
     get color() { return this.surface.color; }
     get depth() { return this.depthSurface.texture; }
+    get stencilLoadPending() { return !!this.depthSurface.deferredStencil; }
+
+    ensureStencil(encoder: GPUCommandEncoder) {
+        const owner = this.depthSurface.deferredStencil;
+        if (!owner?.stencil) return;
+        this.depthSurface.deferredStencil = undefined;
+        encoder.copyBufferToTexture({buffer: owner.stencil, bytesPerRow: this.width},
+            {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
+    }
 
     // Seed native destination alpha once per draw. The GE still reads and
     // writes the stencil attachment for tests and VRAM transfers.
     copyStencilToAlpha(encoder: GPUCommandEncoder, rect: Rect) {
+        this.ensureStencil(encoder);
         const module = this.transferModule;
         const pipeline = this.stencilAlpha ??= this.device.createRenderPipeline({
             layout: 'auto', vertex: {module, entryPoint: 'corner'},
@@ -797,6 +817,7 @@ export class Framebuffer {
             previous.stride = stride;
             return;
         }
+        this.ensureStencil(encoder);
         // Keep the scene plus two effects. Some games change stride at the
         // same effect address before returning to the cleared scene buffer.
         const index = this.spareDepths.findIndex(plane => plane.offset === offset && plane.stride === stride);
@@ -906,7 +927,7 @@ export class Framebuffer {
         if (this.surfaces.size >= limit) {
             const scanout = this.displayAddresses.map(address => this.latestColorSurface(address));
             for (const [oldKey, oldest] of this.surfaces) {
-                if (scanout.includes(oldest)) continue;
+                if (scanout.includes(oldest) || this.depthSurface.deferredStencil === oldest) continue;
                 this.surfaces.delete(oldKey);
                 this.disposeColorSurface(oldest);
                 break;
@@ -1666,11 +1687,16 @@ export class Framebuffer {
         if ((resident?.firstRow === 0 && resident.endRow === target.rows) ||
             (!dirty && write && this.surface.scanoutValid && this.matchesDownloadedColor(write))) {
             if (stencil && this.depthSurface.pendingStencil === this.surface) return;
+            if (this.depthSurface.deferredStencil === this.surface) {
+                this.stencilRestored = true;
+                return;
+            }
             this.saveStencil(this.depthSurface, encoder);
             for (const plane of this.spareDepths) {
                 if (plane.pendingStencil === this.surface) this.saveStencil(plane, encoder);
             }
             if (stencil) {
+                this.depthSurface.deferredStencil = undefined;
                 encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
                     {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
                 this.stencilRestored = true;
@@ -1736,6 +1762,7 @@ export class Framebuffer {
         this.stats.webgpuUploadBytes += data.byteLength;
         // WebGPU requires a full stencil aspect copy. Preserve the live
         // samples around the patch, including any earlier draws.
+        this.ensureStencil(encoder);
         encoder.copyTextureToBuffer({texture: this.depth, aspect: 'stencil-only'},
             {buffer: stencil, bytesPerRow: this.width}, [this.width, this.height]);
         this.dispatchColorRestore(target, encoder, x, y, width, rows, stencilOnly);
@@ -1816,6 +1843,7 @@ export class Framebuffer {
         pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(drawWidth / 32, drawHeight / 8);
         pass.end();
+        this.depthSurface.deferredStencil = undefined;
         encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
             {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
         this.surface.probes?.stage(encoder, output.buffer, 0, drawHeight);
@@ -2053,8 +2081,15 @@ export class Framebuffer {
             encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: this.color, origin: [0, y]}, [this.width,height]);
         }
         if (stencil) {
-            encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
-                {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
+            // A complete restore also writes native alpha into the color
+            // texture. Packing can use it until a draw needs real stencil.
+            if (this.allowDeferredStencil && !stencilOnly && !x && !y && width === target.width && rows === target.rows) {
+                this.depthSurface.deferredStencil = this.surface;
+            } else {
+                this.depthSurface.deferredStencil = undefined;
+                encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
+                    {texture: this.depth, aspect: 'stencil-only'}, [this.width,this.height]);
+            }
             this.stencilRestored = true;
         }
     }
@@ -2158,6 +2193,7 @@ export class Framebuffer {
             {bytesPerRow: this.width * 4}, [hostWidth, hostHeight]);
         this.stats.webgpuUploadBytes += hostWidth * hostHeight * 4;
         if (stencil) {
+            this.depthSurface.deferredStencil = undefined;
             this.stencilRestored = false;
             this.device.queue.writeTexture({texture: this.depth, aspect: 'stencil-only'}, this.uploadStencil,
                 {bytesPerRow: this.width}, [this.width, this.height]);
@@ -2218,6 +2254,7 @@ export class Framebuffer {
     }
 
     stage(encoder: GPUCommandEncoder, trackStencil = false) {
+        if (!trackStencil || !this.target) this.ensureStencil(encoder);
         const color = this.colorWriteRows();
         const depthRows = this.depthRows;
         this.stagedNoWrites = !!this.target && !color && !depthRows;
@@ -2227,12 +2264,15 @@ export class Framebuffer {
         const columns = Math.max(color?.target.width ?? 0, depthWidth);
         const rows = {firstColorRow: color?.first ?? 0, colorRows: color ? color.end - color.first : 0, depthRows, stencil, columns};
         const deferred = this.target && this.allowLazyReadback ? this.lazyReadback?.capture(this.packed.size, rows) : undefined;
+        if (!deferred) this.ensureStencil(encoder);
         this.stagedSnapshot = deferred?.snapshot;
         // The mapped path also supplies the headless screenshot. Keep the full
         // layout there and only scope the snapshots consumed through VRAM.
         const colorRows = deferred ? rows.colorRows : this.capacity;
         const packedDepthRows = deferred ? depthRows : this.capacity;
-        this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, this.target?.format ?? PixelFormat.RGBA_8888]);
+        const format = this.target?.format ?? PixelFormat.RGBA_8888;
+        const alpha = this.depthSurface.deferredStencil === this.surface ? packAlphaFromColor : 0;
+        this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, format | alpha]);
         this.device.queue.writeBuffer(this.packRows, 0, this.packRowData);
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pack);
