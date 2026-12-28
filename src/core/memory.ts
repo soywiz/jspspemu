@@ -38,6 +38,7 @@ export interface WasmMemoryLayout {
     guestSize: number;
     registerScratch: Int32Array;
 }
+const wasmLayouts = new WeakMap<Memory, WasmMemoryLayout>();
 
 interface PendingVramWrite {
     start: number;
@@ -160,7 +161,7 @@ export abstract class Memory {
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
     get coherentRam() { return this.directRamEnd !== 0; }
-    wasmLayout?: WasmMemoryLayout;
+    get wasmLayout() { return wasmLayouts.get(this); }
     wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
     setDataCacheEnabled(_enabled: boolean) { }
@@ -1024,7 +1025,7 @@ class FastMemory extends Memory {
 	private u32!: Uint32Array;
 	private f32!: Float32Array;
     private dataCache!: CpuDataCache;
-    private triedWasmMemory = false;
+    #triedWasmMemory = false;
 
 	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
 
@@ -1047,8 +1048,8 @@ class FastMemory extends Memory {
     }
 
     enableWasmMemory(preserve = true) {
-        if (this.triedWasmMemory || typeof WebAssembly === 'undefined' || !(this.buffer instanceof ArrayBuffer)) return;
-        this.triedWasmMemory = true;
+        if (this.#triedWasmMemory || typeof WebAssembly === 'undefined' || !(this.buffer instanceof ArrayBuffer)) return;
+        this.#triedWasmMemory = true;
         // Keep the register scratch space and cache metadata before PSP memory.
         const pages = Math.ceil(this.size / guestMemoryBase) + 1;
         let memory: WebAssembly.Memory;
@@ -1059,12 +1060,13 @@ class FastMemory extends Memory {
         }
         if (preserve) new Uint8Array(memory.buffer).set(this.u8);
         this.setBuffer(memory.buffer);
-        this.wasmLayout = {
+        guestLengths.set(memory.buffer, guestMemoryBase + this.size);
+        wasmLayouts.set(this, {
             memory,
             guestBase: guestMemoryBase,
             guestSize: this.size,
             registerScratch: new Int32Array(memory.buffer, 0, 32),
-        };
+        });
     }
 
 	reset(mainRamSize = this.mainRamSize) {
@@ -1075,8 +1077,8 @@ class FastMemory extends Memory {
             const size = Memory.MAIN_OFFSET + mainRamSize + 4;
             const buffer = new ArrayBuffer(guestMemoryBase + size);
             this.size = size;
-            this.wasmLayout = undefined;
-            this.triedWasmMemory = false;
+            wasmLayouts.delete(this);
+            this.#triedWasmMemory = false;
             this.setBuffer(buffer);
             if (this.directRamEnd) this.directRamEnd = size - 4;
         } else {

@@ -75,7 +75,7 @@ import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {SaveState} from "./save_state";
-import {decodeState, encodeState, prepareStateResources, StateBindings} from "./persistent_state";
+import {decodeState, encodeState, legacyStateBackends, prepareStateResources, StateBindings} from "./persistent_state";
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
@@ -741,7 +741,7 @@ export class Emulator {
         sha1Hash.digest(Stream.fromArrayBuffer(executable), executable.byteLength, hash);
         const digest = Array.from(hash.toUInt8Array(), byte => byte.toString(16).padStart(2, '0')).join('');
         const id = this.context.gameId.toUpperCase().replace(/[^A-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'ELF';
-        const game = id + '-' + digest + '-' + this.cpuConfig.backend;
+        const game = id + '-' + digest;
         const bindings = new StateBindings(this.context, this.stateReferences());
         this.moduleManager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
         this.persistentState = {game, directory: stateRoot + id + '/', bindings, available: new Map()};
@@ -751,17 +751,19 @@ export class Emulator {
     async refreshStateSlots() {
         const persistent = this.persistentState;
         if (!persistent) return;
-        const files = saveStateSlots.map(slot => this.stateFile(persistent.game, slot));
-        // Existing flat files stay readable without moving large states on
-        // startup. A new per-game file takes priority for the same slot.
-        const existing = await this.storageVfs.filterExistingPaths(files.flatMap(name =>
-            [persistent.directory + name, stateRoot + name]));
+        // All backends see the same slot even when several older copies exist.
+        // Prefer the common slot, then look for the old names without moving files.
+        const games = [persistent.game, ...legacyStateBackends.map(backend => persistent.game + '-' + backend)];
+        const paths = saveStateSlots.map(slot => games.flatMap(game => {
+            const name = this.stateFile(game, slot);
+            return [persistent.directory + name, stateRoot + name];
+        }));
+        const existing = await this.storageVfs.filterExistingPaths(paths.flat());
         if (persistent !== this.persistentState) return;
         persistent.available.clear();
         for (const [index, slot] of saveStateSlots.entries()) {
-            const grouped = persistent.directory + files[index], flat = stateRoot + files[index];
-            if (existing.has(grouped)) persistent.available.set(slot, grouped);
-            else if (existing.has(flat)) persistent.available.set(slot, flat);
+            const path = paths[index].find(name => existing.has(name));
+            if (path) persistent.available.set(slot, path);
         }
     }
 

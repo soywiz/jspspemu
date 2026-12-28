@@ -1,6 +1,7 @@
 import {readFileSync} from "node:fs";
-import {CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
-import {create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
+import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
+import {CpuExecutor} from "../src/core/cpu/cpu_executor";
+import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {SaveState} from "../src/emu/save_state";
@@ -36,6 +37,16 @@ function freshHleRuntime() {
     const bindings = new StateBindings(context, emulator['stateReferences']());
     manager.onModuleInitialized.add((name, module) => bindings.bindHleModule(name, module));
     return {emulator, context, manager, bindings};
+}
+
+function replaceStateHeader(data: ArrayBuffer, metadata: unknown, length: number) {
+    const header = new TextEncoder().encode(JSON.stringify(metadata));
+    const payload = new Uint8Array(data, 4 + length);
+    const result = new Uint8Array(4 + header.length + payload.length);
+    new DataView(result.buffer).setUint32(0, header.length, true);
+    result.set(header, 4);
+    result.set(payload, 4 + header.length);
+    return result.buffer;
 }
 
 describe('save states', () => {
@@ -115,6 +126,117 @@ describe('save states', () => {
         assert.ok(scratch.every(byte => byte === 0xa5));
         load(legacy.buffer, saved);
         assert.equal(legacy.memory.lw(last), 456);
+    });
+
+    it('loads one persisted slot through the dynarec, Wasm and interpreter', async () => {
+        const id = 'PORTABLE00001', executable = Uint8Array.of(1, 2, 3).buffer;
+        const root = 'PSP/SAVESTATES/', address = 0x08001000;
+        const backends: readonly CpuBackend[] = ['javascript', 'wasm', 'interpreter', 'javascript'];
+        let file = '', commonPath = '', bytes: ArrayBuffer | undefined;
+        for (const [index, backend] of backends.entries()) {
+            const memory = backend === 'wasm' ? createMemory() : createSharedMemory(allocateWorkerRam(backend === 'javascript')).memory;
+            const emulator = new Emulator(memory);
+            emulator.cpuConfig.backend = backend;
+            emulator.persistSaveStates = true;
+            emulator.start();
+            try {
+                emulator.context.symbolLookup = {getSymbolAt: () => null};
+                emulator.context.gameId = id;
+                await emulator['preparePersistedState'](executable);
+                const card = emulator['storageVfs'];
+                const {game} = emulator['persistentState']!;
+                const current = emulator.context.threadManager['rootCpuState'];
+                if (bytes) {
+                    await card.replaceFilesAsync([{path: file, data: bytes}]);
+                    await emulator.refreshStateSlots();
+                    assert.ok(emulator.hasStateInSlot(4));
+                    await emulator.loadState(4);
+                    assert.equal(emulator.cpuConfig.backend, backend);
+                    assert.equal((current.PC >>> 0), address);
+                    assert.equal(current.getGPR(2), index);
+                    assert.equal(current.fpr_i[3] >>> 0, 0x7fc01234);
+                    assert.equal(current.vfpr_i[37] >>> 0, 0x80000000);
+                    assert.equal(memory.lw(address), 0x24420001);
+                    CpuExecutor.executeAtPC(current);
+                    assert.equal(current.getGPR(2), index + 1);
+                } else {
+                    memory.sw(address, 0x24420001); // addiu v0, v0, 1
+                    memory.sw(address + 4, 0x03e00008); // jr ra
+                    memory.sw(address + 8, 0);
+                    current.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    current.setGPR(2, 1);
+                    current.fpr_i[3] = 0x7fc01234;
+                    current.vfpr_i[37] = 0x80000000;
+                }
+                current.setPC(address);
+                await emulator.saveState(4);
+                const saved = root + id + '/' + game + '-slot-4.state';
+                commonPath ||= saved;
+                assert.equal(saved, commonPath);
+                bytes = await card.readAllAsync(saved);
+                if (index === 0) {
+                    // The initial source still uses the per-backend name in its header and on disk.
+                    const length = new DataView(bytes).getUint32(0, true);
+                    const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length)));
+                    metadata.game += '-javascript';
+                    bytes = replaceStateHeader(bytes, metadata, length);
+                    file = root + id + '/' + game + '-javascript-slot-4.state';
+                } else file = saved;
+            } finally {
+                emulator.stop();
+            }
+        }
+    });
+
+    for (const shared of [false, true]) it(`loads legacy Wasm ${shared ? 'thread registers' : 'RAM'} with another backend`, () => {
+        const source = new Emulator(shared ? createSharedMemory().memory : createMemory());
+        const destination = freshHleRuntime();
+        source.cpuConfig.backend = 'wasm';
+        source.start();
+        source.display.pauseHostTimers();
+        source.controller.pauseHostSampling();
+        try {
+            const address = 0x08001000;
+            const sourceState = source.context.threadManager['rootCpuState'];
+            source.memory.sw(address, 0x13572468);
+            sourceState.setGPR(2, 0x02468135);
+            if (shared) {
+                const registers = new WebAssembly.Memory({initial: 1, maximum: 1});
+                const gpr = new Int32Array(registers.buffer, 0, 32);
+                gpr[2] = sourceState.getGPR(2);
+                // Older constructors created the Wasm memory before either register view.
+                Reflect.deleteProperty(sourceState, 'gpr');
+                Reflect.deleteProperty(sourceState, 'gpr_f');
+                Object.assign(sourceState, {wasmRegisters: registers, gpr, gpr_f: new Float32Array(registers.buffer, 0, 32)});
+            } else {
+                Object.defineProperty(source.memory, 'wasmLayout', {value: source.memory.wasmLayout, configurable: true, enumerable: true});
+                Object.assign(source.memory, {triedWasmMemory: true});
+            }
+            const bindings = new StateBindings(source.context, source['stateReferences']());
+            let data = encodeState(source.context, bindings, 'portable-wasm', 0, false);
+            if (!shared) {
+                // Old files declared the full page-aligned RAM length, even when its tail was entirely zero.
+                const length = new DataView(data).getUint32(0, true);
+                const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)));
+                const memory = metadata.nodes.find((node: {properties?: [string, unknown][]}) =>
+                    node.properties?.some(([key]) => key === 'wasmLayout'));
+                const [, [bufferId]] = memory.properties.find(([key]: [string]) => key === 'buffer');
+                const buffer = metadata.nodes[bufferId];
+                buffer.size = Math.ceil(buffer.size / 65536) * 65536;
+                data = replaceStateHeader(data, metadata, length);
+            }
+            destination.emulator.cpuConfig.backend = 'interpreter';
+            const checkpoint = decodeState(data, destination.bindings, 'portable');
+            checkpoint.restore();
+            const restored = destination.context.threadManager['rootCpuState'];
+            assert.equal(restored.config.backend, 'interpreter');
+            assert.equal(restored.getGPR(2), 0x02468135);
+            assert.equal(destination.emulator.memory.lw(address), 0x13572468);
+            assert.equal(destination.emulator.memory.wasmLayout, undefined);
+        } finally {
+            source.stop();
+            destination.emulator.stop();
+        }
     });
 
     it('restores scheduler counters when only the saving launch polled them before binding', () => {

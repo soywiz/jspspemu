@@ -200,6 +200,7 @@ function moduleBytes(body: number[], condition: number[], delay: number[]) {
 }
 
 export class WasmLoop {
+    private static readonly fallbackRegisters = new WeakMap<CpuState, {memory: WebAssembly.Memory; registerScratch: Int32Array}>();
     private module?: WebAssembly.Module;
     private runners = new WeakMap<CpuState, ((budget: number) => number) | null>();
 
@@ -263,21 +264,26 @@ export class WasmLoop {
 
     private getRunner(state: CpuState) {
         const {memory} = state;
-        const layout = memory.wasmLayout;
-        const registers = layout?.memory ?? state.wasmRegisters;
-        if (!this.module || !registers) return null;
+        if (!this.module) return null;
         const existing = this.runners.get(state);
         if (existing !== undefined) return existing;
         const start = performance.now();
         let runner: ((budget: number) => number) | null = null;
         try {
+            let layout = memory.wasmLayout ?? WasmLoop.fallbackRegisters.get(state);
+            if (!layout) {
+                const registers = new WebAssembly.Memory({initial: 1, maximum: 1});
+                layout = {memory: registers, registerScratch: new Int32Array(registers.buffer, 0, 32)};
+                WasmLoop.fallbackRegisters.set(state, layout);
+            }
             const instance = new WebAssembly.Instance(this.module, {env: {
-                registers,
+                registers: layout.memory,
                 load: (address: number, operation: number) => memory[loads[operation]](address),
                 store: (address: number, value: number, operation: number) => memory[stores[operation]](address, value),
             }});
             const run = instance.exports.run as (budget: number) => number;
-            runner = layout ? budget => state.withWasmRegisters(layout.registerScratch, () => run(budget)) : run;
+            const scratch = layout.registerScratch;
+            runner = budget => state.withWasmRegisters(scratch, () => run(budget));
         } catch {
             this.stats.wasmFailures++;
         }

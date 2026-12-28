@@ -344,9 +344,8 @@ export class CpuState extends Instruction {
         super(0, 0)
         if (config?.backend === 'wasm' && typeof WebAssembly !== 'undefined') {
             memory.enableWasmMemory();
-            if (!memory.wasmLayout) this.wasmRegisters = new WebAssembly.Memory({initial: 1, maximum: 1});
         }
-        const registerBuffer = this.wasmRegisters?.buffer ?? new ArrayBuffer(32 * 4);
+        const registerBuffer = new ArrayBuffer(32 * 4);
         this.gpr_f = new Float32Array(registerBuffer, 0, 32);
         this.gpr = new Int32Array(registerBuffer, 0, 32);
 		this.icache = new InstructionCache(memory, syscallManager, config);
@@ -382,7 +381,6 @@ export class CpuState extends Instruction {
     icache: InstructionCache;
 
 	insideInterrupt: boolean = false;
-    readonly wasmRegisters?: WebAssembly.Memory;
     gpr_f: Float32Array;
 
     jumpCall: InvalidatableCpuFunction | null = null

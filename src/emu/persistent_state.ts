@@ -1,4 +1,4 @@
-import {InstructionCache, InvalidatableCpuFunction} from "../core/cpu/cpu_core";
+import {type CpuBackend, CpuState, InstructionCache, InvalidatableCpuFunction} from "../core/cpu/cpu_core";
 import {PspControllerContributor} from "../core/controller";
 import {InterruptHandler, InterruptHandlers} from "../core/interrupt";
 import {PspGpuCallback} from "../core/gpu/gpu_core";
@@ -16,7 +16,7 @@ import {MyStorage} from "../hle/vfs/indexeddb";
 import {FileOpenFlags, VfsEntry, VfsEntryStream} from "../hle/vfs/vfs";
 import {StorageVfs, StorageVfsEntry} from "../hle/vfs/vfs_storage";
 import {MemoryVfsEntry} from "../hle/vfs/vfs_memory";
-import {savedBufferLength} from "../core/memory";
+import {guestMemoryBase, Memory, savedBufferLength} from "../core/memory";
 
 type Value = string | number | boolean | null | [number] | [string];
 type Properties = [string, Value, number][];
@@ -37,6 +37,7 @@ type Node = (
 ) & {anchor?: string};
 
 const version = 1;
+export const legacyStateBackends: readonly CpuBackend[] = ['javascript', 'wasm', 'interpreter'];
 const pageSize = 4096;
 const wasmPageSize = 64 * 1024;
 const maxFileSize = 256 * 1024 * 1024;
@@ -261,7 +262,8 @@ function stateHeader(data: ArrayBuffer, game: string) {
     const length = new DataView(data).getUint32(0, true);
     check(length <= maxMetadataSize && length <= data.byteLength - 4);
     const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)));
-    check(metadata.version === version && metadata.game === game &&
+    const sameGame = metadata.game === game || legacyStateBackends.some(backend => metadata.game === game + '-' + backend);
+    check(metadata.version === version && sameGame &&
         typeof metadata.time === 'number' && Number.isFinite(metadata.time) && typeof metadata.vblankEnd === 'boolean');
     check(Array.isArray(metadata.nodes) && metadata.nodes.length > 0 && metadata.nodes[0]?.anchor === '');
     const modules: unknown = metadata.modules ?? [];
@@ -380,9 +382,77 @@ function migrateGeCallbacks(nodes: Node[]) {
     nodes[index] = {kind: 'map', anchor, entries};
 }
 
+// Earlier files captured the Wasm engine's backing objects with the guest
+// bytes. Retain the GPRs and memory, then let the current launch supply its
+// own instruction cache, register scratch and Wasm allocation.
+function migrateCpuStorage(nodes: Node[], bindings: StateBindings) {
+    const hostNodes = new Set<number>();
+    const bufferSizes = new Map<number, number>();
+    function reference(value: Value | undefined) {
+        check(Array.isArray(value) && typeof value[0] === 'number' && Number.isInteger(value[0]) && nodes[value[0]]);
+        return value[0];
+    }
+    function wasmBuffer(value: Value) {
+        const index = reference(value), memory = nodes[index];
+        check(memory.kind === 'wasm');
+        hostNodes.add(index);
+        const id = reference(memory.buffer);
+        const buffer = nodes[id];
+        check(buffer.kind === 'buffer');
+        return {id, buffer, memory};
+    }
+    function rebindBuffer(buffer: Extract<Node, {kind: 'buffer'}>, owner: Node, anchor: string | undefined) {
+        if (owner.anchor !== undefined && buffer.anchor === owner.anchor + '/buffer') {
+            check(anchor !== undefined);
+            buffer.anchor = anchor;
+        }
+    }
+    for (const node of nodes) {
+        if (node?.kind !== 'object') continue;
+        const live = node.anchor === undefined ? undefined : bindings.objects.get(node.anchor);
+        const prototype = bindings.prototype(node.prototype);
+        if (live instanceof CpuState || prototype === CpuState.prototype) {
+            const registers = node.properties.find(([name]) => name === 'wasmRegisters')?.[1];
+            if (registers !== undefined && !(Array.isArray(registers) && registers[0] === 'undefined')) {
+                const {id, buffer, memory} = wasmBuffer(registers);
+                check(buffer.size === wasmPageSize);
+                for (const name of ['gpr', 'gpr_f']) {
+                    const view = nodes[reference(node.properties.find(([key]) => key === name)?.[1])];
+                    check(view.kind === 'view' && reference(view.buffer) === id && view.offset === 0 && view.length === 32);
+                }
+                const gpr = node.anchor === undefined ? undefined : bindings.objects.get(node.anchor + '/"gpr"');
+                rebindBuffer(buffer, memory, ArrayBuffer.isView(gpr) ? bindings.names.get(gpr.buffer) : undefined);
+                bufferSizes.set(id, 32 * 4);
+            }
+            node.properties = node.properties.filter(([name]) => name !== 'wasmRegisters');
+        } else if (live instanceof Memory || (prototype && Memory.prototype.isPrototypeOf(prototype))) {
+            const layout = node.properties.find(([name]) => name === 'wasmLayout')?.[1];
+            if (layout !== undefined && !(Array.isArray(layout) && layout[0] === 'undefined')) {
+                const index = reference(layout), saved = nodes[index];
+                check(saved.kind === 'object');
+                const {memory, guestBase, guestSize, registerScratch} = Object.fromEntries(saved.properties);
+                check(guestBase === guestMemoryBase && typeof guestSize === 'number' && Number.isSafeInteger(guestSize) && guestSize > 0);
+                const {id, buffer, memory: hostMemory} = wasmBuffer(memory);
+                const size = guestBase + guestSize;
+                check(id === reference(node.properties.find(([name]) => name === 'buffer')?.[1]) &&
+                    buffer.size === Math.ceil(size / wasmPageSize) * wasmPageSize);
+                const scratch = reference(registerScratch), view = nodes[scratch];
+                check(view.kind === 'view' && reference(view.buffer) === id && view.offset === 0 && view.length === 32);
+                rebindBuffer(buffer, hostMemory, node.anchor === undefined ? undefined : node.anchor + '/"buffer"');
+                hostNodes.add(index);
+                hostNodes.add(scratch);
+                bufferSizes.set(id, size);
+            }
+            node.properties = node.properties.filter(([name]) => name !== 'wasmLayout' && name !== 'triedWasmMemory');
+        }
+    }
+    return {hostNodes, bufferSizes};
+}
+
 export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>) {
     const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
     migrateGeCallbacks(nodes);
+    const {hostNodes, bufferSizes} = migrateCpuStorage(nodes, bindings);
     const {exports: nativeExports, retiredProviders} = bindNativeExports(nodes, bindings);
     const objects: object[] = [];
     const actions: (() => void)[] = [];
@@ -390,7 +460,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     // A view can reference a register buffer before the memory that owns it.
     const newWasmMemories = new Map<number, number>();
     nodes.forEach((node, index) => {
-        if (node?.kind !== 'wasm' || node.anchor !== undefined) return;
+        if (node?.kind !== 'wasm' || node.anchor !== undefined || hostNodes.has(index)) return;
         check(Array.isArray(node.buffer) && typeof node.buffer[0] === 'number');
         const [bufferId] = node.buffer;
         const buffer = nodes[bufferId];
@@ -422,6 +492,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     }
 
     function create(index: number): object {
+        check(!hostNodes.has(index));
         const existing = objects[index];
         if (existing) return existing;
         const node = nodes[index];
@@ -453,8 +524,9 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                     objects[wasmIndex] = memory;
                     return objects[index] = memory.buffer;
                 }
-                const buffer = anchor ?? new ArrayBuffer(node.size);
-                check(ArrayBufferUtils.isBuffer(buffer) && savedBufferLength(buffer) === node.size);
+                const size = bufferSizes.get(index) ?? node.size;
+                const buffer = anchor ?? new ArrayBuffer(size);
+                check(ArrayBufferUtils.isBuffer(buffer) && savedBufferLength(buffer) === size);
                 return objects[index] = buffer;
             }
             case 'wasm': {
@@ -507,7 +579,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     for (let index = 0; index < nodes.length; index++) {
         // The current registration catalog replaces these references. Any
         // live object that still reads one must find its anchor as usual.
-        if (retiredProviders.has(index)) continue;
+        if (retiredProviders.has(index) || hostNodes.has(index)) continue;
         const node = nodes[index];
         const target = create(index);
         check(!assigned.has(target) && (node.kind === 'reference' || !bindings.external.has(target)));
@@ -559,9 +631,13 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                 });
                 actions.push(() => {
                     // Shared worker memory can have unsaved host data after the guest bytes.
-                    const buffer = new Uint8Array(target as ArrayBufferLike, 0, node.size);
+                    const size = bufferSizes.get(index) ?? node.size;
+                    const buffer = new Uint8Array(target as ArrayBufferLike, 0, size);
                     buffer.fill(0);
-                    for (const {offset, bytes} of pages) buffer.set(bytes, offset);
+                    for (const {offset, bytes} of pages) {
+                        if (offset >= size) continue;
+                        buffer.set(offset + bytes.length <= size ? bytes : bytes.subarray(0, size - offset), offset);
+                    }
                 });
                 break;
             }
