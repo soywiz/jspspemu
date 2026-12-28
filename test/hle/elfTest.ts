@@ -2,6 +2,7 @@
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
 import {downloadFileAsync} from "../../src/global/async";
 import { DummyPspDisplay } from '../../src/core/display';
+import {PspController, PspControllerContributor, PspCtrlButtons} from '../../src/core/controller';
 import { ElfPspModuleExport, ElfPspModuleImport, PspElfLoader } from '../../src/hle/elf_psp';
 import { EmulatorContext } from '../../src/emu/context';
 import {Emulator} from "../../src/emu/emulator";
@@ -253,6 +254,38 @@ describe('elf', () => {
                 emulator.stop();
             }
         });
+
+        it(`loads a module, samples the controller and exits through VSH imports on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager, moduleManager, controller} = emulator.context;
+                const thread = threadManager.create('VSH bridge', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const bridge = (nid: number, ...args: number[]) => call('sceVshBridge', nid, ...args);
+                const address = 0x08a00000, sample = 0x08830000;
+                memory.writeUint8Array(address, new Uint8Array(image));
+                assert.equal(bridge(0xC9626587, image.byteLength, 0, 0, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                const id = bridge(0xC9626587, image.byteLength, address, 0, 0);
+                assert.equal(moduleManager.getGuestModule(id)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, id), id);
+                const input = new class extends PspControllerContributor {}();
+                input.data.buttons = PspCtrlButtons.cross;
+                (controller as PspController).addContributor(input);
+                (controller as PspController).frame(12345);
+                assert.equal(bridge(0xC6395C03, sample, 1), 1);
+                assert.equal(memory.lwu(sample), 12345);
+                assert.equal(memory.lwu(sample + 4), PspCtrlButtons.cross);
+
+                bridge(0x9929DDA5);
+                assert.equal(await threadManager.waitExitGameAsync(), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
     }
 
     it('loads kernel PRXs from a disc into kernel RAM', async () => {

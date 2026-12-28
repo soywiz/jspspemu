@@ -73,6 +73,7 @@ import * as sceSuspendForUser from './module/sceSuspendForUser';
 import * as sceUmdUser from './module/sceUmdUser';
 import * as sceUtility from './module/sceUtility';
 import * as sceVaudio from './module/sceVaudio';
+import * as sceVshBridge from './module/sceVshBridge';
 import {sceMeVideo_driver, sceVideocodec} from './module/sceVideocodec';
 import * as sceWlanDrv from './module/sceWlanDrv';
 import * as StdioForUser from './module/StdioForUser';
@@ -204,6 +205,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceUtility);
 	manager.registerModule(sceVaudio);
 	manager.registerAlias('sceVaudio_driver', 'sceVaudio');
+	manager.registerModule(sceVshBridge);
 	manager.registerModule({sceMeVideo_driver, sceVideocodec});
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
