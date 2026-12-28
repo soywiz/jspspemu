@@ -17,6 +17,7 @@ export class sceSyscon_driver {
     private static readonly restoreCallbackGp = registerStateCallback('syscon.callbackGp', (gp: number, state: CpuState) => { state.GP = gp; });
     private switchCallback?: WlanCallback;
     private powerCallback?: WlanCallback;
+    private memoryStickPower = 1;
 
     constructor(private context: EmulatorContext) { }
 
@@ -32,6 +33,33 @@ export class sceSyscon_driver {
     @I32 sceSysconGetPommelVersion(@PTR output: Stream | null) {
         return this.writeRevision(output, pspModelForMemory(this.context.memory).pommel);
     }
+
+    @nativeFunction(0x99BBB24C, 100)
+    @nativeFunction(0x2749A528, 370)
+    @nativeFunction(0xD55A725C, 380)
+    @nativeFunction(0x583C0A71, 395)
+    @nativeFunction(0xB54121CA, 420)
+    @nativeFunction(0x8D31411B, 500)
+    @nativeFunction(0x895E11F0, 570)
+    @nativeFunction(0x3B4D7F65, 600)
+    @nativeFunction(0x62EAAA17, 630)
+    @nativeFunction(0x1088ABA8, 660)
+    @I32 sceSysconCtrlMsPower(@I32 value: number) {
+        this.memoryStickPower = (value << 24) >> 24;
+        return 0;
+    }
+
+    @nativeFunction(0x628F2351, 100)
+    @nativeFunction(0xA4DDA869, 370)
+    @nativeFunction(0x238E2631, 380)
+    @nativeFunction(0x51471088, 395)
+    @nativeFunction(0x43597A77, 420)
+    @nativeFunction(0x37CE5FEB, 500)
+    @nativeFunction(0x0A39E600, 570)
+    @nativeFunction(0x9141E498, 600)
+    @nativeFunction(0x3A67BD9B, 630)
+    @nativeFunction(0x7672103B, 660)
+    @I32 sceSysconGetMsPowerCtrl() { return this.memoryStickPower ?? 1; }
 
     @nativeFunction(0xBDA16E46, 150)
     @nativeFunction(0x0D87AA65, 370)

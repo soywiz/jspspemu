@@ -52,6 +52,7 @@ import {ModuleManager} from "../hle/manager/module";
 import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
+import {sceSyscon_driver} from '../hle/module/sceSyscon';
 import {memoryStickDirectories, type SaveMirror, StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
@@ -477,8 +478,12 @@ export class Emulator {
 
 
         const memoryStickInserted = () => this.config.memoryStickInserted;
+        const memoryStickPowered = () => {
+            const syscon = this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!;
+            return syscon.sceSysconGetMsPowerCtrl() !== 0;
+        };
         const msvfs = new MemoryStickVfs(memStickVfsList, this.callbackManager, this.memory, memoryStickInserted,
-            () => this.config.memoryStickFreeBytes)
+            () => this.config.memoryStickFreeBytes, memoryStickPowered)
         const msstor = new MemoryStickStorageVfs(memoryStickInserted);
         this.fileManager
             .mount('fatms0', msvfs)

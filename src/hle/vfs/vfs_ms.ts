@@ -12,20 +12,23 @@ import {registerStateTypes} from "../../global/state_callback";
 
 export class MemoryStickVfs extends ProxyVfs {
     openImmediate(path: string, flags: FileOpenFlags, mode: FileMode) {
-        return this.isInserted() ? this.parentVfsList[0].openImmediate(path, flags, mode) : undefined;
+        return this.isAvailable() ? this.parentVfsList[0].openImmediate(path, flags, mode) : undefined;
     }
 	constructor(parentVfsList: Vfs[], private callbackManager: CallbackManager, private memory: Memory,
                 private isInserted: () => boolean = () => true,
-                private freeBytes: () => number = () => defaultMemoryStickFreeBytes) {
+                private freeBytes: () => number = () => defaultMemoryStickFreeBytes,
+                private isPowered: () => boolean = () => true) {
 		super(parentVfsList);
 	}
 
-    private removedError() {
-        return new VfsError(SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE, 'Memory Stick is absent');
+    private isAvailable() { return this.isInserted() && this.isPowered(); }
+
+    private unavailableError() {
+        return new VfsError(SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE, 'Memory Stick is unavailable');
     }
 
     async openPromiseAsync(path: string, flags: FileOpenFlags, mode: FileMode) {
-        if (!this.isInserted()) throw this.removedError();
+        if (!this.isAvailable()) throw this.unavailableError();
         if (/[?*]/.test(path)) throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
         return flags & (FileOpenFlags.Write | FileOpenFlags.Create | FileOpenFlags.Truncate)
             ? this.parentVfsList[0].openPromiseAsync(path, flags, mode)
@@ -33,7 +36,7 @@ export class MemoryStickVfs extends ProxyVfs {
     }
 
     async writeDirectoryAsync(path: string, files: readonly VfsDirectoryFile[]) {
-        if (!this.isInserted()) throw this.removedError();
+        if (!this.isAvailable()) throw this.unavailableError();
         if (/[?*]/.test(path) || files.some(file => /[?*]/.test(file.name))) {
             throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, path);
         }
@@ -41,7 +44,7 @@ export class MemoryStickVfs extends ProxyVfs {
     }
 
     async replaceFilesAsync(files: readonly VfsFileReplacement[]) {
-        if (!this.isInserted()) throw this.removedError();
+        if (!this.isAvailable()) throw this.unavailableError();
         if (files.some(file => /[?*]/.test(file.path))) {
             throw new VfsError(SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT, 'Atomic file replacement');
         }
@@ -53,7 +56,7 @@ export class MemoryStickVfs extends ProxyVfs {
     }
 
     private async openMergedDirectory(path: string) {
-        if (!this.isInserted()) throw this.removedError();
+        if (!this.isAvailable()) throw this.unavailableError();
         const children = new Map<string, VfsStat>();
         let directoryStat: VfsStat | undefined;
         let firstError: unknown;
@@ -85,7 +88,7 @@ export class MemoryStickVfs extends ProxyVfs {
     }
 
     async getStatPromiseAsync(path: string) {
-        if (!this.isInserted()) throw this.removedError();
+        if (!this.isAvailable()) throw this.unavailableError();
         let firstError: unknown;
         for (const vfs of this.parentVfsList) {
             try {
@@ -98,7 +101,7 @@ export class MemoryStickVfs extends ProxyVfs {
     }
 
     private mutate(operation: (storage: Vfs) => PromiseFast<void>) {
-        return this.isInserted() ? operation(this.parentVfsList[0]) : PromiseFast.reject(this.removedError());
+        return this.isAvailable() ? operation(this.parentVfsList[0]) : PromiseFast.reject(this.unavailableError());
     }
 
     deleteAsync(path: string) { return this.mutate(storage => storage.deleteAsync(path)); }
@@ -116,7 +119,7 @@ export class MemoryStickVfs extends ProxyVfs {
 		switch (command) {
             case CommandType.Move:
                 if (device !== 'ms0' && device !== 'fatms0') return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
-                return this.isInserted() ? this.moveDevicePaths(input) : SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE;
+                return this.isAvailable() ? this.moveDevicePaths(input) : SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE;
             case CommandType.SetControllerParameters:
                 if (device !== 'mscmhc0') return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
                 if (!input || input.length < 20) return SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
@@ -138,7 +141,7 @@ export class MemoryStickVfs extends ProxyVfs {
 				// Ignore.
 				return 0
 			case CommandType.GetMemoryStickCapacity:
-				if (!this.isInserted()) return SceKernelErrors.ERROR_ERRNO_DEVICE_NOT_FOUND;
+				if (!this.isAvailable()) return SceKernelErrors.ERROR_ERRNO_DEVICE_NOT_FOUND;
 				if (input == null || input.length < 4) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT
 
                 const structAddress = input.readInt32()
@@ -160,7 +163,7 @@ export class MemoryStickVfs extends ProxyVfs {
 				return 0;
 			case CommandType.CheckMemoryStickStatus:
                 if (!output || output.length < 4) return SceKernelErrors.ERROR_MEMSTICK_DEVCTL_BAD_PARAMS;
-				output.writeInt32(this.isInserted() ? 4 : 1);
+				output.writeInt32(this.isAvailable() ? 4 : 1);
 				return 0;
 			default:
 				throw new Error(`Invalid MemoryStick command '${command}'`);

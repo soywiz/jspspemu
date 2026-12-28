@@ -49,6 +49,61 @@ describe('PSP motherboard models', () => {
             }
         });
 
+        it(`controls Memory Stick access independently of insertion through Syscon on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {config, threadManager} = emulator.context;
+                const thread = threadManager.create('Memory Stick power', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const device = 0x08830000, path = device + 0x80, input = path + 0x80, output = input + 0x80;
+                memory.getPointerStream(device)!.writeStringz('ms0:');
+                memory.getPointerStream(path)!.writeStringz('ms0:/PSP');
+                memory.sw(input, output);
+                const control = [0x99BBB24C, 0x2749A528, 0xD55A725C, 0x583C0A71, 0xB54121CA,
+                    0x8D31411B, 0x895E11F0, 0x3B4D7F65, 0x62EAAA17, 0x1088ABA8];
+                const query = [0x628F2351, 0xA4DDA869, 0x238E2631, 0x51471088, 0x43597A77,
+                    0x37CE5FEB, 0x0A39E600, 0x9141E498, 0x3A67BD9B, 0x7672103B];
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const io = (nid: number, ...args: number[]) => call('IoFileMgrForUser', nid, ...args);
+                const inserted = () => {
+                    assert.equal(io(0x54F5FB11, device, 0x02425823, 0, 0, output, 4), 0);
+                    return memory.lwu(output);
+                };
+                const capacity = () => io(0x54F5FB11, device, 0x02425818, input, 4, 0, 0);
+                const open = async () => {
+                    io(0xB29DDF9C, path);
+                    if (thread.waitingPromise) await thread.waitingPromise;
+                    return state.V0 >>> 0;
+                };
+
+                assert.equal(inserted(), 1);
+                assert.equal(capacity(), 0);
+                for (let index = 0; index < control.length; index++) {
+                    assert.equal(syscon(query[index]), 1);
+                    assert.equal(syscon(control[index], 0), 0);
+                    assert.equal(syscon(query[index]), 0);
+                    assert.equal(inserted(), 1);
+                    assert.equal(capacity(), SceKernelErrors.ERROR_ERRNO_DEVICE_NOT_FOUND);
+                    assert.equal(syscon(control[index], 1), 0);
+                    assert.equal(capacity(), 0);
+                }
+                assert.equal(syscon(0x1088ABA8, 0), 0);
+                assert.equal(await open(), SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE);
+                assert.equal(syscon(0x1088ABA8, 1), 0);
+                const directory = await open();
+                assert.equal(io(0xEB092469, directory), 0);
+
+                config.memoryStickInserted = false;
+                assert.equal(syscon(0x7672103B), 1);
+                assert.equal(inserted(), 0);
+                assert.equal(capacity(), SceKernelErrors.ERROR_ERRNO_DEVICE_NOT_FOUND);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`applies Syscon WLAN changes to the radio and guest callbacks on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
