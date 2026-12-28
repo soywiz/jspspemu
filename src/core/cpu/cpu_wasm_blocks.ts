@@ -20,7 +20,9 @@ const previousVectorCondition = pendingComparePc + 1;
 const useVramStores = previousVectorCondition + 1;
 const vramWriteBase = useVramStores + 1, vramWriteMask = vramWriteBase + 1;
 const pendingSyscall = vramWriteMask + 1;
-const scratchWords = pendingSyscall + 1;
+const vfpuControl = pendingSyscall + 1;
+const randomControl = vfpuControl + VFPU_CTRL.RCX0;
+const scratchWords = vfpuControl + VFPU_CTRL.MAX;
 const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -355,6 +357,73 @@ class BlockEmitter {
 
     private storeVramWord(index: number) {
         return [...get(2), ...this.read(index), Op.Call, vramStoreImport];
+    }
+
+    private seedVectorRandom(di: DecodedInstruction) {
+        const source = vfpuBase + getVectorRegs(di.instruction.VS, VectorSize.Single)[0];
+        const code = [...this.read(source), ...put(2)];
+        for (let word = 0; word < 8; word++) {
+            code.push(...this.write(randomControl + word, [
+                ...get(2), ...constant(word < 4 ? 0 : 16), Op.ShrU, ...constant(0xffff), Op.And,
+                ...get(2), ...constant(word * 4), Op.ShrU, ...constant(15), Op.And,
+                ...constant(16), Op.Shl, Op.Or, ...constant(0x3f800000), Op.Or,
+            ]));
+        }
+        return code;
+    }
+
+    private vectorRandom(di: DecodedInstruction, exponent: number) {
+        const {VD, ONE_TWO} = di.instruction;
+        const lanes = getVectorRegs(VD, ONE_TWO);
+        const packed = lanes.reduce((bits, lane, index) => bits | (lane << (index * 7)), (ONE_TWO - 1) << 28);
+        return [...constant(packed), ...constant(exponent), Op.Call, this.shared ? vramStoreImport + 1 : vramStoreImport];
+    }
+
+    random() {
+        const registers = 0, exponent = 1;
+        const linear = 2, xor = 3, previous = 4, current = 5, carry = 6, next = 7, shift = 8, mask = 9;
+        const state = [linear, xor, previous, current];
+        return [
+            1, 8, i32,
+            ...state.flatMap((local, word) => [
+                ...this.read(randomControl + word), ...constant(0xffff), Op.And,
+                ...this.read(randomControl + 4 + word), ...constant(16), Op.Shl, Op.Or, ...put(local),
+            ]),
+            // Guest writes can set a carry nibble in every RCX word before a draw.
+            ...Array.from({length: 8}, (_, word) => [
+                ...this.read(randomControl + word), ...constant(16), Op.ShrU, ...constant(15), Op.And,
+                ...constant(word * 4), Op.Shl, ...(word ? [Op.Or] : []),
+            ]).flat(),
+            ...put(carry),
+            ...constant(-1), ...constant(0x7fffff), ...get(exponent), Op.Eqz, Op.Select, ...put(mask),
+            ...get(registers), ...constant(28), Op.ShrU, ...constant(7), Op.Mul, ...put(shift),
+            Op.Loop, voidType,
+            ...get(linear), ...constant(69069), Op.Mul, ...constant(1), Op.Add, ...put(linear),
+            ...[13, -17, 5].flatMap(step => [
+                ...get(xor), ...get(xor), ...constant(Math.abs(step)), step < 0 ? Op.ShrU : Op.Shl, Op.Xor, ...put(xor),
+            ]),
+            ...get(current), ...constant(1), Op.Shl, ...get(previous), Op.Add, ...get(carry), Op.Add, ...put(next),
+            // The carry uses half the previous current value, in a separate unsigned sum.
+            ...get(previous), Op.ExtendU, ...get(current), ...constant(1), Op.ShrU, Op.ExtendU, Op.I64Add,
+            ...get(carry), Op.ExtendU, Op.I64Add, Op.I64Const, 32, Op.I64ShrU, Op.I32WrapI64, ...put(carry),
+            ...get(current), ...put(previous), ...get(next), ...put(current),
+            // The first generated value goes to the last lane.
+            ...get(registers), ...get(shift), Op.ShrU, ...constant(127), Op.And, ...constant(2), Op.Shl,
+            ...get(linear), ...get(xor), Op.Add, ...get(current), Op.Add, ...get(mask), Op.And, ...get(exponent), Op.Or,
+            Op.Store, 2, ...this.offsets[vfpuBase],
+            ...get(shift), ...constant(7), Op.Sub, Op.LocalTee, shift, ...constant(0), Op.GeS, Op.BranchIf, 0,
+            Op.End,
+            ...state.flatMap((local, word) => [
+                ...this.write(randomControl + word, [
+                    ...get(local), ...constant(0xffff), Op.And, ...constant(0x3f800000), Op.Or,
+                    ...(word ? [] : [...get(carry), ...constant(16), Op.Shl, Op.Or]),
+                ]),
+                ...this.write(randomControl + word + 4, [
+                    ...get(local), ...constant(16), Op.ShrU, ...constant(0x3f800000), Op.Or,
+                ]),
+            ]),
+            Op.End,
+        ];
     }
 
     vramStore() {
@@ -1056,9 +1125,13 @@ class BlockEmitter {
         const vector = vectorIndex.get(op);
         if (vector !== undefined) {
             const fallback = transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
-            if (!this.shared || prefixesClear === false) return fallback;
+            if (prefixesClear === false) return fallback;
             let fast: number[];
-            switch (op) {
+            if (op === 'vrnds') fast = this.seedVectorRandom(di);
+            else if (op === 'vrndi' || op === 'vrndf1' || op === 'vrndf2') {
+                fast = this.vectorRandom(di, op === 'vrndi' ? 0 : op === 'vrndf1' ? 0x3f800000 : 0x40000000);
+            } else if (!this.shared) return fallback;
+            else switch (op) {
                 case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
                 case 'vcmovt': case 'vcmovf': fast = this.vectorConditionalMove(di); break;
                 case 'vabs': case 'vneg': fast = this.vectorSign(di); break;
@@ -1336,10 +1409,11 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     if (link) blocks.forEach(({pc}, index) => local.set(pc, index));
     // Compile the VRAM guard once with the dispatcher. Shared-memory blocks
     // call it directly and only cross to JavaScript for a memory bus access.
-    const importsVramStore = shared && blocks.length !== 0;
-    const firstBlockFunction = importsVramStore ? vramStoreImport + 1 : 3;
-    const code = blocks.length ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
-        shared ? [emitter.dispatcher(), emitter.vramStore()] : [emitter.dispatcher()];
+    const emitsBlocks = blocks.length !== 0;
+    const importsVramStore = shared && emitsBlocks;
+    const firstBlockFunction = importsVramStore ? 5 : 4;
+    const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
+        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random()];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -1349,15 +1423,17 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
             0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32, 0x60, 2, i32, i32, 0]),
-        ...section(2, [importsVramStore ? 6 : 5, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+        ...section(2, [5 + +importsVramStore + +emitsBlocks, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
             ...field('env'), ...field('transfer'), 0, 2,
             ...(importsVramStore ? [...field('env'), ...field('vramStore'), 0, 4] : []),
+            ...(emitsBlocks ? [...field('env'), ...field('random'), 0, 4] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...(blocks.length ? code.map(() => 0) : shared ? [3, 4] : [3])]),
-        ...(blocks.length ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
+        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4] : [3, 4])]),
+        ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
-            section(7, [shared ? 2 : 1, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : [])])),
+            section(7, [shared ? 3 : 2, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
+                ...field('random'), 0, shared ? 5 : 4])),
         10, ...unsignedLeb(length), ...count,
     ];
     const bytes = new Uint8Array(header.length + length - count.length);
@@ -1461,6 +1537,7 @@ export class WasmBlockCache {
             gpr: this.gpr, gpr_f: new Float32Array(ram.buffer, this.gpr.byteOffset, 32),
             fpr_i: this.fpr, fpr: floats,
             vfpr_i: vectorBits, vfpr: new Float32Array(ram.buffer, vectorBits.byteOffset, vectorBits.length),
+            vfprc: this.registers.subarray(vfpuControl, scratchWords),
             vfpuSourceLatch: this.registers.subarray(sourceLatch, pendingComparePc),
         };
         const scalar = new Instruction(0, 0);
@@ -1571,8 +1648,9 @@ export class WasmBlockCache {
         };
         this.imports = {env};
         const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
-        const {run, vramStore} = new WebAssembly.Instance(module, this.imports).exports;
+        const {run, vramStore, random} = new WebAssembly.Instance(module, this.imports).exports;
         this.run = run as typeof this.run;
+        env.random = random;
         if (!this.usesMemoryBus) env.vramStore = vramStore;
     }
 

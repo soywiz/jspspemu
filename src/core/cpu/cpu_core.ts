@@ -97,6 +97,7 @@ export interface IInstructionCache {
 class VfpuPrefixBase {
 	enabled = false;
 	constructor(private vfrc: Int32Array, private index: number, private defaultValue: number) { }
+    useControlRegisters(registers: Int32Array) { this.vfrc = registers; }
 	_info: number = 0;
 	_readInfo() { this._info = this.getInfo(); }
 	eat() {
@@ -396,7 +397,7 @@ export class CpuState extends Instruction {
 	vfpr_Buffer = new ArrayBuffer(128 * 4);
 	vfpr: Float32Array = new Float32Array(this.vfpr_Buffer);
 	vfpr_i: Int32Array = new Int32Array(this.vfpr_Buffer);
-	vfprc = new Int32Array(initialVfpuControl);
+	vfprc: Int32Array = new Int32Array(initialVfpuControl);
     vfpuSourceLatch: Int32Array = new Int32Array(4);
     private vfpuBranchPreviousCc = 0;
     private vfpuBranchWritePc = -1;
@@ -906,12 +907,13 @@ export class CpuState extends Instruction {
     // original arrays for callbacks, snapshots and the next scheduler slice.
     withWorkerRegisters<T>(views: {
         gpr: Int32Array, gpr_f: Float32Array, fpr_i: Int32Array, fpr: Float32Array,
-        vfpr_i: Int32Array, vfpr: Float32Array, vfpuSourceLatch: Int32Array,
+        vfpr_i: Int32Array, vfpr: Float32Array, vfprc: Int32Array, vfpuSourceLatch: Int32Array,
     }, run: () => T): T {
-        const {gpr, gpr_f, fpr_i, fpr, vfpr_i, vfpr, vfpuSourceLatch} = this;
+        const {gpr, gpr_f, fpr_i, fpr, vfpr_i, vfpr, vfprc, vfpuSourceLatch} = this;
         views.gpr.set(gpr);
         views.fpr_i.set(fpr_i);
         views.vfpr_i.set(vfpr_i);
+        views.vfprc.set(vfprc);
         views.vfpuSourceLatch.set(vfpuSourceLatch);
         this.gpr = views.gpr;
         this.gpr_f = views.gpr_f;
@@ -919,6 +921,7 @@ export class CpuState extends Instruction {
         this.fpr = views.fpr;
         this.vfpr_i = views.vfpr_i;
         this.vfpr = views.vfpr;
+        this.useVfpuControlRegisters(views.vfprc);
         this.vfpuSourceLatch = views.vfpuSourceLatch;
         try {
             return run();
@@ -926,6 +929,7 @@ export class CpuState extends Instruction {
             gpr.set(this.gpr);
             fpr_i.set(this.fpr_i);
             vfpr_i.set(this.vfpr_i);
+            vfprc.set(this.vfprc);
             vfpuSourceLatch.set(this.vfpuSourceLatch);
             this.gpr = gpr;
             this.gpr_f = gpr_f;
@@ -933,8 +937,16 @@ export class CpuState extends Instruction {
             this.fpr = fpr;
             this.vfpr_i = vfpr_i;
             this.vfpr = vfpr;
+            this.useVfpuControlRegisters(vfprc);
             this.vfpuSourceLatch = vfpuSourceLatch;
         }
+    }
+
+    private useVfpuControlRegisters(registers: Int32Array) {
+        this.vfprc = registers;
+        this.vpfxs.useControlRegisters(registers);
+        this.vpfxt.useControlRegisters(registers);
+        this.vpfxd.useControlRegisters(registers);
     }
 
     withWasmRegisters(scratch: Int32Array, run: () => number) {

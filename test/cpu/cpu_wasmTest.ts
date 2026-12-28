@@ -1338,6 +1338,50 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    for (const shared of [true, false]) {
+        it(`runs unprefixed random instructions natively with ${shared ? 'shared' : 'headless'} memory`, async () => {
+            const words = [
+                0xd02180a0, // vrndi.q R000
+                0x48660088, // mfvc r6, RCX0
+                0x4867008b, // mfvc r7, RCX3
+                0xd0200300, // vrnds.s S030
+                0xd0220061, // vrndf1.s
+                0x03e00008, // jr ra
+                0xd0238081, // vrndf2.q in the return delay slot
+            ];
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = 'fast';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            memory.setDataCacheEnabled(false);
+            words.forEach((word, index) => memory.sw(entry + index * 4, word));
+            state.setPC(entry);
+            state.RA = entry + 0x800;
+            const control = state.vfprc;
+            // Set arbitrary carry nibbles and RCX halves before the first draw.
+            const wordsByRegister = [0xfffff, 0x71234, 0xfffed, 0xfabcd, 0x9feef, 0xaf00f, 0xfaaaa, 0xf8000];
+            wordsByRegister.forEach((value, index) => state.writeVfpuControl(VFPU_CTRL.RCX0 + index, value));
+            const reference = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+            reference.copyRegistersFrom(state);
+            for (const word of words) interpretCpuInstruction(reference);
+
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            const unexpected = () => { throw new Error('Unprefixed RNG transferred to JavaScript'); };
+            Object.defineProperty(state, 'seedVfpuRandom', {value: unexpected});
+            Object.defineProperty(state, 'generateVfpuRandom', {value: unexpected});
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+            assert.equal(state.getGPR(6), reference.getGPR(6));
+            assert.equal(state.getGPR(7), reference.getGPR(7));
+            assert.equal(state.vfprc, control);
+            assert.equal(control.join(), reference.vfprc.join());
+        });
+    }
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)
