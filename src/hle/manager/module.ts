@@ -255,8 +255,9 @@ export class ModuleManager {
         return match;
     }
 
-    findGuestFunction(library: string, nid: number) {
+    findGuestFunction(library: string | null, nid: number, moduleName: string | null = null) {
         for (const [, module] of this.guestModules.entries()) {
+            if (moduleName !== null && module.moduleInfo.name !== moduleName) continue;
             const target = module.getGuestFunction(library, nid);
             if (target !== undefined) return target;
         }

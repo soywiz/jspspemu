@@ -1,11 +1,41 @@
 import type {CpuState} from '../../core/cpu/cpu_core';
 import {DataCacheOperation} from '../../core/cpu_data_cache';
 import type {EmulatorContext} from '../../emu/context';
+import {OutOfMemoryError} from '../manager/memory';
 import {CPUSTATE, I32, nativeFunction, STRING, U32} from '../utils';
 import {SysclibForUser} from './SysclibForUser';
 
 export class SystemCtrlForKernel {
+    private readonly hleStubs = new Map<string, number>();
+
     constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0x159AF5CC, 150)
+    @U32 sctrlHENFindFunction(@STRING module: string | null, @STRING library: string | null, @U32 nid: number, @CPUSTATE state: CpuState) {
+        const {moduleManager, memoryManager} = this.context;
+        const target = moduleManager.findGuestFunction(library, nid, module);
+        if (target !== undefined) return target;
+        if (library === null) return 0;
+        const fn = moduleManager.findByName(library)?.getByNid(nid);
+        if (!fn) return 0;
+
+        const key = `${library}/${nid}`;
+        const existing = this.hleStubs.get(key);
+        if (existing !== undefined) return existing;
+        let address: number;
+        try {
+            address = memoryManager.kernelPartition.allocateLow(8, 'SystemCtrl syscall stub', 4).low;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+        const syscall = state.syscallManager.register(fn);
+        state.memory.sw(address, 0x03e00008); // jr $ra
+        state.memory.sw(address + 4, (syscall << 6) | 0x0c);
+        state.icache.invalidateGuestRange(address, 8);
+        this.hleStubs.set(key, address);
+        return address;
+    }
 
     @nativeFunction(0x23833651, 150)
     @I32 sctrlGetThreadUIDByName(@STRING name: string | null) {

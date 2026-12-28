@@ -348,8 +348,14 @@ export class PspElfLoader implements ISymbolLookup {
 
     get hasGuestExports() { return !!this.guestFunctionExports?.size || !!this.guestVariableExports?.size; }
 
-    getGuestFunction(library: string, nid: number) {
-        return this.guestFunctionExports?.get(library)?.get(nid);
+    getGuestFunction(library: string | null, nid: number) {
+        const libraries = this.guestFunctionExports;
+        if (library !== null) return libraries?.get(library)?.get(nid);
+        if (!libraries) return;
+        for (const exports of libraries.values()) {
+            const target = exports.get(nid);
+            if (target !== undefined) return target;
+        }
     }
 
     getGuestVariable(library: string, nid: number) {

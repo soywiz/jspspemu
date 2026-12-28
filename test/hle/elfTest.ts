@@ -321,6 +321,52 @@ describe('elf', () => {
             }
         });
 
+        it(`finds loaded PSP exports and stable HLE entry points through SystemCtrl on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memoryManager, moduleManager, threadManager, interop} = emulator.context;
+                const thread = threadManager.create('SystemCtrl lookup', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const name = 0x08830000, libraryName = name + 0x40, hleName = name + 0x80;
+                const missingName = name + 0xc0, base = 0x08900000, functionNid = 0x51e3902d;
+                memory.getPointerStream(name)!.writeStringz('lookupExport');
+                memory.getPointerStream(libraryName)!.writeStringz('LookupLibrary');
+                memory.getPointerStream(hleName)!.writeStringz('SysMemForKernel');
+                memory.getPointerStream(missingName)!.writeStringz('missing');
+                const find = (module: number, library: number, nid: number) => call('SystemCtrlForKernel', 0x159AF5CC, module, library, nid);
+                assert.equal(find(name, libraryName, functionNid), 0);
+
+                const image = guestImage(base);
+                image.sliceFrom(0x104).writeStringz('lookupExport');
+                image.sliceFrom(0x124).writeUInt32(base + 0x40).writeUInt32(base + 0x40 + ElfPspModuleExport.struct.length);
+                ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
+                    nameOffset: base + 0x80, entrySize: 4, functionCount: 1, exports: base + 0xa0,
+                }));
+                image.sliceFrom(0x180).writeStringz('LookupLibrary');
+                image.sliceFrom(0x1a0).writeUInt32(functionNid).writeUInt32(base + 0xe0);
+                image.sliceFrom(0x1e0).writeUInt32(0x03e00008).writeUInt32(0x2402004d);
+                const loaded = new PspElfLoader(memory, memoryManager, moduleManager, state.syscallManager).load(image.sliceFrom(0));
+                const guest = find(name, libraryName, functionNid);
+                assert.equal(guest, base + 0xe0);
+                assert.equal(find(name, 0, functionNid), guest);
+                assert.equal(find(0, libraryName, functionNid), guest);
+                assert.equal(find(missingName, libraryName, functionNid), 0);
+                assert.equal(find(name, missingName, functionNid), 0);
+                assert.equal(interop.execute(state, guest, []), 0x4d);
+
+                const hle = find(missingName, hleName, 0x07C586A1);
+                assert.ok(memoryManager.kernelPartition.contains(hle));
+                assert.equal(call('SystemCtrlForUser', 0x159AF5CC, 0, hleName, 0x07C586A1), hle);
+                assert.equal(interop.execute(state, hle, []), call('SysMemForKernel', 0x07C586A1));
+                assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, loaded), loaded);
+                assert.equal(find(name, libraryName, functionNid), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`loads a plain PRX from both kernel buffer ABIs on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
             const emulator = new Emulator();
