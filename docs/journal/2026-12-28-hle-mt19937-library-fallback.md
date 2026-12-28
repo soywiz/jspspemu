@@ -16,6 +16,8 @@ The firmware generator's state layout is backed by the PSP capture in `hash/mt19
 - A MIPS ELF opened a separate synthetic provider using the guest module manager, called both guest exports through its original stubs, unloaded the provider and checked the resumed HLE sequence against the pinned PPSSPP generator through two state wraps. The normal headless loader passed on JavaScript JIT, interpreter and Wasm.
 - Portable states taken before and after the provider loaded restored both the import target and the guest generator state on all three backends. A portable state created with the loader and HLE catalog from `907763c6` still dispatched to its loaded guest provider on each backend.
 - The production build, 1,181 unit tests and 12 serving tests passed. Four PSP captures covering MT19937 context layout, digest operations and module linking matched on each backend.
+- The published build at `7e35b7f4` incorporated the concurrent GE line-strip fix. The build, unit and serving suites, headless ELF and portable-state probes passed again. The same four PSP captures and `gpu/primitives/lines` passed on each backend.
+- The six full JIT shards on the initial checkpoint passed 811 of 812 tests. `threads/scheduling/callcosts` reproduced the earlier lower-priority CPU share mismatch during the second mono ATRAC decode. Three isolated runs each on the published build and its parent `d61ca155` gave the same mismatch. [Earlier timing investigation](2026-12-28-hle-dcache-probe.md)
 - The audit records 361 unregistered pairs, eight local placeholders and 45 partial implementations. Both game-library exports moved into the partial count, leaving 414 total pending pairs.
 
 ## Execution metadata
