@@ -68,6 +68,16 @@ export async function checkCamera() {
         const [leftRed, leftGreen] = decoded.getImageData(120, 76, 1, 1).data;
         check(green > red + 60 && leftRed > leftGreen + 60, 'Still frames must apply mirror and flip before JPEG encoding');
 
+        camera.configure({token: 4, format: {...format, zoom: 2}});
+        for (let i = 0; i < 50 && !frames.some(frame => frame.token === 4 && frame.jpeg); i++) await delay(40);
+        const zoomed = frames.find(frame => frame.token === 4 && frame.jpeg);
+        check(zoomed?.jpeg, 'A zoomed video frame must be available');
+        const zoomedBitmap = await createImageBitmap(new Blob([zoomed!.jpeg! as Uint8Array<ArrayBuffer>]));
+        decoded.drawImage(zoomedBitmap, 0, 0);
+        zoomedBitmap.close();
+        const [zoomedRed, zoomedGreen] = decoded.getImageData(40, 50, 1, 1).data;
+        check(zoomedGreen > zoomedRed + 60, 'A 2× zoom must enlarge the center crop before JPEG encoding');
+
         camera.configure();
         const count = frames.length;
         await delay(100);

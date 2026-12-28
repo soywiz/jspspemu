@@ -86,17 +86,44 @@ describe('USB camera', () => {
                 settings.set([100, 9, 5, 6]);
                 settings[22] = 16384;
                 let token = 0;
+                let reverse = '';
+                let zoom = 1;
                 emulator.camera.onRequest = request => {
                     token = request?.token ?? 0;
                     if (request?.format) {
-                        const {width, height, fps, maxBytes} = request.format;
+                        const {width, height, fps, maxBytes, flip, mirror} = request.format;
                         assert.equal([width, height, fps, maxBytes].join(), '480,272,30,16384');
+                        reverse = [!!flip, !!mirror].join();
+                        zoom = request.format.zoom ?? 1;
                     }
                 };
                 assert.equal(camera(0xCFE9E999, params, 0, 0), 0);
                 assert.equal(camera(0xF90B2293), 0x8024390C);
                 assert.equal(camera(0x574A8C3F), 0);
                 assert.ok(token > 0);
+                assert.equal(reverse, 'false,false');
+                const originalToken = token;
+                assert.equal(camera(0x951BEDF5, 0x101), 0);
+                assert.equal(reverse, 'true,true');
+                assert.ok(token !== originalToken);
+                assert.equal(camera(0xD5279339, 0), 0x80243904);
+                assert.equal(camera(0xD5279339, destination), 0);
+                assert.equal(memory.lwu(destination), 0x10101);
+                const updatedToken = token;
+                assert.equal(camera(0x951BEDF5, 0x101), 0);
+                assert.equal(token, updatedToken);
+                emulator.camera.receive({token: originalToken, connected: true, jpeg: new Uint8Array([0x11])});
+                assert.equal(emulator.camera.frame, undefined);
+                assert.equal(camera(0x9E8AAF8D, destination), 0);
+                assert.equal(memory.lwu(destination), 10);
+                assert.equal(camera(0xC484901F, 81), 0x80243905);
+                assert.equal(token, updatedToken);
+                assert.equal(camera(0xC484901F, 20), 0);
+                assert.equal(zoom, 2);
+                assert.ok(token !== updatedToken);
+                assert.equal(camera(0x9E8AAF8D, destination), 0);
+                assert.equal(memory.lwu(destination), 20);
+                assert.equal(reverse, 'true,true');
                 memory.memset(destination - 1, 0xCC, 10);
                 const advance = (microseconds: number) => {
                     threadManager.clock.advanceMicroseconds(microseconds);

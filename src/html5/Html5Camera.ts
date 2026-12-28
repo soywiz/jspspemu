@@ -87,11 +87,11 @@ export class Html5Camera {
 
     private async capture(request: CameraRequest, attempt: number) {
         if (request !== this.request || attempt !== this.attempt || !request.format) return;
-        const {width, height, maxBytes, fps, mirror, flip} = request.format;
+        const {width, height, maxBytes, fps, mirror, flip, zoom = 1} = request.format;
         const start = performance.now();
         try {
             const vw = this.video.videoWidth, vh = this.video.videoHeight;
-            const scale = Math.min(vw / width, vh / height);
+            const scale = Math.min(vw / width, vh / height) / zoom;
             const w = width * scale, h = height * scale;
             const context = this.canvas.getContext('2d')!;
             context.setTransform(mirror ? -1 : 1, 0, 0, flip ? -1 : 1, mirror ? width : 0, flip ? height : 0);

@@ -149,6 +149,8 @@ export class sceUsbCam {
     private active = false;
     private streaming = false;
     private format?: CameraFormat;
+    private reverseMode = 0;
+    private zoom = 10;
     private videoRead?: VideoRead;
     private videoWaiters?: KernelWaitQueue<VideoRead>;
     private videoStartTime?: number;
@@ -208,7 +210,7 @@ export class sceUsbCam {
         const fps = frameRates[rateId];
         if (!resolution || !fps) return outOfRange;
         const [width, height] = resolution;
-        this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3)};
+        this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3), ...this.videoAdjustments()};
         if (this.streaming) this.restoreCamera();
         return 0;
     }
@@ -240,6 +242,50 @@ export class sceUsbCam {
 
     @nativeFunction(0x4C34F553, 271)
     @I32 sceUsbCamGetLensDirection() { return 0; }
+
+    @nativeFunction(0x951BEDF5, 271)
+    @I32 sceUsbCamSetReverseMode(@U32 flags: number) {
+        const mode = flags & 0xffff;
+        if (mode === (this.reverseMode ?? 0)) return 0;
+        this.reverseMode = mode;
+        this.updateVideoAdjustments();
+        return 0;
+    }
+
+    @nativeFunction(0xD5279339, 271)
+    @I32 sceUsbCamGetReverseMode(@U32 output: number) {
+        if (!this.valid(output, 4)) return invalidAddress;
+        const mode = (this.reverseMode ?? 0) | 0x10000;
+        this.context.memory.sw(output, mode);
+        return 0;
+    }
+
+    @nativeFunction(0xC484901F, 271)
+    @I32 sceUsbCamSetZoom(@U32 zoom: number) {
+        if (zoom !== 0 && (zoom < 10 || zoom > 80)) return outOfRange;
+        if (zoom === (this.zoom ?? 10)) return 0;
+        this.zoom = zoom;
+        this.updateVideoAdjustments();
+        return 0;
+    }
+
+    @nativeFunction(0x9E8AAF8D, 271)
+    @I32 sceUsbCamGetZoom(@U32 output: number) {
+        if (!this.valid(output, 4)) return invalidAddress;
+        this.context.memory.sw(output, this.zoom ?? 10);
+        return 0;
+    }
+
+    private videoAdjustments() {
+        const mode = this.reverseMode ?? 0;
+        return {flip: (mode & 1) !== 0, mirror: (mode & 0x100) !== 0, zoom: (this.zoom || 10) / 10};
+    }
+
+    private updateVideoAdjustments() {
+        if (!this.format) return;
+        this.format = {...this.format, ...this.videoAdjustments()};
+        if (this.streaming) this.restoreCamera();
+    }
 
     @nativeFunction(0x99D86281, 271)
     @I32 sceUsbCamReadVideoFrame(@U32 address: number, @U32 size: number) {

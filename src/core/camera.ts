@@ -5,6 +5,7 @@ export interface CameraFormat {
     maxBytes: number;
     flip?: boolean;
     mirror?: boolean;
+    zoom?: number;
     quality?: number;
 }
 
