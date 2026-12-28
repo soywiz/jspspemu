@@ -27,6 +27,8 @@ The race stays in `5. slow`. The improved 1× replay still runs below the origin
 
 A matched warm comparison after the blur change counted 2,245 submissions at 1× and 2,253 at 4×. The native-scale run made 339,571 draw calls, compared with 284,098 at 4×. The 4× renderer buffered 56,846 texture planes into grouped draws. The native-scale renderer used individual draws for those textured triangles, with GE edge expansion and fragment coverage per primitive. Neither run made a destination feedback copy. A native-scale batching change must preserve the GE coverage before it can replace those draws.
 
+A prototype stored each triangle's screen coordinates, expansion parameters and edge equations in the existing WebGPU geometry buffer. The vertex shader read the triangle's own expansion, and the fragment shader still tested its GE edges. The draw count fell from 339,456 to 291,725 with the same warm presentation count, submission count and final screenshot fingerprint. The matched warm comparison took 5.370 s in the control and 5.360–5.368 s in two trial runs. One separate control presented one fewer frame and was excluded from that comparison. Cold runs took 5.771–5.946 s in the control and 5.739 s and 11.051 s in the trial. The native-scale renderer retains the existing draw path.
+
 ## Execution metadata
 
 - Date — 2026-12-28
