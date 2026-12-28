@@ -465,10 +465,13 @@ export class sceUtility {
     @U32 sceUtilityScreenshotInitStart(@PTR pointer: Stream | null) {
         const error = this.validateDialogRequest(pointer, [0x1b4, 0x3a0, 0x3a4]);
         if (error || !pointer) return error;
-        if (pointer.sliceFrom(0x30).readUInt32() !== 1) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+        const startupType = pointer.sliceFrom(0x30).readUInt32();
+        // PPSSPP uses mode 100 for the observed continuous dialog. Jpcsp uses mode 5.
+        const continuous = startupType === 100 || startupType === 5;
+        if (startupType !== 1 && !continuous) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
         pointer.sliceFrom(0x34).writeUInt32(0);
         this.dialogType = DialogType.Screenshot;
-        this.screenshot = {pointer, status: DialogStepEnum.INIT, transition: this.context.threadManager.clock.microseconds + 1};
+        this.screenshot = {pointer, continuous, status: DialogStepEnum.INIT, transition: this.context.threadManager.clock.microseconds + 1};
         return 0;
     }
 
@@ -492,9 +495,27 @@ export class sceUtility {
     @U32 sceUtilityScreenshotUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
         if (this.dialogType !== DialogType.Screenshot) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         const dialog = this.activeScreenshot();
-        if (dialog?.status !== DialogStepEnum.PROCESSING || sceUtility.pendingScreenshots.has(dialog)) {
+        if (!dialog || sceUtility.pendingScreenshots.has(dialog)) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (dialog.status === DialogStepEnum.SCREENSHOT_READY) return 0;
+        if (dialog.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (dialog.continuous) {
+            dialog.status = DialogStepEnum.SCREENSHOT_READY;
+            return 0;
+        }
+        return this.captureScreenshot(dialog, thread);
+    }
+
+    @nativeFunction(0x86A03A27, 500, {disableInsideInterrupt: true})
+    @U32 sceUtilityScreenshotContStart(@THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.Screenshot) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeScreenshot();
+        if (dialog?.status !== DialogStepEnum.SCREENSHOT_READY || sceUtility.pendingScreenshots.has(dialog)) {
             return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         }
+        return this.captureScreenshot(dialog, thread);
+    }
+
+    private captureScreenshot(dialog: ScreenshotDialog, thread: Thread) {
         if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const finish = (result: number) => {
             dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
@@ -2078,12 +2099,14 @@ enum DialogStepEnum {
 	PROCESSING = 2,
 	SUCCESS = 3,
 	SHUTDOWN = 4,
+	SCREENSHOT_READY = 5,
 }
 
 enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot }
 
 interface ScreenshotDialog {
     pointer: Stream;
+    continuous: boolean;
     status: DialogStepEnum;
     transition: number;
 }
