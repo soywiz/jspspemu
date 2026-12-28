@@ -1,10 +1,13 @@
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
+import {checkRegistryPersistence} from './registryPersistence';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP registry libraries', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`persists registry flushes across guest launches on the ${backend}`, () =>
+            checkRegistryPersistence(interpreted, `registry-persistence-${backend}`));
         it(`opens and reads the system registry through firmware aliases on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const reg = (nid: number, ...args: number[]) => call('sceReg', nid, ...args);
@@ -26,7 +29,7 @@ describe('PSP registry libraries', () => {
             assert.equal(memory.lwu(out), 1);
             assert.equal(reg(0xF4A3E396, handle, keyHandle, out, 4), 0);
             assert.equal(memory.lwu(out), 1);
-            assert.equal(reg(0x5FD4764A, 0), 0);
+            assert.equal(reg(0x5FD4764A, 0x1337), 0x80082715);
             assert.equal(reg(0xFC742751, handle), 0);
             assert.equal(reg(0x49D77D65, 0), 0);
         });

@@ -29,6 +29,7 @@ import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
 import type {MediaAvcContext} from "../hle/module/sceVideocodec";
 import {PspLanguages} from "../hle/structs";
+import type {MyStorage} from "../hle/vfs/indexeddb";
 
 export interface ISymbol {
 	address: number;
@@ -97,6 +98,7 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
 
 export class EmulatorContext {
     private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
+    private static readonly registryDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     // Dismissed diagnostics belong to the current launch and stay outside save states.
     private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
 
@@ -126,6 +128,9 @@ export class EmulatorContext {
         if (ge) EmulatorContext.remoteGe.set(this, ge);
         else EmulatorContext.remoteGe.delete(this);
     }
+
+    get registryStorage() { return EmulatorContext.registryDatabases.get(this)?.(); }
+    setRegistryStorage(open: () => Promise<MyStorage>) { EmulatorContext.registryDatabases.set(this, open); }
 
     readonly kernelObjects = new KernelObjects();
     readonly avcContexts = new Map<number, MediaAvcContext>();

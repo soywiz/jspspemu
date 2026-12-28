@@ -54,6 +54,8 @@ import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {sceSyscon_driver} from '../hle/module/sceSyscon';
 import {scePower} from '../hle/module/scePower';
+import {sceReg} from '../hle/module/sceReg';
+import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
 import {memoryStickDirectories, type SaveMirror, StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
@@ -125,6 +127,7 @@ export class Emulator {
 	private interop: Interop;
     // @ts-ignore
 	private storageVfs: StorageVfs;
+    private registryDatabase?: Promise<MyStorage>;
 	public config: Config = new Config();
 	public cpuConfig = new CpuConfig()
     // @ts-ignore
@@ -446,6 +449,11 @@ export class Emulator {
         if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
+        this.context.setRegistryStorage(() => this.registryDatabase ??=
+            indexedDbOpenAsync(this.storageKey + '_registry', 3, ['items']).catch(error => {
+                this.registryDatabase = undefined;
+                throw error;
+            }));
         if (previous?.usbHostConnection) this.context.usbHostConnection = previous.usbHostConnection;
         this.context.camera = this.camera;
         this.context.microphone = this.microphone;
@@ -786,7 +794,8 @@ export class Emulator {
                 // LoadExec builds a fresh runtime. Its callbacks and slots belong
                 // to the new executable even when it shares the launcher's disc ID.
                 const context = this.context;
-                await this.preparePersistedState(executableArrayBuffer);
+                const registry = this.moduleManager.getByName('sceReg').getInstance(sceReg)!;
+                await Promise.all([this.preparePersistedState(executableArrayBuffer), registry.loadPersisted()]);
                 if (context !== this.context || !this.threadManager.running) return;
                 // While IndexedDB was pending the scheduler could observe zero
                 // runnable threads. Only enable automatic exit at thread start.

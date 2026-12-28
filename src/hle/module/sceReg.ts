@@ -58,15 +58,42 @@ const systemRegistry: RegistryCategory = {
 };
 
 export class sceReg {
+    private static readonly storageLoads = new WeakMap<sceReg, Promise<void>>();
+    private static readonly storageLoadFailed = new WeakSet<sceReg>();
     private openCount = 0;
     private nextRegistryHandle = 1;
     private nextCategoryHandle = 1;
     private system?: RegistryHandle;
     private profiles?: Map<string, RegistryCategory>;
     private registries?: Map<number, RegistryHandle>;
+    private removingProfiles?: Set<string>;
     private readonly categories = new Map<number, CategoryHandle | RegistryCategory>();
 
     constructor(private context: EmulatorContext) { }
+
+    loadPersisted() {
+        if (this.profiles || this.system) return;
+        const pending = sceReg.storageLoads.get(this);
+        if (pending) return pending;
+        const storage = this.context.registryStorage;
+        if (!storage) return;
+        const load = storage.then(async database => {
+            const names = await database.keysAsync();
+            const entries = await Promise.all(names.map(async name => [name, await database.getAsync(name) as unknown] as const));
+            sceReg.storageLoadFailed.delete(this);
+            const profiles = new Map<string, RegistryCategory>();
+            for (const [name, root] of entries) if (sceReg.isCategory(root)) profiles.set(name, structuredClone(root));
+            const system = profiles.get('system');
+            if (system) this.system = {name: 'system', root: system, writable: false};
+            profiles.delete('system');
+            this.profiles = profiles;
+        }).catch(() => {
+            // Registry reads can use the firmware defaults if storage is unavailable.
+            sceReg.storageLoadFailed.add(this);
+        }).finally(() => sceReg.storageLoads.delete(this));
+        sceReg.storageLoads.set(this, load);
+        return load;
+    }
 
     private get systemProfile() {
         return this.system ??= {name: "system", root: structuredClone(systemRegistry), writable: false};
@@ -114,6 +141,11 @@ export class sceReg {
     @nativeFunction(0x92E41280, 150)
     @nativeFunction(0xDBA46704, 660)
     @I32 sceRegOpenRegistry(@PTR params: Stream | null, @I32 mode: number, @PTR handle: Stream | null) {
+        const load = this.loadPersisted();
+        return load ? load.then(() => this.openRegistry(params, mode, handle)) : this.openRegistry(params, mode, handle);
+    }
+
+    private openRegistry(params: Stream | null, mode: number, handle: Stream | null) {
         const name = this.registryName(params) ?? "system";
         const writable = mode === readWrite;
         if (name === "system") {
@@ -124,6 +156,7 @@ export class sceReg {
         }
         if (!handle || handle.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
         if (!writable && mode !== 2) return SceKernelErrors.ERROR_INVALID_MODE;
+        if (this.removingProfiles?.has(name)) return SceKernelErrors.ERROR_BUSY;
         let root = this.profileRoots.get(name);
         if (!root) {
             if (!writable) return registryNotFound;
@@ -157,7 +190,15 @@ export class sceReg {
     @nativeFunction(0x39461B4D, 150)
     @nativeFunction(0x5FD4764A, 660)
     @I32 sceRegFlushRegistry(@I32 handle: number) {
-        return this.registry(handle) ? 0 : registryNotFound;
+        if (handle === 0 && !this.openCount) return registryNotFound;
+        const registry = this.registry(handle);
+        if (!registry) return registryNotFound;
+        if (sceReg.storageLoadFailed.has(this)) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+        const storage = this.context.registryStorage;
+        if (!storage) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+        const root = structuredClone(registry.root);
+        return storage.then(database => database.replaceAsync([[registry.name, root]], []))
+            .then(() => 0, () => SceKernelErrors.ERROR_ERRNO_IO_ERROR);
     }
 
     @nativeFunction(0xDEDA92BF, 150)
@@ -166,7 +207,20 @@ export class sceReg {
         if (!name) return SceKernelErrors.ERROR_INVALID_ARGUMENT;
         if (name === "system") return permissionFailure;
         for (const registry of this.openProfiles.values()) if (registry.name === name) return SceKernelErrors.ERROR_BUSY;
-        return this.profileRoots.delete(name) ? 0 : registryNotFound;
+        if (this.removingProfiles?.has(name)) return SceKernelErrors.ERROR_BUSY;
+        if (!this.profileRoots.has(name)) return registryNotFound;
+        if (sceReg.storageLoadFailed.has(this)) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+        const storage = this.context.registryStorage;
+        if (!storage) {
+            this.profileRoots.delete(name);
+            return 0;
+        }
+        const pending = this.removingProfiles ??= new Set();
+        pending.add(name);
+        return storage.then(database => database.replaceAsync([], [name])).then(() => {
+            this.profileRoots.delete(name);
+            return 0;
+        }, () => SceKernelErrors.ERROR_ERRNO_IO_ERROR).finally(() => pending.delete(name));
     }
 
     private static path(name: string | null) {
@@ -175,6 +229,10 @@ export class sceReg {
 
     private static has(directory: RegistryCategory, name: string) {
         return Object.prototype.hasOwnProperty.call(directory, name);
+    }
+
+    private static isCategory(value: unknown): value is RegistryCategory {
+        return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
     }
 
     private static put(directory: RegistryCategory, name: string, value: RegistryValue) {
@@ -189,7 +247,7 @@ export class sceReg {
                 sceReg.put(directory, name, {});
             }
             const value = directory[name];
-            if (typeof value !== "object" || value instanceof Uint8Array) return undefined;
+            if (!sceReg.isCategory(value)) return undefined;
             directory = value;
         }
         return directory;
@@ -221,8 +279,27 @@ export class sceReg {
     }
 
     @nativeFunction(0x0D69BF40, 150)
-    @I32 sceRegFlushCategory(@I32 category: number) {
-        return 0;
+    @I32 sceRegFlushCategory(@I32 handle: number) {
+        const category = this.category(handle);
+        if (!category) return -1;
+        const {registry, path} = category;
+        // Legacy snapshots carried read-only category views without their registry path.
+        if (!path.length) return 0;
+        if (registry === this.system && !this.openCount) return -1;
+        if (sceReg.storageLoadFailed.has(this)) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+        const storage = this.context.registryStorage;
+        if (!storage) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+        const directory = structuredClone(category.directory);
+        return storage.then(database => database.updateAsync<RegistryCategory>(registry.name, current => {
+            const root = sceReg.isCategory(current) ? current : structuredClone(registry.name === 'system' ? systemRegistry : {});
+            let parent = root;
+            for (const name of path.slice(0, -1)) {
+                if (!sceReg.has(parent, name) || !sceReg.isCategory(parent[name])) sceReg.put(parent, name, {});
+                parent = parent[name] as RegistryCategory;
+            }
+            sceReg.put(parent, path[path.length - 1], directory);
+            return root;
+        })).then(() => 0, () => SceKernelErrors.ERROR_ERRNO_IO_ERROR);
     }
 
     @nativeFunction(0x4CA16893, 150)
@@ -401,4 +478,16 @@ export class sceReg {
         output.writeInt32(value);
         return 0;
     }
+}
+
+export class sceReg_driver {
+    constructor(private context: EmulatorContext) { }
+
+    private get registry() { return this.context.moduleManager.getByName('sceReg').getInstance(sceReg)!; }
+
+    @nativeFunction(0xD743A608, 660)
+    @I32 sceRegFlushCategory(@I32 handle: number) { return this.registry.sceRegFlushCategory(handle); }
+
+    @nativeFunction(0x5FD4764A, 660)
+    @I32 sceRegFlushRegistry(@I32 handle: number) { return this.registry.sceRegFlushRegistry(handle); }
 }

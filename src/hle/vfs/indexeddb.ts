@@ -26,6 +26,7 @@ export abstract class MyStorage {
     abstract keysAsync(): Promise<string[]>;
     abstract shortNamesAsync(candidates: readonly string[]): Promise<{indexed: Set<string>, matches: Map<string, string>}>;
     abstract replaceAsync(entries: ReadonlyArray<readonly [string, any]>, removed: readonly string[], pending?: PendingSave[]): Promise<void>;
+    abstract updateAsync<T>(key: string, update: (value: T | undefined) => T): Promise<void>;
     abstract pendingAsync(owner: string): Promise<PendingSave[]>;
     abstract acknowledgeAsync(changes: PendingSave[]): Promise<void>;
 }
@@ -124,6 +125,24 @@ class MyStorageIndexedDb extends MyStorage {
             for (const change of pending) {
                 queue.put({...change, path: queueKey(change)});
             }
+        });
+    }
+
+    updateAsync<T>(key: string, update: (value: T | undefined) => T): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const transaction = this.db.transaction('items', 'readwrite');
+            const store = transaction.objectStore('items');
+            transaction.oncomplete = () => resolve();
+            transaction.onabort = () => reject(transaction.error);
+            const request = store.get(key);
+            request.onsuccess = () => {
+                try {
+                    store.put({key, value: update(request.result?.value)});
+                } catch (error) {
+                    reject(error);
+                    transaction.abort();
+                }
+            };
         });
     }
 
@@ -262,6 +281,11 @@ class MyStorageFake extends MyStorage {
 	}
 
     keysAsync() { return Promise.resolve(Object.keys(this.items)); }
+
+    async updateAsync<T>(key: string, update: (value: T | undefined) => T) {
+        const previous = structuredClone(this.items[key]) as T | undefined;
+        this.items[key] = structuredClone(update(previous)) as typeof this.items[string];
+    }
 
     async shortNamesAsync(candidates: readonly string[]) {
         const indexed = new Set<string>();

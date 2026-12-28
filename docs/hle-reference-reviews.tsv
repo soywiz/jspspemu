@@ -433,7 +433,11 @@ sceDisplay	0x996881D2	Verified local behavior	The constant is the type-1 display
 sceDisplay_driver	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
 sceImpose	0x9BA61B49	Partial local behavior	The game path reports no HOME presses, as in PPSSPP. The POPS path needs a running POPS guest and its HOME input route.
 sceMpeg	0x13407F13	Firmware no-op	The PSP ringbuffer/destruct capture returns zero for normal, repeated, null, and invalid arguments. It confirms the caller-owned buffer fields remain unchanged.
-sceReg	0x0D69BF40	Local placeholder	The category flush returns success for every handle. Jpcsp at least validates the handle. Neither pinned reference defines category persistence.
+sceReg	0x0D69BF40	Verified local behavior	An open category commits its subtree and rejects invalid or closed handles. Guest tests reopen the browser database and verify that an unflushed sibling does not persist.
+sceReg	0x39461B4D	Verified local behavior	An open registry commits the entire profile and reports storage errors to the waiting guest.
+sceReg	0x5FD4764A	Verified local behavior	The existing alternate NID and the firmware driver import flush the same registry profile.
+sceReg_driver	0x5FD4764A	Verified local behavior	The 6.60 driver export commits the entire profile and the guest fixture verifies it after reopening the database.
+sceReg_driver	0xD743A608	Verified local behavior	The 6.60 driver export shares the category store and preserves scope across a fresh guest launch.
 sceUmdUser	0x20628E6F	Partial local behavior	The virtual drive reports its healthy default status. It has no latched UMD fault state or associated error callback.
 sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.
 sceUtility	0x16D02AF0	Partial local behavior	The NP sign-in dialog checks header sizes and reports unavailable. No authentication dialog or account session starts.
