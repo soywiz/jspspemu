@@ -11,6 +11,32 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP MPEG stream controls', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`locates sections of the private MPEG frame header on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const frame = 0x08830001;
+            const section = (mode: number, address = frame) => call('sceMpeg', 0xC345DED2, address, mode);
+            assert.equal(section(1), frame + 14);
+            assert.equal(section(2), 0);
+            assert.equal(section(3), 0);
+            assert.equal(section(4), frame + 20);
+            assert.equal(section(5), 0);
+            assert.equal(section(8000), frame + 20);
+
+            memory.sb(frame + 13, 1);
+            assert.equal(section(3), frame + 20);
+            assert.equal(section(4), frame + 84);
+            memory.sb(frame + 13, 3);
+            memory.sb(frame + 22, 1);
+            memory.sb(frame + 23, 0x23);
+            assert.equal(section(2), frame + 18);
+            assert.equal(section(3), frame + 24);
+            assert.equal(section(4), frame + 88);
+            assert.equal(section(5), frame - 0x123);
+            assert.equal(section(8000), frame + 24);
+            assert.equal(section(0), 0);
+            assert.equal(section(5, 0x00013ff8), 0);
+        });
+
         it(`decodes and drains a raw AVC context into Media Engine frame buffers on the ${backend}`, async () => {
             const file = await downloadFileAsync('data/pspautotests-disabled/tests/video/mpeg/test.pmf');
             const header = readPsmfHeader(file, file.byteLength)!;

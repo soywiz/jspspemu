@@ -483,6 +483,31 @@ export class sceMpeg {
 		return this.getPrivateAu(mpegAddr, streamId, auAddr, header, StreamType.Data, thread);
 	}
 
+	@nativeFunction(0xC345DED2, 150)
+	@U32 sceMpeg_C345DED2(@U32 address: number, @I32 mode: number) {
+		const {memory} = this.context;
+		if (!memory.isValidRange(address, 14)) return 0;
+		const flags = memory.lbu(address + 13);
+		const hasExtension = (flags & 2) !== 0;
+		const hasPayload = (flags & 1) !== 0;
+		const extension = address + 18;
+		const headerEnd = address + (hasExtension ? 24 : 20);
+		let result: number;
+		switch (mode) {
+			case 1: result = address + 14; break;
+			case 2: result = hasExtension ? extension : 0; break;
+			case 3: result = hasPayload ? headerEnd : 0; break;
+			case 4: result = headerEnd + (hasPayload ? 64 : 0); break;
+			case 5:
+				if (!hasExtension || !memory.isValidRange(headerEnd - 2, 2)) return 0;
+				result = address - memory.getPointerDataView(headerEnd - 2, 2).getUint16(0, false);
+				break;
+			case 8000: result = headerEnd; break;
+			default: return 0;
+		}
+		return result >= 0 && result <= 0xffffffff && memory.isValidAddress(result) ? result : 0;
+	}
+
 	private getPrivateAu(mpegAddr: number, streamId: number, auAddr: number, output: Stream | null,
 		type: StreamType.Pcm | StreamType.Data, thread: Thread) {
 		const memory = this.context.memory;
