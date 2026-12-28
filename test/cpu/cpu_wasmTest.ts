@@ -3381,6 +3381,53 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('keeps VFPU comparisons that write vectors inside Wasm', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const samples = [0x6f800000, 0x6f000000, 0x6e800000]; // VSLT, VSGE, VSCMP.
+        const prefixes = [0xdc00004e, 0xdd0210e4, 0xde000401];
+        const left = [0x7f800123, 0x80000007, 0xbf800000, 0xff800000];
+        const right = [0x7f800000, 0, 0x3f800000, 0xff800001];
+        const cases = samples.flatMap(op => [false, true].flatMap(inline => [1, 2, 3, 4].map(size => {
+            const sizeBits = ((size - 1) & 1) << 7 | ((size - 1) & 2) << 14;
+            // Write over S with a transposed destination to exercise overlapping lanes.
+            const words = [...(inline ? prefixes : []), op | sizeBits | 0x40020, 0x03e00008, 0];
+            return {size: size as VectorSize, inline, words};
+        })));
+        cases.forEach(({words}, i) => words.forEach((word, j) => memory.sw(entry + i * 32 + j * 4, word)));
+        const compare = state.vfpuSetCompare.bind(state);
+        let hostCalls = 0;
+        state.vfpuSetCompare = (...args) => { hostCalls++; compare(...args); };
+        for (const accurate of [false, true]) {
+            memory.setDataCacheEnabled(accurate);
+            const blocks = state.icache.prepareWasmBlocks()!;
+            cases.forEach((_, i) => state.icache.prepareWasmRegion(entry + i * 32, blocks));
+            await blocks.flush();
+            cases.forEach(({size, inline, words}, i) => {
+                for (const inherited of inline ? [false] : [false, true]) {
+                    const reset = () => {
+                        state.setPC(entry + i * 32);
+                        state.eatPrefixes();
+                        state.vfpr.fill(9);
+                        getVectorRegs(0, size).forEach((reg, lane) => state.vfpr_i[reg] = left[lane]);
+                        getVectorRegs(4, size).forEach((reg, lane) => state.vfpr_i[reg] = right[lane]);
+                        if (inherited) state.setVpfxt(0xf000);
+                    };
+                    const result = () => [state.PC, +state.hasVfpuPrefix, ...state.vfpr_i, ...state.vfprc].join();
+                    reset();
+                    for (let j = 0; j < words.length; j++) interpretCpuInstruction(state);
+                    const expected = result();
+                    reset();
+                    hostCalls = 0;
+                    assert.ok(blocks.execute(state, words.length));
+                    assert.equal(result(), expected, `case ${i} in bus mode ${accurate}`);
+                    assert.equal(hostCalls, inherited ? 1 : 0);
+                }
+            });
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('sets VFPU condition bits for constant and classification comparisons in Wasm', async () => {
         const conditions = [
             VCondition.FL, VCondition.TR, VCondition.EZ, VCondition.EN, VCondition.EI,

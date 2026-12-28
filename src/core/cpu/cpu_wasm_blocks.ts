@@ -61,10 +61,11 @@ const scalarMinNormal = float64Constant(2 ** -126);
 const scalarMaxFinite = float64Constant((2 - 2 ** -23) * 2 ** 127);
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
+const vectorSetComparisons = new Set(['vslt', 'vsge', 'vscmp']);
 
 const enum Simd {
     Load = 0x00, Store = 0x0b, Const = 0x0c, Splat32 = 0x11,
-    Eq32 = 0x37, Ne32 = 0x38, NeFloat = 0x42,
+    Eq32 = 0x37, Ne32 = 0x38, NeFloat = 0x42, LtFloat = 0x43, GeFloat = 0x46,
     And = 0x4e, Or = 0x50, Xor = 0x51, Select = 0x52, AnyTrue = 0x53,
     Load32Lane = 0x56, Store32Lane = 0x5a, Load32Zero = 0x5c,
     AbsFloat = 0xe0, AddFloat = 0xe4, SubFloat = 0xe5, MulFloat = 0xe6,
@@ -181,6 +182,8 @@ const vectors = {
     vfad: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, false),
     vavg: (s, i) => s.vfpuSum(i.VD, i.VS, i.ONE_TWO, true),
     vslt: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.LessThan),
+    vsge: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.GreaterOrEqual),
+    vscmp: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.ThreeWay),
     vpfxs: (s, i) => s.setVpfxs(i.IDATA),
     vpfxt: (s, i) => s.setVpfxt(i.IDATA),
     vpfxd: (s, i) => s.setVpfxd(i.IDATA),
@@ -1056,6 +1059,46 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
+    private vectorSetCompare(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size), d = getVectorRegs(VD, size);
+        const op = di.type.name;
+        const threeWay = op === 'vscmp';
+        const maskedLanes = destination >>> 8;
+        if (!threeWay && this.simdEnabled && size >= VectorSize.Triple && source === 0xe4 && target === 0xe4 && !maskedLanes) {
+            const flush = (local: number) => [
+                ...get(local), ...get(local), ...vectorExponent, ...simd(Simd.And), ...vectorZero,
+                ...simd(Simd.Ne32), ...simd(Simd.And),
+            ];
+            return [
+                ...this.readVector(s), ...put(vectorSource), ...this.readVector(t), ...put(vectorTarget),
+                ...flush(vectorSource), ...flush(vectorTarget), ...simd(op === 'vslt' ? Simd.LtFloat : Simd.GeFloat),
+                ...simdConstant(0x3f800000), ...simd(Simd.And), ...put(vectorResult), ...this.writeVector(d),
+            ];
+        }
+
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            const a = this.vectorLaneBits(s, source, lane), b = this.vectorLaneBits(t, target, lane);
+            code.push(Op.Const, 0);
+            if (!a || !b) code.push(...constant(0));
+            else if (threeWay) {
+                const clampNegative = ((destination >>> (lane * 2)) & 3) === 1;
+                // VSCMP uses the same order as VMIN/VMAX. Compare signed
+                // keys without overflowing when opposite signs are far apart.
+                code.push(...this.vectorOrderKey(a), Op.ExtendS, ...this.vectorOrderKey(b), Op.ExtendS, Op.I64Sub,
+                    Op.F32ConvertI64S, Op.I32ReinterpretF32, ...put(2),
+                    ...get(2), ...signBit, Op.And, ...constant(0x3f800000), Op.Or, ...constant(0),
+                    ...get(2), ...(clampNegative ? [...constant(0), Op.GtS] : []), Op.Select);
+            } else {
+                code.push(...this.floatFromVectorBits(a, false), ...this.floatFromVectorBits(b, false),
+                    op === 'vslt' ? Op.F32Lt : Op.F32Ge, Op.F32ConvertI32S, Op.I32ReinterpretF32);
+            }
+        }
+        return this.storeVector(code, d, maskedLanes);
+    }
+
     private arithmeticBits(nanSign: number[] = []) {
         const result = this.firstFloatLocal;
         return [
@@ -1090,9 +1133,10 @@ class BlockEmitter {
         const sign = name === 'vneg' || name === 'vabs';
         const arithmetic = vectorArithmetic.has(name);
         const minMax = name === 'vmin' || name === 'vmax';
+        const setCompare = vectorSetComparisons.has(name);
         const compare = name === 'vcmp';
         const move = name === 'vmov', toFloat = name === 'vi2f';
-        const readsLaneBits = sign || arithmetic || minMax || move || toFloat;
+        const readsLaneBits = sign || arithmetic || minMax || setCompare || move || toFloat;
         if (!readsLaneBits && !compare && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
@@ -1101,7 +1145,7 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if (!compare && ((!arithmetic && (d & 0x55)) || (d && !readsLaneBits))) return;
+        if (!compare && ((!arithmetic && !setCompare && (d & 0x55)) || (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -1118,6 +1162,7 @@ class BlockEmitter {
         const consumerFallback = compare ? transfer(Transfer.Compare, op.PC, constant(op.instruction.IDATA)) : call(op);
         const fallback = [...prefixes.flatMap(call), ...consumerFallback];
         const fast = compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
+            setCompare ? this.vectorSetCompare(op, s, t, d) :
             move ? this.vectorMove(op, s, d) : toFloat ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
@@ -1386,6 +1431,7 @@ class BlockEmitter {
             else if (op === 'vrndi' || op === 'vrndf1' || op === 'vrndf2') {
                 fast = this.vectorRandom(di, op === 'vrndi' ? 0 : op === 'vrndf1' ? 0x3f800000 : 0x40000000);
             } else if (op === 'vdiv') fast = this.vectorDivide(di, 0xe4, 0xe4, 0);
+            else if (vectorSetComparisons.has(op)) fast = this.vectorSetCompare(di);
             else if (this.tableBytes >= mathTablesSize && (op === 'vrcp' || op === 'vrsq' || op === 'vsqrt')) {
                 fast = this.vectorUnaryMath(di, op === 'vrcp' ? RootOperation.Reciprocal :
                     op === 'vrsq' ? RootOperation.ReciprocalSqrt : RootOperation.Sqrt, rootImport);
@@ -1626,7 +1672,7 @@ class BlockEmitter {
                 const op = instructions[end];
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
-                const sequence = op && (this.shared || op.type.name === 'vdiv') &&
+                const sequence = op && (this.shared || op.type.name === 'vdiv' || vectorSetComparisons.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
                     body.push(...sequence);
@@ -1653,6 +1699,7 @@ class BlockEmitter {
                 case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':
+                case 'vslt': case 'vsge': case 'vscmp':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
                 case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
