@@ -1,4 +1,5 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {Iso} from '../../src/format/iso';
 import {Psf} from '../../src/format/psf';
@@ -23,6 +24,49 @@ function makePbp(executable: ArrayBuffer, sfo: ArrayBuffer) {
 describe('PSP boot chunks', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`classifies firmware boot API types through the guest import on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {call} = syscallFixture(interpreted, context);
+            const init = (nid: number) => call('InitForKernel', nid);
+            const applicationType = 0x7233B5BC;
+            assert.equal(init(applicationType), 0x200);
+
+            // A launch API can describe a different mode from the executable's device.
+            context.executablePath = 'disc0:/PSP_GAME/SYSDIR/EBOOT.BIN';
+            for (const [type, apiTypes] of [
+                [0x100, [0x000, 0x117, 0x119, 0x161, 0x200, 0x210, 0x220, 0x300]],
+                [0x110, [0x121, 0x140, 0x151]],
+                [0x200, [0x110, 0x111, 0x112, 0x113, 0x114, 0x115, 0x116, 0x118, 0x120, 0x122, 0x123, 0x124, 0x125, 0x126,
+                    0x130, 0x131, 0x132, 0x133, 0x141, 0x142, 0x145, 0x152, 0x153, 0x156, 0x160, 0x170, 0x171]],
+                [0x300, [0x144, 0x155]],
+                [0x400, [0x143, 0x154]],
+            ] as const) {
+                for (const apiType of apiTypes) {
+                    context.loadExecApiType = apiType;
+                    assert.equal(init(0x7A2333AD), apiType);
+                    assert.equal(init(applicationType), type, `Application type for API 0x${apiType.toString(16)}`);
+                }
+            }
+        });
+
+        it(`classifies a frontend flash launch from its guest boot path on the ${backend}`, async () => {
+            const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            let resumeScheduler: (() => void) | undefined;
+            emulator.onRuntimeStarted = () => { resumeScheduler = emulator.context.threadManager.pauseForSnapshot(); };
+            try {
+                await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), 'simple.prx', undefined,
+                    'flash0:/vsh/module/simple.prx');
+                const {call} = syscallFixture(interpreted, emulator.context);
+                assert.equal(call('InitForKernel', 0x7A2333AD), 0);
+                assert.equal(call('InitForKernel', 0x7233B5BC), 0x100);
+            } finally {
+                emulator.stop();
+                resumeScheduler?.();
+            }
+        });
+
         it(`exposes the actual PBP and UMD boot metadata through guest imports on the ${backend}`, async () => {
             const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
             const sfo = Psf.encode({TITLE: {value: 'Boot chunk test'}, CATEGORY: {value: 'MG'}, DISC_ID: {value: 'TEST00001'}});
@@ -50,6 +94,7 @@ describe('PSP boot chunks', () => {
                     const owner = threadManager.create('InitForKernel test', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
                     const {memory, call, state} = syscallFixture(interpreted, context, owner.state);
                     const init = (nid: number, ...args: number[]) => call('InitForKernel', nid, ...args);
+                    assert.equal(init(0x7233B5BC), 0x200);
                     const blockHead = (id: number) => call('SysMemForKernel', 0x9D9A5BA1, id);
                     const get = 0x2C6E9FE9, register = 0x1D3256BA, release = 0xCE88E870, initSfo = 0xD83A9BD7;
                     const sizeOut = 0x08900000;

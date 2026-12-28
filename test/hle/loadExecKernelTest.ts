@@ -16,9 +16,12 @@ describe('PSP kernel LoadExec', () => {
             {source: 'disc emulation', apiType: 0x123, oldBoot: 0x20, boot: 0x40},
             {source: 'guest memory', apiType: 0x130, oldBoot: 0x30, boot: 0x30},
             {source: 'SystemCtrl', apiType: 0x152, oldBoot: 0x50, boot: 0x50},
+            {source: 'SystemCtrl in updater mode', apiType: 0x151, oldBoot: 0x50, boot: 0x50, applicationType: 0x110},
+            {source: 'SystemCtrl in application mode', apiType: 0x143, oldBoot: 0x40, boot: 0x40, applicationType: 0x400},
+            {source: 'SystemCtrl in POPS mode', apiType: 0x144, oldBoot: 0x40, boot: 0x40, applicationType: 0x300},
             {source: 'a user executable', apiType: 0x110, oldBoot: 0x20, boot: 0x20},
         ];
-        for (const {source, apiType, oldBoot, boot} of launches) it(`replaces the runtime from ${source} on the ${backend}`, async () => {
+        for (const {source, apiType, oldBoot, boot, applicationType = 0x200} of launches) it(`replaces the runtime from ${source} on the ${backend}`, async () => {
             const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -55,7 +58,7 @@ describe('PSP kernel LoadExec', () => {
                     context.fileManager.host0Directory = new Uri('disc0:/keep');
                     memory.writeBytes(image, executable);
                     launch = () => exec(nid, executable.byteLength, image, parameters);
-                } else if (source === 'SystemCtrl') {
+                } else if (source.startsWith('SystemCtrl')) {
                     memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
                     for (const nid of [0xABA7F1B0, 0xAF22D576]) {
                         assert.equal(await invoke('SystemCtrlForKernel', nid, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
@@ -97,7 +100,8 @@ describe('PSP kernel LoadExec', () => {
                         const file = init(0xA6E71B93);
                         fileName = file ? memory.readStringz(file) : '';
                         assert.equal(init(0xA6E71B93), file);
-                        bootValues = [init(0x7A2333AD), init(0x27932388), init(0x9D33A110), init(0xEE67E450), init(0x977A0F90)];
+                        bootValues = [init(0x7A2333AD), init(0x27932388), init(0x9D33A110), init(0xEE67E450), init(0x977A0F90),
+                            init(0x7233B5BC)];
                     }
                 };
                 await launch();
@@ -111,12 +115,13 @@ describe('PSP kernel LoadExec', () => {
                 }
                 assert.equal(argument, 'test argument\0');
                 assert.equal(fileName, source === 'guest memory' ? '' : 'disc0:/simple.prx');
-                assert.equal(bootValues?.join(','), [apiType, oldBoot, boot, boot, boot].join(','));
+                assert.equal(bootValues?.join(','), [apiType, oldBoot, boot, boot, boot, applicationType].join(','));
                 for (let step = 0; step < 100 && !output.join('').includes('Hello world!'); step++) await waitAsync(10);
                 assert.equal(output.join('').trim(), 'Hello world!');
                 const afterBoot = syscallFixture(interpreted, emulator.context);
                 assert.equal(afterBoot.call('InitForKernel', 0xA6E71B93), 0);
                 assert.equal(afterBoot.call('InitForKernel', 0x7A2333AD), apiType);
+                assert.equal(afterBoot.call('InitForKernel', 0x7233B5BC), applicationType);
             } finally {
                 emulator.stop();
                 resumeScheduler();

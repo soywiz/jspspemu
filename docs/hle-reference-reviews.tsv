@@ -431,7 +431,7 @@ SystemCtrlForKernel	0xEB74FE45	Privilege model unverified	PPSSPP stores a report
 IoFileMgrForKernel	0xAB96437F	Verified local behavior	Device command 0x100 waits for queued Memory Stick storage operations or invokes the registered guest driver's device-control callback with the four-byte flag.
 IoFileMgrForUser	0xAB96437F	Verified local behavior	Device command 0x100 waits for queued Memory Stick storage operations or invokes the registered guest driver's device-control callback with the four-byte flag.
 ExceptionManagerForKernel	0x565C0B0E	Local placeholder	The return value leaves the default exception handler unset. Verified guest exception frames and dispatch are unavailable.
-InitForKernel	0x7233B5BC	Partial local behavior	The fixed game application type matches PSP titles. The loaded application type cannot report a POPS or VSH boot.
+InitForKernel	0x7233B5BC	Verified local behavior	The guest query classifies the recorded launch according to the firmware Init table, including VSH, updater, game, POPS, and application modes. It reports boot metadata independently of the availability of the matching firmware runtime. See https://github.com/uofw/uofw/blob/master/src/kd/init/init.c.
 sceDisplay	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
 sceDisplay_driver	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
 sceImpose	0x9BA61B49	Partial local behavior	The game path reports no HOME presses, as in PPSSPP. The POPS path needs a running POPS guest and its HOME input route.

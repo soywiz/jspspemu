@@ -13,6 +13,14 @@ enum BootDevice {
     Flash3 = 0x80,
 }
 
+enum ApplicationType {
+    Vsh = 0x100,
+    Updater = 0x110,
+    Game = 0x200,
+    Pops = 0x300,
+    App = 0x400,
+}
+
 const CHUNK_COUNT = 16;
 const EMPTY_CHUNK = -1;
 const VSH_PARAM_CHUNK = 0;
@@ -142,6 +150,32 @@ export class InitForKernel {
 
     @nativeFunction(0x7233B5BC, 150)
     @I32 sceKernelApplicationType() {
-        return 0x200; // PSP game key configuration, used by the game's ELF loader.
+        // A runtime created without a launch record uses the PSP game configuration.
+        if (this.context.loadExecApiType === undefined && !this.context.executablePath) return ApplicationType.Game;
+
+        // Init classifies the boot API independently of the executable's module attributes.
+        switch (this.sceKernelInitApitype()) {
+            case LoadExecApiType.DiscUpdater:
+            case LoadExecApiType.Ms1:
+            case LoadExecApiType.Ef1:
+                return ApplicationType.Updater;
+            case LoadExecApiType.Ms4:
+            case LoadExecApiType.Ef4:
+                return ApplicationType.App;
+            case LoadExecApiType.Ms5:
+            case LoadExecApiType.Ef5:
+                return ApplicationType.Pops;
+
+            case LoadExecApiType.GameEboot: case LoadExecApiType.GameBoot:
+            case 0x112: case 0x113: case 0x114: case 0x115: case 0x116: case 0x118:
+            case LoadExecApiType.Disc: case 0x122: case LoadExecApiType.DiscEmuMs1: case 0x124: case 0x125: case 0x126:
+            case LoadExecApiType.UsbWlan: case 0x131: case 0x132: case 0x133:
+            case LoadExecApiType.Ms2: case 0x142: case 0x145:
+            case LoadExecApiType.Ef2: case 0x153: case 0x156:
+            case 0x160: case 0x170: case 0x171:
+                return ApplicationType.Game;
+            default:
+                return ApplicationType.Vsh;
+        }
     }
 }
