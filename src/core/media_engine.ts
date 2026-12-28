@@ -15,6 +15,7 @@ const bootAddress = 0x1fc00000;
 const sysregAddress = 0x1c100000;
 const interruptAddress = 0x1c300000;
 const protectionAddress = 0x1c000000;
+const semaphoreRegister = 0x48;
 const resetRegister = 0x4c;
 const busClockRegister = 0x50;
 const avcPowerRegister = 0x70;
@@ -149,6 +150,24 @@ export class MediaEngine implements WordMmio {
         return Number((previous & bit) !== 0);
     }
 
+    tryLockSemaphore(memory: Memory) {
+        const ownerBit = memory === this.memory ? 2 : 1;
+        this.writeSemaphore(ownerBit, ownerBit);
+        return this.system[semaphoreRegister >>> 2] === ownerBit ? 0 : -1;
+    }
+
+    unlockSemaphore(memory: Memory) {
+        this.writeSemaphore(0, memory === this.memory ? 2 : 1);
+        return 0;
+    }
+
+    private writeSemaphore(value: number, ownerBit: number) {
+        const index = semaphoreRegister >>> 2;
+        const otherBit = 3 ^ ownerBit;
+        if (!(value & ownerBit)) this.system[index] &= ~ownerBit;
+        else if (!(this.system[index] & otherBit)) this.system[index] |= ownerBit;
+    }
+
     setAvcPower(enabled: boolean) {
         const power = this.system[avcPowerRegister >>> 2];
         if (enabled !== !!(power & avcPower)) {
@@ -191,6 +210,10 @@ export class MediaEngine implements WordMmio {
             this.audioFifo.write(audioOffset, value, this.clock.microseconds);
             return true;
         }
+        if (systemOffset === semaphoreRegister) {
+            this.writeSemaphore(value, 1);
+            return true;
+        }
         const previous = this.system[systemOffset >>> 2];
         this.system[systemOffset >>> 2] = value;
         if (systemOffset === resetRegister) {
@@ -221,6 +244,10 @@ export class MediaEngine implements WordMmio {
     }
 
     writeMediaWord(address: number, value: number) {
+        if (address === sysregAddress + semaphoreRegister) {
+            this.writeSemaphore(value, 2);
+            return true;
+        }
         const protectionOffset = address - protectionAddress;
         if (protectionOffset >= 0 && protectionOffset < this.protection.byteLength) {
             this.protection[protectionOffset >>> 2] = value;

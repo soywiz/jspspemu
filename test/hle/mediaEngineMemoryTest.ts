@@ -159,6 +159,80 @@ describe('PSP Media Engine power', () => {
                 emulator.stop();
             }
         });
+
+        it(`arbitrates the shared system semaphore between the main CPU and Media Engine on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const {state: mainCpu} = threadManager.create('System register semaphore', 0, 0x20, 0x2000);
+                const {memory, call, modules} = syscallFixture(interpreted, context, mainCpu);
+                const sysreg = (nid: number) => call('sceSysreg_driver', nid);
+                const acquire = [0x0143E8A8, 0x45596E3F, 0x4643F826, 0x461B8077, 0xD83733C9];
+                const release = [0xDB97C70E, 0x0CFD5A8A, 0x314A489C, 0x0E6301D0, 0xE65B0490];
+                const semaphore = 0xbc100048, reset = 0xbc10004c, entry = 0xbfc00040, result = 0xbfc00200;
+                for (const nid of acquire) {
+                    assert.equal(sysreg(nid), 0);
+                    assert.equal(memory.lwu(semaphore), 1);
+                    assert.equal(sysreg(nid), 0);
+                    memory.sw(semaphore, 0);
+                }
+                for (const nid of release) {
+                    assert.equal(sysreg(acquire[0]), 0);
+                    assert.equal(sysreg(nid), 0);
+                    assert.equal(memory.lwu(semaphore), 0);
+                }
+
+                const meSyscall = (nid: number) => {
+                    const fn = modules.getByName('sceSysreg_driver').getByNid(nid)!;
+                    return (mainCpu.syscallManager.register(fn) << 6) | 0x0c;
+                };
+                const meAcquire = meSyscall(acquire[0]), meRelease = meSyscall(release[0]);
+                const runMediaProgram = (...operations: number[]) => {
+                    const program = [
+                        ...operations,
+                        0x3c1abfc0, 0xaf420200, // Store v0 in the boot mailbox.
+                        0x1000ffff, 0,
+                    ];
+                    program.forEach((word, index) => memory.sw(entry + index * 4, word));
+                    memory.sw(result, 0x13579bdf);
+                    memory.sw(reset, 4);
+                    memory.sw(reset, 0);
+                    clock.advanceMicroseconds(500);
+                    while (clock.runDue()) { }
+                    return memory.lwu(result);
+                };
+
+                assert.equal(sysreg(acquire[0]), 0);
+                assert.equal(runMediaProgram(meAcquire), 0xffffffff);
+                assert.equal(runMediaProgram(meRelease), 0);
+                assert.equal(memory.lwu(semaphore), 1);
+                assert.equal(sysreg(release[0]), 0);
+
+                assert.equal(runMediaProgram(meAcquire), 0);
+                assert.equal(memory.lwu(semaphore), 2);
+                assert.equal(sysreg(acquire[0]), 0xffffffff);
+                assert.equal(sysreg(release[0]), 0);
+                assert.equal(memory.lwu(semaphore), 2);
+                memory.sw(semaphore, 3);
+                assert.equal(memory.lwu(semaphore), 2);
+                assert.equal(runMediaProgram(meRelease), 0);
+                assert.equal(memory.lwu(semaphore), 0);
+                memory.sw(semaphore, 2);
+                assert.equal(memory.lwu(semaphore), 0);
+                // The Media Engine can also take its own bit with a raw register write.
+                assert.equal(runMediaProgram(0x3c09bc10, 0x240a0002, 0xad2a0048, 0x8d220048), 2);
+                assert.equal(sysreg(acquire[0]), 0xffffffff);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
     }
 
     it('updates the DMACPlus clock and the AVC power and reset registers through their driver imports', () => {

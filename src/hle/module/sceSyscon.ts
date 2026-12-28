@@ -1,8 +1,9 @@
+import type {CpuState} from '../../core/cpu/cpu_core';
 import {pspModelForMemory} from '../../core/psp_model';
 import type {EmulatorContext} from '../../emu/context';
 import type {Stream} from '../../global/stream';
 import {SceKernelErrors} from '../SceKernelErrors';
-import {I32, nativeFunction, PTR, U32} from '../utils';
+import {CPUSTATE, I32, nativeFunction, PTR, U32} from '../utils';
 
 export class sceSyscon_driver {
     constructor(private context: EmulatorContext) { }
@@ -121,6 +122,20 @@ export class sceSysreg_driver {
         if (value !== 0 && value !== 1) return SceKernelErrors.ERROR_INVALID_VALUE;
         return this.context.mediaEngine.setSystemBit(0x60, 1 << 18, value !== 0);
     }
+
+    @nativeFunction(0x0143E8A8, 660)
+    @nativeFunction(0x45596E3F, 660)
+    @nativeFunction(0x4643F826, 660)
+    @nativeFunction(0x461B8077, 660)
+    @nativeFunction(0xD83733C9, 660)
+    @I32 sceSysregSemaTryLock(@CPUSTATE state: CpuState) { return this.context.mediaEngine.tryLockSemaphore(state.memory); }
+
+    @nativeFunction(0xDB97C70E, 660)
+    @nativeFunction(0x0CFD5A8A, 660)
+    @nativeFunction(0x314A489C, 660)
+    @nativeFunction(0x0E6301D0, 660)
+    @nativeFunction(0xE65B0490, 660)
+    @I32 sceSysregSemaUnlock(@CPUSTATE state: CpuState) { return this.context.mediaEngine.unlockSemaphore(state.memory); }
 
     private setIndexedBit(register: number, bit: number, index: number) {
         if (index !== 0 && index !== 1) return SceKernelErrors.ERROR_INVALID_INDEX;
