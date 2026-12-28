@@ -115,6 +115,7 @@ interface HttpProxyAuthentication {
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
 const operations = new WeakMap<HttpRequest, HttpOperation>();
 const cookieOperations = new WeakMap<sceHttp, object>();
+const systemRequests = new WeakMap<sceHttp, Set<HttpRequest>>();
 
 export class sceHttp {
     private initialized = false;
@@ -138,11 +139,17 @@ export class sceHttp {
 
     @nativeFunction(0xD1C8945E, 150)
     @I32 sceHttpEnd() {
-        this.stop();
+        this.resetGuestSession();
         return 0;
     }
 
     stop() {
+        for (const request of systemRequests.get(this) ?? []) this.cancel(request);
+        systemRequests.delete(this);
+        this.resetGuestSession();
+    }
+
+    private resetGuestSession() {
         for (const object of this.objects.values()) {
             if (object.kind === HttpKind.Request) this.disposeRequest(object);
         }
@@ -156,6 +163,50 @@ export class sceHttp {
         this.proxyAuthEnabled = false;
         this.poolSize = undefined;
         this.initialized = false;
+    }
+
+    getPublicResource(url: URL, userAgent: string, limit: number, timeout: number, thread: Thread) {
+        if (url.protocol !== 'http:' || url.username.length || url.password.length) return Errors.ERROR_HTTP_INVALID_URL;
+        if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const inet = this.context.netManager?.inet;
+        if (!inet) return Errors.ERROR_HTTP_NETWORK;
+
+        const request: HttpRequest = {
+            kind: HttpKind.Request, connectionId: -1, url: url.href, version: 1, method: 0,
+            contentLength: Integer64.fromNumber(0), headers: new Map([['user-agent', [userAgent]], ['accept', ['*/*']]]),
+        };
+        const operation: HttpOperation = {};
+        operations.set(request, operation);
+        let active = systemRequests.get(this);
+        if (!active) systemRequests.set(this, active = new Set());
+        active.add(request);
+
+        const cancel = () => this.cancel(request);
+        const cancelTimer = thread.manager.clock.schedule(timeout, cancel);
+        const receive = () => this.receive(request, inet, thread, operation);
+        let drained = false;
+        const body = this.sendMessage({request, inet, thread, operation}, {
+            url, method: 0, keepAlive: false, includePrivateHeaders: false,
+        }).then(async ({response, input}) => {
+            if (response.status !== 200 || (response.contentLength ?? 0) > limit) return;
+            const bytes = new Uint8Array(limit);
+            let length = 0;
+            while (response.mode !== 'complete') {
+                const chunk = await readHttpBody(response, input, limit - length + 1, receive);
+                if (chunk.length > limit - length) return;
+                bytes.set(chunk, length);
+                length += chunk.length;
+            }
+            if (operation.error !== undefined) return;
+            drained = true;
+            return bytes.subarray(0, length);
+        }).catch(() => undefined).finally(() => {
+            cancelTimer();
+            this.closeSocket(request, !drained);
+            operations.delete(request);
+            active.delete(request);
+        });
+        return {body, cancel, owner: inet};
     }
 
     @nativeFunction(0x9B1F1F36, 150)
