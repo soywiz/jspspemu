@@ -1,3 +1,4 @@
+import {create, Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {sceUsb, sceUsbCam} from '../../src/hle/module/sceUsbCam';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -20,6 +21,54 @@ function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) =
 describe('USB camera', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`tracks host USB power and driver state through both PSP libraries on the ${backend}`, () => {
+            for (const slim of [false, true]) {
+                const emulator = new Emulator(create(Memory.STANDARD_RAM_SIZE * (slim ? 2 : 1)));
+                emulator.interpreted = interpreted;
+                emulator.start();
+                try {
+                    emulator.setBatteryInfo({charging: false, level: 0.6, lifetime: 3600});
+                    const thread = emulator.context.threadManager.create('USB host connection', 0, 0x20, 0x2000);
+                    const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                    const usb = (nid: number, ...args: number[]) => call('sceUsb', nid, ...args);
+                    const driver = (nid: number, ...args: number[]) => call('sceUsb_driver', nid, ...args);
+                    const charging = () => call('scePower', 0x1E490401);
+                    const bus = 0x08830000, product = 0x1c8;
+                    memory.getPointerStream(bus, 32)!.writeStringz('USBBusDriver');
+                    assert.equal(usb(0x112CC951, bus), 2);
+                    assert.equal(driver(0xAE5DE6AF, bus, 0, 0), 0);
+                    assert.equal(driver(0x112CC951, bus), 1);
+                    assert.equal(driver(0xE20B23A6, product, 1), 0);
+                    assert.equal(usb(0xC21645A4), 0x212);
+                    assert.equal(charging(), 0);
+                    usb(0x5BE0E002, 0x20, 0, 0);
+                    assert.ok(thread.waitingPromise);
+                    emulator.setUsbHostConnection(true, false);
+                    assert.equal(thread.waitingPromise, null);
+                    assert.equal(thread.state.V0, 0x222);
+                    assert.equal(driver(0xC21645A4), 0x222);
+                    assert.equal(charging(), 0);
+                    emulator.setUsbHostConnection(true);
+                    assert.equal(charging(), Number(slim));
+                    assert.equal(call('scePower', 0x87440F5E), 0);
+                    assert.equal(usb(0x586DB82C, product), 0);
+                    assert.equal(charging(), 0);
+                    assert.equal(usb(0xE20B23A6, product, 1), 0);
+                    assert.equal(charging(), Number(slim));
+                    emulator.setUsbHostConnection(false);
+                    assert.equal(charging(), 0);
+                    emulator.setUsbHostConnection(true);
+                    assert.equal(charging(), Number(slim));
+                    assert.equal(driver(0xC572A9C8, product), 0);
+                    assert.equal(driver(0xC21645A4), 0x122);
+                    assert.equal(charging(), 0);
+                    assert.equal(usb(0xC2464FA0, bus, 0, 0), 0);
+                    assert.equal(usb(0x112CC951, bus), 2);
+                    assert.equal(usb(0xC21645A4), 0x80243007);
+                } finally { emulator.stop(); }
+            }
+        });
+
         it(`waits for PSP USB state changes and timeout on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -63,6 +112,13 @@ describe('USB camera', () => {
                 assert.equal(thread.waitingPromise, null);
                 assert.equal(thread.state.V0 >>> 0, 0x80243008);
                 assert.equal(memory.lwu(timeout), 0);
+                memory.sw(timeout, 100000);
+                usb(0x616F2B61, 0x20, 1, timeout);
+                assert.ok(thread.waitingPromise);
+                assert.equal(control('sceUsb_driver', 0x1C360735), 0);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0 >>> 0, 0x80243009);
+                assert.ok(memory.lwu(timeout) > 0);
             } finally {
                 emulator.stop();
                 resumeScheduler();

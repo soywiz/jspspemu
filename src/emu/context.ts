@@ -183,6 +183,7 @@ export class EmulatorContext {
     camera?: CameraPort;
     microphone?: MicrophonePort;
     gps?: GpsPort;
+    usbHostConnection = {connected: false, powered: false};
     usb?: sceUsb;
     usbCam?: sceUsbCam;
     usbGps?: sceUsbGps;

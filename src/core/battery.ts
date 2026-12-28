@@ -3,6 +3,7 @@ export class Battery {
     static readonly lowPercent = 12;
     static readonly suspendPercent = 4;
 	public charging: boolean = true
+    usbPower = false;
 	public level: number = 1
 	public lifetime: number = 3 * 3600
 	
@@ -10,7 +11,7 @@ export class Battery {
     get isLowBattery() { return this.percent <= Battery.lowPercent; }
 	
 	get chargingType() {
-		return <ChargingEnum>(+this.charging);
+		return <ChargingEnum>(+(this.charging || (this.usbPower && this.level < 1)));
 	}
 	
 	get iconStatus() {

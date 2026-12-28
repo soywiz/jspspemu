@@ -382,6 +382,7 @@ export class Emulator {
         this.camera.close();
         this.microphone.close();
         this.gps.close();
+        this.battery.usbPower = false;
         this.dismissSystemMessages?.();
         this.savedStates.clear();
         this.persistentState = undefined;
@@ -424,6 +425,11 @@ export class Emulator {
         this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.batteryChanged(acChanged, lowChanged);
     }
 
+    setUsbHostConnection(connected: boolean, powered = connected) {
+        this.context.usbHostConnection = {connected, powered: connected && powered};
+        this.context.usb?.updateState();
+    }
+
     private startRuntime(replaceProgram: boolean, mainRamSize?: number) {
         const previous = replaceProgram ? this.context : undefined;
         const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
@@ -435,6 +441,7 @@ export class Emulator {
         if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
+        if (previous?.usbHostConnection) this.context.usbHostConnection = previous.usbHostConnection;
         this.context.camera = this.camera;
         this.context.microphone = this.microphone;
         this.context.gps = this.gps;

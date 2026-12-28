@@ -247,6 +247,8 @@ sceSysreg_driver	0x3A98CABB	Reference placeholder	PPSSPP names the popsman impor
 sceSysreg_driver	0x923509A1	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.
 sceSysreg_driver	0x9EBB3C43	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.
 sceSysreg_driver	0xC36775AD	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.
+sceUsb	0x112CC951	Verified local behavior	The SDK documents started and stopped driver states. Both firmware libraries report them for the same virtual bus and its driver set.
+sceUsb	0x1C360735	Verified local behavior	The driver and user aliases cancel queued USB state waits with the USB cancellation status and preserve remaining timeout.
 sceUsb	0x4E537366	Reference placeholder	Both references leave the driver-list output unpopulated.
 sceUsb	0x8BFC3DE8	Firmware ABI unverified	PPSSPP leaves a one-argument call inert. Jpcsp guesses a three-argument callback registration. The firmware signature has not been established.
 sceUsbAcc	0x0CD7D4AA	Reference placeholder	PPSSPP returns success without device information. Jpcsp clears eight bytes of an unknown structure.
@@ -364,7 +366,7 @@ sceSyscon	0x672B79E8	Unsupported guest subsystem	The callback depends on a PSP h
 sceSyscon	0xD6C2FD5F	Unsupported guest subsystem	The physical UMD lid switch drives the callback. Mounting a file supplies virtual disc data without a lid signal.
 sceSyscon	0xD76A105E	Unsupported guest subsystem	The callback listens for the physical power switch. The emulator's session lifecycle has no guest-visible switch line.
 sceSyscon	0xE19BC2DF	Unsupported guest subsystem	The callback depends on a Bluetooth switch edge. JSPspEmu has no emulated Bluetooth adapter.
-sceUsb	0xE20B23A6	Partial reference behavior	Jpcsp performs USB activation, including the PSP communication driver notification, and ignores the charging argument. JSPspEmu has no USB cable power source model.
+sceUsb	0xE20B23A6	Partial local behavior	Both firmware libraries activate USB and honor the virtual host cable's power on the PSP-2000 model. Physical charging behavior and upstream USB data transfer remain unverified.
 SysMemForKernel	0x02AEA33F	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
 SysMemForKernel	0x25A760F0	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
 SysMemForKernel	0x310802A9	Unsupported guest subsystem	Both references forward registration to POPS. JSPspEmu has no POPS firmware runtime to invoke the callback.

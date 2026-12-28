@@ -1,4 +1,5 @@
 import type {CameraFormat, CameraImageControls} from '../../core/camera';
+import {pspModelForMemory} from '../../core/psp_model';
 import type {EmulatorContext} from '../../emu/context';
 import {AcceptCallbacks} from '../../global/utils';
 import type {Stream} from '../../global/stream';
@@ -10,6 +11,7 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 
 const cameraProduct = 0x282;
 const microphoneProduct = 0x25B;
+const busDriver = 'USBBusDriver';
 
 interface UsbStateRequest { mask: number; mode: number; }
 
@@ -19,6 +21,7 @@ export class sceUsb {
     ) => usb.matchState(request));
     private drivers = new Set<string>();
     private product = 0;
+    private chargeRequested = false;
     private waiters?: KernelWaitQueue<UsbStateRequest>;
 
     constructor(private context: EmulatorContext) { context.usb = this; }
@@ -33,7 +36,7 @@ export class sceUsb {
     @nativeFunction(0xC2464FA0, 150)
     @I32 sceUsbStop(@STRING driver: string, @U32 size: number, @U32 args: number) {
         this.drivers.delete(driver);
-        if (!this.drivers.size || driver === 'USBCamDriver' || driver === 'USBBusDriver' ||
+        if (!this.drivers.size || driver === 'USBCamDriver' || driver === busDriver ||
                 (this.product === microphoneProduct && driver === 'USBMicDriver')) {
             this.sceUsbDeactivate(this.product);
         }
@@ -43,8 +46,14 @@ export class sceUsb {
 
     @nativeFunction(0x586DB82C, 150)
     @I32 sceUsbActivate(@U32 product: number) {
+        return this.sceUsbActivateWithCharging(product, 0);
+    }
+
+    @nativeFunction(0xE20B23A6, 280)
+    @I32 sceUsbActivateWithCharging(@U32 product: number, @U32 charging: number) {
         if (this.product && this.product !== product) this.sceUsbDeactivate(this.product);
         this.product = product;
+        this.chargeRequested = charging !== 0;
         if (product === cameraProduct) {
             this.context.moduleManager.getByName('sceUsbCam').getInstance(sceUsbCam)!.activate();
         }
@@ -57,6 +66,7 @@ export class sceUsb {
     @I32 sceUsbDeactivate(@U32 product: number) {
         if (this.product === product) {
             this.product = 0;
+            this.chargeRequested = false;
             if (product === cameraProduct) this.context.usbCam?.deactivate();
             if (product === microphoneProduct) this.context.microphone?.release('audio');
             this.updateState();
@@ -67,11 +77,21 @@ export class sceUsb {
     @nativeFunction(0xC21645A4, 150)
     @I32 sceUsbGetState() { return this.currentState() || 0x80243007; }
 
+    @nativeFunction(0x112CC951, 150)
+    @I32 sceUsbGetDrvState(@STRING driver: string | null) {
+        if (!driver) return Errors.ERROR_INVALID_POINTER;
+        return this.drivers.has(driver) ? 1 : 2;
+    }
+
+    private get hostConnected() {
+        return this.context.usbHostConnection?.connected && this.drivers.has(busDriver);
+    }
+
     private currentState() {
         if (!this.drivers.size) return 0;
         const microphone = this.product === microphoneProduct && this.drivers.has('USBMicDriver') ? this.context.microphone : undefined;
         microphone?.offer();
-        const connected = (this.product === cameraProduct && this.context.camera?.connected) || microphone?.connected;
+        const connected = this.hostConnected || (this.product === cameraProduct && this.context.camera?.connected) || microphone?.connected;
         return 2 | (connected ? 0x20 : 0x10) | (this.product ? 0x200 : 0x100);
     }
 
@@ -81,6 +101,10 @@ export class sceUsb {
     }
 
     updateState() {
+        if (this.context.battery) {
+            this.context.battery.usbPower = Boolean(this.product && this.chargeRequested && this.hostConnected &&
+                this.context.usbHostConnection.powered && pspModelForMemory(this.context.memory).series > 1);
+        }
         const waiters = this.waiters;
         if (!waiters || !this.context.threadManager.running) return;
         const state = this.currentState();
@@ -117,6 +141,12 @@ export class sceUsb {
     @nativeFunction(0x616F2B61, 150, {disableInsideInterrupt: true})
     @I32 sceUsbWaitStateCB(@U32 mask: number, @U32 mode: number, @PTR timeout: Stream | null, @THREAD thread: Thread) {
         return this.waitState(mask, mode, timeout, thread, AcceptCallbacks.YES);
+    }
+
+    @nativeFunction(0x1C360735, 150)
+    @I32 sceUsbWaitCancel(@THREAD thread: Thread) {
+        const preempt = this.waiters?.finishAll(Errors.ERROR_USB_WAIT_CANCELLED, thread.priority);
+        return thread.rescheduleAfterWake(preempt ?? false);
     }
 }
 

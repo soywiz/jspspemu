@@ -311,7 +311,7 @@ export class scePower {
     @I32 scePowerIsLowBattery() { return +this.context.battery.isLowBattery; }
 	
 	@nativeFunction(0x1E490401, 150)
-    @I32 scePowerIsBatteryCharging() { return +this.context.battery.charging; }
+    @I32 scePowerIsBatteryCharging() { return this.context.battery.chargingType; }
 	
 	// in minutes
 	@nativeFunction(0x8EFB3FA2, 150)

@@ -160,6 +160,9 @@ function registerModules(manager: ModuleManager) {
     manager.registerModule(sceIdStorage);
     manager.registerModule(sceSysEventForKernel);
     manager.registerModule(sceUsbCam);
+    manager.registerAlias('sceUsb_driver', 'sceUsb', [
+        0x112CC951, 0x1C360735, 0x586DB82C, 0x5BE0E002, 0x616F2B61, 0xAE5DE6AF, 0xC21645A4, 0xC2464FA0, 0xC572A9C8, 0xE20B23A6,
+    ]);
     manager.registerModule(sceUsbGps);
 	manager.registerModule(sceLibFont);
 	manager.registerAlias('sceLibFttt', 'sceLibFont');
