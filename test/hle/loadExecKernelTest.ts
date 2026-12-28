@@ -1,0 +1,87 @@
+import {Emulator} from '../../src/emu/emulator';
+import {downloadFileAsync, waitAsync} from '../../src/global/async';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {PspThreadAttributes} from '../../src/hle/manager/thread';
+import {MemoryVfs} from '../../src/hle/vfs/vfs_memory';
+import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
+
+describe('PSP kernel LoadExec', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`replaces the runtime through a VSH file import on the ${backend}`, async () => {
+            const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const context = emulator.context;
+            const resumeScheduler = context.threadManager.pauseForSnapshot();
+            try {
+                const disc = new MemoryVfs();
+                disc.addFile('/simple.prx', executable);
+                context.fileManager.mount('disc0', disc);
+                const thread = context.threadManager.create('VSH launcher', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const {memory, call, modules} = syscallFixture(interpreted, context, thread.state);
+                const path = 0x08830000, parameters = path + 64, argumentsAddress = parameters + 64;
+                memory.getPointerStream(argumentsAddress)!.writeStringz('test argument');
+                memory.getPointerStream(parameters)!.writeUInt32(48).writeUInt32(14).writeUInt32(argumentsAddress);
+                const exec = async (nid: number) => {
+                    call('LoadExecForKernel', nid, path, parameters);
+                    const wait = thread.waitingPromise;
+                    if (wait) await new Promise((resolve, reject) => wait.thenFast(resolve, reject));
+                    return thread.state.V0 >>> 0;
+                };
+                memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
+                for (const nid of [0x28D0D249, 0xD940C83C, 0xF9CFCF2F]) {
+                    assert.equal(await exec(nid), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                    assert.equal(emulator.context, context);
+                    assert.equal(modules.getByName('LoadExecForUser').getByNid(nid), undefined);
+                }
+                memory.sw(parameters + 8, 0);
+                assert.equal(await exec(0xD8320A28), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                memory.sw(parameters + 8, argumentsAddress | 0x80000000);
+                memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
+                const output: string[] = [];
+                context.onStdout.add(value => output.push(value));
+                let argument = '';
+                emulator.onStateSlotsChanged = () => {
+                    const started = emulator.context.threadManager.threads.elements.find(candidate => candidate.name === 'main');
+                    if (started && started.state.getGPR(4) === 14) {
+                        argument = emulator.memory.getPointerStream(started.state.getGPR(5), 14)!.readString(14);
+                    }
+                };
+                await exec(0xD8320A28);
+                assert.ok(emulator.context !== context);
+                assert.equal(emulator.context.executablePath, 'disc0:/simple.prx');
+                assert.equal(argument, 'test argument\0');
+                for (let step = 0; step < 100 && !output.join('').includes('Hello world!'); step++) await waitAsync(10);
+                assert.equal(output.join('').trim(), 'Hello world!');
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
+        it(`exits through a VSH kernel alias on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const resumeScheduler = context.threadManager.pauseForSnapshot();
+            try {
+                const thread = context.threadManager.create('VSH exit', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const {call, modules} = syscallFixture(interpreted, context, thread.state);
+                const kernel = modules.getByName('LoadExecForKernel');
+                for (const nid of [0x08F7166C, 0xA3D5E142, 0x6D302D3D, 0xC3474C2A, 0xFCD765C9, 0x29413885, 0x9C9BB2D8, 0x63D88393]) {
+                    assert.ok(kernel.getByNid(nid));
+                }
+                assert.ok(kernel.getByNid(0x4AC57943) === modules.getByName('LoadExecForUser').getByNid(0x4AC57943));
+                call('LoadExecForKernel', 0xFCD765C9, 0);
+                assert.equal(await context.threadManager.waitExitGameAsync(), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+});

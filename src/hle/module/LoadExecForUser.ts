@@ -29,24 +29,31 @@ export class LoadExecForUser {
 
 	@nativeFunction(0xBD2F1094, 150)
 	@I32 sceKernelLoadExec(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
+		return this.loadExecutable(path, params, thread);
+	}
+
+	loadExecutable(path: string | null, params: number, thread: Thread, kernelAddresses = false) {
 		if (path === null) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
-		const memory = this.context.memory;
-		let args: Uint8Array | undefined;
-		if (params) {
-			if (params >= 0x80000000 || !memory.isValidAddress(params) || memory.availableAfterAddress(params) < 16) {
-				return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-			}
-			if (memory.readUInt32(params) < 16) return Errors.ERROR_KERNEL_ILLEGAL_SIZE;
-			const size = memory.readUInt32(params + 4);
-			const address = memory.readUInt32(params + 8);
-			if (size && (address >= 0x80000000 || !memory.isValidAddress(address) || memory.availableAfterAddress(address) < size)) {
-				return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-			}
-			args = size ? memory.getPointerU8Array(address, size).slice() : new Uint8Array(0);
-		}
+		const args = this.readArguments(params, kernelAddresses);
+		if (typeof args === 'number') return args;
 		return this.context.loadExec?.(path, args) ?? Errors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
+	}
+
+	readArguments(params: number, kernelAddresses: boolean) {
+		if (!params) return undefined;
+		const memory = this.context.memory;
+		if ((!kernelAddresses && params >= 0x80000000) || !memory.isValidRange(params, 16)) {
+			return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		if (memory.readUInt32(params) < 16) return Errors.ERROR_KERNEL_ILLEGAL_SIZE;
+		const size = memory.readUInt32(params + 4);
+		const address = memory.readUInt32(params + 8);
+		if (size && ((!kernelAddresses && address >= 0x80000000) || !memory.isValidRange(address, size))) {
+			return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		return size ? memory.getPointerU8Array(address, size).slice() : new Uint8Array(0);
     }
 
     @nativeFunction(0x4AC57943, 150)

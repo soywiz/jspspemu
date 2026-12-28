@@ -5,6 +5,7 @@ import * as InterruptManager from './module/InterruptManager';
 import * as KDebugForKernel from './module/KDebugForKernel';
 import * as Kernel_Library from './module/Kernel_Library';
 import * as LoadCoreForKernel from './module/LoadCoreForKernel';
+import * as LoadExecForKernel from './module/LoadExecForKernel';
 import * as LoadExecForUser from './module/LoadExecForUser';
 import * as ModuleMgrForUser from './module/ModuleMgrForUser';
 import * as sceAac from './module/sceAac';
@@ -106,6 +107,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(KDebugForKernel);
 	manager.registerModule(Kernel_Library);
 	manager.registerModule(LoadCoreForKernel);
+	manager.registerModule(LoadExecForKernel);
 	manager.registerModule(LoadExecForUser);
 	manager.registerModule(ModuleMgrForUser);
 	manager.registerModule(sceAac);
@@ -197,7 +199,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(UtilsForUser);
 	manager.registerModule(IoFileMgrForUser);
     manager.registerAlias('IoFileMgrForKernel', 'IoFileMgrForUser');
-    manager.registerAlias('LoadExecForKernel', 'LoadExecForUser');
+    manager.registerReexports('LoadExecForKernel', 'LoadExecForUser', [0x05572A5F, 0x2AC9954B, 0xBD2F1094, 0x4AC57943, 0x362A956B]);
     manager.registerAlias('ModuleMgrForKernel', 'ModuleMgrForUser');
     manager.registerAlias('ThreadManForKernel', 'ThreadManForUser');
 	manager.registerModule(ThreadManForUser);
