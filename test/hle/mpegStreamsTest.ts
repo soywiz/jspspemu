@@ -10,13 +10,15 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP MPEG stream controls', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`reads PCM, flushes one stream and changes AVC access unit mode on the ${backend}`, async () => {
+        it(`reads private MPEG streams, flushes a stream and changes AVC mode on the ${backend}`, async () => {
             const videoFile = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/psmfplayer/test.pmf'));
-            const file = new Uint8Array(videoFile.length + 4 * 2048);
+            const file = new Uint8Array(videoFile.length + 7 * 2048);
             const header = new DataView(file.buffer);
             const streamOffset = new DataView(videoFile.buffer).getUint32(8);
             file.set(videoFile.subarray(0, streamOffset));
             const pcmData = Uint8Array.from({length: 160}, (_, index) => index ^ 0x5a);
+            const userdata = [0x12, 0x34, 0x56, 0x78, 0x9a];
+            const userdataHeader = [0, 0, 0, userdata.length + 4, 0xde, 0xad, 0xbe, 0xef];
             const writePrivatePacket = (sector: number, payload: number[], timestamp: number[] = []) => {
                 const length = payload.length + timestamp.length + 3;
                 file.set([0, 0, 1, 0xbd, length >> 8, length & 255, 0x80, timestamp.length ? 0x80 : 0,
@@ -27,11 +29,15 @@ describe('PSP MPEG stream controls', () => {
             writePrivatePacket(1, [0x10, 1, 0, 0, ...pcmData.subarray(0, 72)], [0x21, 0, 5, 0xbf, 0x21]);
             writePrivatePacket(2, [0x10, 1, 0xff, 0xff, ...pcmData.subarray(72)]);
             writePrivatePacket(3, [0x10, 0x11, 0, 4, 0xcc, 0xcc, 0xcc, 0xcc, ...pcmData, ...pcmData]);
-            file.set(videoFile.subarray(streamOffset), streamOffset + 4 * 2048);
-            header.setUint32(12, header.getUint32(12) + 4 * 2048);
-            header.setUint16(0x80, 3);
+            writePrivatePacket(4, [0x20, 0, ...userdataHeader, ...userdata], [0x21, 0, 5, 0xbf, 0x21]);
+            writePrivatePacket(5, [0x21, 0, ...userdataHeader.slice(0, 5)], [0x21, 0, 5, 0xbf, 0x21]);
+            writePrivatePacket(6, [0x21, 0, ...userdataHeader.slice(5), ...userdata]);
+            file.set(videoFile.subarray(streamOffset), streamOffset + 7 * 2048);
+            header.setUint32(12, header.getUint32(12) + 7 * 2048);
+            header.setUint16(0x80, 4);
             header.setUint8(0x92, 0xbd);
             header.setUint16(0xa2, 0xbd10);
+            header.setUint16(0xb2, 0xbd21);
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
             emulator.start();
@@ -60,6 +66,7 @@ describe('PSP MPEG stream controls', () => {
                 const audioAu = handle + 256, videoAu = audioAu + 32, offset = videoAu + 32;
                 const videoOutput = offset + 8, videoStatus = videoOutput + 4;
                 const pcmAu = handle + 512, pcmAttributes = pcmAu + 24, pcmOutput = pcmAu + 64;
+                const dataAu = handle + 1024, dataHeader = dataAu + 24, dataOutput = dataAu + 64;
                 const callback = 0x08840000, work = 0x08900000, ringData = 0x08920000, input = 0x08b00000;
                 memory.writeUint8Array(input, file);
                 new MipsAssembler().assembleToMemory(memory, callback, [
@@ -77,12 +84,26 @@ describe('PSP MPEG stream controls', () => {
                 const atrac = mpeg(0x42560F23, handle, 1, 0);
                 const video = mpeg(0x42560F23, handle, 0, 0);
                 const pcm = mpeg(0x42560F23, handle, 2, 0);
+                const data = mpeg(0x42560F23, handle, 3, 1);
                 assert.equal(mpeg(0x167AFD9E, handle, pcmOutput, pcmAu), 0);
+                assert.equal(mpeg(0x167AFD9E, handle, dataOutput, dataAu), 0);
                 memory.memset(pcmOutput, 0xcc, 164);
+                memory.memset(dataHeader, 0xcc, 8);
+                memory.memset(dataOutput, 0xcc, 16);
                 assert.equal(mpeg(0xB240A59E, ring, 2, capacity), 2);
                 assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), SceKernelErrors.ERROR_MPEG_NO_DATA);
                 assert.equal(memory.lbu(pcmOutput), 0xcc);
-                assert.equal(mpeg(0xB240A59E, ring, 28, capacity), 28);
+                assert.equal(mpeg(0xB240A59E, ring, 4, capacity), 4);
+                assert.equal(mpeg(0x01977054, handle, data, dataAu, dataHeader), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                assert.equal(memory.lbu(dataOutput), 0xcc);
+                assert.equal(memory.lbu(dataHeader), 0xcc);
+                assert.equal(mpeg(0xB240A59E, ring, 24, capacity), 24);
+                assert.equal(mpeg(0x01977054, handle, data, dataAu, dataHeader), 0);
+                assert.equal(memory.getPointerU8Array(dataHeader, 8).join(), userdataHeader.join());
+                assert.equal(memory.getPointerU8Array(dataOutput, userdata.length).join(), userdata.join());
+                assert.equal(memory.lbu(dataOutput + userdata.length), 0xcc);
+                assert.equal(memory.getPointerU32Array(dataAu, 24).join(), `0,90000,4294967295,4294967295,${dataOutput},${userdata.length}`);
+                assert.equal(mpeg(0x01977054, handle, data, dataAu, 0), SceKernelErrors.ERROR_MPEG_NO_DATA);
                 assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), 0);
                 assert.equal(memory.getPointerU32Array(pcmAu, 24).join(), `0,90000,4294967295,4294967295,${pcmOutput},160`);
                 assert.equal(memory.lwu(pcmAttributes), 1);

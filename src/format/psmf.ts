@@ -2,6 +2,7 @@ import {registerStateTypes} from "../global/state_callback";
 export const PSMF_HEADER_SIZE = 2048;
 export const PSMF_FRAME_DURATION = 3003; // 90 kHz clock at 30000/1001 fps
 export const PSMF_AUDIO_DURATION = 4180; // 2048 samples at 44.1 kHz on a 90 kHz clock
+export const PSMF_USERDATA_ES_SIZE = 0xa0000;
 
 export interface PsmfVideoTrack {
     id: number;
@@ -14,7 +15,7 @@ export const enum PsmfStreamType { Avc = 0, Atrac = 1, Pcm = 2, Data = 3, Audio 
 export type PsmfStream =
     | {type: PsmfStreamType.Avc; channel: number; id: number; width: number; height: number; entryOffset: number; entryCount: number}
     | {type: PsmfStreamType.Atrac | PsmfStreamType.Pcm; channel: number; channels: number; frequency: number}
-    | {type: PsmfStreamType.Data; channel: number};
+    | {type: PsmfStreamType.Data; channel: number; userdata: boolean};
 
 // Keep the original stream order for scePsmf, including tracks the player cannot decode.
 export function readPsmfStreams(header: DataView) {
@@ -33,7 +34,7 @@ export function readPsmfStreams(header: DataView) {
             streams.push({type: substream < 0x10 ? PsmfStreamType.Atrac : PsmfStreamType.Pcm,
                 channel: substream & 15, channels: header.getUint8(at + 14), frequency: header.getUint8(at + 15)});
         } else {
-            streams.push({type: PsmfStreamType.Data, channel: substream & 15});
+            streams.push({type: PsmfStreamType.Data, channel: substream & 15, userdata: id === 0xbd && (substream & 0xf0) === 0x20});
         }
     }
     return streams;
@@ -53,15 +54,17 @@ export function readPsmfHeader(data: ArrayBuffer, available: number) {
     const video: PsmfVideoTrack[] = [];
     const audio: number[] = [];
     const pcm: number[] = [];
+    const userdata: number[] = [];
     for (const stream of streams) {
         if (stream.type === PsmfStreamType.Avc) {
             video.push({id: stream.id, width: stream.width,
                 hasEntryPoints: stream.entryOffset !== 0 && stream.entryCount !== 0});
         } else if (stream.type === PsmfStreamType.Atrac) audio.push(stream.channel);
         else if (stream.type === PsmfStreamType.Pcm) pcm.push(stream.channel);
+        else if (stream.type === PsmfStreamType.Data && stream.userdata) userdata.push(stream.channel);
     }
     const startPts = timestamp(0x54);
-    return {offset, size, startPts, duration: timestamp(0x5a) - startPts, video, audio, pcm, pcmTracks: pcm.length};
+    return {offset, size, startPts, duration: timestamp(0x5a) - startPts, video, audio, pcm, pcmTracks: pcm.length, userdata};
 }
 
 export type PsmfHeader = NonNullable<ReturnType<typeof readPsmfHeader>>;
@@ -96,6 +99,7 @@ export interface PsmfAccessUnit {
     pts?: number;
     dts?: number;
     attributes?: number;
+    header?: Uint8Array;
 }
 
 class PsmfPayloadOffsets {
@@ -296,6 +300,55 @@ export class PsmfPcmReader {
     }
 }
 
+/** Reads length-prefixed userdata from private stream 0x20 through 0x2f. */
+export class PsmfUserdataReader {
+    private bytes = new Uint8Array(0);
+    private offset = 0;
+    private readonly payloads = new PsmfPayloadOffsets();
+    private synchronized = false;
+    private pts?: number;
+    private dts?: number;
+
+    constructor(private program: PsmfProgramReader, private substreamId: number) { }
+
+    *readFrame(): PsmfRead<PsmfAccessUnit | null | undefined> {
+        while (true) {
+            if (this.bytes.length >= 8) {
+                const length = new DataView(this.bytes.buffer, this.bytes.byteOffset, 8).getUint32(0) - 4;
+                if (length < 0 || length > PSMF_USERDATA_ES_SIZE) {
+                    this.discard(this.bytes.length);
+                    this.synchronized = false;
+                } else if (length <= this.bytes.length - 8) {
+                    const end = 8 + length;
+                    const frame = {header: this.bytes.subarray(0, 8), bytes: this.bytes.subarray(8, end),
+                        ...this.discard(end), pts: this.pts, dts: this.dts};
+                    this.pts = this.dts = undefined;
+                    return frame;
+                }
+            }
+            const packet = yield* this.program.readPacket();
+            if (!packet) return packet;
+            if (packet.substreamId !== this.substreamId || packet.payload.length <= 2) continue;
+            if (packet.pts !== undefined || packet.dts !== undefined) {
+                if (this.bytes.length) this.discard(this.bytes.length);
+                this.synchronized = true;
+                this.pts = packet.pts;
+                this.dts = packet.dts;
+            }
+            if (!this.synchronized) continue;
+            const bytes = packet.payload.subarray(2);
+            this.payloads.add(this.offset + this.bytes.length, packet.payloadOffset + 2, bytes.length);
+            this.bytes = append(this.bytes, bytes);
+        }
+    }
+
+    private discard(count: number) {
+        this.bytes = this.bytes.subarray(count);
+        this.offset += count;
+        return this.payloads.consume(this.offset);
+    }
+}
+
 /** Reads the MPEG program stream in bounded chunks and preserves split PES packets. */
 export class PsmfProgramReader {
     private program = new Uint8Array(0);
@@ -382,4 +435,4 @@ export class PsmfProgramReader {
     }
 }
 
-registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfPcmReader, PsmfProgramReader});
+registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfPcmReader, PsmfUserdataReader, PsmfProgramReader});

@@ -6,7 +6,8 @@ import type {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import {AvcPictureTiming} from '../../format/avc';
-import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
+import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PSMF_USERDATA_ES_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfProgramReader,
+	PsmfUserdataReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfAccessUnit, PsmfPacket} from '../../format/psmf';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {Atrac3plusConstants} from '../../me/atrac3plus/Atrac3plusConstants';
@@ -155,7 +156,7 @@ export class sceMpeg {
 		const pts = buffer.length < 0x5a ? 90000 : buffer.sliceFrom(0x54).readUInt16BE() * 0x100000000 + buffer.sliceFrom(0x56).readUInt32BE();
 		const tracks = buffer.length >= PSMF_HEADER_SIZE ?
 			readPsmfHeader(this.context.memory.readArrayBuffer(bufferAddr, PSMF_HEADER_SIZE), offset + size) : undefined;
-		return {offset, size, pts, audio: tracks?.audio, pcm: tracks?.pcm};
+		return {offset, size, pts, audio: tracks?.audio, pcm: tracks?.pcm, userdata: tracks?.userdata};
 	}
 
 	@nativeFunction(0x21FF80E4, 150)
@@ -168,6 +169,7 @@ export class sceMpeg {
 		mpeg.startPts = header.pts;
 		mpeg.audioStreams = header.audio;
 		mpeg.pcmStreams = header.pcm;
+		mpeg.userdataStreams = header.userdata;
 		output.writeUInt32(header.offset);
 		return 0;
 	}
@@ -228,7 +230,7 @@ export class sceMpeg {
 
 	@nativeFunction(0xC45C99CC, 150)
 	@U32 sceMpegQueryUserdataEsSize(@U32 mpegAddr: number, @PTR es: Stream | null, @PTR out: Stream | null) {
-		return this.queryEsSize(mpegAddr, es, out, 0xa0000, 0xa0000);
+		return this.queryEsSize(mpegAddr, es, out, PSMF_USERDATA_ES_SIZE, PSMF_USERDATA_ES_SIZE);
 	}
 	
 	@nativeFunction(0x42560F23, 150)
@@ -470,10 +472,21 @@ export class sceMpeg {
 	@nativeFunction(0x8C1E027D, 150, {disableInsideInterrupt: true})
 	@U32 sceMpegGetPcmAu(@U32 mpegAddr: number, @U32 streamId: number, @U32 auAddr: number, @PTR attributes: Stream | null,
 		@THREAD thread: Thread) {
+		return this.getPrivateAu(mpegAddr, streamId, auAddr, attributes, StreamType.Pcm, thread);
+	}
+
+	@nativeFunction(0x01977054, 150)
+	@U32 sceMpegGetUserdataAu(@U32 mpegAddr: number, @U32 streamId: number, @U32 auAddr: number, @PTR header: Stream | null,
+		@THREAD thread: Thread) {
+		return this.getPrivateAu(mpegAddr, streamId, auAddr, header, StreamType.Data, thread);
+	}
+
+	private getPrivateAu(mpegAddr: number, streamId: number, auAddr: number, output: Stream | null,
+		type: StreamType.Pcm | StreamType.Data, thread: Thread) {
 		const memory = this.context.memory;
 		const au = memory.getPointerStream(auAddr);
 		const mpeg = this.getMpeg(mpegAddr);
-		if (!au || au.available < 24 || mpeg?.streams.get(streamId)?.type !== StreamType.Pcm) {
+		if (!au || au.available < 24 || mpeg?.streams.get(streamId)?.type !== type) {
 			return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		}
 		const track = mpeg.requestTrack(streamId, false)!;
@@ -487,7 +500,8 @@ export class sceMpeg {
 			memory.writeUint8Array(es, unit.bytes);
 		}
 		mpeg.consumeAu(track, unit);
-		return this.finishOperation(thread, 100, writeAu(au, attributes, unit, false));
+		if (unit.header && output && output.available >= unit.header.length) output.writeBytes(unit.header);
+		return this.finishOperation(thread, 100, writeAu(au, type === StreamType.Pcm ? output : null, unit, false));
 	}
 
 	private getAu(mpegAddr: number, streamId: number, auAddr: number, attributes: Stream | null, video: boolean, thread: Thread) {
@@ -813,6 +827,7 @@ class Mpeg {
 	streamSize = Number.MAX_SAFE_INTEGER;
 	audioStreams?: number[];
 	pcmStreams?: number[];
+	userdataStreams?: number[];
 	generation = 0;
 	videoGeneration = 0;
 	putting = false;
@@ -867,16 +882,18 @@ class Mpeg {
 	private openReader(track: MpegTrack) {
 		const {type, num, startOffset: offset} = track;
 		const streamId = 0xe0 | num;
-		const audioId = type === StreamType.Pcm ? 0x10 | num : num;
+		const substreamId = num | (type === StreamType.Pcm ? 0x10 : type === StreamType.Data ? 0x20 : 0);
 		const program = new PsmfProgramReader(this.programEnd(offset) - offset, Mpeg.readProgram({mpeg: this, track, offset}),
-			Mpeg.notePacket({mpeg: this, track, streamId, audioId, foundTrack: false}));
+			Mpeg.notePacket({mpeg: this, track, streamId, audioId: substreamId, foundTrack: false}));
 		if (track.video) track.reader = new PsmfVideoReader(program, streamId);
-		else if (type === StreamType.Pcm) track.reader = new PsmfPcmReader(program, audioId);
+		else if (type === StreamType.Pcm) track.reader = new PsmfPcmReader(program, substreamId);
+		else if (type === StreamType.Data) track.reader = new PsmfUserdataReader(program, substreamId);
 		else if (type === StreamType.Atrac || type === StreamType.Audio) track.reader = new PsmfAtracReader(program, num);
 	}
 
 	private retainsPackets(track: MpegTrack) {
-		const listed = track.type === StreamType.Pcm ? this.pcmStreams : this.audioStreams;
+		const listed = track.type === StreamType.Pcm ? this.pcmStreams :
+			track.type === StreamType.Data ? this.userdataStreams : this.audioStreams;
 		return track.video || track.requested || !listed || listed.includes(track.num);
 	}
 
@@ -1089,7 +1106,7 @@ class MpegTrack {
 	requested = false;
 	needsPackets = false;
 	get video() { return this.type === StreamType.Avc; }
-	reader?: PsmfVideoReader | PsmfAtracReader | PsmfPcmReader;
+	reader?: PsmfVideoReader | PsmfAtracReader | PsmfPcmReader | PsmfUserdataReader;
 	audio?: Atrac3plusDecoder;
 	next?: PsmfAccessUnit;
 	ended = false;
