@@ -106,7 +106,7 @@ export class sceUsb {
     updateState() {
         if (this.context.battery) {
             this.context.battery.usbPower = Boolean(this.product && this.chargeRequested && this.hostConnected &&
-                this.context.usbHostConnection.powered && pspModelForMemory(this.context.memory).series > 1);
+                this.context.usbHostConnection.powered && pspModelForMemory(this.context.memory).usbChargingSupported);
         }
         const waiters = this.waiters;
         if (!waiters || !this.context.threadManager.running) return;

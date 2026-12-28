@@ -103,7 +103,9 @@ export class EmulatorContext {
     private static readonly registryDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     private static readonly httpCookieDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     private static readonly wlanProfileStores = new WeakMap<EmulatorContext, WlanProfileStore>();
-    private static readonly powerDevices = new WeakMap<EmulatorContext, {suspend: () => boolean; resume: () => number; standby: () => boolean}>();
+    private static readonly powerDevices = new WeakMap<EmulatorContext, {
+        suspend: (armAlarm: boolean) => boolean; resume: () => number; standby: () => boolean;
+    }>();
     // Dismissed diagnostics belong to the current launch and stay outside save states.
     private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
 
@@ -149,7 +151,7 @@ export class EmulatorContext {
     }
 
     get powerDevice() { return EmulatorContext.powerDevices.get(this); }
-    setPowerDevice(suspend: () => boolean, resume: () => number, standby: () => boolean) {
+    setPowerDevice(suspend: (armAlarm: boolean) => boolean, resume: () => number, standby: () => boolean) {
         EmulatorContext.powerDevices.set(this, {suspend, resume, standby});
     }
 

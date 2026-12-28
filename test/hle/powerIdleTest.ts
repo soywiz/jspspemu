@@ -11,6 +11,79 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP power idle timers', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`suspends and resumes immediately through Touch and Go on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const owner = threadManager.create('Touch and Go callback', 0, 0x20, 0x2000);
+                const waiter = threadManager.create('Touch and Go waiter', 0, 0x21, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, context, owner.state);
+                const waitingCall = syscallFixture(interpreted, context, waiter.state).call;
+                const power = (nid: number, ...args: number[]) => call('scePower', nid, ...args);
+                const driver = (nid: number, ...args: number[]) => call('scePower_driver', nid, ...args);
+                const kernel = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const event = 0x08830000, callback = event + 0x40, handler = callback + 0x40, log = handler + 0x40;
+                new MipsAssembler().assembleToMemory(memory, event, [
+                    'addiu r8, r0, 0x100', 'bne r4, r8, done', 'nop',
+                    'lw r8, 16(r6)', 'lw r8, 0(r8)', 'sw r8, 0(r28)',
+                    ':done', 'jr r31', 'addu r2, r0, r0',
+                ]);
+                new MipsAssembler().assembleToMemory(memory, callback, ['sw r5, 0(r6)', 'jr r31', 'addu r2, r0, r0']);
+                state.GP = log;
+                memory.sw(handler, 0x40);
+                memory.sw(handler + 8, 0xff00);
+                memory.sw(handler + 12, event);
+                assert.equal(call('sceSysEventForKernel', 0xCD9E4BB5, handler), 0);
+                memory.getPointerStream(log + 32, 16)!.writeStringz('touch and go');
+                const callbackId = kernel(0xE81CAF8F, log + 32, callback, log + 4);
+                assert.equal(power(0x04B7766E, 0, callbackId), 0);
+                const checkCallback = (flag: number) => {
+                    assert.equal(kernel(0x349D6D6C), 1);
+                    for (let step = 0; step < 4 && owner.inCallback; step++) CpuExecutor.executeAtPCAsync(owner.state);
+                    assert.ok(!owner.inCallback);
+                    assert.equal(memory.lwu(log + 4) & 0x000f0000, flag);
+                };
+                const advance = (microseconds: number) => {
+                    const {clock} = threadManager;
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                checkCallback(0);
+                const vram = Memory.DEFAULT_FRAME_ADDRESS + 0x400;
+                memory.sw(vram, 0xabcd1234);
+                for (const [index, condition] of [0x102, 0x8040].entries()) {
+                    assert.equal(driver(index ? 0xBA566CD0 : 0xF535D928, condition), 0);
+                    const request = index ? driver(0xD1FFF513) : power(0x2875994B);
+                    assert.equal(request, 0);
+                    assert.equal(power(0x7FA406DD), 1);
+                    waitingCall('scePower', 0x3951AF53);
+                    assert.ok(waiter.waitingPromise);
+                    advance(20_000);
+                    assert.equal(memory.lwu(log), condition);
+                    checkCallback(0x00010000);
+                    assert.equal(power(0x0074EF9B), index);
+                    advance(20_000);
+                    assert.equal(emulator.isPowerSuspended, false);
+                    assert.equal(emulator.context, context);
+                    assert.equal(power(0x0074EF9B), index + 1);
+                    assert.equal(memory.lwu(vram), 0xabcd1234);
+                    checkCallback(0x00020000);
+                    advance(40_000);
+                    assert.equal(waiter.waitingPromise, null);
+                    assert.equal(waiter.state.V0, 0);
+                    assert.equal(power(0x7FA406DD), 0);
+                    checkCallback(0x00040000);
+                }
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`powers off through the PSP standby imports on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

@@ -33,8 +33,10 @@ describe('USB camera', () => {
                     const usb = (nid: number, ...args: number[]) => call('sceUsb', nid, ...args);
                     const driver = (nid: number, ...args: number[]) => call('sceUsb_driver', nid, ...args);
                     const charging = () => call('scePower', 0x1E490401);
+                    const chargingCapability = () => call('scePower_driver', 0x5F5006D2);
                     const bus = 0x08830000, product = 0x1c8;
                     memory.getPointerStream(bus, 32)!.writeStringz('USBBusDriver');
+                    assert.equal(chargingCapability(), Number(slim));
                     assert.equal(usb(0x112CC951, bus), 2);
                     assert.equal(driver(0xAE5DE6AF, bus, 0, 0), 0);
                     assert.equal(driver(0x112CC951, bus), 1);
@@ -50,6 +52,7 @@ describe('USB camera', () => {
                     assert.equal(charging(), 0);
                     emulator.setUsbHostConnection(true);
                     assert.equal(charging(), Number(slim));
+                    assert.equal(chargingCapability(), Number(slim));
                     assert.equal(call('scePower', 0xB4432BC8), Number(slim));
                     assert.equal(call('scePower', 0x87440F5E), 0);
                     assert.equal(usb(0x586DB82C, product), 0);
@@ -66,6 +69,7 @@ describe('USB camera', () => {
                     assert.equal(usb(0xC2464FA0, bus, 0, 0), 0);
                     assert.equal(usb(0x112CC951, bus), 2);
                     assert.equal(usb(0xC21645A4), 0x80243007);
+                    assert.equal(chargingCapability(), Number(slim));
                 } finally { emulator.stop(); }
             }
         });

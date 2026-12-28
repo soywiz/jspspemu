@@ -4,6 +4,7 @@ import {Battery} from "../../core/battery";
 import type {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
 import {Memory} from "../../core/memory";
+import {pspModelForMemory} from "../../core/psp_model";
 import {Integer64} from "../../global/int64";
 import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
@@ -85,11 +86,12 @@ export class scePower {
     private phase?: PowerPhase;
     private switchMode?: number;
     private powerFlags?: number;
-    private softwareSuspend?: boolean;
-    private nextSoftwareSuspend?: boolean;
+    private softwareSuspend?: boolean | 'touchAndGo';
+    private nextSoftwareSuspend?: boolean | 'touchAndGo';
     private softwareStandby?: boolean;
     private nextSoftwareStandby?: boolean;
     private standingBy = false;
+    private resumeImmediately = false;
     private hardwareSuspend?: boolean;
     private switchRelease?: () => void;
     private resumeCount?: number;
@@ -99,6 +101,7 @@ export class scePower {
     private lockWaiters?: KernelWaitQueue<void>;
     private systemEventWorker?: Thread;
     private sysconBeforeSuspend?: number;
+    private wakeupCondition?: number;
     private resumeEventsStarted?: boolean;
 
     private idleTime() {
@@ -326,6 +329,7 @@ export class scePower {
             if (!this.scePowerIsRequest() || this.powerLocks?.user || this.powerLocks?.kernel) return;
             this.phase = 'preparing';
             this.standingBy = Boolean(this.softwareStandby);
+            this.resumeImmediately = !this.standingBy && !this.hardwareSuspend && this.softwareSuspend === 'touchAndGo';
             if (!this.openSystemEvents() || !this.querySuspendHandlers()) {
                 this.closeSystemEvents();
                 this.phase = undefined;
@@ -346,8 +350,9 @@ export class scePower {
                 !this.powerLocks?.kernel && !this.context.memoryManager.volatileMemory.inUse &&
                 !this.suspendCallbacksPending()) {
             const device = this.context.powerDevice;
-            if (this.standingBy ? device?.standby() : device?.suspend()) {
+            if (this.standingBy ? device?.standby() : device?.suspend(!this.resumeImmediately)) {
                 this.phase = this.standingBy ? 'off' : 'sleeping';
+                if (this.resumeImmediately) this.resumeFromSuspend();
                 return;
             }
         }
@@ -359,6 +364,7 @@ export class scePower {
     private promotePowerRequests() {
         this.hardwareSuspend = false;
         this.standingBy = false;
+        this.resumeImmediately = false;
         this.softwareSuspend = this.nextSoftwareSuspend;
         this.softwareStandby = this.nextSoftwareStandby;
         this.nextSoftwareSuspend = false;
@@ -395,7 +401,7 @@ export class scePower {
             memory.sw(resumeData + 52, gameInfo);
             const init = moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!;
             memory.sw(resumeData + 68, init.sceKernelInitParamSfo(resumeData + 72));
-            memory.sw(wakeupCondition, DEFAULT_WAKEUP_CONDITION);
+            memory.sw(wakeupCondition, this.wakeupCondition ?? DEFAULT_WAKEUP_CONDITION);
             for (const [index, name] of POWER_EVENT_NAMES.entries()) {
                 const address = payload + POWER_EVENT_NAME_OFFSET + index * POWER_EVENT_NAME_STRIDE;
                 for (let offset = 0; offset < name.length; offset++) memory.sb(address + offset, name.charCodeAt(offset));
@@ -546,15 +552,24 @@ export class scePower {
     @I32 scePowerGetResumeCount() { return this.resumeCount ?? 0; }
 
     @nativeFunction(0xAC32C9CC, 150)
-    @I32 scePowerRequestSuspend() {
+    @I32 scePowerRequestSuspend() { return this.requestSoftwareSuspend(true); }
+
+    @nativeFunction(0x2875994B, 150)
+    @I32 scePowerRequestSuspendTouchAndGo() { return this.requestSoftwareSuspend('touchAndGo'); }
+
+    private requestSoftwareSuspend(request: true | 'touchAndGo') {
         if (!this.context.powerDevice) return SceKernelErrors.ERROR_NOT_SUPPORTED;
-        if (this.phase === 'resuming') this.nextSoftwareSuspend = true;
-        else {
-            this.softwareSuspend = true;
+        const differentSuspend = this.phase === 'preparing' && !this.standingBy && this.resumeImmediately !== (request === 'touchAndGo');
+        if (this.phase === 'resuming' || differentSuspend) {
+            if (this.nextSoftwareSuspend !== true) this.nextSoftwareSuspend = request;
+        } else {
+            if (this.softwareSuspend !== true) this.softwareSuspend = request;
             this.scheduleSuspend();
         }
         return 0;
     }
+
+    setWakeupCondition(condition: number) { this.wakeupCondition = condition; }
 
     @nativeFunction(0x2B7C7CF4, 150)
     @I32 scePowerRequestStandby() {
@@ -770,6 +785,9 @@ export class scePower_driver {
     @nativeFunction(0x5C1333B7, 660)
     @I32 scePowerRequestSuspend() { return this.power.scePowerRequestSuspend(); }
 
+    @nativeFunction(0xD1FFF513, 660)
+    @I32 scePowerRequestSuspendTouchAndGo() { return this.power.scePowerRequestSuspendTouchAndGo(); }
+
     @nativeFunction(0x9B44CFD9, 660)
     @I32 scePowerRequestStandby() { return this.power.scePowerRequestStandby(); }
 
@@ -790,6 +808,16 @@ export class scePower_driver {
 
     @nativeFunction(0x67492C52, 150)
     @I32 scePowerGetBatteryChargingStatus() { return this.power.scePowerGetBatteryChargingStatus(); }
+
+    @nativeFunction(0x5F5006D2, 660)
+    @I32 scePowerGetUsbChargingCapability() { return Number(pspModelForMemory(this.context.memory).usbChargingSupported); }
+
+    @nativeFunction(0xF535D928, 100)
+    @nativeFunction(0xBA566CD0, 660)
+    @I32 scePowerSetWakeupCondition(@U32 condition: number) {
+        this.power.setWakeupCondition(condition);
+        return 0;
+    }
 
     @nativeFunction(0x1BA2FCAE, 150)
     @I32 scePowerSetIdleCallback(@CPUSTATE state: CpuState, @I32 slot: number, @U32 attr: number, @I64 due: Integer64,

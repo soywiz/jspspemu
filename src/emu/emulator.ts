@@ -477,7 +477,7 @@ export class Emulator {
         return true;
     }
 
-    private enterPowerSuspend() {
+    private enterPowerSuspend(armAlarm: boolean) {
         if (!this.preparePowerTransition(true)) return false;
         this.powerSleep = {
             startedAt: performance.now(),
@@ -488,7 +488,7 @@ export class Emulator {
         this.controller.pauseHostSampling();
         for (const channel of this.audio.playingChannels.elements) this.audio.onStop.dispatch(channel.id);
         this.threadManager.clock.setPowerSuspended(true);
-        this.armSuspendAlarm();
+        if (armAlarm) this.armSuspendAlarm();
         return true;
     }
 
@@ -585,7 +585,7 @@ export class Emulator {
         if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
-        this.context.setPowerDevice(() => this.enterPowerSuspend(), () => this.leavePowerSuspend(), () => this.enterPowerStandby());
+        this.context.setPowerDevice(armAlarm => this.enterPowerSuspend(armAlarm), () => this.leavePowerSuspend(), () => this.enterPowerStandby());
         this.context.setRegistryStorage(() => this.registryDatabase ??=
             indexedDbOpenAsync(this.storageKey + '_registry', 3, ['items']).catch(error => {
                 this.registryDatabase = undefined;
