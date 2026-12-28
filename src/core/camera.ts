@@ -17,6 +17,7 @@ export interface CameraFormat {
     zoom?: number;
     quality?: number;
     image?: CameraImageControls;
+    mainsFrequency?: 50 | 60;
 }
 
 export interface CameraRequest {

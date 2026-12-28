@@ -26,6 +26,10 @@ export async function checkCamera() {
     let failed = 0, calls = 0;
     const frames: CameraInput[] = [];
     const streams: MediaStream[] = [];
+    const exposureChanges: MediaTrackConstraints[] = [];
+    let rejectExposure = false;
+    let pauseExposure = false;
+    let resumeExposure: (() => void) | undefined;
     const camera = new Html5Camera(input => frames.push(input), () => {}, () => failed++);
     const format = {width: 480, height: 272, fps: 30, maxBytes: 32768};
     const timer = window.setInterval(paint, 31);
@@ -36,6 +40,18 @@ export async function checkCamera() {
             check(!!constraints.video && constraints.audio === false, 'Only video should be requested');
             if (calls === 1) throw new DOMException('Denied', 'NotAllowedError');
             const stream = source.captureStream(30);
+            const track = stream.getVideoTracks()[0];
+            track.getCapabilities = () => ({
+                frameRate: {min: 1, max: 30}, exposureMode: ['continuous', 'manual'],
+                exposureTime: {min: 1, max: 1000, step: 1},
+            });
+            track.getSettings = () => ({frameRate: 30, exposureMode: 'continuous', exposureTime: 104});
+            track.getConstraints = () => ({width: {ideal: 640}});
+            track.applyConstraints = async constraints => {
+                exposureChanges.push(constraints!);
+                if (pauseExposure) await new Promise<void>(resolve => { resumeExposure = resolve; });
+                if (rejectExposure) throw new DOMException('Unsupported', 'OverconstrainedError');
+            };
             streams.push(stream);
             return stream;
         }});
@@ -120,6 +136,46 @@ export async function checkCamera() {
         const originalEdge = await edgeContrast(20, 0);
         const sharpenedEdge = await edgeContrast(21, 255);
         check(sharpenedEdge > originalEdge + 5, `Sharpness must increase edge contrast (${originalEdge} to ${sharpenedEdge})`);
+
+        const waitForFrame = async (token: number) => {
+            for (let i = 0; i < 50 && !frames.some(frame => frame.token === token && frame.jpeg); i++) await delay(40);
+            check(frames.some(frame => frame.token === token && frame.jpeg), `Camera request ${token} must produce a JPEG`);
+        };
+        const checkExposure = (mode: string, exposureTime?: number) => {
+            const current = exposureChanges[exposureChanges.length - 1] as MediaTrackConstraints & {
+                exposureMode: {exact: string}; exposureTime?: {exact: number};
+            };
+            check(current?.exposureMode.exact === mode && current.exposureTime?.exact === exposureTime &&
+                (current.width as ConstrainULongRange).ideal === 640, `Expected exposure mode ${mode} at ${exposureTime}`);
+        };
+        check(exposureChanges.length === 0, 'Image-only settings should leave automatic exposure in control');
+        camera.configure({token: 22, format: {...format, mainsFrequency: 50}});
+        await waitForFrame(22);
+        checkExposure('manual', 100);
+        camera.configure({token: 23, format: {...format, mainsFrequency: 60}});
+        await waitForFrame(23);
+        checkExposure('manual', 83);
+        camera.configure({token: 24, format});
+        await waitForFrame(24);
+        checkExposure('continuous');
+
+        pauseExposure = true;
+        camera.configure({token: 25, format: {...format, mainsFrequency: 50}});
+        for (let i = 0; i < 50 && !resumeExposure; i++) await delay(20);
+        check(resumeExposure, 'The exposure update must begin on the current video track');
+        pauseExposure = false;
+        camera.configure({token: 26, format: {...format, mainsFrequency: 60}});
+        camera.configure({token: 27, format});
+        resumeExposure!();
+        await waitForFrame(27);
+        checkExposure('continuous');
+        check(!frames.some(frame => (frame.token === 25 || frame.token === 26) && frame.jpeg), 'Superseded exposure requests must drop their frames');
+
+        rejectExposure = true;
+        camera.configure({token: 28, format: {...format, mainsFrequency: 60}});
+        await waitForFrame(28);
+        check(exposureChanges.length === 6 && calls === 3 && failed === 1 && streams[1].active,
+            'Exposure rejection must keep the original camera stream usable');
 
         camera.configure();
         const count = frames.length;

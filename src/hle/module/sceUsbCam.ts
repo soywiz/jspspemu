@@ -12,6 +12,7 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 const cameraProduct = 0x282;
 const microphoneProduct = 0x25B;
 const busDriver = 'USBBusDriver';
+const cameraDriver = 'USBCamDriver';
 
 interface UsbStateRequest { mask: number; mode: number; }
 
@@ -36,7 +37,7 @@ export class sceUsb {
     @nativeFunction(0xC2464FA0, 150)
     @I32 sceUsbStop(@STRING driver: string, @U32 size: number, @U32 args: number) {
         this.drivers.delete(driver);
-        if (!this.drivers.size || driver === 'USBCamDriver' || driver === busDriver ||
+        if (!this.drivers.size || driver === cameraDriver || driver === busDriver ||
                 (this.product === microphoneProduct && driver === 'USBMicDriver')) {
             this.sceUsbDeactivate(this.product);
         }
@@ -80,8 +81,10 @@ export class sceUsb {
     @nativeFunction(0x112CC951, 150)
     @I32 sceUsbGetDrvState(@STRING driver: string | null) {
         if (!driver) return Errors.ERROR_INVALID_POINTER;
-        return this.drivers.has(driver) ? 1 : 2;
+        return this.isDriverStarted(driver) ? 1 : 2;
     }
+
+    isDriverStarted(driver: string) { return this.drivers.has(driver); }
 
     private get hostConnected() {
         return this.context.usbHostConnection?.connected && this.drivers.has(busDriver);
@@ -154,12 +157,15 @@ const resolutions = [[160, 120], [176, 144], [320, 240], [352, 288], [640, 480],
 const extendedResolutions = [0, 1, 2, 3, 8, 7, 4, 5, 6];
 const videoModes = [...extendedResolutions.map(id => resolutions[id]), [1280, 1024]];
 const frameRates = [3.75, 5, 7.5, 10, 15, 20, 30, 60];
+const mainsFrequencies = [undefined, 50, 60] as const;
 const notSetup = 0x80243901;
+const notAttached = 0x80243902;
 const invalidSize = 0x80243903;
 const invalidAddress = 0x80243904;
 const outOfRange = 0x80243905;
 const invalidAdjustment = 0x80243906;
 const invalidPointer = 0x80243907;
+const notInitialized = 0x80243908;
 const busy = 0x80243909;
 const tooSmall = 0x8024390A;
 const notPending = 0x8024390C;
@@ -198,6 +204,7 @@ export class sceUsbCam {
     private lensCallback?: number;
     private zoom = 10;
     private imageControls?: CameraImageControls;
+    private antiFlicker?: number;
     private videoRead?: VideoRead;
     private videoWaiters?: KernelWaitQueue<VideoRead>;
     private videoStartTime?: number;
@@ -253,7 +260,7 @@ export class sceUsbCam {
         if (!this.valid(param, 100)) return invalidAddress;
         const memory = this.context.memory;
         return this.configureVideo(extendedResolutions[memory.lwu(param + 8)], memory.lwu(param + 12), memory.lwu(param + 88),
-            this.readVideoImage(param + 28, param + 64, param + 96));
+            this.readVideoImage(param + 28, param + 64, param + 96), memory.lwu(param + 44));
     }
 
     private readVideoImage(levels: number, effect: number, exposure: number): CameraImageControls {
@@ -268,12 +275,14 @@ export class sceUsbCam {
         };
     }
 
-    private configureVideo(resolutionId: number, rateId: number, maxBytes: number, image: CameraImageControls) {
+    private configureVideo(resolutionId: number, rateId: number, maxBytes: number, image: CameraImageControls,
+                           antiFlicker = this.antiFlicker ?? 0) {
         const resolution = resolutions[resolutionId];
         const fps = frameRates[rateId];
-        if (!resolution || !fps) return outOfRange;
+        if (!resolution || !fps || antiFlicker >= mainsFrequencies.length) return outOfRange;
         const [width, height] = resolution;
         this.imageControls = image;
+        this.antiFlicker = antiFlicker;
         this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3), ...this.videoAdjustments()};
         this.videoResolution = this.defaultVideoResolution(width, height, fps);
         if (this.streaming) this.restoreCamera();
@@ -403,6 +412,32 @@ export class sceUsbCam {
     @nativeFunction(0x994471E0, 271)
     @I32 sceUsbCamGetImageEffectMode(@U32 output: number) { return this.getImageControl('effectMode', output); }
 
+    @nativeFunction(0x6784E6A8, 271)
+    @I32 sceUsbCamSetAntiFlicker(@U32 value: number) {
+        const status = this.antiFlickerStatus();
+        if (status) return status;
+        if (value >= mainsFrequencies.length) return outOfRange;
+        if (value !== (this.antiFlicker ?? 0)) {
+            this.antiFlicker = value;
+            this.updateVideoAdjustments();
+        }
+        return 0;
+    }
+
+    @nativeFunction(0xAA7D94BA, 271)
+    @I32 sceUsbCamGetAntiFlicker(@U32 output: number) {
+        if (!this.valid(output, 4)) return invalidAddress;
+        const status = this.antiFlickerStatus();
+        if (status) return status;
+        this.context.memory.sw(output, this.antiFlicker ?? 0);
+        return 0;
+    }
+
+    private antiFlickerStatus() {
+        if (!this.context.usb?.isDriverStarted(cameraDriver)) return notInitialized;
+        return this.active && this.context.camera?.connected ? 0 : notAttached;
+    }
+
     @nativeFunction(0x1E958148, 271)
     @I32 sceUsbCamIoctl(@U32 command: number, @U32 address: number) {
         if (!address) return invalidPointer;
@@ -411,18 +446,20 @@ export class sceUsbCam {
         if (id === 0x0c) return this.videoResolutionControl(get, address);
         const control = directImageControls[id];
         const formatControl = (id === 9 && !get) || id === 0x0d;
-        if (!control && id !== 5 && id !== 6 && !formatControl) return unknownControl;
+        if (!control && id !== 5 && id !== 6 && id !== 0x10 && !formatControl) return unknownControl;
         if (!this.valid(address, 4)) return invalidAddress;
         if (formatControl) return this.videoFormatControl(id, get, address);
         if (get) {
             if (id === 5) return this.sceUsbCamGetZoom(address);
             if (id === 6) return this.sceUsbCamGetReverseMode(address);
+            if (id === 0x10) return this.sceUsbCamGetAntiFlicker(address);
             return this.getImageControl(control!, address);
         }
         const value = this.context.memory.lwu(address);
         if (id === 5) return this.sceUsbCamSetZoom(value);
         if (id === 6) return this.sceUsbCamSetReverseMode(value);
         if (id === 7) return this.sceUsbCamSetImageEffectMode(value);
+        if (id === 0x10) return this.sceUsbCamSetAntiFlicker(value);
         if (id === 0x14) return this.sceUsbCamSetEvLevel(value);
         return this.setImageControl(control!, value);
     }
@@ -502,7 +539,10 @@ export class sceUsbCam {
 
     private videoAdjustments() {
         const mode = this.reverseMode ?? 0;
-        return {flip: (mode & 1) !== 0, mirror: (mode & 0x100) !== 0, zoom: (this.zoom || 10) / 10, image: this.imageControls};
+        return {
+            flip: (mode & 1) !== 0, mirror: (mode & 0x100) !== 0, zoom: (this.zoom || 10) / 10, image: this.imageControls,
+            mainsFrequency: mainsFrequencies[this.antiFlicker ?? 0],
+        };
     }
 
     private updateVideoAdjustments() {

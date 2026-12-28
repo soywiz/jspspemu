@@ -170,6 +170,7 @@ describe('USB camera', () => {
 
                 const extended = memory.getPointerU32Array(params, 100);
                 extended.set([100, 0, 3, 6, 0, 0, 0, 80, 145, 83, 35]);
+                extended[11] = 0;
                 extended[16] = 3;
                 extended[22] = 16384;
                 extended[24] = 4;
@@ -177,6 +178,75 @@ describe('USB camera', () => {
                 const applied = lastRequest?.format?.image;
                 assert.equal([applied?.brightness, applied?.contrast, applied?.saturation, applied?.sharpness,
                     applied?.effectMode, applied?.evLevel].join(), '145,83,80,35,3,4');
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`sets anti-flicker through user, driver and IOCTL imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const params = 0x08830000, value = params + 128, name = params + 256;
+                const get = 0xAA7D94BA, set = 0x6784E6A8, ioctl = 0x1E958148;
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const driver = (nid: number, ...args: number[]) => call('sceUsbCam_driver', nid, ...args);
+                assert.equal(camera(get, 0), 0x80243904);
+                assert.equal(camera(get, value), 0x80243908);
+                assert.equal(camera(set, 1), 0x80243908);
+                memory.getPointerStream(name, 32)!.writeStringz('USBCamDriver');
+                assert.equal(call('sceUsb', 0xAE5DE6AF, name, 0, 0), 0);
+                assert.equal(camera(get, value), 0x80243902);
+
+                let request: CameraRequest | undefined;
+                emulator.camera.onRequest = next => { request = next; };
+                assert.equal(call('sceUsb', 0x586DB82C, 0x282), 0);
+                assert.equal(camera(set, 1), 0x80243902);
+                emulator.camera.receive({token: request!.token, connected: true});
+                assert.equal(driver(get, value), 0);
+                assert.equal(memory.lwu(value), 0);
+
+                memory.getPointerU32Array(params, 48).set([48, 0, 6, 0, 125, 128, 64, 0, 0, 16384, 0, 8]);
+                assert.equal(camera(0x17F7B2FB, params, 0, 0), 0);
+                assert.equal(camera(0x574A8C3F), 0);
+                const initial = request!.token;
+                assert.equal(driver(set, 1), 0);
+                assert.ok(request!.token !== initial);
+                assert.equal(request!.format!.mainsFrequency, 50);
+                const first = request!.token;
+                assert.equal(camera(set, 1), 0);
+                assert.equal(camera(set, 3), 0x80243905);
+                assert.equal(camera(set, 0xffffffff), 0x80243905);
+                assert.equal(request!.token, first);
+                assert.equal(driver(ioctl, 0x80000010, value), 0);
+                assert.equal(memory.lwu(value), 1);
+                memory.sw(value, 2);
+                assert.equal(camera(ioctl, 0x10, value), 0);
+                assert.equal(request!.format!.mainsFrequency, 60);
+                assert.equal(camera(get, value), 0);
+                assert.equal(memory.lwu(value), 2);
+                assert.equal(camera(ioctl, 0x10, 0), 0x80243907);
+                assert.equal(camera(ioctl, 0x10, 1), 0x80243904);
+                assert.equal(camera(0x17F7B2FB, params, 0, 0), 0);
+                assert.equal(request!.format!.mainsFrequency, 60);
+
+                const extended = memory.getPointerU32Array(params, 100);
+                extended.fill(0);
+                extended.set([100, 0, 3, 6]);
+                extended[11] = 3;
+                extended[22] = 16384;
+                const beforeSetup = request!.token;
+                assert.equal(camera(0xCFE9E999, params, 0, 0), 0x80243905);
+                assert.equal(request!.token, beforeSetup);
+                extended[11] = 1;
+                assert.equal(camera(0xCFE9E999, params, 0, 0), 0);
+                assert.equal(request!.format!.mainsFrequency, 50);
+                assert.equal(camera(get, value), 0);
+                assert.equal(memory.lwu(value), 1);
+                assert.equal(camera(set, 0), 0);
+                assert.equal(request!.format!.mainsFrequency, undefined);
             } finally {
                 emulator.stop();
             }
@@ -226,7 +296,7 @@ describe('USB camera', () => {
                 assert.equal(control(0x14), 0x80243905);
                 assert.equal(control(0x80000001, 0), 0x80243907);
                 assert.equal(control(0x80000001, 0x09fffffe), 0x80243904);
-                assert.equal(control(0x10), 0x8024390d);
+                assert.equal(control(0x10), 0x80243908);
                 assert.equal(control(0x8000000a), 0x8024390d);
                 assert.equal(memory.lwu(value), 256);
                 assert.equal(lastRequest?.format?.image?.brightness, 173);

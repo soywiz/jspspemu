@@ -255,9 +255,9 @@ sceUsb	0x4E537366	Reference placeholder	Both references leave the driver-list ou
 sceUsb	0x8BFC3DE8	Firmware ABI unverified	PPSSPP leaves a one-argument call inert. Jpcsp guesses a three-argument callback registration. The firmware signature has not been established.
 sceUsbAcc	0x0CD7D4AA	Reference placeholder	PPSSPP returns success without device information. Jpcsp clears eight bytes of an unknown structure.
 sceUsbAcc	0x79A1C743	Reference placeholder	Both references return success without a verified accessory state.
-sceUsbCam	0x1E958148	Partial local behavior	The guest dispatcher applies image controls, zoom, reversal, resolution selection including a sensor/output pair, and frame rate to the camera. Anti-flicker and unnamed hardware controls remain pending. PPSSPP accepts additional commands without applying all of them.
-sceUsbCam	0x6784E6A8	Partial reference behavior	PPSSPP stores and reports the filter setting. Frequency compensation is not available in the virtual camera capture path.
-sceUsbCam	0xAA7D94BA	Partial reference behavior	PPSSPP stores and reports the filter setting. Frequency compensation is not available in the virtual camera capture path.
+sceUsbCam	0x1E958148	Partial local behavior	The guest dispatcher applies image controls, zoom, reversal, resolution selection including a sensor/output pair, frame rate, and anti-flicker. Unnamed hardware controls remain pending.
+sceUsbCam	0x6784E6A8	Partial local behavior	Both PSP imports and IOCTL 0x10 update live camera exposure on capable browser tracks. The frequency mapping follows USB Video Class convention and physical Go!Cam exposure remains unverified.
+sceUsbCam	0xAA7D94BA	Verified local behavior	Both PSP imports and IOCTL 0x80000010 read the firmware mode with pointer, driver, and connection checks. Standard setup preserves the value and extended setup supplies it.
 sceUsbGps	0x54D26AA4	Reference placeholder	PPSSPP leaves the destination unchanged. Jpcsp writes zero without modeling an initial position record.
 sceUsbMic	0x45310F07	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
 sceUsbMic	0xB8E536EB	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
