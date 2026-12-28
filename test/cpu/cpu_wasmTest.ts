@@ -3,6 +3,7 @@ import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
+import {CpuBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 
@@ -54,6 +55,37 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.getGPR(2), 2);
             assert.equal(polls, 2);
         });
+    });
+
+    it('checks a linked Wasm boundary when its final cycle makes a timer due', async () => {
+        const {state, clock} = setup([0x03e00008, 0x24420001]); // jr ra / addiu r2, r2, 1
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        state.executionDeadline = Number.MAX_SAFE_INTEGER;
+
+        const boundary = state.checkCycleBoundary.bind(state);
+        const checks: boolean[] = [];
+        state.checkCycleBoundary = timerDue => {
+            checks.push(timerDue);
+            boundary(timerDue);
+        };
+        state.setPC(entry);
+        assert.ok(blocks.execute(state, clock));
+        assert.equal(checks.length, 0);
+
+        let fired = false;
+        clock.schedule(2 / 222, () => { fired = true; });
+        state.setPC(entry);
+        const error = await assert.catchExceptionAsync(() => blocks.execute(state, clock));
+        assert.ok(CpuBreakException.is(error));
+        assert.equal(error.resumeCurrentThread, false);
+        assert.equal(checks.join(), 'true');
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.getGPR(2), 3);
+        assert.equal(fired, false);
+        assert.ok(clock.runDue());
+        assert.equal(fired, true);
     });
 
     it('links integer and scalar blocks, charging branches with their slots and respecting the clock budget', async () => {

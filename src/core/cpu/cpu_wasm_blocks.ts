@@ -1348,7 +1348,8 @@ export class WasmBlockCache {
         state.fcr31_cc = !!r[cc];
         state.PC = next;
         state.jumpCall = null;
-        state.checkCycles(elapsed);
+        state.checkCompiledCycles(state.kernelClock, elapsed,
+            !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
         return true;
     }
 }
