@@ -56,6 +56,7 @@ import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {sceSyscon_driver} from '../hle/module/sceSyscon';
+import {sceHprm} from '../hle/module/sceHprm';
 import {sceUmdUser} from '../hle/module/sceUmdUser';
 import {scePower} from '../hle/module/scePower';
 import {sceRtc} from '../hle/module/sceRtc';
@@ -584,8 +585,13 @@ export class Emulator {
     setHeadphoneConnection(connected: boolean) {
         if (Boolean(this.context.headphoneConnected) === connected) return;
         this.context.headphoneConnected = connected;
-        if (this.threadManager.running && this.moduleManager.initializedModules.includes('sceSyscon_driver')) {
+        if (!this.threadManager?.running) return;
+        const modules = this.moduleManager.initializedModules;
+        if (modules.includes('sceSyscon_driver')) {
             this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.headphoneConnectionChanged(connected);
+        }
+        if (modules.includes('sceHprm')) {
+            this.moduleManager.getByName('sceHprm').getInstance(sceHprm)!.headphoneConnectionChanged(connected);
         }
     }
 

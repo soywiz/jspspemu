@@ -61,12 +61,17 @@ sceGameUpdate	0x596AD78C	Reference placeholder	PPSSPP logs an unimplemented oper
 sceGameUpdate	0x5F5D98A6	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceGameUpdate	0xBB4B68DE	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceGameUpdate	0xCBE69FB3	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
+sceHprm	0x444ED0B7	Partial local behavior	The SDK removal import frees a slot for reuse. Guest code verifies that the slot receives no further headphone notifications. Physical PSP error behavior remains unverified.
 sceHprm	0x71B5FB67	Verified local behavior	Reports the virtual headphone jack state through both HPRM libraries. Guest calls verify attachment and removal independently of the wired remote and microphone.
 sceHprm	0x7E69EDA4	Verified local behavior	Reports whether headphones are connected to the virtual jack. Guest tests observe the same state through Syscon and HPRM.
-sceHprm	0xC7154136	Reference placeholder	Both pinned handlers return success without installing an accessory callback.
-sceHprm	0xFD7DE6CD	Reference placeholder	PPSSPP logs an unimplemented callback removal. Jpcsp leaves its corresponding removal operation inert.
+sceHprm	0xC7154136	Partial local behavior	Registers a real guest callback UID in a requested or automatic slot and delivers headphone connection changes on its owner thread. The PSP accessory mask, debounce and error rules remain unverified on hardware.
+sceHprm	0xFD7DE6CD	Partial local behavior	The alternate user removal import clears the same slot. Guest code verifies release and reuse. Hardware error behavior and the relationship between the two firmware entry points remain unverified.
+sceHprm_driver	0x444ED0B7	Partial local behavior	The older driver removal import releases the shared HPRM callback slot. The physical PSP removal rules remain unverified.
 sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
+sceHprm_driver	0xC7154136	Partial local behavior	The older driver registration import shares the user library's callback slots and headphone notifications. The physical PSP accessory mask and debounce remain unverified.
 sceHprm_driver	0xDC895B2B	Reference placeholder	Both pinned handlers change no remote controller state.
+sceHprm_driver	0xDFC57C88	Partial local behavior	The 6.60 driver registration import shares the HPRM callback slots and delivers headphone notifications under guest scheduling. The physical PSP accessory mask and debounce remain unverified.
+sceHprm_driver	0xEB0CFCCC	Partial local behavior	The 6.60 driver removal import clears the shared HPRM callback slot. Guest code verifies that another slot continues receiving notifications. The physical PSP removal rules remain unverified.
 sceHttp	0x0809C831	Verified local behavior	The guest option enables bounded HTTP redirects on a template or connection. The guest regression follows a real Location response over the virtual TCP stack.
 sceHttp	0x0B12ABFB	Verified local behavior	Disables automatic cookie transmission and acceptance on the template or connection. Guest TCP tests confirm that re-enabling preserves the earlier session cookies.
 sceHttp	0x0DAFA58F	Verified local behavior	Enables automatic cookie transmission and acceptance on the template or connection. Guest TCP tests verify domain and path scope, expiration on the PSP clock, redirects, and save-state restoration.

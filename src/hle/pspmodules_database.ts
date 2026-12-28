@@ -278,14 +278,19 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x444ED0B7": "sceHprmUnregitserCallback",
         "0x71B5FB67": "sceHprmGetHpDetect",
         "0x7E69EDA4": "sceHprmIsHeadphoneExist",
-        "0xC7154136": "sceHprmRegisterCallback"
+        "0xC7154136": "sceHprmRegisterCallback",
+        "0xFD7DE6CD": "sceHprmUnregisterCallback"
     },
     "sceHprm_driver": {
         "0x1910B327": "sceHprmPeekCurrentKey",
         "0x1C5BC5A0": "sceHprmInit",
         "0x2C7B8B05": "sceHprmResume",
         "0x526BB7F4": "sceHprmSuspend",
-        "0x588845DA": "sceHprmEnd"
+        "0x588845DA": "sceHprmEnd",
+        "0x444ED0B7": "sceHprmUnregisterCallback",
+        "0xC7154136": "sceHprmRegisterCallback",
+        "0xDFC57C88": "sceHprmRegisterCallback",
+        "0xEB0CFCCC": "sceHprmUnregisterCallback"
     },
     "sceHtmlViewerHelper": {},
     "sceHVUI_Module": {},

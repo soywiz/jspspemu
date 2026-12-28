@@ -23,6 +23,7 @@ import './hle/atracTest';
 import './hle/audioInputTest';
 import './hle/audioFrequencyTest';
 import './hle/jpegColorOptionsTest';
+import './hle/hprmCallbackTest';
 import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/kernelDmaTest';

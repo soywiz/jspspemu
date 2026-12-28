@@ -150,7 +150,10 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceHeap);
 	manager.registerModule(sceLed);
 	manager.registerModule(sceHprm);
-    manager.registerAlias('sceHprm_driver', 'sceHprm');
+    manager.registerReexports('sceHprm_driver', 'sceHprm', [
+        0x1910B327, 0x208DB1BD, 0x219C58F1, 0x2BCEC83E, 0x444ED0B7, 0x71B5FB67, 0x7E69EDA4, 0xC7154136,
+        0x40D2F9F0, 0xF0AA1FB9, 0x8C728076, 0xA6E8D4F0, 0x605DEA7A, 0x5FC5E53B, 0xA3A87975, 0xE9B776BE,
+    ]);
 	manager.registerModule(sceHttp);
 	manager.registerModule(sceParseHttp);
 	manager.registerModule(sceParseUri);
