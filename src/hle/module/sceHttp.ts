@@ -6,6 +6,7 @@ import {Stream} from "../../global/stream";
 import {AcceptCallbacks, ArrayBufferUtils, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {normalizeProxyHostname, type WlanProxy} from "../config";
+import {httpUrlCredentials, makeHttpAuthorization, selectHttpChallenge, type HttpCredentials} from "../manager/http_auth";
 import {HttpCache, type HttpCacheCapture, type HttpCacheRequest} from "../manager/http_cache";
 import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
 import {decodeHttpCertificates, HttpTlsError, HttpTlsSession, validateHttpClientCredentials, validateHttpTrust} from "../manager/http_tls";
@@ -133,7 +134,7 @@ interface HttpMessageResult {
 }
 
 interface HttpAuthentication {
-    authorization: string;
+    authorization: () => string;
     active: () => boolean;
 }
 
@@ -691,7 +692,7 @@ export class sceHttp {
         return {...endpoint, hostname};
     }
 
-    private proxyAuthentication(connection: HttpConnection, request: HttpRequest, message: HttpMessage): HttpAuthentication | undefined {
+    private proxyAuthentication(connection: HttpConnection, request: HttpRequest, message: HttpMessage) {
         const settings = connection.proxy;
         const hasGuestHeader = () => message.includePrivateHeaders && request.headers.has('proxy-authorization');
         if (!this.proxyAuthEnabled || !message.proxy || settings?.mode !== 0 || hasGuestHeader()) return;
@@ -700,10 +701,8 @@ export class sceHttp {
         const username = profile?.proxyCredentials?.username;
         const password = profile?.proxyCredentials?.password;
         if (!lease || !username?.length) return;
-        const authorization = basicAuthorization(username, password ?? new Uint8Array(0));
-        if (!authorization) return;
         return {
-            authorization,
+            credentials: {username, password: password ?? new Uint8Array(0)},
             active: () => this.proxyAuthEnabled && connection.proxy === settings && !hasGuestHeader() &&
                 this.context.netManager.lan?.lease === lease && this.activeProxyProfile() === profile,
         };
@@ -1031,15 +1030,16 @@ export class sceHttp {
         });
     }
 
-    private credentialsFromCallback(exchange: HttpExchange, id: number, callback: HttpCallback, realm: string) {
+    private credentialsFromCallback(exchange: HttpExchange, id: number, callback: HttpCallback, type: number, realm: string) {
         const {memory} = this.context;
         const size = 12 + 2 * authFieldSize + realm.length + 1;
-        return this.runHttpCallback(exchange, callback, 10, size, scratch => {
+        return this.runHttpCallback<HttpCredentials | undefined>(exchange, callback, 10, size, scratch => {
             const username = scratch + 12;
             const password = username + authFieldSize;
             const realmAddress = password + authFieldSize;
             memory.getPointerStream(realmAddress, realm.length + 1)!.writeStringz(realm);
-            return [id, 0, realmAddress, username, password, 0, scratch, scratch + 4, scratch + 8, callback.argument];
+            // The sender already has the entity bytes from sceHttpSendRequest.
+            return [id, type, realmAddress, username, password, 0, scratch, scratch + 4, scratch + 8, callback.argument];
         }, (result, scratch) => {
             if (result !== 0) return;
             const username = memory.getPointerU8Array(scratch + 12, authFieldSize);
@@ -1047,7 +1047,7 @@ export class sceHttp {
             const usernameEnd = username.indexOf(0);
             const passwordEnd = password.indexOf(0);
             if (usernameEnd < 0 || passwordEnd < 0) return;
-            return basicAuthorization(username.subarray(0, usernameEnd), password.subarray(0, passwordEnd));
+            return {username: username.slice(0, usernameEnd), password: password.slice(0, passwordEnd)};
         });
     }
 
@@ -1151,24 +1151,32 @@ export class sceHttp {
             if (operation.error !== undefined) throw operation.error;
             let peer = request.socket?.socket.peer;
             let proxyAuth: HttpAuthentication | undefined;
-            if (auth?.active() && peer && peer.port === proxy?.port && (!secure || result.proxyConnectRejected) && result.response.status === 407 &&
-                basicRealm(result.response, 'proxy-authenticate') !== undefined) {
-                proxyAuth = auth;
-                this.closeSocket(request, result.response.mode !== 'complete');
-                request.secure = secure || undefined;
-                operation.networkErrno = undefined;
-                // Retry the challenged TCP peer without another hostname lookup.
-                result = await this.sendMessage(exchange, message, undefined, {proxyAuth, ip: peer.ip}, trust);
-                peer = request.socket?.socket.peer;
+            if (auth?.active() && peer && peer.port === proxy?.port && (!secure || result.proxyConnectRejected) && result.response.status === 407) {
+                const challenge = selectHttpChallenge(result.response, 'proxy-authenticate');
+                const authorization = challenge && await makeHttpAuthorization(challenge, auth.credentials,
+                    secure ? 'CONNECT' : methods[method], secure ? tunnelAuthority(url) : requestTarget(url, proxy), secure ? undefined : payload);
+                if (operation.error !== undefined) throw operation.error;
+                if (authorization && auth.active()) {
+                    proxyAuth = {authorization, active: auth.active};
+                    this.closeSocket(request, result.response.mode !== 'complete');
+                    request.secure = secure || undefined;
+                    operation.networkErrno = undefined;
+                    // Retry the challenged TCP peer without another hostname lookup.
+                    result = await this.sendMessage(exchange, message, undefined, {proxyAuth, ip: peer.ip}, trust);
+                    peer = request.socket?.socket.peer;
+                }
             }
             if (result.proxyConnectRejected) throw new HttpTlsError(Errors.ERROR_HTTPS_PROXY_ERROR);
             if (peer && result.response.status === 401 && useOriginAuth && originAuth()) {
-                const realm = basicRealm(result.response, 'www-authenticate');
+                const challenge = selectHttpChallenge(result.response, 'www-authenticate');
                 const callback = originCallback();
-                const authorization = realm === undefined ? undefined : callback ?
-                    await this.credentialsFromCallback(exchange, id, callback, realm) : basicUrlAuthorization(url);
+                const credentials = challenge && (callback ?
+                    await this.credentialsFromCallback(exchange, id, callback, challenge.type, challenge.realm) : httpUrlCredentials(url));
                 if (operation.error !== undefined) throw operation.error;
                 const active = () => originAuth() && originCallback() === callback && (!trust || this.https === trust);
+                const authorization = challenge && credentials && active() && await makeHttpAuthorization(challenge, credentials,
+                    methods[method], requestTarget(url, secure ? undefined : proxy), payload);
+                if (operation.error !== undefined) throw operation.error;
                 if (authorization && active()) {
                     this.closeSocket(request, result.response.mode !== 'complete');
                     request.secure = secure || undefined;
@@ -1302,12 +1310,12 @@ export class sceHttp {
 
     private async connectTunnel({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client: InetTcpClient,
         proxyAuth?: HttpAuthentication): Promise<HttpMessageResult> {
-        const authority = `${message.url.hostname}:${message.url.port || '443'}`;
+        const authority = tunnelAuthority(message.url);
         let header = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
         if (message.includePrivateHeaders) {
             for (const value of request.headers.get('proxy-authorization') ?? []) header += `Proxy-Authorization: ${value}\r\n`;
         }
-        if (proxyAuth) header += `Proxy-Authorization: ${proxyAuth.authorization}\r\n`;
+        if (proxyAuth) header += `Proxy-Authorization: ${proxyAuth.authorization()}\r\n`;
         await this.send(client, Stream.fromUint8Array(Uint8Array.from(header + '\r\n', char => char.charCodeAt(0))), inet, thread, operation);
         const input: HttpInput = {pending: new Uint8Array(0), eof: false};
         try {
@@ -1453,49 +1461,11 @@ function sameProxy(first: WlanProxy | undefined, second: WlanProxy | undefined) 
 
 function cacheUrl(url: URL) { return url.origin + url.pathname + url.search; }
 
-function basicRealm(response: HttpResponse, header: string) {
-    const challenges = httpHeaderFields(response.headers).fields.get(header) ?? [];
-    const parameter = /^([^\s=]+)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\s,]+)$/;
-    for (const challenge of challenges) {
-        let basic = false;
-        // Quoted values may contain commas. A bare auth parameter continues the previous scheme.
-        const parts = /(?:[^",]|"(?:[^"\\]|\\.)*")+(?:,|$)|,/gy;
-        for (let part = parts.exec(challenge); part; part = parts.exec(challenge)) {
-            const field = part[0].replace(/,$/, '').trim();
-            if (!field) continue;
-            let match = parameter.exec(field);
-            if (!match) {
-                const start = /^Basic +(.+)$/i.exec(field);
-                match = start && parameter.exec(start[1]);
-                basic = !!match;
-            }
-            if (basic && match?.[1].toLowerCase() === 'realm') {
-                if (match[2].startsWith('"')) return match[2].slice(1, -1).replace(/\\(.)/g, '$1');
-                if (httpFieldName.test(match[2])) return match[2];
-            }
-        }
-    }
+function requestTarget(url: URL, proxy?: WlanProxy) {
+    return (proxy ? url.origin : '') + url.pathname + url.search;
 }
 
-function basicAuthorization(username: Uint8Array, password: Uint8Array) {
-    const isControl = (byte: number) => byte < 0x20 || byte === 0x7f;
-    if (username.includes(0x3a) || username.some(isControl) || password.some(isControl)) return;
-    const bytes = new Uint8Array(username.length + 1 + password.length);
-    bytes.set(username);
-    bytes[username.length] = 0x3a;
-    bytes.set(password, username.length + 1);
-    return `Basic ${Stream.fromUint8Array(bytes).toBase64()}`;
-}
-
-function basicUrlAuthorization(url: URL) {
-    if (!url.username && !url.password) return;
-    try {
-        const encoder = new TextEncoder();
-        return basicAuthorization(encoder.encode(decodeURIComponent(url.username)), encoder.encode(decodeURIComponent(url.password)));
-    } catch {
-        return;
-    }
-}
+function tunnelAuthority(url: URL) { return url.hostname + ':' + (url.port || '443'); }
 
 function makeCacheRequest(request: HttpRequest, message: HttpMessage): HttpCacheRequest {
     const {url, proxy, cookieHeader, includePrivateHeaders, keepAlive} = message;
@@ -1514,7 +1484,7 @@ function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, i
     retry?: HttpRetry) {
     const version = request.version === 0 ? '1.0' : '1.1';
     const connection = keepAlive ? 'keep-alive' : 'close';
-    const target = `${proxy ? url.origin : ''}${url.pathname}${url.search}`;
+    const target = requestTarget(url, proxy);
     let header = `${methods[method]} ${target} HTTP/${version}\r\nHost: ${url.host}\r\nConnection: ${connection}\r\n`;
     for (const [name, values] of request.headers) {
         if (reservedHeaders.has(name) || (!includePrivateHeaders && privateHeaders.has(name))) continue;
@@ -1524,8 +1494,8 @@ function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, i
     if (cookieHeader && validFieldValue(cookieHeader) && (!includePrivateHeaders || !request.headers.has('cookie'))) {
         header += `Cookie: ${cookieHeader}\r\n`;
     }
-    if (proxy && retry?.proxyAuth) header += `Proxy-Authorization: ${retry.proxyAuth.authorization}\r\n`;
-    if (retry?.originAuth) header += `Authorization: ${retry.originAuth.authorization}\r\n`;
+    if (proxy && retry?.proxyAuth) header += `Proxy-Authorization: ${retry.proxyAuth.authorization()}\r\n`;
+    if (retry?.originAuth) header += `Authorization: ${retry.originAuth.authorization()}\r\n`;
     const size = payload?.length ?? 0;
     if (size || method === 1) header += `Content-Length: ${size}\r\n`;
     header += '\r\n';

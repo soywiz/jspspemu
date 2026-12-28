@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
@@ -8,7 +9,7 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP HTTP guest callbacks', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
-        it(`answers Basic challenges and controls redirects on ${backend}`, async () => {
+        it(`answers Basic and Digest challenges and controls redirects on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
             emulator.start();
@@ -38,7 +39,7 @@ describe('PSP HTTP guest callbacks', () => {
                 const emit = (where: number, words: number[]) => words.forEach((word, index) => memory.sw(where + index * 4, word));
                 emit(authCallback, [
                     0xaf840000, // sw a0, 0(gp) — request ID
-                    0xaf850004, // sw a1, 4(gp) — Basic auth type
+                    0xaf850004, // sw a1, 4(gp) — authentication type
                     0x8cc80000, 0xaf880008, // first realm word
                     0x8fa80014, 0xaf88000c, // needEntity
                     0x8fa80024, 0xaf880010, // user argument
@@ -206,6 +207,44 @@ describe('PSP HTTP guest callbacks', () => {
                 reply(restoredRetry, success);
                 await status(restored, 200);
                 assert.equal(memory.lwu(report), restored);
+
+                const digest = create('/digest%20path?mode=1');
+                start(digest);
+                const digestPeer = await accept();
+                await receive(digestPeer);
+                reply(digestPeer, 'HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="other", ' +
+                    'Digest qop="auth-int, auth", nonce="psp-nonce", opaque="copy, me", realm="Gate, North", algorithm=MD5-sess\r\n' +
+                    'Content-Length: 0\r\n\r\n');
+                await waitFor(() => client.inCallback || !client.waitingPromise, false);
+                assert.ok(client.inCallback, 'Digest uses the guest password callback');
+                CpuExecutor.executeAtPCAsync(client.state);
+                const digestRetry = await accept();
+                const request = await receive(digestRetry);
+                const authorization = /\r\nAuthorization: Digest ([^\r\n]*)\r\n/.exec(request)?.[1] ?? '';
+                assert.ok(authorization);
+                const cnonce = /cnonce="([a-f0-9]{32})"/.exec(authorization)?.[1];
+                assert.ok(cnonce);
+                const md5 = (text: string) => createHash('md5').update(text, 'latin1').digest('hex');
+                const targetUri = '/digest%20path?mode=1';
+                const ha1 = md5(`${md5('guest:Gate, North:pass')}:psp-nonce:${cnonce}`);
+                const expected = md5(`${ha1}:psp-nonce:00000001:${cnonce}:auth:${md5('GET:' + targetUri)}`);
+                assert.ok(authorization.includes(`uri="${targetUri}"`));
+                assert.ok(authorization.includes('opaque="copy, me"'));
+                assert.ok(authorization.includes(`response="${expected}"`));
+                assert.equal(memory.lwu(report), digest);
+                assert.equal(memory.lwu(report + 4), 1);
+                assert.equal(memory.lwu(report + 8), 0x65746147);
+                reply(digestRetry, success);
+                await status(digest, 200);
+
+                const malformed = create('/duplicate-nonce');
+                start(malformed);
+                const malformedPeer = await accept();
+                await receive(malformedPeer);
+                reply(malformedPeer, 'HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm="PSP", nonce="one", nonce="two"\r\n' +
+                    'Content-Length: 0\r\n\r\n');
+                await status(malformed, 401);
+                assert.equal(memory.lwu(report), digest);
             } finally {
                 emulator.stop();
                 resume();

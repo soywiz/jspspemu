@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {create as createMemory} from '../src/core/memory';
@@ -65,8 +66,8 @@ function dnsResponse(query: Uint8Array, address: number, overTcp = false) {
 }
 
 describe('PSP HTTP on the infrastructure relay', () => {
-    for (const interpreted of [false, true]) {
-        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        const interpreted = backend === 'interpreter';
         it(`uses direct and proxy HTTP routes, a response cache and saved cookies on the ${backend}`, async () => {
             const server = createServer();
             const requests: string[] = [];
@@ -116,7 +117,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                     assert.ok(check(), 'The virtual LAN exchange timed out');
                 };
                 for (const emulator of consoles) {
-                    emulator.interpreted = interpreted;
+                    emulator.cpuConfig.backend = backend;
                     emulator.start();
                     resumes.push(emulator.context.threadManager.pauseForSnapshot());
                 }
@@ -465,6 +466,24 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const challenge = (scheme: string) => 'HTTP/1.1 407 Proxy Authentication Required\r\n' +
                     `Proxy-Authenticate: ${scheme}\r\nSet-Cookie: proxy=discard; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`;
                 const basic = 'Basic realm="PSP LAN"';
+                const digest = 'Digest realm="Proxy, PSP", nonce="relay-nonce"';
+                const verifyDigest = (header: string, method: string, target: string, body?: string) => {
+                    const auth = proxyAuthHeader(header) ?? '';
+                    assert.ok(auth.startsWith('Digest '), auth);
+                    assert.ok(auth.includes(`uri="${target}"`), auth);
+                    const md5 = (text: string) => createHash('md5').update(text, 'latin1').digest('hex');
+                    const ha1 = md5('psp:Proxy, PSP:caf\xe9:guest');
+                    const ha2 = md5(`${method}:${target}` + (body === undefined ? '' : ':' + md5(body)));
+                    const cnonce = /cnonce="([a-f0-9]{32})"/.exec(auth)?.[1];
+                    if (body === undefined) assert.equal(cnonce, undefined);
+                    else {
+                        assert.ok(cnonce, auth);
+                        assert.ok(auth.includes('qop=auth-int, nc=00000001'), auth);
+                    }
+                    const digestInput = body === undefined ? `${ha1}:relay-nonce:${ha2}` :
+                        `${ha1}:relay-nonce:00000001:${cnonce}:auth-int:${ha2}`;
+                    assert.ok(auth.includes(`response="${md5(digestInput)}"`), auth);
+                };
                 const readProxyRequest = async (socket: number, body: string) => {
                     let message = await receive(socket);
                     let headerEnd = message.indexOf('\r\n\r\n');
@@ -513,7 +532,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 };
                 await expectNoRetry('/proxy-default', challenge(basic), 407);
                 assert.equal(http(0xCDB0DC58), 0);
-                await expectNoRetry('/proxy-digest', challenge('Digest realm="text, Basic realm=ignored", nonce="test"'), 407);
+                await expectNoRetry('/proxy-digest-unsupported', challenge('Digest realm="text, Basic realm=ignored", nonce="test", algorithm=SHA-256'), 407);
                 await expectNoRetry('/proxy-explicit', challenge(basic), 407, 'Basic guest');
                 await expectNoRetry('/origin-auth', 'HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: ' + basic +
                     '\r\nContent-Length: 0\r\nConnection: close\r\n\r\n', 401);
@@ -526,7 +545,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                     const id = makeRequest('via-auto.psp.test', path, automatic, body ? 1 : 0).request;
                     const first = await startProxyRequest(id, undefined, body);
                     const lookups = requests.length;
-                    respond(first, challenge('Digest realm="other, proxy", nonce="test", bAsIc realm="PSP LAN"'));
+                    respond(first, challenge('Digest realm="other, proxy", nonce="test", algorithm=SHA-256, bAsIc realm="PSP LAN"'));
                     const second = await accept();
                     const retry = await readProxyRequest(second, body);
                     assert.ok(retry.startsWith(`${body ? 'POST' : 'GET'} http://via-auto.psp.test:8080${path} HTTP/1.1\r\n`));
@@ -546,6 +565,19 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 await checkStatus(rejected.id, 407);
                 assert.equal(inet(0x8D7284EA, rejected.socket), 0);
 
+                const digestBody = 'a\x00b\xff';
+                const digestUpload = makeRequest('via-auto.psp.test', '/proxy-digest', automatic, 1).request;
+                const digestFirst = await startProxyRequest(digestUpload, undefined, digestBody);
+                const digestLookups = requests.length;
+                respond(digestFirst, challenge(digest + ', qop="auth-int"'));
+                const digestRetry = await accept();
+                verifyDigest(await readProxyRequest(digestRetry, digestBody), 'POST', 'http://via-auto.psp.test:8080/proxy-digest', digestBody);
+                assert.equal(requests.length, digestLookups);
+                respond(digestRetry, close);
+                await checkStatus(digestUpload, 204);
+                assert.equal(inet(0x8D7284EA, digestFirst), 0);
+                assert.equal(inet(0x8D7284EA, digestRetry), 0);
+
                 http(0xE4D21302, 0, 0, 0, 0);
                 assert.equal(await settle(clientThread), 0);
                 clientFixture.memory.getPointerStream(base, 256)!.writeStringz('https://tunneled.psp.test:9443/');
@@ -560,10 +592,11 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const firstTunnel = await accept();
                 const connect = await readProxyRequest(firstTunnel, '');
                 assert.equal(connect, 'CONNECT tunneled.psp.test:9443 HTTP/1.1\r\nHost: tunneled.psp.test:9443\r\n\r\n');
-                respond(firstTunnel, challenge(basic));
+                respond(firstTunnel, challenge(digest));
                 const retryTunnel = await accept();
-                assert.equal(await readProxyRequest(retryTunnel, ''),
-                    `CONNECT tunneled.psp.test:9443 HTTP/1.1\r\nHost: tunneled.psp.test:9443\r\nProxy-Authorization: Basic ${btoa('psp:caf\xe9:guest')}\r\n\r\n`);
+                const tunnelRetry = await readProxyRequest(retryTunnel, '');
+                assert.ok(tunnelRetry.startsWith('CONNECT tunneled.psp.test:9443 HTTP/1.1\r\nHost: tunneled.psp.test:9443\r\n'));
+                verifyDigest(tunnelRetry, 'CONNECT', 'tunneled.psp.test:9443');
                 assert.equal(requests.slice(lookupsBeforeTunnel).join(','), 'guest.psp.test');
                 respond(retryTunnel, challenge(basic));
                 assert.equal(await settle(clientThread), Errors.ERROR_HTTP_SSL);
