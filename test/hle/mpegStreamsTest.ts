@@ -75,6 +75,7 @@ describe('PSP MPEG stream controls', () => {
                 memory.sw(context + 56, records);
                 memory.sw(context + 80, sei);
                 const codec = (nid: number, type = 0) => invoke('sceVideocodec', nid, context, type);
+                const driver = (nid: number) => invoke('sceMeVideo_driver', nid, 1, context);
                 const assertPlane = (pointer: number, expected: Uint8Array) => {
                     const actual = mediaEngine.readLocalRam(pointer, expected.length);
                     assert.ok(actual && actual.every((sample, index) => sample === expected[index]));
@@ -119,14 +120,17 @@ describe('PSP MPEG stream controls', () => {
                 assert.equal(await codec(0xDBA273FA), 0xffffffff);
 
                 const inputInGameRam = 0x08a00000;
-                assert.equal(await codec(0xC01EC829, 1), 0);
-                assert.equal(await codec(0x17099F0A, 1), 0);
+                memory.sw(context, 0x5a5a5a5a);
+                assert.equal(await driver(0xC441994C), 0);
+                assert.equal(memory.lwu(context), 0x5a5a5a5a);
+                assert.equal(memory.lwu(context + 24), 0x264c);
+                assert.equal(await driver(0xE8CD3C75), 0);
                 memory.sw(context + 36, inputInGameRam);
                 let accessUnit = unit;
                 for (let attempt = 0; attempt < 8; attempt++) {
                     memory.writeUint8Array(inputInGameRam, accessUnit);
                     memory.sw(context + 40, accessUnit.length);
-                    assert.equal(await codec(0xDBA273FA, 1), 0);
+                    assert.equal(await driver(0x8768915D), 0);
                     if (memory.lwu(output + 60) === 2) break;
                     accessUnit = (await reader.nextUnit())!;
                 }
@@ -138,7 +142,7 @@ describe('PSP MPEG stream controls', () => {
                 assertPlane(memory.lwu(output + 84), luma);
                 assertPlane(memory.lwu(output + 88), memory.readBytes(cr, width * height >> 2));
                 assertPlane(memory.lwu(output + 92), memory.readBytes(cb, width * height >> 2));
-                assert.equal(await codec(0xA2F0564E, 1), 0);
+                assert.equal(await driver(0x4D78330C), 0);
                 assert.equal(await codec(0x307E6E1C, 1), 0);
             } finally {
                 emulator.stop();

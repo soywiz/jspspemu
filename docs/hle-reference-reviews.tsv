@@ -94,6 +94,11 @@ sceMp3	0x8AB81558	Reference placeholder	PPSSPP logs the MP3 start entry as unimp
 sceMp4	0x113E9E7B	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
 sceMp4	0x4ED4AB1E	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
 sceMp4	0xB4B400D1	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
+sceMeVideo	0x4D78330C	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
+sceMeVideo	0x6D68B223	Partial reference behavior	The export is in sceMeVideo_driver. Jpcsp calls the Media Engine command handler, which leaves the work-memory and version operations inert. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
+sceMeVideo	0x8768915D	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
+sceMeVideo	0xC441994C	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
+sceMeVideo	0xE8CD3C75	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
 sceMpeg	0x11F95CF1	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0x921FCCCF	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xD1CE4950	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.

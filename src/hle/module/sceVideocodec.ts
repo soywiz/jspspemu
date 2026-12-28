@@ -77,10 +77,16 @@ export class sceVideocodec {
 
     @nativeFunction(0xC01EC829, 150)
     @I32 sceVideocodecOpen(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
+        const result = this.openContext(address, type);
+        if (result !== 0) return result;
+        this.context.memory.writeInt32(address, contextMagic);
+        return this.wait(thread, 96);
+    }
+
+    openContext(address: number, type: number) {
         const {memory} = this.context;
         if (!memory.isValidRange(address, contextSize) || (type !== 0 && type !== 1)) return -1;
         this.openSession(address, type);
-        memory.writeInt32(address, contextMagic);
         memory.writeInt32(address + 8, type === 0 ? 1 : 0);
         memory.writeInt32(address + edramSize, type === 0 ? 0x3c2c : 0x264c);
         memory.writeInt32(address + 0x20, type === 0 ? 0x15c00 : 0xb69e3);
@@ -89,7 +95,7 @@ export class sceVideocodec {
             memory.writeInt32(output, 0x1f6400);
             memory.writeInt32(output + 4, 0x15c00);
         }
-        return this.wait(thread, 96);
+        return 0;
     }
 
     @nativeFunction(0x2D31F5B1, 150)
@@ -377,6 +383,32 @@ export class sceVideocodec {
         if (session.lastUnit) writeSupplementalInfo(bytes, session.lastUnit);
         memory.writeUint8Array(destination, bytes);
         return 0;
+    }
+}
+
+export class sceMeVideo_driver {
+    constructor(private readonly context: EmulatorContext) { }
+
+    private get codec() { return this.context.moduleManager.getByName('sceVideocodec').getInstance(sceVideocodec)!; }
+
+    @nativeFunction(0xC441994C, 660)
+    @I32 sceMeVideo_driver_C441994C(@I32 type: number, @U32 address: number) {
+        return this.codec.openContext(address, type);
+    }
+
+    @nativeFunction(0xE8CD3C75, 660)
+    @I32 sceMeVideo_driver_E8CD3C75(@I32 type: number, @U32 address: number, @THREAD thread: Thread) {
+        return this.codec.sceVideocodecInit(address, type, thread);
+    }
+
+    @nativeFunction(0x8768915D, 660)
+    @I32 sceMeVideo_driver_8768915D(@I32 type: number, @U32 address: number, @THREAD thread: Thread) {
+        return this.codec.sceVideocodecDecode(address, type, thread);
+    }
+
+    @nativeFunction(0x4D78330C, 660)
+    @I32 sceMeVideo_driver_4D78330C(@I32 type: number, @U32 address: number, @THREAD thread: Thread) {
+        return this.codec.sceVideocodecStop(address, type, thread);
     }
 }
 
