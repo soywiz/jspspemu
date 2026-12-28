@@ -9,10 +9,116 @@ import {LoadExecForKernel} from './LoadExecForKernel';
 import {ModuleMgrForUser} from './ModuleMgrForUser';
 import {SysclibForUser} from './SysclibForUser';
 
+const configMagic = 0xB00B1E55;
+const arkConfigSize = 148;
+const seConfigFieldsSize = 34;
+const seConfigSize = 36;
+const umdPathSize = 256;
+
 export class SystemCtrlForKernel {
     private readonly hleStubs = new Map<string, number>();
+    private arkConfig = 0;
+    private seConfig = 0;
+    private umdPath = 0;
+    private bootConfigIndex = 0;
 
     constructor(private readonly context: EmulatorContext) { }
+
+    private allocateConfig(size: number, name: string) {
+        const {memory, memoryManager} = this.context;
+        try {
+            const address = memoryManager.kernelPartition.allocateLow(size, name, 4).low;
+            memory.memset(address, 0, size);
+            return address;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+    }
+
+    private arkConfigAddress() {
+        if (this.arkConfig) return this.arkConfig;
+        this.arkConfig = this.allocateConfig(arkConfigSize, 'ARK configuration');
+        if (this.arkConfig) {
+            const config = this.context.memory.getPointerStream(this.arkConfig, arkConfigSize)!;
+            config.writeUInt32(configMagic);
+            config.sliceFrom(4).writeStringz('ms0:/PSP/SAVEDATA/ARK_01234/');
+            config.sliceFrom(112).writeStringz('JSPspEmu');
+            config.sliceFrom(144).writeUInt8(4); // ARK's original PSP execution mode.
+        }
+        return this.arkConfig;
+    }
+
+    @nativeFunction(0xB00B1E55, 150)
+    @U32 sctrlArkGetConfig(@U32 output: number) {
+        const address = this.arkConfigAddress();
+        if (address && this.context.memory.isValidRange(output, arkConfigSize)) this.context.memory.copy(address, output, arkConfigSize);
+        return address;
+    }
+
+    setArkConfig(input: number) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(input, arkConfigSize)) return -1;
+        const address = this.arkConfigAddress();
+        if (!address) return -1;
+        memory.copy(input, address, arkConfigSize);
+        return 0;
+    }
+
+    @nativeFunction(0xD67E7551, 150)
+    @U32 sctrlSEGetConfigInternal() {
+        if (this.seConfig) return this.seConfig;
+        this.seConfig = this.allocateConfig(seConfigSize, 'SE configuration');
+        if (this.seConfig) this.context.memory.sw(this.seConfig, configMagic);
+        return this.seConfig;
+    }
+
+    @nativeFunction(0x16C3B7EE, 150)
+    @U32 sctrlSEGetConfig(@U32 output: number) {
+        const address = this.sctrlSEGetConfigInternal();
+        if (address && this.context.memory.isValidRange(output, seConfigSize)) this.context.memory.copy(address, output, seConfigSize);
+        return address;
+    }
+
+    @nativeFunction(0x1DDDAD0C, 150)
+    @I32 sctrlSESetConfig(@U32 input: number) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(input, seConfigFieldsSize)) return -1;
+        const address = this.sctrlSEGetConfigInternal();
+        if (!address) return -1;
+        memory.copy(input, address, seConfigFieldsSize);
+        return 0;
+    }
+
+    @nativeFunction(0xBA21998E, 150)
+    @U32 sctrlSEGetUmdFile() {
+        return this.umdPath ||= this.allocateConfig(umdPathSize, 'SystemCtrl UMD path');
+    }
+
+    @nativeFunction(0x5A35C948, 150)
+    @I32 sctrlSESetUmdFile(@U32 input: number) {
+        const {memory} = this.context;
+        const size = input ? Math.min(umdPathSize - 1, memory.validRangeSize(input)) : 0;
+        if (input && !size) return -1;
+        const source = size ? memory.getPointerU8Array(input, size) : new Uint8Array(0);
+        const terminator = source.indexOf(0);
+        if (input && size < umdPathSize - 1 && terminator < 0) return -1;
+        const bytes = source.slice(0, terminator < 0 ? size : terminator);
+        const address = this.sctrlSEGetUmdFile();
+        if (!address) return -1;
+        memory.memset(address, 0, umdPathSize);
+        memory.writeUint8Array(address, bytes);
+        return 0;
+    }
+
+    @nativeFunction(0x70B92B45, 150)
+    @U32 sctrlSEGetBootConfFileIndex() { return this.bootConfigIndex ?? 0; }
+
+    @nativeFunction(0xBC939DC1, 150)
+    @I32 sctrlSESetBootConfFileIndex(@U32 index: number) {
+        this.bootConfigIndex = index & 0xff;
+        return 0;
+    }
 
     @nativeFunction(0x1C90BECB, 150)
     @U32 sctrlHENSetStartModuleHandler(@U32 address: number) {
@@ -129,5 +235,15 @@ export class SystemCtrlForKernel {
         }
 
         return -read - 1;
+    }
+}
+
+export class ArkCtrl {
+    constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0x6EAFC03D, 150)
+    @I32 sctrlArkSetConfig(@U32 input: number) {
+        const systemCtrl = this.context.moduleManager.getByName('SystemCtrlForKernel').getInstance(SystemCtrlForKernel)!;
+        return systemCtrl.setArkConfig(input);
     }
 }

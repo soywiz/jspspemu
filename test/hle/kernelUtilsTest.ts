@@ -104,6 +104,58 @@ describe('PSP FPU helper exports', () => {
 describe('PSP SystemCtrl utilities', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`shares ARK and SE configuration records between firmware libraries on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const kernel = 'SystemCtrlForKernel', user = 'SystemCtrlForUser', ark = 'ArkCtrl';
+            const input = 0x08830000, output = input + 0x200;
+            const getArk = 0xB00B1E55, setArk = 0x6EAFC03D, getSe = 0x16C3B7EE, setSe = 0x1DDDAD0C;
+            const arkAddress = call(ark, getArk, 0);
+            assert.ok(arkAddress >= 0x88000000);
+            assert.equal(memory.lwu(arkAddress), getArk);
+            assert.equal(call(kernel, getArk, input), arkAddress);
+            assert.equal(memory.lbu(input + 144), 4);
+            memory.getPointerStream(input + 124, 20)!.writeStringz('MENU.PBP');
+            assert.equal(call(ark, setArk, input), 0);
+            assert.equal(call(ark, setArk, 0), 0xffffffff);
+            memory.memset(output, 0x59, 149);
+            assert.equal(call(user, getArk, output), arkAddress);
+            assert.equal(memory.readStringz(output + 124), 'MENU.PBP');
+            assert.equal(memory.lbu(output + 148), 0x59);
+
+            const seAddress = call(kernel, 0xD67E7551);
+            assert.ok(seAddress >= 0x88000000 && seAddress !== arkAddress);
+            assert.equal(memory.lwu(seAddress), getArk);
+            memory.memset(input, 0x21, 34);
+            assert.equal(call(user, setSe, input), 0);
+            assert.equal(call(kernel, setSe, 0), 0xffffffff);
+            memory.memset(output, 0x3e, 37);
+            assert.equal(call(user, getSe, output), seAddress);
+            assert.ok(memory.readBytes(output, 34).every(byte => byte === 0x21));
+            assert.equal(memory.lhu(output + 34), 0);
+            assert.equal(memory.lbu(output + 36), 0x3e);
+        });
+
+        it(`stores the boot mode and bounded UMD path across SystemCtrl libraries on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const kernel = 'SystemCtrlForKernel', user = 'SystemCtrlForUser';
+            const getMode = 0x70B92B45, setMode = 0xBC939DC1, getDisc = 0xBA21998E, setDisc = 0x5A35C948;
+            assert.equal(call(kernel, getMode), 0);
+            assert.equal(call(user, setMode, 0x103), 0);
+            assert.equal(call(kernel, getMode), 3);
+            const path = 0x08830000;
+            const stable = call(kernel, getDisc);
+            assert.ok(stable >= 0x88000000);
+            memory.getPointerStream(path, 300)!.writeStringz('ms0:/ISO/' + 'A'.repeat(270));
+            assert.equal(call(user, setDisc, path), 0);
+            assert.equal(call(user, getDisc), stable);
+            assert.equal(memory.readStringz(stable), 'ms0:/ISO/' + 'A'.repeat(246));
+            assert.equal(call(kernel, setDisc, stable), 0);
+            assert.equal(memory.lbu(stable + 254), 65);
+            assert.equal(memory.lbu(stable + 255), 0);
+            assert.equal(call(kernel, setDisc, 0), 0);
+            assert.equal(memory.readStringz(stable), '');
+        });
+
         it(`finds guest threads, flushes both caches and owns kernel allocations on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

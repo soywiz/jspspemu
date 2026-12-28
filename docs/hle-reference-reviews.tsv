@@ -1,4 +1,5 @@
 Library	NID	Status	Evidence
+ArkCtrl	0x8476E2F1	Unsupported guest subsystem	PPSSPP logs launcher exit as unimplemented and returns zero. JSPspEmu has no resident firmware launcher to exit through this call.
 InitForKernel	0x2C6E9FE9	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
 InitForKernel	0x977A0F90	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
 InitForKernel	0x9D33A110	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
@@ -33,6 +34,10 @@ LoadExecForKernel	0x00745486	Unsupported guest subsystem	PPSSPP identifies these
 LoadExecForKernel	0x7CABED9B	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 ModuleMgrForUser	0x22BDBEFF	Different firmware library	QueryModuleInfo resolves in ModuleMgrForKernel as specified by the uOFW modulemgr export table.
 ModuleMgrForUser	0xCE0A74A5	Different firmware library	LoadModuleForLoadExecVSHDisc resolves in ModuleMgrForKernel as specified by the uOFW modulemgr export table.
+PopsBootCalls	0x13370006	Emulator internal helper	PPSSPP generates this synthetic syscall when adapting its own POPS runtime. It is absent from the Sony PRX import surface.
+PopsBootCalls	0x13370007	Emulator internal helper	PPSSPP generates this synthetic syscall when adapting its own POPS runtime. It is absent from the Sony PRX import surface.
+PopsBootCalls	0x13370008	Emulator internal helper	PPSSPP generates this synthetic syscall when adapting its own POPS runtime. It is absent from the Sony PRX import surface.
+PopsBootCalls	0x13370009	Emulator internal helper	PPSSPP generates this synthetic syscall when adapting its own POPS runtime. It is absent from the Sony PRX import surface.
 mp4msv	0x3C2183C7	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 20-byte configuration and performs only general MP4 initialization.
 mp4msv	0x9CA13D1A	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 68-byte configuration and performs only general MP4 initialization.
 sceATRAC3plus_Library	0xD1F59FDB	Reference placeholder	Both references return success without initializing an ATRAC entry.
@@ -56,6 +61,10 @@ sceCodec	0x376399B6	Different firmware library	The clock output operation resolv
 sceDmacplus	0x282CA0D7	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceDmacplus	0x3438DA0B	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceHeap	0x2A0C2009	Reference placeholder	PPSSPP mallinfo leaves the guest statistics buffer unpopulated.
+sceGameUpdate	0x596AD78C	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
+sceGameUpdate	0x5F5D98A6	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
+sceGameUpdate	0xBB4B68DE	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
+sceGameUpdate	0xCBE69FB3	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceHprm	0xC7154136	Reference placeholder	Both pinned handlers return success without installing an accessory callback.
 sceHprm	0xFD7DE6CD	Reference placeholder	PPSSPP logs an unimplemented callback removal. Jpcsp leaves its corresponding removal operation inert.
 sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
