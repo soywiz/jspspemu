@@ -89,6 +89,12 @@ describe('PSP network profile persistence', () => {
                 }
                 guest.text('192.168.77.256');
                 assert.equal(await guest.edit(0x5D63AA06, 5, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                guest.number(1);
+                assert.equal(await guest.edit(0x5D63AA06, 23, output), 0);
+                guest.number(2);
+                assert.equal(await guest.edit(0x5D63AA06, 23, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                assert.equal(await guest.get(0, 23), 0);
+                assert.equal(guest.readNumber(), 1);
                 assert.equal(await guest.edit(0xFB0C4840, 0, 4), 0);
                 guest.text('Temporary edit');
                 assert.equal(await guest.edit(0xFC4516F3, 0, output), 0);
@@ -96,6 +102,8 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.edit(0x5D63AA06, 5, output), 0);
                 guest.text('192.168.77.3');
                 assert.equal(await guest.edit(0x5D63AA06, 9, output), 0);
+                guest.number(0);
+                assert.equal(await guest.edit(0x5D63AA06, 23, output), 0);
             });
 
             await withGuestProfiles(interpreted, open, async guest => {
@@ -107,6 +115,10 @@ describe('PSP network profile persistence', () => {
                 assert.equal(guest.readNumber(), 8080);
                 assert.equal(await guest.get(2, 4), 0);
                 assert.equal(guest.readNumber(), 0);
+                assert.equal(await guest.get(2, 23), 0);
+                assert.equal(guest.readNumber(), 0);
+                assert.equal(await guest.get(4, 23), 0);
+                assert.equal(guest.readNumber(), 1);
                 assert.equal(await guest.get(4, 4), 0);
                 assert.equal(guest.readNumber(), 1);
                 assert.equal(await guest.get(4, 8), 0);
@@ -139,6 +151,8 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.check(6), Errors.ERROR_NETPARAM_BAD_NETCONF);
                 assert.equal(await guest.get(5, 5), 0);
                 assert.equal(guest.readText(), '192.168.77.42');
+                assert.equal(await guest.get(5, 23), 0);
+                assert.equal(guest.readNumber(), 1);
             });
         });
 

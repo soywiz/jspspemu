@@ -1709,8 +1709,8 @@ export class sceUtility {
 			case NetParam.Version: return 2;
 			case NetParam.StaticIp: return Number(profile.ipv4?.manual ?? false);
 			case NetParam.ManualDns: return Number(profile.ipv4?.manualDns ?? false);
+			case NetParam.StartBrowser: return Number(profile.startBrowser ?? false);
 			case NetParam.AuthType:
-			case NetParam.StartBrowser:
 			case NetParam.WifiConfig: return 0;
 		}
 	}
@@ -1930,6 +1930,13 @@ export class sceUtility_netparam_internal {
 		if (param === NetParam.StaticIp) return this.setIpv4(profile, input, 'manual');
 		if (param === NetParam.ManualDns) return this.setIpv4(profile, input, 'manualDns');
 		if (key) return this.setIpv4(profile, input, key);
+		if (param === NetParam.StartBrowser) {
+			if (input.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const value = input.readUInt32();
+			if (value > 1) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			config.wlanProfiles[0] = {...profile, startBrowser: value === 1};
+			return 0;
+		}
 		const length = netParamStringLengths[param];
 		const proxy = {...(profile.proxy ?? {enabled: false, hostname: '', port: 0})};
 		if (length !== undefined) {

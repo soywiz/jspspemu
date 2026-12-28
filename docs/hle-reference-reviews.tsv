@@ -158,7 +158,7 @@ sceNetAdhocctl	0x1C679240	Different firmware library	The handler export resolves
 sceNetAdhocctl	0xF8BABD85	Different firmware library	The handler export resolves and is exercised by guest tests in sceNetAdhocctl_lib. Jpcsp lists it under its sceNetAdhocctl Java class. See https://pspdev.github.io/psplibdoc/modules/pspnet_adhocctl.prx_sceNetAdhocctl_lib.html.
 sceNetAdhocctl_lib	0x1572422C	Reference placeholder	PPSSPP logs that suspend is unimplemented and changes no state.
 sceNetApctl	0x0C7FFA5C	Different firmware library	The driver exports resolve in sceNetApctl_lib. The offline PSP fixture rejects the game-library scan imports.
-sceNetApctl	0x2BEFDF23	Partial local behavior	Returns access point data, the guest lease, the configured DNS addresses and the proxy using the SDK field widths. The enterprise authentication, start-browser and wireless provider information codes remain open.
+sceNetApctl	0x2BEFDF23	Partial local behavior	Returns access point data, the guest lease, DNS, proxy and the browser-start flag from the associated profile using the SDK field widths. Enterprise authentication and wireless provider information codes remain open.
 sceNetApctl	0x4C19731F	Different firmware library	The PSP catalog places the connection information query in sceNetApctl_lib2, where it is implemented.
 sceNetApctl	0x69745F0A	Reference placeholder	Both references return success without an operation on the handler ID. The PSP catalog lists it under sceNetApctl_lib2.
 sceNetApctl	0x756E6F10	Emulator internal helper	PPSSPP uses __NetApctlCallbacks as a synthetic callback sentinel.
@@ -278,7 +278,7 @@ sceUtility	0x3AD50AE7	Reference placeholder	PPSSPP lists null handlers. Jpcsp us
 sceUtility	0x417BED54	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for netplay.
 sceUtility	0x41E30674	Reference behavior disagrees	PPSSPP returns success without setting a string. Jpcsp always rejects the system parameter ID. A hardware result is unverified.
 sceUtility	0x42071A83	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
-sceUtility	0x434D4B3A	Partial local behavior	Returns saved static IPv4 and manual DNS settings or active automatic addresses, plus profile identity, supported flags and proxy endpoints. Guest relay tests verify use of the configured DNS server. Stored credentials and other profile fields remain open.
+sceUtility	0x434D4B3A	Partial local behavior	Returns saved static IPv4 and manual DNS settings or active automatic addresses, profile identity, the persisted browser-start flag and proxy endpoints. Guest relay tests verify use of the configured DNS server and propagation of browser-start to APCTL. Stored credentials and other profile fields remain open.
 sceUtility	0x4B0A8FE5	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x4CB183A4	Different firmware library	The firmware export is sceUtilityCopyNetParam in sceUtility_netparam_internal. Copies to a saved slot commit to the browser console profile before the import returns success.
 sceUtility	0x4FED24D8	Verified local behavior	Returns the selection shared with the system registry infrastructure latest_id key. Guest tests verify a reload, a raw registry write, and selection through Netconf.

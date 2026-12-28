@@ -39,6 +39,7 @@ export interface WlanProfile {
 	ssid: string;
 	proxy?: WlanProxy;
 	ipv4?: WlanIpv4Settings;
+	startBrowser?: boolean;
 }
 
 export type WlanProfiles = Partial<Record<number, string | WlanProfile>>;

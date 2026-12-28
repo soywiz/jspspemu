@@ -18,7 +18,7 @@ describe('PSP access point control driver imports', () => {
                 clock.leaveIdle();
                 const bssid = new Uint8Array([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]);
                 config.wlanAccessPoints = [{ssid: 'Local test access point', bssid, channel: 6, strength: 90, security: 0}];
-                config.wlanProfiles[1] = 'Local test access point';
+                config.wlanProfiles[1] = {name: 'Local test access point', ssid: 'Local test access point', startBrowser: true};
                 const {memory, modules, call} = syscallFixture(interpreted, emulator.context);
                 const user = (nid: number, ...args: number[]) => call('sceNetApctl', nid, ...args);
                 const kernel = (nid: number, ...args: number[]) => call('sceNetApctl_lib', nid, ...args);
@@ -72,6 +72,14 @@ describe('PSP access point control driver imports', () => {
                 memory.memset(descriptor, 0, 6);
                 assert.equal(library2(0x4C19731F, 1, descriptor), 0);
                 assert.ok(memory.readBytes(descriptor, 6).every((byte, i) => byte === bssid[i]));
+                memory.sw(descriptor + 4, 0xa5a5a5a5);
+                assert.equal(user(0x2BEFDF23, 17, descriptor), 0);
+                assert.equal(memory.lwu(descriptor), 1);
+                config.wlanProfiles[1] = 'Local test access point';
+                assert.equal(library2(0x4C19731F, 17, descriptor), 0);
+                assert.equal(memory.lwu(descriptor), 1);
+                assert.equal(memory.lwu(descriptor + 4), 0xa5a5a5a5);
+                assert.equal(user(0x2BEFDF23, 17, 0), SceKernelErrors.ERROR_NET_APCTL_INVALID_ARGUMENT);
                 assert.equal(library2(0x4C19731F, 0x100, descriptor), SceKernelErrors.ERROR_NET_APCTL_INVALID_CODE);
                 assert.equal(memory.lw(out + 12), 2);
                 assert.equal(user(0xB3EDD0EC), 0);

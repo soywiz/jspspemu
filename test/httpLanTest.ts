@@ -161,6 +161,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 }
                 clientFixture.memory.sw(param, 1);
                 assert.equal(profile(0x5D63AA06, 13, param), 0);
+                assert.equal(profile(0x5D63AA06, 23, param), 0);
                 clientFixture.memory.sw(param, 8080);
                 assert.equal(profile(0xFC4516F3, 15, param), 0);
                 clientFixture.memory.sw(param, 65536);
@@ -195,6 +196,8 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(apctl(0x2BEFDF23, 0, param), 0);
                 assert.equal(clientFixture.memory.getPointerStream(param, 64)!.readStringz(), 'Proxy profile');
                 assert.equal(apctl(0x2BEFDF23, 13, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 1);
+                assert.equal(apctl(0x2BEFDF23, 17, param), 0);
                 assert.equal(clientFixture.memory.lwu(param), 1);
                 assert.equal(apctl(0x2BEFDF23, 14, param), 0);
                 assert.equal(clientFixture.memory.getPointerStream(param, 128)!.readStringz(), 'guest.psp.test');
