@@ -42,6 +42,8 @@ const vramStoreImport = 3;
 const rootImport = vramStoreImport + 1, trigImport = rootImport + 1;
 const scalarImport = trigImport + 1;
 const enum ScalarMode { Fast, Nearest, Host }
+const scalarModeFor = (state: CpuState) => state.fastScalar ? ScalarMode.Fast :
+    state.fcr31_rm === 0 ? ScalarMode.Nearest : ScalarMode.Host;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
 const signBit = constant(0x80000000);
@@ -117,7 +119,7 @@ const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
 const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional, Truncate,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
-    ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords }
+    ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -1359,7 +1361,7 @@ class BlockEmitter {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
         if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
-        // CTC1 ends a block, so the rounding policy holds across links and delay slots.
+        // A CTC1 transfer refreshes the policy before the next operation, including across links.
         if (floats[op]) return [
             ...this.read(scalarMode), Op.If, voidType,
             ...constant(floats[op]), ...constant(di.instruction.IDATA), Op.Call, scalarImport + Number(this.shared),
@@ -1483,6 +1485,8 @@ class BlockEmitter {
                 ...(op === 'movz' ? [Op.Eqz] : []), Op.Select]);
             case 'mfc1': return this.write(rt, this.read(fs + 32));
             case 'mtc1': return this.write(fs + 32, this.read(rt));
+            case 'cfc1': return rt ? transfer(Transfer.ReadScalarControl, rt, constant(rd)) : [];
+            case 'ctc1': return rd === 31 ? transfer(Transfer.WriteScalarControl, rd, this.read(rt)) : [];
             case 'mov.s': return this.write(fd + 32, this.read(fs + 32));
             case 'neg.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x80000000), Op.Xor]);
             case 'abs.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x7fffffff), Op.And]);
@@ -1947,6 +1951,21 @@ export class WasmBlockCache {
                     case Transfer.StoreWordRight: memory.swr(value, reg ? this.gpr[reg] : 0); break;
                     case Transfer.LoadLinked: state.loadLinked(value, reg); break;
                     case Transfer.StoreConditional: state.storeConditional(value, reg); break;
+                    case Transfer.ReadScalarControl:
+                        if (value === 31) {
+                            state.fcr31_cc = !!this.registers[cc];
+                            if (this.registers[scalarMode] === ScalarMode.Nearest) {
+                                state.fcr31Exceptions = this.registers[scalarExceptions];
+                            }
+                        }
+                        state._cfc1_impl(value, reg);
+                        break;
+                    case Transfer.WriteScalarControl:
+                        state._ctc1_impl(reg, value);
+                        this.registers[cc] = +state.fcr31_cc;
+                        this.registers[scalarExceptions] = state.fcr31Exceptions;
+                        this.registers[scalarMode] = scalarModeFor(state);
+                        break;
                     case Transfer.Truncate: case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
                     case Transfer.ScalarArithmetic: {
                         const trackFlags = this.registers[scalarMode] === ScalarMode.Nearest;
@@ -2285,9 +2304,8 @@ export class WasmBlockCache {
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
-        const mode = state.fastScalar ? ScalarMode.Fast : state.fcr31_rm === 0 ? ScalarMode.Nearest : ScalarMode.Host;
-        r[scalarMode] = mode;
-        if (mode === ScalarMode.Nearest) r[scalarExceptions] = state.fcr31Exceptions;
+        r[scalarMode] = scalarModeFor(state);
+        if (r[scalarMode] === ScalarMode.Nearest) r[scalarExceptions] = state.fcr31Exceptions;
         r[useVectorHelper] = +state.hasVfpuPrefix;
         r[useVramStores] = +(this.vramPages !== undefined && this.memory.canStoreVramWithPages(this.vramPages));
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
@@ -2296,7 +2314,7 @@ export class WasmBlockCache {
         try {
             next = this.run(pc, budget);
         } finally {
-            if (mode === ScalarMode.Nearest) state.fcr31Exceptions = r[scalarExceptions];
+            if (r[scalarMode] === ScalarMode.Nearest) state.fcr31Exceptions = r[scalarExceptions];
             this.publishVramStores();
             this.publishVectorComparison(state);
         }

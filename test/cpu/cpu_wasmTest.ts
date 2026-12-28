@@ -99,6 +99,51 @@ describe('shared worker CPU blocks', () => {
         assert.equal(result(), expected);
     });
 
+    it('synchronizes scalar FPU control transfers inside Wasm and across a linked delay slot', async () => {
+        const words = [
+            0x46021032, // c.eq.s f2, f2
+            0x4446f800, // cfc1 a2, fcr31
+            0x46001103, // div.s f4, f2, f0
+            0x4447f800, // cfc1 a3, fcr31
+            0x44c4f800, // ctc1 a0, fcr31
+            0x46031140, // add.s f5, f2, f3
+            0x4442f800, // cfc1 v0, fcr31
+            0x08000000 | ((entry + 36) >>> 2), // j to the next block
+            0x44c5f800, // ctc1 a1, fcr31
+            0x46001183, // div.s f6, f2, f0
+            0x4443f800, // cfc1 v1, fcr31
+            0x03e00008, // jr ra
+            0x4448f800, // cfc1 t0, fcr31
+        ];
+        const {state, memory} = setup(words);
+        state.config.backend = 'wasm';
+        const reset = () => {
+            state.setPC(entry);
+            state.fcr31 = 0x01000000;
+            state.fpr[0] = 0;
+            state.fpr[2] = 1;
+            state.fpr_i[3] = 0x33800000; // Half an ULP at 1.
+            state.setGPR(4, 0x00800002); // Round upward and set the condition bit.
+            state.setGPR(5, 0x01000000); // Round to nearest with flush to zero.
+        };
+        const result = () => [state.fcr31, state.PC, state.V0, state.getGPR(3), state.getGPR(6),
+            state.getGPR(7), state.getGPR(8), ...state.fpr_i.slice(4, 7)].join();
+        for (const dataCache of [false, true]) {
+            memory.setDataCacheEnabled(dataCache);
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            reset();
+            for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+            assert.equal(state.fpr_i[5], 0x3f800001);
+            const expected = result();
+            reset();
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(result(), expected);
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000
