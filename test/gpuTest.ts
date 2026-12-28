@@ -7897,6 +7897,24 @@ describe('gpu', () => {
         assert.equal(blend(), undefined);
     });
 
+    it('blends doubled source alpha without copying a zero-weight RGBA8888 destination', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.ALPHABLENDENABLE] = 1;
+        data[GpuOpCodes.ALPHA] = 0xa6; // Doubled source alpha, fixed destination.
+        data[GpuOpCodes.DFIX] = 0;
+
+        const blend = nativeColorBlend(state, false);
+        assert.ok(blend?.doubleAlphaAdd);
+        assert.equal(blend?.component.operation, 'add');
+        assert.equal(blend?.component.srcFactor, 'one');
+        assert.equal(blend?.component.dstFactor, 'zero');
+        assert.equal(nativeColorBlend(state, true), undefined);
+        data[GpuOpCodes.DFIX] = 1;
+        assert.equal(nativeColorBlend(state, false), undefined);
+    });
+
     it('blends whole writable RGB channels without copying the destination in fast RGBA8888 mode', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;

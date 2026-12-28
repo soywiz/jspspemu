@@ -135,13 +135,16 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
         return {component: {operation: 'add', srcFactor: 'dst', dstFactor: 'src-alpha'}, scaleDestination: true};
     }
     // Compute the source term before normalized attachment alpha clamps. The
-    // destination can use either a unit factor or the saturated inverse of 2a.
+    // destination can use zero, a unit factor, or the saturated inverse of 2a.
     const additiveSource = state.drawPixelFormat === PixelFormat.RGBA_8888 ||
         (fastBlend16Bit && state.drawPixelFormat === PixelFormat.RGBA_5551);
     const inverseDouble = functionDestination === GuBlendingFactor.GU_ONE_MINUS_DOUBLE_SRC_ALPHA;
+    const zeroDestination = state.drawPixelFormat === PixelFormat.RGBA_8888 &&
+        functionDestination === GuBlendingFactor.GU_FIX && !(data[Op.DFIX] & 0xffffff);
     if (!precise && additiveSource && equation === GuBlendingEquation.Add &&
-        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && (unitDestination || inverseDouble)) {
-        return {component: {operation: 'add', srcFactor: 'one', dstFactor: inverseDouble ? 'one-minus-src-alpha' : 'one'},
+        functionSource === GuBlendingFactor.GU_DOUBLE_SRC_ALPHA && (unitDestination || zeroDestination || inverseDouble)) {
+        const dstFactor = inverseDouble ? 'one-minus-src-alpha' : zeroDestination ? 'zero' : 'one';
+        return {component: {operation: 'add', srcFactor: 'one', dstFactor},
             doubleAlphaAdd: true};
     }
     // Seed attachment alpha once from PSP stencil. When stencil is disabled,
