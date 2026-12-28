@@ -103,6 +103,13 @@ const vectorComparisons: Partial<Record<VCondition, Op>> = {
     [VCondition.LT]: Op.F32Lt, [VCondition.LE]: Op.F32Le,
     [VCondition.GE]: Op.F32Ge, [VCondition.GT]: Op.F32Gt,
 };
+// VCMP flushes subnormal inputs to zero before it tests their class.
+const vectorClassTests = {
+    [VCondition.EZ]: [0x00800000, Op.LtU], [VCondition.NZ]: [0x00800000, Op.GeU],
+    [VCondition.EN]: [0x7f800000, Op.GtU], [VCondition.NN]: [0x7f800000, Op.LeU],
+    [VCondition.EI]: [0x7f800000, Op.Eq], [VCondition.NI]: [0x7f800000, Op.Ne],
+    [VCondition.ES]: [0x7f800000, Op.GeU], [VCondition.NS]: [0x7f800000, Op.LtU],
+} as const;
 const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
@@ -1080,9 +1087,10 @@ class BlockEmitter {
         const sign = name === 'vneg' || name === 'vabs';
         const arithmetic = vectorArithmetic.has(name);
         const minMax = name === 'vmin' || name === 'vmax';
+        const compare = name === 'vcmp';
         const move = name === 'vmov', toFloat = name === 'vi2f';
         const readsLaneBits = sign || arithmetic || minMax || move || toFloat;
-        if (!readsLaneBits && name !== 'vdot' && name !== 'vmscl') return;
+        if (!readsLaneBits && !compare && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
             const bits = prefix.instruction.IDATA;
@@ -1090,7 +1098,7 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if ((!arithmetic && (d & 0x55)) || (d && !readsLaneBits)) return;
+        if (!compare && ((!arithmetic && (d & 0x55)) || (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -1101,11 +1109,12 @@ class BlockEmitter {
                 if (literal ? index !== 0 : index >= size) return;
             }
         }
-        // A linked block may inherit a destination mask. Replay the original
-        // sequence in that case and for exceptional dot products.
+        // A linked block may inherit prefixes. Replay the original sequence
+        // in that case and for exceptional dot products.
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
-        const fallback = [...prefixes.flatMap(call), ...call(op)];
-        const fast = sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
+        const consumerFallback = compare ? transfer(Transfer.Compare, op.PC, constant(op.instruction.IDATA)) : call(op);
+        const fallback = [...prefixes.flatMap(call), ...consumerFallback];
+        const fast = compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
             move ? this.vectorMove(op, s, d) : toFloat ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
@@ -1260,18 +1269,36 @@ class BlockEmitter {
     }
 
     private vectorCompare(di: DecodedInstruction, prefixesClear: boolean | undefined) {
-        const {IMM4, VS, VT, ONE_TWO: size, IDATA} = di.instruction;
-        const fallback = transfer(Transfer.Compare, di.PC, constant(IDATA));
-        const compare = vectorComparisons[IMM4 as VCondition];
-        if (compare === undefined || prefixesClear === false) return fallback;
+        const fallback = transfer(Transfer.Compare, di.PC, constant(di.instruction.IDATA));
+        if (prefixesClear === false) return fallback;
+        const code = this.emitVectorComparison(di);
+        if (prefixesClear) return code;
+        return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...code, Op.End];
+    }
 
-        const source = getVectorRegs(VS, size), target = getVectorRegs(VT, size);
-        const code: number[] = [];
-        for (let lane = 0; lane < size; lane++) {
-            code.push(...this.vectorFloat(source[lane]), ...this.vectorFloat(target[lane]), compare);
-            if (lane) code.push(...constant(lane), Op.Shl, Op.Or);
-        }
+    private emitVectorComparison(di: DecodedInstruction, sourcePrefix = 0xe4, targetPrefix = 0xe4) {
+        const {IMM4, VS, VT, ONE_TWO: size} = di.instruction;
         const lanes = (1 << size) - 1;
+        const code: number[] = [];
+        if (IMM4 === VCondition.FL || IMM4 === VCondition.TR) {
+            code.push(...constant(IMM4 === VCondition.TR ? lanes : 0));
+        } else {
+            const source = getVectorRegs(VS, size);
+            const compare = vectorComparisons[IMM4 as VCondition];
+            const target = compare === undefined ? undefined : getVectorRegs(VT, size);
+            for (let lane = 0; lane < size; lane++) {
+                // VCMP sees out-of-range swizzles as zero, including on narrow vectors.
+                const left = this.vectorLaneBits(source, sourcePrefix, lane, true)!;
+                if (target && compare !== undefined) {
+                    const right = this.vectorLaneBits(target, targetPrefix, lane, true)!;
+                    code.push(...this.floatFromVectorBits(left, false), ...this.floatFromVectorBits(right, false), compare);
+                } else {
+                    const [limit, test] = vectorClassTests[IMM4 as keyof typeof vectorClassTests];
+                    code.push(...left, ...constant(0x7fffffff), Op.And, ...constant(limit), test);
+                }
+                if (lane) code.push(...constant(lane), Op.Shl, Op.Or);
+            }
+        }
         // Keep the new condition available to linked code. Publish the last
         // compare and its read hazard before any JavaScript observer needs them.
         code.push(...put(2),
@@ -1283,8 +1310,7 @@ class BlockEmitter {
                 ...get(2), ...constant(lanes), Op.Eq, ...constant(5), Op.Shl, Op.Or,
             ]),
             ...this.write(pendingComparePc, constant(di.PC)));
-        if (prefixesClear) return code;
-        return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...code, Op.End];
+        return code;
     }
 
     private divide(rs: number, rt: number, signed: boolean) {

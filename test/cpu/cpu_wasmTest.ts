@@ -1,4 +1,4 @@
-import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
+import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VCondition, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
@@ -3164,12 +3164,104 @@ describe('shared worker CPU blocks', () => {
                 compare(...args);
             },
         }, () => assert.equal(blocks.execute(state, words.length), true));
-        assert.equal(comparisons, 1); // TR retains the interpreter helper.
+        assert.equal(comparisons, 0);
         assert.equal(state.PC, state.RA);
         assert.equal(state.getGPR(6), 0);
         assert.equal(state.getGPR(7), 0x11);
         assert.equal(state.getGPR(8), 0x37);
         assert.equal(state.vfpr_i.join(), expected);
+    });
+
+    it('sets VFPU condition bits for constant and classification comparisons in Wasm', async () => {
+        const conditions = [
+            VCondition.FL, VCondition.TR, VCondition.EZ, VCondition.EN, VCondition.EI,
+            VCondition.ES, VCondition.NZ, VCondition.NN, VCondition.NI, VCondition.NS,
+        ];
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const probes = [
+            [0x80000000, 0x807fffff, 0x00000001, 0x00000000],
+            [0xff800000, 0x7f800001, 0x00800000, 0xffc00012],
+            [0x7f800000, 0x807fffff, 0x80800000, 0xff7fffff],
+        ];
+        const cases: {pc: number; size: VectorSize}[] = [];
+        for (const size of [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+            const width = ((size - 1) & 1) << 7 | ((size - 1) & 2) << 14;
+            for (const condition of conditions) {
+                const pc = entry + cases.length * 32;
+                cases.push({pc, size});
+                memory.sw(pc, 0x6c040000 | width | condition); // vcmp C000, C100
+                memory.sw(pc + 4, 0x48660083); // mfvc r6, CC, before the comparison is visible
+                memory.sw(pc + 8, 0x48670083); // mfvc r7, CC
+                memory.sw(pc + 12, 0x03e00008);
+                memory.sw(pc + 16, 0);
+                state.icache.prepareWasmRegion(pc, blocks);
+            }
+        }
+        await blocks.flush();
+        const fallback = state.vfpuCompareRegisters;
+        let hostCalls = 0;
+        state.vfpuCompareRegisters = function (...args) { hostCalls++; fallback.apply(this, args); };
+        for (const {pc, size} of cases) for (const values of probes) for (const prefixed of [false, true]) {
+            const reset = () => {
+                state.setPC(pc);
+                state.writeVfpuControl(VFPU_CTRL.CC, 0x2a);
+                getVectorRegs(0, size).forEach((reg, lane) => state.vfpr_i[reg] = values[lane]);
+                if (prefixed) state.setVpfxs(0x1000); // Replace the first source component with +0.
+            };
+            const result = () => [state.PC, state.getGPR(6), state.getGPR(7), state.vfprc[VFPU_CTRL.CC], state.hasVfpuPrefix].join();
+            reset();
+            for (let i = 0; i < 5; i++) interpretCpuInstruction(state);
+            const expected = result();
+            reset();
+            hostCalls = 0;
+            assert.ok(blocks.execute(state, 5));
+            assert.equal(result(), expected);
+            assert.equal(hostCalls, Number(prefixed));
+        }
+    });
+
+    it('folds adjacent VCMP prefixes while preserving inherited operands and the CC read hazard', async () => {
+        const words = [
+            0xdd0000ff, // vpfxt [w, w, w, w]
+            0x6c048087, // vcmp.q GT, C000, C100
+            0x48660083, // mfvc r6, CC, before GT is visible
+            0x48670083, // mfvc r7, CC
+            0xdc010003, // swizzle a missing lane and negate it
+            0xde000800, // VCMP consumes D without applying its destination mask
+            0x6c040008, // vcmp.s EZ, S000, S100
+            0x48680083, // mfvc r8, CC, before EZ is visible
+            0x48690083, // mfvc r9, CC
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        const compare = state.vfpuCompareRegisters.bind(state);
+        let hostCalls = 0;
+        state.vfpuCompareRegisters = (...args) => { hostCalls++; compare(...args); };
+        for (const inherited of [false, true]) {
+            const reset = () => {
+                state.setPC(entry);
+                state.writeVfpuControl(VFPU_CTRL.CC, 0x2a);
+                [1, 5, 3, 7].forEach((value, lane) => state.vfpr[getVectorRegs(0, VectorSize.Quad)[lane]] = value);
+                [20, 20, 20, 2].forEach((value, lane) => state.vfpr[getVectorRegs(4, VectorSize.Quad)[lane]] = value);
+                if (inherited) state.setVpfxs(0x0000f000); // Use +0 in every source lane.
+            };
+            const result = () => [state.PC, ...[6, 7, 8, 9].map(reg => state.getGPR(reg)),
+                ...state.vfprc.slice(0, 4), state.hasVfpuPrefix].join();
+            reset();
+            for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+            const expected = result();
+            reset();
+            hostCalls = 0;
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(result(), expected);
+            assert.equal(hostCalls, Number(inherited));
+        }
     });
 
     it('publishes the last VFPU comparison when it executes in a return delay slot', async () => {
