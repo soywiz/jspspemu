@@ -299,6 +299,7 @@ export async function prepareStateResources(data: ArrayBuffer, game: string, sto
 // Splitting out a handler changes those paths, but the library and NID are stable.
 function bindNativeExports(nodes: Node[], bindings: StateBindings) {
     const exports = new Map<number, object>();
+    const retiredProviders = new Set<number>();
     const nidTable = '/"nids"', nameTable = '/"names"', aliases = '/"aliases"';
     nodes.forEach((table, index) => {
         if (table?.kind !== 'object' || !table.anchor) return;
@@ -316,8 +317,17 @@ function bindNativeExports(nodes: Node[], bindings: StateBindings) {
                 check(Array.isArray(ref) && typeof ref[0] === 'number');
                 const path = table.anchor + '/' + JSON.stringify(name);
                 const providers = bindings.objects.get(path);
-                check(Array.isArray(providers) && nodes[ref[0]]?.kind === 'array' && nodes[ref[0]].anchor === path);
+                const saved = nodes[ref[0]];
+                check(Array.isArray(providers) && saved?.kind === 'array' && saved.anchor === path);
                 exports.set(ref[0], providers);
+                for (const [key, provider] of saved.properties) {
+                    if (!Array.isArray(provider) || typeof provider[0] !== 'number') continue;
+                    const providerPath = path + '/' + JSON.stringify(key);
+                    const reference = nodes[provider[0]];
+                    if (reference?.kind === 'reference' && reference.anchor === providerPath && !bindings.objects.has(providerPath)) {
+                        retiredProviders.add(provider[0]);
+                    }
+                }
             }
             return;
         }
@@ -341,7 +351,7 @@ function bindNativeExports(nodes: Node[], bindings: StateBindings) {
             }
         }
     });
-    return exports;
+    return {exports, retiredProviders};
 }
 
 // Older launches anchored a UidCollection and its two containers here. Convert
@@ -373,7 +383,7 @@ function migrateGeCallbacks(nodes: Node[]) {
 export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>) {
     const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
     migrateGeCallbacks(nodes);
-    const nativeExports = bindNativeExports(nodes, bindings);
+    const {exports: nativeExports, retiredProviders} = bindNativeExports(nodes, bindings);
     const objects: object[] = [];
     const actions: (() => void)[] = [];
     const assigned = new Set<object>();
@@ -495,6 +505,9 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     }
 
     for (let index = 0; index < nodes.length; index++) {
+        // The current registration catalog replaces these references. Any
+        // live object that still reads one must find its anchor as usual.
+        if (retiredProviders.has(index)) continue;
         const node = nodes[index];
         const target = create(index);
         check(!assigned.has(target) && (node.kind === 'reference' || !bindings.external.has(target)));

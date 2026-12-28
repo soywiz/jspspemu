@@ -152,6 +152,31 @@ describe('save states', () => {
         }
     });
 
+    it('loads older saves with a retired HLE provider in the registration catalog', async () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            class RetiredNpProvider {}
+            original.manager.registerModule({sceNp: RetiredNpProvider});
+            const bindings = new StateBindings(original.context, original.emulator['stateReferences']());
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, bindings, 'catalog', 0, false);
+            decodeState(bytes, restored.bindings, 'catalog').restore();
+            const np = restored.manager.getByName('sceNp');
+            assert.equal(np.getByNid(0x4B5C71C8).name, 'sceNpGetOnlineId');
+            assert.equal(np.getInstance(RetiredNpProvider), undefined);
+
+            // A guest object outside the catalog still needs its live reference.
+            Reflect.set(original.context, 'providerReference', RetiredNpProvider);
+            const required = encodeState(original.context, bindings, 'catalog', 0, false);
+            const error = await assert.catchExceptionAsync(() => decodeState(required, restored.bindings, 'catalog'));
+            assert.equal(error.message, 'Invalid or incompatible save state.');
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
     it('restores legacy registry handles and initializes new impose settings in earlier saves', () => {
         const original = freshHleRuntime(), restored = freshHleRuntime();
         try {
