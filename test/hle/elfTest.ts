@@ -224,6 +224,56 @@ describe('elf', () => {
             }
         });
 
+        it(`loads a PRX, copies its module descriptor and invalidates code through KUBridge on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {fileManager, moduleManager, threadManager} = emulator.context;
+                const files = new MemoryVfs();
+                files.addFile('/child.prx', image);
+                fileManager.mount('host0', files);
+                const thread = threadManager.create('KUBridge caller', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const bridge = (nid: number, ...args: number[]) => call('KUBridge', nid, ...args);
+                const path = 0x08830000, name = path + 0x100, output = name + 0x100;
+                memory.getPointerStream(path, 64)!.writeStringz('host0:/child.prx');
+                memory.getPointerStream(name, 64)!.writeStringz('startoptionschild');
+                assert.equal(bridge(0x24331850), call('SysMemForKernel', 0x07C586A1));
+                const code = output + 0x100;
+                memory.sw(code, 0x03e00008);
+                memory.sw(code + 4, 0x2402000B);
+                const cached = state.getFunction(code);
+                const revision = cached.revision;
+                assert.equal(bridge(0x219DE4D2), 0);
+                assert.equal(cached.revision, revision + 1);
+
+                const find = 0x4B321167;
+                memory.memset(output - 1, 0xA5, 0x9e);
+                assert.equal(bridge(find, 0, output), (-1) >>> 0);
+                assert.equal(bridge(find, name, 0), (-1) >>> 0);
+                assert.equal(bridge(find, name, output), (-2) >>> 0);
+                assert.equal(memory.lbu(output), 0xA5);
+                bridge(0x4C25EA72, path, 0, 0);
+                if (thread.waitingPromise) await thread.waitingPromise;
+                const moduleId = state.V0 >>> 0;
+                assert.equal(moduleManager.getGuestModule(moduleId)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(bridge(find, name, output), 0);
+                assert.equal(memory.readStringz(output + 8), 'startoptionschild');
+                assert.equal(memory.lwu(output + 44), moduleId);
+                const descriptor = moduleManager.getGuestModuleDescriptor(moduleId);
+                const expected = memory.readBytes(descriptor, 0x9c);
+                assert.ok(memory.readBytes(output, 0x9c).every((byte, index) => byte === expected[index]));
+                assert.equal(memory.lbu(output - 1), 0xA5);
+                assert.equal(memory.lbu(output + 0x9c), 0xA5);
+                assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, moduleId), moduleId);
+                assert.equal(bridge(find, name, output), (-2) >>> 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`loads a plain PRX from both kernel buffer ABIs on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
             const emulator = new Emulator();

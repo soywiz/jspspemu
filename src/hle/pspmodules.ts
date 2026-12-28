@@ -3,6 +3,7 @@ import * as DmacManForKernel from './module/DmacManForKernel';
 import * as InitForKernel from './module/InitForKernel';
 import * as InterruptManager from './module/InterruptManager';
 import * as KDebugForKernel from './module/KDebugForKernel';
+import * as KUBridge from './module/KUBridge';
 import * as Kernel_Library from './module/Kernel_Library';
 import * as LoadCoreForKernel from './module/LoadCoreForKernel';
 import * as LoadExecForKernel from './module/LoadExecForKernel';
@@ -112,6 +113,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(InitForKernel);
 	manager.registerModule(InterruptManager);
 	manager.registerModule(KDebugForKernel);
+	manager.registerModule(KUBridge);
 	manager.registerModule(Kernel_Library);
 	manager.registerModule(LoadCoreForKernel);
 	manager.registerModule(LoadExecForKernel);
