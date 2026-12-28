@@ -20,7 +20,7 @@ import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {FileOpenFlags, VfsEntryStream} from "../../src/hle/vfs/vfs";
 import {MemoryVfs} from '../../src/hle/vfs/vfs_memory';
 import {syscallFixture} from './syscallFixture';
-import {ElfHeader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
+import {ElfHeader, ElfLoader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
     ElfSectionHeader, ElfSectionHeaderFlags, ElfSectionHeaderType, ElfType} from "../../src/format/elf";
 
 export function ref() { } // Workaround to allow typescript to include this module
@@ -286,6 +286,43 @@ describe('elf', () => {
             }
         });
 
+        it(`loads a plain buffer for an MS module through the USB/WLAN ABI on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const elf = ElfLoader.fromStream(Stream.fromArrayBuffer(image));
+            const info = elf.sectionHeadersByName['.rodata.sceModuleInfo'].offset;
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager, moduleManager} = emulator.context;
+                const thread = threadManager.create('Module buffer caller', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const address = 0x08a00000, size = image.byteLength;
+                const load = (data: number, length = size) => call('ModuleMgrForUser', 0xF9275D98, length, data, 0, 0);
+                const bytes = new Uint8Array(image);
+                memory.writeUint8Array(address, bytes);
+                assert.equal(load(address), SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL);
+                memory.sh(address + info, 0x0200);
+                const caller = call('ModuleMgrForKernel', 0xBA889C07, address, size, 0, 0);
+                thread.entryPoint = moduleManager.getGuestModule(caller)!.moduleInfo.pc;
+                memory.writeUint8Array(address, bytes);
+                thread.state.insideInterrupt = true;
+                assert.equal(load(address), SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT);
+                thread.state.insideInterrupt = false;
+                assert.equal(load(address, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE);
+                assert.equal(load(0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                memory.sh(address + info, 0x1000);
+                assert.equal(load(address), SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE);
+                memory.writeUint8Array(address, bytes);
+                const id = load(address);
+                assert.equal(moduleManager.getGuestModule(id)?.moduleInfo.name, 'startoptionschild');
+                assert.ok(memory.readBytes(address, size).every((byte, index) => byte === bytes[index]));
+                assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, id), id);
+                assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, caller), caller);
+            } finally {
+                emulator.stop();
+            }
+        });
     }
 
     it('loads kernel PRXs from a disc into kernel RAM', async () => {

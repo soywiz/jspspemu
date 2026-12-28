@@ -78,8 +78,13 @@ export class ElfPspModuleExport extends Struct {
 
 export const enum ElfPspModuleInfoAtributesEnum {
 	UserMode = 0x0000,
+	MemoryStick = 0x0200,
+	UsbWlan = 0x0400,
 	KernelMode = 0x1000,
+	PrivilegeMask = 0x1e00,
 }
+
+export class KernelModuleInUserLoadError extends Error { }
 
 export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped, Unloading }
 export type PspModulePlacement = 'root' | 'low' | 'high';
@@ -152,13 +157,16 @@ export class PspElfLoader implements ISymbolLookup {
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
     }
 
-	load(stream: Stream, placement: PspModulePlacement = 'root') {
+	load(stream: Stream, placement: PspModulePlacement = 'root', userOnly = false) {
 		this.elfLoader = ElfLoader.fromStream(stream);
-		this.allocateMemory(placement);
+		this.allocateMemory(placement, userOnly);
 		try {
 			this.writeToMemory();
 			this.relocateFromHeaders();
 			this.readModuleInfo();
+			if (userOnly && (this.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode)) {
+				throw new KernelModuleInUserLoadError('Kernel module in a user module load');
+			}
 			this.readExports();
 			if (this.moduleInfo.pc === 0) this.moduleInfo.pc = this.getLifecycleEntry(true);
 			this.updateModuleImports();
@@ -408,7 +416,7 @@ export class PspElfLoader implements ISymbolLookup {
         };
     }
 
-	private allocateMemory(placement: PspModulePlacement) {
+	private allocateMemory(placement: PspModulePlacement, userOnly: boolean) {
         let lowest = 0xFFFFFFFF;
         let highest = 0;
         this.elfLoader.sectionHeaders.filter(section => ((section.flags & ElfSectionHeaderFlags.Allocate) != 0)).forEach(section => {
@@ -425,6 +433,7 @@ export class PspElfLoader implements ISymbolLookup {
         // The first load segment marks kernel PRXs in the high bit of p_paddr.
         // The remaining bits still locate the module information in the file.
         const kernel = placement !== 'root' && !!(segments[0]?.psysicalAddress & 0x80000000);
+        if (kernel && userOnly) throw new KernelModuleInUserLoadError('Kernel load segment in a user module load');
         const memory = kernel ? this.memoryManager.kernelPartition : this.memoryManager.userPartition;
         if (highest <= lowest) throw new Error('Empty PSP load region');
         if (!this.elfLoader.needsRelocation) {

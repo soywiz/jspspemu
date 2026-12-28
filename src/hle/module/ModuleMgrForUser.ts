@@ -6,7 +6,7 @@ import {Pbp, PbpNames} from "../../format/pbp";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {ElfPspModuleInfoAtributesEnum, PspElfLoader, PspModuleState} from "../elf_psp";
+import {ElfPspModuleInfoAtributesEnum, KernelModuleInUserLoadError, PspElfLoader, PspModuleState} from "../elf_psp";
 import {decrypt, isWrappedPspExecutable} from "../elf_crypted_prx";
 import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
@@ -153,14 +153,29 @@ export class ModuleMgrForUser {
 		return this.loadModuleBuffer(address, size, optionAddress, thread);
 	}
 
-	private loadModuleBuffer(address: number, size: number, optionAddress: number, thread: Thread) {
+	@nativeFunction(0xF9275D98, 150)
+	@U32 sceKernelLoadModuleBufferUsbWlan(@U32 size: number, @U32 address: number, @U32 _flags: number, @U32 options: number,
+		@THREAD thread: Thread) {
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		const {moduleManager} = this.context;
+		const callerId = moduleManager.findGuestModuleId(thread.entryPoint);
+		const caller = callerId === undefined ? undefined : moduleManager.getGuestModule(callerId);
+		const level = (caller?.moduleInfo.moduleAtributes ?? 0) & ElfPspModuleInfoAtributesEnum.PrivilegeMask;
+		const usbWlanThread = (thread.attributes >>> 29) === (PspThreadAttributes.UsbWlan >>> 29);
+		if (thread.isKernelMode || (!usbWlanThread && level !== ElfPspModuleInfoAtributesEnum.MemoryStick && level !== ElfPspModuleInfoAtributesEnum.UsbWlan)) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL;
+		}
+		return this.loadModuleBuffer(address, size, options, thread, true);
+	}
+
+	private loadModuleBuffer(address: number, size: number, optionAddress: number, thread: Thread, userOnly = false) {
 		if (size === 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
 		const {memory} = this.context;
-		if (!memory.isValidRange(address, size)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (userOnly ? !this.validUserRange(address, size) : !memory.isValidRange(address, size)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		const position = this.getLoadPosition(optionAddress);
 		if (position !== 0 && position !== 1) return position;
 		const data = Stream.fromArrayBuffer(memory.readArrayBuffer(address, size));
-		return this.loadModuleData(data, position === 1, thread);
+		return this.loadModuleData(data, position === 1, thread, userOnly);
 	}
 
 	@nativeFunction(0xD86DD11B, 150)
@@ -254,16 +269,17 @@ export class ModuleMgrForUser {
 		return data.available >= 4 && data.clone().readUInt32() === 0x50425000 ? Pbp.fromStream(data).get(PbpNames.PspData) : data;
 	}
 
-	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread) {
+	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread, userOnly = false) {
 		const {memory, memoryManager, moduleManager} = this.context;
 		try {
 			const icache = thread.state.icache;
 			const module = new PspElfLoader(memory, memoryManager, moduleManager, icache.syscallManager);
-			const id = module.load(data, fromTop ? 'high' : 'low');
+			const id = module.load(data, fromTop ? 'high' : 'low', userOnly);
 			icache.invalidateRange(module.partition.low, module.partition.high);
 			return id;
 		} catch (error) {
 			if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+			if (error instanceof KernelModuleInUserLoadError) return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE;
 			return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
 		}
 	}
