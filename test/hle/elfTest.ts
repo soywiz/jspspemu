@@ -13,7 +13,7 @@ import {getMemoryInstance} from "../../src/core/memory";
 import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
 import {MemoryManager} from "../../src/hle/manager/memory";
 import {HleFile} from "../../src/hle/manager/file";
-import {SyscallManager} from "../../src/core/cpu/cpu_core";
+import {CpuSpecialAddresses, SyscallManager} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {ModuleManager} from "../../src/hle/manager/module";
 import {PspThreadAttributes} from '../../src/hle/manager/thread';
@@ -630,6 +630,48 @@ describe('elf', () => {
                 assert.equal(find(name, libraryName, functionNid), 0);
             } finally {
                 emulator.stop();
+            }
+        });
+
+        it(`redirects a loaded module's own imports through SystemCtrl on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, state, modules, call} = syscallFixture(interpreted, context);
+            const base = 0x08900000, name = base + 0x80, target = base + 0xc0, stub = base + 0xe0;
+            const library = 'SysMemUserForUser';
+            const nid = 0x3FC9AE6A;
+            const image = guestImage(base);
+            image.sliceFrom(0x12c).writeUInt32(base + 0x40).writeUInt32(base + 0x40 + ElfPspModuleImport.struct.length);
+            ElfPspModuleImport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleImport(), {
+                nameOffset: name, entrySize: 5, functionCount: 1, nidAddress: base + 0xa0, callAddress: stub,
+            }));
+            image.sliceFrom(0x180).writeStringz(library);
+            image.sliceFrom(0x1a0).writeUInt32(nid);
+            image.sliceFrom(0x1c0).writeUInt32(0x03e00008).writeUInt32(0x24020057); // jr ra, li v0, 0x57
+            const loader = new PspElfLoader(memory, context.memoryManager, modules, state.syscallManager);
+            const id = loader.load(image.sliceFrom(0));
+            const descriptor = call('LoadCoreForKernel', 0xCCE4A157, id);
+            const runImport = () => {
+                state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                state.setPC(stub);
+                try { CpuExecutor.executeAtPC(state, performance.now() + 30); }
+                catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+                return state.V0 >>> 0;
+            };
+            try {
+                assert.equal(runImport(), 0x06060110);
+                assert.equal(call('SystemCtrlForKernel', 0x72F47790, descriptor, name, nid + 1, target), 0xfffffffe);
+                assert.equal(call('SystemCtrlForKernel', 0x72F47790, descriptor + 4, name, nid, target), 0xffffffff);
+                assert.equal(call('SystemCtrlForKernel', 0x72F47790, descriptor, name, nid, target + 1), 0xffffffff);
+                assert.equal(call('SystemCtrlForKernel', 0x72F47790, descriptor, name, nid, target | 0x80000000), 0xfffffffd);
+                assert.equal(runImport(), 0x06060110);
+                assert.equal(call('SystemCtrlForKernel', 0x869F24E9, descriptor, name, nid, target), 0);
+                assert.equal(runImport(), 0x57);
+                assert.equal(call('SystemCtrlForUser', 0x72F47790, descriptor, name, nid, 0x71), 0);
+                assert.equal(runImport(), 0x71);
+            } finally {
+                modules.unregisterGuestModule(id);
+                loader.release();
             }
         });
 

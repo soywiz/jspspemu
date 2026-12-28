@@ -725,6 +725,16 @@ export class PspElfLoader implements ISymbolLookup {
     private updateModuleImports() {
         const moduleInfo = this.moduleInfo;
         console.log(moduleInfo);
+        for (const {entry, variableTable} of this.importEntries()) {
+            entry.name = this.memory.readStringz(entry.nameOffset)!;
+            const imported = this.updateModuleFunctions(entry);
+            if (variableTable && entry.variableCount) this.updateModuleVars(entry, variableTable);
+            console.info('Imported: ', imported.name, imported.registeredNativeFunctions.map(i => i.name));
+        }
+    }
+
+    private *importEntries() {
+        const {moduleInfo} = this;
         const importsBytesSize = moduleInfo.importsEnd - moduleInfo.importsStart;
         if (!importsBytesSize) return;
         if (importsBytesSize < 0 || !this.containsRange(moduleInfo.importsStart, importsBytesSize)) {
@@ -740,10 +750,20 @@ export class PspElfLoader implements ISymbolLookup {
             if (size < headerSize || start + size > importsBytesSize) throw new Error('Invalid PSP import size');
             const variableTable = size > headerSize ? importsStream.readUInt32() : 0;
             importsStream.position = start + size;
-            entry.name = this.memory.readStringz(entry.nameOffset)!;
-            const imported = this.updateModuleFunctions(entry);
-            if (variableTable && entry.variableCount) this.updateModuleVars(entry, variableTable);
-            console.info('Imported: ', imported.name, imported.registeredNativeFunctions.map(i => i.name));
+            yield {entry, variableTable};
+        }
+    }
+
+    findGuestImport(library: string, nid: number) {
+        for (const {entry} of this.importEntries()) {
+            if (!this.containsRange(entry.nameOffset, 1) || (entry.nidAddress & 3) || (entry.callAddress & 3) ||
+                !this.containsRange(entry.nidAddress, entry.functionCount * 4) ||
+                !this.containsRange(entry.callAddress, entry.functionCount * 8)) continue;
+            const name = this.memory.getPointerStream(entry.nameOffset, this.partition.high - entry.nameOffset)!.readStringz(library.length + 1);
+            if (name !== library) continue;
+            for (let index = 0; index < entry.functionCount; index++) {
+                if (this.memory.lwu(entry.nidAddress + index * 4) === nid) return entry.callAddress + index * 8;
+            }
         }
     }
 

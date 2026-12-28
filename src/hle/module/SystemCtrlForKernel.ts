@@ -249,6 +249,40 @@ export class SystemCtrlForKernel {
         return address;
     }
 
+    @nativeFunction(0x72F47790, 150)
+    @nativeFunction(0x869F24E9, 150)
+    @I32 sctrlHookImportByNID(@U32 descriptor: number, @STRING library: string | null, @U32 nid: number,
+        @U32 target: number, @CPUSTATE state: CpuState) {
+        const module = this.context.moduleManager.getGuestModuleByDescriptor(descriptor);
+        const {memory} = state;
+        if (!module || !library || (target > 0xffff && ((target & 3) || !memory.isValidRange(target, 4)))) return -1;
+        let stub: number | undefined;
+        try {
+            stub = module.findGuestImport(library, nid);
+        } catch {
+            return -1;
+        }
+        if (stub === undefined) return -2;
+
+        let instruction = 0x03e00008; // jr $ra
+        let delay = 0;
+        if (target <= 0xffff) {
+            delay = 0x24020000 | target; // li $v0, immediate
+        } else if (!(stub & 0x80000000) && (target & 0x80000000)) {
+            const syscall = this.guestSyscalls?.get(target);
+            if (syscall === undefined) return -3;
+            delay = (syscall << 6) | 0x0c;
+        } else {
+            if (((stub + 4) >>> 28) !== (target >>> 28)) return -1;
+            instruction = 0x08000000 | ((target >>> 2) & 0x03ffffff); // j target
+        }
+        memory.sw(stub, instruction);
+        memory.sw(stub + 4, delay);
+        memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, stub, 8);
+        state.icache.invalidateGuestRange(stub, 8);
+        return 0;
+    }
+
     @nativeFunction(0x23833651, 150)
     @I32 sctrlGetThreadUIDByName(@STRING name: string | null) {
         if (name === null) return -1;

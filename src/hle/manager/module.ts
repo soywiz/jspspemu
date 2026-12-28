@@ -251,6 +251,13 @@ export class ModuleManager {
         return module.kernelDescriptorAddress;
     }
 
+    getGuestModuleByDescriptor(address: number) {
+        if (!address) return;
+        for (const [, module] of this.guestModules.entries()) {
+            if (module.kernelDescriptorAddress === address) return module;
+        }
+    }
+
     private refreshGuestModuleDescriptors() {
         let next = 0, last = 0, count = 0;
         for (const [id, module] of Array.from(this.guestModules.entries()).reverse()) {
