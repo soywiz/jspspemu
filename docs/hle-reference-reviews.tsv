@@ -336,7 +336,7 @@ SysMemUserForUser	0xD8DE5C1E	Reference placeholder	Both pinned handlers return a
 scePopsMan	0xE7F06E2B	Different firmware library	The POPS export resolves in sceMeAudio on 6.60. Jpcsp lists the GE stall-address write under its scePopsMan Java class.
 ThreadManForKernel	0x4FE44D5E	Reference placeholder	Jpcsp always returns 4096 and does not check the current kernel stack.
 ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected timer return. Jpcsp marks the entry unimplemented.
-ThreadManForUser	0x532A522E	Different firmware library	Firmware defines _sceKernelExitThread in ThreadManForKernel. JSPspEmu has an internal return sentinel. See https://github.com/uofw/uofw/blob/master/src/kd/threadman/exports.exp.
+ThreadManForUser	0x532A522E	Missing firmware export	The firmware export is in ThreadManForUser. Jpcsp takes the thread entry result from v0. JSPspEmu handles the normal return through an internal sentinel and has no import for the NID.
 UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
 UtilsForUser	0x80001C4C	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
 sceDdrdb	0xF013F8BF	Reference placeholder	Both pinned handlers return success without verifying the provided signature.
@@ -420,3 +420,23 @@ semaphore	0x77E97079	KIRK driver contract unverified	The reference entry accepts
 SystemCtrlForKernel	0xEB74FE45	Privilege model unverified	PPSSPP stores a reported user level. ARK updates the current ThreadMan privilege state. JSPspEmu has no verified mapping from that user level to its thread permission checks.
 IoFileMgrForKernel	0xAB96437F	Verified local behavior	Device command 0x100 waits for queued Memory Stick storage operations or invokes the registered guest driver's device-control callback with the four-byte flag.
 IoFileMgrForUser	0xAB96437F	Verified local behavior	Device command 0x100 waits for queued Memory Stick storage operations or invokes the registered guest driver's device-control callback with the four-byte flag.
+ExceptionManagerForKernel	0x565C0B0E	Local placeholder	The return value leaves the default exception handler unset. Verified guest exception frames and dispatch are unavailable.
+InitForKernel	0x7233B5BC	Partial local behavior	The fixed game application type matches PSP titles. The loaded application type cannot report a POPS or VSH boot.
+sceDisplay	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
+sceDisplay_driver	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
+sceImpose	0x9BA61B49	Partial local behavior	The game path reports no HOME presses, as in PPSSPP. The POPS path needs a running POPS guest and its HOME input route.
+sceMpeg	0x13407F13	Reference no-op	Both references leave the caller-owned ring buffer alone. The PSP movie tests release decoder state with sceMpegDelete and sceMpegFinish.
+sceReg	0x0D69BF40	Local placeholder	The category flush returns success for every handle. Jpcsp at least validates the handle. Neither pinned reference defines category persistence.
+sceUmdUser	0x20628E6F	Partial local behavior	The virtual drive reports its healthy default status. It has no latched UMD fault state or associated error callback.
+sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.
+sceUtility	0x16D02AF0	Partial local behavior	The NP sign-in dialog checks header sizes and reports unavailable. No authentication dialog or account session starts.
+sceUtility	0x7853182D	Local placeholder	The Game Sharing dialog update always rejects the inactive type. No game transfer dialog is active.
+sceUtility	0x86ABDB1B	Local placeholder	The NP sign-in status always rejects the inactive type. No authentication dialog is active.
+sceUtility	0x946963F3	Local placeholder	The Game Sharing dialog status always rejects the inactive type. No game transfer dialog is active.
+sceUtility	0xBDA7D894	Local placeholder	The HTML dialog status always rejects the inactive type. The browser applet is unavailable.
+sceUtility	0xC492F751	Partial local behavior	The Game Sharing dialog checks header sizes and reports unavailable. It never starts a game transfer.
+sceUtility	0xCDC3AA41	Partial local behavior	The HTML dialog checks header size and free memory. No PSP browser applet can be opened.
+sceUtility	0xEFC6F80F	Local placeholder	The Game Sharing dialog shutdown always rejects the inactive type. No game transfer dialog is active.
+sceUtility	0xF5CE1134	Local placeholder	The HTML dialog shutdown always rejects the inactive type. The browser applet is unavailable.
+ThreadManForUser	0x64D4540E	Verified local behavior	The retail PSP returns null in PPSSPP's measurements. Developer profiling records and the measured call cost are outside the current virtual profiler support.
+ThreadManForUser	0x8218B4DD	Verified local behavior	The retail PSP returns null in PPSSPP's measurements. Developer profiling records and the measured call cost are outside the current virtual profiler support.
