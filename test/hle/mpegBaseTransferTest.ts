@@ -56,5 +56,48 @@ describe('MPEG base transfers', () => {
                 assert.equal(memory.lbu(result), 0xcc);
             } finally { emulator.stop(); }
         });
+
+        it(`converts a clipped macroblock range to an RGB destination on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const descriptor = 0x08830000, range = descriptor + 48;
+                const planes = descriptor + 0x1000, output = planes + 0x1000;
+                const stride = 24, pitch = stride * 4;
+                const list = descriptor + 0x100, mePlanes = 0x00180000;
+                memory.sw(descriptor, 2);
+                memory.sw(descriptor + 4, 2);
+                for (let index = 0; index < 8; index++) {
+                    memory.sw(descriptor + 16 + index * 4, mePlanes + index * 256);
+                    memory.memset(planes + index * 256, index < 4 ? 0x20 : 0x80, 256);
+                    const packet = list + index * 16;
+                    memory.sw(packet, planes + index * 256);
+                    memory.sw(packet + 4, mePlanes + index * 256);
+                    memory.sw(packet + 8, index < 7 ? packet + 16 : 0);
+                    memory.sw(packet + 12, 256);
+                }
+                memory.memset(planes + 256 + 128, 0x80, 128);
+                memory.memset(planes + 3 * 256 + 128, 0xe0, 128);
+                assert.equal(call('sceMpegbase', 0xBEA18F91, list), 0);
+                memory.sw(range, 1);
+                memory.sw(range + 4, 1);
+                memory.sw(range + 8, 4);
+                memory.sw(range + 12, 3);
+                memory.memset(output, 0xcc, 32 * pitch);
+                assert.equal(call('sceMpegbase', 0x304882E1, output, 0, range, stride, descriptor), 0);
+                assert.equal(memory.lwu(output), 0x00828282);
+                assert.equal(memory.lwu(output + pitch), 0x00f2f2f2);
+                assert.equal(memory.lwu(output + 15 * pitch + 60), 0x00f2f2f2);
+                assert.equal(memory.lwu(output + 64), 0xcccccccc);
+                assert.equal(memory.lwu(output + 16 * pitch), 0xcccccccc);
+
+                memory.sw(range, 2);
+                memory.memset(output, 0xcc, pitch);
+                assert.equal(call('sceMpegbase', 0x304882E1, output, 0, range, stride, descriptor), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(memory.lwu(output), 0xcccccccc);
+            } finally { emulator.stop(); }
+        });
     }
 });

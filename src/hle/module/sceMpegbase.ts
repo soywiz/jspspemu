@@ -134,11 +134,31 @@ export class sceMpegbase {
 
     @nativeFunction(0x91929A21, 150)
     @I32 sceMpegBaseCscAvc(@U32 first: number, @U32 second: number, @I32 stride: number, @PTR descriptor: Stream | null) {
+        return this.convertAvc(first, second, stride, descriptor);
+    }
+
+    @nativeFunction(0x304882E1, 150)
+    @I32 sceMpegBaseCscAvcRange(@U32 first: number, @U32 second: number, @PTR span: Stream | null, @I32 stride: number,
+        @PTR descriptor: Stream | null) {
+        if (!span || span.available < 16) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const x = span.readInt32() * 16, y = span.readInt32() * 16;
+        const width = span.readInt32() * 16, height = span.readInt32() * 16;
+        return this.convertAvc(first, second, stride, descriptor, {x, y, width, height});
+    }
+
+    private convertAvc(first: number, second: number, stride: number, descriptor: Stream | null,
+        range?: {x: number; y: number; width: number; height: number}) {
         if (!descriptor || descriptor.available < 48) return Errors.ERROR_MPEG_INVALID_ADDR;
         const height = descriptor.readInt32() * 16;
         const width = descriptor.readInt32() * 16;
         const firstFieldOnly = descriptor.readInt32() !== 0 || first === second;
         if (!validDimensions(width, height)) return Errors.ERROR_INVALID_SIZE;
+        stride ||= this.stride || width;
+        const x = range?.x ?? 0, y = range?.y ?? 0;
+        const outputWidth = range ? Math.min(range.width, width - x, stride) : width;
+        const outputHeight = range ? Math.min(range.height, height - y) : height;
+        if (range && (range.width === 0 || range.height === 0)) return 0;
+        if (x < 0 || y < 0 || outputWidth <= 0 || outputHeight <= 0) return Errors.ERROR_INVALID_SIZE;
         const fieldHeight = height >> 1;
         const firstLumaSize = Math.ceil(width / 32) * fieldHeight * 16;
         const secondLumaSize = Math.floor(width / 32) * fieldHeight * 16;
@@ -146,26 +166,30 @@ export class sceMpegbase {
             firstFieldOnly ? 0 : firstLumaSize, firstFieldOnly ? 0 : secondLumaSize,
             firstLumaSize >> 1, firstLumaSize >> 1, secondLumaSize >> 1, secondLumaSize >> 1]);
         if (!planes) return Errors.ERROR_MPEG_INVALID_ADDR;
-        return this.writeFields(first, second, width, height, stride, this.format, !firstFieldOnly, (field, row, output) => {
+        return this.writeFields(first, second, outputWidth, outputHeight, stride, this.format, !firstFieldOnly, (field, row, output) => {
             // The AVC descriptor separates even and odd rows, and alternates 16-pixel columns between buffers.
-            for (let x = 0; x < width; x++) {
-                const tile = x >> 5;
-                const column = (x >> 4) & 1;
-                const y = planes[field * 2 + column][(tile * fieldHeight + row) * 16 + (x & 15)];
-                const chroma = planes[4 + column * 2 + (row & 1)];
-                const uv = (tile * (fieldHeight >> 1) + (row >> 1)) * 16 + (x & 14);
-                writeColor(output, x, y, chroma[uv], chroma[uv + 1]);
+            const sourceRow = (y >> 1) + row;
+            for (let pixel = 0; pixel < outputWidth; pixel++) {
+                const sourceX = x + pixel;
+                const tile = sourceX >> 5;
+                const column = (sourceX >> 4) & 1;
+                const luma = planes[field * 2 + column][(tile * fieldHeight + sourceRow) * 16 + (sourceX & 15)];
+                const chroma = planes[4 + column * 2 + (sourceRow & 1)];
+                const uv = (tile * (fieldHeight >> 1) + (sourceRow >> 1)) * 16 + (sourceX & 14);
+                writeColor(output, pixel, luma, chroma[uv], chroma[uv + 1]);
             }
         });
     }
 
     private readPlanes(descriptor: Stream, sizes: number[]) {
-        const memory = this.context.memory;
+        const {memory, mediaEngine} = this.context;
         const planes: Uint8Array[] = [];
         for (const size of sizes) {
             const address = descriptor.readUInt32();
-            if (size && !validRange(memory, address, size)) return;
-            planes.push(size ? memory.readBytes(address, size) : new Uint8Array(0));
+            const data = !size ? new Uint8Array(0) : validRange(memory, address, size) ? memory.readBytes(address, size) :
+                address ? mediaEngine.readLocalRam(address, size) : undefined;
+            if (!data) return;
+            planes.push(data);
         }
         return planes;
     }
