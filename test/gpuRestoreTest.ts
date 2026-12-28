@@ -9,7 +9,7 @@ import {getResidentTexture, OptimizedDrawBuffer, releaseResidentTexture} from '.
 import {MathFloat} from '../src/global/math';
 import {Commands, pipelineState} from '../src/core/gpu/webgpu/commands';
 import {GPUBufferUsage, GPUMapMode, GPUTextureUsage} from '../src/core/gpu/webgpu/flags';
-import {drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/framebuffer';
+import {depthFormat, drawWidth, Framebuffer, transferShader} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from '../src/core/gpu/webgpu/readback';
 import {TextureScaler} from '../src/core/gpu/webgpu/texture_scaler';
 
@@ -1449,7 +1449,7 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('prefetches translated depth from a new submission and preserves CPU stores', async () => {
+    it('prefetches translated depth in physical VRAM order and preserves CPU stores', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -1462,40 +1462,70 @@ describe('WebGPU framebuffer restore', () => {
         const probes = [[382, 4], [177, 34]].map(([x, y]) =>
             memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + offset + (y * drawWidth + x) * 2));
         let captured = 0, synchronousReads = 0;
+        let latest: FramebufferSnapshot | undefined;
         const lazy = {capture(size: number) {
             const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
             const first = captured++ === 0;
-            return {buffer, snapshot: new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+            latest = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
                 () => buffer.destroy(), buffer, () => {
                     if (!first) throw new Error('Unexpected synchronous depth probe');
                     synchronousReads++;
                     return 0x2000;
-                })};
+                });
+            return {buffer, snapshot: latest};
         }};
         const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false,
             lazy as unknown as LazyFramebufferReadback);
-        const submitDepth = (value: number) => {
+        const shader = device.createShaderModule({code: `
+            @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn sample(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 {
+                let p = vec2u(pos.xy) / 2u;
+                let word = (29u * p.x + 123u * p.y + 0x1265u) & 65535u;
+                return f32(word) / 65535.0;
+            }
+        `});
+        const pipeline = device.createRenderPipeline({layout: 'auto', vertex: {module: shader, entryPoint: 'corner'},
+            fragment: {module: shader, entryPoint: 'sample', targets: []},
+            depthStencil: {format: depthFormat, depthCompare: 'always', depthWriteEnabled: true}});
+        const submitDepth = (draw = false) => {
             const encoder = device.createCommandEncoder();
             frame.select(state, true, encoder);
-            encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...frame.pass.depthStencilAttachment!,
-                depthLoadOp: 'clear', depthClearValue: value}}).end();
+            const pass = encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: {...frame.pass.depthStencilAttachment!,
+                depthLoadOp: 'clear', depthClearValue: 0.125}});
+            if (draw) {
+                pass.setPipeline(pipeline);
+                pass.draw(3);
+            }
+            pass.end();
             frame.stage(encoder);
             device.queue.submit([encoder.finish()]);
             assert.equal(frame.readback(), true);
         };
         try {
-            submitDepth(0.125);
+            submitDepth();
             for (const address of probes) assert.equal(memory.lhu(address), 0x2000);
             assert.equal(synchronousReads, 2);
 
-            submitDepth(0.75);
+            submitDepth(true);
             const ready = memory.prepareVramRead(probes[0], 2);
             assert.ok(!!ready);
             await ready;
+            const expected = new Uint16Array(drawWidth * 272);
+            assert.equal(latest?.prefetchedDepth?.physicalDepth?.()?.byteLength, expected.byteLength);
             const cpuWrite = probes[0] + 8;
             memory.invalidateVramRanges([{start: cpuWrite, end: cpuWrite + 2}]);
             memory.sh(cpuWrite, 0x1357);
-            for (const address of probes) assert.equal(memory.lhu(address), 0xbfff);
+            const physicalBase = base + offset;
+            const mirror = physicalBase + Memory.EDRAM_SIZE * 3;
+            for (let y = 0; y < 272; y++) for (let x = 0; x < drawWidth; x++) {
+                const address = memory.mapVramAddress(mirror + 2 * (y * drawWidth + x));
+                expected[(address - physicalBase) / 2] = (29 * x + 123 * y + 0x1265) & 65535;
+            }
+            expected[(cpuWrite - physicalBase) / 2] = 0x1357;
+            const actual = memory.getPointerU16Array(physicalBase, expected.byteLength);
+            assert.equal(expected.findIndex((value, index) => value !== actual[index]), -1);
             assert.equal(memory.lhu(cpuWrite), 0x1357);
             assert.equal(synchronousReads, 2);
         } finally {

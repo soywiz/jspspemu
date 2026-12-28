@@ -18,6 +18,7 @@ interface SnapshotRowProbe {
     read(x: number, y: number): number | undefined;
     waitForRow(y: number): Promise<void> | undefined;
     pixels(): Uint32Array | undefined;
+    physicalDepth?(): Uint8Array | undefined;
 }
 
 // CPU visibility checks often revisit the same rows. Predict only the rows,
@@ -27,10 +28,12 @@ export class SnapshotRowProbeCache {
     private low = 0;
     private high = 0;
     private remaining = 0;
-    private staged?: {buffer: GPUBuffer; top: number; height: number};
+    private staged?: {buffer: GPUBuffer; top: number; height: number; translated: boolean};
     private static readonly maxRows = 96;
 
     constructor(private device: GPUDevice, private stats: GpuStats, private width: number, private wholePlaneRows = 0) {}
+
+    get hasPrediction() { return this.remaining > 0; }
 
     remember(y: number) {
         const low = Math.min(this.low, y), high = Math.max(this.high, y);
@@ -44,7 +47,8 @@ export class SnapshotRowProbeCache {
         this.remaining = 4;
     }
 
-    stage(encoder: GPUCommandEncoder, source: GPUBuffer, first: number, end: number, planeOffset = 0) {
+    stage(encoder: GPUCommandEncoder, source: GPUBuffer, first: number, end: number, planeOffset = 0,
+          layout: 'linear' | 'physicalDepth' = 'linear') {
         if (!this.remaining) return;
         this.remaining--;
         // Keep a margin around color checks. Translated depth reads can
@@ -61,26 +65,33 @@ export class SnapshotRowProbeCache {
             this.stats.webgpuBufferCount++;
             this.buffers.push(buffer);
         }
-        encoder.copyBufferToBuffer(source, planeOffset + top * this.width * 4, buffer, 0, height * this.width * 4);
-        this.staged = {buffer, top, height};
+        const translated = layout === 'physicalDepth';
+        const pitch = this.width * (translated ? 2 : 4);
+        encoder.copyBufferToBuffer(source, planeOffset + top * pitch, buffer, 0, height * pitch);
+        this.staged = {buffer, top, height, translated};
     }
 
     submitted(): SnapshotRowProbe | undefined {
         if (!this.staged) return;
-        const {buffer, top, height} = this.staged;
+        const {buffer, top, height, translated} = this.staged;
         this.staged = undefined;
         const width = this.width;
-        const size = height * width * 4;
+        const size = height * width * (translated ? 2 : 4);
         let pixels: Uint32Array | undefined;
+        let depth: Uint8Array | undefined;
         const ready = buffer.mapAsync(GPUMapMode.READ, 0, size).then(() => {
             if (buffer.mapState !== 'mapped') return;
-            pixels = new Uint32Array(buffer.getMappedRange(0, size)).slice();
-            buffer.unmap();
+            try {
+                const mapped = buffer.getMappedRange(0, size);
+                if (translated) depth = new Uint8Array(mapped).slice();
+                else pixels = new Uint32Array(mapped).slice();
+            } finally { buffer.unmap(); }
         }, () => { /* An evicted surface can cancel the map. The regular probe remains available. */ });
         return {
             read: (x: number, y: number) => pixels?.[(y - top) * width + x],
-            waitForRow: (y: number) => !pixels && y >= top && y < top + height ? ready : undefined,
+            waitForRow: (y: number) => !pixels && !depth && y >= top && y < top + height ? ready : undefined,
             pixels: () => pixels,
+            ...(translated ? {physicalDepth: () => depth} : {}),
         };
     }
 

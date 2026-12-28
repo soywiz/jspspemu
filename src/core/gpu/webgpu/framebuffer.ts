@@ -2373,13 +2373,33 @@ export class Framebuffer {
                 this.surface.probes?.stage(encoder, deferred.buffer, color.first, color.end);
                 this.stagedNativeColor = this.stageNativeColor(encoder, deferred.buffer, color.target, color.first, color.end);
             }
-            if (depthRows) this.depthSurface.probes?.stage(encoder, deferred.buffer, 0, depthRows, drawWidth * this.capacity * 4);
+            if (depthRows) this.stageDepthProbe(encoder, deferred.snapshot, deferred.buffer, depthRows);
         }
         // Callers that encode their own render passes may have changed stencil.
         if (this.surface.stencil && color && (!trackStencil || !this.stencilRestored)) {
             this.depthSurface.pendingStencil = this.surface;
             if (!deferred) this.saveStencil(this.depthSurface, encoder, true);
         }
+    }
+
+    private stageDepthProbe(encoder: GPUCommandEncoder, snapshot: FramebufferSnapshot, source: GPUBuffer, rows: number) {
+        const probes = this.depthSurface.probes;
+        if (!probes?.hasPrediction) return;
+        const stride = this.depthStride, translation = this.memory.vramTranslation;
+        if (this.decodeDepth && stride === drawWidth && translation && !(this.depthOffset % translation) &&
+            !(rows & 7) && (rows * stride * 2) % translation === 0 && this.depthWidth(this.depthAddress, stride) === drawWidth) {
+            const base = Memory.DEFAULT_FRAME_ADDRESS + this.depthOffset;
+            const size = rows * stride * 2;
+            const range = this.memory.vramMappedRange(this.depthAddress, size);
+            if (range.start === base && range.size === size) {
+                // The same conversion used for texture aliases can produce a
+                // complete physical plane for the CPU, without a second swizzle.
+                const packed = this.decodeDepthRows(encoder, {snapshot, base, stride, rows, translation});
+                probes.stage(encoder, packed, 0, rows, 0, 'physicalDepth');
+                return;
+            }
+        }
+        probes.stage(encoder, source, 0, rows, drawWidth * this.capacity * 4);
     }
 
     private smallNativeColorSize(target: ColorTarget, first: number, end: number) {
@@ -2687,6 +2707,14 @@ export class Framebuffer {
         });
         const pending = memory.deferVramWrite(start, size, pitch, destination => {
             if (depth) this.depthWrites.delete(pending);
+            if (destination && depth && !partial && first === 0) {
+                const packed = snapshot.prefetchedDepth?.physicalDepth?.();
+                if (packed?.byteLength === destination.byteLength) {
+                    try { destination.set(packed); }
+                    finally { copyDepth(); }
+                    return;
+                }
+            }
             copyDepth(destination);
         }, address + first * rowBytes, replace ? {writtenRowBytes, replaceOverlaps: true} : undefined);
         if (depth) {
@@ -2710,7 +2738,7 @@ export class Framebuffer {
                 }
                 // Materialize the mapped plane once. Resolving each halfword
                 // separately would keep bouncing between CPU and GE workers.
-                if (!prefetched?.pixels()) return snapshot.readDepth(x, y);
+                if (!prefetched?.pixels() && !prefetched?.physicalDepth?.()) return snapshot.readDepth(x, y);
             };
         }
     }
