@@ -44,6 +44,36 @@ describe('PSP Media Engine memory', () => {
 describe('PSP Media Engine power', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`uses the older Media Engine wrapper imports to control AVC power and RAM on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const driver = 'sceMePower_driver', wrapper = 'sceMeWrapper_driver';
+                const reset = 0xbc10004c, power = 0xbc100070, mailbox = 0xbfc00718;
+                memory.sw(reset, 0x34);
+                memory.sw(power, 0x80);
+                assert.equal(call(driver, 0xB37562AA, 1), 0);
+                assert.equal(memory.lwu(power), 0x84);
+                assert.equal(memory.lwu(reset), 0x14);
+                assert.equal(memory.lwu(mailbox), 4);
+                assert.equal(call(wrapper, 0xB37562AA, 0), 0);
+                assert.equal(memory.lwu(power), 0x80);
+                assert.equal(memory.lwu(reset), 0x34);
+                assert.equal(memory.lwu(mailbox), 0);
+
+                const address = call(wrapper, 0x92D3BAA1, 64);
+                assert.ok(address > 0);
+                call(wrapper, 0x6ED69327, address);
+                assert.equal(call(wrapper, 0xC4EDA9F4, 8, 8), address);
+                call('sceMeMemory_driver', 0x6ED69327, address);
+                assert.equal(call('sceMeMemory_driver', 0x92D3BAA1, 64), address);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`changes reset and clock bits through firmware aliases on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

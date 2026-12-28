@@ -120,6 +120,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceAudiocodec);
 	manager.registerModule(sceMeMemory);
 	manager.registerModule(sceMePower);
+	manager.registerReexports('sceMeWrapper_driver', 'sceMePower_driver', [0xB37562AA]);
+	manager.registerReexports('sceMeWrapper_driver', 'sceMeMemory_driver', [0xC4EDA9F4, 0x92D3BAA1, 0x6ED69327]);
 	manager.registerModule(sceCcc);
 	manager.registerModule(sceChkreg);
 	manager.registerModule(sceClockgen);

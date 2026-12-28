@@ -11,8 +11,11 @@ export class sceMePower_driver {
     }
 
     @nativeFunction(0x05B2C420, 150)
+    @nativeFunction(0xB37562AA, 660)
     @I32 sceMePowerControlAvcPower(@I32 enabled: number) {
         this.context.mediaEngine.setAvcPower(enabled !== 0);
         return 0;
     }
 }
+
+export class sceMeWrapper_driver { }
