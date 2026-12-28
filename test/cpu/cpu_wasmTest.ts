@@ -1271,6 +1271,40 @@ describe('shared worker CPU blocks', () => {
         assert.equal(bits[3], 0x7f800123);
     });
 
+    it('keeps VFPU random state and transcendental operations inside linked Wasm blocks', async () => {
+        const words = [
+            0xd0200300, // vrnds.s S030
+            0xde000100, // vpfxd [m, 0, 0, 0]
+            0xd02180a0, // vrndi.q R000
+            0xd0220061, // vrndf1.s
+            0xd0146105, // vexp2.s
+            0xd0150506, // vlog2.s
+            0xd0170407, // vasin.s
+            0x03e00008, // jr ra
+            0xd0238081, // vrndf2.q in the return delay slot
+        ];
+        const {state, memory, clock} = setup(words);
+        state.config.backend = 'wasm';
+        state.vfpr_i[3] = 0x93827160;
+        state.vfpr[4] = -0.5;
+        state.setVpfxs(0x100e4);
+        const reference = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+        reference.copyRegistersFrom(state);
+        reference.setPC(entry);
+        for (const word of words) interpretCpuInstruction(reference);
+
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, clock));
+        assert.equal(state.PC, state.RA);
+        assert.equal(Math.round(clock.microseconds * 222), words.length);
+        assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+        assert.equal(state.vfprc.join(), reference.vfprc.join());
+        assert.equal(state.hasVfpuPrefix, false);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)

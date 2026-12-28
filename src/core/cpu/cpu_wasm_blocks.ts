@@ -122,7 +122,14 @@ const vectors = {
     vrsq: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.ReciprocalSqrt),
     vsqrt: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Sqrt),
     vrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Reciprocal),
+    vexp2: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Exp2),
+    vlog2: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Log2),
+    vasin: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.ArcSine),
     vrot: (s, i) => s.vfpuRotate(i.VD, i.VS, i.ONE_TWO, i.IMM5),
+    vrnds: (s, i) => s.seedVfpuRandom(i.VS),
+    vrndi: (s, i) => s.generateVfpuRandom(i.VD, i.ONE_TWO, 0),
+    vrndf1: (s, i) => s.generateVfpuRandom(i.VD, i.ONE_TWO, 0x3f800000),
+    vrndf2: (s, i) => s.generateVfpuRandom(i.VD, i.ONE_TWO, 0x40000000),
     vzero: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0),
     vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
     vidt: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1)))),
@@ -1291,7 +1298,8 @@ class BlockEmitter {
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
                 case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
-                case 'vrot': case 'vrsq': prefixesClear = true; break;
+                case 'vrot': case 'vrsq': case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
+                case 'vexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;
