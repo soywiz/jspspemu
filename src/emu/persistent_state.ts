@@ -558,7 +558,8 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                     return {offset, bytes};
                 });
                 actions.push(() => {
-                    const buffer = new Uint8Array(target as ArrayBufferLike);
+                    // Shared worker memory can have unsaved host data after the guest bytes.
+                    const buffer = new Uint8Array(target as ArrayBufferLike, 0, node.size);
                     buffer.fill(0);
                     for (const {offset, bytes} of pages) buffer.set(bytes, offset);
                 });

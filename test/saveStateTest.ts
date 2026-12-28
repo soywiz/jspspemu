@@ -86,7 +86,7 @@ describe('save states', () => {
         assert.ok(words.every((word, i) => word === expected[i]));
     });
 
-    it('exchanges worker saves with page-aligned shared Wasm memory without serializing scratch bytes', () => {
+    it('exchanges worker saves with page-aligned shared Wasm memory and preserves host scratch bytes', () => {
         const ramSize = 4096;
         const legacy = createSharedMemory(undefined, ramSize);
         const pages = Math.ceil(legacy.buffer.byteLength / 65536);
@@ -99,15 +99,21 @@ describe('save states', () => {
         };
         const load = (buffer: SharedArrayBuffer, data: ArrayBuffer) =>
             decodeState(data, new StateBindings({buffer}, {}), 'worker').restore();
+        const scratch = new Uint8Array(shared.buffer, legacy.buffer.byteLength);
+        scratch.fill(0x5a);
         const last = Memory.MAIN_OFFSET + ramSize - 4;
         legacy.memory.setDataCacheEnabled(false);
         legacy.memory.sw(last, 123);
         load(shared.buffer, save(legacy.buffer));
         assert.equal(ge.memory.readGeWord(last >>> 2), 123);
+        assert.ok(scratch.every(byte => byte === 0x5a));
         shared.memory.setDataCacheEnabled(false);
         shared.memory.sw(last, 456);
-        new Uint8Array(shared.buffer, legacy.buffer.byteLength).fill(0xff);
-        load(legacy.buffer, save(shared.buffer));
+        const saved = save(shared.buffer);
+        scratch.fill(0xa5);
+        load(shared.buffer, saved);
+        assert.ok(scratch.every(byte => byte === 0xa5));
+        load(legacy.buffer, saved);
         assert.equal(legacy.memory.lw(last), 456);
     });
 
