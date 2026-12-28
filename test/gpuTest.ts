@@ -5925,14 +5925,18 @@ describe('gpu', () => {
         const scissor = {x: 0, y: 8, width: 2048, height: 1080};
         const clear = () => throughDepthClear(scissor, vertices, format, indices, 4);
         let probes = 0;
+        const ready = Promise.resolve();
         const read = (x: number, y: number) => {
             const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected full depth read'); },
                 undefined, {} as GPUBuffer, () => { probes++; return 0x1234; });
+            snapshot.prefetchedDepth = {read: () => undefined, waitForRow: () => ready, pixels: () => undefined};
             frame.depthClear = clear();
             frame.storeDepth(offset, drawWidth, snapshot);
             snapshot.release();
             frame.depthClear = undefined;
             const address = memory.mapVramAddress(base + Memory.EDRAM_SIZE * 3 + offset + 2 * (y * drawWidth + x));
+            const cleared = x < 480 && y >= 2 && y < 272;
+            assert.equal(memory.prepareVramRead(address, 2), cleared ? undefined : ready);
             memory.readVramRange(address, 2);
             return memory.lhu(address);
         };

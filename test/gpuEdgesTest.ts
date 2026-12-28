@@ -55,6 +55,41 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('keeps clear depth through a clipped draw and invalidates it for an encoded draw', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, offset = 0xcc000;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.ZBUFPTR] = offset;
+        data[Op.ZBUFWIDTH] = 512;
+        data[Op.ZTESTENABLE] = 1;
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7);
+        const format = new VertexInfo().setState(state);
+        const sprite = (top: number, bottom: number, depth: number, clear = false) => {
+            data[Op.CLEAR] = clear ? (4 << 8) | 1 : 0;
+            const vertices = Int16Array.of(0, top, depth, 480, bottom, depth);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, format);
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false);
+        try {
+            driver.enableLazyReadback = true;
+            const draw = async (batches: ReturnType<typeof sprite>[]) => {
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+                buffer.reset();
+            };
+            const depth = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset + 2 * (8 * 512 + 8);
+            await draw([sprite(0, 272, 0x3456, true), sprite(300, 320, 0x789a)]);
+            assert.equal(driver['frame'].depthClear?.value, 0x3456);
+            assert.equal(memory.lhu(depth), 0x3456);
+            await draw([sprite(0, 16, 0x789a)]);
+            assert.equal(driver['frame'].depthClear, undefined);
+            assert.equal(memory.lhu(depth), 0x789a);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('draws buffered texture planes with the same pixels as separate triangles', async () => {
         const values = Float32Array.of(1,1, 4,4,0, 13,1, 40,4,0, 1,13, 4,20,0, 8,8, 40,20,0);
         const render = async (grouped: boolean) => {

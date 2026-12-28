@@ -1516,14 +1516,15 @@ export class WebGpuPspDrawDriver {
         const groupedBounds = spriteView && groupSprites
             ? unwrappedSpriteBounds(spriteView, vs, elements, ratio, this.frame.colorStride, regions[0].rect, feedback) : undefined;
         let writtenRows: Rect | undefined;
+        let depthClear: Framebuffer['depthClear'];
         if (throughSprite && !wrap && !batch.immediate && !vs.hasWeight &&
             vs.position !== NumericEnum.Byte && elements.length === 6 && regions.length === 1) {
             const region = regions[0];
             region.rect = clipThroughSpriteRows(region.rect, vertices, vs, elements, ratio);
             if (!region.rect.height) return;
             if (state.clearing && depth && !morph && !region.left && !region.row && this.frame.allowLazyReadback) {
-                this.frame.depthClear = throughDepthClear(region.rect, vertices, vs, elements, ratio);
-                if (!this.preciseBlending && this.drawRatio === 1) this.frame.beginSmallDepth();
+                depthClear = throughDepthClear(region.rect, vertices, vs, elements, ratio);
+                if (!this.preciseBlending && this.drawRatio === 1) this.frame.beginSmallDepth(depthClear);
             }
         } else if (projectedSprite && !this.preciseBlending && regions.length === 1 &&
             (elements.length === 6 || this.frame.colorStride < drawWidth)) {
@@ -1631,6 +1632,8 @@ export class WebGpuPspDrawDriver {
                     if (!copy) continue;
                     this.commands.feedback(copy, blendReadsStencil, preservedMask);
                 }
+                // A draw rejected before encoding leaves the current clear intact.
+                if (pipeline.depthWriteEnabled && count) this.frame.depthClear = depthClear;
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
                 else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip,
                     writtenRows, preservedMask);

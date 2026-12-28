@@ -1650,7 +1650,7 @@ export class Framebuffer {
         return this.changesColor(state, pageX) || this.changesDepth(state, writesDepth);
     }
 
-    select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder, pageX?: number) {
+    select(state: GpuState, writesDepth: boolean, encoder: GPUCommandEncoder, pageX?: number, invalidateDepthClear = true) {
         const changed = this.changesColor(state, pageX);
         const restore = changed || this.reloadColor;
         this.reloadColor = false;
@@ -1662,12 +1662,14 @@ export class Framebuffer {
         }
         if (this.changesDepth(state, writesDepth)) {
             this.stencilRestored = false;
+            this.depthClear = undefined;
             this.selectDepth(state, changed, encoder);
         }
         if (writesDepth) {
             this.depthDrawCount++;
             if (state.clearing) this.smallDepth = undefined;
-            this.depthClear = undefined;
+            // The driver can defer this until it encodes a depth-writing draw.
+            if (invalidateDepthClear) this.depthClear = undefined;
             this.depthOffset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
             this.depthStride = state.depthTest.bufferStride;
             // A small depth target can be followed immediately by GE commands.
@@ -2279,8 +2281,7 @@ export class Framebuffer {
         this.stencilRestored = false;
     }
 
-    beginSmallDepth() {
-        const clear = this.depthClear;
+    beginSmallDepth(clear: Framebuffer['depthClear']) {
         const color = this.target;
         if (!clear || !color || this.depthDrawCount !== 1 || !this.allowLazyReadback || !this.lazyReadback ||
             this.ratio <= 1 || clear.left < 0 || clear.top < 0 || clear.right > this.depthStride ||
@@ -2722,15 +2723,19 @@ export class Framebuffer {
             const clear = this.depthClear;
             const plane = this.depthSurface;
             const prefetched = snapshot.prefetchedDepth;
+            const clearValue = (x: number, y: number) =>
+                clear && x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom ? clear.value : undefined;
             if (prefetched) pending.prepareRead = (physical, length) => {
                 if (length !== 2 || (physical & 1) || physical < start || physical + length > start + size) return;
                 const sample = depthSampleIndex(physical - depth.base, depth.translation);
-                return prefetched.waitForRow(Math.floor(sample / stride));
+                const y = Math.floor(sample / stride);
+                if (clearValue(sample % stride, y) === undefined) return prefetched.waitForRow(y);
             };
             pending.readHalfword = physical => {
                 const sample = depthSampleIndex(physical - depth.base, depth.translation);
                 const x = sample % stride, y = Math.floor(sample / stride);
-                if (clear && x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom) return clear.value;
+                const known = clearValue(x, y);
+                if (known !== undefined) return known;
                 // A late CPU read can still use its snapshot after this
                 // attachment has been reassigned to another depth target.
                 if (!this.disposed && plane.stride === stride && plane.offset === depth.base - Memory.DEFAULT_FRAME_ADDRESS) {

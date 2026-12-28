@@ -403,7 +403,7 @@ export class Commands {
     }
 
     selectTarget(state: GpuState, writesDepth: boolean, pageX?: number) {
-        this.frame.select(state, writesDepth, this.encoder, pageX);
+        this.frame.select(state, writesDepth, this.encoder, pageX, false);
     }
 
     residentTexture(source: ResidentFramebufferTexture) {
