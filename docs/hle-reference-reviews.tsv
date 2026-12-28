@@ -12,6 +12,21 @@ InterruptManager	0xD2E8363F	Firmware rejection	The public firmware wrapper retur
 InterruptManager	0xD774BA45	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xF153B371	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xFFA8B183	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
+InterruptManagerForKernel	0x05572A5F	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
+InterruptManagerForKernel	0x15B6446B	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x1839852A	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x1FC64E09	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x293B45B8	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x37431849	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x47A0B729	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x4AC57943	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
+InterruptManagerForKernel	0xA089ECA4	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xB55249D2	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xBEA46419	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xC1734599	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xD13BDE95	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xDC692EE3	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xFA835CDE	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 IoFileMgrForUser	0x13370001	Emulator internal helper	PPSSPP installs __IoAsyncFinish as a synthetic callback sentinel.
 LoadExecForKernel	0x00745486	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 LoadExecForKernel	0x7CABED9B	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
