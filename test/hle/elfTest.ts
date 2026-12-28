@@ -434,6 +434,67 @@ describe('elf', () => {
             }
         });
 
+        it(`exposes live resident-library buckets through the LoadCore control block on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memoryManager, moduleManager, threadManager} = emulator.context;
+                const thread = threadManager.create('LoadCore control block', 0, 0x20, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, emulator.context, thread.state);
+                const query = (nid: number) => call('LoadCoreForKernel', nid);
+                const descriptor = (id: number) => call('LoadCoreForKernel', 0xCCE4A157, id);
+                const unload = (id: number) => call('ModuleMgrForUser', 0x2E0911AA, id);
+                const control = query(0x696594C8), bucket = control + 27 * 4;
+                assert.ok(memoryManager.kernelPartition.contains(control));
+                assert.equal(query(0xC99DD47A), control);
+                assert.equal(memory.lwu(bucket), 0);
+                assert.equal(memory.lwu(control + 532), 0);
+
+                const add = (base: number, name: string) => {
+                    const image = guestImage(base);
+                    image.sliceFrom(0x124).writeUInt32(base + 0x40).writeUInt32(base + 0x40 + ElfPspModuleExport.struct.length);
+                    ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
+                        nameOffset: base + 0x80, version: 0x0201, flags: 1, entrySize: 4, functionCount: 1, exports: base + 0xa0,
+                    }));
+                    image.sliceFrom(0x180).writeStringz(name);
+                    image.sliceFrom(0x1a0).writeUInt32(0x51e3902d).writeUInt32(base + 0xe0);
+                    image.sliceFrom(0x1e0).writeUInt32(0x03e00008).writeUInt32(0);
+                    return new PspElfLoader(memory, memoryManager, moduleManager, state.syscallManager).load(image.sliceFrom(0));
+                };
+
+                const first = add(0x08900000, 'ControlLib'), firstRecord = memory.lwu(bucket);
+                const second = add(0x08a00000, 'ControlEntry129'), secondRecord = memory.lwu(bucket);
+                assert.ok(memoryManager.kernelPartition.contains(firstRecord));
+                assert.ok(memoryManager.kernelPartition.contains(secondRecord));
+                assert.equal(memory.lwu(secondRecord), firstRecord);
+                assert.equal(memory.lwu(firstRecord), 0);
+                assert.equal(memory.readStringz(memory.lwu(firstRecord + 68)), 'ControlLib');
+                assert.equal(memory.readStringz(memory.lwu(secondRecord + 68)), 'ControlEntry129');
+                assert.equal(memory.lwu(firstRecord + 4), 0x08900040);
+                assert.equal(memory.lhu(firstRecord + 8), 0x0201);
+                assert.equal(memory.lhu(firstRecord + 12), 1);
+                assert.equal(memory.lwu(firstRecord + 32), 0x089000a0);
+                assert.equal(memory.lwu(firstRecord + 36), 0x089000a4);
+                assert.equal(memory.lwu(control + 524), descriptor(first));
+                assert.equal(memory.lwu(control + 528), descriptor(second));
+                assert.equal(memory.lwu(control + 532), 2);
+
+                assert.equal(unload(first), first);
+                assert.equal(memory.lwu(bucket), secondRecord);
+                assert.equal(memory.lwu(secondRecord), 0);
+                assert.equal(memory.lwu(control + 524), descriptor(second));
+                assert.equal(memory.lwu(control + 532), 1);
+                assert.equal(unload(second), second);
+                assert.equal(memory.lwu(bucket), 0);
+                assert.equal(memory.lwu(control + 524), 0);
+                assert.equal(memory.lwu(control + 528), 0);
+                assert.equal(memory.lwu(control + 532), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`finds loaded PSP exports and stable HLE entry points through SystemCtrl on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

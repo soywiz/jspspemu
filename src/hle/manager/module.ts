@@ -3,6 +3,16 @@ import {NativeFunction} from "../../core/cpu/cpu_core";
 import type {PspElfLoader} from "../elf_psp";
 import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
 import type {EmulatorContext} from "../../emu/context";
+import {OutOfMemoryError, type MemoryPartition} from "./memory";
+
+const loadCoreBucketCount = 128;
+const residentLibrarySize = 80;
+
+function residentLibraryBucket(name: string) {
+    let hash = name.length;
+    for (let i = 0; i < name.length; i++) hash = ((hash << 5) | (hash >>> 27)) ^ name.charCodeAt(i);
+    return (hash ^ (hash >>> 8) ^ (hash >>> 16) ^ (hash >>> 24)) & (loadCoreBucketCount - 1);
+}
 
 export class ModuleWrapper {
     private names: StringDictionary<NativeFunction> = {};
@@ -87,6 +97,8 @@ export class ModuleManager {
     private readonly guestModules = new KernelObjectCollection<PspElfLoader>(this.context.kernelObjects, KernelObjectType.Module);
     private nextGuestModuleSecondaryId?: number;
     private guestModuleDescriptorsEnabled = false;
+    private loadCoreControlAddress = 0;
+    private loadCoreLibraryBlocks?: Map<number, {block: MemoryPartition, bucket: number}[]>;
 
     get onModuleInitialized() {
         let signal = moduleInitializations.get(this);
@@ -189,6 +201,7 @@ export class ModuleManager {
             }
         }
         if (this.guestModuleDescriptorsEnabled) this.refreshGuestModuleDescriptors();
+        if (this.loadCoreControlAddress) this.refreshLoadCoreLibraries();
         return id;
     }
 
@@ -198,7 +211,10 @@ export class ModuleManager {
         const module = this.guestModules.get(id);
         this.guestModules.remove(id);
         module?.releaseKernelDescriptor();
+        for (const {block} of this.loadCoreLibraryBlocks?.get(id) ?? []) block.deallocate();
+        this.loadCoreLibraryBlocks?.delete(id);
         if (this.guestModuleDescriptorsEnabled) this.refreshGuestModuleDescriptors();
+        if (this.loadCoreControlAddress) this.refreshLoadCoreLibraries();
         if (module?.hasGuestExports) {
             for (const [, other] of this.guestModules.entries()) other.linkGuestImports();
         }
@@ -236,13 +252,84 @@ export class ModuleManager {
     }
 
     private refreshGuestModuleDescriptors() {
-        let next = 0;
+        let next = 0, last = 0, count = 0;
         for (const [id, module] of Array.from(this.guestModules.entries()).reverse()) {
             const address = module.ensureKernelDescriptor(id);
             if (!address) continue;
             this.context.memory.writeInt32(address, next);
             next = address;
+            if (!last) last = address;
+            count++;
         }
+        if (this.loadCoreControlAddress) {
+            const {memory} = this.context;
+            memory.sw(this.loadCoreControlAddress + 524, next);
+            memory.sw(this.loadCoreControlAddress + 528, last);
+            memory.sw(this.loadCoreControlAddress + 532, count);
+            memory.sw(this.loadCoreControlAddress + 536, (this.nextGuestModuleSecondaryId ?? 0x10001) - 1);
+        }
+    }
+
+    getLoadCoreControlBlock() {
+        if (this.loadCoreControlAddress) return this.loadCoreControlAddress;
+        const {memory, memoryManager} = this.context;
+        try {
+            this.loadCoreControlAddress = memoryManager.kernelPartition.allocateLow(0x400, 'LoadCore control block', 64).low;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+        memory.memset(this.loadCoreControlAddress, 0, 0x400);
+        this.initializeGuestModuleSecondaryIds();
+        this.guestModuleDescriptorsEnabled = true;
+        this.refreshGuestModuleDescriptors();
+        this.refreshLoadCoreLibraries();
+        return this.loadCoreControlAddress;
+    }
+
+    private refreshLoadCoreLibraries() {
+        const {memory} = this.context;
+        const blocks = this.loadCoreLibraryBlocks ??= new Map();
+        const buckets = new Uint32Array(loadCoreBucketCount);
+        for (const [id, module] of this.guestModules.entries()) {
+            let libraries = blocks.get(id);
+            if (!libraries) {
+                libraries = this.createResidentLibraryBlocks(module);
+                blocks.set(id, libraries);
+            }
+            for (const {block, bucket} of libraries) {
+                memory.sw(block.low, buckets[bucket]);
+                buckets[bucket] = block.low;
+            }
+        }
+        for (let bucket = 0; bucket < buckets.length; bucket++) memory.sw(this.loadCoreControlAddress + bucket * 4, buckets[bucket]);
+    }
+
+    private createResidentLibraryBlocks(module: PspElfLoader) {
+        const {memory, memoryManager} = this.context;
+        const blocks: {block: MemoryPartition, bucket: number}[] = [];
+        for (const {address, entry, name} of module.getResidentLibraries()) {
+            const copiedName = entry.nameOffset < 0x80000000;
+            let block: MemoryPartition;
+            try {
+                block = memoryManager.kernelPartition.allocateLow(residentLibrarySize + (copiedName ? name.length + 1 : 0), 'LoadCore resident library', 4);
+            } catch (error) {
+                if (error instanceof OutOfMemoryError) break;
+                throw error;
+            }
+            memory.memset(block.low, 0, block.size);
+            const record = memory.getPointerStream(block.low, block.size)!;
+            const exports = entry.functionCount + entry.variableCount;
+            record.sliceFrom(4).writeUInt32(address).writeUInt16(entry.version).writeUInt16(entry.flags)
+                .writeUInt16(entry.functionCount).writeUInt16(entry.variableCount).writeUInt32(exports);
+            record.sliceFrom(32).writeUInt32(entry.exports).writeUInt32(entry.exports + exports * 4)
+                .writeUInt32(exports * 2).writeUInt32(exports + ((exports + 1) >>> 1));
+            record.sliceFrom(60).writeUInt32(Number(module.partition.root !== memoryManager.kernelPartition))
+                .writeUInt32(0).writeUInt32(copiedName ? block.low + residentLibrarySize : entry.nameOffset).writeUInt32(Number(copiedName));
+            if (copiedName) record.sliceFrom(residentLibrarySize).writeStringz(name);
+            blocks.push({block, bucket: residentLibraryBucket(name)});
+        }
+        return blocks;
     }
 
     getGuestModuleVersion(name: string) {

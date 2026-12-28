@@ -113,6 +113,12 @@ interface GuestVariableImport {
     target: number;
 }
 
+interface GuestResidentLibrary {
+    address: number;
+    name: string;
+    entry: ElfPspModuleExport;
+}
+
 function relocateVariable(ref: VariableReference, target: number) {
     if (ref.type === ElfRelocType.Mips32) return (ref.original + target) >>> 0;
     // The low instruction adds a signed immediate. Carry into LUI when bit 15 is set.
@@ -150,6 +156,7 @@ export class PspElfLoader implements ISymbolLookup {
     private readonly guestFunctionImports: GuestFunctionImport[] = [];
     private readonly guestVariableExports = new Map<string, Map<number, number>>();
     private readonly guestVariableImports: GuestVariableImport[] = [];
+    private residentLibraries?: GuestResidentLibrary[];
     state = PspModuleState.Loaded;
     secondaryId?: number;
     private kernelDescriptor?: MemoryPartition;
@@ -312,10 +319,11 @@ export class PspElfLoader implements ISymbolLookup {
         return address >= this.partition.low && address + size <= this.partition.high;
     }
 
-    private readExports() {
+    private *exportEntries() {
         const {exportsStart, exportsEnd} = this.moduleInfo;
         const headerSize = ElfPspModuleExport.struct.length;
         for (let address = exportsStart; address < exportsEnd;) {
+            const headerAddress = address;
             if (!this.containsRange(address, headerSize)) throw new Error('Invalid PSP export header');
             const entry = ElfPspModuleExport.struct.read(this.memory.getPointerStream(address, headerSize)!);
             const size = entry.entrySize * 4;
@@ -330,6 +338,14 @@ export class PspElfLoader implements ISymbolLookup {
             const count = entry.functionCount + entry.variableCount;
             if (!count) continue;
             if (!this.containsRange(entry.exports, count * 8)) throw new Error('Invalid PSP export table');
+            yield {headerAddress, entry, libraryName, system, count};
+        }
+    }
+
+    private readExports() {
+        const libraries = this.residentLibraries = [] as GuestResidentLibrary[];
+        for (const {headerAddress, entry, libraryName, system, count} of this.exportEntries()) {
+            if (libraryName) libraries.push({address: headerAddress, entry, name: libraryName});
             for (let index = 0; index < count; index++) {
                 const nid = this.memory.readUInt32(entry.exports + index * 4);
                 const value = this.memory.readUInt32(entry.exports + (count + index) * 4);
@@ -344,6 +360,16 @@ export class PspElfLoader implements ISymbolLookup {
                 }
             }
         }
+    }
+
+    getResidentLibraries() {
+        if (this.residentLibraries) return this.residentLibraries;
+        // Existing save states already contain the relocated entries in guest RAM.
+        const libraries: GuestResidentLibrary[] = [];
+        for (const {headerAddress, entry, libraryName} of this.exportEntries()) {
+            if (libraryName) libraries.push({address: headerAddress, entry, name: libraryName});
+        }
+        return this.residentLibraries = libraries;
     }
 
     get hasGuestExports() { return !!this.guestFunctionExports?.size || !!this.guestVariableExports?.size; }

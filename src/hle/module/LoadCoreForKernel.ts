@@ -4,6 +4,12 @@ import {I32, nativeFunction, STRING, U32, VOID} from "../utils";
 export class LoadCoreForKernel {
 	constructor(private context: EmulatorContext) { }
 
+	@nativeFunction(0xC99DD47A, 150)
+	@nativeFunction(0x696594C8, 660)
+	@U32 sceKernelQueryLoadCoreCB() {
+		return this.context.moduleManager.getLoadCoreControlBlock();
+	}
+
 	@nativeFunction(0xD8779AC6, 150)
 	@VOID sceKernelIcacheClearAll() {
 		this.context.currentInstructionCache.invalidateAll();
