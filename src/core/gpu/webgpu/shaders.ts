@@ -555,6 +555,10 @@ fn texel(coord: vec2i, rect: vec4i) -> vec4i {
     let xy = vec2i(wrapTexel(coord.x,rect.z,p.filterMode.z),wrapTexel(coord.y,rect.w,p.filterMode.w));
     return vec4i(round(textureLoad(image, xy + rect.xy, 0) * 255.0));
 }
+fn lerpTexels(a: vec4i, b: vec4i, fraction: i32) -> vec4i {
+    // Keep the GE truncation after each axis, including negative differences.
+    return a + (((b - a) * fraction) >> vec4u(4));
+}
 fn sampleRect(coord: vec2f, rect: vec4i, bilinear: bool) -> vec4i {
     if (rect.z == 0) { return vec4i(0); }
     let scaled = coord * 16.0;
@@ -563,9 +567,9 @@ fn sampleRect(coord: vec2f, rect: vec4i, bilinear: bool) -> vec4i {
     // Both filtering passes truncate to bytes and use four fractional bits.
     let whole = (fixed - 8) >> vec2u(4);
     let f = (fixed - 8) & vec2i(15);
-    let top = (texel(whole,rect) * (16-f.x) + texel(whole + vec2i(1,0),rect) * f.x) >> vec4u(4);
-    let bottom = (texel(whole + vec2i(0,1),rect) * (16-f.x) + texel(whole + vec2i(1,1),rect) * f.x) >> vec4u(4);
-    return (top * (16-f.y) + bottom * f.y) >> vec4u(4);
+    let top = lerpTexels(texel(whole,rect), texel(whole + vec2i(1,0),rect), f.x);
+    let bottom = lerpTexels(texel(whole + vec2i(0,1),rect), texel(whole + vec2i(1,1),rect), f.x);
+    return lerpTexels(top, bottom, f.y);
 }
 fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
     return sampleRect(uv * p.mipScales[level].xy, p.mipRects[level], bilinear);
@@ -610,6 +614,9 @@ fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
 }
 fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32) -> vec4i {
     let coord = uv * p.mipScales[0].xy;
+    if (p.mip.x == 0 && !has(Magnify) && p.filterMode.x == p.filterMode.y) {
+        return sampleRect(coord, p.mipRects[0], p.filterMode.y != 0);
+    }
     let dx = dpdx(coord);
     let dy = dpdy(coord);
     if (p.mip.x == 0) {

@@ -192,7 +192,7 @@ export function nativeColorBlend(state: GpuState, precise: boolean, fastBlend16B
 export interface PipelineState {
     topology: GPUPrimitiveTopology;
     expandLines?: boolean;
-    shader?: 'mesh' | 'sprite' | 'texturePlanes';
+    shader?: keyof typeof shaderVariants;
     cullMode: GPUCullMode;
     blend?: GPUBlendComponent;
     writeMask: number;
@@ -211,10 +211,15 @@ const commonEffects = Effect.Depth | Effect.ClampDepth | Effect.Magnify | Effect
 const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog | Effect.CullStrip | Effect.Projection |
     Effect.Dither;
 const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
-const shaderConstants = {
-    mesh: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired},
-    sprite: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired},
-    texturePlanes: {bufferedTexturePlanes: 1},
+const litDitheredMesh = meshRequired | Effect.Lighting | Effect.Fog | Effect.Dither | Effect.Depth;
+const litDitheredStrip = litDitheredMesh | Effect.CullStrip | Effect.ClampDepth;
+const litDitheredMagnifiedMesh = litDitheredMesh | Effect.Magnify;
+const shaderVariants = {
+    mesh: {id: 1, constants: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired}},
+    sprite: {id: 2, constants: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired}},
+    texturePlanes: {id: 3, constants: {bufferedTexturePlanes: 1}},
+    litDitheredStrip: {id: 4, constants: {effectMask: 0, requiredEffects: litDitheredStrip}},
+    litDitheredMagnifiedMesh: {id: 5, constants: {effectMask: 0, requiredEffects: litDitheredMagnifiedMesh}},
 };
 
 function readsDestinationAlpha(blend?: GPUBlendComponent) {
@@ -231,7 +236,9 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
     const useStencil = !clearing && stencil.enabled;
     return {
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
-        shader: (effects & meshRequired) === meshRequired && !(effects & ~meshEffects) ? 'mesh' :
+        shader: effects === litDitheredStrip ? 'litDitheredStrip' :
+            effects === litDitheredMagnifiedMesh ? 'litDitheredMagnifiedMesh' :
+            (effects & meshRequired) === meshRequired && !(effects & ~meshEffects) ? 'mesh' :
             (effects & spriteRequired) === spriteRequired && !(effects & ~spriteEffects) ? 'sprite' : undefined,
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',
         blend, writeMask: clearing ? (clearFlags & Clear.Color ? 7 : 0) :
@@ -265,7 +272,7 @@ function pipelineKey(state: PipelineState) {
     // Opaque and source-alpha meshes only vary in the four color mask
     // bits, depth write, blend enable, two cull bits, three compare bits and shader variant.
     const cull = cullMode === 'front' ? 1 : cullMode === 'back' ? 2 : 0;
-    const shader = state.shader === 'mesh' ? 1 : state.shader === 'sprite' ? 2 : state.shader === 'texturePlanes' ? 3 : 0;
+    const shader = state.shader ? shaderVariants[state.shader].id : 0;
     return state.writeMask | (Number(state.depthWriteEnabled) << 4) | (Number(!!blend) << 5) |
         (cull << 6) | (compare.indexOf(state.depthCompare) << 8) |
         (shader << 11);
@@ -357,7 +364,7 @@ export class Commands {
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
             const {topology, cullMode, blend, writeMask, stencil, shader, ...depth} = state;
-            const constants = shader && shaderConstants[shader];
+            const constants = shader && shaderVariants[shader].constants;
             pipeline = this.device.createRenderPipeline({
                 layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
                 fragment: {module: this.module, entryPoint: 'fragmentMain', constants, targets: [{

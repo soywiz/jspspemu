@@ -2052,6 +2052,21 @@ describe('gpu', () => {
                 assert.equal(mask & bit, 0);
                 assert.equal(pipeline(mesh | bit), full);
             }
+            const litDithered = Effect.Triangle | Effect.Textured | Effect.Lighting | Effect.Fog | Effect.Dither | Effect.Depth;
+            const litStrip = litDithered | Effect.CullStrip | Effect.ClampDepth;
+            const litMagnified = litDithered | Effect.Magnify;
+            const strip = pipeline(litStrip), magnified = pipeline(litMagnified);
+            assert.notEqual(strip, fast);
+            assert.notEqual(magnified, fast);
+            assert.notEqual(strip, magnified);
+            assert.equal(pipeline(litStrip), strip);
+            assert.equal(pipeline(litMagnified | Effect.Projection), fast);
+            for (const [descriptor, effects] of [[strip, litStrip], [magnified, litMagnified]] as const) {
+                assert.equal(descriptor.vertex.constants!.effectMask, 0);
+                assert.equal(descriptor.fragment!.constants!.effectMask, 0);
+                assert.equal(descriptor.vertex.constants!.requiredEffects, effects);
+                assert.equal(descriptor.fragment!.constants!.requiredEffects, effects);
+            }
             const sprite = Effect.Sprite | Effect.Through | Effect.Textured | Effect.SpritePlane;
             const pass = pipeline(sprite);
             assert.notEqual(pass, full);
