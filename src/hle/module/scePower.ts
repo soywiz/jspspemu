@@ -31,6 +31,8 @@ const VBLANK_POWER_SUBINTERRUPT = 26;
 const IDLE_IGNORE_AC = 0x100;
 const IDLE_IGNORE_TICK = 0x200;
 const SYSCON_BATTERY_CHARGING = 0x80;
+const AC_CHARGING_FORBIDDEN = 2;
+const PERMIT_CHARGING_DELAY_US = 5_000_000;
 const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
 const POWER_SWITCH_PRESS_US = 150_000;
 const SUSPEND_POLL_US = 10_000;
@@ -73,6 +75,10 @@ export class scePower {
     private static readonly runSuspend = registerStateCallback('power.runSuspend', (power: scePower) => power.runSuspend());
     private static readonly finishResume = registerStateCallback('power.finishResume', (power: scePower) => power.finishResume());
     private static readonly releaseSwitch = registerStateCallback('power.releaseSwitch', (power: scePower) => power.releaseSwitch());
+    private static readonly permitCharging = registerStateCallback('power.permitCharging', (power: scePower) => {
+        power.cancelPermitCharging = undefined;
+        power.context.battery.acChargingAllowed = true;
+    });
     private static readonly prepareIdleCall = registerStateCallback('power.prepareIdleCall',
         ({gp, common}: {gp: number; common: number}, state: CpuState) => {
             state.GP = gp;
@@ -83,6 +89,8 @@ export class scePower {
     private idleVblankUs = 0;
     private idleInterrupt?: InterruptHandler;
     private powerLocks?: Record<PowerLockOwner, number>;
+    private chargingInhibitions = 0;
+    private cancelPermitCharging?: () => void;
     private phase?: PowerPhase;
     private switchMode?: number;
     private powerFlags?: number;
@@ -137,7 +145,7 @@ export class scePower {
         const enabled = this.idleEnabled ?? DEFAULT_IDLE_ENABLED;
         for (const [index, slot] of this.idleSlots!.entries()) {
             if (!slot.address || !(enabled & (1 << index))) continue;
-            if (this.context.battery.charging && !(slot.attributes & IDLE_IGNORE_AC)) {
+            if (this.context.battery.isAcSupplied && !(slot.attributes & IDLE_IGNORE_AC)) {
                 slot.base = now;
                 slot.reset = true;
             }
@@ -251,12 +259,15 @@ export class scePower {
         const {battery} = this.context;
         return PowerFlagsSet.BatteryExists |
             (this.powerFlags ?? 0) |
-            (battery.charging ? PowerFlagsSet.AcPower : 0) |
+            (battery.isAcSupplied ? PowerFlagsSet.AcPower : 0) |
             (battery.isLowBattery ? PowerFlagsSet.BatteryLow : 0) |
             (battery.percent & PowerFlagsSet.BatteryPower);
     }
 
-    batteryChanged() {
+    batteryChanged(acChanged: boolean) {
+        if (acChanged && this.context.battery.isAcSupplied && this.chargingInhibitions > 0) {
+            this.context.battery.acChargingAllowed = false;
+        }
         if (this.phase !== 'sleeping') this.notifyPowerChange();
     }
 
@@ -710,7 +721,7 @@ export class scePower {
     @I32 scePowerGetBatteryLifePercent() { return this.context.battery.percent; }
 	
 	@nativeFunction(0x87440F5E, 150)
-    @I32 scePowerIsPowerOnline() { return +this.context.battery.charging; }
+    @I32 scePowerIsPowerOnline() { return Number(this.context.battery.isAcSupplied); }
 	
 	@nativeFunction(0x0AFD0D8B, 150)
     @I32 scePowerIsBatteryExist() { return 1; }
@@ -719,7 +730,10 @@ export class scePower {
     @I32 scePowerIsLowBattery() { return +this.context.battery.isLowBattery; }
 	
 	@nativeFunction(0x1E490401, 150)
-    @I32 scePowerIsBatteryCharging() { return this.context.battery.chargingType; }
+    @I32 scePowerIsBatteryCharging() {
+        const status = this.scePowerGetBatteryChargingStatus();
+        return status === AC_CHARGING_FORBIDDEN ? 0 : Number(status !== 0);
+    }
 	
 	// in minutes
 	@nativeFunction(0x8EFB3FA2, 150)
@@ -760,11 +774,30 @@ export class scePower {
         return 0;
     }
 
+    forbidBatteryCharging() {
+        const active = this.chargingInhibitions ?? 0;
+        if (active === 0) {
+            this.cancelPermitCharging?.();
+            this.cancelPermitCharging = undefined;
+            this.context.battery.acChargingAllowed = false;
+        }
+        this.chargingInhibitions = active + 1;
+        return 0;
+    }
+
+    permitBatteryCharging() {
+        if (this.chargingInhibitions > 0 && --this.chargingInhibitions === 0) {
+            this.cancelPermitCharging = this.context.threadManager.clock.schedule(PERMIT_CHARGING_DELAY_US, scePower.permitCharging(this));
+        }
+        return 0;
+    }
+
 	@nativeFunction(0xB4432BC8, 150)
     @I32 scePowerGetBatteryChargingStatus() {
         const {battery} = this.context;
-        // The AC path exposes the Syscon bit. USB charging uses the status enum.
-        return battery.charging ? SYSCON_BATTERY_CHARGING : battery.chargingType;
+        if (!battery.isAcSupplied) return battery.chargingType;
+        if (this.chargingInhibitions > 0) return AC_CHARGING_FORBIDDEN;
+        return battery.isChargingOnAc ? SYSCON_BATTERY_CHARGING : 0;
     }
 }
 
@@ -808,6 +841,14 @@ export class scePower_driver {
 
     @nativeFunction(0x67492C52, 150)
     @I32 scePowerGetBatteryChargingStatus() { return this.power.scePowerGetBatteryChargingStatus(); }
+
+    @nativeFunction(0x166922EC, 100)
+    @nativeFunction(0x10CE273F, 660)
+    @I32 scePowerBatteryForbidCharging() { return this.power.forbidBatteryCharging(); }
+
+    @nativeFunction(0xDD3D4DAC, 100)
+    @nativeFunction(0xEF751B4A, 660)
+    @I32 scePowerBatteryPermitCharging() { return this.power.permitBatteryCharging(); }
 
     @nativeFunction(0x5F5006D2, 660)
     @I32 scePowerGetUsbChargingCapability() { return Number(pspModelForMemory(this.context.memory).usbChargingSupported); }

@@ -413,6 +413,7 @@ export class Emulator {
         this.camera.close();
         this.microphone.close();
         this.gps.close();
+        this.battery.acChargingAllowed = true;
         this.battery.usbPower = false;
         this.dismissSystemMessages?.();
         this.savedStates.clear();
@@ -546,19 +547,21 @@ export class Emulator {
 
     setBatteryInfo(info: BatteryInfo) {
         const {battery} = this;
-        const acChanged = battery.charging !== info.charging;
+        const wasAcSupplied = battery.isAcSupplied;
         const wasLow = battery.isLowBattery;
         const previousPercent = battery.percent;
         battery.charging = info.charging;
+        battery.acSupplied = info.acSupplied;
         battery.level = info.level;
         battery.lifetime = info.lifetime;
+        const acChanged = battery.isAcSupplied !== wasAcSupplied;
         const lowChanged = battery.isLowBattery !== wasLow;
         if (!this.threadManager?.running || !(acChanged || lowChanged || previousPercent !== battery.percent)) return;
         const modules = this.moduleManager.initializedModules;
         if ((acChanged || lowChanged) && modules.includes('sceSyscon_driver')) {
             this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.batteryChanged(acChanged, lowChanged);
         }
-        if (modules.includes('scePower')) this.moduleManager.getByName('scePower').getInstance(scePower)!.batteryChanged();
+        if (modules.includes('scePower')) this.moduleManager.getByName('scePower').getInstance(scePower)!.batteryChanged(acChanged);
     }
 
     setUsbHostConnection(connected: boolean, powered = connected) {

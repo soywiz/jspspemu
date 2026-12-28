@@ -55,6 +55,13 @@ describe('USB camera', () => {
                     assert.equal(chargingCapability(), Number(slim));
                     assert.equal(call('scePower', 0xB4432BC8), Number(slim));
                     assert.equal(call('scePower', 0x87440F5E), 0);
+                    emulator.setBatteryInfo({charging: true, level: 0.6, lifetime: 3600});
+                    assert.equal(call('scePower', 0xB4432BC8), 0x80);
+                    assert.equal(call('scePower_driver', 0x10CE273F), 0);
+                    assert.equal(call('scePower', 0xB4432BC8), 2);
+                    assert.equal(charging(), 0);
+                    emulator.setBatteryInfo({charging: false, level: 0.6, lifetime: 3600});
+                    assert.equal(call('scePower', 0xB4432BC8), Number(slim));
                     assert.equal(usb(0x586DB82C, product), 0);
                     assert.equal(charging(), 0);
                     assert.equal(usb(0xE20B23A6, product, 1), 0);

@@ -46,6 +46,21 @@ export class sceSyscon_driver {
 
     private get rtc() { return this.context.moduleManager.getByName('sceRtc').getInstance(sceRtc)!; }
 
+    @nativeFunction(0x19D5A97A, 100)
+    @nativeFunction(0x89A2024D, 660)
+    @I32 sceSysconCtrlCharge(@U32 allow: number) {
+        this.context.battery.acChargingAllowed = (allow & 0xFF) !== 0;
+        return 0;
+    }
+
+    @nativeFunction(0xC5075828, 100)
+    @nativeFunction(0x27F94EE6, 660)
+    @I32 sceSysconForbidChargeBattery() { return this.sceSysconCtrlCharge(0); }
+
+    @nativeFunction(0xEAB13FBE, 100)
+    @nativeFunction(0x5EDEDED6, 660)
+    @I32 sceSysconPermitChargeBattery() { return this.sceSysconCtrlCharge(1); }
+
     @nativeFunction(0x18BFBE65, 150)
     @I32 sceSysconCtrlLED(@U32 indicator: number, @U32 powered: number) {
         if (indicator > 3) return SceKernelErrors.ERROR_INVALID_INDEX;
@@ -180,11 +195,11 @@ export class sceSyscon_driver {
     }
 
     batteryChanged(acChanged: boolean, lowChanged: boolean) {
-        const {charging, isLowBattery} = this.context.battery;
+        const {isAcSupplied, isLowBattery} = this.context.battery;
         if (lowChanged) this.scheduleStateCallback('lowBatteryCallback', Number(isLowBattery));
         if (acChanged) {
-            this.scheduleStateCallback('acSupplyCallback', Number(charging));
-            this.scheduleStateCallback('acSupply2Callback', Number(charging));
+            this.scheduleStateCallback('acSupplyCallback', Number(isAcSupplied));
+            this.scheduleStateCallback('acSupply2Callback', Number(isAcSupplied));
         }
     }
 

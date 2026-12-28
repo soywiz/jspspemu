@@ -638,6 +638,89 @@ describe('PSP power idle timers', () => {
             } finally { emulator.stop(); }
         });
 
+        it(`controls AC charging through nested Power requests and the Syscon driver on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const {clock} = context.threadManager;
+            const resumeScheduler = context.threadManager.pauseForSnapshot();
+            try {
+                const {call} = syscallFixture(interpreted, context);
+                const power = (nid: number) => call('scePower', nid);
+                const driver = (nid: number) => call('scePower_driver', nid);
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const status = (expected: number, charging: number) => {
+                    assert.equal(power(0xB4432BC8), expected);
+                    assert.equal(driver(0x67492C52), expected);
+                    assert.equal(power(0x1E490401), charging);
+                };
+                const supply = (acSupplied: boolean) => emulator.setBatteryInfo({
+                    charging: acSupplied, acSupplied, level: 0.6, lifetime: 3600,
+                });
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                supply(true);
+                status(0x80, 1);
+                assert.equal(driver(0x166922EC), 0);
+                assert.equal(driver(0x10CE273F), 0);
+                assert.equal(power(0x87440F5E), 1);
+                status(2, 0);
+                assert.equal(driver(0xDD3D4DAC), 0);
+                advance(5_000_000);
+                status(2, 0);
+                assert.equal(driver(0xEF751B4A), 0);
+                advance(4_990_000);
+                status(0, 0);
+                assert.equal(driver(0x10CE273F), 0);
+                advance(20_000);
+                status(2, 0);
+                assert.equal(driver(0xEF751B4A), 0);
+                assert.equal(driver(0xEF751B4A), 0);
+                advance(4_990_000);
+                status(0, 0);
+                await emulator.saveState();
+                advance(20_000);
+                status(0x80, 1);
+                await emulator.loadState();
+                status(0, 0);
+                advance(20_000);
+                status(0x80, 1);
+
+                assert.equal(syscon(0x27F94EE6), 0);
+                status(0, 0);
+                assert.equal(syscon(0xEAB13FBE), 0);
+                status(0x80, 1);
+                assert.equal(syscon(0xC5075828), 0);
+                status(0, 0);
+                assert.equal(syscon(0x5EDEDED6), 0);
+                status(0x80, 1);
+                assert.equal(syscon(0x19D5A97A, 0x100), 0);
+                status(0, 0);
+                assert.equal(syscon(0x89A2024D, 1), 0);
+                status(0x80, 1);
+
+                assert.equal(driver(0x10CE273F), 0);
+                supply(false);
+                status(0, 0);
+                assert.equal(syscon(0x5EDEDED6), 0);
+                supply(true);
+                status(2, 0);
+                assert.equal(driver(0xEF751B4A), 0);
+                status(0, 0);
+                advance(5_000_000);
+                emulator.setBatteryInfo({charging: false, acSupplied: true, level: 1, lifetime: 3600});
+                assert.equal(power(0x87440F5E), 1);
+                status(0, 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`keeps separate nested user and kernel power locks on the ${backend}`, () => {
             const {call} = syscallFixture(interpreted);
             const power = (nid: number, type = 0) => call('scePower', nid, type);

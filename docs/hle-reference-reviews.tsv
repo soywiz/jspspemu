@@ -216,7 +216,7 @@ scePower	0x2B7C7CF4	Partial local behavior	The user export and 6.60 driver alias
 scePower	0x3951AF53	Verified local behavior	A guest waiting for a software suspend resumes after the resumption phase completes. Both firmware libraries use the same wait queue.
 scePower	0x7FA406DD	Verified local behavior	The guest queries real queued software and physical-switch suspend requests and observes their completion after wake.
 scePower	0xAC32C9CC	Partial local behavior	Software suspend runs guest query, preparation, freeze, wake and completion events with the boot PARAM.SFO when available. It waits for busy handlers and pauses guest execution until a virtual switch or RTC alarm wakes it. Additional firmware resume information remains pending.
-scePower	0xB4432BC8	Partial local behavior	The status export returns the Syscon AC bit or the USB charging enum according to the simulated power source. Charging prohibition and battery-detection states remain unverified.
+scePower	0xB4432BC8	Partial local behavior	Both libraries report AC charging, a nested AC charging prohibition, the delayed return to AC charging, and USB charging after AC is disconnected. Battery detection and the firmware's internal USB transition state remain unverified.
 scePower	0xCA3D34C1	Verified local behavior	User unlock returns the remaining shared user count and allows a deferred suspend when both lock classes reach zero.
 scePower	0xD6D016EF	Verified local behavior	User power locks share a nested count with sceSuspendForUser. Guests defer suspend while locked and wait for wake when locking during the suspend preparation phase.
 scePower	0xDB62C9CF	Verified local behavior	The user and driver exports cancel the latched hardware switch request and return its code. Software suspend requests remain queued.
@@ -445,6 +445,16 @@ scePspNpDrm_user	0x9B745542	Protected content unverified	The entry manages an NP
 scePspNpDrm_user	0xA1336091	Protected content unverified	The entry manages an NP DRM license or consumes a validated protected file. The emulator has no verified license session and authenticated container path for this operation.
 sceResmgr	0x9DC14891	Protected content unverified	The reference handler processes a protected firmware resource record. JSPspEmu has no validated resource and authenticated processing fixture.
 sceSyscon	0x8CBC7987	Different firmware library	The firmware export resolves in sceSyscon_driver with a working WLAN reset. It cancels pending association and tears down APCTL, ad hoc state and the active relay lease. Pinned Jpcsp resets the controller only when the command byte has bit 7 set. Electrical hold timing and PSP, UMD and Bluetooth resets remain pending.
+scePower_driver	0x10CE273F	Verified local behavior	Adds a nested AC charging prohibition and cancels pending restoration. Guest tests observe status 2 while a prohibition is active. The original 166922EC import shares this count.
+scePower_driver	0x166922EC	Verified local behavior	The original driver alias shares the 6.60 AC charging prohibition count and the guest verifies both imports.
+scePower_driver	0xDD3D4DAC	Verified local behavior	The original driver alias releases one AC charging prohibition. The guest verifies it together with the 6.60 import.
+scePower_driver	0xEF751B4A	Verified local behavior	Releases one AC charging prohibition, saturates at zero and arms the five-second delayed restoration only for the final release.
+sceSyscon_driver	0x19D5A97A	Verified local behavior	The original driver import controls the virtual charger with its low argument byte. The guest verifies both firmware versions through the Power status query.
+sceSyscon_driver	0x27F94EE6	Verified local behavior	Disables AC charging at the virtual Syscon without changing AC supply or incrementing the Power prohibition count.
+sceSyscon_driver	0x5EDEDED6	Verified local behavior	Permits AC charging at the virtual Syscon without changing the Power prohibition count.
+sceSyscon_driver	0x89A2024D	Verified local behavior	Controls the virtual charger's AC charging output. The guest verifies it with the original 19D5A97A export through the Power status query.
+sceSyscon_driver	0xC5075828	Verified local behavior	The original driver alias disables the same virtual charger as 27F94EE6.
+sceSyscon_driver	0xEAB13FBE	Verified local behavior	The original driver alias permits charging through the same virtual charger as 5EDEDED6.
 semaphore	0x4C537C72	KIRK driver contract unverified	The reference entry accepts a general KIRK command buffer. Existing internal crypto helpers cover individual emulator operations. A complete guest command validation path has not been verified.
 semaphore	0x77E97079	KIRK driver contract unverified	The reference entry accepts a general KIRK command buffer. Existing internal crypto helpers cover individual emulator operations. A complete guest command validation path has not been verified.
 SystemCtrlForKernel	0xEB74FE45	Privilege model unverified	PPSSPP stores a reported user level. ARK updates the current ThreadMan privilege state. JSPspEmu has no verified mapping from that user level to its thread permission checks.
