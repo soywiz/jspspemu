@@ -27,6 +27,7 @@ const maxDispatchCycles = 2048;
 const ramBusMask = Memory.MASK | 0x10000000;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
+const vramStoreImport = 3;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
 const signBit = constant(0x80000000);
@@ -207,7 +208,7 @@ export function supportsWasmSimd() {
     ]));
 }
 
-function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
+function linkBlock(block: Block, blocks: Block[], local: Map<number, number>, firstBlockFunction: number) {
     const {owner, count, targets} = block;
     // A CACHE during async compilation can require linking this block
     // again with different local indices. Keep the emitted body intact.
@@ -220,7 +221,7 @@ function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
         // A syscall publishes its resume PC and stops the dispatcher for HLE.
         return [...(pc === undefined ? get(3) : constant(pc)), ...get(1), ...constant(count), Op.Sub,
             ...(block.syscall ? [...constant(-1), Op.Xor, Op.Return] :
-                direct ? [Op.ReturnCall, ...unsignedLeb(index + 3)] : [Op.Return])];
+                direct ? [Op.ReturnCall, ...unsignedLeb(firstBlockFunction + index)] : [Op.Return])];
     };
     if (targets.length === 2) code.push(...get(3), Op.If, voidType, ...edge(targets[0]), Op.End);
     code.push(...edge(targets[targets.length - 1]), Op.End);
@@ -311,15 +312,20 @@ class BlockEmitter {
     }
 
     private storeVramWord(index: number) {
+        return [...get(2), ...this.read(index), Op.Call, vramStoreImport];
+    }
+
+    vramStore() {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         // Keep the MMIO bit in the bounds check. The bus must also handle
         // translated banks and any word the GE can still supply.
-        const address = [...get(2), ...constant(ramBusMask & ~3), Op.And];
+        const address = [...get(0), ...constant(ramBusMask & ~3), Op.And];
         const offset = [...address, ...constant(base), Op.Sub];
         const group = [...address, ...constant(-vramWriteGroupSize), Op.And];
         const mask = this.read(vramWriteMask);
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         return [
+            0, // No locals beyond the guest address and stored value.
             ...this.read(useVramStores), ...offset, ...constant(Memory.EDRAM_SIZE), Op.LtU, Op.And,
             Op.If, i32,
             ...mask, Op.Eqz, ...this.read(vramWriteBase), ...group, Op.Eq, Op.Or,
@@ -328,11 +334,11 @@ class BlockEmitter {
             Op.Eqz, Op.And,
             Op.Else, ...constant(0), Op.End,
             Op.If, voidType,
-            ...address, ...this.read(index), Op.Store, 2, ...unsignedLeb(guestMemoryBase),
+            ...address, ...get(1), Op.Store, 2, ...unsignedLeb(guestMemoryBase),
             ...this.write(vramWriteBase, group),
             // Wasm masks the shift count to five bits within this aligned group.
             ...this.write(vramWriteMask, [...mask, ...constant(1), ...address, ...constant(2), Op.ShrU, Op.Shl, Op.Or]),
-            Op.Else, ...get(2), ...this.read(index), ...constant(Op.Store), Op.Call, 1, Op.End,
+            Op.Else, ...get(0), ...get(1), ...constant(Op.Store), Op.Call, 1, Op.End, Op.End,
         ];
     }
 
@@ -1245,7 +1251,12 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     // other destination returns to the dispatcher for its current mapping.
     const local = new Map<number, number>();
     if (link) blocks.forEach(({pc}, index) => local.set(pc, index));
-    const code = blocks.length ? blocks.map(block => linkBlock(block, blocks, local)) : [emitter.dispatcher()];
+    // Compile the VRAM guard once with the dispatcher. Shared-memory blocks
+    // call it directly and only cross to JavaScript for a memory bus access.
+    const importsVramStore = shared && blocks.length !== 0;
+    const firstBlockFunction = importsVramStore ? vramStoreImport + 1 : 3;
+    const code = blocks.length ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
+        shared ? [emitter.dispatcher(), emitter.vramStore()] : [emitter.dispatcher()];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -1253,16 +1264,17 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     const length = code.reduce((total, body, i) => total + sizes[i].length + body.length, count.length);
     const header = [
         0, 97, 115, 109, 1, 0, 0, 0,
-        ...section(1, [4, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
-            0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32]),
-        ...section(2, [5, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+        ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
+            0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32, 0x60, 2, i32, i32, 0]),
+        ...section(2, [importsVramStore ? 6 : 5, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
             ...field('env'), ...field('transfer'), 0, 2,
+            ...(importsVramStore ? [...field('env'), ...field('vramStore'), 0, 4] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...code.map(() => blocks.length ? 0 : 3)]),
+        ...section(3, [...unsignedLeb(code.length), ...(blocks.length ? code.map(() => 0) : shared ? [3, 4] : [3])]),
         ...(blocks.length ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
-            [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(index + 3)])]) :
-            section(7, [1, ...field('run'), 0, 3])),
+            [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
+            section(7, [shared ? 2 : 1, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : [])])),
         10, ...unsignedLeb(length), ...count,
     ];
     const bytes = new Uint8Array(header.length + length - count.length);
@@ -1325,7 +1337,7 @@ export class WasmBlockCache {
         this.vramPages = workerVramPages(memory);
         this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages?.byteOffset ?? 0,
             supportsWasmSimd(), compileSyscalls, !this.usesMemoryBus);
-        this.imports = {env: {
+        const env: WebAssembly.ModuleImports = {
             ram, table: this.table,
             // Scalar conversions must update FCR31 even when normal
             // arithmetic runs at host precision.
@@ -1422,9 +1434,12 @@ export class WasmBlockCache {
                 else if (op === Op.Store16) memory.sh(address, value);
                 else memory.sb(address, value);
             },
-        }};
+        };
+        this.imports = {env};
         const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
-        this.run = new WebAssembly.Instance(module, this.imports).exports.run as typeof this.run;
+        const {run, vramStore} = new WebAssembly.Instance(module, this.imports).exports;
+        this.run = run as typeof this.run;
+        if (!this.usesMemoryBus) env.vramStore = vramStore;
     }
 
     add(info: FunctionInfo) {
