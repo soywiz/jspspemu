@@ -40,7 +40,7 @@ const normalDotResult = [...biasedExponent, ...constant(minNormalExponent), Op.S
     ...constant(0x7ff - minNormalExponent), Op.LtU];
 const f64Zero = [Op.F64Const, 0, 0, 0, 0, 0, 0, 0, 0];
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
-const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl']);
+const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 
 const enum Simd {
     Load = 0x00, Store = 0x0b, Const = 0x0c, Splat32 = 0x11,
@@ -799,6 +799,7 @@ class BlockEmitter {
     }
 
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        if (di.type.name === 'vdiv') return this.vectorDivide(di, source, target, destination);
         if (this.simdEnabled && di.instruction.ONE_TWO >= VectorSize.Triple && source === 0xe4 && target === 0xe4 && destination === 0) {
             return this.vectorArithmeticSimd(di);
         }
@@ -854,13 +855,41 @@ class BlockEmitter {
             code.push(Op.Const, 0);
             if (!a || !b) code.push(...constant(0));
             else {
-                const nanSign = op === Op.F64Mul ? [...a, ...b, Op.Xor, ...signBit, Op.And, Op.Or] : [];
-                code.push(...this.floatFromVectorBits(a, true), Op.F64PromoteF32,
-                    ...this.floatFromVectorBits(b, true), Op.F64PromoteF32, op, ...this.arithmeticBits(nanSign),
+                code.push(...this.vectorBinaryBits(a, b, op, op === Op.F64Mul),
                     ...this.saturateVectorLane((destination >>> (lane * 2)) & 3));
             }
         }
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
+    }
+
+    private vectorDivide(di: DecodedInstruction, source: number, target: number, destination: number) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const left = getVectorRegs(VS, size), right = getVectorRegs(VT, size);
+        const last = size - 1;
+        // VDIV applies the X prefix of each operand to the final component alone.
+        const maskedLanes = ((destination >>> 8) & 1) << last;
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            const a = lane === last ? this.vectorLaneBits([left[lane]], source, 0) : this.read(vfpuBase + left[lane]);
+            const b = lane === last ? this.vectorLaneBits([right[lane]], target, 0) : this.read(vfpuBase + right[lane]);
+            code.push(Op.Const, 0);
+            if (!a || !b) code.push(...constant(0));
+            else {
+                code.push(...this.vectorBinaryBits(a, b, Op.F64Div, true));
+                if (lane === last) code.push(...this.saturateVectorLane(destination & 3));
+            }
+        }
+        return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
+    }
+
+    private vectorBinaryBits(a: number[], b: number[], op: Op, signedNaN: boolean) {
+        const nanSign = signedNaN ? [...a, ...b, Op.Xor, ...signBit, Op.And, Op.Or] : [];
+        return [
+            ...this.floatFromVectorBits(a, true), Op.F64PromoteF32,
+            ...this.floatFromVectorBits(b, true), Op.F64PromoteF32, op,
+            ...this.arithmeticBits(nanSign),
+        ];
     }
 
     private vectorOrderKey(bits: number[]) {
@@ -1201,7 +1230,8 @@ class BlockEmitter {
             if (op === 'vrnds') fast = this.seedVectorRandom(di);
             else if (op === 'vrndi' || op === 'vrndf1' || op === 'vrndf2') {
                 fast = this.vectorRandom(di, op === 'vrndi' ? 0 : op === 'vrndf1' ? 0x3f800000 : 0x40000000);
-            } else if (!this.shared) return fallback;
+            } else if (op === 'vdiv') fast = this.vectorDivide(di, 0xe4, 0xe4, 0);
+            else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
                 case 'vcmovt': case 'vcmovf': fast = this.vectorConditionalMove(di); break;
@@ -1412,13 +1442,14 @@ class BlockEmitter {
                 j += accessRun.count - 1;
                 continue;
             }
-            if (this.shared && prefixesClear !== false && vectorPrefix.has(di.type.name)) {
+            if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
                 let end = j + 1;
                 while (end - j < 3 && instructions[end] && vectorPrefix.has(instructions[end].type.name)) end++;
                 const op = instructions[end];
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
-                const sequence = op && this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
+                const sequence = op && (this.shared || op.type.name === 'vdiv') &&
+                    this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
                     body.push(...sequence);
                     prefixesClear = true;
@@ -1443,7 +1474,7 @@ class BlockEmitter {
                 case 'vabs': case 'vneg': case 'vsat0': case 'vsat1': case 'vocp':
                 case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':
                 case 'vmscl':
-                case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
+                case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
                 case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':

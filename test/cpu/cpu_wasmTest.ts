@@ -1463,6 +1463,55 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    for (const shared of [true, false]) {
+        it(`executes native VDIV with exact results and last-lane prefixes in ${shared ? 'shared' : 'headless'} memory`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = 'fast';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const reference = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const prefixes = [
+                [],
+                [0xdc001002, 0xdd0100e4, 0xde000001], // S constant 2, T negation and D saturation apply to the final lane.
+                [0xdc0000e5, 0xde000200], // Invalid S selector and an ignored non-X mask.
+                [0xde000100], // D masks the final lane, even for a vector.
+            ];
+            let pc = entry;
+            for (const size of [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+                const source = 4, target = 0x20;
+                const op = 0x63800000 | target | (source << 8) | (target << 16) |
+                    (((size - 1) & 1) << 7) | (((size - 1) & 2) << 14);
+                for (const prefix of prefixes) {
+                    // The destination aliases the divisor. Also exercise VDIV in a JR delay slot.
+                    const words = prefix.length ? [...prefix, op, 0x03e00008, 0] : [0x03e00008, op];
+                    words.forEach((word, i) => memory.sw(pc + i * 4, word));
+                    state.icache.prepareWasmRegion(pc, blocks);
+                    await blocks.flush();
+                    state.setPC(pc);
+                    state.eatPrefixes();
+                    const dividend = [0x80000000, 0x7f800000, 0x00ffffff, 0x80000001];
+                    const divisor = [0, 0xff800000, 0x40000000, 0x3f800000];
+                    getVectorRegs(source, size).forEach((reg, lane) => state.vfpr_i[reg] = dividend[lane]);
+                    getVectorRegs(target, size).forEach((reg, lane) => state.vfpr_i[reg] = divisor[lane]);
+                    reference.copyRegistersFrom(state);
+                    for (const word of words) interpretCpuInstruction(reference);
+                    Object_definePropertyTemporarilly(state, 'vfpuDivide', {
+                        configurable: true, value: () => { throw new Error('VDIV called the host helper'); },
+                    }, () => assert.ok(blocks.execute(state, words.length)));
+                    assert.equal(state.PC, state.RA);
+                    assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+                    assert.equal(state.vfprc.join(), reference.vfprc.join());
+                    assert.equal(state.hasVfpuPrefix, false);
+                    pc += 0x20;
+                }
+            }
+        });
+    }
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)
