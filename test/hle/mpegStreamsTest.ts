@@ -10,18 +10,28 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP MPEG stream controls', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`flushes one stream and changes AVC access unit mode on the ${backend}`, async () => {
+        it(`reads PCM, flushes one stream and changes AVC access unit mode on the ${backend}`, async () => {
             const videoFile = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/psmfplayer/test.pmf'));
-            const file = new Uint8Array(videoFile.length + 2048);
+            const file = new Uint8Array(videoFile.length + 4 * 2048);
             const header = new DataView(file.buffer);
             const streamOffset = new DataView(videoFile.buffer).getUint32(8);
             file.set(videoFile.subarray(0, streamOffset));
-            // Prepend a private-stream pack containing one test access unit. The video fixture has no audio track.
-            file.set([0, 0, 1, 0xbd, 0, 23, 0x80, 0, 0, 0, 0, 0, 0, 0x0f, 0xd0, 0, 0], streamOffset);
-            file.set(videoFile.subarray(streamOffset), streamOffset + 2048);
-            header.setUint32(12, header.getUint32(12) + 2048);
-            header.setUint16(0x80, 2);
+            const pcmData = Uint8Array.from({length: 160}, (_, index) => index ^ 0x5a);
+            const writePrivatePacket = (sector: number, payload: number[], timestamp: number[] = []) => {
+                const length = payload.length + timestamp.length + 3;
+                file.set([0, 0, 1, 0xbd, length >> 8, length & 255, 0x80, timestamp.length ? 0x80 : 0,
+                    timestamp.length, ...timestamp, ...payload], streamOffset + sector * 2048);
+            };
+            // Prepend one ATRAC access unit and a PCM unit split across two sectors.
+            writePrivatePacket(0, [0, 0, 0, 0, 0x0f, 0xd0, ...new Uint8Array(14)]);
+            writePrivatePacket(1, [0x10, 1, 0, 0, ...pcmData.subarray(0, 72)], [0x21, 0, 5, 0xbf, 0x21]);
+            writePrivatePacket(2, [0x10, 1, 0xff, 0xff, ...pcmData.subarray(72)]);
+            writePrivatePacket(3, [0x10, 0x11, 0, 4, 0xcc, 0xcc, 0xcc, 0xcc, ...pcmData, ...pcmData]);
+            file.set(videoFile.subarray(streamOffset), streamOffset + 4 * 2048);
+            header.setUint32(12, header.getUint32(12) + 4 * 2048);
+            header.setUint16(0x80, 3);
             header.setUint8(0x92, 0xbd);
+            header.setUint16(0xa2, 0xbd10);
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
             emulator.start();
@@ -49,6 +59,7 @@ describe('PSP MPEG stream controls', () => {
                 const handle = 0x08830000, ring = handle + 64, fileState = handle + 128;
                 const audioAu = handle + 256, videoAu = audioAu + 32, offset = videoAu + 32;
                 const videoOutput = offset + 8, videoStatus = videoOutput + 4;
+                const pcmAu = handle + 512, pcmAttributes = pcmAu + 24, pcmOutput = pcmAu + 64;
                 const callback = 0x08840000, work = 0x08900000, ringData = 0x08920000, input = 0x08b00000;
                 memory.writeUint8Array(input, file);
                 new MipsAssembler().assembleToMemory(memory, callback, [
@@ -65,7 +76,33 @@ describe('PSP MPEG stream controls', () => {
                 memory.sw(fileState, input + memory.lwu(offset));
                 const atrac = mpeg(0x42560F23, handle, 1, 0);
                 const video = mpeg(0x42560F23, handle, 0, 0);
+                const pcm = mpeg(0x42560F23, handle, 2, 0);
+                assert.equal(mpeg(0x167AFD9E, handle, pcmOutput, pcmAu), 0);
+                memory.memset(pcmOutput, 0xcc, 164);
+                assert.equal(mpeg(0xB240A59E, ring, 2, capacity), 2);
+                assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                assert.equal(memory.lbu(pcmOutput), 0xcc);
                 assert.equal(mpeg(0xB240A59E, ring, 28, capacity), 28);
+                assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), 0);
+                assert.equal(memory.getPointerU32Array(pcmAu, 24).join(), `0,90000,4294967295,4294967295,${pcmOutput},160`);
+                assert.equal(memory.lwu(pcmAttributes), 1);
+                assert.ok(memory.getPointerU8Array(pcmOutput, pcmData.length).every((byte, index) => byte === pcmData[index]));
+                assert.equal(memory.lbu(pcmOutput + 160), 0xcc);
+                assert.equal(mpeg(0xE1CE83A7, handle, pcm, pcmAu, 0), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                memory.sw(pcmAu + 16, 0);
+                assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
+                memory.sw(pcmAu + 16, pcmOutput);
+                memory.memset(pcmOutput, 0xcc, 160);
+                assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), 0);
+                assert.equal(memory.lwu(pcmAttributes), 0x11);
+                assert.equal(memory.lwu(pcmAu), 0xffffffff);
+                assert.ok(memory.getPointerU8Array(pcmOutput, pcmData.length).every((byte, index) => byte === pcmData[index]));
+                assert.equal(mpeg(0x9DCFB7EA, handle, pcm, 1), 0);
+                memory.memset(pcmOutput, 0xcc, 160);
+                assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), 0);
+                assert.equal(memory.lwu(pcmAu + 20), 160);
+                assert.equal(memory.lbu(pcmOutput), 0xcc);
+                assert.equal(mpeg(0x8C1E027D, handle, pcm, pcmAu, pcmAttributes), SceKernelErrors.ERROR_MPEG_NO_DATA);
                 assert.equal(mpeg(0xE1CE83A7, handle, atrac, audioAu, 0), 0);
                 assert.equal(mpeg(0xFE246728, handle, video, videoAu, 0), 0);
                 const before = memory.getPointerU32Array(videoAu, 24).join();

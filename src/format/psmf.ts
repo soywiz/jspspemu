@@ -52,16 +52,16 @@ export function readPsmfHeader(data: ArrayBuffer, available: number) {
     const timestamp = (at: number) => header.getUint16(at) * 0x100000000 + header.getUint32(at + 2);
     const video: PsmfVideoTrack[] = [];
     const audio: number[] = [];
-    let pcmTracks = 0;
+    const pcm: number[] = [];
     for (const stream of streams) {
         if (stream.type === PsmfStreamType.Avc) {
             video.push({id: stream.id, width: stream.width,
                 hasEntryPoints: stream.entryOffset !== 0 && stream.entryCount !== 0});
         } else if (stream.type === PsmfStreamType.Atrac) audio.push(stream.channel);
-        else if (stream.type === PsmfStreamType.Pcm) pcmTracks++;
+        else if (stream.type === PsmfStreamType.Pcm) pcm.push(stream.channel);
     }
     const startPts = timestamp(0x54);
-    return {offset, size, startPts, duration: timestamp(0x5a) - startPts, video, audio, pcmTracks};
+    return {offset, size, startPts, duration: timestamp(0x5a) - startPts, video, audio, pcm, pcmTracks: pcm.length};
 }
 
 export type PsmfHeader = NonNullable<ReturnType<typeof readPsmfHeader>>;
@@ -95,6 +95,7 @@ export interface PsmfAccessUnit {
     endsPacket: boolean;
     pts?: number;
     dts?: number;
+    attributes?: number;
 }
 
 class PsmfPayloadOffsets {
@@ -238,6 +239,63 @@ export class PsmfAtracReader {
     }
 }
 
+/** Reads the PCM frames carried in private stream 0x10 through 0x1f. */
+export class PsmfPcmReader {
+    private bytes = new Uint8Array(0);
+    private offset = 0;
+    private readonly payloads = new PsmfPayloadOffsets();
+    private readonly markers: {offset: number; attributes: number; pts?: number; dts?: number}[] = [];
+    private attributes = 0;
+    private pts?: number;
+    private dts?: number;
+
+    constructor(private program: PsmfProgramReader, private substreamId: number) { }
+
+    *readFrame(): PsmfRead<PsmfAccessUnit | null | undefined> {
+        while (true) {
+            const marker = this.markers[0];
+            if (marker?.offset === this.offset) {
+                this.markers.shift();
+                this.attributes = marker.attributes;
+                this.pts = marker.pts;
+                this.dts = marker.dts;
+            }
+            const size = (this.attributes & 15) * 160;
+            const boundary = this.markers[0]?.offset;
+            if (boundary !== undefined && (!size || size > 320 || this.offset + size > boundary)) {
+                // A new frame boundary supersedes an incomplete frame or an invalid size.
+                this.discard(boundary - this.offset);
+                continue;
+            }
+            if (size > 0 && size <= 320 && size <= this.bytes.length) {
+                const frame = {bytes: this.bytes.subarray(0, size), ...this.discard(size),
+                    attributes: this.attributes, pts: this.pts, dts: this.dts};
+                this.pts = this.dts = undefined;
+                return frame;
+            }
+            if (this.bytes.length && (!size || size > 320)) this.discard(this.bytes.length);
+            const packet = yield* this.program.readPacket();
+            if (!packet) return packet;
+            const payload = packet.payload;
+            if (packet.substreamId !== this.substreamId || payload.length <= 4) continue;
+            const frameOffset = payload[2] * 256 + payload[3];
+            const hasStart = frameOffset < payload.length - 4;
+            const start = this.offset + this.bytes.length;
+            if (hasStart) {
+                this.markers.push({offset: start + frameOffset, attributes: payload[1], pts: packet.pts, dts: packet.dts});
+            }
+            this.payloads.add(start, packet.payloadOffset + 4, payload.length - 4);
+            this.bytes = append(this.bytes, payload.subarray(4));
+        }
+    }
+
+    private discard(count: number) {
+        this.bytes = this.bytes.subarray(count);
+        this.offset += count;
+        return this.payloads.consume(this.offset);
+    }
+}
+
 /** Reads the MPEG program stream in bounded chunks and preserves split PES packets. */
 export class PsmfProgramReader {
     private program = new Uint8Array(0);
@@ -324,4 +382,4 @@ export class PsmfProgramReader {
     }
 }
 
-registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfProgramReader});
+registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfPcmReader, PsmfProgramReader});
