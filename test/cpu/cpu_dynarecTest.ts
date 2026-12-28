@@ -348,6 +348,53 @@ describe('Dynarec regions', () => {
         }
     });
 
+    it('polls a due timer at an import stub before invoking the syscall or changing registers', () => {
+        const state = cpu();
+        const clock = new KernelClock(() => {});
+        Object.defineProperty(state, 'kernelClock', {value: clock});
+        state.executionDeadline = Number.MAX_VALUE;
+        const target = 0x300;
+        const stub = state.getFunction(entry);
+        const released = [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 25];
+        let calls = 0;
+        const id = state.syscallManager.register(Object.assign(new NativeFunction(), {
+            call: () => { calls++; state.V0 = state.getGPR(4) + 1; },
+        }));
+        state.memory.sw(entry, ret);
+        state.memory.sw(entry + 4, (id << 6) | 12);
+        state.RA = target;
+        for (let register = 1; register < 31; register++) state.setGPR(register, register);
+        state.HI = 11;
+        state.LO = 13;
+
+        const check = state.checkCycleBoundary.bind(state);
+        let polls = 0;
+        state.checkCycleBoundary = timerDue => { polls++; check(timerDue); };
+        clock.schedule(0, () => {});
+        try {
+            stub.execute(state);
+            throw new Error('Expected to yield for the pending timer');
+        } catch (error) {
+            if (!CpuBreakException.is(error)) throw error;
+        }
+        assert.equal(calls, 0);
+        assert.equal(state.PC, entry);
+        assert.equal(state.getGPR(4), 4);
+        assert.ok(clock.runDue());
+        stub.execute(state);
+
+        assert.equal(polls, 1);
+        assert.equal(calls, 1);
+        assert.equal(state.PC, target);
+        assert.equal(clock.microseconds, 1 / 222);
+        assert.equal(state.HI, 0xdeadbeef | 0);
+        assert.equal(state.LO, 0xdeadbeef | 0);
+        for (let register = 1; register < 31; register++) {
+            const result = register === 2 ? 5 : released.includes(register) ? 0xdeadbeef | 0 : register;
+            assert.equal(state.getGPR(register), result);
+        }
+    });
+
     it('recompiles a replaced import when a kernel alias is invalidated', () => {
         const kernelEntry = 0x88000100;
         const physicalEntry = kernelEntry & Memory.MASK;

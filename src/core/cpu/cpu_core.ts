@@ -1328,9 +1328,10 @@ export class CpuState extends Instruction {
             this.syscallManager.call(this, id);
         } finally {
             // PSP syscall return clobbers AT, A0-A3, T0-T9 and the multiply/divide registers.
-            this.gpr[1] = uninitializedThreadRegister;
-            this.gpr.fill(uninitializedThreadRegister, 4, 16);
-            this.gpr[24] = this.gpr[25] = uninitializedThreadRegister;
+            const gpr = this.gpr;
+            gpr[1] = gpr[4] = gpr[5] = gpr[6] = gpr[7] = uninitializedThreadRegister;
+            gpr[8] = gpr[9] = gpr[10] = gpr[11] = uninitializedThreadRegister;
+            gpr[12] = gpr[13] = gpr[14] = gpr[15] = gpr[24] = gpr[25] = uninitializedThreadRegister;
             this.HI = this.LO = uninitializedThreadRegister;
             const continuation = this.syscallContinuation;
             this.syscallContinuation = undefined;
@@ -3236,7 +3237,7 @@ export class FunctionGenerator {
             const target = register ? `${CpuState.GPR_access('state', register)} & ~3` : '0';
             return new FunctionCode(`
                 /* ${this.syscallManager.getName(syscallId)} at ${addressToHex(info.start)} */
-                ${checkEntry}
+                state.checkCompiledCycles(state.kernelClock, 0, !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
                 ${state_PC} = ${target}; ${state_jumpCall} = null;
                 state.syscall(${syscallId});
                 return;

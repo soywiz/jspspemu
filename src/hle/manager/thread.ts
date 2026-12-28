@@ -775,10 +775,15 @@ export class ThreadManager implements Component {
     handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
 
     hasPreemptingWork(current: Thread, includePeers = false) {
-        return this.clock.cyclesUntilDeadline <= 0 || this.threads.elements.some(thread =>
-            thread !== current && !thread.suspended &&
-            (thread.priority < current.priority || (includePeers && thread.priority === current.priority)) &&
-            (thread.running || (thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread))));
+        if (this.clock.deadlineReached) return true;
+        const priority = current.priority;
+        for (const thread of this.threads.elements) {
+            if (thread === current || thread.suspended) continue;
+            if (thread.priority < priority || (includePeers && thread.priority === priority)) {
+                if (thread.running || (thread.acceptingCallbacks && this.callbackManager.hasPendingFor(thread))) return true;
+            }
+        }
+        return false;
     }
 
     // Keep the CPU slice if rotating our own queue would just pick us again.

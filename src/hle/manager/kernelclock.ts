@@ -46,6 +46,7 @@ export class KernelClock {
     get isIdle() { return this.idleStart !== undefined; }
     private get timeUntilDeadline() { return this.nextDeadline - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
+    get deadlineReached() { return this.cycles >= this.nextDeadline; }
 
     get fastForward() { return KernelClock.unthrottled.has(this); }
 

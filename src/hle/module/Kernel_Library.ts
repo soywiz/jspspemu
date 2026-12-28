@@ -49,13 +49,13 @@ export class Kernel_Library {
 		return this.context.threadManager.lwMutexes.referWorkArea(address, info);
 	}
 
-	@nativeFunction(0x092968F4, 150)
+	@nativeFunction(0x092968F4, 150, {doNotWait: true})
 	@U32 sceKernelCpuSuspendIntr() {
 		return this.context.interruptManager.suspend();
 	}
 
-	@nativeFunction(0x5F10D406, 150)
-	@nativeFunction(0x3B84732D, 150)
+	@nativeFunction(0x5F10D406, 150, {doNotWait: true})
+	@nativeFunction(0x3B84732D, 150, {doNotWait: true})
 	@U32 sceKernelCpuResumeIntr(@U32 flags: number, @CPUSTATE state: CpuState) {
         const interrupts = this.context.interruptManager;
 		const wasEnabled = interrupts.enabled;
