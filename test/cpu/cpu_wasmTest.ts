@@ -457,6 +457,48 @@ describe('shared worker CPU blocks', () => {
         assert.equal(memory.lw(entry + 260), 123);
     });
 
+    it('links past an annulled BREAK and leaves a taken BREAK to the interpreter', async () => {
+        for (const prefix of [[], [0x24630001]]) { // addiu v1, v1, 1
+            const {state, clock} = setup([
+                ...prefix,
+                0x50200002, // beql r1, zero, branch+12
+                0x0000000d, // break
+                0x2402002a, // addiu v0, zero, 42
+                0x03e00008, // jr ra
+                0,          // nop
+            ]);
+            state.config.backend = 'wasm';
+            const branch = entry + prefix.length * 4;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+
+            state.setGPR(1, 1);
+            const budget = prefix.length + 5;
+            const first = clock.microseconds;
+            assert.ok(blocks.execute(state, budget));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.V0, 42);
+            assert.equal(Math.round((clock.microseconds - first) * 222), budget);
+
+            state.setPC(entry);
+            state.setGPR(1, 0);
+            state.setGPR(3, 0);
+            const beforeBreak = clock.microseconds;
+            assert.equal(blocks.execute(state, budget), !!prefix.length);
+            assert.equal(state.PC, branch);
+            assert.equal(state.nPC, branch + 4);
+            assert.equal(state.getGPR(3), prefix.length);
+            assert.equal(Math.round((clock.microseconds - beforeBreak) * 222), prefix.length);
+
+            const error = await assert.catchExceptionAsync(() => CpuExecutor.executeAtPC(state));
+            assert.ok(CpuBreakException.is(error));
+            assert.equal(state.PC, branch + 12);
+            assert.equal(state.getGPR(3), prefix.length);
+            assert.equal(state.config.compilation.javascript.count, 0);
+        }
+    });
+
     it('uses the coherent physical RAM backing while keeping MMIO aliases on the bus', async () => {
         const {state, memory} = setup([
             0x8c820000, // lw v0, 0(a0)

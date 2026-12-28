@@ -1056,8 +1056,15 @@ class BlockEmitter {
         }
     }
 
+    private integerBranchTest(di: DecodedInstruction, name: string) {
+        const comparison = branchComparisons[name];
+        if (!comparison) return;
+        const right = comparison === Op.Eq || comparison === Op.Ne ? di.instruction.rt : 0;
+        return [...this.read(di.instruction.rs), ...this.read(right), comparison];
+    }
+
     private branch(di: DecodedInstruction, delay: number[], body: number[]) {
-        const {rs, rt, rd} = di.instruction;
+        const {rs, rd} = di.instruction;
         const name = di.type.name;
         const fall = di.PC + 8;
         if (name === 'j' || name === 'jal') {
@@ -1073,14 +1080,12 @@ class BlockEmitter {
         }
         const base = di.type.isLikely ? name.slice(0, -1) : name;
         const link = base === 'bltzal' || base === 'bgezal';
-        const comparison = branchComparisons[link ? base.slice(0, -2) : base];
+        const integerTest = this.integerBranchTest(di, link ? base.slice(0, -2) : base);
         if (name === 'bvt' || name === 'bvtl' || name === 'bvf' || name === 'bvfl') {
             body.push(...this.read(vectorCondition), ...constant(1 << di.instruction.IMM3), Op.And);
             if (name === 'bvf' || name === 'bvfl') body.push(Op.Eqz);
-        } else if (comparison) {
-            const right = comparison === Op.Eq || comparison === Op.Ne ? rt : 0;
-            body.push(...this.read(rs), ...this.read(right), comparison);
-        } else if (name === 'bc1f' || name === 'bc1fl') body.push(...this.read(cc), Op.Eqz);
+        } else if (integerTest) body.push(...integerTest);
+        else if (name === 'bc1f' || name === 'bc1fl') body.push(...this.read(cc), Op.Eqz);
         else if (name === 'bc1t' || name === 'bc1tl') body.push(...this.read(cc));
         else return;
         body.push(...put(3));
@@ -1089,6 +1094,17 @@ class BlockEmitter {
         if (di.type.isLikely) body.push(...get(3), Op.If, voidType, ...delay, Op.End);
         else body.push(...delay);
         return [di.targetAddress, fall];
+    }
+
+    private branchWithBreak(di: DecodedInstruction, executed: number, body: number[]) {
+        if (!di.type.isLikely) return;
+        const test = this.integerBranchTest(di, di.type.name.slice(0, -1));
+        if (!test) return;
+        // A taken branch leaves Wasm before the branch or its BREAK executes.
+        // Encode the unused budget as negative to stop the table dispatcher.
+        body.push(...test, Op.If, voidType, ...constant(di.PC), ...get(1), ...constant(executed),
+            Op.Sub, ...constant(-1), Op.Xor, Op.Return, Op.End);
+        return [di.PC + 8];
     }
 
     block(instructions: DecodedInstruction[], start: number, owner: number): Block | undefined {
@@ -1102,11 +1118,11 @@ class BlockEmitter {
         for (let j = start; j < instructions.length && count < 64; j++) {
             const di = instructions[j];
             if (di.type.hasDelayedBranch) {
-                const delay = instructions[j + 1] && this.instruction(instructions[j + 1], undefined, undefined, prefixesClear);
-                if (delay) {
-                    target = this.branch(di, delay, body);
-                    if (target) count += 2;
-                }
+                const slot = instructions[j + 1];
+                const delay = slot && this.instruction(slot, undefined, undefined, prefixesClear);
+                if (delay) target = this.branch(di, delay, body);
+                else if (slot?.type.name === 'break') target = this.branchWithBreak(di, count, body);
+                if (target) count += 2;
                 break;
             }
             const accessRun = di.type.name === 'lh' || di.type.name === 'lhu'
@@ -1160,7 +1176,7 @@ class BlockEmitter {
         }
         if (!count) return;
         // (PC, budget) -> (next PC, remaining). A negative result encodes
-        // ~budget on a table collision or when the whole block will not fit.
+        // ~budget when the dispatcher must stop and return to JavaScript.
         const locals = this.simdEnabled ? [3, 2, i32, 3, v128, this.floatLocals, f64] : [2, 2, i32, this.floatLocals, f64];
         return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
             ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
