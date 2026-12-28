@@ -1519,26 +1519,29 @@ export class OptimizedBatch {
             // fixed-point interpolation and filtering. Repeat at V=0 also needs
             // the very last texture row, handled separately by captureTexture.
             if (mip.sampledHeight !== mip.textureHeight || mip.rowStride > 512) return;
+            const clampedColor = texture.pixelFormat === PixelFormat.RGBA_8888 && texture.wrapV === WrapMode.Clamp;
             // Strips put the top edge first. A triangle list can repeat
-            // either corner along the diagonal, so check all six indices.
-            let bottom = 0, lastV = 0, hasTop = false;
+            // either corner along the diagonal. An inset clamped source
+            // can start at a nonzero row with the same slope bound.
+            let bottom = 0, lastV = 0, firstV: number | undefined;
             for (let i = 0; i < indices.length; i++) {
                 const base = indices[i] * format.size;
                 if (base + format.size > data.byteLength) return;
                 const pos = base + format.positionOffset;
                 const y = floatPosition ? view.getFloat32(pos + 4, true) : view.getInt16(pos + 2, true);
                 const v = view.getUint16(base + format.textureOffset + 2, true);
-                const top = y === 0 && v === 0;
+                const top = y === 0 && (v === 0 || clampedColor);
                 if (!pair && top !== (i < 2)) return;
                 if (top) {
-                    hasTop = true;
+                    if (firstV !== undefined && firstV !== v) return;
+                    firstV = v;
                     continue;
                 }
                 if (!Number.isInteger(y) || y > 272 || !v || v > y || (bottom && (bottom !== y || lastV !== v))) return;
                 bottom = y;
                 lastV = v;
             }
-            return hasTop && lastV ? Math.min(mip.sampledHeight, lastV + 2) : undefined;
+            return firstV !== undefined && lastV > firstV ? Math.min(mip.sampledHeight, lastV + 2) : undefined;
         }
         let last = 0, margin = 0;
         let ax = 0, ay = 0, av = 0, bx = 0, by = 0, bv = 0, count = 0;

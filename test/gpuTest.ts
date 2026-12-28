@@ -855,6 +855,66 @@ describe('gpu', () => {
         assert.equal(copy(0), undefined);
     });
 
+    it('keeps inset clamped quads within the resident framebuffer rows', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const state = new GpuState(), data = state.data;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x14c000;
+        const width = 512, height = 257;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = address & 0x00ffffff;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x107;
+        data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Short | (NumericEnum.Float << 7) | (1 << 23);
+        const format = new VertexInfo().setState(state), draw = new OptimizedDrawBuffer(memory);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(),
+        }) as Framebuffer;
+        let downloads = 0;
+        const snapshot = new FramebufferSnapshot(() => { downloads++; return new Uint32Array(width * height); },
+            undefined, {} as GPUBuffer);
+        frame['storeColor']({
+            address, stride: width, width, rows: height, format: PixelFormat.RGBA_8888,
+            bytes: 4, size: width * height * 4, truncated: false,
+        }, snapshot, 0, height);
+        snapshot.release();
+        let rows: number | undefined;
+        draw.setRenderer({fastTextureScale: 4, captureTexture: (texture, end) => {
+            rows = end;
+            return frame.captureTexture(texture, end);
+        }});
+        const quad = (rightV: number) => {
+            draw.reset();
+            const points = [
+                [8, 16, 11.5, 0], [312, rightV, 401.25, 0], [312, 240, 401.25, 272],
+                [8, 16, 11.5, 0], [312, 240, 401.25, 272], [8, 240, 11.5, 272],
+            ];
+            const vertices = new DataView(new ArrayBuffer(points.length * format.size));
+            points.forEach(([u, v, x, y], i) => {
+                const offset = i * format.size;
+                vertices.setUint16(offset + format.textureOffset, u, true);
+                vertices.setUint16(offset + format.textureOffset + 2, v, true);
+                vertices.setFloat32(offset + format.positionOffset, x, true);
+                vertices.setFloat32(offset + format.positionOffset + 4, y, true);
+            });
+            draw.addVertices(new Uint8Array(vertices.buffer), points.length, vertices.byteLength);
+            return draw.createBatch(state, PrimitiveType.Triangles);
+        };
+        const batch = quad(16);
+        assert.equal(rows, 242);
+        assert.ok(getResidentTexture(batch));
+        assert.equal(downloads, 0);
+        releaseResidentTexture(batch);
+
+        assert.equal(getResidentTexture(quad(17)), undefined);
+        assert.equal(rows, undefined);
+        data[GpuOpCodes.TWRAP] = 1;
+        assert.equal(getResidentTexture(quad(16)), undefined);
+        assert.equal(rows, undefined);
+    });
+
     it('bounds clamped sprite tiles and isolated point samples in tall VRAM textures', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
