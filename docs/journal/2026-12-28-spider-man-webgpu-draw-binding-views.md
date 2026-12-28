@@ -19,6 +19,8 @@ One second load with the ordinary array and one with the vertex view produced fe
 
 The 12-launch repeat produced 20 matching windows out of 24. Two control windows and one each from the vertex-only and combined variants had different captures or fewer presentations. The matched second-load median was 2,440 ms for the control, 2,471 ms for the typed offset, 2,533 ms for the vertex view, and 2,439 ms for both. The typed offset reduced the median enqueue wait from 500 to 485 ms in this repeat. Its first-load and second-load totals both increased, and the combined path matched the control's second-load total. The renderer retains the existing bindings and upload view handling.
 
+A third comparison alternated all paths inside one already loaded worker to reduce launch-to-launch variation. It omitted the first load and one control reload with fewer enqueues and presentations. All 11 other reloads reproduced the reference. The matched medians were 2,476 ms for the control, 2,531 ms for the typed offset, 2,579 ms for the vertex view, and 2,556 ms for both. Sharing the worker and its warmed code did not recover the advantage from the first series.
+
 ## Execution metadata
 
 - Date — 2026-12-28
