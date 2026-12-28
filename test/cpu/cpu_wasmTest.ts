@@ -411,6 +411,58 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    for (const [mnemonic, opcode, first, last] of [
+        ['lh', 0x84000000, -32767, -4], ['lhu', 0x94000000, 32769, 65532],
+    ] as const) {
+        it(`groups consecutive ${mnemonic} reads without skipping bus accesses or changing their order`, async () => {
+            const words = [
+                opcode | 0x00850000, // load r5, 0(r4)
+                opcode | 0x00800002, // load r0, 2(r4)
+                opcode | 0x00840004, // load r4, 4(r4)
+                0x00803821,          // addu r7, r4, r0
+                0x03e00008,          // jr ra
+                0,                   // nop
+            ];
+            const {state, memory, clock} = setup(words);
+            const ram = entry + 256;
+            const vram = Memory.DEFAULT_FRAME_ADDRESS + 16;
+            for (const address of [ram, vram]) {
+                memory.sh(address, 0x8001);
+                memory.sh(address + 2, 0x7654);
+                memory.sh(address + 4, 0xfffc);
+            }
+            state.setGPR(4, ram);
+            state.getFunction(entry).execute(state);
+            const blocks = state.icache.blocks!;
+            const env = blocks['imports'].env as {transfer: (op: number, registers: number, address: number) => void};
+            const transfer = env.transfer;
+            let transfers = 0;
+            env.transfer = (op, registers, address) => {
+                transfers++;
+                transfer(op, registers, address);
+            };
+            await blocks.flush();
+
+            const addresses: number[] = [];
+            const read = memory[mnemonic].bind(memory);
+            memory[mnemonic] = address => { addresses.push(address); return read(address); };
+            for (const address of [ram, vram]) {
+                const alias = address | 0x40000001;
+                state.setPC(entry);
+                state.setGPR(4, alias);
+                const start = clock.microseconds;
+                assert.ok(blocks.execute(state, words.length));
+                assert.equal(state.PC, state.RA);
+                assert.equal(Math.round((clock.microseconds - start) * 222), words.length);
+                assert.equal(state.getGPR(0), 0);
+                assert.equal(state.getGPR(5), first);
+                assert.equal(state.getGPR(7), last);
+                assert.equal(addresses.join(), address === vram ? [alias, alias + 2, alias + 4].join() : '');
+                assert.equal(transfers, address === vram ? 1 : 0);
+            }
+        });
+    }
+
     it('merges both sides of unaligned words and preserves the branch target in a load delay slot', async () => {
         const {state, memory} = setup([
             0x98850000, // lwr r5, 0(r4)

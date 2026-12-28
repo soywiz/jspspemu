@@ -58,7 +58,7 @@ const loads: Record<string, Op> = {
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots, ScalarArithmetic }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots, ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -234,6 +234,42 @@ class BlockEmitter {
         }
         return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
             Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
+    }
+
+    private halfwordLoadRun(instructions: DecodedInstruction[], start: number, budget: number) {
+        const first = instructions[start];
+        const {rs, imm16} = first.instruction;
+        const name = first.type.name;
+        const limit = Math.min(4, budget, instructions.length - start);
+        let count = 0;
+        while (count < limit) {
+            const {instruction, type} = instructions[start + count];
+            if (type.name !== name || instruction.rs !== rs || instruction.imm16 !== imm16 + count * 2) break;
+            count++;
+            if (rs && instruction.rt === rs) break;
+        }
+        if (count < 3) return;
+
+        const signed = name === 'lh';
+        const span = (count - 1) * 2;
+        const code = [
+            ...this.read(rs), ...constant(imm16), Op.Add, ...constant(ramBusMask), Op.And,
+            ...constant(Memory.MAIN_OFFSET), Op.Sub, Op.LocalTee, 2, ...constant(this.ramSize - span),
+            Op.LtU, Op.If, voidType, ...get(2), ...constant(-2), Op.And, ...put(2),
+        ];
+        // Pack up to four GPR indices below the count in the bus call operand.
+        let destinations = count << 20;
+        for (let lane = 0; lane < count; lane++) {
+            const register = instructions[start + lane].instruction.rt;
+            destinations |= register << (lane * 5);
+            const offset = unsignedLeb(guestMemoryBase + Memory.MAIN_OFFSET + lane * 2);
+            code.push(...this.write(register, [...get(2), signed ? Op.Load16S : Op.Load16U, 1, ...offset]));
+        }
+        code.push(Op.Else,
+            ...transfer(signed ? Transfer.LoadHalfwords : Transfer.LoadUnsignedHalfwords, destinations,
+                [...this.read(rs), ...constant(imm16), Op.Add]),
+            Op.End);
+        return {code, count};
     }
 
     private wordAccessRun(instructions: DecodedInstruction[], start: number, budget: number) {
@@ -915,14 +951,14 @@ class BlockEmitter {
                 }
                 break;
             }
-            if (isWordAccess(di.type.name)) {
-                const run = this.wordAccessRun(instructions, j, 64 - count);
-                if (run) {
-                    body.push(...run.code);
-                    count += run.count;
-                    j += run.count - 1;
-                    continue;
-                }
+            const accessRun = di.type.name === 'lh' || di.type.name === 'lhu'
+                ? this.halfwordLoadRun(instructions, j, 64 - count)
+                : isWordAccess(di.type.name) ? this.wordAccessRun(instructions, j, 64 - count) : undefined;
+            if (accessRun) {
+                body.push(...accessRun.code);
+                count += accessRun.count;
+                j += accessRun.count - 1;
+                continue;
             }
             if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
                 let end = j + 1;
@@ -1076,6 +1112,16 @@ export class WasmBlockCache {
                 const state = this.active!;
                 const v = state.vfpr_i;
                 switch (op) {
+                    case Transfer.LoadHalfwords: case Transfer.LoadUnsignedHalfwords: {
+                        const read = op === Transfer.LoadHalfwords ? memory.lh : memory.lhu;
+                        const count = reg >>> 20;
+                        for (let lane = 0; lane < count; lane++) {
+                            const register = (reg >>> (lane * 5)) & 31;
+                            const bits = read.call(memory, (value + lane * 2) | 0);
+                            if (register) this.gpr[register] = bits;
+                        }
+                        break;
+                    }
                     case Transfer.LoadQuad: case Transfer.StoreQuad: {
                         const [x, y, z, w] = getVectorRegs(reg, VectorSize.Quad);
                         if (op === Transfer.LoadQuad) memory.loadQuad(value, v, x, y, z, w);
