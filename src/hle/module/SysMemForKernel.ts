@@ -1,5 +1,5 @@
 import {EmulatorContext, PspGameParameters} from '../../emu/context';
-import {Memory} from '../../core/memory';
+import {pspModelForMemory} from '../../core/psp_model';
 import type {CpuState} from '../../core/cpu/cpu_core';
 import {MathUtils} from '../../global/math';
 import {Stream} from '../../global/stream';
@@ -257,7 +257,7 @@ export class SysMemForKernel {
     @nativeFunction(0x458A70B5, 631)
     @nativeFunction(0xA3B0B6BC, 660)
     @I32 sceKernelGetModel() {
-        return this.context.memory.mainRamSize > Memory.STANDARD_RAM_SIZE ? 1 : 0;
+        return pspModelForMemory(this.context.memory).kernelId;
     }
 
     @nativeFunction(0x6D9E2DD6, 150)

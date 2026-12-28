@@ -1,4 +1,4 @@
-import {Memory} from '../../core/memory';
+import {pspModelForMemory} from '../../core/psp_model';
 import type {EmulatorContext} from '../../emu/context';
 import {I32, nativeFunction} from '../utils';
 
@@ -16,8 +16,7 @@ export class sceNand_driver {
 
     @nativeFunction(0xC1376222, 150)
     @I32 sceNandGetTotalBlocks() {
-        // Use the same PSP-1000 and PSP-2000 model selection as sceKernelGetModel.
-        const nandMiB = this.context.memory.mainRamSize > Memory.STANDARD_RAM_SIZE ? 64 : 32;
+        const {nandMiB} = pspModelForMemory(this.context.memory);
         return nandMiB * 1024 * 1024 / (pageSize * pagesPerBlock);
     }
 }
