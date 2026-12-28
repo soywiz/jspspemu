@@ -37,6 +37,7 @@ import './hle/cccTest';
 import './hle/userHeapTest';
 import './hle/kernelMemoryTest';
 import './hle/netLibcTest';
+import './hle/httpTest';
 import './hle/npProfileTest';
 import './hle/npMatchingPoolTest';
 import './hle/kernelInterruptTest';

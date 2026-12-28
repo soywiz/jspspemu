@@ -27,6 +27,7 @@ import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAac} from "../hle/module/sceAac";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
+import type {sceHttp} from "../hle/module/sceHttp";
 import type {MediaAvcContext} from "../hle/module/sceVideocodec";
 import {PspLanguages} from "../hle/structs";
 import type {MyStorage} from "../hle/vfs/indexeddb";
@@ -204,6 +205,7 @@ export class EmulatorContext {
     aac?: sceAac;
     atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;
+    http?: sceHttp;
     loadExecApiType?: number;
     loadExec?: (path: string, args: Uint8Array | undefined, apiType?: number) => Promise<number>;
     loadExecBuffer?: (data: ArrayBuffer, args: Uint8Array, apiType?: number) => Promise<number>;

@@ -140,6 +140,11 @@ interface InetWait {
     socketId?: number;
 }
 
+export interface InetTcpClient {
+    readonly id: number;
+    readonly socket: InetSocket;
+}
+
 export class sceNetInet {
     private initialized = false;
     private errno = new WeakMap<Thread, number>();
@@ -314,12 +319,53 @@ export class sceNetInet {
         if (!socket) return this.fail(thread, EBADF);
         if (socket.endpoint) thread.manager.clock.advanceMicroseconds(reset ? 62 : 54);
         else if (!reset && (socket.type === SOCK_STREAM || socket.type === SOCK_STREAM_RECORDS)) thread.manager.clock.advanceMicroseconds(15);
+        this.removeSocket(id, socket, reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
+        return this.succeed(thread);
+    }
+
+    private removeSocket(id: number, socket: InetSocket, reset: boolean) {
         this.sockets.delete(id);
-        this.closeSocket(socket, reset || Boolean((socket.flags & SO_LINGER) && !socket.lingerSeconds));
+        this.closeSocket(socket, reset);
         for (const waiting of socket.listener?.pending ?? []) this.closeSocket(waiting, true);
         socket.listener = undefined;
         this.wakeWaiters();
-        return this.succeed(thread);
+    }
+
+    openTcpClient(thread: Thread, sendTimeout: number, receiveTimeout: number): InetTcpClient | undefined {
+        const id = this.sceNetInetSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, thread);
+        const socket = this.sockets.get(id);
+        if (!socket) return;
+        socket.sendTimeout = sendTimeout;
+        socket.receiveTimeout = receiveTimeout;
+        return {id, socket};
+    }
+
+    connectTcpClient(client: InetTcpClient, ip: number, port: number, timeout: number, thread: Thread) {
+        const {id, socket} = client;
+        if (this.sockets.get(id) !== socket) return this.fail(thread, EBADF);
+        if (this.isLoopback(ip)) return this.connectStream(id, socket, {ip, port}, thread);
+        const lan = this.context.netManager.lan;
+        if (!lan?.isOnNetwork(ip)) return this.fail(thread, ENETUNREACH);
+        return this.connectLanTcp(lan, id, socket, {ip, port}, thread, timeout);
+    }
+
+    writeTcpClient(client: InetTcpClient, input: Stream, thread: Thread) {
+        if (this.sockets.get(client.id) !== client.socket) return this.fail(thread, EBADF);
+        return this.sendStream(client.id, client.socket, input, input.available, 0, thread);
+    }
+
+    readTcpClient(client: InetTcpClient, output: Stream, thread: Thread) {
+        if (this.sockets.get(client.id) !== client.socket) return this.fail(thread, EBADF);
+        if (!client.socket.endpoint) return this.fail(thread, ENOTCONN);
+        return this.receive(client.id, client.socket, output.available, 0, bytes => output.writeBytes(bytes), thread);
+    }
+
+    closeTcpClient(client: InetTcpClient, reset: boolean) {
+        if (this.sockets.get(client.id) === client.socket) this.removeSocket(client.id, client.socket, reset);
+    }
+
+    tcpClientTimedOut(thread: Thread) {
+        return this.errno.get(thread) === EAGAIN;
     }
 
     private closeSocket(socket: InetSocket, reset: boolean) {
@@ -506,7 +552,8 @@ export class sceNetInet {
 
     private lanTcpKey(peer: InetAddress, port: number, id: number) { return `${peer.ip}:${peer.port}:${port}:${id}`; }
 
-    private connectLanTcp(lan: InetLan, id: number, socket: InetSocket, address: InetAddress, thread: Thread) {
+    private connectLanTcp(lan: InetLan, id: number, socket: InetSocket, address: InetAddress, thread: Thread,
+                          timeout = LAN_CONNECT_TIMEOUT_US) {
         if (socket.type !== SOCK_STREAM || socket.listener) return this.fail(thread, EOPNOTSUPP);
         if (socket.shutdownDirections === 3 || socket.connectFailed) return this.fail(thread, EINVAL);
         if (socket.connectPending) return this.fail(thread, EALREADY);
@@ -518,7 +565,7 @@ export class sceNetInet {
         socket.peer = address;
         socket.connectPending = true;
         const session = this.registerLanTcp(lan, socket, this.nextLanSession++ >>> 0);
-        session.cancelTimeout = thread.manager.clock.schedule(LAN_CONNECT_TIMEOUT_US, () => {
+        session.cancelTimeout = thread.manager.clock.schedule(timeout, () => {
             this.refuseLanConnect(session);
             this.wakeWaiters();
         });

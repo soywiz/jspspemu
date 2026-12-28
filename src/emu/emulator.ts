@@ -419,6 +419,7 @@ export class Emulator {
         this.display.unregister()
         this.gpu.unregister()
         this.audio.unregister()
+        this.context.http?.stop();
         this.threadManager.unregister()
         sleep?.resumeDispatch();
         this.netManager.leaveAdhocGroup()

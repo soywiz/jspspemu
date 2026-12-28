@@ -66,10 +66,10 @@ sceHprm	0xC7154136	Reference placeholder	Both pinned handlers return success wit
 sceHprm	0xFD7DE6CD	Reference placeholder	PPSSPP logs an unimplemented callback removal. Jpcsp leaves its corresponding removal operation inert.
 sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
 sceHprm_driver	0xDC895B2B	Reference placeholder	Both pinned handlers change no remote controller state.
-sceHttp	0x0809C831	Transport unavailable	The reference behavior requires redirects or a live request. JSPspEmu has no infrastructure HTTP transport.
+sceHttp	0x0809C831	Verified local behavior	The guest option enables bounded HTTP redirects on a template or connection. The guest regression follows a real Location response over the virtual TCP stack.
 sceHttp	0x0B12ABFB	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
 sceHttp	0x0DAFA58F	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
-sceHttp	0x1A0EBB69	Transport unavailable	The reference behavior requires redirects or a live request. JSPspEmu has no infrastructure HTTP transport.
+sceHttp	0x1A0EBB69	Verified local behavior	The guest option stops redirect following and exposes the original status and response headers.
 sceHttp	0x267618F4	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x2A6C3296	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x569A1481	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
@@ -84,7 +84,8 @@ sceHttp	0xA4496DE5	Reference placeholder	The pinned handlers omit the requested 
 sceHttp	0xA6800C34	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
 sceHttp	0xAE948FEE	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0xB3FAF831	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
-sceHttp	0xC10B6BD9	Transport unavailable	The reference behavior requires redirects or a live request. JSPspEmu has no infrastructure HTTP transport.
+sceHttp	0xBB70706F	Partial local behavior	HTTP requests connect through the guest TCP stack, send data, and wait for response headers. Verified on loopback and across the infrastructure relay. HTTPS, proxies, and connection reuse remain open.
+sceHttp	0xC10B6BD9	Verified local behavior	Closing the live request wakes the blocked guest call with ERROR_HTTP_ABORTED. Verified against an actual guest TCP connection.
 sceHttp	0xC7EF2559	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
 sceHttp	0xCCBD167A	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0xD081EC8F	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.

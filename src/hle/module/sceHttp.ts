@@ -1,8 +1,23 @@
 import {EmulatorContext} from "../../emu/context";
 import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
+import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import {I32, I64, nativeFunction, PTR, STRING, U32} from "../utils";
+import {httpFieldName, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
+import {MemoryAnchor} from "../manager/memory";
+import type {Thread} from "../manager/thread";
+import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
+import {type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
+
+const methods = ['GET', 'POST', 'HEAD'];
+const maxRedirects = 10;
+const reservedHeaders = new Set(['host', 'connection', 'content-length', 'transfer-encoding']);
+const privateHeaders = new Set(['authorization', 'proxy-authorization', 'cookie']);
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const defaultResolveTimeout = 5_000_000;
+const defaultConnectTimeout = 30_000_000;
+const defaultSendTimeout = 30_000_000;
+const defaultReceiveTimeout = 30_000_000;
 
 const enum HttpKind {
     Template = 0x00000000,
@@ -22,29 +37,45 @@ interface HttpSettings {
 
 interface HttpTemplate extends HttpSettings {
     kind: HttpKind.Template;
+    redirect?: boolean;
 }
 
 interface HttpConnection extends HttpSettings {
     kind: HttpKind.Connection;
-    url: URL;
+    url: string;
     keepAlive: boolean;
+    redirect?: boolean;
 }
 
 interface HttpRequest extends HttpSettings {
     kind: HttpKind.Request;
     connectionId: number;
-    url: URL;
+    url: string;
     method: number;
     contentLength: Integer64;
+    socket?: InetTcpClient;
+    response?: HttpResponse;
+    input?: HttpInput;
+    headerBlock?: number;
+    error?: number;
 }
 
 type HttpObject = HttpTemplate | HttpConnection | HttpRequest;
+type SocketResult = number | WaitingThreadInfo<number>;
+
+interface HttpOperation {
+    error?: number;
+    cancelLookup?: () => void;
+}
+
+// Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
+const operations = new WeakMap<HttpRequest, HttpOperation>();
 
 export class sceHttp {
     private initialized = false;
     private readonly objects = new Map<number, HttpObject>();
 
-    constructor(_context: EmulatorContext) { }
+    constructor(private context: EmulatorContext) { context.http = this; }
 
     @nativeFunction(0xAB1ABE07, 150)
     @I32 sceHttpInit(@U32 _poolSize: number) {
@@ -55,9 +86,16 @@ export class sceHttp {
 
     @nativeFunction(0xD1C8945E, 150)
     @I32 sceHttpEnd() {
+        this.stop();
+        return 0;
+    }
+
+    stop() {
+        for (const object of this.objects.values()) {
+            if (object.kind === HttpKind.Request) this.disposeRequest(object);
+        }
         this.objects.clear();
         this.initialized = false;
-        return 0;
     }
 
     @nativeFunction(0x9B1F1F36, 150)
@@ -94,7 +132,7 @@ export class sceHttp {
 
     private createConnection(template: HttpTemplate, url: URL | undefined, keepAlive: number) {
         if (!url) return Errors.ERROR_HTTP_INVALID_URL;
-        return this.allocate({...template, kind: HttpKind.Connection, headers: new Map(template.headers), url, keepAlive: keepAlive !== 0});
+        return this.allocate({...template, kind: HttpKind.Connection, headers: new Map(template.headers), url: url.href, keepAlive: keepAlive !== 0});
     }
 
     @nativeFunction(0x5152773B, 150)
@@ -123,15 +161,59 @@ export class sceHttp {
         const url = parseHttpUrl(address, connection.url);
         if (!url) return Errors.ERROR_HTTP_INVALID_URL;
         return this.allocate({
-            ...connection, kind: HttpKind.Request, headers: new Map(connection.headers), url, method, connectionId: id, contentLength,
+            ...connection, kind: HttpKind.Request, headers: new Map(connection.headers), url: url.href, method, connectionId: id, contentLength,
         });
     }
 
     @nativeFunction(0xA5512E01, 150)
     @I32 sceHttpDeleteRequest(@I32 id: number) {
-        if (this.objects.get(id)?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        const request = this.objects.get(id);
+        if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        this.disposeRequest(request);
         this.objects.delete(id);
         return 0;
+    }
+
+    @nativeFunction(0x0809C831, 150)
+    @I32 sceHttpEnableRedirect(@I32 id: number) { return this.setRedirect(id, true); }
+
+    @nativeFunction(0x1A0EBB69, 150)
+    @I32 sceHttpDisableRedirect(@I32 id: number) { return this.setRedirect(id, false); }
+
+    private setRedirect(id: number, enabled: boolean) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        object.redirect = enabled;
+        return 0;
+    }
+
+    @nativeFunction(0xC10B6BD9, 150)
+    @I32 sceHttpAbortRequest(@I32 id: number) {
+        const request = this.objects.get(id);
+        if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        request.error = Errors.ERROR_HTTP_ABORTED;
+        this.cancel(request);
+        return 0;
+    }
+
+    private closeSocket(request: HttpRequest, reset: boolean) {
+        const socket = request.socket;
+        request.socket = undefined;
+        if (socket) this.context.netManager?.inet?.closeTcpClient(socket, reset);
+    }
+
+    private cancel(request: HttpRequest) {
+        const operation = operations.get(request);
+        if (operation) {
+            operation.error = Errors.ERROR_HTTP_ABORTED;
+            operation.cancelLookup?.();
+        }
+        this.closeSocket(request, true);
+    }
+
+    private disposeRequest(request: HttpRequest) {
+        this.cancel(request);
+        if (request.headerBlock !== undefined) this.context.memoryManager.freeMemoryBlock(request.headerBlock);
     }
 
     @nativeFunction(0x47940436, 150)
@@ -176,7 +258,9 @@ export class sceHttp {
     @I32 sceHttpAddExtraHeader(@I32 id: number, @STRING name: string | null, @STRING value: string | null, @I32 mode: number) {
         const object = this.objects.get(id);
         if (!object) return Errors.ERROR_HTTP_INVALID_ID;
-        if (!name || value === null || (mode !== 0 && mode !== 1)) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (!name || !httpFieldName.test(name) || value === null || !validFieldValue(value) || (mode !== 0 && mode !== 1)) {
+            return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        }
         const key = name.toLowerCase();
         const previous = mode === 1 ? object.headers.get(key) ?? [] : [];
         object.headers.set(key, [...previous, value]);
@@ -192,38 +276,215 @@ export class sceHttp {
     }
 
     @nativeFunction(0xBB70706F, 150)
-    @I32 sceHttpSendRequest(@I32 id: number, @PTR body: Stream | null, @U32 size: number) {
+    @I32 sceHttpSendRequest(@I32 id: number, @PTR body: Stream | null, @U32 size: number, @THREAD thread: Thread) {
         const request = this.objects.get(id);
         if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
-        if (request.method < 0 || request.method > 2) return Errors.ERROR_HTTP_UNKNOWN_METHOD;
+        if (request.error !== undefined) return request.error;
+        if (operations.has(request)) return Errors.ERROR_HTTP_BUSY;
+        if (request.response) return Errors.ERROR_HTTP_AFTER_SEND;
+        if (!methods[request.method]) return Errors.ERROR_HTTP_UNKNOWN_METHOD;
         if (size > (body?.available ?? 0) || request.contentLength.isNegative()) return Errors.ERROR_HTTP_INVALID_PARAMETER;
-        // The emulated infrastructure network has no route to an HTTP server or DNS resolver.
-        const hostname = request.url.hostname;
-        return /^[\d.]+$/.test(hostname) || hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+        if (![...request.headers.values()].every(values => values.every(validFieldValue))) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+
+        const url = new URL(request.url);
+        const network = this.context.netManager;
+        const address = resolveNumericHost(url.hostname);
+        if (address === undefined && !network?.lan?.lease) {
+            return url.hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+        }
+        const inet = network?.inet;
+        if (!inet || (address !== undefined && address >>> 24 !== 127 && !network.lan?.isOnNetwork(address))) {
+            return Errors.ERROR_HTTP_NETWORK;
+        }
+        if (url.protocol === 'https:') return Errors.ERROR_HTTP_SSL;
+        if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const payload = size ? body!.slice().readBytes(size).slice() : undefined;
+        const connection = this.objects.get(request.connectionId) as HttpConnection;
+        return this.waitForIo(request, inet, operation => this.exchange(request, Boolean(connection?.redirect), url, payload, inet, thread, operation));
     }
 
     @nativeFunction(0x4CC7D78F, 150)
-    @I32 sceHttpGetStatusCode(@I32 id: number, @PTR _output: Stream | null) {
-        return this.responseError(id);
+    @I32 sceHttpGetStatusCode(@I32 id: number, @PTR output: Stream | null) {
+        const request = this.responseRequest(id);
+        if (typeof request === 'number') return request;
+        if (!output || output.available < 4) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        output.writeUInt32(request.response!.status);
+        return 0;
     }
 
     @nativeFunction(0x0282A3BD, 150)
-    @I32 sceHttpGetContentLength(@I32 id: number, @PTR _output: Stream | null) {
-        return this.responseError(id);
+    @I32 sceHttpGetContentLength(@I32 id: number, @PTR output: Stream | null) {
+        const request = this.responseRequest(id);
+        if (typeof request === 'number') return request;
+        if (!output || output.available < 8) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const length = request.response!.contentLength;
+        if (length === undefined) return Errors.ERROR_HTTP_NO_CONTENT_LENGTH;
+        output.writeUInt64(Integer64.fromNumber(length));
+        return 0;
     }
 
     @nativeFunction(0xDB266CCF, 150)
-    @I32 sceHttpGetAllHeader(@I32 id: number, @PTR _output: Stream | null, @PTR _size: Stream | null) {
-        return this.responseError(id);
+    @I32 sceHttpGetAllHeader(@I32 id: number, @PTR output: Stream | null, @PTR size: Stream | null) {
+        const request = this.responseRequest(id);
+        if (typeof request === 'number') return request;
+        if (!output || output.available < 4 || !size || size.available < 4) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const {memory, memoryManager} = this.context;
+        const raw = request.response!.headers;
+        let block = request.headerBlock === undefined ? undefined : memoryManager.memoryBlocks.get(request.headerBlock);
+        if (!block) {
+            const id = memoryManager.allocateMemoryBlock(2, 'SceHttpResponseHeader', MemoryAnchor.Low, raw.length + 1, 0);
+            block = memoryManager.memoryBlocks.get(id);
+            if (!block) return Errors.ERROR_HTTP_NO_MEMORY;
+            request.headerBlock = id;
+            memory.getPointerU8Array(block.low, raw.length + 1).set(raw);
+            memory.sb(block.low + raw.length, 0);
+        }
+        output.writeUInt32(block.low);
+        size.writeUInt32(raw.length + 1);
+        return 0;
     }
 
     @nativeFunction(0xEDEEB999, 150)
-    @I32 sceHttpReadData(@I32 id: number, @PTR _output: Stream | null, @U32 _size: number) {
-        return this.responseError(id);
+    @I32 sceHttpReadData(@I32 id: number, @PTR output: Stream | null, @U32 size: number, @THREAD thread: Thread) {
+        const request = this.responseRequest(id);
+        if (typeof request === 'number') return request;
+        if (operations.has(request)) return Errors.ERROR_HTTP_BUSY;
+        if (size && (!output || output.available < size)) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (request.method === 2) return Errors.ERROR_HTTP_READ_BY_HEAD_METHOD;
+        const response = request.response!;
+        if (!size || response.mode === 'complete') return 0;
+        if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const inet = this.context.netManager.inet;
+        if (!inet || !request.socket) return Errors.ERROR_HTTP_NETWORK;
+        return this.waitForIo(request, inet, async operation => {
+            const bytes = await readHttpBody(response, request.input!, size, () => this.receive(request, inet, thread, operation));
+            if (operation.error !== undefined) throw operation.error;
+            if (response.mode === 'complete') this.closeSocket(request, false);
+            output!.writeBytes(bytes);
+            return bytes.length;
+        });
     }
 
-    private responseError(id: number) {
-        return this.objects.get(id)?.kind === HttpKind.Request ? Errors.ERROR_HTTP_BEFORE_SEND : Errors.ERROR_HTTP_INVALID_ID;
+    private responseRequest(id: number) {
+        const request = this.objects.get(id);
+        if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        return request.error ?? (request.response ? request : Errors.ERROR_HTTP_BEFORE_SEND);
+    }
+
+    private waitForIo(request: HttpRequest, inet: sceNetInet, work: (operation: HttpOperation) => Promise<number>) {
+        const operation: HttpOperation = {};
+        operations.set(request, operation);
+        const completion = work(operation).catch(error => {
+            const result = operation.error ?? (typeof error === 'number' ? error : Errors.ERROR_HTTP_NETWORK);
+            if (request.response) request.error = result;
+            this.closeSocket(request, true);
+            return result;
+        }).finally(() => operations.delete(request));
+        // The HTTP call parks on the Inet wait owner, so socket completion can advance the exchange without waking the guest early.
+        return new WaitingThreadInfo('sceHttp', inet, completion, AcceptCallbacks.NO, Compensate.NO, () => this.cancel(request));
+    }
+
+    private async exchange(request: HttpRequest, redirect: boolean, initialUrl: URL, payload: Uint8Array | undefined,
+                           inet: sceNetInet, thread: Thread, operation: HttpOperation) {
+        let url = initialUrl;
+        let method = request.method;
+        let includePrivateHeaders = true;
+        for (let hop = 0; hop <= maxRedirects; hop++) {
+            if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
+            const ip = await this.resolveHost(request, url.hostname, thread, operation);
+            if (operation.error !== undefined) throw operation.error;
+            const client = inet.openTcpClient(thread, request.sendTimeout || defaultSendTimeout, request.recvTimeout || defaultReceiveTimeout);
+            if (!client) throw Errors.ERROR_HTTP_NETWORK;
+            request.socket = client;
+            const timeout = request.connectTimeout || defaultConnectTimeout;
+            const deadline = thread.manager.clock.microseconds + timeout;
+            await this.socketResult(inet.connectTcpClient(client, ip, Number(url.port) || 80, timeout, thread), inet, thread, operation, deadline);
+            await this.send(client, Stream.fromUint8Array(encodeRequest(request, url, method, payload?.length ?? 0, includePrivateHeaders)), inet, thread, operation);
+            if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
+
+            const input: HttpInput = {pending: new Uint8Array(0), eof: false};
+            const response = await readHttpResponse(input, method === 2, () => this.receive(request, inet, thread, operation));
+            if (operation.error !== undefined) throw operation.error;
+            if (!redirect || !redirectStatuses.has(response.status) || !response.location) {
+                request.input = input;
+                request.response = response;
+                if (response.mode === 'complete') this.closeSocket(request, false);
+                return 0;
+            }
+            this.closeSocket(request, false);
+            const next = parseHttpUrl(response.location, url.href);
+            if (!next) throw Errors.ERROR_HTTP_INVALID_URL;
+            if (next.origin !== url.origin) includePrivateHeaders = false;
+            if (method === 1 && (response.status === 301 || response.status === 302 || response.status === 303)) {
+                method = 0;
+                payload = undefined;
+            }
+            url = next;
+        }
+        throw Errors.ERROR_HTTP_BAD_RESPONSE;
+    }
+
+    private async resolveHost(request: HttpRequest, hostname: string, thread: Thread, operation: HttpOperation) {
+        const address = resolveNumericHost(hostname);
+        if (address !== undefined) return address;
+        const lan = this.context.netManager.lan;
+        if (!lan?.lease) throw Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+        const timeout = request.resolveTimeout || defaultResolveTimeout;
+        const retries = Math.max(0, Math.min(20, request.resolveRetry ?? 0));
+        for (let attempt = 0; attempt <= retries; attempt++) {
+            const result = await new Promise<string | null | undefined>(resolve => {
+                let cancelTimer: (() => void) | undefined;
+                const cancelLookup = lan.lookup(hostname, false, value => {
+                    cancelTimer?.();
+                    resolve(value);
+                });
+                cancelTimer = thread.manager.clock.schedule(timeout, () => {
+                    cancelLookup();
+                    resolve(undefined);
+                });
+                operation.cancelLookup = () => {
+                    cancelLookup();
+                    cancelTimer?.();
+                    resolve(undefined);
+                };
+            });
+            operation.cancelLookup = undefined;
+            if (operation.error !== undefined) throw operation.error;
+            if (result === undefined) {
+                if (!lan.lease) throw Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+                continue;
+            }
+            const resolved = result ? resolveNumericHost(result) : undefined;
+            if (resolved === undefined) throw Errors.ERROR_NET_RESOLVER_INVALID_HOST;
+            if (!lan.isOnNetwork(resolved)) throw Errors.ERROR_HTTP_NETWORK;
+            return resolved;
+        }
+        throw Errors.ERROR_NET_RESOLVER_TIMEOUT;
+    }
+
+    private async send(client: InetTcpClient, bytes: Stream, inet: sceNetInet, thread: Thread, operation: HttpOperation) {
+        while (bytes.available) {
+            const count = await this.socketResult(inet.writeTcpClient(client, bytes.slice(), thread), inet, thread, operation);
+            if (!count) throw Errors.ERROR_HTTP_NETWORK;
+            bytes.skip(count);
+        }
+    }
+
+    private async receive(request: HttpRequest, inet: sceNetInet, thread: Thread, operation: HttpOperation) {
+        if (operation.error !== undefined || !request.socket) throw operation.error ?? Errors.ERROR_HTTP_NETWORK;
+        const packet = Stream.fromSize(4096);
+        const count = await this.socketResult(inet.readTcpClient(request.socket, packet, thread), inet, thread, operation);
+        return packet.sliceWithLength(0, count).toUInt8Array();
+    }
+
+    private async socketResult(result: SocketResult, inet: sceNetInet, thread: Thread, operation: HttpOperation, deadline = Infinity) {
+        const value = typeof result === 'number' ? result : await result.promise;
+        if (operation.error !== undefined) throw operation.error;
+        if (value < 0) {
+            const timeout = inet.tcpClientTimedOut(thread) || thread.manager.clock.microseconds >= deadline;
+            throw timeout ? Errors.ERROR_HTTP_TIMEOUT : Errors.ERROR_HTTP_NETWORK;
+        }
+        return value;
     }
 
     private allocate(object: HttpObject) {
@@ -235,7 +496,7 @@ export class sceHttp {
     }
 }
 
-function parseHttpUrl(address: string | null, base?: URL) {
+function parseHttpUrl(address: string | null, base?: string) {
     if (!address) return undefined;
     try {
         const url = new URL(address, base);
@@ -243,4 +504,28 @@ function parseHttpUrl(address: string | null, base?: URL) {
     } catch {
         return undefined;
     }
+}
+
+function resolveNumericHost(host: string) {
+    if (host === 'localhost') return 0x7f000001;
+    const ip = parseIPv4(host, true);
+    if (ip === undefined) return;
+    const bytes = Stream.fromSize(4).writeUInt32(ip);
+    return bytes.sliceWithLength(0, 4).readUInt32BE();
+}
+
+function validFieldValue(value: string) { return !/[\x00-\x08\x0a-\x1f\x7f\u0100-\uffff]/.test(value); }
+
+function canWait(thread: Thread) { return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled; }
+
+function encodeRequest(request: HttpRequest, url: URL, method: number, size: number, includePrivateHeaders: boolean) {
+    const version = request.version === 0 ? '1.0' : '1.1';
+    let header = `${methods[method]} ${url.pathname}${url.search} HTTP/${version}\r\nHost: ${url.host}\r\nConnection: close\r\n`;
+    for (const [name, values] of request.headers) {
+        if (reservedHeaders.has(name) || (!includePrivateHeaders && privateHeaders.has(name))) continue;
+        for (const value of values) header += `${name}: ${value}\r\n`;
+    }
+    if (size || method === 1) header += `Content-Length: ${size}\r\n`;
+    header += '\r\n';
+    return Uint8Array.from(header, char => char.charCodeAt(0));
 }

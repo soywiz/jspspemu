@@ -9,6 +9,7 @@ import {includeStandaloneTests} from './pspautotests';
 
 // These regressions do not depend on a PSP fixture. Run them once in CI.
 if (includeStandaloneTests) {
+    if (!process.argv.includes('--skip-network')) require('./httpLanTest');
     require('./saveStateMediaTest');
     require('./gpuStripTest');
     require('./gpuEdgesTest');
