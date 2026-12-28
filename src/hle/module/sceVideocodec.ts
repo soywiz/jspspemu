@@ -1,20 +1,90 @@
-import type {Memory} from '../../core/memory';
+import {Memory} from '../../core/memory';
 import type {AvcFrame} from '../../core/openh264';
 import type {EmulatorContext} from '../../emu/context';
 import {AvcPictureTiming} from '../../format/avc';
 import type {AvcAccessUnitInfo} from '../../format/avc';
 import type {Stream} from '../../global/stream';
+import {AcceptCallbacks} from '../../global/utils';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
-import {I32, U32, nativeFunction} from '../utils';
+import type {MemoryPartition} from '../manager/memory';
+import type {Thread} from '../manager/thread';
+import {I32, THREAD, U32, nativeFunction} from '../utils';
 import {registerStateTypes} from "../../global/state_callback";
 
 const contextMagic = 0x05100601;
+const contextSize = 0x60;
+const edramAddress = 0x14;
+const edramSize = 0x18;
+const edramToken = 0x5c;
 const recordSize = 0xa4;
 const pictureSlots = 4;
 const descriptorSize = 0x2c;
 
 export class sceVideocodec {
+    private readonly allocations = new Map<number, MemoryPartition>();
+
     constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0xC01EC829, 150)
+    @I32 sceVideocodecOpen(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(address, contextSize) || (type !== 0 && type !== 1)) return -1;
+        memory.writeInt32(address, contextMagic);
+        memory.writeInt32(address + 8, type === 0 ? 1 : 0);
+        memory.writeInt32(address + edramSize, type === 0 ? 0x3c2c : 0x264c);
+        memory.writeInt32(address + 0x20, type === 0 ? 0x15c00 : 0xb69e3);
+        const output = memory.readUInt32(address + 0x10);
+        if (type === 0 && memory.isValidRange(output, 8)) {
+            memory.writeInt32(output, 0x1f6400);
+            memory.writeInt32(output + 4, 0x15c00);
+        }
+        return this.wait(thread, 96);
+    }
+
+    @nativeFunction(0x2D31F5B1, 150)
+    @I32 sceVideocodecGetEDRAM(@U32 address: number, @I32 _type: number, @THREAD thread: Thread) {
+        const {memory, mediaEngine} = this.context;
+        if (!memory.isValidRange(address, contextSize)) return -1;
+        const key = address & Memory.MASK;
+        if (memory.readUInt32(address + edramToken) || this.allocations.get(key)?.allocated) {
+            return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        }
+        const requested = memory.readUInt32(address + edramSize);
+        if (requested > 0xffffffff - 63) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        const allocation = mediaEngine.allocateMemoryBlock(((requested + 63) | 63) >>> 0);
+        if (!allocation) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        this.allocations.set(key, allocation);
+        memory.writeInt32(address + edramAddress, allocation.low);
+        memory.writeInt32(address + edramToken, allocation.low);
+        return this.wait(thread, 146);
+    }
+
+    @nativeFunction(0x4F160BF4, 150)
+    @I32 sceVideocodecReleaseEDRAM(@U32 address: number, @THREAD thread: Thread) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(address, contextSize)) return -1;
+        if (!memory.readUInt32(address + edramToken)) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        const key = address & Memory.MASK;
+        const allocation = this.allocations.get(key);
+        if (allocation?.allocated) allocation.deallocate();
+        this.allocations.delete(key);
+        memory.writeInt32(address + edramAddress, 0);
+        memory.writeInt32(address + edramToken, 0);
+        return this.wait(thread, 66);
+    }
+
+    @nativeFunction(0x26927D19, 150)
+    @I32 sceVideocodecGetVersion(@U32 address: number, @I32 _type: number, @THREAD thread: Thread) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(address, contextSize)) return -1;
+        memory.writeInt32(address + 4, 0x78);
+        return this.wait(thread, 94);
+    }
+
+    private wait(thread: Thread, microseconds: number) {
+        return thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled ? 0 :
+            thread.delay(microseconds, AcceptCallbacks.NO, 0);
+    }
 
     @nativeFunction(0x627B7D42, 150)
     @U32 sceVideocodecGetSEI(@U32 address: number, @I32 type: number) {

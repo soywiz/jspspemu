@@ -304,3 +304,55 @@ describe('PSP Media Engine power', () => {
         }
     });
 });
+
+describe('PSP video decoder work memory', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`opens video decoder contexts and owns their Media Engine allocations on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager, mediaEngine} = emulator.context;
+                const {state} = threadManager.create('Video decoder EDRAM', 0, 0x20, 0x2000);
+                threadManager.dispatchEnabled = false;
+                const {memory, call} = syscallFixture(interpreted, emulator.context, state);
+                const codec = (nid: number, ...args: number[]) => call('sceVideocodec', nid, ...args);
+                const open = 0xC01EC829, get = 0x2D31F5B1, release = 0x4F160BF4, version = 0x26927D19;
+                const first = 0x08830000, second = first + 0x100;
+                assert.equal(codec(open, 0, 0), 0xffffffff);
+                assert.equal(codec(open, first, 3), 0xffffffff);
+                assert.equal(codec(open, first, 0), 0);
+                assert.equal(codec(open, second, 1), 0);
+                assert.equal(memory.lwu(first), 0x05100601);
+                assert.equal(memory.lwu(first + 24), 0x3c2c);
+                assert.equal(memory.lwu(second + 24), 0x264c);
+                assert.equal(codec(version, first, 0), 0);
+                assert.equal(memory.lwu(first + 4), 0x78);
+                assert.equal(codec(release, first), 0x806201fe);
+                assert.equal(codec(get, first, 0), 0);
+                assert.equal(codec(get, second, 1), 0);
+                const a = memory.lwu(first + 20), b = memory.lwu(second + 20);
+                assert.equal(memory.lwu(first + 92), a);
+                assert.equal(memory.lwu(second + 92), b);
+                assert.equal((a | b) & 63, 0);
+                assert.ok(a && b >= a + 0x3c2c);
+                mediaEngine.writeLocalRam(b, new Uint8Array([0xA5]));
+                assert.equal(codec(get, first, 0), 0x806201fe);
+                assert.equal(codec(release, first), 0);
+                assert.equal(memory.lwu(first + 20), 0);
+                assert.equal(memory.lwu(first + 92), 0);
+                assert.equal(codec(get, first, 0), 0);
+                assert.equal(memory.lwu(first + 20), a);
+                assert.equal(mediaEngine.readLocalRam(b, 1)?.[0], 0xA5);
+                assert.equal(codec(release, second), 0);
+                memory.sw(second + 24, 0xffffffff);
+                assert.equal(codec(get, second, 1), 0x806201fe);
+                assert.equal(memory.lwu(second + 20), 0);
+                assert.equal(codec(release, first), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+});
