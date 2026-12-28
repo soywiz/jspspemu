@@ -13,10 +13,11 @@ The host input can now report the virtual battery's physical presence independen
 - The guest fixture failed in JIT and interpreter because the original Syscon status export was missing. It now checks both library generations, immediate versus polled presence, the two error codes, callback flags, cancellation on a second removal during detection, and the background poll. The USB fixture checks an absent and reinserted battery with a powered cable and the different low bits on PSP-1000 and PSP-2000.
 - A MIPS ELF used the normal headless loader with host presence changes injected through `setBatteryInfo`. Guest imports verified the missing and detecting errors, then recovered charging and battery telemetry in JavaScript JIT, interpreter and Wasm.
 - The production build passed 1,158 unit tests and 12 serving tests. Five captured PSP power, clock and volatile-memory autotests passed in each of JavaScript JIT, interpreter and Wasm.
+- The published `9aed1516` source passed all 811 JavaScript JIT integration cases across six Deno WebGPU shards, including paired networking.
 
 ## Remaining checks
 
-The virtual worker uses the firmware's five-second normal poll and one 20 ms detection interval to sample the available virtual telemetry together. The firmware polls hardware commands in stages, so elapsed detection time on a real PSP can differ. The exact additional Syscon status bits and internal USB transition state remain open. The comparison against the pinned references still reports 368 unregistered pairs, 10 local placeholders, and 29 partial rows from its reference union. The ledger also records firmware aliases outside that union.
+The virtual worker uses the firmware's five-second normal poll and one 20 ms detection interval to sample the available virtual telemetry together. The firmware polls hardware commands in stages, so elapsed detection time on a real PSP can differ. The exact additional Syscon status bits and internal USB transition state remain open. The USB worker selects that state after rechecking Polestar register 2 bit `0x8000` and power-supply status bit `0x40` when it does not see either signal during USB charging. The USB host model has no matching register samples or hardware trace yet. The comparison against the pinned references still reports 368 unregistered pairs. The local review ledger includes firmware aliases outside that union.
 
 ## Execution metadata
 
