@@ -9,6 +9,30 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel utility exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`verifies caller-supplied DDRDB signatures on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const point = 0x08830000, digest = point + 0x40, signature = digest + 0x40;
+            const truncated = Memory.MAIN_OFFSET + memory.mainRamSize - 39;
+            const rejected = 0x80530300;
+            const publicKey = Buffer.from('cdfc05622ca8a5fbb8c7bf50d8a45a8efaf2180c6bcb3f0d0106148d89829903b7bccae3d6738f42', 'hex');
+            const hash = Buffer.from('70b9c5bbd3ca36c675330d2aab71a5dd7c8ce405', 'hex');
+            const validSignature = Buffer.from('70f61f71f6307494d132dbcb91c583c6a7f580224326e8f9abbee32140b850ac0d77ebfdcf3b12e5', 'hex');
+            const verify = (key = point) => call('sceDdrdb_driver', 0xE27CE4CB, key, digest, signature);
+            memory.writeUint8Array(point, publicKey);
+            memory.writeUint8Array(digest, hash);
+            memory.writeUint8Array(signature, validSignature);
+            assert.equal(verify(), 0);
+            assert.equal(verify(truncated), rejected);
+            memory.sb(digest + 19, memory.lbu(digest + 19) ^ 1);
+            assert.equal(verify(), rejected);
+            memory.writeUint8Array(digest, hash);
+            memory.memset(signature, 0, 20);
+            assert.equal(verify(), rejected);
+            memory.writeUint8Array(signature, validSignature);
+            memory.memset(point, 0, 40);
+            assert.equal(verify(), rejected);
+        });
+
         it(`initializes and clears the savedata work records on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const mac = 0x08830000, cipher = mac + 0x80;

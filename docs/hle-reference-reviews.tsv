@@ -203,6 +203,7 @@ sceNpService	0xC76F55ED	Reference placeholder	PPSSPP logs unimplemented operatio
 sceOpenPSID	0x19D579F0	Different firmware library	This export resolves in sceOpenPSID_driver, as documented by the firmware export catalog.
 sceOpenPSID	0x40CB752A	Different firmware library	The bounded SHA-1 digest resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
 sceOpenPSID	0xB29330DE	Reference placeholder	Both references return success without supplying a product code.
+sceOpenPSID	0xE27CE4CB	Different firmware library	The caller-supplied signature verification export resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
 sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without configuring the mixer. Jpcsp stores dimensions that the core takes directly on each call.
 sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
