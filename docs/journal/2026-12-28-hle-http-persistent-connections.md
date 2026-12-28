@@ -11,6 +11,7 @@ A closed idle socket is discarded before sending. If a reused socket fails befor
 - The guest regression first failed at the missing `sceHttpEnableKeepAlive` export. JIT and interpreter fixtures now exercise persistent HTTP/1.0 and HTTP/1.1, two requests on one socket, a second socket while a prior body is unread, server closure, a retried GET, a POST that returns `ECONNRESET`, and disabling persistence with an idle socket.
 - The two-console localhost relay test downloads twice over the same TCP connection in each backend. It verifies a second request reaches the original guest socket without another DNS lookup and that a destination outside the virtual subnet still fails.
 - Build, 1,109 unit tests, and 12 web server checks passed. `net/http/http`, `net/http/ids`, `net/inet/offline`, and `net/inet/tcp` passed on JIT, interpreter, and Wasm.
+- All 810 integration tests passed on the published keep-alive code with Deno 2.9.9 and macOS WebGPU. The six shards passed 243/243, 114/114, 114/114, 113/113, 113/113, and 113/113.
 - The pinned audit contains 414 reviewed pending pairs, with 384 unregistered, 10 local placeholders, and 20 registered partial implementations. Both keep-alive imports and `sceHttpGetNetworkErrno` now have guest-visible implementations. HTTPS and proxies remain pending. A physical PSP capture is unavailable for the template setting's precedence over the connection creation flag.
 
 ## Execution metadata
