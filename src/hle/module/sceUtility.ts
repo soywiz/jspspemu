@@ -32,7 +32,13 @@ import {sceReg} from "./sceReg";
 import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
-const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
+const savedataMedia = [
+    ['icon0FileData', 'ICON0.PNG'],
+    ['icon1FileData', 'ICON1.PMF'],
+    ['pic1FileData', 'PIC1.PNG'],
+    ['snd0FileData', 'SND0.AT3'],
+] as const;
+const savedataSystemFiles = new Set(['PARAM.SFO', ...savedataMedia.map(([, name]) => name)]);
 
 const moduleLoadErrors = {
 	general: {
@@ -660,12 +666,17 @@ export class sceUtility {
         dialog.pointer.sliceFrom(resultOffset).writeInt32(result);
         const dataSizeOffset = SceUtilitySavedataParam.struct.offsetOfField('dataSize');
         dialog.pointer.sliceFrom(dataSizeOffset).writeUInt32(dialog.params.dataSize);
-        const {mode, icon0FileData} = dialog.params;
+        const {mode} = dialog.params;
         const loaded = mode === PspUtilitySavedataMode.Autoload || mode === PspUtilitySavedataMode.Load ||
             mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ReadSecure;
-        if (result === 0 && icon0FileData.bufferPointer && loaded) {
-            const offset = SceUtilitySavedataParam.struct.offsetOfField('icon0FileData') + PspUtilitySavedataFileData.struct.offsetOfField('size');
-            dialog.pointer.sliceFrom(offset).writeUInt32(icon0FileData.size);
+        if (result === 0 && loaded) {
+            const sizeOffset = PspUtilitySavedataFileData.struct.offsetOfField('size');
+            for (const [field] of savedataMedia) {
+                const asset = dialog.params[field];
+                if (!asset.bufferPointer) continue;
+                const offset = SceUtilitySavedataParam.struct.offsetOfField(field) + sizeOffset;
+                dialog.pointer.sliceFrom(offset).writeUInt32(asset.size);
+            }
         }
         if (result === 0 && (mode === PspUtilitySavedataMode.ListLoad || mode === PspUtilitySavedataMode.ListSave)) {
             const nameOffset = SceUtilitySavedataParam.struct.offsetOfField('saveName');
@@ -729,18 +740,16 @@ export class sceUtility {
     private async writeSavedata(params: SceUtilitySavedataParam, directory: string, written?: VfsDirectoryFile[]) {
         const {fileManager: files, memory} = this.context;
         const fileName = params.fileName;
+        const mainFileName = fileName.toUpperCase();
         const size = params.dataSize;
-        const icon = params.icon0FileData;
         const secure = params.mode !== PspUtilitySavedataMode.MakeData;
         const crypto = secure ? this.savedataCryptSettings(params) : undefined;
-        if ((secure && !crypto) || fileName.toUpperCase() === 'PARAM.SFO' || size > params.dataBufSize ||
+        if ((secure && !crypto) || mainFileName === 'PARAM.SFO' || size > params.dataBufSize ||
             (size > 0 && (!memory.isValidAddress(params.dataBufPointer) ||
             memory.availableAfterAddress(params.dataBufPointer) < size))) {
             return SceKernelErrors.ERROR_SAVEDATA_SAVE_BAD_PARAMS;
         }
         try {
-            const preview = icon.used && icon.size > 0 && (!icon.bufferSize || icon.size <= icon.bufferSize) &&
-                this.savedataGuestBuffer(icon.bufferPointer, icon.size) ? memory.readArrayBuffer(icon.bufferPointer, icon.size) : undefined;
             let data = size === 0 ? new ArrayBuffer(0) : memory.readArrayBuffer(params.dataBufPointer, size);
             const encrypted = crypto && fileName.length !== 0 ? encryptSavedata(new Uint8Array(data), crypto.mode, crypto.key) : undefined;
             const sfo = this.createSavedataSfo(params, encrypted?.hash);
@@ -751,7 +760,12 @@ export class sceUtility {
             }
             const entries: VfsDirectoryFile[] = [];
             if (fileName.length !== 0) entries.push({name: fileName, data});
-            if (preview) entries.push({name: 'ICON0.PNG', data: preview});
+            for (const [field, name] of savedataMedia) {
+                const {bufferPointer, bufferSize, size} = params[field];
+                if (!bufferPointer || size <= 0 || (bufferSize && size > bufferSize) || name === mainFileName) continue;
+                const contents = this.savedataGuestBuffer(bufferPointer, size);
+                if (contents) entries.push({name, data: contents.toArrayBuffer()});
+            }
             entries.push({name: 'PARAM.SFO', data: sfo});
             await files.writeDirectoryAsync(directory, entries);
             written?.push(...entries);
@@ -1083,13 +1097,15 @@ export class sceUtility {
                 memory.writeBytes(params.dataBufPointer, data.slice(0, size).buffer as ArrayBuffer);
             }
             params.dataSize = size;
-            const icon = params.icon0FileData;
-            if (icon.bufferSize > 0 && memory.isValidAddress(icon.bufferPointer)) {
-                const capacity = Math.min(icon.bufferSize, memory.availableAfterAddress(icon.bufferPointer));
-                const preview = await this.readSaveFile(directory + '/ICON0.PNG', capacity).catch(() => undefined);
-                if (preview) {
-                    memory.writeBytes(icon.bufferPointer, preview);
-                    icon.size = preview.byteLength;
+            const mainFileName = fileName.toUpperCase();
+            for (const [field, name] of savedataMedia) {
+                const asset = params[field];
+                if (name === mainFileName || !asset.bufferPointer || asset.bufferSize <= 0 || !memory.isValidAddress(asset.bufferPointer)) continue;
+                const capacity = Math.min(asset.bufferSize, memory.availableAfterAddress(asset.bufferPointer));
+                const contents = await this.readSaveFile(directory + '/' + name, capacity).catch(() => undefined);
+                if (contents) {
+                    memory.writeBytes(asset.bufferPointer, contents);
+                    asset.size = contents.byteLength;
                 }
             }
             return 0;
@@ -2219,13 +2235,6 @@ class PspUtilitySavedataFileData extends Struct {
     @StructInt32 bufferSize = 0; // 0004 -
     @StructInt32 size = 0; // 0008 - why are there two sizes?
     @StructInt32 unknown = 0; // 000C -
-
-	get used() {
-		if (this.bufferPointer == 0) return false;
-		//if (BufferSize == 0) return false;
-		if (this.size == 0) return false;
-		return true;
-	}
 }
 
 // The PSP passes fixed byte arrays. Keep them opaque until a reader needs

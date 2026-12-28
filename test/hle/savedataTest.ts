@@ -255,6 +255,36 @@ function savedataFixture(id: string, mirror?: SaveMirror) {
 }
 
 describe('savedata writes', () => {
+    it('saves and reloads the optional animation, background and sound files', async () => {
+        const {context, storage, request, run} = savedataFixture('savedata-companion-files');
+        const {memory} = context;
+        const save = request(14, 'MEDIA'); // MAKEDATA
+        const load = request(2, 'MEDIA');  // LOAD
+        const media = [
+            {offset: 0x594, name: 'ICON1.PMF', word: 0x34333231},
+            {offset: 0x5a4, name: 'PIC1.PNG', word: 0x474e5089},
+            {offset: 0x5b4, name: 'SND0.AT3', word: 0x44434241},
+        ];
+        for (const [index, {offset, word}] of media.entries()) {
+            const source = 0x10100 + index * 16, destination = 0x10200 + index * 16;
+            memory.sw(source, word);
+            memory.sw(destination, 0x7f7f7f7f);
+            save.sliceFrom(offset).writeUInt32(source).writeUInt32(4).writeUInt32(4);
+            load.sliceFrom(offset).writeUInt32(destination).writeUInt32(2).writeUInt32(99);
+        }
+        assert.equal(await run(save), 0);
+        for (const {name, word} of media) {
+            const file = await storage.readAllAsync('PSP/SAVEDATA/TEST99901MEDIA/' + name);
+            assert.equal(file.byteLength, 4);
+            assert.equal(Stream.fromArrayBuffer(file).readUInt32(), word);
+        }
+        assert.equal(await run(load), 0);
+        for (const [index, {offset, word}] of media.entries()) {
+            assert.equal(load.sliceFrom(offset + 8).readUInt32(), 2);
+            assert.equal(memory.lw(0x10200 + index * 16), 0x7f7f0000 | (word & 0xffff));
+        }
+    });
+
     it('saves and reloads a complete game slot locally while Dropbox is unreachable', async () => {
         let queued = 0, requests = 0;
         const offline = async () => { requests++; throw new Error('No network'); };
