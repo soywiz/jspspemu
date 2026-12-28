@@ -156,7 +156,7 @@ export class sceMpeg {
 		const pts = buffer.length < 0x5a ? 90000 : buffer.sliceFrom(0x54).readUInt16BE() * 0x100000000 + buffer.sliceFrom(0x56).readUInt32BE();
 		const tracks = buffer.length >= PSMF_HEADER_SIZE ?
 			readPsmfHeader(this.context.memory.readArrayBuffer(bufferAddr, PSMF_HEADER_SIZE), offset + size) : undefined;
-		return {offset, size, pts, audio: tracks?.audio, pcm: tracks?.pcm, userdata: tracks?.userdata};
+		return {offset, size, pts, version: buffer.sliceFrom(4).readString(4), audio: tracks?.audio, pcm: tracks?.pcm, userdata: tracks?.userdata};
 	}
 
 	@nativeFunction(0x21FF80E4, 150)
@@ -166,6 +166,7 @@ export class sceMpeg {
 		const header = this.readHeader(bufferAddr);
 		if (!header || !output || output.available < 4) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		mpeg.streamSize = header.size;
+		mpeg.legacyAvcPacketHeader = header.version === '0012';
 		mpeg.startPts = header.pts;
 		mpeg.audioStreams = header.audio;
 		mpeg.pcmStreams = header.pcm;
@@ -468,6 +469,39 @@ export class sceMpeg {
 	@nativeFunction(0x3C37A7A6, 150, {disableInsideInterrupt: true})
 	@U32 sceMpegNextAvcRpAu(@U32 mpegAddr: number, @U32 streamId: number) {
 		return this.getMpeg(mpegAddr)?.nextAvcRecoveryPoint(streamId) ?? SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+	}
+
+	@nativeFunction(0xB27711A8, 150)
+	@U32 sceMpeg_B27711A8(@U32 mpegAddr: number, @U32 streamId: number, @I32 index: number, @U32 output: number) {
+		const mpeg = this.getMpeg(mpegAddr);
+		const track = mpeg?.streams.get(streamId);
+		if (!mpeg?.ring || !track?.video) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const {memory} = this.context;
+		const capacity = sceMpeg.RING_BUFFER_PACKET_SIZE;
+		if ((output & 3) || !memory.isValidRange(output, 8 + capacity)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+
+		let frame = 0, consumed = 0;
+		let payload: Uint8Array | undefined;
+		const recoveryIndex = memory.lwu(streamId + 16);
+		const recoveryTable = memory.lwu(streamId + 12);
+		if (index === 0 && recoveryIndex !== 0x7fff && recoveryTable) {
+			if (!memory.isValidRange(recoveryTable, capacity)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+			frame = recoveryIndex;
+			consumed = memory.lwu(streamId + 44);
+			payload = memory.readBytes(recoveryTable, capacity);
+		} else {
+			payload = mpeg.peekAvcPacket(track, Math.max(0, index));
+			if (!payload) return SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA;
+			if (payload.length > capacity) return SceKernelErrors.ERROR_MPEG_ILLEGAL_STREAM;
+		}
+		memory.sw(output, frame);
+		memory.sw(output + 4, consumed);
+		memory.writeUint8Array(output + 8, payload);
+		if (mpeg.legacyAvcPacketHeader) {
+			const endFlag = output + 8 + 15 + memory.lbu(output + 8 + 17) * 4;
+			memory.sb(endFlag, memory.lbu(endFlag) & 0x7f);
+		}
+		return 0;
 	}
 
 	@nativeFunction(0xE1CE83A7, 150)
@@ -840,6 +874,7 @@ class Mpeg {
 	pixelFormat = PixelFormat.RGBA_8888;
 	startPts = 90000;
 	streamSize = Number.MAX_SAFE_INTEGER;
+	legacyAvcPacketHeader = false;
 	audioStreams?: number[];
 	pcmStreams?: number[];
 	userdataStreams?: number[];
@@ -876,6 +911,7 @@ class Mpeg {
 		if (!layout || num >= layout.channels) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		const id = this.streamAddress(type, num);
 		if (!this.streams.has(id)) {
+			if (type === StreamType.Avc) this.memory.sw(id + 16, 0x7fff);
 			this.memory.writeInt32(id + streamFlagsOffset, 0);
 			this.streams.set(id, this.openTrack(type, num));
 		}
@@ -1052,6 +1088,33 @@ class Mpeg {
 		return offset === undefined ? undefined : Math.floor((track.startOffset + offset) / sceMpeg.RING_BUFFER_PACKET_SIZE);
 	}
 
+	peekAvcPacket(track: MpegTrack, index: number) {
+		let packet = track.pendingPacket(index);
+		if (!packet) this.prefetch(track);
+		const reader = track.reader;
+		if (!(reader instanceof PsmfVideoReader)) return;
+		packet ??= track.pendingPacket(index);
+		while (!packet && !track.ended && reader.canBufferPacket()) {
+			const step = reader.readVideoPacket(true).next();
+			if (!step.done) throw new Error('Unexpected asynchronous MPEG ring read');
+			if (!step.value) break;
+			packet = track.pendingPacket(index);
+		}
+		if (!packet || packet.payload) return packet?.payload;
+		// A save state from before payload tracking can still have this PES in the live ring.
+		const ring = this.ring!;
+		const capacity = ring.packets * sceMpeg.RING_BUFFER_PACKET_SIZE;
+		const absolute = track.startOffset + packet.offset;
+		const size = packet.end - packet.offset;
+		if (!capacity || absolute < this.bytesWritten - capacity || absolute + size > this.bytesWritten) return;
+		const position = absolute % capacity;
+		const head = Math.min(size, capacity - position);
+		const payload = new Uint8Array(size);
+		payload.set(this.memory.readBytes(ring.data + position, head));
+		if (head < size) payload.set(this.memory.readBytes(ring.data, size - head), head);
+		return payload;
+	}
+
 	nextAvcRecoveryPoint(id: number) {
 		const track = this.streams.get(id);
 		if (!this.ring || !track || !(track.reader instanceof PsmfVideoReader)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
@@ -1152,7 +1215,7 @@ class MpegTrack {
 	audio?: Atrac3plusDecoder;
 	next?: PsmfAccessUnit;
 	ended = false;
-	private pendingPackets?: {offset: number; end: number}[];
+	private pendingPackets?: {offset: number; end: number; payload?: Uint8Array}[];
 
 	readOffset: number;
 
@@ -1168,10 +1231,11 @@ class MpegTrack {
 	}
 
 	get firstPendingPacket() { return this.pendingPackets?.[0]?.offset; }
+	pendingPacket(index: number) { return this.pendingPackets?.[index]; }
 
 	notePendingPacket(packet: PsmfPacket) {
 		const offset = packet.payloadOffset;
-		(this.pendingPackets ??= []).push({offset, end: offset + packet.payload.length});
+		(this.pendingPackets ??= []).push({offset, end: offset + packet.payload.length, payload: this.video ? packet.payload : undefined});
 	}
 
 	consumePendingPackets(end: number) {

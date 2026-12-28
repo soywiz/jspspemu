@@ -165,6 +165,88 @@ describe('MPEG ring buffer', () => {
                 emulator.stop();
             }
         });
+
+        it(`copies pending AVC PES payloads without consuming the stream on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('MPEG packet peek', 0, 0x20, 0x2000);
+                threadManager.dispatchEnabled = false;
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const mpeg = (nid: number, ...args: number[]) => call('sceMpeg', nid, ...args);
+                const handle = 0x08830000, ring = handle + 0x100, data = ring + 0x1000, work = 0x08900000;
+                const callback = handle + 0x200, au = callback + 0x100, header = data + 0x2000;
+                const output = header + 0x1000, scratch = output + 0x1000;
+                memory.sw(callback, 0x03e00008); // jr ra
+                memory.sw(callback + 4, 0x00a01021); // addu v0, a1, zero
+                assert.equal(mpeg(0x37295ED8, ring, 2, data, mpeg(0xD7A29F46, 2), callback, 0), 0);
+                assert.equal(mpeg(0xD8C5F121, handle, work, sceMpeg.MPEG_MEMSIZE, ring, 512, 0, 0), 0);
+                const setVersion = (version: string) => {
+                    memory.writeUint8Array(header, new TextEncoder().encode('PSMF' + version));
+                    const sizes = memory.getPointerDataView(header + 8, 8);
+                    sizes.setUint32(0, 2048);
+                    sizes.setUint32(4, 4096);
+                    assert.equal(mpeg(0x21FF80E4, handle, header, au), 0);
+                };
+                setVersion('0015');
+                const video = mpeg(0x42560F23, handle, 0, 0);
+                const peek = (index: number) => mpeg(0xB27711A8, handle, video, index, output);
+                const slice = (value: number) => [0, 0, 1, 0x65, 0x80, value, ...Array(9).fill(0x99), 0xff, 0x11, 0];
+                const packet = (pts: number) => {
+                    const payload = slice(pts);
+                    return [0, 0, 1, 0xe0, 0, payload.length + 8, 0x80, 0x80, 5, 0x21, 0, 1, 0, pts * 2 + 1, ...payload];
+                };
+                const put = (sector: number, content: number[]) => {
+                    const bytes = memory.getPointerU8Array(data + sector * 2048, 2048);
+                    bytes.fill(0xff);
+                    bytes.set(content);
+                    mpeg(0xB240A59E, ring, 1, 1);
+                    for (let step = 0; thread.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(thread.inCallback, false);
+                    assert.equal(state.V0, 1);
+                };
+
+                memory.memset(output - 1, 0x78, 2058);
+                assert.equal(mpeg(0xB27711A8, handle, video + 1, 0, output), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                assert.equal(peek(0), SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA);
+                assert.equal(memory.lbu(output), 0x78);
+                put(0, [...packet(10), ...packet(20)]);
+                put(1, packet(30));
+                assert.equal(peek(2), 0);
+                assert.equal(memory.lwu(output), 0);
+                assert.equal(memory.lwu(output + 4), 0);
+                const expected = slice(30);
+                assert.ok(memory.readBytes(output + 8, expected.length).every((byte, index) => byte === expected[index]));
+                assert.equal(memory.lbu(output + 26), 0x78);
+                assert.equal(peek(3), SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA);
+                setVersion('0012');
+                assert.equal(peek(2), 0);
+                assert.equal(memory.lbu(output + 23), 0x7f);
+                assert.equal(mpeg(0xFE246728, handle, video, au, 0), 0);
+                assert.equal(memory.lwu(au + 4), 10);
+
+                setVersion('0015');
+                memory.memset(scratch, 0x44, 2048);
+                memory.sw(video + 12, scratch);
+                memory.sw(video + 16, 2);
+                memory.sw(video + 44, 17);
+                assert.equal(peek(0), 0);
+                assert.equal(memory.lwu(output), 2);
+                assert.equal(memory.lwu(output + 4), 17);
+                assert.equal(memory.lbu(output + 2055), 0x44);
+                assert.equal(memory.lbu(output + 2056), 0x78);
+                assert.equal(memory.lbu(output - 1), 0x78);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
     }
 
     it('queries elementary stream sizes through the PCM, userdata and ATRAC imports', () => {

@@ -154,26 +154,37 @@ export class PsmfVideoReader {
 
     nextFrame() { return readAsync(this.readFrame()); }
 
+    canBufferPacket() { return this.elementary.length <= MAX_AVC_UNIT_SIZE; }
+
     *readFrame(consume = true): PsmfRead<PsmfAccessUnit | null | undefined> {
         while (!this.eof) {
             const boundary = this.nextBoundary();
             if (boundary > 0) return this.prepareUnit(boundary, consume);
-            if (this.elementary.length > MAX_AVC_UNIT_SIZE) throw new Error('PSMF AVC access unit is too large');
-            const packet = yield* this.program.readPacket(!consume);
+            if (!this.canBufferPacket()) throw new Error('PSMF AVC access unit is too large');
+            const packet = yield* this.readVideoPacket(!consume);
             if (packet === null) return null;
-            if (!packet) this.eof = true;
-            else if (this.isRecoveryPoint(packet)) this.noteRecoveryPoint(packet);
-            else if (packet.streamId === this.streamId) {
-                this.payloads.add(this.unitOffset + this.elementary.length, packet.payloadOffset, packet.payload.length);
-                if (packet.pts !== undefined) {
-                    this.timestamps.push({offset: this.unitOffset + this.elementary.length, pts: packet.pts, dts: packet.dts});
-                }
-                this.elementary = append(this.elementary, packet.payload);
-            }
         }
         const boundary = this.nextBoundary();
         if (boundary > 0) return this.prepareUnit(boundary, consume);
         if (this.hasSlice) return this.prepareUnit(this.elementary.length, consume);
+    }
+
+    *readVideoPacket(includeRecoveryPoints: boolean): PsmfRead<PsmfPacket | null | undefined> {
+        while (!this.eof) {
+            const packet = yield* this.program.readPacket(includeRecoveryPoints);
+            if (packet === null) return null;
+            if (!packet) {
+                this.eof = true;
+                return;
+            }
+            if (this.isRecoveryPoint(packet)) this.noteRecoveryPoint(packet);
+            if (packet.streamId !== this.streamId) continue;
+            const offset = this.unitOffset + this.elementary.length;
+            this.payloads.add(offset, packet.payloadOffset, packet.payload.length);
+            if (packet.pts !== undefined) this.timestamps.push({offset, pts: packet.pts, dts: packet.dts});
+            this.elementary = append(this.elementary, packet.payload);
+            return packet;
+        }
     }
 
     *readRecoveryPoint(): PsmfRead<PsmfRecoveryPoint | null | undefined> {
