@@ -12,7 +12,7 @@ import {CodecUtils} from '../../me/MeUtils';
 import {SceKernelErrors} from '../SceKernelErrors';
 import {MemoryPartition} from '../manager/memory';
 import type {Thread} from '../manager/thread';
-import {I32, nativeFunction, THREAD, U32} from '../utils';
+import {I32, nativeFunction, THREAD, U32, VOID} from '../utils';
 
 const atrac3plus = 0x1000;
 const atrac3 = 0x1001;
@@ -462,6 +462,15 @@ export class sceAudiocodec {
         const {promise} = result;
         result.promise = promise instanceof PromiseFast ? promise.thenFast(driverStatus) : promise.then(driverStatus);
         return result;
+    }
+}
+
+export class sceMeAudio {
+    constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0xE7F06E2B, 660)
+    @VOID sceMeAudioSetGeStallAddress(@U32 address: number) {
+        this.context.ge.updateCurrentStallAddr(address);
     }
 }
 

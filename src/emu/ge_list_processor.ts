@@ -337,6 +337,7 @@ export class GeListProcessor {
                 }
                 return id;
             }
+            case 'currentStall': return gpu.updateCurrentStallAddr(command.address);
             case 'listStatus': return gpu.listSync(command.id, command.mode, command.waitError) as number;
             case 'drawPeek': return gpu.drawSync(SyncType.Peek) as number;
             case 'break': return gpu.breakLists(command.mode);

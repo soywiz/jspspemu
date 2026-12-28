@@ -1545,7 +1545,15 @@ export class PspGpu implements Component {
 
     updateStallAddr(displayListId: number, stall: number, defer = false) {
         this.listRunner.runPending();
-        const list = this.listRunner.getById(displayListId);
+        return this.setListStall(this.listRunner.getById(displayListId), stall, defer);
+    }
+
+    updateCurrentStallAddr(stall: number) {
+        this.listRunner.runPending();
+        return this.setListStall(this.listRunner.current, stall, false);
+    }
+
+    private setListStall(list: PspGpuList | undefined, stall: number, defer: boolean) {
         if (!list) return SceKernelErrors.ERROR_INVALID_ID;
         if (list.status === DisplayListStatus.Completed) return SceKernelErrors.ERROR_ALREADY;
         list.updateStall(stall);

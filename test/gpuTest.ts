@@ -40,10 +40,51 @@ import {SceKernelErrors} from "../src/hle/SceKernelErrors";
 import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest} from "../src/emu/ge_list_protocol";
 import {readFileSync} from "fs";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
+import {syscallFixture} from "./hle/syscallFixture";
 
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    for (const interpreted of [false, true]) {
+        for (const remote of [false, true]) {
+            const engine = interpreted ? 'interpreter' : 'JavaScript JIT';
+            it(`updates the active GE list through sceMeAudio on the ${remote ? 'worker' : 'local'} GE and ${engine}`, () => {
+                const {memory, buffer} = createSharedMemory();
+                const {memory: workerMemory} = createSharedMemory(buffer);
+                const context = new EmulatorContext();
+                context.memory = memory;
+                const gpu = context.gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+                const mailbox = GeListMailbox.create();
+                const processor = remote ? new GeListProcessor(workerMemory, new GpuStats(), mailbox, data => {
+                    if (data.kind === 'error') throw new Error(data.message);
+                }, async () => {}, () => {}) : undefined;
+                const client = processor ? new GeListClient({onmessage: null, onmessageerror: null,
+                    postMessage: (request: GeListRequest) => processor.handle(request), close: () => {}},
+                    mailbox, gpu, memory, error => { throw error; }) : undefined;
+                context.setGeBackend(client);
+                const {call} = syscallFixture(interpreted, context);
+                try {
+                    const start = Memory.MAIN_OFFSET + 0x100, next = start + 0x40;
+                    for (const address of [start, next]) {
+                        memory.sw(address | 0x40000000, GpuOpCodes.FINISH << 24);
+                        memory.sw((address + 4) | 0x40000000, GpuOpCodes.END << 24);
+                    }
+                    const first = context.ge.listEnqueue(start, start, -1, null);
+                    const second = context.ge.listEnqueue(next, next, -1, null);
+                    assert.equal(context.ge.listSync(first, SyncType.Peek), DisplayListStatus.Stalling);
+                    call('sceMeAudio', 0xE7F06E2B, 0);
+                    assert.equal(context.ge.listSync(first, SyncType.Peek), DisplayListStatus.Completed);
+                    assert.equal(context.ge.listSync(second, SyncType.Peek), DisplayListStatus.Stalling);
+                    call('sceMeAudio', 0xE7F06E2B, 0);
+                    assert.equal(context.ge.listSync(second, SyncType.Peek), DisplayListStatus.Completed);
+                } finally {
+                    client?.close();
+                    processor?.close();
+                }
+            });
+        }
+    }
+
     it('keeps primitives together across matrix cursor writes and splits them when matrix data changes', () => {
         const op = GpuOpCodes, float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
         const matrices = [

@@ -27,6 +27,7 @@ export interface GeVramChanges {
 export type GeCommand =
     {kind: 'enqueue'; start: number; stall: number; callback: number; head: boolean; sdk: number; bytes: number} |
     {kind: 'stall'; id: number; address: number} |
+    {kind: 'currentStall'; address: number} |
     {kind: 'listStatus'; id: number; mode: SyncType; waitError: number} |
     {kind: 'drawPeek'} |
     {kind: 'break'; mode: number} |

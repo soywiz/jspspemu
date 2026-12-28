@@ -233,6 +233,12 @@ export class GeListClient implements GeInterface {
         return status;
     }
 
+    updateCurrentStallAddr(address: number) {
+        const status = this.command({kind: 'currentStall', address});
+        if (status === 0) this.work++;
+        return status;
+    }
+
     dequeueList(id: number) { return this.command({kind: 'dequeue', id}); }
     breakLists(mode: number) { return this.command({kind: 'break', mode}); }
     continueList(sdk: number) {

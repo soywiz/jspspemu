@@ -86,7 +86,7 @@ export interface PspGameParameters {
 }
 
 export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEnqueue' | 'dequeueList' |
-    'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' |
+    'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' | 'updateCurrentStallAddr' |
     'drawSync' | 'isHostOnlyDraw' | 'continueList' | 'breakLists'> &
     {
         finishRenderTargetWrites(immediate?: DisplayFrameBuffer): boolean;
