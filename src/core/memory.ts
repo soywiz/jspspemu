@@ -154,10 +154,10 @@ export interface WordMmio {
 }
 
 export abstract class Memory {
-    private static readonly beforeVramAccess = new WeakMap<Memory, VramAccess>();
-    // The current worker's page table is host state, outside save states.
+    // The worker callback and page caches belong to the current launch.
+    #beforeVramAccess?: VramAccess;
     #pendingGePages?: Int32Array;
-    private static readonly cleanGePage = new WeakMap<Memory, number>();
+    #cleanGePage = -1;
     // The dynarec can use FastMemory's existing s32 view within this bound only.
     protected directRamEnd = 0;
     get coherentRam() { return this.directRamEnd !== 0; }
@@ -368,8 +368,7 @@ export abstract class Memory {
     setVramAccessHandler(handler?: VramAccess, pendingPages?: Int32Array) {
         this.#pendingGePages = handler && pendingPages?.length === Memory.EDRAM_SIZE / Memory.VRAM_PAGE_SIZE
             ? pendingPages : undefined;
-        if (handler) Memory.beforeVramAccess.set(this, handler);
-        else Memory.beforeVramAccess.delete(this);
+        this.#beforeVramAccess = handler;
     }
 
     canStoreVramWithPages(pages: Int32Array) {
@@ -485,7 +484,7 @@ export abstract class Memory {
         const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd,
             sourceAddress, finish, overwritten: rasterizedHoles?.map(hole => ({...hole})), rasterized: rasterizedHoles !== undefined};
         if (rasterizedHoles) this.hasRasterizedVramWrites = true;
-        Memory.cleanGePage.delete(this);
+        this.#cleanGePage = -1;
         this.pendingVramWrites.set(write, true);
         return write;
     }
@@ -494,14 +493,13 @@ export abstract class Memory {
     // run is safe without downloading any pixels ahead of the GE's current PC.
     // Only deferVramWrite can add hazards. Overwrites and readbacks remove them.
     protected canFetchGeVram(address: number) {
-        if (Memory.beforeVramAccess.has(this)) return false;
-        if (!this.pendingVramWrites.size) return true;
+        if (this.#beforeVramAccess) return false;
         const page = address & ~511;
-        if (Memory.cleanGePage.get(this) === page) return true;
+        if (this.#cleanGePage === page) return true;
         for (const write of this.pendingVramWrites.keys()) {
             if (hasPendingVramBytes(Math.max(page, write.start), Math.min(page + 512, write.end), write)) return false;
         }
-        Memory.cleanGePage.set(this, page);
+        this.#cleanGePage = page;
         return true;
     }
 
@@ -568,7 +566,8 @@ export abstract class Memory {
                                 access: 'read' | 'write' | 'view' = 'view', rows?: DisplayRows) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
             start + size <= Memory.DEFAULT_FRAME_ADDRESS) return;
-        Memory.beforeVramAccess.get(this)?.(start, size, access === 'write', rows);
+        const handler = this.#beforeVramAccess;
+        handler?.(start, size, access === 'write', rows);
         if (!this.pendingVramWrites.size) return;
         for (const write of this.pendingVramWrites.keys()) {
             const address = write.start;
@@ -632,7 +631,7 @@ export abstract class Memory {
     }
 
     protected clearVramWrites() {
-        Memory.cleanGePage.delete(this);
+        this.#cleanGePage = -1;
         for (const write of this.pendingVramWrites.keys()) write.finish();
         this.pendingVramWrites.clear();
         this.hasRasterizedVramWrites = false;
