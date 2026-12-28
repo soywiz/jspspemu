@@ -78,7 +78,8 @@ test('offline launcher handles game fragments and keeps private data out of its 
     }
     const demo = scope + 'samples/lights.pbp';
     assert.equal(await (await request(scope + '#samples/lights.pbp', {mode: 'navigate'})).text(), scope);
-    for (const name of ['app.css', 'app.js', 'emulator_worker.js', 'gpu_worker.js', 'microphone_worklet.js', 'samples/index.json']) {
+    for (const name of ['app.css', 'app.js', 'emulator_worker.js', 'gpu_worker.js', 'wasm_compiler_worker.js',
+        'microphone_worklet.js', 'samples/index.json']) {
         const url = scope + name + '?v=abcd';
         assert.equal(await (await request(url)).text(), url);
     }
@@ -121,7 +122,7 @@ test('a new local build refreshes the offline launcher and workers together unde
     await installed;
     assert.equal(fills.length, 1);
     assert.ok(fills[0].every(request => request.cache === 'reload'));
-    for (const file of ['', 'app.js', 'app.css', 'emulator_worker.js', 'gpu_worker.js']) {
+    for (const file of ['', 'app.js', 'app.css', 'emulator_worker.js', 'gpu_worker.js', 'wasm_compiler_worker.js']) {
         assert.ok(fills[0].some(request => request.url === scope + file), file);
     }
 });
@@ -200,7 +201,7 @@ test('the desktop WebGPU fallback is 4× and the software display is native PSP 
     assert.deepEqual(dimensions('webgpu_canvas'), [480 * 4, 272 * 4]);
 });
 
-test('serves the player and both workers with isolation on esbuild’s preferred port', async () => {
+test('serves the player and its workers with isolation on esbuild’s preferred port', async () => {
     const probe = await esbuild.context({ stdin: { contents: '' } });
     const { port } = await probe.serve({ host: '127.0.0.1' }).finally(() => probe.dispose());
     const address = `http://127.0.0.1:${port}/`;
@@ -221,7 +222,7 @@ test('serves the player and both workers with isolation on esbuild’s preferred
         const bundle = await (await fetch(new URL('app.js', address))).text();
         assert.ok(bundle.includes(revision));
         assert.match(bundle, /date: "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"/);
-        for (const path of ['', 'emulator_worker.js', 'gpu_worker.js']) {
+        for (const path of ['', 'emulator_worker.js', 'gpu_worker.js', 'wasm_compiler_worker.js']) {
             const response = await fetch(new URL(path, address), { method: 'HEAD', signal: AbortSignal.timeout(10000) });
             assert.equal(response.status, 200);
             assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');

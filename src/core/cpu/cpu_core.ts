@@ -12,7 +12,7 @@ import {BitUtils, MathFloat, MathUtils} from "../../global/math";
 import {compareNumbers} from "../../global/array";
 import {Integer64} from "../../global/int64";
 import {Memory, workerWasmMemory} from "../memory";
-import {WasmBlockCache} from "./cpu_wasm_blocks";
+import {WasmBlockCache, type CompileWasmRegions} from "./cpu_wasm_blocks";
 import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
@@ -269,6 +269,7 @@ export class CpuConfig {
     backend: CpuBackend;
     emulateDataCache = true;
     compilation = new CpuCompilationStats();
+    compileWasmRegions?: CompileWasmRegions;
     private dotProduct = vfpuDotBits;
 
     constructor(interpreted = false) { this.backend = interpreted ? 'interpreter' : 'javascript' }
@@ -3035,7 +3036,9 @@ export class InstructionCache {
             this.triedBlocks = true;
             const ram = workerWasmMemory(this.memory) ?? (this.config?.backend === 'wasm' ? this.memory.wasmLayout?.memory : undefined);
             if (ram && this.config && !this.config.interpreted) {
-                try { this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm'); }
+                try {
+                    this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm', this.config.compileWasmRegions);
+                }
                 catch { this.config.compilation.wasmFailures++; }
             }
         }
@@ -3046,17 +3049,18 @@ export class InstructionCache {
         const cached = this.compiledRegions.get(address);
         if (cached) return cached.end;
         const info = this.functionGenerator.getFunctionInfo(address, 0);
-        this.trackRegion(info);
-        blocks.add(info);
+        blocks.add(info, this.trackRegion(info));
         return info.max + 4;
     }
 
     private trackRegion(info: FunctionInfo, loops?: readonly WasmLoop[]) {
+        const words = Int32Array.from(info.instructions, entry => entry.instruction.IDATA);
         this.compiledRegions.set(info.start, {
             end: info.max + 4,
-            words: Int32Array.from(info.instructions, entry => entry.instruction.IDATA),
+            words,
             loops,
         });
+        return words;
     }
 
     private create(address: number, level: number): ICpuFunction {

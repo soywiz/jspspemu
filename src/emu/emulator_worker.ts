@@ -14,7 +14,9 @@ import {Emulator, saveStateSlots} from './emulator';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListClient} from './ge_list_client';
 import {GeListMailbox} from './ge_list_protocol';
+import {playerAssetUrl} from './player_execution';
 import {workerSaveMirror} from './save_mirror_port';
+import {connectWasmCompiler} from './wasm_compiler_client';
 
 Microtask.useMessageChannel = true;
 const reply = (message: EmulatorWorkerReply, transfer: Transferable[] = []) => self.postMessage(message, {transfer});
@@ -82,6 +84,14 @@ class WorkerRuntime {
         emulator.webgpu_canvas = new OffscreenCanvas(0, 0);
         emulator.config.language = launch.language;
         emulator.cpuConfig.backend = launch.backend;
+        if (launch.backend === 'wasm') {
+            const base = self.location.href;
+            try {
+                emulator.cpuConfig.compileWasmRegions = connectWasmCompiler(new Worker(playerAssetUrl('wasm_compiler_worker.js', base, base)));
+            } catch {
+                // Keep using the CPU worker's compiler if workers cannot be nested.
+            }
+        }
         emulator.cpuConfig.vfpuPrecision = launch.precision;
         emulator.cpuConfig.emulateDataCache = launch.emulateDataCache;
         emulator.showSystemMessage = (message, options) => this.showDialog(message, options);

@@ -23,6 +23,7 @@
     "src/emu/global.ts",
     "src/emu/gpu_worker.ts",
     "src/emu/emulator_worker.ts",
+    "src/emu/wasm_compiler_worker.ts",
     "src/app.ts",
     "src/headless.ts",
     "src/at3decoder.ts",

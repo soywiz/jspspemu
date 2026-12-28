@@ -1,7 +1,8 @@
 import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
 import {type CpuState, type FunctionInfo, VCondition, VFPU_CTRL} from './cpu_core';
-import {type DecodedInstruction, Instruction} from './cpu_instruction';
+import {DecodedInstruction, Instruction} from './cpu_instruction';
+import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
     VfpuMathOperation, vfpuPrefixConstant} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
@@ -192,6 +193,36 @@ interface Block {
     targets: number[];
     code: number[];
     syscall: boolean;
+}
+
+export interface WasmCompilerSettings {
+    scratch: number;
+    ramSize: number;
+    vramPagesOffset: number;
+    simd: boolean;
+    pages: number;
+    link: boolean;
+}
+
+export interface WasmCompileRegion {
+    start: number;
+    words: Int32Array;
+    entries: number[];
+}
+
+export interface CompiledWasmModule {
+    module: WebAssembly.Module;
+    entries: number[];
+}
+
+export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmCompileRegion[]) => Promise<CompiledWasmModule[]>;
+
+interface PendingWasmRegion extends WasmCompileRegion {
+    reservation: {owner: number};
+}
+
+function isRegionEntry({instructions, labels}: FunctionInfo, index: number) {
+    return index === 0 || labels[instructions[index].PC] || instructions[index - 2]?.type.hasDelayedBranch;
 }
 
 // Older engines can still dispatch every branch through the shared table.
@@ -1326,6 +1357,48 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     return bytes;
 }
 
+// Compile immutable instruction words so the job can run while the guest
+// writes RAM, changes overlays or restores a save state.
+export class WasmRegionCompiler {
+    private readonly emitter;
+
+    constructor(private settings: WasmCompilerSettings) {
+        const {scratch, ramSize, vramPagesOffset, simd} = settings;
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, true);
+    }
+
+    compile(regions: WasmCompileRegion[]) {
+        const {pages, link} = this.settings;
+        const emitter = this.emitter;
+        const modules: Promise<CompiledWasmModule>[] = [];
+        const usedSlots = new Set<number>();
+        let blocks: Block[] = [];
+        const submit = () => {
+            if (!blocks.length) return;
+            const entries = blocks.map(block => block.pc);
+            modules.push(WebAssembly.compile(moduleBytes(pages, true, emitter, blocks, link)).then(module => ({module, entries})));
+            blocks = [];
+            usedSlots.clear();
+        };
+        for (const {start, words, entries} of regions) {
+            const instructions = Array.from(words, (word, index) => {
+                const pc = start + index * 4;
+                return new DecodedInstruction(new Instruction(pc, word), Instructions.instance.findByData(word, pc));
+            });
+            for (const entry of entries) {
+                const block = emitter.block(instructions, (entry - start) >>> 2, start);
+                if (!block) continue;
+                const index = slot(entry);
+                if (blocks.length === 128 || usedSlots.has(index)) submit();
+                blocks.push(block);
+                usedSlots.add(index);
+            }
+        }
+        submit();
+        return Promise.all(modules);
+    }
+}
+
 // Only the CPU worker enters this dispatcher. It shares RAM with the GE but
 // copies registers at scheduler boundaries so each guest thread keeps its own state.
 export class WasmBlockCache {
@@ -1337,8 +1410,8 @@ export class WasmBlockCache {
     // by full PC so the next dispatch can promote it without recompiling.
     private readonly displaced = new Map<number, (pc: number, budget: number) => [number, number]>();
     private readonly pendingSlots = new Set<number>();
-    // Keep the exact block until linking, then only its owning region PC.
-    private readonly owners = new Map<number, number | Block>();
+    // Keep the pending block or region reservation until installation.
+    private readonly owners = new Map<number, number | {owner: number}>();
     private readonly emitter: BlockEmitter;
     private readonly imports: WebAssembly.Imports;
     private readonly registers: Int32Array;
@@ -1351,10 +1424,14 @@ export class WasmBlockCache {
     private readonly run: (pc: number, budget: number) => number;
     private pending: Block[] = [];
     private timer?: ReturnType<typeof setTimeout>;
+    private readonly compilerSettings?: WasmCompilerSettings;
+    private pendingRegions: PendingWasmRegion[] = [];
+    private regionTimer?: ReturnType<typeof setTimeout>;
     private disabled = false;
     private active?: CpuState;
 
-    constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false) {
+    constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false,
+                private compileRegions?: CompileWasmRegions) {
         this.pages = ram.buffer.byteLength / 65536;
         this.usesMemoryBus = ram.buffer instanceof ArrayBuffer;
         const scratch = savedBufferLength(ram.buffer);
@@ -1372,8 +1449,11 @@ export class WasmBlockCache {
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
         this.vramPages = workerVramPages(memory);
-        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages?.byteOffset ?? 0,
-            supportsWasmSimd(), compileSyscalls, !this.usesMemoryBus);
+        const ramSize = memory.mainRamSize, vramPagesOffset = this.vramPages?.byteOffset ?? 0, simd = supportsWasmSimd();
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus);
+        if (compileRegions && compileSyscalls && !this.usesMemoryBus) {
+            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link};
+        }
         const env: WebAssembly.ModuleImports = {
             ram, table: this.table,
             // Scalar conversions must update FCR31 even when normal
@@ -1479,13 +1559,16 @@ export class WasmBlockCache {
         if (!this.usesMemoryBus) env.vramStore = vramStore;
     }
 
-    add(info: FunctionInfo) {
+    add(info: FunctionInfo, words?: Int32Array) {
         if (this.disabled || info.start < Memory.MAIN_OFFSET) return;
-        const {instructions, labels} = info;
+        if (words && this.compilerSettings && this.compileRegions) {
+            this.queueRegion(info, words);
+            return;
+        }
+        const {instructions} = info;
         for (let i = 0; i < instructions.length; i++) {
             const pc = instructions[i].PC;
-            if (i && !labels[pc] && !instructions[i - 2]?.type.hasDelayedBranch) continue;
-            if (this.owners.has(pc)) continue;
+            if (!isRegionEntry(info, i) || this.owners.has(pc)) continue;
             const block = this.emitter.block(instructions, i, info.start);
             if (!block) continue;
             // Element segments in one instance must not overwrite each other.
@@ -1498,7 +1581,73 @@ export class WasmBlockCache {
         if (this.pending.length && !this.timer) this.timer = setTimeout(() => void this.flush(), 32);
     }
 
+    private queueRegion(info: FunctionInfo, words: Int32Array) {
+        const reservation = {owner: info.start};
+        const entries: number[] = [];
+        for (let i = 0; i < info.instructions.length; i++) {
+            const pc = info.instructions[i].PC;
+            if (!isRegionEntry(info, i) || this.owners.has(pc)) continue;
+            this.owners.set(pc, reservation);
+            entries.push(pc);
+        }
+        if (!entries.length) return;
+        this.pendingRegions.push({start: info.start, words, entries, reservation});
+        if (this.pendingRegions.length >= 24) void this.flushRegions();
+        else this.regionTimer ??= setTimeout(() => void this.flushRegions(), 4);
+    }
+
+    private async flushRegions() {
+        if (this.regionTimer !== undefined) clearTimeout(this.regionTimer);
+        this.regionTimer = undefined;
+        let pending = this.pendingRegions;
+        this.pendingRegions = [];
+        const settings = this.compilerSettings!;
+        try {
+            while (pending.length && !this.disabled) {
+                const reservations = new Map<number, {owner: number}>();
+                const regions: WasmCompileRegion[] = [];
+                for (const {start, words, entries, reservation} of pending) {
+                    const current = entries.filter(pc => this.owners.get(pc) === reservation);
+                    if (!current.length) continue;
+                    regions.push({start, words, entries: current});
+                    for (const pc of current) reservations.set(pc, reservation);
+                }
+                if (!regions.length) return;
+                let modules: CompiledWasmModule[] | undefined;
+                if (this.compileRegions) {
+                    try { modules = await this.compileRegions(settings, regions); }
+                    catch { this.compileRegions = undefined; }
+                }
+                modules ??= await new WasmRegionCompiler(settings).compile(regions);
+                if (this.disabled) return;
+                const retry = new Set<number>();
+                for (const {module, entries} of modules) {
+                    // A table element segment installs all entries at once.
+                    // Recompile the survivors if even one reservation expired.
+                    if (!entries.every(pc => this.owners.get(pc) === reservations.get(pc))) {
+                        for (const pc of entries) retry.add(pc);
+                        continue;
+                    }
+                    for (const pc of entries) this.retainSlot(slot(pc));
+                    new WebAssembly.Instance(module, this.imports);
+                    for (const pc of entries) {
+                        this.owners.set(pc, reservations.get(pc)!.owner);
+                        this.entries[slot(pc)] = pc;
+                    }
+                }
+                for (const [pc, token] of reservations) {
+                    if (!retry.has(pc) && this.owners.get(pc) === token) this.owners.delete(pc);
+                }
+                if (!retry.size) return;
+                pending = pending.map(region => ({...region, entries: region.entries.filter(pc => retry.has(pc))}));
+            }
+        } catch {
+            this.disabled = true;
+        }
+    }
+
     async flush() {
+        if (this.pendingRegions.length) await this.flushRegions();
         if (this.timer !== undefined) clearTimeout(this.timer);
         this.timer = undefined;
         if (!this.pending.length || this.disabled) return;
@@ -1569,6 +1718,9 @@ export class WasmBlockCache {
             this.pendingSlots.clear();
             if (this.timer !== undefined) clearTimeout(this.timer);
             this.timer = undefined;
+            this.pendingRegions = [];
+            if (this.regionTimer !== undefined) clearTimeout(this.regionTimer);
+            this.regionTimer = undefined;
         }
         for (const [pc, value] of this.owners) {
             if (!removed || removed.has(typeof value === 'number' ? value : value.owner)) this.unlink(pc);

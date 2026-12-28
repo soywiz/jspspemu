@@ -1,5 +1,5 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
-import {supportsWasmSimd, supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
+import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
 import {getVectorRegs, VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
@@ -55,6 +55,63 @@ describe('shared worker CPU blocks', () => {
         state.setPC(entry);
         assert.equal(state.icache.blocks!.execute(state, 1), false);
         run(11);
+    });
+
+    it('recompiles the survivors of an in-flight Wasm module after code is replaced', async () => {
+        const {state, memory} = setup([0x2402002a, 0x03e00008, 0]);
+        const survivor = entry + 0x400;
+        memory.sw(survivor, 0x2402000c);
+        memory.sw(survivor + 4, 0x03e00008);
+        memory.sw(survivor + 8, 0);
+        state.config.backend = 'wasm';
+        let resume!: () => void;
+        const inFlight = new Promise<void>(resolve => { resume = resolve; });
+        const batches: number[][] = [];
+        state.config.compileWasmRegions = async (settings, regions) => {
+            batches.push(regions.flatMap(region => region.entries));
+            const first = batches.length === 1;
+            const modules = await new WasmRegionCompiler(settings).compile(regions);
+            if (first) await inFlight;
+            return modules;
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        state.icache.prepareWasmRegion(survivor, blocks);
+        const original = blocks.flush();
+        assert.equal(batches[0].join(), [entry, survivor].join());
+        assert.equal(blocks.execute(state, 16), false);
+
+        memory.sw(entry, 0x24020007);
+        state.icache.invalidateLine(entry);
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        resume();
+        await original;
+
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 7);
+        state.setPC(survivor);
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 12);
+        assert.equal(batches.map(batch => batch.join()).join(';'), `${entry},${survivor};${entry};${survivor}`);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
+    it('installs Wasm locally when the compiler worker fails', async () => {
+        const {state} = setup([0x2402002a, 0x03e00008, 0]);
+        state.config.backend = 'wasm';
+        let requests = 0;
+        state.config.compileWasmRegions = async () => {
+            requests++;
+            throw new Error('compiler worker closed');
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.equal(requests, 1);
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+        assert.equal(state.config.compilation.javascript.count, 0);
     });
 
     it('can execute Wasm-mode callbacks when no Wasm allocation is available', () => {
@@ -2109,7 +2166,7 @@ describe('shared worker CPU blocks', () => {
         state.getFunction(entry).execute(state);
         const blocks = state.icache.blocks!;
         const emitted = blocks['owners'].get(entry);
-        assert.ok(typeof emitted === 'object' && emitted.code.some((byte, i, code) =>
+        assert.ok(typeof emitted === 'object' && 'code' in emitted && Array.isArray(emitted.code) && emitted.code.some((byte, i, code) =>
             byte === 0xfd && code[i + 1] === 0xe6 && code[i + 2] === 1)); // f32x4.mul
         await blocks.flush();
 

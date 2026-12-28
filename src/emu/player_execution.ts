@@ -11,7 +11,7 @@ export function playerAssetUrl(filename: string, base = document.baseURI,
     return url;
 }
 
-// Unversioned servers reuse app.js and the two worker URLs. Reinstall their
+// Unversioned servers reuse app.js and the worker URLs. Reinstall their
 // offline copy as a set even when only the bundled TypeScript has changed.
 export function playerServiceWorkerUrl(buildDate: string, base?: string, script?: string) {
     const url = playerAssetUrl('service-worker.js', base, script);
