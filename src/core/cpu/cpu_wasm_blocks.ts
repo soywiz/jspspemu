@@ -1146,12 +1146,19 @@ class BlockEmitter {
             case 'seh': return this.write(rd, [...this.read(rt), Op.Extend16S]);
             case 'mflo': return this.write(rd, this.read(lo));
             case 'mfhi': return this.write(rd, this.read(hi));
+            case 'mtlo': return this.write(lo, this.read(rs));
+            case 'mthi': return this.write(hi, this.read(rs));
             case 'div': case 'divu': return this.divide(rs, rt, op === 'div');
             case 'swl': case 'swr': return transfer(op === 'swl' ? Transfer.StoreWordLeft : Transfer.StoreWordRight,
                 rt, [...this.read(rs), ...constant(imm16), Op.Add]);
-            case 'mult': case 'multu': {
-                const extend = op === 'mult' ? Op.ExtendS : Op.ExtendU;
-                return this.write(lo, [...this.read(rs), extend, ...this.read(rt), extend, Op.I64Mul], Op.I64Store);
+            case 'mult': case 'multu': case 'madd': case 'maddu': case 'msub': case 'msubu': {
+                const extend = op === 'mult' || op === 'madd' || op === 'msub' ? Op.ExtendS : Op.ExtendU;
+                const product = [...this.read(rs), extend, ...this.read(rt), extend, Op.I64Mul];
+                if (op === 'mult' || op === 'multu') return this.write(lo, product, Op.I64Store);
+                // Consecutive LO and HI words form the little-endian 64-bit accumulator.
+                const accumulator = [Op.Const, 0, Op.I64Load, 2, ...this.offsets[lo]];
+                const arithmetic = op === 'madd' || op === 'maddu' ? Op.I64Add : Op.I64Sub;
+                return this.write(lo, [...accumulator, ...product, arithmetic], Op.I64Store);
             }
         }
     }

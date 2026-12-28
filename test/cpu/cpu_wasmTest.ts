@@ -26,16 +26,15 @@ describe('shared worker CPU blocks', () => {
 
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
-            0x2402002a, // addiu v0, zero, 42
-            0x00400011, // mthi v0
-            0x00001810, // mfhi v1
+            0x3c02f000, // lui v0, 0xf000
+            0x00401817, // clo v1, v0
             0x03e00008, // jr ra
             0x24630001, // addiu v1, v1, 1
         ]);
         state.config.backend = 'wasm';
         state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
         state.nPC = entry + 0x400; // A prior JavaScript dispatch saved only PC.
-        const run = (expected = 43) => {
+        const run = (expected = 5) => {
             CpuExecutor.executeAtPC(state);
             assert.equal(state.getGPR(3), expected);
             assert.equal(state.config.compilation.javascript.count, 0);
@@ -43,18 +42,17 @@ describe('shared worker CPU blocks', () => {
         run();
         await state.icache.blocks!.flush();
         state.setPC(entry);
-        state.HI = 0;
         state.setGPR(3, 0);
         assert.ok(state.icache.blocks!.execute(state, 1));
         assert.equal(state.PC, entry + 4);
         assert.equal(state.nPC, entry + 8);
         run();
 
-        memory.sw(entry, 0x2402000a); // addiu v0, zero, 10
+        memory.sw(entry, 0x3c02ffe0); // lui v0, 0xffe0
         state.icache.invalidateLine(entry);
         state.setPC(entry);
         assert.equal(state.icache.blocks!.execute(state, 1), false);
-        run(11);
+        run(12);
     });
 
     it('recompiles the survivors of an in-flight Wasm module after code is replaced', async () => {
@@ -1035,6 +1033,43 @@ describe('shared worker CPU blocks', () => {
             assert.ok(blocks.execute(state, 3));
             assert.equal(state.PC, state.RA);
             assert.equal(expected.join(), expected.map((_, i) => memory.lbu(base + i)).join());
+        }
+    });
+
+    it('executes all multiply-accumulate forms and HI/LO moves in native Wasm', async () => {
+        for (const [opcode, unsigned, subtract] of [
+            [0x1c, false, false], [0x1d, true, false], [0x2e, false, true], [0x2f, true, true],
+        ] as const) {
+            const {state} = setup([
+                0x00800011, // mthi r4
+                0x00a00013, // mtlo r5
+                0x03e00008, // jr ra
+                0x00c70000 | opcode, // madd/maddu/msub/msubu r6, r7
+            ]);
+            state.config.backend = 'wasm';
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            for (const [hi, lo, left, right] of [
+                [0, 0, -1, 2],
+                [0x7fffffff, -1, 1, 1],
+                [-1, -1, -1, -1],
+                [0, 0, 0x80000000, -1],
+            ]) {
+                state.setPC(entry);
+                state.setGPR(4, hi);
+                state.setGPR(5, lo);
+                state.setGPR(6, left);
+                state.setGPR(7, right);
+                const operand = (value: number) => BigInt(unsigned ? value >>> 0 : value | 0);
+                const accumulator = (BigInt(hi >>> 0) << BigInt(32)) | BigInt(lo >>> 0);
+                const product = operand(left) * operand(right);
+                const bits = accumulator + (subtract ? -product : product);
+                assert.ok(blocks.execute(state, 4));
+                assert.equal(state.PC, state.RA);
+                assert.equal(state.LO, Number(BigInt.asIntN(32, bits)));
+                assert.equal(state.HI, Number(BigInt.asIntN(32, bits >> BigInt(32))));
+            }
         }
     });
 
