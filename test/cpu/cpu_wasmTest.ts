@@ -504,6 +504,58 @@ describe('shared worker CPU blocks', () => {
         assert.equal(stores.join(), [alias, alias + 4, alias + 8, alias + 12].join());
     });
 
+    it('keeps grouped VRAM stores direct until the GE takes ownership', async () => {
+        const {state, memory} = setup([
+            0xac820000, // sw r2, 0(r4)
+            0xe4800004, // swc1 f0, 4(r4)
+            0xac830008, // sw r3, 8(r4)
+            0x8c85000c, // lw r5, 12(r4)
+            0xac850010, // sw r5, 16(r4)
+            0x03e00008, // jr ra
+            0,          // nop
+        ]);
+        state.setGPR(4, entry + 0x100);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+
+        const start = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_PAGE_SIZE;
+        const alias = start | 0x40000000;
+        const pages = workerVramPages(memory)!;
+        const store = memory.sw.bind(memory), load = memory.lw.bind(memory);
+        const busWrites: number[] = [];
+        store(start + 12, 42);
+        const owned: number[] = [];
+        memory.setVramAccessHandler((address, size, writing) => {
+            assert.equal(size, 4);
+            assert.ok(writing);
+            owned.push(address);
+        }, pages);
+        memory.lw = address => {
+            assert.equal(address, alias + 12);
+            assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start, end: start + 12}]));
+            const value = load(address);
+            Atomics.store(pages, 1, 1);
+            return value;
+        };
+        memory.sw = (address, value) => {
+            busWrites.push(address);
+            store(address, value);
+        };
+        memory.takeCpuVramWriteRanges();
+        state.setPC(entry);
+        state.setGPR(4, alias);
+        state.setGPR(2, 123);
+        state.setGPR(3, 456);
+        state.fpr_i[0] = 0xffc00012;
+        assert.ok(blocks.execute(state, 7));
+        assert.equal(busWrites.join(), String(alias + 16));
+        assert.equal(owned.join(), String(start + 16));
+        assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start: start + 16, end: start + 20}]));
+        memory.setVramAccessHandler();
+        assert.equal([0, 4, 8, 12, 16].map(offset => load(start + offset) >>> 0).join(), [123, 0xffc00012, 456, 42, 42].join());
+    });
+
     for (const [mnemonic, opcode, first, last] of [
         ['lh', 0x84000000, -32767, -4], ['lhu', 0x94000000, 32769, 65532],
     ] as const) {

@@ -236,10 +236,10 @@ class BlockEmitter {
         }
         const store = [...get(2), ...this.read(index), ...constant(op), Op.Call, 1];
         return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
-            Op.Else, ...(op === Op.Store ? this.storeVramWord(index, store) : store), Op.End];
+            Op.Else, ...(op === Op.Store ? this.storeVramWord(index) : store), Op.End];
     }
 
-    private storeVramWord(index: number, fallback: number[]) {
+    private storeVramWord(index: number) {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         // Keep the MMIO bit in the bounds check. The bus must also handle
         // translated banks and any word the GE can still supply.
@@ -259,7 +259,7 @@ class BlockEmitter {
             ...writeEnd, Op.Eqz, Op.If, voidType, ...this.write(vramWriteStart, address), Op.End,
             ...address, ...this.read(index), Op.Store, 2, ...unsignedLeb(guestMemoryBase),
             ...this.write(vramWriteEnd, [...address, ...constant(4), Op.Add]),
-            Op.Else, ...fallback, Op.End,
+            Op.Else, ...get(2), ...this.read(index), ...constant(Op.Store), Op.Call, 1, Op.End,
         ];
     }
 
@@ -341,7 +341,7 @@ class BlockEmitter {
             const index = instruction.rt + (type.name.endsWith('c1') ? 32 : 0);
             const address = [...this.read(rs), ...constant(instruction.imm16), Op.Add];
             if (loads[type.name]) code.push(...this.write(index, [...address, ...constant(Op.Load), Op.Call, 0]));
-            else code.push(...address, ...this.read(index), ...constant(Op.Store), Op.Call, 1);
+            else code.push(...address, ...put(2), ...this.storeVramWord(index));
         }
         code.push(Op.End);
         return {code, count};
