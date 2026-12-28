@@ -52,6 +52,45 @@ function replaceStateHeader(data: ArrayBuffer, metadata: unknown, length: number
 }
 
 describe('save states', () => {
+    it('holds the guest clock and VBlank while the player is paused', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        const {clock} = emulator.context.threadManager;
+        let vblanks = 0;
+        emulator.display.vblank.add(() => vblanks++);
+        try {
+            await waitAsync(40);
+            assert.ok(vblanks > 0);
+            emulator.setPaused(true);
+            emulator.setPaused(true);
+            let timerFired = false;
+            clock.schedule(500, () => { timerFired = true; });
+            const pausedTime = clock.eventMicroseconds;
+            const pausedVblanks = vblanks;
+            await waitAsync(60);
+            assert.equal(clock.eventMicroseconds, pausedTime);
+            assert.equal(vblanks, pausedVblanks);
+            assert.equal(timerFired, false);
+
+            const releaseSnapshot = emulator.context.threadManager.pauseForSnapshot();
+            emulator.setPaused(false);
+            await waitAsync(30);
+            assert.equal(vblanks, pausedVblanks);
+            releaseSnapshot();
+            await waitAsync(40);
+            assert.ok(vblanks > pausedVblanks);
+            assert.equal(timerFired, true);
+
+            emulator.setPaused(true);
+            emulator.stop();
+            emulator.setPaused(false);
+            await waitAsync(30);
+            assert.equal(emulator.context.threadManager.running, false);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('keeps fast-forward local to the player and waits for submitted draws before advancing an idle clock', () => {
         const {emulator, context, bindings} = freshHleRuntime();
         const clock = context.threadManager.clock;

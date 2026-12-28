@@ -195,6 +195,7 @@ export class Html5Audio2 {
     private channels = new Map<number, Audio2Channel>();
     private tempo = new AudioTempo();
     private context: AudioContext | null = null;
+    private paused = false;
 
     constructor() {
         try {
@@ -211,7 +212,7 @@ export class Html5Audio2 {
 
             const ctx = this.context
 
-            if (ctx != null) {
+            if (ctx != null && !this.paused) {
                 // If already created the audio context, we try to resume it
                 ctx.resume()
 
@@ -231,6 +232,13 @@ export class Html5Audio2 {
         document.addEventListener("keydown", unlock, true)
         document.addEventListener("touchstart", unlock, true)
         document.addEventListener("mousedown", unlock, true)
+    }
+
+    setPaused(paused: boolean) {
+        if (this.paused === paused) return;
+        this.paused = paused;
+        const operation = paused ? this.context?.suspend() : this.context?.resume();
+        void operation?.catch(error => console.warn('Could not change game audio playback', error));
     }
 
     getChannel(id: number): Audio2Channel {

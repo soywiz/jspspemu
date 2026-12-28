@@ -261,6 +261,7 @@ class WorkerRuntime {
             case 'gpsInput': this.emulator.gps.receive(request.input); break;
             case 'language': this.emulator.config.language = request.language; break;
             case 'fastForward': this.emulator.setFastForward(request.enabled); break;
+            case 'pause': this.emulator.setPaused(request.paused); break;
             case 'powerSwitch': this.emulator.pressPowerSwitch(); break;
             case 'precision': this.emulator.cpuConfig.vfpuPrecision = request.precision; break;
             case 'dataCache':

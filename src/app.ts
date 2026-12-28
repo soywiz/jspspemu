@@ -252,6 +252,7 @@ function showHome(home: boolean) {
     closeGame.hidden = !playing;
     element('resume-title').textContent = game.textContent;
     controller?.setMenuOpen(home);
+    if (playing) controller?.setPaused(home);
     updateTouchControls();
     wakeBar();
     if (home) {

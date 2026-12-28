@@ -48,13 +48,14 @@ export class EmulatorController {
     private touch: Html5Touch;
     private menuOpen = false;
     private dialogOpen = false;
+    private readonly audio = new Html5Audio2();
     private debugOverlay: DebugOverlay;
     private canvasFrames = 0;
     onStandby?: () => void;
 
     private constructor(private emulator: Emulator, private driver: WebGpuPspDrawDriver | WorkerPspDrawDriver,
                         canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
-        const audio = new Html5Audio2();
+        const {audio} = this;
         let frameContext: Emulator['context'] | undefined;
         let workerContext: Emulator['context'] | undefined;
         let showingWebGpu = false;
@@ -175,6 +176,7 @@ export class EmulatorController {
     stop() {
         this.debugOverlay.setGameActive(false);
         this.emulator.stop();
+        this.setPaused(false);
     }
 
     showDeveloperTools(visible: boolean) {
@@ -187,6 +189,10 @@ export class EmulatorController {
 
     setLanguage(language: PspLanguages) { this.emulator.config.language = language; }
     setFastForward(enabled: boolean) { this.emulator.setFastForward(enabled); }
+    setPaused(paused: boolean) {
+        this.emulator.setPaused(paused);
+        this.audio.setPaused(paused);
+    }
     pressPowerSwitch() { this.emulator.pressPowerSwitch(); }
 
     setMenuOpen(open: boolean) {

@@ -167,6 +167,32 @@ export class Emulator {
         });
     }
 
+    private pauseRequested = false;
+    private playerPause?: {startedAt: number; resumeDispatch: () => void};
+
+    setPaused(paused: boolean) {
+        this.pauseRequested = paused;
+        this.updatePlayerPause();
+    }
+
+    private updatePlayerPause() {
+        const pause = this.playerPause;
+        if (!this.threadManager?.running || this.pauseRequested === !!pause) return;
+        const {clock} = this.threadManager;
+        if (this.pauseRequested) {
+            // An in-flight snapshot may still need a guest timer to finish I/O.
+            if (this.stateOperationRunning) return;
+            this.playerPause = {startedAt: performance.now(), resumeDispatch: this.threadManager.pauseForSnapshot()};
+            clock.setPlayerPaused(true);
+            this.controller.pauseHostSampling();
+        } else if (pause) {
+            this.playerPause = undefined;
+            clock.setPlayerPaused(false);
+            if (!this.isPowerSuspended) this.controller.resumeHostSampling(performance.now() - pause.startedAt);
+            pause.resumeDispatch();
+        }
+    }
+
     private readonly automaticRam: boolean;
 	constructor(memory?: Memory, private readonly storageKey = 'psp_storage', private readonly followHostTime = false) {
         this.automaticRam = !memory;
@@ -340,7 +366,10 @@ export class Emulator {
         if (this.isPowerSuspended) throw new Error('Resume the PSP before saving or loading a state.');
         this.stateOperationRunning = true;
         try { await operation(); }
-        finally { this.stateOperationRunning = false; }
+        finally {
+            this.stateOperationRunning = false;
+            this.updatePlayerPause();
+        }
     }
 
     private async atStateBoundary(operation: (vblankEnd: boolean) => StateBoundaryResult | Promise<StateBoundaryResult>,
@@ -433,6 +462,8 @@ export class Emulator {
         this.context.http?.stop();
         this.threadManager.unregister()
         sleep?.resumeDispatch();
+        this.playerPause?.resumeDispatch();
+        this.playerPause = undefined;
         this.netManager.leaveAdhocGroup()
         this.netManager.leaveInfrastructure()
 	}
@@ -441,7 +472,7 @@ export class Emulator {
     private doFrame = () => {
         this.frameRequest = requestAnimationFrame(this.doFrame)
         Microtask.queueExecuteNow(() => {
-            if (this.isPowerSuspended) return;
+            if (this.isPowerSuspended || this.playerPause) return;
             this.display.frame()
             this.audio.frame()
             this.threadManager.frame()
@@ -530,7 +561,8 @@ export class Emulator {
             this.moduleManager.getByName('scePower').getInstance(scePower)!.resumeSystemEventsPhase0();
         });
         this.display.resumeHostTimers(sleep.waitingForVblankEnd, elapsed);
-        this.controller.resumeHostSampling(elapsed);
+        if (this.playerPause) this.playerPause.startedAt = sleep.startedAt;
+        else this.controller.resumeHostSampling(elapsed);
         for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
         this.rtcAlarmModule?.updateAlarmAfterWake();
         sleep.resumeDispatch();
@@ -723,6 +755,7 @@ export class Emulator {
         this.onRuntimeStarted?.();
         this.audio.register()
         this.threadManager.register()
+        this.updatePlayerPause();
 
         this.doFrame()
 	}

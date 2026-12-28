@@ -328,6 +328,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             replies.clear();
         }
         for (const channel of session.audio) this.audio.stopChannel(channel);
+        this.audio.setPaused(false);
         this.dialogs.dismissAll();
         cancelAnimationFrame(this.frame);
         this.keyboard.unregister();
@@ -354,6 +355,10 @@ export class WorkerEmulatorController implements DebugRenderer {
 
     clearTouchControls() { this.touch.clear(); }
     setFastForward(enabled: boolean) { this.sendCpu({kind: 'fastForward', enabled}); }
+    setPaused(paused: boolean) {
+        this.audio.setPaused(paused);
+        this.sendCpu({kind: 'pause', paused});
+    }
     pressPowerSwitch() { this.sendCpu({kind: 'powerSwitch'}); }
     setLanguage(language: PspLanguages) {
         this.language = language;

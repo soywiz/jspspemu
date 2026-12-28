@@ -18,6 +18,7 @@ export class KernelClock {
     // Host-only wakeups do not belong in a saved PSP timer queue.
     private static readonly playbackTimers = new WeakMap<KernelClock, ReturnType<typeof setTimeout>>();
     private static readonly unthrottled = new WeakMap<KernelClock, () => boolean>();
+    private static readonly pausedByPlayer = new WeakSet<KernelClock>();
     private static readonly cancelScheduled = registerStateCallback('clock.cancelScheduled', ({clock, timer}: {clock: KernelClock, timer: Timer}) => {
         const index = clock.timers.indexOf(timer);
         if (index < 0) return;
@@ -78,7 +79,7 @@ export class KernelClock {
     }
 
     advanceMicroseconds(microseconds: number) {
-        if (this.suspendedForPower) return;
+        if (this.suspendedForPower || KernelClock.pausedByPlayer.has(this)) return;
         this.cycles += microseconds * CYCLES_PER_MICROSECOND;
     }
 
@@ -107,7 +108,7 @@ export class KernelClock {
     }
 
     runDue() {
-        if (this.timeUntilDeadline > 0 || this.suspendedForPower) return false;
+        if (this.timeUntilDeadline > 0 || this.suspendedForPower || KernelClock.pausedByPlayer.has(this)) return false;
         const timer = this.timers.shift()!;
         this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
         timer.run();
@@ -140,7 +141,7 @@ export class KernelClock {
     }
 
     idle() {
-        if (this.suspendedForPower) return;
+        if (this.suspendedForPower || KernelClock.pausedByPlayer.has(this)) return;
         const timer = this.timers[0];
         // Skip the wall-clock sleep, preserving VBlank, audio and all earlier
         // device deadlines. The scheduler still dispatches one event at a time.
@@ -223,6 +224,13 @@ export class KernelClock {
         this.resetHostTiming();
         this.suspendedForPower = suspended;
         if (!suspended) this.wakeScheduler();
+    }
+
+    setPlayerPaused(paused: boolean) {
+        this.leaveIdle();
+        this.resetHostTiming();
+        if (paused) KernelClock.pausedByPlayer.add(this);
+        else KernelClock.pausedByPlayer.delete(this);
     }
 
     stop() {
