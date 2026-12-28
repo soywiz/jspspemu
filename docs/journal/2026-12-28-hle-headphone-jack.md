@@ -13,7 +13,8 @@ The obfuscated PSP catalog associates 0x3032943A with the headphone getter by ma
 ## Verification
 
 - The new fixture failed in JavaScript JIT and interpreter because the original Syscon getter had no export. Both modes now verify the initial and live jack state, both Syscon revisions, HPRM detection, GPIO arguments and GP, duplicate levels and callback removal. The LoadExec fixture reads the connected jack again from the replacement guest.
-- The build passed 1,144 unit tests and 12 web server checks. The captured `ctrl/ctrl`, `ctrl/sampling/sampling`, `power/power`, `umd/callbacks/umd` and `modules/loadexec/loader` tests passed in JavaScript JIT, interpreter and Wasm.
+- The published build at `d8df4eaa` passed 1,145 unit tests and 12 web server checks. The captured `ctrl/ctrl`, `ctrl/sampling/sampling`, `power/power`, `umd/callbacks/umd` and `modules/loadexec/loader` tests passed in JavaScript JIT, interpreter and Wasm.
+- The six full JIT shards at `7bf22713`, before the concurrent Wasm rebase, passed 810/811 with Deno 2.9.9 and macOS WebGPU. The results were 244/244, 113/114, 114/114, 113/113, 113/113 and 113/113. `threads/scheduling/callcosts` hit the known ATRAC scheduling variance and passed in the first isolated repeat on the same bundle. Alternating the published `d8df4eaa` with the earlier `c3ad8901` produced one pass in three runs on each revision. Both showed the same 50–90% bucket for the slow thread during the second mono decode against the PSP capture's expectation of over 90%. [Earlier timing investigation](2026-12-28-hle-http-proxy-auth.md)
 - The pinned raw review remains at 408 entries. Its `sceSyscon/0x672B79E8` row identifies the callback in `sceSyscon_driver`. It had previously classified the device as unavailable.
 
 ## Execution metadata
