@@ -37,10 +37,17 @@ const HARDWARE_REQUEST_SUSPEND = 2;
 const POWER_SWITCH_CALLBACK = 1;
 const POWER_SWITCH_TRANSITION = 2;
 const SUSPEND_EVENTS = 0xff00;
+const RESUME_EVENTS = 0xff0000;
 const SUSPEND_QUERY = 0x100;
 const SUSPEND_CANCELED = 0x101;
 const SUSPEND_START = 0x102;
 const DEFAULT_WAKEUP_CONDITION = 8;
+const SYSCON_CLOCK_PERIOD_US = 500_000;
+const POWER_EVENT_FRAME_SIZE = 0x1a0;
+const POWER_EVENT_NAME_OFFSET = 0x140;
+const POWER_EVENT_NAME_STRIDE = 12;
+const POWER_EVENT_NAMES = ['query', 'phase2', 'phase1', 'freeze', 'phase0', 'melt', 'completed'] as const;
+const enum PowerEventName { Query, Phase2, Phase1, Freeze, Phase0, Melt, Completed }
 const enum IdlePhase { Registered, Counting, Expired }
 type PowerLockOwner = 'user' | 'kernel';
 type PowerPhase = 'preparing' | 'sleeping' | 'resuming';
@@ -86,6 +93,9 @@ export class scePower {
     private requestWaiters?: KernelWaitQueue<void>;
     private nextRequestWaiters?: KernelWaitQueue<void>;
     private lockWaiters?: KernelWaitQueue<void>;
+    private systemEventWorker?: Thread;
+    private sysconBeforeSuspend?: number;
+    private resumeEventsStarted?: boolean;
 
     private idleTime() {
         return Math.floor(this.context.threadManager.clock.microseconds);
@@ -266,7 +276,7 @@ export class scePower {
         if (this.phase !== 'sleeping') return;
         this.phase = 'resuming';
         this.resumeCount = (this.resumeCount ?? 0) + 1;
-        this.context.powerDevice?.resume();
+        const vblankDelay = this.context.powerDevice?.resume() ?? RESUME_SETTLE_US;
         this.switchRelease?.();
         this.switchRelease = undefined;
         if (this.context.powerSwitchPressed) this.notifySwitch(false);
@@ -276,7 +286,7 @@ export class scePower {
         locks.user += this.lockWaiters?.entries.length ?? 0;
         this.lockWaiters?.finishAll(0, 0x7f);
         this.notifyPowerChange();
-        this.context.threadManager.clock.schedule(RESUME_SETTLE_US, scePower.finishResume(this));
+        this.context.threadManager.clock.schedule(this.systemEventWorker ? vblankDelay : RESUME_SETTLE_US, scePower.finishResume(this));
     }
 
     private releaseSwitch() {
@@ -311,16 +321,24 @@ export class scePower {
         if (!this.phase) {
             if (!this.scePowerIsRequest() || this.powerLocks?.user || this.powerLocks?.kernel) return;
             this.phase = 'preparing';
-            if (!this.querySuspendHandlers()) {
+            if (!this.openSystemEvents() || !this.querySuspendHandlers()) {
+                this.closeSystemEvents();
                 this.phase = undefined;
                 this.hardwareSuspend = false;
                 this.softwareSuspend = false;
                 this.requestWaiters?.finishAll(0, 0x7f);
                 return;
             }
+            this.dispatchSystemPowerEvent(SUSPEND_EVENTS, 0x210, PowerEventName.Phase2);
             this.powerFlags = (this.powerFlags ?? 0) | PowerFlagsSet.Suspending;
             this.notifyPowerChange();
-        } else if (!this.powerLocks?.kernel && !this.context.memoryManager.volatileMemory.inUse &&
+            this.dispatchSystemPowerRange(SUSPEND_EVENTS, 0x20f, -1, PowerEventName.Phase2);
+            this.sysconBeforeSuspend = this.sysconClock();
+            if (this.systemEventWorker) {
+                this.withInterruptsMasked(() => this.dispatchSystemPowerEvent(SUSPEND_EVENTS, 0x400, PowerEventName.Phase1));
+            }
+        } else if (this.openSystemEvents() && this.pollSuspendHandlers() &&
+                !this.powerLocks?.kernel && !this.context.memoryManager.volatileMemory.inUse &&
                 !this.suspendCallbacksPending() && this.context.powerDevice?.suspend()) {
             this.phase = 'sleeping';
             return;
@@ -328,8 +346,9 @@ export class scePower {
         this.scheduleSuspend();
     }
 
-    private querySuspendHandlers() {
-        const {interruptManager, memory, memoryManager, moduleManager, threadManager} = this.context;
+    private openSystemEvents() {
+        if (this.systemEventWorker) return true;
+        const {memory, memoryManager, moduleManager, threadManager} = this.context;
         if (!moduleManager.initializedModules.includes('sceSysEventForKernel')) return true;
         const events = moduleManager.getByName('sceSysEventForKernel').getInstance(sceSysEventForKernel)!;
         if (!events.sceKernelReferSysEventHandler()) return true;
@@ -340,38 +359,128 @@ export class scePower {
             if (error instanceof OutOfMemoryError) return false;
             throw error;
         }
+        const payload = worker.stackPartition.high - POWER_EVENT_FRAME_SIZE;
+        const resumeData = payload + 0x80;
+        const wakeupCondition = payload + 0x130;
         try {
             const gameInfo = moduleManager.getByName('SysMemForKernel').getInstance(SysMemForKernel)!.sceKernelGetGameInfo();
-            const payload = worker.stackPartition.high - 0x160;
-            const resumeData = payload + 0x80;
-            const wakeupCondition = payload + 0x130;
-            const result = payload + 0x134;
-            const stoppedAt = payload + 0x138;
-            const name = payload + 0x140;
             worker.state.SP = payload - 0x20;
-            memory.memset(payload, 0, 0x160);
+            for (let offset = 0; offset < POWER_EVENT_FRAME_SIZE; offset += 4) memory.sw(payload + offset, 0);
             memory.sw(payload, 64);
             memory.sw(payload + 16, wakeupCondition);
             memory.sw(payload + 20, resumeData);
+            memory.sw(payload + 0x40, 56);
             memory.sw(resumeData, 128);
             memory.sw(resumeData + 4, SysMemUserForUser.devkitVersion);
             memory.sw(resumeData + 52, gameInfo);
             memory.sw(wakeupCondition, DEFAULT_WAKEUP_CONDITION);
-            memory.getPointerStream(name, 6)!.writeStringz('query');
-
-            const interruptFlags = interruptManager.suspend();
-            try {
-                const status = events.sceKernelSysEventDispatch(worker.state, SUSPEND_EVENTS, SUSPEND_QUERY, name, payload, result, 1, stoppedAt);
-                const approved = status >= 0;
-                events.sceKernelSysEventDispatch(worker.state, SUSPEND_EVENTS, approved ? SUSPEND_START : SUSPEND_CANCELED,
-                    name, payload, 0, 0, 0);
-                return approved;
-            } finally {
-                interruptManager.resume(interruptFlags);
+            for (const [index, name] of POWER_EVENT_NAMES.entries()) {
+                const address = payload + POWER_EVENT_NAME_OFFSET + index * POWER_EVENT_NAME_STRIDE;
+                for (let offset = 0; offset < name.length; offset++) memory.sb(address + offset, name.charCodeAt(offset));
             }
-        } finally {
+        } catch (error) {
             worker.delete();
+            throw error;
         }
+        this.systemEventWorker = worker;
+        return true;
+    }
+
+    private closeSystemEvents() {
+        this.systemEventWorker?.delete();
+        this.systemEventWorker = undefined;
+        this.sysconBeforeSuspend = undefined;
+        this.resumeEventsStarted = undefined;
+    }
+
+    private withInterruptsMasked<T>(run: () => T) {
+        const {interruptManager} = this.context;
+        const flags = interruptManager.suspend();
+        try { return run(); }
+        finally { interruptManager.resume(flags); }
+    }
+
+    private dispatchSystemPowerEvent(mask: number, event: number, name: PowerEventName, poll = false) {
+        const worker = this.systemEventWorker;
+        if (!worker) return 0;
+        const {memory, moduleManager} = this.context;
+        const base = worker.stackPartition.high - POWER_EVENT_FRAME_SIZE;
+        const result = poll ? base + 0x134 : 0;
+        const stoppedAt = poll ? base + 0x138 : 0;
+        if (poll) {
+            memory.sw(result, 0);
+            memory.sw(stoppedAt, 0);
+        }
+        const events = moduleManager.getByName('sceSysEventForKernel').getInstance(sceSysEventForKernel)!;
+        return events.sceKernelSysEventDispatch(worker.state, mask, event, base + POWER_EVENT_NAME_OFFSET + name * POWER_EVENT_NAME_STRIDE,
+            mask === SUSPEND_EVENTS ? base : base + 0x40, result, Number(poll), stoppedAt);
+    }
+
+    private dispatchSystemPowerRange(mask: number, first: number, step: 1 | -1, name: PowerEventName) {
+        if (!this.systemEventWorker) return;
+        for (let index = 0; index < 16; index++) this.dispatchSystemPowerEvent(mask, first + step * index, name);
+    }
+
+    private querySuspendHandlers() {
+        if (!this.systemEventWorker) return true;
+        return this.withInterruptsMasked(() => {
+            const approved = this.dispatchSystemPowerEvent(SUSPEND_EVENTS, SUSPEND_QUERY, PowerEventName.Query, true) >= 0;
+            this.dispatchSystemPowerEvent(SUSPEND_EVENTS, approved ? SUSPEND_START : SUSPEND_CANCELED, PowerEventName.Query);
+            return approved;
+        });
+    }
+
+    private pollSuspendHandlers() {
+        if (!this.systemEventWorker) return true;
+        this.dispatchSystemPowerEvent(SUSPEND_EVENTS, 0x401, PowerEventName.Phase1);
+        return this.withInterruptsMasked(() => this.dispatchSystemPowerEvent(SUSPEND_EVENTS, 0x402, PowerEventName.Phase1, true) >= 0);
+    }
+
+    freezeSystemEvents() {
+        if (!this.systemEventWorker) return;
+        const {memory, threadManager} = this.context;
+        const payload = this.systemEventWorker.stackPartition.high - POWER_EVENT_FRAME_SIZE;
+        const time = Integer64.fromNumber(Math.floor(threadManager.clock.microseconds));
+        memory.sw(payload + 8, time.low);
+        memory.sw(payload + 12, time.high);
+        memory.sw(payload + 0xa0, time.low);
+        memory.sw(payload + 0xa4, time.high);
+        this.withInterruptsMasked(() => this.dispatchSystemPowerEvent(SUSPEND_EVENTS, 0x1000, PowerEventName.Freeze));
+    }
+
+    suspendSystemEventsPhase0() {
+        if (!this.systemEventWorker) return;
+        this.withInterruptsMasked(() => this.dispatchSystemPowerRange(SUSPEND_EVENTS, 0x400f, -1, PowerEventName.Phase0));
+    }
+
+    private sysconClock() {
+        return Math.floor(this.context.rtc.getCurrentUnixMicroseconds() / SYSCON_CLOCK_PERIOD_US) >>> 0;
+    }
+
+    resumeSystemEventsPhase0() {
+        if (!this.systemEventWorker) return;
+        const {memory} = this.context;
+        const payload = this.systemEventWorker.stackPartition.high - POWER_EVENT_FRAME_SIZE;
+        const resume = payload + 0x40;
+        const now = this.sysconClock();
+        const elapsed = ((now - (this.sysconBeforeSuspend ?? now)) >>> 0) * SYSCON_CLOCK_PERIOD_US;
+        const duration = Integer64.fromNumber(elapsed);
+        memory.sw(resume + 8, memory.lwu(payload + 8));
+        memory.sw(resume + 12, memory.lwu(payload + 12));
+        memory.sw(resume + 16, duration.low);
+        memory.sw(resume + 20, duration.high);
+        this.withInterruptsMasked(() => this.dispatchSystemPowerRange(RESUME_EVENTS, 0x10000, 1, PowerEventName.Phase0));
+    }
+
+    private pollResumeHandlers() {
+        if (!this.systemEventWorker) return true;
+        if (!this.resumeEventsStarted) {
+            this.resumeEventsStarted = true;
+            this.withInterruptsMasked(() => this.dispatchSystemPowerEvent(RESUME_EVENTS, 0x40000, PowerEventName.Melt));
+            this.dispatchSystemPowerEvent(RESUME_EVENTS, 0x100000, PowerEventName.Phase1);
+        }
+        this.dispatchSystemPowerEvent(RESUME_EVENTS, 0x100001, PowerEventName.Phase1);
+        return this.dispatchSystemPowerEvent(RESUME_EVENTS, 0x100002, PowerEventName.Phase1, true) >= 0;
     }
 
     private suspendCallbacksPending() {
@@ -384,6 +493,12 @@ export class scePower {
     }
 
     private finishResume() {
+        if (!this.pollResumeHandlers()) {
+            this.context.threadManager.clock.schedule(RESUME_SETTLE_US, scePower.finishResume(this));
+            return;
+        }
+        this.dispatchSystemPowerEvent(RESUME_EVENTS, 0x400000, PowerEventName.Completed);
+        this.closeSystemEvents();
         const waiters = this.requestWaiters;
         this.requestWaiters = this.nextRequestWaiters;
         this.nextRequestWaiters = undefined;

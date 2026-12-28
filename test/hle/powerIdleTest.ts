@@ -2,6 +2,7 @@ import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
+import {decodeState, encodeState, StateBindings} from '../../src/emu/persistent_state';
 import {Integer64} from '../../src/global/int64';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -25,6 +26,9 @@ describe('PSP power idle timers', () => {
                 const power = (nid: number) => call('scePower', nid);
                 const callback = 0x08830000, handler = callback + 0x100, log = handler + 0x40;
                 new MipsAssembler().assembleToMemory(memory, callback, [
+                    'sltiu r8, r4, 0x103',
+                    'beq r8, r0, done',
+                    'nop',
                     'lw r9, 4(r28)',
                     'sw r4, 0(r9)',
                     'lw r10, 0(r5)',
@@ -45,6 +49,7 @@ describe('PSP power idle timers', () => {
                     'sw r10, 28(r9)',
                     'addiu r9, r9, 32',
                     'sw r9, 4(r28)',
+                    ':done',
                     'lw r2, 0(r28)',
                     'jr r31',
                     'nop',
@@ -106,6 +111,128 @@ describe('PSP power idle timers', () => {
                 assert.equal(power(0x7FA406DD), 0);
                 assert.equal(power(0x0074EF9B), 1);
             } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
+        it(`retries busy suspend and resume phases in firmware order on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const {threadManager, interruptManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const owner = threadManager.create('System power phase handler', 0, 0x20, 0x2000);
+                const waiter = threadManager.create('System resume waiter', 0, 0x21, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, context, owner.state);
+                const waitingCall = syscallFixture(interpreted, context, waiter.state).call;
+                const callback = 0x08830000, handler = callback + 0x100, log = handler + 0x40, records = log + 8;
+                memory.setDataCacheEnabled(true);
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'lw r8, 4(r28)',
+                    'sw r4, 0(r8)',
+                    'lw r9, 0(r5)',
+                    'sw r9, 4(r8)',
+                    'sw r6, 8(r8)',
+                    'lw r9, 0(r6)',
+                    'sw r9, 12(r8)',
+                    'lw r9, 8(r6)',
+                    'sw r9, 16(r8)',
+                    'lw r9, 12(r6)',
+                    'sw r9, 20(r8)',
+                    'sltu r9, r0, r7',
+                    'sw r9, 24(r8)',
+                    'addiu r8, r8, 28',
+                    'sw r8, 4(r28)',
+                    'lw r9, 0(r28)',
+                    'bne r4, r9, done',
+                    'addu r2, r0, r0',
+                    'addiu r2, r0, -1',
+                    ':done',
+                    'jr r31',
+                    'nop',
+                ]);
+                state.GP = log;
+                memory.sw(handler, 0x40);
+                memory.sw(handler + 8, 0xffff00);
+                memory.sw(handler + 12, callback);
+                memory.sw(log, 0x402);
+                memory.sw(log + 4, records);
+                assert.equal(call('sceSysEventForKernel', 0xCD9E4BB5, handler), 0);
+                assert.equal(call('scePower', 0xAC32C9CC), 0);
+                waitingCall('scePower', 0x3951AF53);
+                const {clock} = threadManager;
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const entries = () => Array.from({length: (memory.lwu(log + 4) - records) / 28}, (_, index) => {
+                    const row = records + index * 28;
+                    const event = memory.lwu(row);
+                    const name = memory.lwu(row + 4);
+                    const payload = memory.lwu(row + 8);
+                    const size = memory.lwu(row + 12);
+                    const time = memory.lwu(row + 16) + memory.lwu(row + 20) * 0x100000000;
+                    return {event, name, payload, size, time, hasResult: memory.lwu(row + 24)};
+                });
+                const range = (start: number, step: number, count: number) => Array.from({length: count}, (_, i) => start + i * step);
+                const expectEvents = (events: number[]) => assert.equal(entries().map(entry => entry.event).join(','), events.join(','));
+                const preparing = [0x100, 0x102, ...range(0x210, -1, 17), 0x400, 0x401, 0x402];
+                advance(20_000);
+                advance(10_000);
+                expectEvents(preparing);
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.ok(waiter.waitingPromise);
+                await emulator.saveState();
+                const bindings = new StateBindings(context, emulator['stateReferences']());
+                const saved = encodeState(context, bindings, 'power-phases', 0, false, undefined, context.moduleManager.initializedModules);
+                advance(10_000);
+                expectEvents([...preparing, 0x401, 0x402]);
+                await emulator.loadState();
+                expectEvents(preparing);
+                advance(10_000);
+                expectEvents([...preparing, 0x401, 0x402]);
+                decodeState(saved, bindings, 'power-phases').restore();
+                expectEvents(preparing);
+
+                memory.sw(log, 0x100002);
+                advance(10_000);
+                assert.equal(emulator.isPowerSuspended, true);
+                const sleeping = [...preparing, 0x401, 0x402, 0x1000, ...range(0x400f, -1, 16)];
+                expectEvents(sleeping);
+                const beforeWake = entries();
+                assert.equal(new Set(beforeWake.map(entry => entry.payload)).size, 1);
+                assert.ok(beforeWake.every(entry => entry.size === 64));
+                assert.ok(beforeWake.filter(entry => entry.event === 0x402).every(entry => entry.hasResult === 1));
+                const freeze = beforeWake.find(entry => entry.event === 0x1000)!;
+                assert.ok(freeze.time >= 40_000 && freeze.time <= clock.microseconds);
+                assert.equal(freeze.name, 0x65657266); // "free"
+
+                emulator.pressPowerSwitch();
+                const resumed = [...sleeping, ...range(0x10000, 1, 16)];
+                expectEvents(resumed);
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.ok(waiter.waitingPromise);
+                advance(20_000);
+                const retrying = [...resumed, 0x40000, 0x100000, 0x100001, 0x100002];
+                expectEvents(retrying);
+                assert.ok(waiter.waitingPromise);
+                memory.sw(log, 0);
+                advance(5_000);
+                expectEvents([...retrying, 0x100001, 0x100002, 0x400000]);
+                const resumeRows = entries().slice(sleeping.length);
+                assert.ok(resumeRows.every(entry => entry.size === 56 && entry.time === freeze.time && entry.payload !== freeze.payload));
+                assert.equal(new Set(resumeRows.map(entry => entry.payload)).size, 1);
+                assert.ok(resumeRows.filter(entry => entry.event === 0x100002).every(entry => entry.hasResult === 1));
+                assert.equal(resumeRows.find(entry => entry.event === 0x40000)!.name, 0x746c656d); // "melt"
+                assert.equal(waiter.waitingPromise, null);
+                assert.equal(waiter.state.V0, 0);
+                assert.equal(interruptManager.enabled, true);
+            } finally {
+                context.memory.setDataCacheEnabled(false);
                 emulator.stop();
                 resumeScheduler();
             }

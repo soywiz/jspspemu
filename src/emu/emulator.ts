@@ -438,9 +438,13 @@ export class Emulator {
 
     private enterPowerSuspend() {
         if (this.stateOperationRunning || this.context.ge.finishRenderTargetWrites() || this.gpu.renderPending) return false;
-        this.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate);
-        this.memory.invalidateDataAll.dispatch();
-        this.memoryManager.volatileMemory.saveEdramForSuspend(this.memory);
+        const power = this.moduleManager.getByName('scePower').getInstance(scePower)!;
+        power.freezeSystemEvents();
+        this.memoryManager.volatileMemory.saveEdramForSuspend(this.memory, () => {
+            power.suspendSystemEventsPhase0();
+            this.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate);
+            this.memory.invalidateDataAll.dispatch();
+        });
         this.dispatchPowerHandlers(true);
         this.powerSleep = {
             startedAt: performance.now(),
@@ -476,19 +480,22 @@ export class Emulator {
 
     private leavePowerSuspend() {
         const sleep = this.powerSleep;
-        if (!sleep) return;
+        if (!sleep) return 0;
         this.powerSleep = undefined;
         if (sleep.alarmTimer !== undefined) clearTimeout(sleep.alarmTimer);
         const elapsed = performance.now() - sleep.startedAt;
         this.rtc.advanceDuringSuspend(Math.max(0, Date.now() - sleep.rtcStartedAt) * 1000);
         this.threadManager.clock.setPowerSuspended(false);
         this.dispatchPowerHandlers(false);
-        this.memoryManager.volatileMemory.restoreEdramAfterSuspend(this.memory);
+        this.memoryManager.volatileMemory.restoreEdramAfterSuspend(this.memory, () => {
+            this.moduleManager.getByName('scePower').getInstance(scePower)!.resumeSystemEventsPhase0();
+        });
         this.display.resumeHostTimers(sleep.waitingForVblankEnd, elapsed);
         this.controller.resumeHostSampling(elapsed);
         for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
         this.rtcAlarmModule?.updateAlarmAfterWake();
         sleep.resumeDispatch();
+        return this.display.nextVblankEndDelay();
     }
 
     private dispatchPowerHandlers(suspending: boolean) {

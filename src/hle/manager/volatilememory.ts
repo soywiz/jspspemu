@@ -15,14 +15,24 @@ export class VolatileMemory {
 
     get inUse() { return this.locked; }
 
-    saveEdramForSuspend(memory: Memory) {
+    saveEdramForSuspend(memory: Memory, onLocked: () => void) {
         this.locked = true;
-        memory.writeBytes(this.partition.low, memory.readArrayBuffer(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE));
+        try {
+            onLocked();
+            memory.writeBytes(this.partition.low, memory.readArrayBuffer(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE));
+        } catch (error) {
+            this.release();
+            throw error;
+        }
     }
 
-    restoreEdramAfterSuspend(memory: Memory) {
-        memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, memory.readArrayBuffer(this.partition.low, Memory.EDRAM_SIZE));
-        this.release();
+    restoreEdramAfterSuspend(memory: Memory, onRestored: () => void) {
+        try {
+            memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, memory.readArrayBuffer(this.partition.low, Memory.EDRAM_SIZE));
+            onRestored();
+        } finally {
+            this.release();
+        }
     }
 
     private writeRange(address: Stream | null, size: Stream | null) {

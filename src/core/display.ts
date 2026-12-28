@@ -150,6 +150,11 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
     private getCurrentMs() { return this.clock ? this.clock.microseconds / 1000 : performance.now(); }
 
+    nextVblankEndDelay() {
+        this.updateTime();
+        return Math.ceil((this.secondsLeftForVblankStart + PspDisplay.VBLANK_SECONDS) * 1_000_000);
+    }
+
     updateTime() {
         const elapsed = (this.getCurrentMs() - this.startTime) / 1000;
         const period = PspDisplay.VERTICAL_SECONDS;
