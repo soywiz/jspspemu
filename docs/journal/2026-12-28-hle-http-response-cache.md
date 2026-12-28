@@ -14,6 +14,9 @@ The cache skips requests with credentials, cookies, conditions or ranges, and re
 
 - The pre-change guest fixture failed at `sceHttpInitCache` (`A6800C34`) on JIT and interpreter. After the change both backends passed the two-console TCP regression. It checks startup errors, actual GET and HEAD cache hits, `Vary`, expiry, `no-store`, POST invalidation, connection bypass, termination and capacity eviction.
 - In Chrome, both CPU modes fetched a cacheable response over guest loopback TCP and read the complete body again after closing the listening socket.
+- On `b9f482c3`, the build, 1,127 unit tests and 12 web server checks passed. The sandbox refused the local port on the first server-test run. Repeating the server checks with localhost access passed all 12.
+- Seven PSP network captures passed on each of JavaScript JIT, interpreter and Wasm. They cover `net/http/http`, `net/http/ids`, `net/inet/offline`, `net/inet/tcp`, `net/inet/apscan`, `net/adhoc/apctl` and the paired LAN case.
+- The six full JIT shards initially passed 808 of 810 cases on macOS with Deno 2.9.9 and WebGPU. The results were 243/243, 113/114, 114/114, 112/113, 113/113 and 113/113. `threads/threads/termsuspended` woke a thread earlier than the hardware capture and passed on a targeted repeat. `threads/scheduling/callcosts` measured 50–90% of a mono ATRAC decode interval for the lower-priority thread, against more than 90% in the capture. It passed when run alone after the parallel shards finished. Both differences were seen before this cache change. [Previous thread results](2026-12-27-hle-integration-checkpoint-tests.md) · [Previous ATRAC results](2026-12-28-hle-dns-tcp-retry.md)
 - The pinned-reference audit found 408 remaining rows after counting the four working exports. It reported 374 unregistered pairs, 10 local placeholders and 24 partial local implementations. The four cache NIDs were absent from the pending inventory.
 
 ## Execution metadata
