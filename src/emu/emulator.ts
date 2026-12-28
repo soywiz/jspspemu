@@ -295,7 +295,9 @@ export class Emulator {
                     this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     const launchDirectory = this.fileManager.cwd.path;
+                    context.http?.disconnectTls();
                     checkpoint.restore();
+                    context.http?.disconnectTls();
                     // Older states recorded the virtual homebrew path even for UMD boots.
                     if (launchDirectory === discGameDirectory && this.fileManager.cwd.path === virtualGameDirectory) {
                         this.fileManager.cwd = new Uri(launchDirectory);

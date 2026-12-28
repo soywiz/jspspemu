@@ -75,29 +75,29 @@ sceHttp	0x267618F4	Reference placeholder	The pinned handlers omit the requested 
 sceHttp	0x2A6C3296	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x569A1481	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x59E6D16F	Verified local behavior	Enables response caching on a template or connection. Guest calls fetch a real response and reuse it across connections while fresh.
-sceHttp	0x68AB0F86	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
+sceHttp	0x68AB0F86	Partial local behavior	Loads trusted CA certificates from one guest VFS path and verifies a real TLS handshake over guest TCP. Firmware path lists and client identity files remain unverified.
 sceHttp	0x76D1363B	Partial local behavior	Commits unexpired persistent cookies to the console profile and reports failed writes. Guest TCP verifies the next HTTP session transmits the saved cookies. Physical PSP cookie.dat interoperability remains unverified.
 sceHttp	0x78A0D3EC	Verified local behavior	The PSP SDK enables persistence on a template or connection. Guest tests verify use of the same TCP socket for sequential requests.
 sceHttp	0x78B54C09	Verified local behavior	Discards the session response cache and releases incomplete captures. The same guest URL needs a new TCP request after termination.
-sceHttp	0x87797BDD	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
+sceHttp	0x87797BDD	Partial local behavior	Selects the bundled Mozilla CA roots for subsequent HTTPS connections with zero arguments. The PSP's built-in roots and issuer/type selectors remain unverified.
 sceHttp	0x951D310E	Partial local behavior	Disables automatic proxy authentication for the HTTP session. A guest relay test verifies that a challenge is returned to the caller without retry. Physical firmware ABI and default behavior remain unverified.
 sceHttp	0x9FC5F10D	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0xA4496DE5	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0xA6800C34	Verified local behavior	Creates a bounded session response cache. Guest tests check lifecycle errors, retained representations and eviction at the configured capacity.
 sceHttp	0xAE948FEE	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0xB3FAF831	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
-sceHttp	0xBB70706F	Partial local behavior	HTTP requests use the guest TCP stack on loopback and across the infrastructure relay. Persistent connections, body framing, retries of idempotent methods, and both PSP proxy modes share the path. Guest TCP verifies an explicit Basic proxy opt-in and one retry using the active WLAN profile. Origin authentication, other proxy schemes and HTTPS remain open.
+sceHttp	0xBB70706F	Partial local behavior	HTTP uses the guest TCP stack on loopback and across the infrastructure relay, including keep-alive and a Basic proxy retry. Direct HTTPS uses the same guest TCP stack with certificate and host verification. HTTPS proxy tunneling, origin authentication and other proxy schemes remain open.
 sceHttp	0xC10B6BD9	Verified local behavior	Closing the live request wakes the blocked guest call with ERROR_HTTP_ABORTED. Verified against an actual guest TCP connection.
 sceHttp	0xC7EF2559	Verified local behavior	The PSP SDK disables persistence on a template or connection. A guest test verifies that disabling it closes the connection's idle socket.
 sceHttp	0xCCBD167A	Verified local behavior	Disables cache reads and writes for the selected template or connection. The guest regression observes another TCP request with a fresh entry still available to other connections.
 sceHttp	0xCDB0DC58	Partial local behavior	Enables a single Basic proxy retry for the active WLAN profile after a Basic 407 challenge. Guest TCP verifies byte-exact credentials, peer scope and POST replay. Physical firmware ABI and additional authentication schemes remain unverified.
 sceHttp	0xD081EC8F	Verified local behavior	Returns the socket errno recorded by the request. A guest TCP reset on a reused connection returns ECONNRESET directly for POST.
 sceHttp	0xD70D4847	Verified local behavior	Reads the inherited proxy setting and reports the active profile endpoint in automatic mode, including the 16-bit port and NUL-terminated hostname. Short buffers leave guest outputs intact.
-sceHttp	0xE4D21302	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
+sceHttp	0xE4D21302	Partial local behavior	Initializes the default trust store and enables real TLS for guest HTTPS with the documented zero arguments. Memory certificate lists and client authentication remain unverified.
 sceHttp	0xF0F46C62	Verified local behavior	Both PSP modes route guest HTTP through the virtual TCP proxy. Automatic mode follows the APCTL profile and uses a direct connection when the connected profile has no proxy. Guest TCP and relay tests cover both modes.
 sceHttp	0xF1657B22	Partial local behavior	Loads the console profile's persistent cookies and implements Jpcsp's heap and once-per-session checks. Browser IndexedDB and guest TCP tests verify a reload. Physical PSP cookie.dat interoperability remains unverified.
 sceHttp	0xF49934F6	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
-sceHttp	0xF9D8EB63	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
+sceHttp	0xF9D8EB63	Verified local behavior	Ends HTTPS and closes live TLS sessions while leaving the HTTP library active. Guest tests verify the uninitialized error, loss of a live response and reinitialization.
 sceImpose_driver	0x01EF0650	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0x2462EFE4	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0x3FE74F52	Reference placeholder	References clear the 64-bit output without reproducing the operation.

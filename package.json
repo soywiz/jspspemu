@@ -23,6 +23,7 @@
   "contributors": [],
   "private": true,
   "dependencies": {
+    "@ai-ecoverse/wasm-tls-engine": "4.3.0-5",
     "@enaium/openh264-kmp": "1.0.1-fixed.2.7.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",

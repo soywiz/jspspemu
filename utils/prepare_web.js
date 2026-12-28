@@ -70,6 +70,14 @@ const avcDecoder = require.resolve('@enaium/openh264-kmp/openh264_wasm.wasm');
 copyAsset(avcDecoder, path.join(dist, 'data', 'codecs', 'openh264.wasm'));
 copyAsset(path.join(path.dirname(avcDecoder), 'LICENSE'), path.join(dist, 'licenses', 'openh264', 'LICENSE'));
 
+const tlsEngine = require.resolve('@ai-ecoverse/wasm-tls-engine');
+for (const name of ['slicc-tls-engine.mjs', 'slicc-tls-engine.wasm', 'roots.der']) {
+    copyAsset(path.join(path.dirname(tlsEngine), name), path.join(dist, 'data', 'tls', name));
+}
+for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) {
+    copyAsset(path.resolve(path.dirname(tlsEngine), '..', name), path.join(dist, 'licenses', 'wasm-tls-engine', name));
+}
+
 for (const name of ['LICENSE-MIT', 'LICENSE-APACHE']) {
     copyAsset(path.join(root, 'src', 'me', 'aac', name), path.join(dist, 'licenses', 'aac', name));
 }

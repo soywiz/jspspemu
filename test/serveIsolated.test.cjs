@@ -79,7 +79,7 @@ test('offline launcher handles game fragments and keeps private data out of its 
     const demo = scope + 'samples/lights.pbp';
     assert.equal(await (await request(scope + '#samples/lights.pbp', {mode: 'navigate'})).text(), scope);
     for (const name of ['app.css', 'app.js', 'emulator_worker.js', 'gpu_worker.js', 'wasm_compiler_worker.js',
-        'microphone_worklet.js', 'samples/index.json']) {
+        'microphone_worklet.js', 'samples/index.json', 'data/tls/slicc-tls-engine.mjs', 'data/tls/slicc-tls-engine.wasm', 'data/tls/roots.der']) {
         const url = scope + name + '?v=abcd';
         assert.equal(await (await request(url)).text(), url);
     }

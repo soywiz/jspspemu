@@ -7,10 +7,12 @@ import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {normalizeProxyHostname, type WlanProxy} from "../config";
 import {HttpCache, type HttpCacheCapture, type HttpCacheRequest} from "../manager/http_cache";
 import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
+import {decodeHttpCertificates, HttpTlsSession, validateHttpTrust} from "../manager/http_tls";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import type {MyStorage} from "../vfs/indexeddb";
+import {FileOpenFlags} from "../vfs/vfs";
 import {sceNetApctl} from "./sceNetApctl";
 import {type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
 import {sceNetResolver} from "./sceNetResolver";
@@ -26,6 +28,7 @@ const defaultSendTimeout = 30_000_000;
 const defaultReceiveTimeout = 30_000_000;
 const systemCookieHeapSize = 130 * 1024;
 const systemCookieKey = 'system-v1';
+const maxTrustFileSize = 2 * 1024 * 1024;
 
 const enum HttpKind {
     Template = 0x00000000,
@@ -70,6 +73,7 @@ interface HttpRequest extends HttpSettings {
     method: number;
     contentLength: Integer64;
     socket?: InetTcpClient;
+    secure?: boolean;
     reusableOrigin?: string;
     reusableProxy?: WlanProxy;
     response?: HttpResponse;
@@ -112,10 +116,16 @@ interface HttpProxyAuthentication {
     active: () => boolean;
 }
 
+interface HttpTrust {
+    certificates?: Uint8Array[];
+}
+
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
 const operations = new WeakMap<HttpRequest, HttpOperation>();
 const cookieOperations = new WeakMap<sceHttp, object>();
 const systemRequests = new WeakMap<sceHttp, Set<HttpRequest>>();
+const tlsOperations = new WeakMap<sceHttp, object>();
+const tlsSessions = new WeakMap<HttpRequest, HttpTlsSession>();
 
 export class sceHttp {
     private initialized = false;
@@ -126,6 +136,7 @@ export class sceHttp {
     private readonly objects = new Map<number, HttpObject>();
     private idleSockets?: Map<number, {origin: string; proxy?: WlanProxy; client: InetTcpClient}>;
     private cache?: HttpCache;
+    private https?: HttpTrust;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
@@ -143,9 +154,82 @@ export class sceHttp {
         return 0;
     }
 
+    @nativeFunction(0xE4D21302, 150)
+    @I32 sceHttpsInit(@I32 caCount: number, @U32 caList: number, @U32 clientCert: number, @U32 key: number, @THREAD thread: Thread) {
+        if (this.https || tlsOperations.has(this)) return Errors.ERROR_HTTP_ALREADY_INIT;
+        if (caCount || caList || clientCert || key) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        return this.setHttpsTrust();
+    }
+
+    @nativeFunction(0x68AB0F86, 150)
+    @I32 sceHttpsInitWithPath(@PTR caPath: Stream | null, @U32 clientCert: number, @U32 key: number, @THREAD thread: Thread) {
+        if (this.https || tlsOperations.has(this)) return Errors.ERROR_HTTP_ALREADY_INIT;
+        if (clientCert || key) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const path = caPath?.readStringz(1024);
+        if (caPath && (!path || caPath.position !== path.length + 1)) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        return this.setHttpsTrust(path);
+    }
+
+    @nativeFunction(0x87797BDD, 150)
+    @I32 sceHttpsLoadDefaultCert(@I32 issuer: number, @I32 type: number, @THREAD thread: Thread) {
+        if (!this.https) return Errors.ERROR_HTTP_NOT_INIT;
+        if (tlsOperations.has(this)) return Errors.ERROR_HTTP_BUSY;
+        if (issuer || type) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        return this.setHttpsTrust();
+    }
+
+    @nativeFunction(0xF9D8EB63, 150)
+    @I32 sceHttpsEnd() {
+        if (!this.https && !tlsOperations.has(this)) return Errors.ERROR_HTTP_NOT_INIT;
+        this.https = undefined;
+        this.disconnectTls();
+        return 0;
+    }
+
+    private async setHttpsTrust(path?: string) {
+        const token = {};
+        tlsOperations.set(this, token);
+        try {
+            let certificates: Uint8Array[] | undefined;
+            if (path) {
+                const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read, 0);
+                try {
+                    if (file.entry.size <= 0 || file.entry.size > maxTrustFileSize) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+                    certificates = decodeHttpCertificates(new Uint8Array(await file.entry.readAllAsync()));
+                } finally {
+                    file.close();
+                }
+            }
+            await validateHttpTrust(certificates);
+            if (tlsOperations.get(this) !== token) return Errors.ERROR_HTTP_ABORTED;
+            this.https = {certificates};
+            return 0;
+        } catch (error) {
+            if (tlsOperations.get(this) !== token) return Errors.ERROR_HTTP_ABORTED;
+            return typeof error === 'number' ? error : Errors.ERROR_HTTP_SSL;
+        } finally {
+            if (tlsOperations.get(this) === token) tlsOperations.delete(this);
+        }
+    }
+
+    // Payloads already delivered to the guest are in RAM. Live TLS sessions are never saved.
+    disconnectTls() {
+        tlsOperations.delete(this);
+        for (const object of this.objects.values()) {
+            if (object.kind !== HttpKind.Request || !object.secure) continue;
+            object.error = Errors.ERROR_HTTP_SSL;
+            this.cancel(object);
+        }
+    }
+
     stop() {
         for (const request of systemRequests.get(this) ?? []) this.cancel(request);
         systemRequests.delete(this);
+        this.https = undefined;
+        tlsOperations.delete(this);
         this.resetGuestSession();
     }
 
@@ -490,6 +574,9 @@ export class sceHttp {
     }
 
     private closeSocket(request: HttpRequest, reset: boolean) {
+        tlsSessions.get(request)?.dispose();
+        tlsSessions.delete(request);
+        request.secure = undefined;
         const socket = request.socket;
         request.socket = undefined;
         request.reusableOrigin = undefined;
@@ -623,6 +710,7 @@ export class sceHttp {
         const url = new URL(request.url);
         const proxy = this.proxyFor(connection);
         if (proxy === null) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (url.protocol === 'https:' && (!this.https || proxy)) return Errors.ERROR_HTTP_SSL;
         const hostname = proxy?.hostname ?? url.hostname;
         const network = this.context.netManager;
         const address = resolveNumericHost(hostname);
@@ -634,7 +722,6 @@ export class sceHttp {
         if (!inet || (!mayUseCache && address !== undefined && address >>> 24 !== 127 && !network.lan?.isOnNetwork(address))) {
             return Errors.ERROR_HTTP_NETWORK;
         }
-        if (url.protocol === 'https:') return Errors.ERROR_HTTP_SSL;
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const payload = size ? body!.slice().readBytes(size).slice() : undefined;
         return this.waitForIo(request, inet, operation => this.exchange({request, inet, thread, operation}, connection, url, payload));
@@ -750,17 +837,21 @@ export class sceHttp {
         let method = request.method;
         let includePrivateHeaders = true;
         for (let hop = 0; hop <= maxRedirects; hop++) {
-            if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
+            const secure = url.protocol === 'https:';
+            const trust = secure ? this.https : undefined;
+            if (secure && !trust) throw Errors.ERROR_HTTP_SSL;
+            request.secure = secure || undefined;
             const cookieHelpers = connection.cookies ? await import('../manager/http_cookies') : undefined;
             if (operation.error !== undefined) throw operation.error;
             const proxy = this.proxyFor(connection);
             if (proxy === null) throw Errors.ERROR_HTTP_INVALID_PARAMETER;
-            const keepAlive = connection.keepAlive && (!proxy || request.version !== 0);
+            if (secure && proxy) throw Errors.ERROR_HTTP_SSL;
+            const keepAlive = !secure && connection.keepAlive && (!proxy || request.version !== 0);
             const cookieHeader = cookieHelpers?.httpCookieHeader(this.cookieJar, url, this.cookieTime());
             const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
             const auth = this.proxyAuthentication(connection, request, message);
             // An authenticated representation must never enter or be served from the public response cache.
-            const cache = !auth && connection.cacheEnabled && method !== 1 && !payload && !url.username && !url.password ? this.cache : undefined;
+            const cache = !secure && !auth && connection.cacheEnabled && method !== 1 && !payload && !url.username && !url.password ? this.cache : undefined;
             const generation = cache?.generation;
             const cacheRequest = cache && makeCacheRequest(request, message);
             const clock = this.context.threadManager.clock.eventMicroseconds / 1000000;
@@ -784,7 +875,7 @@ export class sceHttp {
             }
             let result;
             try {
-                result = await this.sendMessage(exchange, message, client);
+                result = await this.sendMessage(exchange, message, client, undefined, trust);
             } catch (error) {
                 // GET and HEAD may retry once when a cached connection has gone away before the response.
                 if (!client || method === 1 || error !== Errors.ERROR_HTTP_NETWORK || operation.error !== undefined) throw error;
@@ -849,7 +940,7 @@ export class sceHttp {
     }
 
     private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient,
-        retry?: {auth: HttpProxyAuthentication; ip: number}) {
+        retry?: {auth: HttpProxyAuthentication; ip: number}, trust?: HttpTrust) {
         const {url, method, payload, keepAlive, proxy} = message;
         const sendTimeout = request.sendTimeout || defaultSendTimeout;
         const receiveTimeout = request.recvTimeout || defaultReceiveTimeout;
@@ -869,12 +960,26 @@ export class sceHttp {
             request.socket = client;
             const timeout = request.connectTimeout || defaultConnectTimeout;
             const deadline = thread.manager.clock.microseconds + timeout;
-            const port = proxy?.port ?? (url.port ? Number(url.port) : 80);
+            const port = proxy?.port ?? (url.port ? Number(url.port) : trust ? 443 : 80);
             await this.socketResult(inet.connectTcpClient(client, ip, port, timeout, thread), inet, thread, operation, deadline);
         }
         if (retry && !retry.auth.active()) throw Errors.ERROR_HTTP_ABORTED;
-        await this.send(client, Stream.fromUint8Array(encodeRequest(request, message, retry?.auth.authorization)), inet, thread, operation);
-        if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
+        const header = encodeRequest(request, message, retry?.auth.authorization);
+        if (trust) {
+            const session = await HttpTlsSession.create(url.hostname, trust.certificates);
+            if (operation.error !== undefined) {
+                session.dispose();
+                throw operation.error;
+            }
+            tlsSessions.set(request, session);
+            const transport = this.tlsTransport({request, inet, thread, operation}, client);
+            await session.handshake(transport);
+            await session.write(header, transport);
+            if (payload?.length) await session.write(payload, transport);
+        } else {
+            await this.send(client, Stream.fromUint8Array(header), inet, thread, operation);
+            if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
+        }
 
         const input: HttpInput = {pending: new Uint8Array(0), eof: false};
         let receivedBytes = false;
@@ -943,7 +1048,21 @@ export class sceHttp {
         }
     }
 
+    private tlsTransport({request, inet, thread, operation}: HttpExchange, client: InetTcpClient) {
+        return {
+            send: (bytes: Uint8Array) => this.send(client, Stream.fromUint8Array(bytes), inet, thread, operation),
+            receive: () => this.receiveTcp(request, inet, thread, operation),
+        };
+    }
+
     private async receive(request: HttpRequest, inet: sceNetInet, thread: Thread, operation: HttpOperation) {
+        if (!request.secure) return this.receiveTcp(request, inet, thread, operation);
+        const session = tlsSessions.get(request);
+        if (operation.error !== undefined || !session || !request.socket) throw operation.error ?? Errors.ERROR_HTTP_SSL;
+        return session.read(this.tlsTransport({request, inet, thread, operation}, request.socket));
+    }
+
+    private async receiveTcp(request: HttpRequest, inet: sceNetInet, thread: Thread, operation: HttpOperation) {
         if (operation.error !== undefined || !request.socket) throw operation.error ?? Errors.ERROR_HTTP_NETWORK;
         const packet = Stream.fromSize(4096);
         const count = await this.socketResult(inet.readTcpClient(request.socket, packet, thread), inet, thread, operation);

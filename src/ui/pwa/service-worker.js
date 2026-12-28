@@ -8,6 +8,7 @@ const demo = url('samples/lights.pbp');
 const files = [
     'app.js', 'app.css', 'emulator_worker.js', 'gpu_worker.js', 'wasm_compiler_worker.js', 'microphone_worklet.js', 'samples/index.json',
     'favicon.svg', 'manifest.webmanifest', 'apple-touch-icon.png',
+    'data/tls/slicc-tls-engine.mjs', 'data/tls/slicc-tls-engine.wasm', 'data/tls/roots.der',
 ];
 const assets = new Set([
     ...files.map(path => url(path) + (revision ? '?v=' + encodeURIComponent(revision) : '')),
