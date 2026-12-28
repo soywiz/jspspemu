@@ -1769,6 +1769,13 @@ describe('shared worker CPU blocks', () => {
                     for (const reg of [...getVectorRegs(source, size), ...getVectorRegs(target, size)]) {
                         state.vfpr[reg] *= 2 ** -80;
                     }
+                } else if (input === 'zeroTerms') {
+                    // This cross product's Z component is -0 - +0 after the
+                    // native input flush. The PSP's empty sum stores +0.
+                    state.vfpr[getVectorRegs(source, size)[0]] = -2;
+                    const [x, y] = getVectorRegs(target, size);
+                    state.vfpr_i[x] = 0;
+                    state.vfpr_i[y] = 0x80000002;
                 } else if (input === 'zero') {
                     state.vfpr_i.fill(0);
                 }
@@ -1778,7 +1785,9 @@ describe('shared worker CPU blocks', () => {
             const blocks = state.icache.prepareWasmBlocks()!;
             state.icache.prepareWasmRegion(entry, blocks);
             await blocks.flush();
-            for (const input of ['normal', 'denormal', 'prefixed', 'nonfinite', 'cancellation', 'underflow', 'zero']) {
+            const inputs = ['normal', 'denormal', 'prefixed', 'nonfinite', 'cancellation', 'underflow', 'zero'];
+            if (size === VectorSize.Triple) inputs.push('zeroTerms');
+            for (const input of inputs) {
                 reset(input);
                 for (const _ of words) interpretCpuInstruction(state);
                 const expected = snapshot();
@@ -1788,7 +1797,8 @@ describe('shared worker CPU blocks', () => {
                     configurable: true, value: (...args: number[]) => { calls++; original.apply(state, args); },
                 }, () => assert.ok(blocks.execute(state, words.length)));
                 assert.equal(snapshot(), expected);
-                assert.equal(calls, input === 'normal' || input === 'denormal' ? 0 : 1);
+                const nativeZero = size === VectorSize.Triple && (input === 'zero' || input === 'zeroTerms');
+                assert.equal(calls, input === 'normal' || input === 'denormal' || nativeZero ? 0 : 1);
             }
         });
     }

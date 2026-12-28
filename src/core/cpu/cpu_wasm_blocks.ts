@@ -990,11 +990,19 @@ class BlockEmitter {
         return code;
     }
 
-    private writeVectorDots(code: number[], output: readonly number[], firstResult: number, fallback: number[]) {
+    private writeVectorDots(code: number[], output: readonly number[], firstResult: number, fallback: number[],
+                            firstCrossProduct?: number) {
         // Check all lanes before modifying any operand. Exceptional results
         // must be recomputed from the original registers.
         for (let lane = 0; lane < output.length; lane++) {
-            code.push(...get(firstResult + lane), ...normalDotResult);
+            const result = get(firstResult + lane);
+            code.push(...result, ...normalDotResult);
+            if (firstCrossProduct !== undefined) {
+                // For a - b, a zero result with a zero first term proves
+                // both terms were zero. Nonzero terms may cancel differently on PSP.
+                code.push(...result, Op.F64Abs, ...get(firstCrossProduct + lane), Op.F64Abs, Op.F64Add,
+                    ...f64Zero, Op.F64Eq, Op.Or);
+            }
             if (lane) code.push(Op.And);
         }
         code.push(Op.If, voidType);
@@ -1009,8 +1017,8 @@ class BlockEmitter {
         const {VD, VS, VT} = di.instruction;
         const size = VectorSize.Triple;
         const output = getVectorRegs(VD, size), s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
-        const firstResult = this.firstFloatLocal;
-        this.floatLocals = Math.max(this.floatLocals, size);
+        const firstResult = this.firstFloatLocal, firstProduct = firstResult + size;
+        this.floatLocals = Math.max(this.floatLocals, 2 * size);
         const operand = (reg: number, lane: number) => {
             const written = output.indexOf(reg);
             // Later lanes are written first. An overlapping operand sees the
@@ -1022,10 +1030,12 @@ class BlockEmitter {
         const code: number[] = [];
         for (let lane = size - 1; lane >= 0; lane--) {
             const a = (lane + 1) % size, b = (lane + 2) % size;
-            code.push(...operand(s[a], lane), ...operand(t[b], lane), Op.F64Mul,
-                ...operand(s[b], lane), ...operand(t[a], lane), Op.F64Mul, Op.F64Sub, ...put(firstResult + lane));
+            // An empty VFPU dot stores positive zero, even for -0 - +0.
+            code.push(...operand(s[a], lane), ...operand(t[b], lane), Op.F64Mul, Op.LocalTee, firstProduct + lane,
+                ...operand(s[b], lane), ...operand(t[a], lane), Op.F64Mul, Op.F64Sub,
+                ...f64Zero, Op.F64Add, ...put(firstResult + lane));
         }
-        return this.writeVectorDots(code, output, firstResult, fallback);
+        return this.writeVectorDots(code, output, firstResult, fallback, firstProduct);
     }
 
     private vectorQuaternion(di: DecodedInstruction, fallback: number[]) {
