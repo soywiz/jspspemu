@@ -1442,11 +1442,13 @@ export class WasmBlockCache {
     private readonly compilerSettings?: WasmCompilerSettings;
     private pendingRegions: PendingWasmRegion[] = [];
     private regionTimer?: ReturnType<typeof setTimeout>;
+    private compilingRegions = 0;
     private disabled = false;
     private active?: CpuState;
 
     constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false,
-                private compileRegions?: CompileWasmRegions) {
+                private compileRegions?: CompileWasmRegions,
+                private readonly onCompilerIdle?: (cache: WasmBlockCache) => void) {
         this.pages = ram.buffer.byteLength / 65536;
         this.usesMemoryBus = ram.buffer instanceof ArrayBuffer;
         const scratch = savedBufferLength(ram.buffer);
@@ -1576,7 +1578,7 @@ export class WasmBlockCache {
 
     add(info: FunctionInfo, words?: Int32Array) {
         if (this.disabled || info.start < Memory.MAIN_OFFSET) return;
-        if (words && this.compilerSettings && this.compileRegions) {
+        if (words && this.usesCompilerWorker) {
             this.queueRegion(info, words);
             return;
         }
@@ -1594,6 +1596,14 @@ export class WasmBlockCache {
             if (this.pending.length === 128) void this.flush();
         }
         if (this.pending.length && !this.timer) this.timer = setTimeout(() => void this.flush(), 32);
+    }
+
+    get usesCompilerWorker() {
+        return !this.disabled && this.compilerSettings !== undefined && this.compileRegions !== undefined;
+    }
+
+    hasPendingOrCompiledEntry(pc: number) {
+        return this.owners.has(pc);
     }
 
     private queueRegion(info: FunctionInfo, words: Int32Array) {
@@ -1616,7 +1626,9 @@ export class WasmBlockCache {
         this.regionTimer = undefined;
         let pending = this.pendingRegions;
         this.pendingRegions = [];
+        if (!pending.length || this.disabled) return;
         const settings = this.compilerSettings!;
+        this.compilingRegions++;
         try {
             while (pending.length && !this.disabled) {
                 const reservations = new Map<number, {owner: number}>();
@@ -1658,6 +1670,9 @@ export class WasmBlockCache {
             }
         } catch {
             this.disabled = true;
+        } finally {
+            this.compilingRegions--;
+            if (this.usesCompilerWorker && !this.compilingRegions && !this.pendingRegions.length) this.onCompilerIdle?.(this);
         }
     }
 

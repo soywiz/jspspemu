@@ -112,6 +112,39 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('prepares concrete JAL targets after the demand batch without recursively compiling their calls', async () => {
+        const callee = entry + 0x300;
+        const leaf = entry + 0x400;
+        const jumpAndLink = (target: number) => 0x0c000000 | ((target >>> 2) & 0x03ffffff);
+        const {state, memory} = setup([jumpAndLink(callee), 0, 0x03e00008, 0]);
+        memory.sw(callee, jumpAndLink(leaf));
+        memory.sw(callee + 4, 0x2402002a); // addiu v0, zero, 42
+        memory.sw(callee + 8, 0x03e00008);
+        memory.sw(callee + 12, 0);
+        memory.sw(leaf, 0x03e00008);
+        memory.sw(leaf + 4, 0);
+        const batches: number[][] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = async (settings, regions) => {
+            batches.push(regions.map(region => region.start));
+            return new WasmRegionCompiler(settings).compile(regions);
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+
+        await blocks.flush();
+        assert.equal(batches.map(batch => batch.join()).join(';'), String(entry));
+        await blocks.flush();
+        assert.equal(batches.map(batch => batch.join()).join(';'), `${entry};${callee}`);
+
+        state.setPC(callee);
+        assert.ok(blocks.execute(state, 2));
+        assert.equal(state.PC, leaf);
+        assert.equal(state.V0, 42);
+        assert.equal(blocks.execute(state, 16), false);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('can execute Wasm-mode callbacks when no Wasm allocation is available', () => {
         const memory = new TestMemory(entry + 0x100);
         memory.enableWasmMemory = () => {};

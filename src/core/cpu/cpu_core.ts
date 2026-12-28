@@ -2927,10 +2927,13 @@ export class InvalidatableCpuFunction {
 }
 
 export class InstructionCache {
+	private static readonly maxQueuedWasmCalls = 64;
+	private static readonly wasmCallsPerBatch = 4;
 	functionGenerator: FunctionGenerator;
 	private cache: NumberDictionary<InvalidatableCpuFunction> = {};
     private readonly recent = new Array<InvalidatableCpuFunction | undefined>(4096);
     private readonly compiledRegions = new Map<number, CompiledRegion>();
+    private readonly pendingWasmCalls = new Set<number>();
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
     blocks?: WasmBlockCache;
@@ -2945,6 +2948,7 @@ export class InstructionCache {
         this.blocks?.invalidate();
         this.wasmLoops.clear();
         this.compiledRegions.clear();
+        this.pendingWasmCalls.clear();
         for (const pc in this.cache) this.cache[pc].invalidate();
     }
 
@@ -3000,6 +3004,7 @@ export class InstructionCache {
         // Existing wrappers retain their verified loops. New wrappers will
         // compile loops from the current instruction bytes.
         this.wasmLoops.clear();
+        this.pendingWasmCalls.clear();
         const removed = this.blocks && new Set<number>();
         for (const [start, region] of this.compiledRegions) {
             const matches = region.words.every((word, index) => this.memory.fetchInstruction(start + index * 4) === word);
@@ -3037,7 +3042,8 @@ export class InstructionCache {
             const ram = workerWasmMemory(this.memory) ?? (this.config?.backend === 'wasm' ? this.memory.wasmLayout?.memory : undefined);
             if (ram && this.config && !this.config.interpreted) {
                 try {
-                    this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm', this.config.compileWasmRegions);
+                    this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm', this.config.compileWasmRegions,
+                        blocks => this.prepareWasmCalls(blocks));
                 }
                 catch { this.config.compilation.wasmFailures++; }
             }
@@ -3046,11 +3052,41 @@ export class InstructionCache {
     }
 
     prepareWasmRegion(address: number, blocks: WasmBlockCache) {
+        this.pendingWasmCalls.delete(address);
         const cached = this.compiledRegions.get(address);
         if (cached) return cached.end;
         const info = this.functionGenerator.getFunctionInfo(address, 0);
         blocks.add(info, this.trackRegion(info));
+        if (blocks.usesCompilerWorker) {
+            const start = Memory.MAIN_OFFSET, end = start + this.memory.mainRamSize;
+            for (const instruction of info.instructions) {
+                if (this.pendingWasmCalls.size >= InstructionCache.maxQueuedWasmCalls) break;
+                if (instruction.type.name !== 'jal') continue;
+                const target = instruction.targetAddress;
+                if (target >= start && target < end && !this.compiledRegions.has(target) && !blocks.hasPendingOrCompiledEntry(target)) {
+                    this.pendingWasmCalls.add(target);
+                }
+            }
+        }
         return info.max + 4;
+    }
+
+    private prepareWasmCalls(blocks: WasmBlockCache) {
+        const deadline = performance.now() + 1;
+        let attempted = 0;
+        for (const target of this.pendingWasmCalls) {
+            this.pendingWasmCalls.delete(target);
+            if (this.compiledRegions.has(target) || blocks.hasPendingOrCompiledEntry(target)) continue;
+            try {
+                // A direct call may be unreachable. Decode live code once
+                // and leave speculative decode errors to real execution.
+                const info = this.functionGenerator.getFunctionInfo(target, 0);
+                blocks.add(info, this.trackRegion(info));
+            } catch {
+                // Speculation must not interrupt guest execution.
+            }
+            if (++attempted >= InstructionCache.wasmCallsPerBatch || performance.now() >= deadline) break;
+        }
     }
 
     private trackRegion(info: FunctionInfo, loops?: readonly WasmLoop[]) {
