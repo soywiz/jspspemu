@@ -29,6 +29,7 @@ import './hle/kernelNandTest';
 import './hle/kernelDebugTest';
 import './hle/hashRandomTest';
 import './hle/httpParsingTest';
+import './hle/sslPoolTest';
 import './hle/sysclibTest';
 import './hle/cccTest';
 import './hle/userHeapTest';
