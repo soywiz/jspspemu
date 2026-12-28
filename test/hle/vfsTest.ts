@@ -188,6 +188,64 @@ describe('vfs', async () => {
                 emulator.stop();
             }
         });
+
+        it(`dispatches synchronization and device control to registered PSP drivers on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager} = emulator.context;
+                const thread = threadManager.create('Device control callback', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const io = (nid: number, ...args: number[]) => {
+                    const value = call('IoFileMgrForKernel', nid, ...args);
+                    if (!thread.inCallback) return value;
+                    for (let step = 0; thread.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(thread.inCallback, false);
+                    return thread.state.V0 >>> 0;
+                };
+                const driver = 0x08831000, name = driver + 32, functions = driver + 64, path = driver + 160;
+                const noop = driver + 192, control = driver + 208, result = driver + 320;
+                const input = result + 32, output = input + 4;
+                memory.getPointerStream(name, 16)!.writeStringz('syncdrv');
+                memory.getPointerStream(path, 32)!.writeStringz('syncdrv2:/file');
+                memory.getPointerStream(driver, 20)!.writeUInt32(name).writeUInt32(4).writeUInt32(0)
+                    .writeUInt32(0).writeUInt32(functions);
+                memory.memset(functions, 0, 88);
+                memory.sw(functions, noop);
+                memory.sw(functions + 4, noop);
+                memory.sw(functions + 80, control);
+                memory.getPointerU32Array(noop, 8).set([0x03e00008, 0x00001021]);
+                memory.getPointerU32Array(control, 36).set([
+                    0x3c180883, 0xaf061140, 0x8cf90000, 0xaf191144, 0xaf081148,
+                    0xaf09114c, 0xaf0a1150, 0x03e00008, 0x34020033,
+                ]);
+
+                assert.equal(io(0x8E982A74, driver), 0);
+                assert.equal(io(0xAB96437F, path, 0x10203040), 0x33);
+                assert.equal(memory.lwu(result), 0x100);
+                assert.equal(memory.lwu(result + 4), 0x10203040);
+                assert.equal(memory.lwu(result + 8), 4);
+                assert.equal(memory.lwu(result + 12), 0);
+                assert.equal(memory.lwu(result + 16), 0);
+
+                memory.sw(input, 0xabcdef01);
+                assert.equal(io(0x54F5FB11, path, 0x1234, input, 4, output, 4), 0x33);
+                assert.equal(memory.lwu(result), 0x1234);
+                assert.equal(memory.lwu(result + 4), 0xabcdef01);
+                assert.equal(memory.lwu(result + 12), output);
+                assert.equal(memory.lwu(result + 16), 4);
+                assert.equal(io(0x54F5FB11, path, 0x1234, 0, 4, output, 4), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+                memory.sw(functions + 80, 0);
+                assert.equal(io(0xAB96437F, path, 0), SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION);
+                assert.equal(io(0xC7F35804, name), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
     }
 
     it('assigns a filesystem alias and only removes that alias through sceIoUnassign', async () => {

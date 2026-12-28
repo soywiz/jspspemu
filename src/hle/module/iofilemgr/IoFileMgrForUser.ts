@@ -26,7 +26,8 @@ const UMD_SECTOR_READ = 0x01F30003;
 const UMD_SEEK_US = 15_100;
 const enum IoDeviceType { Block = 4, FileSystem = 0x10 }
 
-const enum DriverFunction { Init, Exit, Open, Close, Read, Write, Cancel = 21 }
+const enum DriverFunction { Init, Exit, Open, Close, Read, Write, Devctl = 20, Cancel = 21 }
+const guestFileArgumentSize = 32;
 
 interface GuestIoDriver {
     argument: MemoryPartition;
@@ -148,7 +149,8 @@ export class IoFileMgrForUser {
 
     private callDriver(thread: Thread, driver: GuestIoDriver, operation: DriverFunction, args: number[], finish = (result: number) => result) {
         const memory = this.context.memory;
-        const callback = memory.readUInt32(driver.functions + operation * 4);
+        const slot = driver.functions + operation * 4;
+        const callback = memory.isValidRange(slot, 4) ? memory.readUInt32(slot) : 0;
         if (!callback || !memory.isValidAddress(callback)) return finish(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION | 0);
         return thread.state.continueAfterSyscall(() => {
             thread.beginCallback(callback, args, result => { thread.state.V0 = finish(result); });
@@ -165,18 +167,23 @@ export class IoFileMgrForUser {
         });
     }
 
-    private openGuestDriver(thread: Thread, uri: Uri, flags: FileOpenFlags, mode: FileMode) {
-        const device = /^(.+?)(\d*)$/.exec(uri.device.toLowerCase());
+    private guestDevice(name: string) {
+        const device = /^(.+?)(\d*)$/.exec(name.toLowerCase());
         const driver = device && this.guestDrivers.get(device[1]);
-        if (!driver) return;
+        if (driver) return {driver, unit: Number(device[2])};
+    }
+
+    private openGuestDriver(thread: Thread, uri: Uri, flags: FileOpenFlags, mode: FileMode) {
+        const device = this.guestDevice(uri.device);
+        if (!device) return;
+        const {driver, unit} = device;
         const memory = this.context.memory;
         const path = uri.pathWithoutDevice.replace(/^\//, '');
-        const fileArgSize = 32;
-        const argument = this.allocateDriverArg(fileArgSize + path.length + 1);
+        const argument = this.allocateDriverArg(guestFileArgumentSize + path.length + 1);
         if (!argument) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
         // The path is passed through the RAM alias accessible to the driver caller.
-        const pathAddress = (argument.low + fileArgSize) & 0x1FFFFFFF;
-        memory.getPointerStream(argument.low, fileArgSize)!.writeUInt32(flags).writeUInt32(Number(device[2]))
+        const pathAddress = (argument.low + guestFileArgumentSize) & 0x1FFFFFFF;
+        memory.getPointerStream(argument.low, guestFileArgumentSize)!.writeUInt32(flags).writeUInt32(unit)
             .writeUInt32(driver.argument.low).writeUInt32(driver.type);
         memory.getPointerStream(pathAddress, path.length + 1)!.writeStringz(path);
         driver.users++;
@@ -192,8 +199,43 @@ export class IoFileMgrForUser {
         });
     }
 
+    private guestDeviceControl(thread: Thread, name: string, command: number,
+        buffers: [inputPointer: number, inputLength: number, outputPointer: number, outputLength: number], syncFlag?: number) {
+        const uri = new Uri(name);
+        const device = this.guestDevice(uri.device);
+        if (!device) return;
+        const [input, inputLength, output, outputLength] = buffers;
+        const error = (inputLength ? this.bufferError(input, inputLength) : 0) ||
+            (outputLength ? this.bufferError(output, outputLength) : 0);
+        if (error) return error;
+
+        const {driver, unit} = device;
+        const {memory} = this.context;
+        const path = (uri.pathWithoutDevice ?? '').replace(/^\//, '');
+        const argument = this.allocateDriverArg(guestFileArgumentSize + 4 + path.length + 1);
+        if (!argument) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+        const flagAddress = (argument.low + guestFileArgumentSize) & 0x1FFFFFFF;
+        const pathAddress = flagAddress + 4;
+        memory.getPointerStream(argument.low, guestFileArgumentSize)!.writeUInt32(0x01000000).writeUInt32(unit)
+            .writeUInt32(driver.argument.low).writeUInt32(driver.type);
+        memory.getPointerStream(pathAddress, path.length + 1)!.writeStringz(path);
+        if (syncFlag !== undefined) memory.writeInt32(flagAddress, syncFlag);
+        const args = syncFlag === undefined ? buffers : [flagAddress, 4, 0, 0];
+        driver.users++;
+        return this.callDriver(thread, driver, DriverFunction.Devctl, [argument.low, pathAddress, command, ...args], result => {
+            driver.users--;
+            argument.deallocate();
+            return result;
+        });
+    }
+
 	@nativeFunction(0x54F5FB11, 150)
-	@U32 sceIoDevctl(@STRING deviceName: string, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number, @U32 outputPointer: number, @I32 outputLength: number) {
+	@U32 sceIoDevctl(@STRING deviceName: string, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number,
+        @U32 outputPointer: number, @I32 outputLength: number, @THREAD thread?: Thread) {
+        if (thread && deviceName) {
+            const result = this.guestDeviceControl(thread, deviceName, command, [inputPointer, inputLength, outputPointer, outputLength]);
+            if (result !== undefined) return result;
+        }
         const input = this.deviceBuffer(inputPointer, inputLength);
 		const output = this.deviceBuffer(outputPointer, outputLength);
         return this.deviceControl(deviceName, command, input, output);
@@ -527,7 +569,11 @@ export class IoFileMgrForUser {
 	}
 
     @nativeFunction(0xAB96437F, 150)
-    @I32 sceIoSync(@STRING deviceName: string | null, @I32 flag: number) {
+    @I32 sceIoSync(@STRING deviceName: string | null, @I32 flag: number, @THREAD thread: Thread) {
+        if (thread && deviceName) {
+            const result = this.guestDeviceControl(thread, deviceName, deviceSyncCommand, [0, 0, 0, 0], flag);
+            if (result !== undefined) return result;
+        }
         const input = Stream.fromSize(4).writeInt32(flag).sliceFrom(0);
         return this.deviceControl(deviceName, deviceSyncCommand, input, null);
     }
