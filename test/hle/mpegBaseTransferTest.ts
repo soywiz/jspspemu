@@ -100,6 +100,71 @@ describe('MPEG base transfers', () => {
             } finally { emulator.stop(); }
         });
 
+        it(`uses the guest color matrix for AVC and VME output on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const resumeScheduler = emulator.context.threadManager.pauseForSnapshot();
+            try {
+                emulator.context.symbolLookup = {getSymbolAt: () => null};
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const matrix = 0x08830000, avc = matrix + 32, vme = avc + 48;
+                const y = matrix + 0x100, cbcr = y + 0x100, cb = cbcr + 0x100, cr = cb + 0x100;
+                const output = matrix + 0x800, stride = 24, pitch = stride * 4;
+                memory.memset(y, 80, 128);
+                memory.memset(cb, 160, 32);
+                memory.memset(cr, 112, 32);
+                for (let offset = 0; offset < 128; offset += 2) {
+                    memory.sb(cbcr + offset, 160);
+                    memory.sb(cbcr + offset + 1, 112);
+                }
+                memory.sw(avc, 1);
+                memory.sw(avc + 4, 1);
+                memory.sw(avc + 8, 1);
+                memory.sw(avc + 16, y);
+                memory.sw(avc + 32, cbcr);
+                memory.sw(avc + 36, cbcr + 64);
+                memory.sw(vme, 1);
+                memory.sw(vme + 4, 1);
+                memory.sw(vme + 16, y);
+                memory.sw(vme + 24, cb);
+                memory.sw(vme + 28, cr);
+
+                const cscAvc = () => call('sceMpegbase', 0x91929A21, output, 0, 0, avc);
+                const cscVme = () => call('sceMpegbase', 0xCE8EB837, output, output, 0, vme);
+                // R = Y + Cb, G = Y - Cb, B = Y - Cr after subtracting the input offsets.
+                const coefficients = [128, 128, 0, 128, 0x380, 0, 128, 0, 0x380, 32, 1];
+                coefficients.forEach((value, index) => memory.sh(matrix + (index << 1), value));
+                assert.equal(call('sceMpegbase_driver', 0xAC9E717E, stride, matrix), 0);
+                memory.memset(matrix, 0, 22);
+                memory.memset(output, 0xcc, pitch * 16);
+                assert.equal(cscAvc(), 0);
+                assert.equal(memory.lwu(output), 0x00401050);
+                assert.equal(memory.lwu(output + 2 * pitch + 60), 0x00401050);
+                assert.equal(memory.lwu(output + 64), 0xcccccccc);
+                assert.equal(memory.lwu(output + pitch), 0xcccccccc);
+                assert.equal(cscVme(), 0);
+                assert.equal(memory.lwu(output + pitch + 60), 0x00401050);
+                assert.equal(memory.lwu(output + pitch + 64), 0xcccccccc);
+
+                assert.equal(call('sceMpegbase', 0xAC9E717E, 16, 0), 0xffffffff);
+                assert.equal(call('sceMpegbase', 0xAC9E717E, 16, matrix), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                assert.equal(cscAvc(), 0);
+                assert.equal(memory.lwu(output), 0x00401050);
+                await emulator.saveState();
+                assert.equal(call('sceMpegbase', 0x492B5E4B, stride), 0);
+                assert.equal(cscAvc(), 0);
+                assert.equal(memory.lwu(output), 0x008b4b31);
+                await emulator.loadState();
+                memory.sw(output, 0);
+                assert.equal(cscAvc(), 0);
+                assert.equal(memory.lwu(output), 0x00401050);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`copies tiled decoder output into separate Y, Cb and Cr planes on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

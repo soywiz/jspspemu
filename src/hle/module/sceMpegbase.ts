@@ -7,10 +7,12 @@ import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, nativeFunction, PTR, U32} from '../utils';
 
 const formats = [PixelFormat.RGBA_8888, PixelFormat.RGBA_5650, PixelFormat.RGBA_5551, PixelFormat.RGBA_4444];
+const defaultCscMatrix = [149, 0, 204, 149, -50, -104, 149, 258, 0];
 
 export class sceMpegbase {
     private stride = 0;
     private format = PixelFormat.RGBA_8888;
+    private csc?: {coefficients: number[]; footroom: number};
 
     constructor(private context: EmulatorContext) { }
 
@@ -71,6 +73,22 @@ export class sceMpegbase {
         if (stride < 0 || stride > 2048) return Errors.ERROR_INVALID_SIZE;
         this.stride = stride;
         this.format = PixelFormat.RGBA_8888;
+        this.csc = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0xAC9E717E, 150)
+    @I32 sceMpegBaseCscInitMatrix(@I32 stride: number, @U32 address: number) {
+        const {memory} = this.context;
+        if (stride < 0 || stride > 2048) return Errors.ERROR_INVALID_SIZE;
+        if (!memory.isValidRange(address, 22)) return -1;
+        const matrix = Stream.fromUint8Array(memory.readBytes(address, 22));
+        const coefficients = Array.from({length: 9}, () => (matrix.readUInt16() << 22) >> 22);
+        const footroom = matrix.readUInt16(), mode = matrix.readUInt16();
+        // The firmware's standard table uses mode 1. Other control bits need hardware verification.
+        if (footroom > 255 || mode !== 1) return Errors.ERROR_MPEG_INVALID_VALUE;
+        this.stride = stride || 512;
+        this.csc = {coefficients, footroom};
         return 0;
     }
 
@@ -119,6 +137,7 @@ export class sceMpegbase {
         const planes = this.readPlanes(descriptor.sliceFrom(16), [size, readSecond ? size : 0, size >> 2, size >> 2,
             readSecond ? size >> 2 : 0, readSecond ? size >> 2 : 0]);
         if (!planes) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const matrix = this.csc?.coefficients ?? defaultCscMatrix, footroom = this.csc?.footroom ?? 16;
         return this.writeFields(first, second, width, height, stride, PixelFormat.RGBA_8888, readSecond, (field, row, output) => {
             const luma = planes[field];
             const cb = planes[2 + field * 2];
@@ -127,7 +146,7 @@ export class sceMpegbase {
             const chromaOffset = (row >> 1) * (width >> 1);
             for (let x = 0; x < width; x++) {
                 const uv = chromaOffset + (x >> 1);
-                writeColor(output, x, luma[yOffset + x], cb[uv], cr[uv]);
+                writeColor(output, x, luma[yOffset + x] - footroom, cb[uv], cr[uv], matrix);
             }
         });
     }
@@ -166,6 +185,7 @@ export class sceMpegbase {
             firstFieldOnly ? 0 : firstLumaSize, firstFieldOnly ? 0 : secondLumaSize,
             firstLumaSize >> 1, firstLumaSize >> 1, secondLumaSize >> 1, secondLumaSize >> 1]);
         if (!planes) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const matrix = this.csc?.coefficients ?? defaultCscMatrix, footroom = this.csc?.footroom ?? 16;
         return this.writeFields(first, second, outputWidth, outputHeight, stride, this.format, !firstFieldOnly, (field, row, output) => {
             // The AVC descriptor separates even and odd rows, and alternates 16-pixel columns between buffers.
             const sourceRow = (y >> 1) + row;
@@ -176,7 +196,7 @@ export class sceMpegbase {
                 const luma = planes[field * 2 + column][(tile * fieldHeight + sourceRow) * 16 + (sourceX & 15)];
                 const chroma = planes[4 + column * 2 + (sourceRow & 1)];
                 const uv = (tile * (fieldHeight >> 1) + (sourceRow >> 1)) * 16 + (sourceX & 14);
-                writeColor(output, pixel, luma, chroma[uv], chroma[uv + 1]);
+                writeColor(output, pixel, luma - footroom, chroma[uv], chroma[uv + 1], matrix);
             }
         });
     }
@@ -232,12 +252,11 @@ function validRange(memory: Memory, address: number, size: number) {
     return memory.isValidAddress(address) && size <= memory.availableAfterAddress(address);
 }
 
-function writeColor(output: Uint8ClampedArray, pixel: number, y: number, cb: number, cr: number) {
-    const luma = 149 * (y - 16) + 64;
+function writeColor(output: Uint8ClampedArray, pixel: number, luma: number, cb: number, cr: number, matrix: number[]) {
     const u = cb - 128;
     const v = cr - 128;
     const index = pixel * 4;
-    output[index] = (luma + 204 * v) >> 7;
-    output[index + 1] = (luma - 50 * u - 104 * v) >> 7;
-    output[index + 2] = (luma + 258 * u) >> 7;
+    output[index] = (matrix[0] * luma + matrix[1] * u + matrix[2] * v + 64) >> 7;
+    output[index + 1] = (matrix[3] * luma + matrix[4] * u + matrix[5] * v + 64) >> 7;
+    output[index + 2] = (matrix[6] * luma + matrix[7] * u + matrix[8] * v + 64) >> 7;
 }
