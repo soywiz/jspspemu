@@ -140,8 +140,13 @@ export class MediaEngine implements WordMmio {
     }
 
     setDmacPlusClock(enabled: boolean) {
-        const clock = this.system[busClockRegister >>> 2];
-        this.system[busClockRegister >>> 2] = enabled ? clock | dmacPlusBusClock : clock & ~dmacPlusBusClock;
+        this.setSystemBit(busClockRegister, dmacPlusBusClock, enabled);
+    }
+
+    setSystemBit(register: number, bit: number, enabled: boolean) {
+        const previous = this.system[register >>> 2];
+        this.writeWord(sysregAddress + register, enabled ? previous | bit : previous & ~bit);
+        return Number((previous & bit) !== 0);
     }
 
     setAvcPower(enabled: boolean) {
