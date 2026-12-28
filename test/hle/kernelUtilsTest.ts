@@ -1,5 +1,6 @@
 import {deflateRawSync, gzipSync} from 'node:zlib';
 import {Memory} from '../../src/core/memory';
+import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -176,6 +177,31 @@ describe('PSP SystemCtrl utilities', () => {
             assert.ok(memory.readBytes(output, 34).every(byte => byte === 0x21));
             assert.equal(memory.lhu(output + 34), 0);
             assert.equal(memory.lbu(output + 36), 0x3e);
+        });
+
+        it(`recognizes the active ARK launcher from its configured path on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, call} = syscallFixture(interpreted, context);
+            const runningLauncher = () => call('ArkCtrl', 0x65C8280F);
+            const config = 0x08830000;
+            assert.equal(runningLauncher(), 0);
+
+            context.executablePath = 'ms0:/PSP/SAVEDATA/ARK_01234/VBOOT.PBP';
+            assert.equal(runningLauncher(), 1);
+            context.executablePath = 'ms0:/PSP/GAME/other/VBOOT.PBP';
+            assert.equal(runningLauncher(), 0);
+
+            assert.ok(call('ArkCtrl', 0xB00B1E55, config));
+            const installPath = 'ef0:/PSP/SAVEDATA/ARK/';
+            memory.getPointerStream(config + 4, 108)!.writeStringz(installPath);
+            memory.getPointerStream(config + 124, 20)!.writeStringz('MENU.PBP');
+            assert.equal(call('ArkCtrl', 0x6EAFC03D, config), 0);
+            context.executablePath = installPath + 'VBOOT.PBP';
+            assert.equal(runningLauncher(), 0);
+            context.executablePath = installPath + 'MENU.PBP';
+            assert.equal(runningLauncher(), 1);
+            context.executablePath = installPath + 'menu.pbp';
+            assert.equal(runningLauncher(), 0);
         });
 
         it(`stores the boot mode and bounded UMD path across SystemCtrl libraries on the ${backend}`, () => {

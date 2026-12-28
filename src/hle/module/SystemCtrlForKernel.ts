@@ -12,6 +12,10 @@ import {SysclibForUser} from './SysclibForUser';
 
 const configMagic = 0xB00B1E55;
 const arkConfigSize = 148;
+const arkPathOffset = 4;
+const arkPathSize = 108;
+const arkLauncherOffset = 124;
+const arkLauncherSize = 20;
 const seConfigFieldsSize = 34;
 const seConfigSize = 36;
 const umdPathSize = 256;
@@ -77,7 +81,7 @@ export class SystemCtrlForKernel {
         if (this.arkConfig) {
             const config = this.context.memory.getPointerStream(this.arkConfig, arkConfigSize)!;
             config.writeUInt32(configMagic);
-            config.sliceFrom(4).writeStringz('ms0:/PSP/SAVEDATA/ARK_01234/');
+            config.sliceFrom(arkPathOffset).writeStringz('ms0:/PSP/SAVEDATA/ARK_01234/');
             config.sliceFrom(112).writeStringz('JSPspEmu');
             config.sliceFrom(144).writeUInt8(4); // ARK's original PSP execution mode.
         }
@@ -98,6 +102,16 @@ export class SystemCtrlForKernel {
         if (!address) return -1;
         memory.copy(input, address, arkConfigSize);
         return 0;
+    }
+
+    isArkLauncher() {
+        const {executablePath, memory} = this.context;
+        if (!executablePath) return false;
+        const address = this.arkConfigAddress();
+        if (!address) return false;
+        const directory = memory.getPointerStream(address + arkPathOffset, arkPathSize)!.readStringz();
+        const launcher = memory.getPointerStream(address + arkLauncherOffset, arkLauncherSize)!.readStringz();
+        return executablePath === directory + (launcher || 'VBOOT.PBP');
     }
 
     @nativeFunction(0xD67E7551, 150)
@@ -280,5 +294,11 @@ export class ArkCtrl {
     @I32 sctrlArkSetConfig(@U32 input: number) {
         const systemCtrl = this.context.moduleManager.getByName('SystemCtrlForKernel').getInstance(SystemCtrlForKernel)!;
         return systemCtrl.setArkConfig(input);
+    }
+
+    @nativeFunction(0x65C8280F, 150)
+    @I32 sctrlArkIsLauncher() {
+        const systemCtrl = this.context.moduleManager.getByName('SystemCtrlForKernel').getInstance(SystemCtrlForKernel)!;
+        return Number(systemCtrl.isArkLauncher());
     }
 }
