@@ -5,7 +5,7 @@ import type {EmulatorContext} from '../../emu/context';
 import {registerStateCallback} from '../../global/state_callback';
 import type {Stream} from '../../global/stream';
 import {SceKernelErrors} from '../SceKernelErrors';
-import {CPUSTATE, I32, nativeFunction, PTR, U32} from '../utils';
+import {CPUSTATE, I32, nativeFunction, PTR, U32, VOID} from '../utils';
 import {sceNetApctl} from './sceNetApctl';
 
 type WlanStatus = 'switch' | 'power';
@@ -242,6 +242,36 @@ export class sceSysreg_driver {
     @nativeFunction(0x67583EF1, 660)
     @I32 sceSysreg_driver_B1751B06(@I32 index: number) { return this.setIndexedBit(0x58, 0x10000, index); }
 
+    @nativeFunction(0xC1DA05D2, 350)
+    @nativeFunction(0x1CD747DC, 370)
+    @nativeFunction(0xEE11D026, 380)
+    @nativeFunction(0x88E26FBC, 395)
+    @nativeFunction(0xF14661EF, 420)
+    @nativeFunction(0x7A154A45, 500)
+    @nativeFunction(0x9E99AEFC, 570)
+    @nativeFunction(0x34EED467, 600)
+    @nativeFunction(0x035BD7AA, 630)
+    @nativeFunction(0xBE03D832, 660)
+    @I32 sceSysregAudioClkoutClkEnable() {
+        this.context.mediaEngine.setSystemBit(0x58, 1 << 24, true);
+        return 0;
+    }
+
+    @nativeFunction(0xDE170397, 350)
+    @nativeFunction(0x3F417F1F, 370)
+    @nativeFunction(0xE9B6F71B, 380)
+    @nativeFunction(0x791BE34D, 395)
+    @nativeFunction(0x3ACA8264, 420)
+    @nativeFunction(0xCA84A2D9, 500)
+    @nativeFunction(0x1B674675, 570)
+    @nativeFunction(0x99AAD741, 600)
+    @nativeFunction(0xF4181203, 630)
+    @nativeFunction(0xB6296512, 660)
+    @I32 sceSysregAudioClkoutClkDisable() {
+        this.context.mediaEngine.setSystemBit(0x58, 1 << 24, false);
+        return 0;
+    }
+
     @nativeFunction(0x4634C9DC, 660)
     @nativeFunction(0xD1999F94, 660)
     @nativeFunction(0x5D3DD0B3, 660)
@@ -283,5 +313,18 @@ export class sceSysreg_driver {
     private setIndexedBit(register: number, bit: number, index: number) {
         if (index !== 0 && index !== 1) return SceKernelErrors.ERROR_INVALID_INDEX;
         return this.context.mediaEngine.setSystemBit(register, bit << index, true);
+    }
+}
+
+export class sceCodec_driver {
+    constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0x376399B6, 660)
+    @nativeFunction(0xB2EF6B19, 630)
+    @nativeFunction(0x794EE731, 600)
+    @VOID sceCodec_driver_376399B6(@I32 enabled: number) {
+        const sysreg = this.context.moduleManager.getByName('sceSysreg_driver').getInstance(sceSysreg_driver)!;
+        if (enabled) sysreg.sceSysregAudioClkoutClkEnable();
+        else sysreg.sceSysregAudioClkoutClkDisable();
     }
 }

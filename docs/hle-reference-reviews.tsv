@@ -29,6 +29,7 @@ sceCcc	0xD2B18485	Reference placeholder	PPSSPP validators only test nonzero. Jpc
 sceChkreg	0x54495B19	Reference placeholder	Both references return true for all arguments. The real region table is unmodeled.
 sceChkreg	0x59F8491D	Different firmware library	The real PS code operation resolves in sceChkreg_driver.
 sceChkreg_driver	0x54495B19	Reference placeholder	Both references return true for all arguments. The real region table is unmodeled.
+sceCodec	0x376399B6	Different firmware library	The clock output operation resolves in sceCodec_driver. See https://github.com/uofw/uofw/blob/master/src/kd/codec/exports.exp.
 sceDmacplus	0x282CA0D7	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceDmacplus	0x3438DA0B	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceHeap	0x2A0C2009	Reference placeholder	PPSSPP mallinfo leaves the guest statistics buffer unpopulated.
@@ -179,6 +180,8 @@ sceSyscon	0x7EC5A957	Different firmware library	All three revisions resolve in s
 sceSyscon	0xD2C053E7	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE7E87741	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0xFD5C58CB	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSysreg	0xBE03D832	Different firmware library	The audio clock output enable operation resolves in sceSysreg_driver. See https://pspdev.github.io/psplibdoc/modules/lowio.prx_sceSysreg_driver.html.
+sceSysreg	0xD507A82D	Firmware ABI unverified	Jpcsp treats it as an audio clock disable call. The firmware catalog puts it in a distinct unnamed family and identifies B6296512 as the 6.60 audio clock disable export. See https://pspdev.github.io/psplibdoc/modules/lowio.prx_sceSysreg_driver.html.
 sceSysreg	0xE2A5D1EE	Different firmware library	The Tachyon revision resolves in sceSysreg_driver. PPSSPP maps the actual driver import into its private SystemCtrlHardware module.
 sceSysreg_driver	0x15574362	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.
 sceSysreg_driver	0x3A98CABB	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.

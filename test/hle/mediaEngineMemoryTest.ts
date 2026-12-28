@@ -271,6 +271,35 @@ describe('PSP Media Engine power', () => {
             }
         });
 
+        it(`updates the audio clock output through the Sysreg and codec imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const clock = 0xbc100058, otherBits = 0x80020007, audioBit = 1 << 24;
+                const enable = [0xC1DA05D2, 0x1CD747DC, 0xEE11D026, 0x88E26FBC, 0xF14661EF,
+                    0x7A154A45, 0x9E99AEFC, 0x34EED467, 0x035BD7AA, 0xBE03D832];
+                const disable = [0xDE170397, 0x3F417F1F, 0xE9B6F71B, 0x791BE34D, 0x3ACA8264,
+                    0xCA84A2D9, 0x1B674675, 0x99AAD741, 0xF4181203, 0xB6296512];
+                memory.sw(clock, otherBits);
+                for (let index = 0; index < enable.length; index++) {
+                    assert.equal(call('sceSysreg_driver', enable[index]), 0);
+                    assert.equal(memory.lwu(clock), (otherBits | audioBit) >>> 0);
+                    assert.equal(call('sceSysreg_driver', disable[index]), 0);
+                    assert.equal(memory.lwu(clock), otherBits);
+                }
+                for (const nid of [0x376399B6, 0xB2EF6B19, 0x794EE731]) {
+                    call('sceCodec_driver', nid, -1);
+                    assert.equal(memory.lwu(clock), (otherBits | audioBit) >>> 0);
+                    call('sceCodec_driver', nid, 0);
+                    assert.equal(memory.lwu(clock), otherBits);
+                }
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`arbitrates the shared system semaphore between the main CPU and Media Engine on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
